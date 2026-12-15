@@ -26,6 +26,7 @@
 | `boards/teenageengineering/sp1/dts/bindings/**` | `dts/bindings/**` (cs42l42, tas2505, bq24232, stem-emmc) | none |
 | `dts/bindings/vendor-prefixes.txt` | `dts/bindings/vendor-prefixes.txt` | none |
 | `boards/teenageengineering/sp1/*` | `boards/teenageengineering/stem_player/*` | renamed to `sp1`; changes marked `sp-1ral:` in `sp1.dts`; `CONFIG_CLOCK_CONTROL_NRF_K32SRC_SYNTH` dropped |
+| `snippets/sp1-sim/sp1-sim.overlay` (values only) | `boards/teenageengineering/stem_player/stem_player.dts` | new file; pin numbers, ADC ladder thresholds and ADC channel settings taken from it, under the MIT notice below |
 
 `apps/midi/` (outside sdk/) is a port of sp1-midi's `app/` at the same commit; see `apps/midi/README.md`.
 

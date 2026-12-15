@@ -7,7 +7,7 @@
   sprl_sim.py replay T.sprltrace [--exe EXE]
 
 serve: starts the sim (real time), writes D/run.json {"pid","pty","sock","http"} and serves
-on 127.0.0.1 only: GET / (preview page), GET /preview/*, /editors/* (tools/web; nothing else,
+on 127.0.0.1 only: GET / (preview page), GET /preview/*, /editors/*, /catalog/*, /device/* (tools/web; nothing else,
 no listings), GET /events (Server-Sent Events, one bridge line per event), POST /input (one
 §7 input as JSON). Requests whose Host or Origin is not this server get 403. Never opens a
 browser. --headless also prints every bridge line to stdout. Ctrl-C, SIGTERM and SIGHUP stop
@@ -36,7 +36,7 @@ from simlib import Sim  # noqa: E402
 TICK_MS = 10        # native_sim kernel tick; replay time tolerance (IP-24)
 DUTY_TOL = 0.02     # replay duty tolerance (IP-24)
 MAX_INPUTS = 32     # the bridge holds at most 32 waiting lines (§7)
-SERVED = ("preview", "editors", "catalog")   # the only tools/web dirs served; nothing else, no listings
+SERVED = ("preview", "editors", "catalog", "device")   # the only tools/web dirs served; nothing else, no listings
 KEYS = ("track_1", "track_2", "track_3", "track_4", "play", "rwd", "fwd", "vol_down", "vol_up", "fn")
 
 
@@ -97,7 +97,7 @@ class Handler(SimpleHTTPRequestHandler):
         return super().send_head()   # files only, so never a listing
 
     def do_GET(self):
-        if self.path != "/events":
+        if self.path != "/events" or self.server.sim is None:   # no sim (`web`): /events is a 404
             return super().do_GET()
         if not self._local():
             return
@@ -151,7 +151,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._reply(400, err)
         try:
             self.server.sim.send(o)
-        except OSError:
+        except (OSError, AttributeError):   # AttributeError: no sim (`web`)
             return self._reply(503, "sim not running")
         self._reply(204, None)
 
@@ -188,6 +188,15 @@ def start(exe, sim_dir, http_port=0, rt=True):
     with open(os.path.join(sim.sim_dir, "run.json"), "w") as f:
         json.dump(info, f)
     return sim, srv, info
+
+
+def web(http_port=0):
+    """The same server without a sim (`sprl web`: the device page). 127.0.0.1 only; the
+    caller runs serve_forever(). Never opens a browser."""
+    srv = ThreadingHTTPServer(("127.0.0.1", http_port), Handler)
+    srv.daemon_threads = True
+    srv.sim = None
+    return srv
 
 
 def stop(sim, srv):

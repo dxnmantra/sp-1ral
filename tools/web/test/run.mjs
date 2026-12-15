@@ -387,6 +387,147 @@ test("editors: manifest checks match CONTRACTS §9", () => {
   assert.deepEqual(ED.manifestCheck({ ...m, name: "\u{1F600}x" }), []); // a valid pair is fine
 });
 
+// ---- device page (tools/web/device): flasher port + spike runner ------------------------------
+const FL = await import("../device/flash.mjs");
+const { createHash } = await import("node:crypto");
+const SK = await import("../device/spike.mjs");
+const hexOf = (b) => Buffer.from(b).toString("hex");
+const pyDryRun = (file, ...extra) => execFileSync(PY, [path.join(TOOLS, "te_flash.py"), file, "--dry-run", ...extra],
+  { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }).trim().split("\n").map((l) => l.trim().split(/\s+/)[1]);
+const jsFlash = async (fw, state) => {
+  const fake = new FL.FakeBootloader(state);
+  await FL.flash(new FL.Link(fake), fw, { sleep: async () => {}, reconnect: async () => new FL.Link(fake) });
+  return fake.writes.map(hexOf);
+};
+// A 0x20000 image: SP in RAM, Thumb reset vector inside, zero runs and a partial last page.
+const synth = (n) => {
+  const b = Buffer.alloc(n);
+  for (let i = 8; i < n; i++) b[i] = (i * 7) % 13 ? (i * 31) & 0xFF : 0;
+  b.writeUInt32LE(0x20003A08, 0); b.writeUInt32LE(0x20081, 4);
+  return new Uint8Array(b);
+};
+test("device: flash packets byte-identical to te_flash.py --dry-run", async () => {
+  const cases = [["synthetic", synth(3 * 4096 + 1000), ["--link-addr", "0x20000"]]];
+  const spike = path.join(WS, "build", "spike", "zephyr", "zephyr.bin"); // .config beside it
+  if (fs.existsSync(spike)) cases.push(["build/spike", null, [], spike]);
+  for (const [name, fw, extra, file = path.join(TMP, `${name}.bin`)] of cases) {
+    if (fw) fs.writeFileSync(file, fw);
+    const img = new Uint8Array(fs.readFileSync(file));
+    FL.checkImage(img, FL.FLASH_START);
+    const want = pyDryRun(file, ...extra);
+    assert.ok(want.length > 10, name);
+    assert.deepEqual(await jsFlash(img), want, name);
+  }
+});
+test("device: upload-mode path (0x51 then reconnect) == te_flash.py flash()", async () => {
+  const fw = synth(5000);
+  const want = JSON.parse(py(`import te_flash as t, json
+fw = open(sys.argv[1], "rb").read(); fake = t.FakePort(bytes([1, 0, 5, 1, 0]))
+t.flash(t.Link(fake, log=lambda *_: None), fw, sleep=lambda s: None, reconnect=lambda: t.Link(fake, log=lambda *_: None))
+print(json.dumps([w.hex() for w in fake.writes]))`, (fs.writeFileSync(path.join(TMP, "u.bin"), fw), path.join(TMP, "u.bin"))));
+  assert.deepEqual(await jsFlash(fw, [1, 0, 5, 1, 0]), want);
+  assert.equal(parseInt(want[1].slice(6, 8), 16), FL.CMD.RESET_BL); // really took the 0x51 path
+});
+test("device: framing vectors, crc8 table, guards and image checks (as test_te_flash.py)", async () => {
+  assert.equal(hexOf(FL.buildPacket(0x52, new Uint8Array(0), 1)), "0451015202c000");
+  assert.equal(hexOf(FL.buildPacket(0x48, FL.le32(0x25), 3)), "0651034804250101027800");
+  assert.equal(FL.crc8(Buffer.from("123456789")), 0xD8);
+  const table = Uint8Array.from({ length: 256 }, (_, i) => FL.crc8([i])); // crc8([i]) = TABLE[i]
+  assert.equal(createHash("sha256").update(table).digest("hex"), "9628cf162c7f92519aa84ac45780e7e1e3956cbed134bca73f413b6eda395357");
+  assert.throws(() => FL.cobsEncode(new Uint8Array(254).fill(1)), /254/);
+  for (const [a, n] of [[0x1FFFF, 1], [0xFD000, 1], [0xFCFFF, 2]]) assert.throws(() => FL.writePacket(1, a, new Uint8Array(n), 1), /REFUSED/);
+  FL.writePacket(1, 0xFCFFF, new Uint8Array(1), 1);
+  const sprl = new Uint8Array(300); sprl.set(Buffer.from("SPRLIMG1"));
+  assert.throws(() => FL.checkImage(sprl, 0x20000), /\.sprl/);
+  assert.throws(() => FL.checkImage(synth(5000), 0x30000), /linked at 0x30000/);
+  assert.throws(() => FL.checkImage(synth(5000), NaN), /linked at/); // link not confirmed
+  assert.throws(() => FL.checkImage(new Uint8Array(1024), 0x20000), /sanity check/);
+  await assert.rejects(FL.flash(new FL.Link(new FL.FakeBootloader()), new Uint8Array(0xDD001).fill(1), { sleep: async () => {} }), /must be 1\.\./);
+  // link hint: reset < 0x30000 proves 0x20000; a > 64 KB 0x30000 image (review TC-01) proves nothing
+  assert.equal(FL.linkHint(synth(5000)).proven, true);
+  const big = new Uint8Array(76968); new DataView(big.buffer).setUint32(0, 0x20003A08, true); new DataView(big.buffer).setUint32(4, 0x32081, true);
+  FL.checkVectors(big, 0x20000, FL.MAX_IMAGE); // the vectors pass...
+  assert.equal(FL.linkHint(big).proven, false); // ...so the user must confirm
+});
+test("device: bundle sidecar check == sprl_bundle.py verify", async () => {
+  const out = path.join(TMP, "bundle.bin");
+  execFileSync(PY, [path.join(TOOLS, "sprl_bundle.py"), "bundle", "--launcher", path.join(WS, "build", "launcher"),
+    "--app", path.dirname(path.dirname(bin)), "-o", out], { stdio: "ignore" });
+  const blob = new Uint8Array(fs.readFileSync(out)), meta = JSON.parse(fs.readFileSync(out + ".json", "utf8"));
+  FL.checkImage(blob, FL.FLASH_START);
+  await FL.checkBundle(blob, meta);
+  const bad = blob.slice(); bad[bad.length - 1] ^= 1;
+  await assert.rejects(FL.checkBundle(bad, meta), /does not match its sidecar/);
+  await assert.rejects(FL.checkBundle(blob, { ...meta, components: [] }), /sidecar/);
+});
+test("device: Web Serial transport + guard on a fake port (no real port)", async () => {
+  const fake = new FL.FakeBootloader();
+  let queued = [], stopped = false;
+  const port = { // the Web Serial calls the page uses, over the fake bootloader
+    getInfo: () => FL.USB,
+    readable: { getReader: () => ({ read: async () => {
+      while (!queued.length && !stopped) await sleep(1);
+      return stopped ? { done: true } : { value: queued.shift(), done: false };
+    }, cancel: async () => { stopped = true; }, releaseLock() {} }) },
+    writable: { getWriter: () => ({ write: async (b) => { await fake.write(b); const r = await fake.read(); if (r) queued.push(r); }, releaseLock() {} }) },
+    close: async () => {},
+  };
+  assert.ok(SK.isPort(port, FL.USB));
+  assert.ok(!SK.isPort(port, SK.USB) && !SK.isPort({ getInfo: () => ({}) }, FL.USB) && !SK.isPort(undefined, FL.USB));
+  const t = FL.serialTransport(port);
+  await FL.flash(new FL.Link(t), synth(2000), { sleep: async () => {} });
+  assert.equal(fake.writes.length, 1 + 1 + 9 + 2 + 1);
+  assert.equal(hexOf(await t.read(5)), ""); // nothing pending: empty, not closed
+  await t.close();
+  assert.equal(await t.read(5), null);
+});
+test("device: every spike step command is registered in apps/spike/src", () => {
+  const src = fs.readdirSync(path.join(REPO, "apps/spike/src")).filter((f) => f.endsWith(".c"))
+    .map((f) => fs.readFileSync(path.join(REPO, "apps/spike/src", f), "utf8")).join("\n");
+  const sub = new Map([...src.matchAll(/SHELL_CMD(_ARG)?\((\w+),\s*NULL,[^;]*?(?:,\s*(\d+),\s*(\d+))?\)/g)]
+    .map((m) => [m[2], m[1] ? Number(m[4]) : 0])); // name -> optional args
+  assert.match(src, /SHELL_CMD_REGISTER\(spike,/);
+  const prj = fs.readFileSync(path.join(REPO, "apps/spike/prj.conf"), "utf8");
+  const cmds = SK.STEPS.flatMap((s) => s.actions.flatMap((a) => a.cmds ?? []));
+  assert.ok(cmds.includes("spike selfwrite") && cmds.includes("spike ff000 full"));
+  for (const c of cmds) {
+    const [root, name, ...args] = c.split(" ");
+    if (root === "kernel") { // Zephyr's kernel shell (CONFIG_KERNEL_SHELL defaults on with the shell)
+      assert.equal(c, "kernel uptime");
+      assert.match(prj, /^CONFIG_SHELL=y$/m);
+      assert.doesNotMatch(prj, /CONFIG_KERNEL_SHELL=n/);
+      continue;
+    }
+    assert.equal(root, "spike", c);
+    assert.ok(sub.has(name), `${c}: not in the spike's shell table`);
+    assert.ok(args.length <= sub.get(name), `${c}: too many arguments`);
+  }
+  for (const s of SK.STEPS) for (const a of s.actions) {
+    assert.ok(SK.SECTIONS.some(([, parts]) => parts.includes(a.part)), a.part);
+    if (a.cmds?.includes("spike selfwrite")) assert.ok(a.confirm, "selfwrite needs a confirm");
+  }
+  assert.deepEqual(SK.STEPS.map((s) => s.n), [2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(SK.USB, { usbVendorId: 0x1209, usbProductId: 0x0005 });
+  assert.match(prj, /CONFIG_CDC_ACM_SERIAL_VID=0x1209/i);
+  assert.match(prj, /CONFIG_CDC_ACM_SERIAL_PID=0x0005/i);
+});
+test("device: log entry matches the HARDWARE-LOG.md template", () => {
+  const doc = fs.readFileSync(path.join(REPO, "docs/HARDWARE-LOG.md"), "utf8");
+  const tpl = doc.slice(doc.indexOf("## Entry template")).split("```")[1];
+  const lines = tpl.split("\n");
+  const from = lines.findIndex((l) => l.startsWith("For the spike")) + 1, to = lines.indexOf("Conclusions:");
+  assert.deepEqual(SK.SECTIONS.map(([label]) => `${label}:`), lines.slice(from, to).filter(Boolean));
+  assert.ok(tpl.includes(SK.CONCLUSIONS));
+  const e = SK.logEntry({ date: "2026-12-16", unit: "U1", sha: "abc1234" }, { "first boot": "spike> spike all\nT0 ok", "T6 Play": "settled=40" });
+  assert.match(e, /^### 2026-12-16 · U1 · spike @ abc1234\nFlashed via: .+\nStock TE firmware version before flashing \(spike only\): \?\nResult: /);
+  assert.match(e, /first boot \(`spike all`\):\n```\nspike> spike all\nT0 ok\n```/);
+  assert.match(e, /T6 Fn\+Play:\n\(not run\)\nT6 Play:\n```\nsettled=40\n```/);
+  assert.equal(e.match(/\(not run\)/g).length, 13);
+  assert.equal(SK.clean("\x1b[1;32mspike> \x1b[mok\r\n"), "spike> ok\n");
+  assert.ok(SK.atPrompt("spike all\r\nT0 ...\r\n\x1b[1;32mspike> \x1b[m"));
+  assert.ok(!SK.atPrompt("spike all\r\nT0 ..."));
+});
+
 // ---- run -------------------------------------------------------------------------------------------
 let fail = 0;
 for (const [name, fn] of tests) {

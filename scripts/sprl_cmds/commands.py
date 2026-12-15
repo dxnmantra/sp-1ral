@@ -147,6 +147,34 @@ class Run(_Cmd):
         _done(_tool("sprl_sim").serve(exe, sim_dir, args.http_port, args.headless))
 
 
+class Web(_Cmd):
+    """Serve tools/web on 127.0.0.1 (no sim): the device page flashes through the TE bootloader
+    and runs the spike's day-1 tests over Web Serial. Prints the URL; never opens a browser.
+    Ctrl-C stops it.
+    """
+    NAME, HELP = "web", "serve the device page (flash + spike tests) on 127.0.0.1"
+
+    def args(self, p):
+        p.add_argument("--http-port", type=int, default=8766)
+
+    def do_run(self, args, unknown):
+        _done(web(args.http_port))
+
+
+def web(http_port, out=print):
+    srv = _tool("sprl_sim").web(http_port)
+    out("device page: http://127.0.0.1:%d/device/  (open it yourself in a Chromium browser; Ctrl-C stops)"
+        % srv.server_address[1])
+    sys.stdout.flush()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
 class Install(_Cmd):
     """Pack an app (or take a .sprl) and install it into a library slot over USB.
 

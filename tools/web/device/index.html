@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Device page: flash through the TE bootloader, and run the spike's day-1 tests. Static files
+     only; serve tools/web with `sprl web` (127.0.0.1) and open /device/. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sp-1ral device: flash and test</title>
+<style>
+  :root { color-scheme: light dark; --accent: #c2410c; --muted: #6b7280; }
+  body { font: 15px/1.45 system-ui, sans-serif; max-width: 60rem; margin: 0 auto; padding: 1rem; }
+  h1 { font-size: 1.4rem; margin: .2rem 0 1rem; }
+  h2 { font-size: 1.1rem; margin: 0 0 .6rem; }
+  h3 { font-size: 1rem; margin: .2rem 0 .4rem; }
+  section { border: 1px solid #8884; border-radius: 6px; padding: .8rem 1rem; margin: 0 0 1rem; }
+  .banner { border: 2px solid var(--accent); border-radius: 6px; padding: .6rem 1rem; margin-bottom: 1rem; }
+  .banner strong { color: var(--accent); }
+  #unsupported { border-color: #b91c1c; }
+  button, select, input, textarea { font: inherit; }
+  button { padding: .35rem .8rem; margin: .15rem .3rem .15rem 0; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  [role=tablist] { display: flex; gap: .3rem; margin-bottom: 1rem; }
+  [role=tab][aria-selected=true] { border-color: var(--accent); font-weight: 600; }
+  .status { min-height: 1.5em; padding: .4rem .6rem; background: #8881; border-radius: 4px; white-space: pre-wrap; margin-bottom: 1rem; }
+  .status.error { background: #b91c1c22; }
+  pre, textarea { font-family: ui-monospace, monospace; font-size: 13px; }
+  pre { max-height: 20rem; overflow: auto; background: #8881; padding: .5rem; border-radius: 4px; white-space: pre-wrap; }
+  textarea { width: 100%; min-height: 16rem; box-sizing: border-box; }
+  progress { width: 100%; height: 1.2rem; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: .4rem 0; }
+  .hint { color: var(--muted); }
+  .done { color: var(--muted); font-size: .9em; }
+  ol li p { margin: .2rem 0; }
+  dialog { max-width: 32rem; border-radius: 6px; }
+  dialog::backdrop { background: #0008; }
+</style>
+</head>
+<body>
+<h1>sp-1ral device: flash and test</h1>
+
+<p class="banner" role="note"><strong>Untested on hardware.</strong> Flashing replaces the stock TE
+firmware for good; there is no TE image to restore.</p>
+<p class="banner" id="unsupported" hidden role="alert"><strong>Web Serial is not available.</strong>
+Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
+<code>http://127.0.0.1</code> (<code>sprl web</code>).</p>
+
+<div role="tablist">
+  <button role="tab" type="button" aria-selected="true" aria-controls="tab-flash">Flash</button>
+  <button role="tab" type="button" aria-selected="false" aria-controls="tab-spike">Console + spike tests</button>
+</div>
+
+<div id="tab-flash" role="tabpanel">
+  <section>
+    <h2>1. Enter the TE bootloader</h2>
+    <ol>
+      <li>Turn the SP-1 off and unplug it.</li>
+      <li>Hold <strong>Track 1 + Track 4</strong> and plug in USB-C.</li>
+      <li>The <strong>Track 1 LED</strong> lights: the bootloader waits about 60 s. Flash within that window
+        (unplug and repeat if it runs out).</li>
+    </ol>
+  </section>
+  <section>
+    <h2>2. Pick the image</h2>
+    <div class="row"><label for="f-bin">Raw <code>zephyr.bin</code> or <code>bundle.bin</code> (not .sprl)</label>
+      <input id="f-bin" type="file" accept=".bin,application/octet-stream"></div>
+    <div class="row"><label for="f-side">Optional: the bundle's <code>bundle.bin.json</code> sidecar</label>
+      <input id="f-side" type="file" accept=".json,application/json"></div>
+    <p class="hint" id="f-hint">The page can't read the build's <code>zephyr/.config</code>, so you confirm the link address.</p>
+    <div class="row"><input id="f-link" type="checkbox">
+      <label for="f-link">This image is linked at <strong>0x20000</strong> (launcher, app built with
+        <code>-S sp1-standalone</code>, or a <code>sprl_bundle.py</code> bundle)</label></div>
+  </section>
+  <section>
+    <h2>3. Flash</h2>
+    <p>You will confirm the erase, then pick <strong>the SP-1 bootloader (2367:1701)</strong> in the browser's list.</p>
+    <button id="f-go" type="button" disabled>Flash…</button>
+    <label for="f-progress">Progress</label>
+    <progress id="f-progress" max="1" value="0"></progress>
+  </section>
+  <div id="f-status" class="status" role="status" aria-live="polite">Pick an image.</div>
+  <pre id="f-log" aria-label="Flash log"></pre>
+</div>
+
+<div id="tab-spike" role="tabpanel" hidden>
+  <section>
+    <h2>Spike console (1209:0005)</h2>
+    <p class="hint">Flash <code>build/spike/zephyr/zephyr.bin</code> first (Flash tab). After every reset or
+      power-off the device re-enumerates: click <strong>Reconnect</strong> (re-uses the permitted port, else asks).</p>
+    <div class="row">
+      <button id="k-connect" type="button">Connect…</button>
+      <button id="k-reconnect" type="button">Reconnect</button>
+      <button id="k-disconnect" type="button" disabled>Disconnect</button>
+    </div>
+    <pre id="k-out" aria-label="Console output" aria-live="off"></pre>
+    <div class="row">
+      <label for="k-line">Command</label><input id="k-line" size="40" disabled>
+      <button id="k-send" type="button" disabled>Send</button>
+    </div>
+  </section>
+  <div id="k-status" class="status" role="status" aria-live="polite">Not connected.</div>
+  <section>
+    <h2>Day-1 procedure (apps/spike/README.md, steps 2-8)</h2>
+    <div id="k-steps"></div>
+  </section>
+  <section>
+    <h2>Hardware log entry</h2>
+    <div class="row">
+      <label>Date <input id="m-date" type="date"></label>
+      <label>Unit <input id="m-unit" value="U1" size="4"></label>
+      <label>git sha <input id="m-sha" value="?" size="10"></label>
+      <label>Flashed via <input id="m-via" value="own client (device page)" size="24"></label>
+      <label>Stock TE version <input id="m-stock" value="?" size="10"></label>
+      <label>Result <input id="m-result" value="boots" size="12"></label>
+    </div>
+    <textarea id="k-log" aria-label="HARDWARE-LOG.md entry" readonly></textarea>
+    <div class="row">
+      <button id="k-copy" type="button">Copy log entry</button>
+      <button id="k-download" type="button">Download</button>
+    </div>
+  </section>
+</div>
+
+<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="row">
+      <button value="cancel" autofocus>Cancel</button>
+      <button value="ok" id="confirm-ok"></button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="page.mjs"></script>
+</body>
+</html>

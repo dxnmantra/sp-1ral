@@ -10,6 +10,7 @@ import http.client
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -329,6 +330,39 @@ class Traces(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(sprl_sim.replay(path, EXE, os.path.join(d, "s"), out), 1)
         self.assertRegex(out.getvalue(), r"FAIL .*play_1 change #\d+: expected t=\d+ duty=[\d.]+, got t=\d+")
+
+
+@need_cmds
+class Web(unittest.TestCase):
+    """`sprl web`: tools/web on 127.0.0.1 without a sim; prints the URL, never opens a browser."""
+
+    def test_serves_device_page_loopback_only_no_browser(self):
+        code = ("import sys, webbrowser\n"
+                "def no(*a, **k): sys.exit('browser opened')\n"
+                "webbrowser.open = webbrowser.open_new = webbrowser.open_new_tab = no\n"
+                "sys.path[:0] = [%r, %r]\nimport commands\nsys.exit(commands.web(0))\n"
+                % (TOOLS, os.path.join(REPO, "scripts", "sprl_cmds")))
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.poll() is None and p.terminate(), p.wait(10), p.stdout.close(), p.stderr.close()))
+        line = p.stdout.readline()
+        m = re.search(r"http://127\.0\.0\.1:(\d+)/device/", line)
+        self.assertTrue(m, line + p.stderr.read() if p.poll() is not None else line)
+        port = int(m.group(1))
+        listen = [s for s in open("/proc/net/tcp").read().splitlines()[1:] if s.split()[1].endswith(":%04X" % port)]
+        self.assertTrue(listen and all(s.split()[1].startswith("0100007F:") for s in listen), listen)
+        for path, want in (("/device/", 200), ("/device/flash.mjs", 200), ("/device/spike.mjs", 200),
+                           ("/device/page.mjs", 200), ("/events", 404), ("/sprl.js", 404), ("/test/run.mjs", 404)):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", path)
+            r = c.getresponse()
+            body = r.read()
+            c.close()
+            self.assertEqual(r.status, want, path)
+            if path == "/device/":
+                self.assertIn(b"page.mjs", body)
+            if want == 200 and path.endswith(".mjs"):   # module scripts need a JS type
+                self.assertIn("javascript", r.getheader("Content-Type"))
+        self.assertIsNone(p.poll())   # still serving: no browser hook fired, no crash
 
 
 if __name__ == "__main__":

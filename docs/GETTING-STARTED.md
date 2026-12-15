@@ -73,10 +73,20 @@ sp-1ral/tools/te_flash.py bundle.bin --dry-run --link-addr 0x20000 > /dev/null
 Enter the TE bootloader: device **off**, hold **Track 1 + Track 4**, plug in **USB-C**, wait for
 the **Track 1 LED**.
 
-**Option A (preferred): solderless.engineering firmware utility.** Connect, open the firmware
+**Option A (preferred, untested on hardware): the device page.** No terminal after setup, once
+the udev rule in `tools/udev/` is installed (Linux). Run `sprl web` (it prints
+`http://127.0.0.1:8766/device/` and opens nothing), open that URL in a Chromium-family browser,
+**Flash** tab: pick `bundle.bin` (and, optionally, `bundle.bin.json` so the bundle is checked
+against it), tick "linked at 0x20000", click **Flash…**, confirm the erase, pick the
+"2367:1701" bootloader port. It is a port of `te_flash.py` (same packets, same checks) except
+one: a browser can't read `zephyr/.config`, so you confirm the link address (the page says
+when the vector table proves it). The **Console + spike tests** tab runs the spike's day-1
+procedure (`apps/spike/README.md`).
+
+**Option B: solderless.engineering firmware utility.** Connect, open the firmware
 utility, drop in `bundle.bin`, flash. This is the path other SP-1 firmwares use.
 
-**Option B (fallback, also untested): `te_flash.py`.** Needs `pyserial` (`uv pip install pyserial`).
+**Option C (also untested): `te_flash.py`.** Needs `pyserial` (`uv pip install pyserial`).
 
 ```sh
 sp-1ral/tools/te_flash.py bundle.bin --link-addr 0x20000 --yes

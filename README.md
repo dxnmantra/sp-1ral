@@ -105,7 +105,9 @@ A model, not the hardware: no timing, power, codec or real eMMC behaviour. The t
 ### `sprl` commands
 
 `sprl new <name>` (copy the template) · `sprl run [app]` (build for the sim, preview on
-http://127.0.0.1:8765/; a model, not hardware; never opens a browser) · `sprl install
+http://127.0.0.1:8765/; a model, not hardware; never opens a browser) · `sprl web` (device page
+on http://127.0.0.1:8766/device/: flash through the TE bootloader, spike day-1 tests; never
+opens a browser) · `sprl install
 <app|.sprl>` (dry run unless `--yes`) · `sprl log|dump|doctor|stats` (debug kit, CONTRACTS §8;
 the template has `CONFIG_SPRL_DEBUG=y`, set it to n for a release: +22 KB flash) ·
 `sprl test record|run` (traces, `tests/sim/traces/README.md`) · `sprl mod pack|check`.

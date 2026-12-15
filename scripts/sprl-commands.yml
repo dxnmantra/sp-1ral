@@ -9,6 +9,9 @@ west-commands:
       - name: run
         class: Run
         help: run an app on the virtual SP-1 with a browser preview
+      - name: web
+        class: Web
+        help: serve the device page (flash + spike tests) on 127.0.0.1
       - name: install
         class: Install
         help: install an app into the library (dry run unless --yes)

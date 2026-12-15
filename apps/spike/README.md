@@ -50,6 +50,11 @@ the research doc's in-use list, and the spike clears only these at boot (after T
 Connect with `picocom /dev/ttyACM0` (reconnect after every reset). Paste every output into the
 `docs/HARDWARE-LOG.md` entry, in the section with the same name.
 
+Or without a terminal: `sprl web`, open `http://127.0.0.1:8766/device/` (Chromium). The Flash tab
+does step 1 and step 8's reflash; the **Console + spike tests** tab walks steps 2-8 (instructions,
+one button per command, Reconnect after each reset, a confirm before `selfwrite`) and builds the
+HARDWARE-LOG entry with every output under its section (Copy log entry / Download).
+
 1. **Flash** (stock firmware is lost from here): solderless.engineering → firmware utility →
    bootloader (hold Track1+Track4, plug USB-C, Track 1 LED) → drop `zephyr.bin`.
    Alive = **Play 1 LED blinks, Track 1 LED lit**, `lsusb` shows `1209:0005 sp-1ral spike`.

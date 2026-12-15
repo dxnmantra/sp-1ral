@@ -36,7 +36,7 @@ from simlib import Sim  # noqa: E402
 TICK_MS = 10        # native_sim kernel tick; replay time tolerance (IP-24)
 DUTY_TOL = 0.02     # replay duty tolerance (IP-24)
 MAX_INPUTS = 32     # the bridge holds at most 32 waiting lines (§7)
-SERVED = ("preview", "editors")   # the only tools/web dirs served; nothing else, no listings
+SERVED = ("preview", "editors", "catalog")   # the only tools/web dirs served; nothing else, no listings
 KEYS = ("track_1", "track_2", "track_3", "track_4", "play", "rwd", "fwd", "vol_down", "vol_up", "fn")
 
 
@@ -87,6 +87,9 @@ class Handler(SimpleHTTPRequestHandler):
             return None
         if self.path in ("/", "/index.html"):
             self.path = "/preview/index.html"
+        elif self.path.partition("?")[0].endswith("/"):   # a dir: its index.html, never a listing
+            p, sep, q = self.path.partition("?")
+            self.path = p + "index.html" + sep + q
         p = self.translate_path(self.path)   # normalised: no "..", no query
         if not (os.path.isfile(p) and any(p.startswith(os.path.join(WEB, d, "")) for d in SERVED)):
             self.send_error(404)

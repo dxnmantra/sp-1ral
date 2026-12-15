@@ -1,0 +1,12 @@
+{
+  "name": "editor-demo",
+  "version": "1.0",
+  "author": "sp-1ral examples",
+  "api": 1,
+  "icon": 241,
+  "permissions": [
+    "led",
+    "input",
+    "fader"
+  ]
+}

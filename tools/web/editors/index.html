@@ -1,0 +1,26 @@
+<!doctype html>
+<!-- Mod editors index. Served by `sprl run` (tools/sprl_sim.py, same origin as the sim) or any
+     static server on tools/web/. SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sp-1ral mod editors</title>
+<link rel="stylesheet" href="editors.css">
+</head>
+<body>
+<header><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a></header>
+<main><section>
+  <h1>Mod editors</h1>
+  <p>Each page exports one file of a mod directory (<code>manifest.json</code>, <code>main.lua</code>,
+    data files); <code>sprl mod pack DIR -o NAME.sprlmod</code> packs it (docs/CONTRACTS.md §9).</p>
+  <ul>
+    <li><a href="led.html">LED designer</a>: frames of 8 LED duties &rarr; <code>leds.lua</code></li>
+    <li><a href="input.html">Input mapper</a>: keys, combos, long presses, fader ranges &rarr; <code>inputs.lua</code></li>
+    <li><a href="manifest.html">Manifest editor</a>: name, version, author, permissions, 8-LED icon &rarr; <code>manifest.json</code></li>
+  </ul>
+  <p>Opened through <code>sprl run</code> (<code>/editors/</code>), the pages also show the running sim's LEDs
+    and the input mapper can press keys on it. Without a sim they work the same, minus that.
+    A walkthrough: docs/tutorials/first-mod.md.</p>
+</section></main>
+</body>
+</html>

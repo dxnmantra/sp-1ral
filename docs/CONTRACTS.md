@@ -579,4 +579,30 @@ launcher, 3 s Function = power off.
 
 ## 10. Catalog (`catalog.json`)
 
-To be written by WP6.
+A list of mods for the library page (`tools/web/catalog/`, D-041). **Mods only** (DP-08): a
+native `.sprl` image is full-privilege code, and a hash proves integrity, not intent, so native
+apps are "build from source" until signing exists. There is no install button until M5 (§9,
+storage); the page shows each sha256 so a download can be checked by hand. Checker:
+`tools/sprl_catalog.py` (`check [--root DIR]`, `entry`; `main(argv) -> int`).
+
+UTF-8 JSON: `{"catalog": 1, "mods": [entry, ...]}`, exactly those two keys, at most 256
+entries. Each entry has exactly these keys:
+
+| Key | Value |
+|---|---|
+| `name` | as the manifest (§9): 1-31 UTF-8 bytes |
+| `version` | as the manifest: 1-15 bytes; `name` + `version` unique in the catalog |
+| `kind` | `"mod"`; anything else is refused |
+| `api` | mod API level, as the manifest (=1) |
+| `icon` | 0-255, the 8-LED bitmask of the manifest (§9) |
+| `size` | bytes of the `.sprlmod`, 97-32,768 |
+| `sha256` | 64 lowercase hex digits: sha256 of the **whole** `.sprlmod` file (what `sha256sum` prints; not the header's body hash) |
+| `licence` | SPDX identifier or a flat `AND`/`OR`/`WITH` expression, at most 64 chars |
+| `source` | where the mod comes from: an `https://` URL, or a path inside the sp-1ral repository (`[A-Za-z0-9._-]` segments joined by `/`, none starting with `.`), at most 200 chars |
+
+`check --root DIR` packs every relative `source` directory with `sprl_mod.py` (the packer is
+deterministic) and requires the entry's `size`, `sha256`, `name`, `version`, `icon` and `api`
+to match. `.gitattributes` keeps `mods/**` at LF line endings in every checkout, so the packed
+bytes and sha256 of a repo source do not depend on `core.autocrlf`. `https` sources are never
+fetched by the tools. The page renders text only (no HTML
+from the catalog), links only `https` sources and hides entries whose `kind` is not `"mod"`.

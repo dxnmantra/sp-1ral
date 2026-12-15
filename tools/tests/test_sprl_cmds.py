@@ -279,7 +279,7 @@ class Serve(unittest.TestCase):
                      "/", "/preview/../sprl.js", "/%2e%2e/README.md", "/editors/"):
             r = self.req("GET", path)
             r.read()
-            self.assertEqual(r.status, 200 if path == "/" else 404, path)
+            self.assertEqual(r.status, 200 if path in ("/", "/preview/", "/editors/") else 404, path)   # dir -> index.html (W3-04)
 
     def test_refusals(self):
         self.assertEqual(self.post({"key": "fn", "down": True}, Origin="http://evil.example").status, 403)

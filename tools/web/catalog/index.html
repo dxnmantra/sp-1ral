@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- Mod library page: renders catalog.json (docs/CONTRACTS.md §10). Mods only, no install
+     button until M5 (DP-08). Served by `sprl run` at /catalog/ or any static server on tools/web/.
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sp-1ral mod library</title>
+<link rel="stylesheet" href="../editors/editors.css">
+<style>
+  .dots span { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin: 1px; background: #444; }
+  .dots span.on { background: #ff4a2e; }
+  code.sha { font-size: 11px; word-break: break-all; }
+  td { vertical-align: top; border-top: 1px solid #333; }
+</style>
+</head>
+<body>
+<p class="notice" role="note"><strong>Mods are trusted content.</strong> The engine bounds a mod's CPU,
+  memory and API, but does not isolate it yet. The sha256 proves a file is the one listed, not that
+  it is harmless. Install arrives with M5; for now: <code>sprl mod check</code>, then
+  <code>sprl mod sim-put</code> to try a mod on the sim.</p>
+<main><section>
+  <h1>Mod library</h1>
+  <p id="status">loading catalog.json...</p>
+  <table><thead><tr><th>icon</th><th>mod</th><th>api</th><th>size</th><th>licence</th><th>source</th><th>sha256 (whole .sprlmod)</th></tr></thead>
+    <tbody id="mods"></tbody></table>
+</section></main>
+<script type="module">
+import { iconBits } from "../editors/editors.mjs";
+
+const $ = (id) => document.getElementById(id);
+const cell = (tr, text, cls) => Object.assign(tr.insertCell(), { textContent: text, className: cls || "" });
+fetch("catalog.json").then((r) => r.json()).then((cat) => {
+  const mods = (cat.mods || []).filter((m) => m.kind === "mod"); // DP-08: nothing else is shown
+  $("status").textContent = `${mods.length} mods. The sha256 is of the packed .sprlmod. Repo source: ` +
+    "`sprl mod pack SOURCE -o m.sprlmod` then `sha256sum m.sprlmod` (packing is deterministic); https download: `sha256sum` the file.";
+  for (const m of mods) {
+    const tr = $("mods").insertRow();
+    const dots = tr.insertCell();
+    dots.className = "dots";
+    dots.title = `icon ${m.icon}: Track 1..4, Play 1..4`;
+    for (const on of iconBits(m.icon)) dots.appendChild(document.createElement("span")).className = on ? "on" : "";
+    cell(tr, `${m.name} ${m.version}`);
+    cell(tr, m.api);
+    cell(tr, `${m.size} B`);
+    cell(tr, m.licence);
+    const src = tr.insertCell();
+    if (/^https:\/\//.test(m.source)) Object.assign(src.appendChild(document.createElement("a")), { href: m.source, textContent: m.source, rel: "noopener" });
+    else src.textContent = m.source + " (in the sp-1ral repo)";
+    const sha = src.parentNode.insertCell().appendChild(document.createElement("code"));
+    Object.assign(sha, { className: "sha", textContent: m.sha256 });
+  }
+}, (e) => { $("status").textContent = "cannot load catalog.json: " + e; });
+</script>
+</body>
+</html>

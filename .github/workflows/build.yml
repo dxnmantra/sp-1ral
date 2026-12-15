@@ -44,6 +44,10 @@ jobs:
           sh sp-1ral/sdk/lib/sprl/debug/tests/run.sh
           # tools tests that need the sim build (skipped in "Host tests", which runs first)
           python -m unittest discover -s sp-1ral/tools/tests -p test_sprl_cmds.py
+      - name: Tutorials (run verbatim; install stays a dry run)
+        run: |
+          source .venv/bin/activate
+          bash sp-1ral/docs/tutorials/check.sh
       - name: Web installer tests
         run: node sp-1ral/tools/web/test/run.mjs
       - uses: actions/upload-artifact@v4

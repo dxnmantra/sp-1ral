@@ -1,0 +1,128 @@
+<!doctype html>
+<!-- Input mapper: keys, combos, long presses and fader ranges -> named actions -> inputs.lua
+     for a mod (D-041). SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sp-1ral input mapper</title>
+<link rel="stylesheet" href="editors.css">
+</head>
+<body>
+<header><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a></header>
+<main>
+<section>
+  <h1>Input mapper</h1>
+  <p class="muted">Each mapping calls a named action of your main.lua. The safety kit acts on Track 1 + Track 4
+    (exit) and Function held 3 s (power off) whatever a mod does, so the mapper refuses them (and Function long
+    presses over 2.5 s) to avoid actions that race those gestures. Play cannot be combined with a Track key
+    (they share one resistor ladder).</p>
+  <h2>Keys</h2>
+  <table><thead><tr><th>keys</th><th>on</th><th>ms</th><th>action</th><th></th></tr></thead><tbody id="keys"></tbody></table>
+  <button id="addkey">+ key mapping</button>
+  <h2>Faders</h2>
+  <table><thead><tr><th>fader</th><th>lo</th><th>hi</th><th>action</th><th></th></tr></thead><tbody id="faders"></tbody></table>
+  <button id="addfader">+ fader mapping</button>
+</section>
+<section>
+  <h2>Files</h2>
+  <p><button id="export">Export inputs.lua</button><button id="save">Save map</button>
+    <label>Open map <input id="open" type="file" accept=".json"></label></p>
+  <p class="muted">Put inputs.lua beside main.lua; in main.lua:<br>
+    <code>assert(load(files["inputs.lua"]))()({name = function(v) ... end})</code><br>
+    permissions: <code id="perms"></code></p>
+  <pre id="errs"></pre>
+  <h2>Sim</h2>
+  <p id="simstatus"></p>
+  <div id="simface"></div>
+  <p class="muted">"try" presses the mapping's keys on the running sim (long: for its ms).</p>
+  <pre id="simlog"></pre>
+</section>
+</main>
+<script src="../preview/preview.js"></script>
+<script type="module">
+import { KEYS, inputCheck, inputExport, inputPerms, inputWarnings } from "./editors.mjs";
+import { face, connectSim, send, download, openJson, report } from "./page.mjs";
+
+const $ = (id) => document.getElementById(id);
+const KEY = "sprl-input-map";
+let m = JSON.parse(localStorage.getItem(KEY) || "null");
+if (!m || !Array.isArray(m.keys) || !Array.isArray(m.faders)) m = { keys: [], faders: [] };
+
+const logLines = [];
+const log = (s) => { logLines.push(s); $("simlog").textContent = logLines.slice(-12).join("\n"); };
+connectSim(face($("simface")), $("simstatus"), (l) => { if ("input" in l || "err" in l) log(JSON.stringify(l)); });
+
+const el = (tag, props, parent) => parent.appendChild(Object.assign(document.createElement(tag), props));
+const field = (parent, obj, k, props, conv) => {
+  const inp = el("input", { ...props, value: obj[k] ?? "" }, parent);
+  inp.addEventListener("change", () => { obj[k] = conv(inp.value); save(); });
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Press a mapping's keys on the sim (long: for its ms), then always release what went down. */
+async function tryKeys(k) {
+  const errs = inputCheck({ keys: [k], faders: [] });
+  if (errs.length) return log("not sent: " + errs.join("; "));
+  const down = [];
+  try {
+    for (const key of k.keys) {
+      const e = await send({ key, down: true });
+      if (e) return log("refused: " + e);
+      down.push(key);
+    }
+    await sleep(k.on === "long" ? k.ms + 50 : 100);
+  } finally {
+    for (const key of down) await send({ key, down: false });
+  }
+}
+
+function render() {
+  const kb = $("keys"), fb = $("faders");
+  kb.textContent = fb.textContent = "";
+  m.keys.forEach((k, i) => {
+    const tr = kb.insertRow(), c = tr.insertCell();
+    for (const key of KEYS) {
+      const lab = el("label", {}, c);
+      const cb = el("input", { type: "checkbox", checked: k.keys.includes(key) }, lab);
+      lab.append(key.replace("track_", "T") + " ");
+      cb.addEventListener("change", () => { k.keys = KEYS.filter((x) => x === key ? cb.checked : k.keys.includes(x)); save(); });
+    }
+    const sel = el("select", {}, tr.insertCell());
+    for (const o of ["press", "release", "long"]) el("option", { value: o, textContent: o, selected: k.on === o }, sel);
+    sel.addEventListener("change", () => { k.on = sel.value; save(); });
+    field(tr.insertCell(), k, "ms", { type: "number", min: 100, max: 10000, step: 50 }, (v) => Math.round(+v || 0));
+    field(tr.insertCell(), k, "action", { type: "text" }, (v) => v.trim());
+    const b = tr.insertCell();
+    el("button", { textContent: "try", onclick: () => tryKeys(k) }, b);
+    el("button", { textContent: "−", onclick: () => { m.keys.splice(i, 1); save(true); } }, b);
+  });
+  m.faders.forEach((f, i) => {
+    const tr = fb.insertRow();
+    field(tr.insertCell(), f, "fader", { type: "number", min: 1, max: 4 }, (v) => Math.round(+v || 0));
+    field(tr.insertCell(), f, "lo", { type: "number", min: 0, max: 1, step: 0.05 }, (v) => +v || 0);
+    field(tr.insertCell(), f, "hi", { type: "number", min: 0, max: 1, step: 0.05 }, (v) => +v || 0);
+    field(tr.insertCell(), f, "action", { type: "text" }, (v) => v.trim());
+    el("button", { textContent: "−", onclick: () => { m.faders.splice(i, 1); save(true); } }, tr.insertCell());
+  });
+}
+
+function save(rerender) {
+  localStorage.setItem(KEY, JSON.stringify(m));
+  $("perms").textContent = inputPerms(m).join(", ");
+  if (report($("errs"), inputCheck(m))) $("errs").textContent = ["ok", ...inputWarnings(m).map((w) => "note: " + w)].join("\n");
+  if (rerender) render();
+}
+
+$("addkey").addEventListener("click", () => { m.keys.push({ keys: ["track_2"], on: "press", ms: 600, action: "on_track_2" }); save(true); });
+$("addfader").addEventListener("click", () => { m.faders.push({ fader: 1, lo: 0.5, hi: 1, action: "fader_high" }); save(true); });
+$("export").addEventListener("click", () => { if (report($("errs"), inputCheck(m))) download("inputs.lua", inputExport(m)); });
+$("save").addEventListener("click", () => download("input-map.json", JSON.stringify(m, null, 2) + "\n"));
+$("open").addEventListener("change", () => openJson($("open")).then((x) => {
+  if (!report($("errs"), inputCheck(x))) return;
+  m = x;
+  save(true);
+}, (e) => report($("errs"), [String(e)])));
+save(true);
+</script>
+</body>
+</html>

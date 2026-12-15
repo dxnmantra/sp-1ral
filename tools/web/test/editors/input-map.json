@@ -1,0 +1,11 @@
+{
+  "keys": [
+    {"keys": ["track_2"], "on": "press", "action": "next"},
+    {"keys": ["track_3"], "on": "release", "action": "stop"},
+    {"keys": ["play"], "on": "long", "ms": 600, "action": "reset"},
+    {"keys": ["track_2", "track_3"], "on": "press", "action": "both"}
+  ],
+  "faders": [
+    {"fader": 1, "lo": 0.5, "hi": 1, "action": "high"}
+  ]
+}

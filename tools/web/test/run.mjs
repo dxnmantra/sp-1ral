@@ -307,6 +307,86 @@ test("preview LED frame diff", () => {
   assert.ok(PV.ledOpacity(0) < PV.ledOpacity(0.01) && PV.ledOpacity(1) === 1);
 });
 
+// ---- (f) mod editors (tools/web/editors/editors.mjs): golden exports, refusals --------------------
+const ED = await import("../editors/editors.mjs");
+const GOLD = path.join(HERE, "editors");
+const gold = (f) => fs.readFileSync(path.join(GOLD, f), "utf8");
+const fixture = (f) => JSON.parse(gold(f));
+const throwsWith = (fn, re) => assert.throws(fn, (e) => re.test(e.message), String(re));
+test("editors: golden exports (leds.lua, inputs.lua, manifest.json)", () => {
+  assert.equal(ED.ledExport(fixture("led-design.json")), gold("leds.lua"));
+  assert.equal(ED.inputExport(fixture("input-map.json")), gold("inputs.lua"));
+  assert.equal(ED.manifestExport(fixture("manifest-draft.json")), gold("manifest.json"));
+  // the CLI the tutorial uses prints the same bytes
+  const cli = execFileSync("node", [path.join(HERE, "../editors/export.mjs"), "led", path.join(GOLD, "led-design.json")], { encoding: "utf8" });
+  assert.equal(cli, gold("leds.lua"));
+  // sprl mod pack accepts the exported manifest (python is the authority on §9)
+  py(`import json, sprl_mod; sprl_mod._check_manifest(json.load(open(sys.argv[1])))`, path.join(GOLD, "manifest.json"));
+});
+test("editors: LED design limits and playback", () => {
+  const d = fixture("led-design.json");
+  assert.deepEqual([0, 199, 200, 599, 600, 999, 1000].map((t) => ED.ledFrameAt(d, t)), [0, 0, 1, 2, 3, 3, 0]);
+  assert.equal(ED.ledFrameAt({ ...d, loop: false }, 1000), -1);
+  throwsWith(() => ED.ledExport({ loop: true, frames: [] }), /frames: want 1\.\.128/);
+  throwsWith(() => ED.ledExport({ loop: true, frames: [{ ms: 5, duty: [0, 0, 0, 0, 0, 0, 0, 0] }] }), /ms must be/);
+  throwsWith(() => ED.ledExport({ loop: true, frames: [{ ms: 15, duty: [0, 0, 0, 0, 0, 0, 0, 0] }] }), /steps of 10/);
+  // compact frames: one 10-byte string per frame (ms/10 big-endian, duty x 100)
+  assert.match(ED.ledExport({ loop: false, frames: [{ ms: 60000, duty: [1, 0.5, 0.01, 0, 0, 0, 0, 0.25] }] }),
+    /n = 1, frames = table\.concat\{\n  "\\x17\\x70\\x64\\x32\\x01\\x00\\x00\\x00\\x00\\x19",\n\}\}/);
+  assert.match(gold("leds.lua"), /function A\.play\(\)\n  A\.stop\(\)/); // a restart never leaks a timer
+  throwsWith(() => ED.ledExport({ loop: true, frames: [{ ms: 10, duty: [2, 0, 0, 0, 0, 0, 0, 0] }] }), /duty must be/);
+  throwsWith(() => ED.ledExport({ loop: true, frames: [{ ms: 10, duty: [0] }] }), /duty must be/);
+  const big = { loop: true, frames: Array.from({ length: 128 }, () => ({ ms: 60000, duty: Array(8).fill(0.99) })) };
+  assert.ok(ED.ledExport(big).length < 32768 - 96 - 2048, "128 frames leave room for main.lua in a mod");
+});
+test("editors: input map refuses the safety kit's gestures", () => {
+  const k = (keys, on = "press", ms) => ({ keys: [{ keys, on, ms, action: "a" }], faders: [] });
+  throwsWith(() => ED.inputExport(k(["track_1", "track_4"])), /Track 1 \+ Track 4 is the safety kit's exit/);
+  throwsWith(() => ED.inputExport(k(["track_4", "track_2", "track_1"], "long", 500)), /exit gesture/);
+  throwsWith(() => ED.inputExport(k(["fn"], "long", 3000)), /Function held 3 s powers off; .* at most 2500 ms/);
+  throwsWith(() => ED.inputExport(k(["fn"], "long", 2501)), /at most 2500 ms/);
+  assert.equal(ED.FN_LONG_MAX, ED.FN_HOLD_MS - ED.FN_MARGIN_MS);
+  assert.match(ED.inputExport(k(["fn"], "long", 2500)), /ms = 2500/);
+  throwsWith(() => ED.inputExport(k(["fn", "play"], "long", 5000)), /powers off/);
+  throwsWith(() => ED.inputExport(k(["play", "track_2"])), /one resistor ladder/);
+  assert.match(ED.inputExport(k(["play", "fn"])), /"play", "fn"/); // Function is a GPIO, not on the ladder
+  for (const bad of [["go"], 5, null, "end", "function", "a-b", "x".repeat(33)])
+    throwsWith(() => ED.inputExport({ keys: [{ keys: ["play"], on: "press", action: bad }], faders: [] }), /Lua name/);
+  throwsWith(() => ED.inputExport({ keys: [], faders: [{ fader: 1, lo: 0, hi: 1, action: ["x"] }] }), /Lua name/);
+  const many = (n) => ({ keys: Array.from({ length: n }, () => ({ keys: ["play"], on: "press", action: "a" })), faders: [] });
+  ED.inputExport(many(ED.MAPS_MAX));
+  throwsWith(() => ED.inputExport(many(ED.MAPS_MAX + 1)), /at most 16 mappings/);
+  assert.deepEqual(ED.inputWarnings({ keys: [{ keys: ["track_1"], on: "press" }, { keys: ["track_4"], on: "long" },
+    { keys: ["track_1", "track_2"], on: "press" }, { keys: ["track_2"], on: "press" }] }).map((w) => w.slice(0, 13)),
+  ["key mapping 1", "key mapping 2"]);
+  assert.match(ED.inputExport(k(["play"])), /local poll = false/); // no long/fader: no timer
+  assert.match(gold("inputs.lua"), /local poll = true/);
+  assert.match(gold("inputs.lua"), /if bound then return end/); // a second call adds no poller
+  assert.match(ED.inputExport(k(["fn"], "long", 2000)), /ms = 2000, action = "a", "fn"/);
+  assert.match(ED.inputExport(k(["track_1"])), /"track_1"/);
+  throwsWith(() => ED.inputExport(k(["rwd"])), /keys must be/); // input.on has no rwd/fwd/vol
+  throwsWith(() => ED.inputExport(k(["track_2", "track_3"], "release")), /single key/);
+  throwsWith(() => ED.inputExport({ keys: [{ keys: ["play"], on: "press", action: "os.exit" }], faders: [] }), /Lua name/);
+  throwsWith(() => ED.inputExport({ keys: [], faders: [{ fader: 5, lo: 0.6, hi: 0.2, action: "x" }] }), /fader must be 1\.\.4\n.*lo <= hi/);
+  assert.deepEqual(ED.inputPerms({ keys: [], faders: [] }), ["input"]);
+});
+test("editors: manifest checks match CONTRACTS §9", () => {
+  const m = fixture("manifest-draft.json");
+  assert.deepEqual(ED.manifestCheck(m), []);
+  for (const [bad, re] of [
+    [{ ...m, name: "x".repeat(32) }, /name: 1\.\.31/], [{ ...m, name: "é".repeat(16) }, /name/], // 32 bytes
+    [{ ...m, name: "" }, /name/], [{ ...m, version: "1".repeat(16) }, /version/], [{ ...m, author: "a\0b" }, /author/],
+    [{ ...m, api: 2 }, /api must be 1/], [{ ...m, icon: 256 }, /icon/], [{ ...m, icon: 1.5 }, /icon/],
+    [{ ...m, permissions: ["led", "led"] }, /permissions/], [{ ...m, permissions: ["net"] }, /permissions/],
+    [{ ...m, extra: 1 }, /keys must be exactly/], [{ ...m, name: "a\ud800" }, /broken characters/],
+    [{ ...m, author: "\udc00x" }, /author/]]) {
+    throwsWith(() => ED.manifestExport(bad), re);
+  }
+  assert.deepEqual(ED.iconBits(0b10000001), [true, false, false, false, false, false, false, true]);
+  assert.equal(ED.iconValue(ED.iconBits(241)), 241);
+  assert.deepEqual(ED.manifestCheck({ ...m, name: "\u{1F600}x" }), []); // a valid pair is fine
+});
+
 // ---- run -------------------------------------------------------------------------------------------
 let fail = 0;
 for (const [name, fn] of tests) {

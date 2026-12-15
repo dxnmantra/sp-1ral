@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+body { font: 14px/1.4 system-ui, sans-serif; margin: 0; background: #1b1b1d; color: #ddd; }
+header { padding: 8px 16px; background: #26262a; }
+header a { color: #9cf; margin-right: 12px; }
+main { display: flex; flex-wrap: wrap; gap: 24px; padding: 16px; }
+section { min-width: 280px; }
+h1 { font-size: 18px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 12px 0 6px; }
+.face { width: 220px; background: #2a2a2e; border-radius: 16px; }
+.led { fill: #ff4a2e; stroke: #555; cursor: default; }
+.led[role=button] { cursor: pointer; }
+.led:focus { outline: none; stroke: #fff; stroke-width: 2; }
+table { border-collapse: collapse; }
+td, th { padding: 2px 6px; text-align: left; }
+tr.sel { background: #3a3a50; }
+input[type=number] { width: 70px; }
+input[type=text] { width: 140px; }
+button { margin: 2px 4px 2px 0; }
+pre.bad { color: #ff9c8a; white-space: pre-wrap; }
+pre.good { color: #9f9; }
+.notice { background: #5a3e00; color: #ffe1a6; padding: 8px 16px; margin: 0; }
+.muted { color: #999; }

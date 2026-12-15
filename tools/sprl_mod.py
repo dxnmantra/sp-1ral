@@ -49,7 +49,7 @@ def _check_manifest(m) -> dict:
 
     def text(k, maxlen):
         v = m[k]
-        if not isinstance(v, str) or not v or "\0" in v or len(v.encode()) > maxlen:
+        if not isinstance(v, str) or not v or "\0" in v or len(v.encode(errors="surrogatepass")) > maxlen or any(0xD800 <= ord(c) < 0xE000 for c in v):
             raise ModError(f"manifest {k}: want a non-empty string of at most {maxlen} UTF-8 bytes")
     text("name", NAME_LEN - 1)
     text("version", 15)

@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# API reference for the SDK headers (sdk/include/sprl). Optional: doxygen is not installed
+# in CI and nothing checks this output (IP-29). Run from the repository root:
+#   doxygen docs/Doxyfile        -> ../build/sdk-docs/html/index.html (workspace build dir)
+# Mod (Lua) API: docs/MOD-API.md. Contracts: docs/CONTRACTS.md.
+PROJECT_NAME           = "sp-1ral SDK"
+PROJECT_BRIEF          = "SP-1 apps: safety kit, handoff, eMMC, debug"
+INPUT                  = sdk/include/sprl
+FILE_PATTERNS          = *.h
+RECURSIVE              = NO
+OUTPUT_DIRECTORY       = ../build/sdk-docs
+OPTIMIZE_OUTPUT_FOR_C  = YES
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = YES
+JAVADOC_AUTOBRIEF      = YES
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+PREDEFINED             = __packed= "BUILD_ASSERT(x,...)="
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO

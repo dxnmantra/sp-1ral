@@ -1,0 +1,5 @@
+# Byte-exact text: the catalog's sha256 of a packed mod source (docs/CONTRACTS.md §10) and the
+# editors' golden files must not depend on a checkout's line-ending settings.
+mods/** text eol=lf
+tools/web/catalog/** text eol=lf
+tools/web/test/editors/** text eol=lf

@@ -1,0 +1,77 @@
+<!doctype html>
+<!-- Mod manifest editor: manifest.json per docs/CONTRACTS.md §9, incl. the 8-LED icon (D-041).
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sp-1ral mod manifest</title>
+<link rel="stylesheet" href="editors.css">
+</head>
+<body>
+<header><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a></header>
+<main>
+<section>
+  <h1>Mod manifest</h1>
+  <p><label>name (1..31 bytes) <input id="name" type="text"></label></p>
+  <p><label>version (1..15 bytes) <input id="version" type="text"></label></p>
+  <p><label>author (1..63 bytes) <input id="author" type="text"></label></p>
+  <p>api 1</p>
+  <h2>Permissions</h2>
+  <p id="perms"></p>
+  <h2>Icon</h2>
+  <p class="muted">Click LEDs: Track 1..4 (top) = bit 0..3, Play 1..4 = bit 4..7. Value <code id="icon"></code>.
+    The engine menu marks slots on the Track LEDs; the icon is for the library page and tools.</p>
+  <div id="face"></div>
+</section>
+<section>
+  <h2>Files</h2>
+  <p><button id="export">Export manifest.json</button>
+    <label>Open manifest.json <input id="open" type="file" accept=".json"></label></p>
+  <pre id="errs"></pre>
+</section>
+</main>
+<script src="../preview/preview.js"></script>
+<script type="module">
+import { PERMS, manifestCheck, manifestExport, iconBits, iconValue } from "./editors.mjs";
+import { face, download, openJson, report } from "./page.mjs";
+
+const $ = (id) => document.getElementById(id);
+const KEY = "sprl-manifest";
+let m = JSON.parse(localStorage.getItem(KEY) || "null");
+if (!m || typeof m !== "object" || !Array.isArray(m.permissions)) m = { name: "my-mod", version: "1.0", author: "me", api: 1, icon: 1, permissions: ["led"] };
+
+const setFace = face($("face"), (i) => {
+  const b = iconBits(m.icon);
+  b[i] = !b[i];
+  m.icon = iconValue(b);
+  render();
+});
+for (const k of ["name", "version", "author"]) $(k).addEventListener("input", () => { m[k] = $(k).value; render(); });
+const boxes = PERMS.map((p) => {
+  const lab = document.createElement("label");
+  const cb = Object.assign(document.createElement("input"), { type: "checkbox" });
+  cb.addEventListener("change", () => { m.permissions = PERMS.filter((x, j) => boxes[j].checked); render(); });
+  lab.append(cb, " " + p + " ");
+  $("perms").appendChild(lab);
+  return cb;
+});
+
+function render() {
+  for (const k of ["name", "version", "author"]) if ($(k).value !== m[k]) $(k).value = m[k] ?? "";
+  PERMS.forEach((p, j) => { boxes[j].checked = m.permissions.includes(p); });
+  $("icon").textContent = `${m.icon} (0b${(m.icon | 0).toString(2).padStart(8, "0")})`;
+  setFace(iconBits(m.icon).map(Number));
+  localStorage.setItem(KEY, JSON.stringify(m));
+  report($("errs"), manifestCheck(m));
+}
+
+$("export").addEventListener("click", () => { if (report($("errs"), manifestCheck(m))) download("manifest.json", manifestExport(m)); });
+$("open").addEventListener("change", () => openJson($("open")).then((x) => {
+  if (!report($("errs"), manifestCheck(x))) return;
+  m = x;
+  render();
+}, (e) => report($("errs"), [String(e)])));
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,120 @@
+<!doctype html>
+<!-- LED designer: frames of 8 LED duties -> leds.lua for a mod (D-041).
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sp-1ral LED designer</title>
+<link rel="stylesheet" href="editors.css">
+</head>
+<body>
+<header><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a></header>
+<main>
+<section>
+  <h1>LED designer</h1>
+  <p class="muted">Click an LED to step its duty (0, ¼, ½, 1) in the selected frame, or type it below.
+    LED 1..4 = Track 1..4 (top), 5..8 = Play 1..4.</p>
+  <div id="face"></div>
+  <div id="duties"></div>
+  <p><label>Frame ms <input id="ms" type="number" min="10" max="60000" step="10"></label>
+    <label><input id="loop" type="checkbox"> loop</label></p>
+  <p><button id="add">+ frame</button><button id="del">− frame</button>
+    <button id="play">Play</button><button id="stop">Stop</button></p>
+  <table><thead><tr><th>#</th><th>ms</th><th>duties</th></tr></thead><tbody id="frames"></tbody></table>
+</section>
+<section>
+  <h2>Files</h2>
+  <p><button id="export">Export leds.lua</button><button id="save">Save design</button>
+    <label>Open design <input id="open" type="file" accept=".json"></label></p>
+  <p class="muted">Put leds.lua beside main.lua in the mod directory; in main.lua:<br>
+    <code>assert(load(files["leds.lua"]))().play()</code> (permission <code>led</code>).</p>
+  <pre id="errs"></pre>
+  <h2>Sim</h2>
+  <p id="simstatus"></p>
+  <div id="simface"></div>
+</section>
+</main>
+<script src="../preview/preview.js"></script>
+<script type="module">
+import { ledCheck, ledExport, ledFrameAt } from "./editors.mjs";
+import { face, connectSim, download, openJson, report } from "./page.mjs";
+
+const $ = (id) => document.getElementById(id);
+const KEY = "sprl-led-design";
+const STEPS = [0, 0.25, 0.5, 1];
+const blank = () => ({ ms: 250, duty: [0, 0, 0, 0, 0, 0, 0, 0] });
+let d = JSON.parse(localStorage.getItem(KEY) || "null");
+if (ledCheck(d).length) d = { loop: true, frames: [blank()] };
+let sel = 0, timer = null;
+
+const setFace = face($("face"), (i) => {
+  const f = d.frames[sel];
+  f.duty[i] = STEPS[(STEPS.indexOf(f.duty[i]) + 1) % STEPS.length] ?? 0;
+  render();
+});
+connectSim(face($("simface")), $("simstatus"));
+
+const duties = [];
+for (let i = 0; i < 8; i++) {
+  const inp = Object.assign(document.createElement("input"), { type: "number", min: 0, max: 1, step: 0.05, title: "LED " + (i + 1) });
+  inp.addEventListener("change", () => { d.frames[sel].duty[i] = Math.min(1, Math.max(0, +inp.value || 0)); render(); });
+  duties.push(inp);
+  $("duties").appendChild(inp);
+}
+
+function render() {
+  const f = d.frames[sel];
+  setFace(f.duty);
+  duties.forEach((inp, i) => { inp.value = f.duty[i]; });
+  $("ms").value = f.ms;
+  $("loop").checked = d.loop;
+  const body = $("frames");
+  body.textContent = "";
+  d.frames.forEach((fr, i) => {
+    const tr = body.insertRow();
+    tr.className = i === sel ? "sel" : "";
+    for (const v of [i + 1, fr.ms, fr.duty.join(" ")]) tr.insertCell().textContent = v;
+    tr.addEventListener("click", () => { sel = i; render(); });
+  });
+  localStorage.setItem(KEY, JSON.stringify(d));
+  report($("errs"), ledCheck(d));
+}
+
+$("ms").addEventListener("change", () => { d.frames[sel].ms = Math.round(+$("ms").value || 0); render(); });
+$("loop").addEventListener("change", () => { d.loop = $("loop").checked; render(); });
+$("add").addEventListener("click", () => {
+  d.frames.splice(sel + 1, 0, structuredClone(d.frames[sel]));
+  sel++;
+  render();
+});
+$("del").addEventListener("click", () => {
+  if (d.frames.length > 1) d.frames.splice(sel, 1);
+  sel = Math.min(sel, d.frames.length - 1);
+  render();
+});
+$("play").addEventListener("click", () => {
+  if (timer || ledCheck(d).length) return;
+  const t0 = performance.now();
+  const tick = () => {
+    const i = ledFrameAt(d, performance.now() - t0);
+    if (i < 0) return $("stop").click();
+    setFace(d.frames[i].duty);
+    timer = requestAnimationFrame(tick);
+  };
+  tick();
+});
+$("stop").addEventListener("click", () => { cancelAnimationFrame(timer); timer = null; render(); });
+$("export").addEventListener("click", () => {
+  if (report($("errs"), ledCheck(d))) download("leds.lua", ledExport(d));
+});
+$("save").addEventListener("click", () => download("led-design.json", JSON.stringify(d, null, 2) + "\n"));
+$("open").addEventListener("change", () => openJson($("open")).then((x) => {
+  if (!report($("errs"), ledCheck(x))) return;
+  d = x;
+  sel = 0;
+  render();
+}, (e) => report($("errs"), [String(e)])));
+render();
+</script>
+</body>
+</html>

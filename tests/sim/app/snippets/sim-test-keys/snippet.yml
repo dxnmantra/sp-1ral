@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+name: sim-test-keys
+description: Test only. Decode the transport ladder too, so every bridge key can be checked.
+append:
+  EXTRA_DTC_OVERLAY_FILE: sim-test-keys.overlay

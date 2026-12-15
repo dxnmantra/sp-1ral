@@ -22,3 +22,9 @@ config STEM_PLAYER_CHARGER_BQ24232
 	depends on DT_HAS_TI_BQ24232_ENABLED
 	depends on CHARGER
 	select GPIO
+
+config SPRL_PWM_SIM
+	bool "sp1-sim PWM model (sprl,pwm-sim)"
+	default y
+	depends on DT_HAS_SPRL_PWM_SIM_ENABLED
+	depends on PWM

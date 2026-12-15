@@ -14,11 +14,8 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/logging/log_ctrl.h>
 #include <zephyr/pm/device.h>
-#include <zephyr/sys/poweroff.h>
-#include <zephyr/sys/reboot.h>
-#include <hal/nrf_power.h>
-#include <hal/nrf_wdt.h>
 #include <sprl/sprl.h>
+#include "hw.h"
 
 LOG_MODULE_REGISTER(sprl, CONFIG_SPRL_LOG_LEVEL);
 
@@ -56,16 +53,7 @@ uint32_t sprl_reset_reason(void)
 
 void sprl_wdt_feed(void)
 {
-	if (!nrf_wdt_started_check(NRF_WDT)) {
-		return;
-	}
-	for (int i = 0; i < NRF_WDT_CHANNEL_NUMBER; i++) {
-		nrf_wdt_rr_register_t rr = (nrf_wdt_rr_register_t)i;
-
-		if (nrf_wdt_reload_request_enable_check(NRF_WDT, rr)) {
-			nrf_wdt_reload_request_set(NRF_WDT, rr);
-		}
-	}
+	z_sprl_hw_wdt_feed();
 }
 
 /* While an exit/poweroff hook runs, the timer feeds only until hook_end (32-bit ms
@@ -114,8 +102,7 @@ void z_sprl_run_hook(void (*hook)(void))
 
 static int safety_early_init(void)
 {
-	reset_reason = nrf_power_resetreas_get(NRF_POWER);
-	nrf_power_resetreas_clear(NRF_POWER, reset_reason);
+	reset_reason = z_sprl_hw_resetreas_take();
 	sprl_wdt_feed();
 	return 0;
 }
@@ -140,8 +127,7 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 	LOG_ERR("fatal error %u -> reboot", reason);
 	/* Tell the launcher: menu, not a relaunch (D-011). A standalone build ignores it. */
 	sprl_gpregret2_set(SPRL_GPREGRET2_FAULT);
-	nrf_power_resetreas_clear(NRF_POWER, UINT32_MAX);
-	sys_reboot(SYS_REBOOT_COLD);
+	z_sprl_hw_reboot(Z_SPRL_HW_FAULT);
 }
 
 /* ---- power-off ---- */
@@ -213,8 +199,7 @@ FUNC_NORETURN void sprl_poweroff(void)
 	 * USB attach also wakes [guide].
 	 */
 	(void)gpio_pin_interrupt_configure_dt(&fn_btn, GPIO_INT_LEVEL_ACTIVE);
-	nrf_power_resetreas_clear(NRF_POWER, UINT32_MAX);
-	sys_poweroff();
+	z_sprl_hw_poweroff();
 }
 
 /* ---- end thread (R3-01/R3-10) ----

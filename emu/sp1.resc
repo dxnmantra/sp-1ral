@@ -1,0 +1,26 @@
+:name: sp1
+:description: sp-1ral launcher image at 0x20000 behind a 2-word vector stub, GDB on :3333.
+# Set $elf and $stub with -e before including this script (see emu/README.md).
+
+using sysbus
+mach create "sp1"
+machine LoadPlatformDescription $ORIGIN/sp1.repl
+
+macro reset
+"""
+    sysbus LoadBinary $stub 0x0
+    sysbus LoadELF $elf false
+    cpu VectorTableOffset 0x0
+"""
+runMacro $reset
+
+# What the launcher touches early. Modelled: GPIO, CLOCK (also POWER's base), WDT, RTC.
+# The rest are not in the platform: their accesses log as "non existing peripheral" warnings.
+sysbus LogPeripheralAccess gpio0 true
+sysbus LogPeripheralAccess gpio1 true
+sysbus LogPeripheralAccess gpiote true
+sysbus LogPeripheralAccess clock true
+sysbus LogPeripheralAccess wdt true
+
+# true = GDB's continue starts the emulation (no `start` needed).
+machine StartGdbServer 3333 true

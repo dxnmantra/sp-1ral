@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+description: |
+  sp-1ral sim bridge (docs/CONTRACTS.md §7). Present only in the sp1-sim snippet;
+  its presence sets CONFIG_SPRL_SIM.
+
+compatible: "sprl,sim-bridge"
+
+include: base.yaml

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+description: |
+  sp1-sim PWM model: 4 channels, 16 MHz clock like the nRF52840 PWM. Keeps the duty of
+  each channel and reports changes to the sim bridge (docs/CONTRACTS.md §7).
+
+compatible: "sprl,pwm-sim"
+
+include: [pwm-controller.yaml, base.yaml]
+
+properties:
+  "#pwm-cells":
+    const: 3
+
+pwm-cells:
+  - channel
+  - period
+  - flags

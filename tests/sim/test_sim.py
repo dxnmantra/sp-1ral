@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: Apache-2.0
+"""WP1 sim checks (docs/SDK-IMPL-PLAN.md WP1). Run via tests/sim/run.sh, which builds
+the executables first. All timing asserts use the bridge's sim time "t" (ms)."""
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+sys.path.insert(0, os.path.dirname(__file__))
+from simlib import Sim, EXIT_EXIT, EXIT_FAULT, EXIT_POWEROFF, EXIT_WDT  # noqa: E402
+
+WS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+BUILD = os.environ.get("SPRL_SIM_BUILD", os.path.join(WS, "build", "sim"))
+TEMPLATE = BUILD + "-template/zephyr/zephyr.exe"
+TESTAPP = BUILD + "-test/zephyr/zephyr.exe"
+TICK = 10  # ms, CONFIG_SYS_CLOCK_TICKS_PER_SEC=100 on native_sim
+
+KEYS = {"track_1": 2, "track_2": 3, "track_3": 4, "track_4": 5, "play": 207,
+        "rwd": 158, "fwd": 208, "vol_down": 114, "vol_up": 115, "fn": 139}
+LIB_START = 7602176
+WIN_FIRST, WIN_COUNT = LIB_START + 2048, 32 * 2048
+
+
+def handoff(s):
+    with open(os.path.join(s.sim_dir, "handoff.bin"), "rb") as f:
+        return f.read()
+
+
+def kconfig(exe, name):
+    with open(os.path.join(os.path.dirname(exe), ".config")) as f:
+        for line in f:
+            if line.startswith(name + "="):
+                return int(line.split("=", 1)[1])
+    raise KeyError(name)
+
+
+class SimTest(unittest.TestCase):
+    def sim(self, exe, args=(), script=(), seed=None):
+        d = tempfile.mkdtemp(prefix="sprl-sim-")  # short path: socket limit is 100 B
+        self.addCleanup(shutil.rmtree, d, True)
+        if seed:
+            with open(os.path.join(d, "handoff.bin"), "wb") as f:
+                f.write(seed)
+        s = Sim(exe, d, args).start(script)
+        self.addCleanup(s.stop)
+        return s
+
+    def test_template_blink(self):
+        """play_1: on 100 ms / off 900 ms, +-1 tick."""
+        s = self.sim(TEMPLATE)
+        self.assertIsNotNone(s.wait(lambda e: e.get("t", 0) > 5000, 6000))
+        led = [(e["t"], e["pulse"] > 0) for e in s.events if e.get("led") == "play_1"]
+        self.assertGreaterEqual(len(led), 8)
+        for (t0, on), (t1, _) in zip(led, led[1:]):
+            want = 100 if on else 900
+            self.assertLessEqual(abs((t1 - t0) - want), TICK, led)
+
+    def test_exit_gesture(self):
+        """Track1+Track4 shorter than the hold: nothing. Held for the hold: exit 10 after
+        release; handoff.bin has GPREGRET2 = OPEN_MENU and a valid RAM block, request
+        OPEN_MENU (CONTRACTS §2)."""
+        hold = kconfig(TEMPLATE, "CONFIG_SPRL_EXIT_HOLD_MS")
+        both = lambda at, down: [{"at": at, "key": k, "down": down} for k in ("track_1", "track_4")]
+        s = self.sim(TEMPLATE, script=both(1000, True) + both(1000 + hold - 300, False)
+                     + both(3000, True) + both(3000 + hold + 300, False))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        ex = [e for e in s.events if "exit" in e]
+        self.assertEqual(ex[0]["exit"], EXIT_EXIT)
+        self.assertGreaterEqual(ex[0]["t"], 3000 + hold + 300)
+        b = handoff(s)
+        self.assertEqual(b[256], 0x5A)
+        magic, abi, size, request = struct.unpack_from("<IHHI", b)
+        self.assertEqual((magic, abi, size, request), (0x4C525053, 1, 64, 1))
+        self.assertEqual(struct.unpack_from("<I", b, 60)[0], zlib.crc32(b[:60]))
+
+    def test_wdt(self):
+        """Feeds after 2000 ms ignored -> exit 12 one WDT period after the kit's last
+        real feed (bridge "wdt" lines), +-1 tick."""
+        s = self.sim(TEMPLATE, ["--sprl-stop-feed-at=2000"])
+        self.assertEqual(s.exit_code(), EXIT_WDT)
+        feeds = [e["t"] for e in s.events if "wdt" in e]
+        t = [e["t"] for e in s.events if e.get("exit") == EXIT_WDT][0]
+        self.assertTrue(len(feeds) >= 2 and 1000 < feeds[-1] <= 2000, feeds)  # 1 s cadence
+        self.assertTrue(5000 <= t - feeds[-1] <= 5000 + TICK, (feeds, t))
+
+    def test_poweroff(self):
+        """A 1 s Function press does nothing; held 3 s -> INPUT_KEY_POWER, and exit 11 only
+        after release. The RAM block is lost over power-off, GPREGRET2 is kept."""
+        seed = bytes(i % 255 + 1 for i in range(256)) + b"\x77"
+        s = self.sim(TEMPLATE, seed=seed, script=[
+            {"at": 500, "key": "fn", "down": True}, {"at": 1500, "key": "fn", "down": False},
+            {"at": 2000, "key": "fn", "down": True}, {"at": 5500, "key": "fn", "down": False}])
+        self.assertEqual(s.exit_code(), EXIT_POWEROFF)
+        menu = [e["t"] for e in s.events if e.get("input") == 139 and e["v"] == 1]
+        power = [e["t"] for e in s.events if e.get("input") == 116 and e["v"] == 1]
+        self.assertEqual(len(menu), 2, s.events)
+        self.assertEqual(len(power), 1, s.events)
+        self.assertTrue(3000 <= power[0] - menu[1] <= 3000 + TICK, (menu, power))
+        self.assertGreaterEqual([e["t"] for e in s.events if "exit" in e][0], 5500)
+        b = handoff(s)
+        self.assertEqual(b[:256], bytes(256))
+        self.assertEqual(b[256], 0x77)
+
+    def test_oops(self):
+        """k_oops() -> exit 13 and GPREGRET2 = FAULT (0x5D) for the launcher (D-011)."""
+        s = self.sim(TESTAPP, ["-testargs", "oops"])
+        self.assertEqual(s.exit_code(), EXIT_FAULT)
+        self.assertEqual(handoff(s)[256], 0x5D)
+
+    def test_resetreas(self):
+        """sprl_reset_reason() = --sprl-resetreas, default 0x4 (SREQ)."""
+        for args, rr, code in (([], "4", EXIT_EXIT), (["--sprl-resetreas=0x2"], "2", EXIT_EXIT),
+                               (["--sprl-resetreas=0x2"], "4", EXIT_FAULT)):
+            s = self.sim(TESTAPP, args + ["-testargs", "rr=" + rr])
+            self.assertEqual(s.exit_code(), code, args)
+
+    def test_bad_options(self):
+        """Empty, negative, overflowing or unknown option values: refused before the sim
+        dir is created."""
+        for opt in ("--sprl-resetreas=", "--sprl-resetreas=0x100000000", "--sprl-resetreas=zz",
+                    "--sprl-stop-feed-at=", "--sprl-stop-feed-at=-5",
+                    "--sprl-stop-feed-at=99999999999999999999", "--sprl-wdt=maybe"):
+            d = tempfile.mkdtemp(prefix="sprl-sim-")
+            self.addCleanup(shutil.rmtree, d, True)
+            r = subprocess.run([TEMPLATE, "--no-rt", "--sprl-dir=" + d + "/x", opt],
+                               capture_output=True, timeout=30)
+            self.assertNotEqual(r.returncode, 0, opt)
+            self.assertIn(opt.split("=")[0].encode(), r.stdout + r.stderr, opt)
+            self.assertFalse(os.path.exists(d + "/x"), opt)
+
+    def test_emmc_window(self):
+        """Writes outside the window are refused; only the in-window block changes."""
+        s = self.sim(TESTAPP, ["-testargs", "emmc"])
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        img = os.path.join(s.sim_dir, "emmc.img")
+        self.assertEqual(os.path.getsize(img), 7733248 * 512)
+        with open(img, "rb") as f:
+            def blk(n):
+                f.seek(n * 512)
+                return f.read(512)
+            self.assertEqual(blk(WIN_FIRST), b"\xa5" * 512)
+            for n in (0, WIN_FIRST - 1, WIN_FIRST + WIN_COUNT - 1, WIN_FIRST + WIN_COUNT):
+                self.assertEqual(blk(n), bytes(512), n)
+
+    def test_keys(self):
+        """Every bridge key, and T1+T4, decodes to its input code; play+T1 is refused."""
+        script, at = [], 500
+        for k in KEYS:
+            script += [{"at": at, "key": k, "down": True}, {"at": at + 200, "key": k, "down": False}]
+            at += 500
+        combo_at = at
+        script += [{"at": at, "key": "track_1", "down": True}, {"at": at, "key": "track_4", "down": True},
+                   {"at": at + 200, "key": "track_1", "down": False},
+                   {"at": at + 200, "key": "track_4", "down": False},
+                   {"at": at + 500, "key": "play", "down": True},
+                   {"at": at + 500, "key": "track_1", "down": True}]
+        s = self.sim(TESTAPP, script=script)
+        self.assertIsNotNone(s.wait(lambda e: e.get("err") == "combo", at + 1000))
+        ins = [(e["t"], e["input"], e["v"]) for e in s.events if "input" in e]
+        at = 500
+        for k, code in KEYS.items():
+            got = [(v, t) for t, c, v in ins if c == code and at <= t < at + 500]
+            self.assertEqual([v for v, _ in got], [1, 0], (k, ins))
+            at += 500
+        both = {c for t, c, v in ins if v == 1 and combo_at <= t < combo_at + 200}
+        self.assertEqual(both, {KEYS["track_1"], KEYS["track_4"]}, ins)
+        err = [e for e in s.events if e.get("err")]
+        self.assertEqual(err, [{"t": err[0]["t"], "err": "combo", "keys": ["track_1", "play"]}])
+
+    def test_socket_path_limit(self):
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        long_dir = os.path.join(d, "x" * (101 - len(d)))
+        r = subprocess.run([TEMPLATE, "--no-rt", "--sprl-dir=" + long_dir], capture_output=True,
+                           timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(b"over 100 bytes", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(long_dir))
+
+    def test_long_line(self):
+        """An over-long line is refused whole: its tail is not run as a command."""
+        pad = "x" * 600
+        s = self.sim(TESTAPP, script=[{"pad": pad, "key": "fn", "down": True},
+                                      {"at": 300, "key": "track_2", "down": True}])
+        self.assertIsNotNone(s.wait(lambda e: e.get("input") == 3, 1000))
+        self.assertEqual([e["err"] for e in s.events if "err" in e], ["long"])
+        self.assertFalse([e for e in s.events if e.get("input") == 139])
+
+
+if __name__ == "__main__":
+    unittest.main()

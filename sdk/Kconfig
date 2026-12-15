@@ -3,10 +3,18 @@
 
 rsource "drivers/Kconfig"
 
+DT_COMPAT_SPRL_SIM_BRIDGE := sprl,sim-bridge
+
+config SPRL_SIM
+	def_bool $(dt_compat_enabled,$(DT_COMPAT_SPRL_SIM_BRIDGE))
+	help
+	  Set by the sp1-sim snippet (native_sim/native/64): the SDK runs on
+	  the simulator backend (sdk/lib/sprl/sim, CONTRACTS.md §7).
+
 menuconfig SPRL
 	bool "sp-1ral SDK library (handoff, safety kit)"
-	default y if BOARD_SP1
-	depends on SOC_NRF52840
+	default y if BOARD_SP1 || SPRL_SIM
+	depends on SOC_NRF52840 || SPRL_SIM
 	select CRC
 	select REBOOT
 	help
@@ -19,7 +27,7 @@ config SPRL_SAFETY
 	bool "Safety kit"
 	default y
 	select GPIO
-	select POWEROFF
+	select POWEROFF if HAS_POWEROFF
 	select INPUT
 	imply PM_DEVICE
 	help

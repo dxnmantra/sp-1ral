@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+description: |
+  sp1-sim stand-in for an SP-1 part with no sim model (codecs, eMMC, charger).
+  No driver; it only carries the part's GPIO properties for the safety kit.
+
+compatible: "sprl,sim-stub"
+
+include: base.yaml
+
+properties:
+  reset-gpios:
+    type: phandle-array
+  supply-gpios:
+    type: phandle-array
+  pgood-gpios:
+    type: phandle-array
+  chg-gpios:
+    type: phandle-array
+  ce-gpios:
+    type: phandle-array
+  iset-override-gpios:
+    type: phandle-array

@@ -345,7 +345,88 @@ the device mid-response) and honours the per-command timeouts above.
 
 ## 7. Sim bridge (native_sim, snippet `sp1-sim`)
 
-To be written by WP1 (`docs/SDK-IMPL-PLAN.md`).
+Build any SDK app with `-b native_sim/native/64 -S sp1-sim`. The snippet gives the sp1
+devicetree labels on Zephyr emulators (gpio-emul, adc-emul) plus the `sprl,pwm-sim` LED model,
+and adds the node `sprl,sim-bridge`, which sets `CONFIG_SPRL_SIM`. Code:
+`sdk/lib/sprl/sim/` (host side in `sprl_sim_bottom.c`). Proto version 1 (D-036).
+
+**Options** (of `zephyr.exe`, next to native_sim's own `--no-rt`, `--stop_at=<s>`, `-testargs`):
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--sprl-dir=<path>` | `$SPRL_SIM_DIR`, else `./sprl-sim` | sim dir, created if missing |
+| `--sprl-resetreas=<hex>` | `0x4` (SREQ) | what `sprl_reset_reason()` returns |
+| `--sprl-wdt=on\|off` | `on` | the TE bootloader's watchdog runs: 5000 ms without a feed = exit 12 |
+| `--sprl-stop-feed-at=<ms>` | none | test hook: feeds after that sim time are ignored, so exit 12 comes 5000 ms after the firmware's last feed up to then |
+| `--sprl-wait` | off | boot only once a client has connected and sent its first line |
+
+Numbers must be non-empty, whole, non-negative and in range (`--sprl-resetreas` ≤ 0xFFFFFFFF);
+a bad value exits non-zero with a message before the sim dir is touched. The socket path
+length is checked before anything is created.
+Tests and CI run with `--no-rt` (the default is real-time pacing) and time everything by `t`.
+
+**Sim dir files:**
+- `handoff.bin`, 257 B: bytes 0-255 = the §2b RAM block (struct at offset 0), byte 256 =
+  GPREGRET2. Read at start; written at exit only if it was read (a refused start leaves it
+  alone). GPREGRET2 always carries over (retained register). The RAM block carries over only
+  the soft resets, exit 10 (`sprl_exit()`) and 13 (fault reboot); exits 0, 11 and 12 write
+  bytes 0-255 as zeros (power-off loses RAM; after a WDT reset it is not counted on, §2b).
+- `emmc.img`: sparse, 7,733,248 × 512 B (§4 SEC_COUNT, so lib_start = 7,602,176), resized to
+  that if it differs. `sprl/emmc.h` works on it; the write window is enforced as in `emmc.c`
+  (D-020): no window = every write refused, outside it = `-EPERM`, nothing written.
+- `bridge.sock`: the bridge, a Unix stream socket. Path over 100 bytes: the sim refuses to
+  start. Removed at exit.
+
+**Exit codes:** 0 clean (`--stop_at`), 10 EXIT (`sprl_exit()`), 11 POWEROFF (`sprl_poweroff()`),
+12 WDT, 13 FAULT (kernel fatal error, e.g. `k_oops()`, a failed `__ASSERT`). A runner counts a
+signal (SIGSEGV, SIGBUS, ...) as FAULT too. Before 10-13 the bridge sends `{"t":..,"exit":<code>}`.
+There is no sim reboot: the runner starts the executable again (`handoff.bin` carries the
+state; pass `--sprl-resetreas`).
+Limits: only kernel-detected faults reach 13; no stack guard (posix has no MPU); a thread
+that spins without sleeping stops sim time; `SPRL_HANDOFF` (fixed address) is not mapped, use
+`sprl_handoff_read()`; a direct `sys_reboot()` hangs (posix stub), use `sprl_exit()`.
+
+**Protocol:** JSON, one object per line, `\n`-terminated. One client at a time: a new
+connection replaces the old one, and the old one's unfinished line is dropped. On connect the
+sim sends `{"hello":"sprl-sim","proto":1}`. Every other sim line has `"t"` = `k_uptime_get()`,
+sim ms. The sim never waits for the client: a client that stops reading until the socket
+buffer is full is disconnected (warning on stderr) and the sim runs on.
+
+Inputs (client to sim). Any input may carry `"at":<sim ms>`: it is applied at the first bridge
+poll (once per kernel tick, 10 ms) with uptime ≥ `at`. Each poll first applies the waiting
+lines now due, then reads new lines; so due lines go in arrival order. No `at`, or `at`
+passed: applied when read. At most 32 lines wait, each under 120 B. A line over 511 B gets
+one `long` error and is discarded up to its `\n`.
+
+| Line | Effect |
+|---|---|
+| `{"key":K,"down":true\|false}` | K = `track_1`..`track_4`, `play`, `rwd`, `fwd`, `vol_down`, `vol_up`, `fn` |
+| `{"fader":1..4,"v":0..1}` | raw `round(v*4080)` on ADC ch 3, 6, 2, 7 (`zephyr,user` fader1..4) |
+| `{"batt_mv":mV}` | ch 4 at that pin voltage, 0..3300 (the divider is not modelled) |
+| `{}` | no-op (e.g. the first line after `--sprl-wait`) |
+
+Ladder keys: ch 0 (`adc_keys_track`: tracks + play) and ch 1 (`adc_keys_transport`). For the
+keys held on a channel the bridge takes the threshold listed in the `press-thresholds-mv` of
+exactly those keys (first match in key order, then list order); all up = 0 mV. T1+T4 = 1178 mV.
+No such threshold: reply `{"t":..,"err":"combo","keys":[...]}` and the change is not applied.
+The level is written with `adc_emul_const_raw_value_set(raw = ceil(mv*4096/3300))`, which
+`adc_raw_to_millivolts()` (gain 1/4, VDD/4 = 825 mV, 12 bit) turns back into exactly `mv`.
+`adc_keys_transport` is disabled on sp1 and in the snippet, so rwd/fwd/vol keys set the level
+but give no key events unless the app enables the node.
+`fn` = `gpio_emul_input_set(gpio0, 27, down ? 0 : 1)` (active low); while held it stays low
+even when the firmware reconfigures the pin with its pull-up.
+
+Outputs (sim to client):
+
+| Line | When |
+|---|---|
+| `{"t":..,"led":L,"pulse":P,"period":N}` | an LED's PWM changes; L = `play_1`..`play_4`, `track_1`..`track_4`; 16 MHz cycles, duty = P/N |
+| `{"t":..,"input":C,"v":0\|1}` | the firmware's input subsystem reports key C (`INPUT_KEY_*`) |
+| `{"t":..,"wdt":1}` | a watchdog feed that counts (`--sprl-wdt=on`, not after `--sprl-stop-feed-at`); the first, at boot, is the bootloader starting it |
+| `{"t":..,"exit":code}` | just before exit 10-13 |
+| `{"t":..,"err":E}` | E = `bad` (unparsed), `key` (unknown key), `combo`, `full` (32 waiting), `long` (line over 511 B) |
+
+Host harness: `tests/sim/simlib.py` (stdlib); checks: `tests/sim/run.sh`.
 
 ## 8. Crash dump
 

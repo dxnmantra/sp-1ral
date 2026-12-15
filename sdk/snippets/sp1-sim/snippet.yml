@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+name: sp1-sim
+description: |
+  The SP-1 on native_sim/native/64: same devicetree labels as board sp1, emulated
+  GPIO/ADC/PWM, the sp-1ral sim backend and bridge (docs/CONTRACTS.md §7).
+  Build: -b native_sim/native/64 -S sp1-sim. Nothing here touches a device.
+boards:
+  native_sim/native/64:
+    append:
+      EXTRA_DTC_OVERLAY_FILE: sp1-sim.overlay
+      EXTRA_CONF_FILE: sp1-sim.conf

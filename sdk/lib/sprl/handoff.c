@@ -2,16 +2,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <string.h>
-#include <zephyr/devicetree.h>
 #include <zephyr/sys/crc.h>
-#include <zephyr/sys/reboot.h>
-#include <hal/nrf_power.h>
 #include <sprl/sprl.h>
-
-/* CONTRACTS §2: nothing may link over the handoff block. */
-BUILD_ASSERT(DT_REG_ADDR(DT_CHOSEN(zephyr_sram)) + DT_REG_SIZE(DT_CHOSEN(zephyr_sram)) <=
-		     SPRL_HANDOFF_ADDR,
-	     "zephyr,sram overlaps the handoff block; shrink sram0 to 0x3FF00");
+#include "hw.h"
 
 uint32_t sprl_handoff_crc(const struct sprl_handoff *h)
 {
@@ -26,7 +19,7 @@ bool sprl_handoff_valid(const struct sprl_handoff *h)
 
 bool sprl_handoff_read(struct sprl_handoff *out)
 {
-	memcpy(out, (const void *)SPRL_HANDOFF, sizeof(*out));
+	memcpy(out, (const void *)z_sprl_hw_handoff(), sizeof(*out));
 	if (sprl_handoff_valid(out)) {
 		return true;
 	}
@@ -41,7 +34,7 @@ void sprl_handoff_write(struct sprl_handoff *in)
 	in->abi = SPRL_ABI;
 	in->size = sizeof(*in);
 	in->crc32 = sprl_handoff_crc(in);
-	memcpy((void *)SPRL_HANDOFF, in, sizeof(*in));
+	memcpy((void *)z_sprl_hw_handoff(), in, sizeof(*in));
 }
 
 #ifdef CONFIG_SPRL_SAFETY
@@ -67,16 +60,15 @@ FUNC_NORETURN void sprl_exit(void)
 	sprl_handoff_write(&h);
 	/* D-006: GPREGRET2 is the primary channel (the RAM block is best effort). */
 	sprl_gpregret2_set(SPRL_GPREGRET2_OPEN_MENU);
-	nrf_power_resetreas_clear(NRF_POWER, UINT32_MAX);
-	sys_reboot(SYS_REBOOT_COLD);
+	z_sprl_hw_reboot(Z_SPRL_HW_EXIT);
 }
 
 uint8_t sprl_gpregret2_get(void)
 {
-	return (uint8_t)nrf_power_gpregret_get(NRF_POWER, 1);
+	return z_sprl_hw_gpregret2_get();
 }
 
 void sprl_gpregret2_set(uint8_t val)
 {
-	nrf_power_gpregret_set(NRF_POWER, 1, val); /* index 1 = GPREGRET2 */
+	z_sprl_hw_gpregret2_set(val);
 }

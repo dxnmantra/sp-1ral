@@ -91,6 +91,17 @@ firmware utility at solderless.engineering, or `tools/te_flash.py` as an unteste
 them into the library yet (ROADMAP M3/M5). See [tools/README.md](tools/README.md) and each
 `apps/*/README.md`.
 
+### Run on the host (virtual SP-1)
+
+```sh
+sprl build -b native_sim/native/64 -S sp1-sim -d build/template-sim sp-1ral/apps/template
+build/template-sim/zephyr/zephyr.exe --no-rt     # LEDs/keys over the bridge, CONTRACTS §7
+```
+
+A model, not the hardware: no timing, power, codec or real eMMC behaviour. The test harness is
+`tests/sim/simlib.py` (`sh tests/sim/run.sh`). Full-chip emulation of the launcher (Renode):
+`scripts/setup.sh --emu`, then `emu/gate.sh` (see `emu/README.md`).
+
 New device? [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md): launcher + first app as one bundle, flashed in one go (untested on hardware).
 
 Tests: `bash launcher/tests/run.sh` and `../.venv/bin/python -m unittest discover tools/tests`.

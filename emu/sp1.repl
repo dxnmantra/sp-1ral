@@ -1,0 +1,10 @@
+// SP-1 on Renode's stock nRF52840 (platforms/cpus/nrf52840.repl in the release).
+using "platforms/cpus/nrf52840.repl"
+
+// Replaces the stock init: same tags, without `ApplySVD @https://...` (no download at run time).
+sysbus:
+    init:
+        Tag <0x10000000, 0x10000FFF> "FICR"
+        Tag <0x100000a0, 0x100000a3> "DEVICEADDRTYPE" 0x1
+        Tag <0x100000a4, 0x100000a7> "DEVICEADDR[0]" 0xAABBCCDD
+        Tag <0x10001200, 0x10001203> "PSELRESET"

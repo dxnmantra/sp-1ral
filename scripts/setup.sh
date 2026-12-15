@@ -10,6 +10,18 @@ SDK_URL="https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v$SDK_VE
 # Reference library pinned so the JS cross-check (tools/tests) doesn't move with upstream.
 REF_URL=https://github.com/marcabisamra/SP-1-knowledgebase-skill
 REF_REV=a32d36f026ec590c7505d9d889e197e4994495e4
+# --emu: Renode for the full-chip emulator (emu/, D-038). Linux x86_64 portable build.
+RENODE_VERSION=1.17.1
+RENODE_URL=https://github.com/renode/renode/releases/download/v${RENODE_VERSION}/renode-${RENODE_VERSION}.linux-portable.tar.gz
+RENODE_SHA256=ac94177678f0ad8f76f0a95bb1b8ad666b448d9a71545b1a06c80b3a847f8d9c
+EMU=0
+case "${1:-}" in
+  "") ;;
+  --emu)
+    EMU=1
+    [ "$(uname -m)" = x86_64 ] || { echo "error: --emu: the pinned Renode build is x86_64 only" >&2; exit 1; } ;;
+  *) echo "usage: $0 [--emu]" >&2; exit 2 ;;
+esac
 
 # Prerequisites up front (the SDK's own setup.sh needs wget; tar -xJ needs xz).
 missing=""
@@ -65,6 +77,16 @@ if [ -z "${SKIP_REF:-}" ] && [ ! -e "$REF" ]; then
   git init -q "$REF"
   git -C "$REF" fetch -q --depth 1 "$REF_URL" "$REF_REV"
   git -C "$REF" checkout -q FETCH_HEAD
+fi
+
+RENODE_DIR="$TOP/tools/renode"
+if [ "$EMU" = 1 ] && [ ! -x "$RENODE_DIR/renode_${RENODE_VERSION}-portable/renode" ]; then
+  tgz="$RENODE_DIR/renode-${RENODE_VERSION}.linux-portable.tar.gz"
+  mkdir -p "$RENODE_DIR"
+  curl -fsSL -o "$tgz" "$RENODE_URL"
+  echo "$RENODE_SHA256  $tgz" | sha256sum -c --quiet -
+  tar xzf "$tgz" -C "$RENODE_DIR"
+  rm "$tgz"
 fi
 
 echo "OK: source $TOP/.venv/bin/activate"

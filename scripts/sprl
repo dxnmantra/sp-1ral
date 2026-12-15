@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# sprl: workspace + build front end (D-034). Wraps Zephyr's workspace tool, which reads
+# sprl.yaml (manifest.file in the workspace config). setup.sh links this into .venv/bin.
+#   sprl build -p always -b sp1 -d build/launcher sp-1ral/launcher
+#   sprl update
+exec west "$@"

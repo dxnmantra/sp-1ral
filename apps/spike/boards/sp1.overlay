@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* SP-1 has no 32 kHz crystal (TKT wiki: Hardware-overview). Zephyr 4.5 moved the LF
+ * source from Kconfig to DT; the default XTAL never starts (D-004). sdk sp1.dts already
+ * says synth; kept here so the spike stays explicit about what it tests (T0 reports which
+ * source the TE bootloader left running).
+ */
+&lfclk {
+	k32src = "synth";
+};

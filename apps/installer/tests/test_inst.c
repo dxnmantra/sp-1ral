@@ -1,0 +1,656 @@
+/*
+ * Host test for apps/installer/src/inst.c (protocol, write guard, COMMIT order), against
+ * a fake eMMC. Also proves a slot the installer commits installs with the launcher's
+ * lk_install(). Run: apps/installer/tests/run.sh
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sprl/emmc.h>
+#include "inst.h"
+
+static int fails, checks;
+#define CHECK(c)                                                                          \
+	do {                                                                              \
+		checks++;                                                                 \
+		if (!(c)) {                                                               \
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);               \
+			fails++;                                                          \
+		}                                                                         \
+	} while (0)
+
+#define MiB (1024u * 1024u)
+#define CAP 7733248u /* measured SEC_COUNT (CONTRACTS §4) */
+#define LIB (CAP - LK_LIB_BLOCKS)
+
+/* ---- fake eMMC: only the 64 MiB library is backed; reads elsewhere are 0 ---- */
+static uint8_t *lib;
+static int writes, write_fail_at = -1, read_fail_at = -1, reads;
+static uint32_t log_lba[100000];
+/* write #write_fail_at: FAIL = not written, -EIO; LIE = written, -EIO (the card
+ * programmed it, the driver timed out); DROP = not written, 0 (silent loss)
+ */
+enum { FAIL, LIE, DROP };
+static int fail_mode = FAIL;
+
+static int f_read(uint32_t lba, uint8_t *b, uint32_t n)
+{
+	if (reads++ == read_fail_at) {
+		return -EIO;
+	}
+	for (uint32_t i = 0; i < n; i++, b += LK_BLOCK) {
+		uint32_t l = lba + i;
+
+		if (l >= LIB && l < CAP) {
+			memcpy(b, lib + (size_t)(l - LIB) * LK_BLOCK, LK_BLOCK);
+		} else {
+			memset(b, 0, LK_BLOCK);
+		}
+	}
+	return 0;
+}
+
+static int f_write(uint32_t lba, const uint8_t *b, uint32_t n)
+{
+	/* independent of inst_write_ok(): slot area = library MiB 1..32 */
+	bool in = n > 0 && lba >= LIB + 2048 && lba < LIB + 33 * 2048 && n <= LIB + 33 * 2048 - lba;
+
+	CHECK(in);
+	if (!in) {
+		return -EIO;
+	}
+	bool fault = writes == write_fail_at;
+
+	if (!fault || fail_mode == LIE) {
+		for (uint32_t i = 0; i < n; i++) {
+			log_lba[writes % 100000] = lba + i;
+			memcpy(lib + (size_t)(lba + i - LIB) * LK_BLOCK, b + i * LK_BLOCK, LK_BLOCK);
+		}
+	}
+	writes++;
+	return fault && fail_mode != DROP ? -EIO : 0;
+}
+
+static const struct inst_io fio = {f_read, f_write};
+static struct inst st;
+
+/* ---- client side: build a request, feed it byte by byte, decode the response ---- */
+static uint8_t enc[INST_OUT_MAX], rsp[INST_OUT_MAX], out[INST_OUT_MAX];
+static uint16_t seq;
+
+static void put32(uint8_t *p, uint32_t v)
+{
+	memcpy(p, &v, 4); /* host is little-endian, like the device */
+}
+
+/* returns status; body copied to *body (len *blen) */
+static int call(uint8_t cmd, const uint8_t *pl, size_t n, uint8_t **body, size_t *blen)
+{
+	static uint8_t pkt[INST_REQ_MAX + 64];
+	size_t len = 0, e, d;
+
+	pkt[0] = cmd;
+	pkt[1] = 0;
+	seq++;
+	memcpy(pkt + 2, &seq, 2);
+	if (n) {
+		memcpy(pkt + 4, pl, n);
+	}
+	put32(pkt + 4 + n, lk_crc32(pkt, 4 + n));
+	e = inst_cobs_encode(pkt, n + 8, enc);
+	for (size_t i = 0; i < e; i++) {
+		CHECK(enc[i] != 0);
+		CHECK(inst_rx(&st, enc[i], out) == 0);
+	}
+	len = inst_rx(&st, 0, out);
+	d = inst_cobs_decode(out, len, rsp);
+	CHECK(d != SIZE_MAX && d >= 8);
+	CHECK(rsp[0] == (cmd | 0x80) && !memcmp(rsp + 2, &seq, 2));
+	uint32_t crc;
+
+	memcpy(&crc, rsp + d - 4, 4);
+	CHECK(crc == lk_crc32(rsp, d - 4));
+	if (body) {
+		*body = rsp + 4;
+		*blen = d - 8;
+	}
+	return rsp[1];
+}
+
+static int slot_cmd(uint8_t cmd, uint32_t slot)
+{
+	uint8_t a[4] = {(uint8_t)slot};
+
+	return call(cmd, a, 4, NULL, NULL);
+}
+
+static int wr(uint32_t slot, uint32_t off, const uint8_t *d, size_t n)
+{
+	static uint8_t a[8 + INST_MAX_DATA + 8];
+
+	memset(a, 0, 8);
+	a[0] = (uint8_t)slot;
+	put32(a + 4, off);
+	memcpy(a + 8, d, n);
+	return call(INST_WRITE, a, 8 + n, NULL, NULL);
+}
+
+static int commit(uint32_t slot, const uint8_t *b0)
+{
+	uint8_t a[4 + LK_BLOCK] = {(uint8_t)slot};
+
+	memcpy(a + 4, b0, LK_BLOCK);
+	return call(INST_COMMIT, a, sizeof(a), NULL, NULL);
+}
+
+static bool listed_valid(uint32_t slot)
+{
+	uint8_t *b;
+	size_t n;
+
+	CHECK(call(INST_LIST, NULL, 0, &b, &n) == INST_OK && n == 32 * 257);
+	return b[slot * 257] == 1;
+}
+
+/* ---- a .sprl file: header + image ---- */
+static uint8_t sprl[SPRL_IMG_HDR_SIZE + SPRL_APP_SIZE + LK_BLOCK];
+
+static size_t make_sprl(uint32_t size, uint32_t seed)
+{
+	struct sprl_image_header h;
+	uint8_t *img = sprl + SPRL_IMG_HDR_SIZE;
+	uint32_t vec[2] = {0x20010000, SPRL_APP_ADDR + 0x101};
+
+	for (uint32_t i = 0; i < size; i++) {
+		img[i] = (uint8_t)(i * seed + (i >> 9));
+	}
+	memcpy(img, vec, 8);
+	if (size > SPRL_TAG_OFF + sizeof(struct sprl_app_tag)) { /* SDK app tag (CONTRACTS §3a) */
+		struct sprl_app_tag t = {SPRL_TAG_MAGIC, SPRL_ABI, sizeof(t), size, 0};
+
+		memcpy(img + SPRL_TAG_OFF, &t, sizeof(t));
+		t.crc32 = lk_crc32(img, size);
+		memcpy(img + SPRL_TAG_OFF, &t, sizeof(t));
+	}
+	memset(&h, 0, sizeof(h));
+	memcpy(h.magic, SPRL_IMG_MAGIC, 8);
+	h.abi = SPRL_ABI;
+	h.hdr_size = SPRL_IMG_HDR_SIZE;
+	h.load_addr = SPRL_APP_ADDR;
+	h.image_size = size;
+	strcpy(h.name, "test");
+	lk_sha256(img, size, h.sha256);
+	h.crc32 = lk_crc32(&h, 252);
+	memcpy(sprl, &h, sizeof(h));
+	memset(img + size, 0xFF, LK_BLOCK); /* block 0 padding for tiny images */
+	return SPRL_IMG_HDR_SIZE + size;
+}
+
+/* host-tool algorithm: body chunks from file byte 512 at slot offset 512, then COMMIT */
+static int push(uint32_t slot, size_t total)
+{
+	int s = INST_OK;
+
+	for (size_t off = LK_BLOCK; s == INST_OK && off < total; off += INST_MAX_DATA) {
+		size_t n = total - off < INST_MAX_DATA ? total - off : INST_MAX_DATA;
+
+		s = wr(slot, (uint32_t)off, sprl + off, n);
+	}
+	return s ? s : commit(slot, sprl);
+}
+
+static void test_cobs(void)
+{
+	static uint8_t a[2000], e[2100], d[2100];
+
+	for (size_t n = 0; n < 1200; n += (n < 600 ? 1 : 37)) {
+		for (int pat = 0; pat < 3; pat++) {
+			for (size_t i = 0; i < n; i++) {
+				a[i] = pat == 0 ? 0 : pat == 1 ? (uint8_t)(i % 255 + 1)
+							       : (uint8_t)(i * 7 % 5);
+			}
+			size_t el = inst_cobs_encode(a, n, e);
+
+			CHECK(el <= INST_COBS_MAX(n) && memchr(e, 0, el) == NULL);
+			CHECK(inst_cobs_decode(e, el, d) == n && !memcmp(a, d, n));
+		}
+	}
+	/* known vectors (Cheshire & Baker / Wikipedia) */
+	CHECK(inst_cobs_encode((const uint8_t[]){0}, 1, e) == 2 && e[0] == 1 && e[1] == 1);
+	CHECK(inst_cobs_encode((const uint8_t[]){0x11, 0x22, 0, 0x33}, 4, e) == 5 &&
+	      !memcmp(e, (const uint8_t[]){3, 0x11, 0x22, 2, 0x33}, 5));
+	/* malformed: zero inside, code past the end */
+	CHECK(inst_cobs_decode((const uint8_t[]){3, 1, 0}, 3, d) == SIZE_MAX);
+	CHECK(inst_cobs_decode((const uint8_t[]){5, 1, 2}, 3, d) == SIZE_MAX);
+}
+
+static void test_guard(void)
+{
+	const uint32_t lo = LIB + 2048, hi = LIB + 33 * 2048;
+
+	CHECK(inst_slot_lba(CAP, 0) == lo && inst_slot_lba(CAP, 31) == hi - 2048);
+	CHECK(inst_write_ok(CAP, lo, 1));
+	CHECK(inst_write_ok(CAP, lo, 33 * 2048 - 2048)); /* all 32 slots at once */
+	CHECK(inst_write_ok(CAP, hi - 1, 1));
+	CHECK(!inst_write_ok(CAP, lo - 1, 1));          /* library MiB 0 */
+	CHECK(!inst_write_ok(CAP, lo - 1, 2));          /* straddles into MiB 0 */
+	CHECK(!inst_write_ok(CAP, LIB, 1));             /* lib_start */
+	CHECK(!inst_write_ok(CAP, LIB - 1, 1));         /* below the library: albums */
+	CHECK(!inst_write_ok(CAP, 0, 1));
+	CHECK(!inst_write_ok(CAP, hi, 1));              /* library MiB 33..63 */
+	CHECK(!inst_write_ok(CAP, hi - 1, 2));
+	CHECK(!inst_write_ok(CAP, CAP - 1, 1));
+	CHECK(!inst_write_ok(CAP, CAP, 1));             /* past the card */
+	CHECK(!inst_write_ok(CAP, lo, 0));
+	CHECK(!inst_write_ok(CAP, lo, 0xFFFFFFFFu));    /* wraps */
+	CHECK(!inst_write_ok(CAP, 0xFFFFFFFFu, 2));
+	CHECK(!inst_write_ok(0, 2048, 1));              /* no card */
+	CHECK(!inst_write_ok(2 * LK_LIB_BLOCKS, LK_LIB_BLOCKS + 2048, 1)); /* too small */
+	CHECK(inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS + 1 + 2048, 1));
+
+	/* the driver's write window (sprl/emmc.h, D-020), set by the installer to the 32
+	 * slots, agrees with inst_write_ok() everywhere near the edges
+	 */
+	const uint32_t cnt = hi - lo, pts[] = {0, 1, LIB - 1, LIB, lo - 2, lo - 1, lo, lo + 1,
+					       hi - 2, hi - 1, hi, hi + 1, CAP - 1, CAP,
+					       0x7FFFFFFFu, 0xFFFFFFFEu, 0xFFFFFFFFu};
+	const uint32_t ns[] = {0, 1, 2, 8, cnt - 1, cnt, cnt + 1, 0x80000000u, 0xFFFFFFFFu};
+
+	for (size_t i = 0; i < sizeof(pts) / 4; i++) {
+		for (size_t j = 0; j < sizeof(ns) / 4; j++) {
+			CHECK(sprl_emmc_window_ok(lo, cnt, pts[i], ns[j]) ==
+			      inst_write_ok(CAP, pts[i], ns[j]));
+		}
+	}
+	CHECK(!sprl_emmc_window_ok(0, 0, 0, 1));                   /* no window: nothing */
+	CHECK(!sprl_emmc_window_ok(0xFFFFFFF0u, 0x20, 0xFFFFFFF0u, 1)); /* window wraps */
+	CHECK(sprl_emmc_window_ok(0xFFFFFFF0u, 0xF, 0xFFFFFFFEu, 1));
+	CHECK(!sprl_emmc_window_ok(0xFFFFFFF0u, 0xF, 0xFFFFFFFEu, 2));
+	CHECK(!sprl_emmc_window_ok(10, 5, 14, 0xFFFFFFFFu));         /* n wraps */
+	CHECK(sprl_emmc_window_ok(10, 5, 10, 5) && !sprl_emmc_window_ok(10, 5, 9, 1));
+}
+
+static void test_protocol(void)
+{
+	uint8_t *b;
+	size_t n;
+	uint8_t junk[16] = {0};
+
+	/* no card: INFO answers, the rest says NOCARD */
+	inst_init(&st, &fio, 0);
+	CHECK(call(INST_INFO, NULL, 0, &b, &n) == INST_OK && n == 32);
+	/* u16 fields written in full (R2-11) */
+	CHECK(b[0] == (SPRL_ABI & 0xFF) && b[1] == SPRL_ABI >> 8 && b[2] == (INST_PROTO & 0xFF) &&
+	      b[3] == INST_PROTO >> 8 && !memcmp(b + 4, "\0\0\0\0", 4));
+	CHECK(call(INST_LIST, NULL, 0, NULL, NULL) == INST_E_NOCARD);
+	CHECK(slot_cmd(INST_ERASE, 1) == INST_E_NOCARD);
+	inst_init(&st, &fio, 2 * LK_LIB_BLOCKS); /* too small = no card */
+	CHECK(call(INST_LIST, NULL, 0, NULL, NULL) == INST_E_NOCARD);
+
+	inst_init(&st, &fio, CAP);
+	CHECK(call(INST_INFO, NULL, 0, &b, &n) == INST_OK);
+	uint32_t cap, ls;
+
+	memcpy(&cap, b + 4, 4);
+	memcpy(&ls, b + 8, 4);
+	CHECK(cap == CAP && ls == LIB && b[12] == 32 && b[14] == 0 && b[15] == 0x10);
+	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
+	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
+	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
+	CHECK(call(0x08, NULL, 0, NULL, NULL) == INST_E_CMD);
+	CHECK(call(0x7F, NULL, 0, NULL, NULL) == INST_E_CMD);
+	CHECK(slot_cmd(INST_ERASE, 32) == INST_E_ARG);
+	CHECK(slot_cmd(INST_BOOT, 255) == INST_E_ARG);
+	CHECK(call(INST_ERASE, junk, 3, NULL, NULL) == INST_E_ARG);
+	CHECK(call(INST_COMMIT, junk, 4, NULL, NULL) == INST_E_ARG);
+	CHECK(call(INST_WRITE, junk, 8, NULL, NULL) == INST_E_ARG); /* no data */
+
+	/* bad packets: crc, status byte, too short, undecodable, oversize */
+	uint8_t pkt[12] = {INST_INFO, 0, 7, 0};
+
+	put32(pkt + 4, lk_crc32(pkt, 4) ^ 1);
+	size_t e = inst_cobs_encode(pkt, 8, enc);
+
+	for (size_t i = 0; i < e; i++) {
+		inst_rx(&st, enc[i], out);
+	}
+	n = inst_cobs_decode(out, inst_rx(&st, 0, out), rsp);
+	CHECK(n == 8 && rsp[0] == 0x81 && rsp[1] == INST_E_PACKET && rsp[2] == 7);
+	pkt[1] = 1;
+	put32(pkt + 4, lk_crc32(pkt, 4));
+	e = inst_cobs_encode(pkt, 8, enc);
+	for (size_t i = 0; i < e; i++) {
+		inst_rx(&st, enc[i], out);
+	}
+	n = inst_cobs_decode(out, inst_rx(&st, 0, out), rsp);
+	CHECK(n == 8 && rsp[1] == INST_E_PACKET);
+	inst_rx(&st, 3, out); /* COBS says 2 more bytes, frame ends */
+	n = inst_cobs_decode(out, inst_rx(&st, 0, out), rsp);
+	CHECK(n == 8 && rsp[0] == 0x80 && rsp[1] == INST_E_PACKET);
+	CHECK(inst_rx(&st, 0, out) == 0); /* empty frame: ignored */
+	for (int i = 0; i < 20000; i++) {
+		CHECK(inst_rx(&st, 0x55, out) == 0);
+	}
+	n = inst_cobs_decode(out, inst_rx(&st, 0, out), rsp);
+	CHECK(n == 8 && rsp[1] == INST_E_PACKET);
+	CHECK(call(INST_INFO, NULL, 0, NULL, NULL) == INST_OK); /* recovers */
+
+	/* WRITE argument checks */
+	static uint8_t d[INST_MAX_DATA];
+
+	memset(d, 0xA5, sizeof(d));
+	CHECK(wr(2, 0, d, 512) == INST_E_ARG);       /* block 0 = header: COMMIT only */
+	CHECK(wr(2, 256, d, 512) == INST_E_ARG);     /* unaligned */
+	CHECK(wr(2, 513, d, 512) == INST_E_ARG);
+	CHECK(wr(2, MiB - 512, d, 512) == INST_OK);  /* last block of the slot */
+	CHECK(wr(2, MiB - 512, d, 513) == INST_E_ARG); /* past the slot */
+	CHECK(wr(2, MiB, d, 1) == INST_E_ARG);
+	CHECK(wr(2, 0xFFFFFE00u, d, 512) == INST_E_ARG);
+	CHECK(wr(32, 512, d, 512) == INST_E_ARG);
+	CHECK(wr(2, 512, d, INST_MAX_DATA) == INST_OK);
+
+	/* a short last block is padded with 0xFF, not with what the buffer held before */
+	uint8_t *blk1 = lib + (size_t)(inst_slot_lba(CAP, 2) + 2 - LIB) * LK_BLOCK;
+
+	CHECK(wr(2, 1024, d, 100) == INST_OK);
+	CHECK(blk1[0] == 0xA5 && blk1[99] == 0xA5 && blk1[100] == 0xFF && blk1[511] == 0xFF);
+
+	/* put() itself refuses: a capacity the guard rejects (but the command checks pass) */
+	st.blocks = 2 * LK_LIB_BLOCKS;
+	writes = 0;
+	CHECK(wr(2, 512, d, 512) == INST_E_GUARD && writes == 0);
+	CHECK(slot_cmd(INST_ERASE, 2) == INST_E_GUARD && writes == 0);
+	st.blocks = CAP;
+}
+
+/* The invariant: a slot with a valid header holds the body that header describes. */
+static bool slot_sound(uint32_t slot)
+{
+	const uint8_t *s = lib + (size_t)(inst_slot_lba(CAP, slot) - LIB) * LK_BLOCK;
+	struct sprl_image_header h;
+	uint8_t got[32];
+
+	memcpy(&h, s, sizeof(h));
+	if (!lk_header_ok(&h)) {
+		return true;
+	}
+	lk_sha256(s + SPRL_IMG_HDR_SIZE, h.image_size, got);
+	return !memcmp(got, h.sha256, 32);
+}
+
+static int block0_writes(uint32_t slot, int from)
+{
+	int k = 0;
+
+	for (int i = from; i < writes; i++) {
+		k += log_lba[i] == inst_slot_lba(CAP, slot);
+	}
+	return k;
+}
+
+static void test_push(void)
+{
+	size_t total = make_sprl(70001, 7);
+	uint32_t s3 = inst_slot_lba(CAP, 3);
+	int w0;
+
+	memset(lib, 0, LK_LIB_BLOCKS * (size_t)LK_BLOCK);
+	inst_init(&st, &fio, CAP);
+	CHECK(!listed_valid(3));
+	writes = 0;
+	CHECK(push(3, total) == INST_OK);
+	/* order: header invalidated first, body, header (block 0) LAST */
+	CHECK(log_lba[0] == s3 && log_lba[writes - 1] == s3);
+	w0 = writes;
+	CHECK(listed_valid(3));
+	for (uint32_t s = 0; s < 32; s++) {
+		CHECK(listed_valid(s) == (s == 3));
+	}
+
+	/* rewriting a valid slot: its header goes invalid on the first body write */
+	CHECK(wr(3, 512, sprl + 512, 512) == INST_OK && !listed_valid(3));
+	CHECK(commit(3, sprl) == INST_OK && listed_valid(3));
+
+	/* corrupt body -> SHA, header stays invalid; fixing the body -> OK */
+	CHECK(wr(3, 40960, (const uint8_t *)"\x01", 1) == INST_OK);
+	CHECK(commit(3, sprl) == INST_E_SHA && !listed_valid(3));
+	CHECK(push(3, total) == INST_OK && listed_valid(3));
+
+	/* bad header crc / abi / load_addr -> HEADER, nothing written */
+	static uint8_t b0[LK_BLOCK];
+
+	memcpy(b0, sprl, LK_BLOCK);
+	b0[60] ^= 1; /* name byte, stale crc */
+	writes = 0;
+	CHECK(commit(3, b0) == INST_E_HEADER && writes == 0 && listed_valid(3));
+
+	/* R3-02: sha right but no valid app tag (none, stale crc, bad magic, tiny image) ->
+	 * TAG; block 0 (the header) never written, slot stays invalid
+	 */
+	for (int k = 0; k < 4; k++) {
+		struct sprl_image_header h;
+		uint32_t size = k == 3 ? 200 : 70001;
+		uint8_t *img = sprl + SPRL_IMG_HDR_SIZE;
+
+		total = make_sprl(size, 7);
+		if (k == 0) {
+			memset(img + SPRL_TAG_OFF, 0, sizeof(struct sprl_app_tag));
+		} else if (k == 1) {
+			img[size - 1] ^= 1;
+		} else if (k == 2) {
+			img[SPRL_TAG_OFF] ^= 1; /* magic; crc field still matches the bytes */
+		}
+		memcpy(&h, sprl, sizeof(h));
+		lk_sha256(img, size, h.sha256);
+		h.crc32 = lk_crc32(&h, 252);
+		memcpy(sprl, &h, sizeof(h));
+		CHECK(slot_cmd(INST_ERASE, 3) == INST_OK);
+		w0 = writes;
+		CHECK(push(3, total) == INST_E_TAG && !listed_valid(3));
+		/* only the invalidating first body write (none: k == 3 fits in block 0) */
+		CHECK(block0_writes(3, w0) == (k < 3));
+	}
+	total = make_sprl(70001, 7);
+	CHECK(push(3, total) == INST_OK && listed_valid(3));
+
+	/* ERASE -> invalid; BOOT needs a valid slot */
+	CHECK(slot_cmd(INST_ERASE, 3) == INST_OK && !listed_valid(3));
+	CHECK(slot_cmd(INST_BOOT, 3) == INST_E_EMPTY && st.reboot == 0);
+	CHECK(push(3, total) == INST_OK);
+	CHECK(slot_cmd(INST_BOOT, 3) == INST_OK && st.reboot == 0x83);
+	CHECK(call(INST_EXIT, NULL, 0, NULL, NULL) == INST_OK && st.exit);
+
+	/* a failed write at every step of a push: the slot is never valid with a wrong body */
+	for (int k = 0; k < w0; k++) {
+		inst_init(&st, &fio, CAP);
+		CHECK(slot_cmd(INST_ERASE, 5) == INST_OK);
+		make_sprl(9000 + k * 100, 3); /* body differs from what is on the card */
+		total = SPRL_IMG_HDR_SIZE + 9000 + k * 100;
+		writes = 0;
+		write_fail_at = k;
+		int s = push(5, total);
+
+		write_fail_at = -1;
+		CHECK(s == INST_E_IO || (s == INST_OK && k >= writes));
+		CHECK(listed_valid(5) == (s == INST_OK));
+	}
+	/* a failed read during COMMIT's hash -> IO, header not written */
+	inst_init(&st, &fio, CAP);
+	total = make_sprl(70001, 9);
+	CHECK(slot_cmd(INST_ERASE, 6) == INST_OK);
+	reads = 0;
+	read_fail_at = 3;
+	CHECK(push(6, total) == INST_E_IO && !listed_valid(6));
+	read_fail_at = -1;
+	/* tiny image (< 256 bytes): all of it lives in block 0, sha fine, but it can't hold
+	 * the app tag at 0x100 -> TAG (R3-02), header not written
+	 */
+	total = make_sprl(100, 5);
+	CHECK(push(7, total) == INST_E_TAG && !listed_valid(7));
+	/* full-size image */
+	total = make_sprl(SPRL_APP_SIZE, 11);
+	CHECK(push(31, total) == INST_OK && listed_valid(31));
+	CHECK(slot_cmd(INST_BOOT, 31) == INST_OK && st.reboot == 0x9F);
+}
+
+/* R2-01/R2-05: faults in every mode at every write; the slot never shows a valid header
+ * over a body that header doesn't describe, and the next push in the same session works.
+ */
+static void test_faults(void)
+{
+	static uint8_t hb[SPRL_IMG_HDR_SIZE];
+	size_t total;
+	int nw, s, w;
+
+	/* the reviewer's probe: COMMIT's header write lands but reports an I/O error, then a
+	 * different image goes to the same slot in the same installer session
+	 */
+	memset(lib, 0, LK_LIB_BLOCKS * (size_t)LK_BLOCK);
+	inst_init(&st, &fio, CAP);
+	total = make_sprl(20000, 1);
+	writes = 0;
+	CHECK(push(5, total) == INST_OK);
+	nw = writes;
+	CHECK(slot_cmd(INST_ERASE, 5) == INST_OK);
+	inst_init(&st, &fio, CAP);
+	writes = 0;
+	write_fail_at = nw - 1; /* the header */
+	fail_mode = LIE;
+	CHECK(push(5, total) == INST_E_IO);
+	write_fail_at = -1;
+	CHECK(listed_valid(5) && slot_sound(5) && st.open_slot == -1); /* landed: image 1 */
+	total = make_sprl(20000, 2);
+	w = writes;
+	CHECK(wr(5, 512, sprl + 512, 4096) == INST_OK);
+	CHECK(block0_writes(5, w) == 1 && !listed_valid(5) && slot_sound(5));
+	CHECK(push(5, total) == INST_OK && listed_valid(5) && slot_sound(5));
+
+	/* every write of a push of B over a valid A, in every mode, then C interrupted after
+	 * its first WRITE, then C in full
+	 */
+	for (int mode = FAIL; mode <= DROP; mode++) {
+		for (int k = 0; k < nw; k++) {
+			inst_init(&st, &fio, CAP);
+			CHECK(push(5, make_sprl(20000, 3)) == INST_OK);
+			total = make_sprl(20000, 4); /* same size: write #nw-1 is the header */
+			memcpy(hb, sprl, sizeof(hb));
+			writes = 0;
+			write_fail_at = k;
+			fail_mode = mode;
+			s = push(5, total);
+			write_fail_at = -1;
+			CHECK(s != INST_OK);
+			CHECK(slot_sound(5));
+			if (listed_valid(5) && mode != LIE) { /* only a dropped invalidate keeps A */
+				CHECK(k == 0 && memcmp(lib + (size_t)(inst_slot_lba(CAP, 5) - LIB) *
+						       LK_BLOCK, hb, sizeof(hb)) != 0);
+			}
+			total = make_sprl(30000, 5);
+			w = writes;
+			CHECK(wr(5, 512, sprl + 512, 4096) == INST_OK);
+			CHECK(block0_writes(5, w) <= 1 && !listed_valid(5) && slot_sound(5));
+			CHECK(push(5, total) == INST_OK && listed_valid(5) && slot_sound(5));
+		}
+	}
+
+	/* ERASE failing mid-way, on a valid slot and on an open one (mid re-push) */
+	for (int open = 0; open < 2; open++) {
+		for (int mode = FAIL; mode <= DROP; mode++) {
+			inst_init(&st, &fio, CAP);
+			CHECK(push(5, make_sprl(20000, 6)) == INST_OK);
+			if (open) {
+				make_sprl(20000, 7);
+				CHECK(wr(5, 512, sprl + 512, 4096) == INST_OK);
+			}
+			writes = 0;
+			write_fail_at = 0;
+			fail_mode = mode;
+			s = slot_cmd(INST_ERASE, 5);
+			write_fail_at = -1;
+			/* a dropped zero block over an already invalid header is still erased */
+			CHECK(s == (open && mode == DROP ? INST_OK : INST_E_IO));
+			CHECK(slot_sound(5) && st.open_slot == -1);
+			total = make_sprl(30000, 8);
+			w = writes;
+			CHECK(wr(5, 512, sprl + 512, 4096) == INST_OK);
+			CHECK(block0_writes(5, w) == 1 && !listed_valid(5) && slot_sound(5));
+			CHECK(push(5, total) == INST_OK && listed_valid(5) && slot_sound(5));
+		}
+	}
+
+	/* ERASE ends the open slot: the WRITE after it invalidates again (CONTRACTS §6) */
+	inst_init(&st, &fio, CAP);
+	CHECK(wr(9, 512, sprl + 512, 512) == INST_OK);
+	w = writes;
+	CHECK(slot_cmd(INST_ERASE, 9) == INST_OK && wr(9, 512, sprl + 512, 512) == INST_OK);
+	CHECK(block0_writes(9, w) == 2);
+	fail_mode = FAIL;
+}
+
+/* ---- launcher install from a slot the installer wrote ---- */
+static uint8_t fl[MiB];
+static uint32_t slot_base;
+
+static const uint8_t *l_map(uint32_t a)
+{
+	return fl + a;
+}
+
+static int l_erase(uint32_t a)
+{
+	CHECK(lk_flash_range_ok(a, LK_PAGE));
+	memset(fl + a, 0xFF, LK_PAGE);
+	return 0;
+}
+
+static int l_write(uint32_t a, const void *d, uint32_t n)
+{
+	CHECK(lk_flash_range_ok(a, n));
+	for (uint32_t i = 0; i < n; i++) {
+		fl[a + i] &= ((const uint8_t *)d)[i];
+	}
+	return 0;
+}
+
+static int l_read(uint32_t lba, uint8_t *b, uint32_t n)
+{
+	return f_read(slot_base + lba, b, n);
+}
+
+static void test_launcher_installs_it(void)
+{
+	static uint8_t iobuf[LK_IO_BUF];
+	const struct lk_io lio = {l_map, l_erase, l_write, l_read, NULL};
+	size_t total = make_sprl(123457, 13);
+	uint8_t want[32];
+
+	inst_init(&st, &fio, CAP);
+	CHECK(push(4, total) == INST_OK);
+	memset(fl, 0xFF, sizeof(fl));
+	slot_base = inst_slot_lba(CAP, 4);
+	CHECK(lk_install(&lio, 4, 0, iobuf) == 0);
+	lk_sha256(fl + SPRL_APP_ADDR, 123457, want);
+	CHECK(!memcmp(want, sprl + 24, 32));
+	CHECK(lk_app_ok((const struct sprl_lstate *)(fl + SPRL_LSTATE_ADDR), fl + SPRL_APP_ADDR,
+			NULL));
+}
+
+int main(void)
+{
+	lib = calloc(LK_LIB_BLOCKS, LK_BLOCK);
+	if (!lib) {
+		return 2;
+	}
+	test_cobs();
+	test_guard();
+	test_protocol();
+	test_push();
+	test_faults();
+	test_launcher_installs_it();
+	printf("%s (%d checks, %d failures)\n", fails ? "FAIL" : "PASS", checks, fails);
+	free(lib);
+	return fails != 0;
+}

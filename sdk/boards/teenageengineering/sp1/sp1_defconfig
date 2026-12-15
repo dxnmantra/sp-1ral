@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# From sp1-midi stem_player_defconfig. CONFIG_CLOCK_CONTROL_NRF_K32SRC_SYNTH dropped:
+# Zephyr 4.5 takes the LF clock source from the devicetree (&lfclk in sp1.dts, D-004).
+
+CONFIG_GPIO=y
+CONFIG_SERIAL=y
+# sp-1ral: UART_NRFX=y dropped: it defaults to y wherever SERIAL + a DT UART are on, and an
+# explicit y warned in apps that turn SERIAL off (the launcher).
+CONFIG_I2C=y
+CONFIG_I2S=y
+CONFIG_PWM=y
+CONFIG_ADC=y
+CONFIG_PINCTRL=y
+CONFIG_USE_DT_CODE_PARTITION=y

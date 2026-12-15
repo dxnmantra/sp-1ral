@@ -1,0 +1,24 @@
+# Drivers from ericlewis/sp1-midi @ 43f5eae (MIT). Symbol names kept from sp1-midi.
+
+config STEM_PLAYER_AUDIO_CODEC_CS42L42
+	bool "CS42L42 codec driver"
+	default y
+	depends on DT_HAS_CIRRUS_CS42L42_ENABLED
+	depends on AUDIO_CODEC
+	select I2C
+	select GPIO
+
+config STEM_PLAYER_AUDIO_CODEC_TAS2505
+	bool "TAS2505 codec driver"
+	default y
+	depends on DT_HAS_TI_TAS2505_ENABLED
+	depends on AUDIO_CODEC
+	select I2C
+	select GPIO
+
+config STEM_PLAYER_CHARGER_BQ24232
+	bool "BQ24232 charger driver"
+	default y
+	depends on DT_HAS_TI_BQ24232_ENABLED
+	depends on CHARGER
+	select GPIO

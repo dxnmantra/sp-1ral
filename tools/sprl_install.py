@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Talk to the sp-1ral installer app (USB CDC ACM 1209:0006) to manage the eMMC image library.
+
+  sprl_install.py info
+  sprl_install.py ls
+  sprl_install.py push app.sprl --slot 3      # chunked WRITE, then COMMIT (header last)
+  sprl_install.py rm --slot 3
+  sprl_install.py boot --slot 3               # the launcher installs slot 3 and runs it
+
+Protocol: docs/CONTRACTS.md §6. Slot 0 holds the installer by convention (§4).
+
+--dry-run runs the installer's real C core (apps/installer/src/inst.c) on the host against a
+fake eMMC (apps/installer/tests/host.c, built with `cc` on first use). --sim-state FILE keeps
+that fake card between runs (default: a temp file, gone afterwards).
+
+*** UNTESTED ON HARDWARE. *** A real device needs pyserial (uv pip install pyserial).
+Stdlib otherwise.
+"""
+import argparse
+import os
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from sprl_pack import SprlError, parse  # noqa: E402
+
+USB_VID, USB_PID = 0x1209, 0x0006   # apps/installer/prj.conf (pid.codes test range)
+INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT = range(1, 8)   # CONTRACTS §6
+STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
+          5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
+          9: "slot is empty", 10: "no valid app tag"}
+SLOTS, BLOCK, MAX_DATA = 32, 512, 4096
+BOOT_SLOT_CODE = 0x80                # CONTRACTS §2a GPREGRET2 BOOT_SLOT base
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HARNESS_BUILD = os.path.join(REPO, "apps", "installer", "tests", "run.sh")
+
+
+class InstallError(Exception):
+    pass
+
+
+def cobs_encode(data: bytes) -> bytes:
+    """Standard COBS (no trailing delimiter); same algorithm as inst_cobs_encode()."""
+    out, code_at, code = bytearray([0]), 0, 1
+    for b in data:
+        if b == 0:
+            out[code_at] = code
+            code_at, code = len(out), 1
+            out.append(0)
+            continue
+        out.append(b)
+        code += 1
+        if code == 0xFF:
+            out[code_at] = code
+            code_at, code = len(out), 1
+            out.append(0)
+    out[code_at] = code
+    return bytes(out)
+
+
+def cobs_decode(data: bytes) -> bytes:
+    out, i = bytearray(), 0
+    while i < len(data):
+        code = data[i]
+        i += 1
+        if code == 0 or i + code - 1 > len(data) or 0 in data[i:i + code - 1]:
+            raise InstallError("bad COBS frame")
+        out += data[i:i + code - 1]
+        i += code - 1
+        if code != 0xFF and i < len(data):
+            out.append(0)
+    return bytes(out)
+
+
+# Device worst cases (CONTRACTS §6, sdk/include/sprl/emmc.h), seconds: one eMMC block
+# written (all tries + CMD13 recovery) / read (3 tries). Host timeouts derive from them.
+WRITE_BLOCK_S, READ_BLOCK_S, MARGIN_S = 1.5, 0.8, 5.0
+
+
+def timeout_for(cmd: int, image_size: int = 0) -> float:
+    """Device bound for one request (CONTRACTS §6) + MARGIN_S."""
+    blocks = {
+        WRITE: (1 + MAX_DATA // BLOCK) * WRITE_BLOCK_S + READ_BLOCK_S,  # invalidate + read-back + 8
+        ERASE: WRITE_BLOCK_S + READ_BLOCK_S,
+        COMMIT: -(-image_size // BLOCK) * READ_BLOCK_S + WRITE_BLOCK_S + READ_BLOCK_S,
+        LIST: SLOTS * READ_BLOCK_S,
+    }.get(cmd, READ_BLOCK_S)
+    return blocks + MARGIN_S
+
+
+class Link:
+    """Request/response over a byte stream. `write(bytes)`, `read() -> bytes` (b'' = nothing
+    yet, after a short wait; None = closed).
+
+    A response is the frame whose cmd and seq answer the request; anything else (a reply to
+    an earlier request that timed out, the device's seq-0 answer to junk, a corrupt frame) is
+    discarded (CONTRACTS §6)."""
+
+    def __init__(self, write, read):
+        self.write, self.read, self.seq, self.rx = write, read, 0, b""
+
+    def resync(self, drain: float = 0.3):
+        """0x00 ends any partial frame the device holds, then a bounded drain drops its
+        answer (and anything else already in flight)."""
+        self.write(b"\0")
+        end = time.monotonic() + drain
+        while time.monotonic() < end:
+            if self.read() is None:
+                raise InstallError("device closed the connection")
+        self.rx = b""
+
+    def call(self, cmd: int, payload: bytes = b"", timeout: float = None) -> bytes:
+        if timeout is None:
+            timeout = timeout_for(cmd)
+        self.seq = self.seq % 0xFFFF + 1   # 1..65535: seq 0 is the device's "unknown"
+        pkt = struct.pack("<BBH", cmd, 0, self.seq) + payload
+        self.write(cobs_encode(pkt + struct.pack("<I", zlib.crc32(pkt))) + b"\0")
+        deadline = time.monotonic() + timeout
+        dropped = 0
+        while True:
+            while b"\0" in self.rx:
+                frame, _, self.rx = self.rx.partition(b"\0")
+                if not frame:
+                    continue
+                try:
+                    r = cobs_decode(frame)
+                except InstallError:
+                    r = b""
+                if len(r) < 8 or struct.unpack_from("<I", r, len(r) - 4)[0] != zlib.crc32(r[:-4]):
+                    dropped += 1   # corrupt (bad COBS / crc32)
+                    continue
+                rcmd, status, seq = struct.unpack_from("<BBH", r)
+                if (rcmd, seq) != (cmd | 0x80, self.seq):
+                    dropped += 1   # stale or unmatched
+                    continue
+                if status:
+                    raise InstallError(f"device: {STATUS.get(status, f'status {status}')}")
+                return r[4:-4]
+            if time.monotonic() > deadline:
+                raise InstallError(f"no response to command {cmd:#04x} in {timeout:.0f} s"
+                                   + (f" ({dropped} stale/corrupt frames dropped)" if dropped
+                                      else ""))
+            chunk = self.read()
+            if chunk is None:
+                raise InstallError("device closed the connection")
+            self.rx += chunk
+
+
+def open_sim(state=None):
+    """The installer core on the host (tests/host.c). Returns (Link, close)."""
+    priv = tempfile.mkdtemp(prefix="sprl_sim_")   # 0700, unpredictable (review R2-12)
+    try:
+        exe = subprocess.run(["sh", HARNESS_BUILD, "--host", priv], check=True,
+                             capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as e:
+        shutil.rmtree(priv)
+        raise InstallError(f"can't build the simulator ({HARNESS_BUILD}; needs cc): "
+                           f"{getattr(e, 'stderr', '') or e}") from None
+    if state is None:
+        state = os.path.join(priv, "card.img")
+    p = subprocess.Popen([exe, state], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def write(b):
+        p.stdin.write(b)
+        p.stdin.flush()
+
+    def read():
+        if not select.select([p.stdout], [], [], 0.2)[0]:
+            return b""
+        return os.read(p.stdout.fileno(), 65536) or None
+
+    def close():
+        p.stdin.close()
+        p.wait()
+        p.stdout.close()
+        shutil.rmtree(priv)
+    link = Link(write, read)
+    link.resync()
+    return link, close
+
+
+def open_serial(port=None):
+    try:
+        import serial
+        from serial.tools import list_ports
+    except ImportError:
+        raise InstallError("pyserial is missing: uv pip install pyserial") from None
+    if port is None:
+        hits = [p.device for p in list_ports.comports() if (p.vid, p.pid) == (USB_VID, USB_PID)]
+        if not hits:
+            raise InstallError(f"no installer found ({USB_VID:04x}:{USB_PID:04x}). Boot the "
+                               "installer from the launcher menu (slot 0), or pass --port")
+        if len(hits) > 1:
+            raise InstallError(f"more than one installer: {hits}; pass --port")
+        port = hits[0]
+    s = serial.Serial(port, 115200, timeout=0.2)   # baud is ignored by CDC ACM
+    s.reset_input_buffer()
+    link = Link(s.write, s.read)
+    try:
+        link.resync()   # ends a partial frame (an earlier run, a ModemManager AT probe)
+    except BaseException:
+        s.close()
+        raise
+    return link, s.close
+
+
+def info(link):
+    abi, proto, cap, lib, slots, _, max_data, ver = struct.unpack("<HHIIBBH16s", link.call(INFO))
+    return dict(abi=abi, proto=proto, capacity_blocks=cap, lib_start=lib, slots=slots,
+                max_data=max_data, version=ver.rstrip(b"\0").decode(errors="replace"))
+
+
+def listing(link):
+    body = link.call(LIST)
+    out = []
+    for s in range(SLOTS):
+        rec = body[s * 257:(s + 1) * 257]
+        h = rec[1:]
+        out.append(None if not rec[0] else dict(
+            slot=s, size=struct.unpack_from("<I", h, 20)[0], sha256=h[24:56].hex(),
+            name=h[56:88].rstrip(b"\0").decode(errors="replace"),
+            version=h[88:104].rstrip(b"\0").decode(errors="replace"), icon=h[104]))
+    return out
+
+
+def push(link, blob: bytes, slot: int, progress=None):
+    """Body (slot bytes 512..) in MAX_DATA chunks, then COMMIT with block 0 (header + image
+    bytes 0..255): the device checks the sha256 and writes the header last."""
+    parse(blob)   # same checks as sprl_pack.py inspect / the launcher
+    blob = blob + b"\xff" * max(0, BLOCK - len(blob))
+    total = len(blob)
+    for off in range(BLOCK, total, MAX_DATA):
+        link.call(WRITE, struct.pack("<B3xI", slot, off) + blob[off:off + MAX_DATA])
+        if progress:
+            progress(min(off + MAX_DATA, total), total)
+    link.call(COMMIT, struct.pack("<B3x", slot) + blob[:BLOCK],
+              timeout=timeout_for(COMMIT, total))
+    if progress:
+        progress(total, total)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", help=f"serial device (default: find {USB_VID:04x}:{USB_PID:04x})")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="no hardware: the installer's C core on a fake eMMC")
+    ap.add_argument("--sim-state", help="--dry-run: file that keeps the fake library between runs")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("info", help="installer version, eMMC size, library start")
+    sub.add_parser("ls", help="list the 32 library slots")
+    slot = argparse.ArgumentParser(add_help=False)
+    slot.add_argument("--slot", type=int, required=True, choices=range(SLOTS), metavar="0..31")
+    p = sub.add_parser("push", parents=[slot], help="write a .sprl into a slot")
+    p.add_argument("sprl")
+    sub.add_parser("rm", parents=[slot], help="invalidate a slot's header")
+    sub.add_parser("boot", parents=[slot], help="reboot; the launcher installs and runs the slot")
+    a = ap.parse_args(argv)
+    if a.sim_state and not a.dry_run:
+        ap.error("--sim-state needs --dry-run")
+    close = None
+    try:
+        blob = None
+        if a.cmd == "push":
+            with open(a.sprl, "rb") as f:
+                blob = f.read()
+            h = parse(blob)   # refuse a bad file before touching the device
+            if a.slot == 0 and "installer" not in h["name"].lower():
+                print("note: slot 0 holds the installer by convention (CONTRACTS §4)",
+                      file=sys.stderr)
+        link, close = open_sim(a.sim_state) if a.dry_run else open_serial(a.port)
+        if a.cmd == "info":
+            for k, v in info(link).items():
+                print(f"{k:16} {v}")
+        elif a.cmd == "ls":
+            for s, e in enumerate(listing(link)):
+                print(f"{s:2}  -" if e is None else
+                      f"{s:2}  {e['name']}  {e['version']}  {e['size']} B  "
+                      f"sha256 {e['sha256'][:16]}  icon {e['icon']:#010b}")
+        elif a.cmd == "push":
+            def bar(done, total):
+                print(f"\rslot {a.slot}: {100 * done // total:3d}% ({done}/{total} B)",
+                      end="" if done < total else "\n", file=sys.stderr, flush=True)
+            push(link, blob, a.slot, bar)
+            print(f"slot {a.slot}: {h['name']} {h['version']} committed")
+        elif a.cmd == "rm":
+            link.call(ERASE, struct.pack("<B3x", a.slot))
+            print(f"slot {a.slot}: erased")
+        else:
+            link.call(BOOT, struct.pack("<B3x", a.slot))
+            print(f"slot {a.slot}: rebooting into the launcher (GPREGRET2 = "
+                  f"{BOOT_SLOT_CODE + a.slot:#04x})")
+    except (InstallError, SprlError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    finally:
+        if close:
+            close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

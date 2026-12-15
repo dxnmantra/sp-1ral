@@ -1,0 +1,132 @@
+# sp-1ral host tools
+
+Python 3.10+, stdlib only. `te_flash.py` and `sprl_install.py` also need `pyserial` for a
+real port (`uv pip install pyserial`); `--dry-run` does not (`sprl_install.py --dry-run` needs
+`cc`).
+
+> **WARNING: flashing replaces the stock TE firmware for good.** There is no TE firmware
+> image to put back. The TE bootloader below 0x20000 survives (Track 1 + Track 4 + USB-C
+> still works), but the stem-player firmware is gone.
+
+## `sprl_pack.py`: build and check `.sprl` images
+
+`.sprl` = 256-byte header + raw `zephyr.bin` (see `docs/CONTRACTS.md` §3).
+
+```sh
+tools/sprl_pack.py pack build/app/zephyr/zephyr.bin -o app.sprl \
+    --name "my app" --version 1.0.0 --icon 0b00010001
+tools/sprl_pack.py inspect app.sprl
+tools/sprl_pack.py seal build/app/zephyr/zephyr.bin   # sprl build already ran this
+```
+
+**App tag (CONTRACTS §3a, D-025).** Every SDK build links a 16-byte tag at image offset 0x100;
+the SDK's post-build step runs `seal`, which writes the image size + crc32 into `zephyr.bin`
+and the `zephyr.hex`/`zephyr.elf` beside it. `pack` and `sprl_bundle.py` seal again (no-op on a
+sealed image) and refuse an image without a tag (not built with the sp-1ral SDK); `inspect`
+refuses a stale seal. The launcher boots nothing without a valid tag.
+
+**Link address.** Both tools read it from the build's `zephyr/.config`
+(`CONFIG_FLASH_BASE_ADDRESS + CONFIG_FLASH_LOAD_OFFSET`, the file beside `zephyr.bin`). The
+vector table can't prove it: a 0x30000 image over 64 KB has its reset handler inside
+[0x20000, 0x20000+size) too. A `zephyr.bin` copied out of its build dir is refused unless you
+pass `--link-addr` (which must agree with `.config` when both exist).
+
+`pack` accepts only images linked at 0x30000 (`-b sp1`, no `-S sp1-standalone`): the
+launcher rejects any other `load_addr`, so there are no standalone `.sprl` files. It also
+checks size 0x111..0xCD000 bytes (launcher: `image_size > 8`, and the tag must end inside it), initial SP in
+`(0x20000000, 0x2003FF00]`, reset vector Thumb and inside the image. The SP check only rejects
+non-images; it can't tell whether `sram0` was shrunk to 0x3FF00.
+
+`inspect` validates the way the launcher does: magic, crc32, abi, header size,
+`load_addr == 0x30000`, `flags == 0` and all reserved bytes zero (strict, same rule as the
+launcher; new fields need an abi bump), size, sha256, vectors.
+
+## `sprl_bundle.py`: launcher + first app in one image
+
+The TE bootloader writes one contiguous image from 0x20000, so a new device gets both parts at
+once (walkthrough: `docs/GETTING-STARTED.md`).
+
+```sh
+tools/sprl_bundle.py bundle --launcher build/launcher --app build/installer -o bundle.bin
+tools/te_flash.py bundle.bin --link-addr 0x20000 --dry-run
+```
+
+- Layout: launcher (linked 0x20000, ≤ 0x10000 bytes), 0xFF padding to offset 0x10000, app
+  (linked 0x30000, ≤ 0xCD000). Ends at or before 0xFD000. Both vector tables are checked.
+- Link addresses come from each build's `zephyr/.config` (`link_addr()`); no override flag.
+- Writes `bundle.bin.json`: components, offsets, sizes, sha256s, link addresses.
+- The launcher state page is not written: with no lstate the launcher boots an app with sane
+  vectors (CONTRACTS §5).
+- `te_flash.py`: if `<bin>.json` sits beside the image, the image must also match it (sha256s,
+  layout, 0xFF padding, app vectors at 0x30000). All the normal checks still run first.
+
+## `te_flash.py`: flash through the TE factory bootloader
+
+**Status: UNTESTED ON HARDWARE.** It is a line-by-line port of solderless.engineering's
+firmware utility (`firmware.js` / `protocol.js`, mirrored in the `sp-1` reference library assets). The
+tests compare its packets byte-for-byte with that JS running under node, but it has never
+talked to a real SP-1. Use it only as a fallback when solderless.engineering is down.
+
+```sh
+tools/te_flash.py build/launcher/zephyr/zephyr.bin --dry-run   # fake device, packets as hex
+tools/te_flash.py build/launcher/zephyr/zephyr.bin --yes       # real flash
+```
+
+- Input: a raw `zephyr.bin` **linked at 0x20000** (the launcher, or an app built with
+  `-S sp1-standalone`), checked via `zephyr/.config` (see above). The TE bootloader always
+  writes from 0x20000. 0x30000 app builds and `.sprl` files are refused.
+- Enter the bootloader: power off, hold Track 1 + Track 4, plug in USB-C. The port is found by
+  USB VID:PID `2367:1701`, or pass `--port /dev/ttyACM0`.
+- Hard guards: no write below 0x20000; the image must end at or before 0xFD000 (app settings
+  page); the vector table must pass the same checks as `sprl_pack.py`; `--yes` is required.
+- Sequence: `0x52` state query → (`0x51` + re-enumerate if in upload mode) → `0x46` erase →
+  `0x45` 240-byte chunks per 4 KB page (5 ms apart, 100 ms at each new page) → `0x48`
+  last page → `0x48` counter → `0x50` reboot.
+- One deliberate divergence from the JS: upload mode is detected only when the `0x53` payload
+  is exactly the raw bytes `[1,0,5,1,0]`. The JS compares `payload.join("") == "10510"`,
+  which also matches `[1,0,5,10]`, `[10,5,1,0]` or `[1,0,51,0]`. Those are string-joining
+  artefacts, not documented states, so we don't treat them as upload mode.
+
+## `sprl_install.py`: fill the eMMC image library
+
+Talks to the installer app (`apps/installer`, USB CDC ACM `1209:0006`) with the CONTRACTS §6
+protocol. **Status: UNTESTED ON HARDWARE** (the eMMC write path has never run on a device).
+
+```sh
+tools/sprl_install.py info                       # installer version, eMMC size, lib_start
+tools/sprl_install.py ls                         # 32 slots: name, version, size, sha256
+tools/sprl_install.py push app.sprl --slot 3     # chunked WRITE (4 KB), then COMMIT
+tools/sprl_install.py rm --slot 3                # invalidate the header
+tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher installs slot 3
+```
+
+- The port is found by VID:PID `1209:0006`, or pass `--port`.
+- `push` validates the `.sprl` like `sprl_pack.py inspect` before sending anything, writes the
+  body from slot byte 512 on, then COMMITs block 0 (header + image bytes 0..255). The device
+  hashes the body it reads back and writes the header last, so a cut push leaves an invalid
+  slot, never a wrong one. Slot 0 is the installer's by convention (a note is printed).
+- `--dry-run` runs the installer's real C core (`apps/installer/src/inst.c` + the launcher's
+  `core.c`) through `apps/installer/tests/host.c` on stdin/stdout, on a fake eMMC with the
+  measured capacity (7,733,248 blocks). `--sim-state FILE` keeps the fake library between runs;
+  `boot` then prints `sim: GPREGRET2=0x83 ...`:
+
+```sh
+tools/sprl_install.py --dry-run --sim-state /tmp/card.img push midi.sprl --slot 3
+tools/sprl_install.py --dry-run --sim-state /tmp/card.img ls
+tools/sprl_install.py --dry-run --sim-state /tmp/card.img boot --slot 3
+```
+
+## Tests
+
+```sh
+python -m unittest discover tools/tests
+```
+
+If `node` is on PATH, `tests/js_harness.js` loads the unmodified mirrored solderless JS (from
+the `sp-1` reference library, pinned in `scripts/setup.sh`) and the tests compare CRC-8, COBS, packets and
+a full dry-run flash against it. Without node or the reference library, those tests skip locally, but
+**fail** when the env var `CI` is set. `test_sprl_install.py` drives the C simulator (needs `cc`: skipped locally without it, fails
+under `CI`); its midi end-to-end test skips without `../build/midi`. The installer core's own C
+tests: `sh apps/installer/tests/run.sh`. Header layout and constants are checked against
+`sdk/include/sprl/abi.h`. Tests that need `../build/{launcher,spike,template,template-sa}` skip
+when those aren't built (CI builds them).

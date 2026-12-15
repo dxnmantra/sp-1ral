@@ -1,0 +1,358 @@
+/*
+ * sp-1ral installer protocol + .sprl inspect, for the browser installer (index.html) and node
+ * tests. No DOM. A port of tools/sprl_install.py (protocol) and tools/sprl_pack.py parse()
+ * (header checks). Spec: docs/CONTRACTS.md §3 (image header) and §6 (installer protocol).
+ *
+ * Classic script, not an ES module: module scripts don't load from file:// in Chromium.
+ * Browser: window.SPRL. Node: require("./sprl.js").
+ *
+ * *** UNTESTED ON HARDWARE. ***
+ * SPDX-License-Identifier: Apache-2.0
+ */
+(function (root) {
+  "use strict";
+
+  // ---- CONTRACTS §6 / sprl_install.py constants ------------------------------------------
+  const USB_VID = 0x1209, USB_PID = 0x0006; // CONTRACTS §6 "1209:0006"; apps/installer/prj.conf; sprl_install.py:33
+  // CONTRACTS §6 command table; sprl_install.py:34
+  const INFO = 1, LIST = 2, WRITE = 3, COMMIT = 4, ERASE = 5, BOOT = 6, EXIT = 7;
+  const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35
+    1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
+    5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
+    9: "slot is empty", 10: "no valid app tag",
+  };
+  const SLOTS = 32, BLOCK = 512, MAX_DATA = 4096; // CONTRACTS §4 32 slots, §6 max_data 4096; sprl_install.py:38
+  const BOOT_SLOT_CODE = 0x80; // CONTRACTS §2a/§6 BOOT: GPREGRET2 = 0x80 + slot; sprl_install.py:39
+  const LIST_REC = 1 + 256;    // CONTRACTS §6 LIST: 32 × (u8 valid, 256 B header); sprl_install.py:223
+  // CONTRACTS §6 "Device time bounds" (ms); sprl_install.py:83 WRITE_BLOCK_S, READ_BLOCK_S, MARGIN_S
+  const WRITE_BLOCK_MS = 1500, READ_BLOCK_MS = 800, MARGIN_MS = 5000;
+  const RESYNC_DRAIN_MS = 300; // CONTRACTS §6 Host rules "0.3 s"; sprl_install.py:108
+  const POLL_MS = 200;         // one read() wait, = the Python serial timeout / select (sprl_install.py:174, :202)
+
+  // ---- CONTRACTS §3 / sprl_pack.py constants ----------------------------------------------
+  const MAGIC = "SPRLIMG1";     // CONTRACTS §3 off 0; sprl_pack.py:20
+  const ABI = 1;                // CONTRACTS §3 off 8; sprl_pack.py:21
+  const HEADER_SIZE = 256;      // CONTRACTS §3 off 10; sprl_pack.py:22
+  const APP_ADDR = 0x30000;     // CONTRACTS §3 load_addr; sprl_pack.py:23
+  const APP_SIZE_MAX = 0xCD000; // CONTRACTS §3 "image size ≤ 0xCD000"; sprl_pack.py:24
+  const RAM_START = 0x20000000; // CONTRACTS §3 "0x20000000 < sp"; sprl_pack.py:25
+  const SP_MAX = 0x2003FF00;    // CONTRACTS §3 "sp ≤ 0x2003FF00"; sprl_pack.py:26
+  const FIXED_END = 105;        // CONTRACTS §3 reserved starts at 105; sprl_pack.py:31
+  const CRC_OFF = 252;          // CONTRACTS §3 crc32 of [0, 252); sprl_pack.py:28
+  const TAG_OFF = 0x100, TAG_MAGIC = 0x4C525053, TAG_SIZE = 16; // CONTRACTS §3a app tag; sprl_pack.py TAG_*
+
+  class SprlError extends Error {}   // bad .sprl (sprl_pack.py SprlError)
+  class InstallError extends Error {} // protocol / device (sprl_install.py InstallError)
+
+  // ---- crc32 (IEEE, = zlib.crc32; CONTRACTS §6 Packet) ------------------------------------
+  const CRC_TABLE = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    CRC_TABLE[n] = c >>> 0;
+  }
+  function crc32(buf, crc = 0) { // crc: running value, as zlib.crc32(buf, crc)
+    let c = ~crc;
+    for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  // ---- COBS (CONTRACTS §6 Frame; sprl_install.py:48 cobs_encode, :67 cobs_decode) ----------
+  function cobsEncode(data) {
+    const out = new Uint8Array(data.length + Math.ceil(data.length / 254) + 1);
+    let n = 1, codeAt = 0, code = 1;
+    for (const b of data) {
+      if (b === 0) {
+        out[codeAt] = code; codeAt = n++; code = 1;
+        continue;
+      }
+      out[n++] = b;
+      if (++code === 0xFF) {
+        out[codeAt] = code; codeAt = n++; code = 1;
+      }
+    }
+    out[codeAt] = code;
+    return out.slice(0, n);
+  }
+
+  function cobsDecode(data) {
+    const out = [];
+    let i = 0;
+    while (i < data.length) {
+      const code = data[i++];
+      if (code === 0 || i + code - 1 > data.length || data.subarray(i, i + code - 1).includes(0)) {
+        throw new InstallError("bad COBS frame");
+      }
+      for (let k = 0; k < code - 1; k++) out.push(data[i + k]);
+      i += code - 1;
+      if (code !== 0xFF && i < data.length) out.push(0);
+    }
+    return Uint8Array.from(out);
+  }
+
+  function concat(...parts) {
+    const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+
+  const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+
+  /** Device bound for one request (CONTRACTS §6 "Device time bounds") + margin, in ms.
+   *  sprl_install.py:86 timeout_for. */
+  function timeoutFor(cmd, imageSize = 0) {
+    let bound;
+    if (cmd === WRITE) bound = (1 + MAX_DATA / BLOCK) * WRITE_BLOCK_MS + READ_BLOCK_MS; // invalidate + 8 blocks + read-back = 14.3 s
+    else if (cmd === ERASE) bound = WRITE_BLOCK_MS + READ_BLOCK_MS;                     // 2.3 s
+    else if (cmd === COMMIT) bound = Math.ceil(imageSize / BLOCK) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
+    else if (cmd === LIST) bound = SLOTS * READ_BLOCK_MS;                                // 25.6 s
+    else bound = READ_BLOCK_MS;                                                          // INFO, BOOT, EXIT ≤ 0.8 s
+    return bound + MARGIN_MS;
+  }
+
+  /** One request frame: COBS(cmd, 0, seq, payload, crc32) + 0x00 (CONTRACTS §6; sprl_install.py:122-123). */
+  function encodeRequest(cmd, seq, payload = new Uint8Array(0)) {
+    const pkt = new Uint8Array(4 + payload.length);
+    pkt[0] = cmd; pkt[1] = 0; dv(pkt).setUint16(2, seq, true); pkt.set(payload, 4);
+    const crc = new Uint8Array(4);
+    dv(crc).setUint32(0, crc32(pkt), true);
+    return concat(cobsEncode(concat(pkt, crc)), new Uint8Array([0]));
+  }
+
+  /** slot = u8 + 3 pad bytes [+ u32 offset] (CONTRACTS §6 Commands; sprl_install.py struct "<B3x[I]"). */
+  function slotArg(slot, offset) {
+    if (!(Number.isInteger(slot) && slot >= 0 && slot < SLOTS)) throw new InstallError(`slot must be 0..${SLOTS - 1}`);
+    const b = new Uint8Array(offset === undefined ? 4 : 8);
+    b[0] = slot;
+    if (offset !== undefined) dv(b).setUint32(4, offset, true);
+    return b;
+  }
+
+  /**
+   * Request/response over a byte transport (sprl_install.py:97 Link):
+   *   transport.write(Uint8Array) -> Promise
+   *   transport.read(ms) -> Promise<Uint8Array>: empty = nothing within ms; null = closed.
+   * A response is the frame whose cmd and seq answer the request in flight; every other frame
+   * (late answer, seq-0 answer to junk, bad COBS/crc32) is discarded (CONTRACTS §6 Host rules).
+   */
+  class Link {
+    constructor(transport) {
+      this.t = transport;
+      this.seq = 0;
+      this.rx = new Uint8Array(0);
+    }
+
+    /** Send 0x00 (ends any partial frame on the device), then drain for a bounded time
+     *  (CONTRACTS §6 Host rules; sprl_install.py:108). */
+    async resync(drainMs = RESYNC_DRAIN_MS) {
+      await this.t.write(new Uint8Array([0]));
+      const end = Date.now() + drainMs;
+      for (let left; (left = end - Date.now()) > 0;) {
+        if ((await this.t.read(Math.min(left, POLL_MS))) === null) throw new InstallError("device closed the connection");
+      }
+      this.rx = new Uint8Array(0);
+    }
+
+    async call(cmd, payload = new Uint8Array(0), timeoutMs = timeoutFor(cmd)) {
+      this.seq = (this.seq % 0xFFFF) + 1; // 1..65535: seq 0 is the device's "unknown" (CONTRACTS §6; sprl_install.py:121)
+      const seq = this.seq;
+      await this.t.write(encodeRequest(cmd, seq, payload));
+      const deadline = Date.now() + timeoutMs;
+      let dropped = 0;
+      for (;;) {
+        let z;
+        while ((z = this.rx.indexOf(0)) >= 0) {
+          const frame = this.rx.subarray(0, z);
+          this.rx = this.rx.slice(z + 1);
+          if (!frame.length) continue;
+          let r;
+          try { r = cobsDecode(frame); } catch { r = new Uint8Array(0); }
+          if (r.length < 8 || dv(r).getUint32(r.length - 4, true) !== crc32(r.subarray(0, r.length - 4))) {
+            dropped++; // corrupt (bad COBS / crc32)
+            continue;
+          }
+          if (r[0] !== (cmd | 0x80) || dv(r).getUint16(2, true) !== seq) {
+            dropped++; // stale or unmatched
+            continue;
+          }
+          if (r[1]) {
+            const e = new InstallError(`device: ${STATUS[r[1]] || `status ${r[1]}`}`);
+            e.status = r[1];
+            throw e;
+          }
+          return r.slice(4, r.length - 4);
+        }
+        const left = deadline - Date.now();
+        if (left < 0) {
+          throw new InstallError(`no response to command 0x${cmd.toString(16).padStart(2, "0")} in ` +
+            `${Math.round(timeoutMs / 1000)} s` + (dropped ? ` (${dropped} stale/corrupt frames dropped)` : ""));
+        }
+        const chunk = await this.t.read(Math.max(1, Math.min(left, POLL_MS)));
+        if (chunk === null) throw new InstallError("device closed the connection");
+        if (chunk.length) this.rx = concat(this.rx, chunk);
+      }
+    }
+  }
+
+  // NUL-padded string: rstrip(b"\0") then decode with replacement, like sprl_pack.py:137
+  function text(b) {
+    let n = b.length;
+    while (n && !b[n - 1]) n--;
+    return new TextDecoder().decode(b.subarray(0, n));
+  }
+
+  /** INFO response (CONTRACTS §6; sprl_install.py:213, struct "<HHIIBBH16s"). */
+  async function info(link) {
+    const r = await link.call(INFO);
+    if (r.length !== 32) throw new InstallError(`INFO payload is ${r.length} bytes, expected 32`);
+    const d = dv(r);
+    return {
+      abi: d.getUint16(0, true), proto: d.getUint16(2, true), capacity_blocks: d.getUint32(4, true),
+      lib_start: d.getUint32(8, true), slots: r[12], max_data: d.getUint16(14, true), version: text(r.subarray(16, 32)),
+    };
+  }
+
+  /** Header fields without validation (LIST shows what is stored; the device already judged it). */
+  function headerFields(h) {
+    const d = dv(h);
+    return {
+      abi: d.getUint16(8, true), header_size: d.getUint16(10, true), flags: d.getUint32(12, true),
+      load_addr: d.getUint32(16, true), size: d.getUint32(20, true), sha256: hex(h.subarray(24, 56)),
+      name: text(h.subarray(56, 88)), version: text(h.subarray(88, 104)), led_icon: h[104],
+      crc32: d.getUint32(CRC_OFF, true),
+    };
+  }
+
+  /** LIST: 32 entries, null = empty/invalid (CONTRACTS §6; sprl_install.py:219). */
+  async function listing(link) {
+    const r = await link.call(LIST);
+    if (r.length !== SLOTS * LIST_REC) throw new InstallError(`LIST payload is ${r.length} bytes, expected ${SLOTS * LIST_REC}`);
+    const out = [];
+    for (let s = 0; s < SLOTS; s++) {
+      const rec = r.subarray(s * LIST_REC, (s + 1) * LIST_REC);
+      out.push(rec[0] ? Object.assign({ slot: s }, headerFields(rec.subarray(1))) : null);
+    }
+    return out;
+  }
+
+  const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  const h32 = (v) => "0x" + (v >>> 0).toString(16);
+
+  async function sha256(b) {
+    return new Uint8Array(await root.crypto.subtle.digest("SHA-256", b));
+  }
+
+  /** CONTRACTS §3 size + vector sanity (sprl_pack.py:39 check_vectors). */
+  function checkVectors(img, loadAddr) {
+    if (img.length <= 8) throw new SprlError(`image is ${img.length} bytes; must be more than 8 (vector table + code)`);
+    if (img.length > APP_SIZE_MAX) throw new SprlError(`image is ${h32(img.length)} bytes; max is ${h32(APP_SIZE_MAX)}`);
+    const sp = dv(img).getUint32(0, true), reset = dv(img).getUint32(4, true);
+    if (!(RAM_START < sp && sp <= SP_MAX)) {
+      throw new SprlError(`initial SP ${h32(sp)} not in (${h32(RAM_START)}, ${h32(SP_MAX)}]; is this really a zephyr.bin for this chip?`);
+    }
+    if (!(reset & 1)) throw new SprlError(`reset vector ${h32(reset)} has no Thumb bit`);
+    const r = (reset & ~1) >>> 0;
+    if (!(loadAddr <= r && r < loadAddr + img.length)) {
+      throw new SprlError(`reset vector ${h32(reset)} outside image [${h32(loadAddr)}, ${h32(loadAddr + img.length)}); linked elsewhere?`);
+    }
+  }
+
+  /** CONTRACTS §3a: sealed app tag for exactly these bytes (sprl_pack.py check_tag). */
+  function checkTag(img) {
+    const d = dv(img);
+    if (img.length <= TAG_OFF + TAG_SIZE || d.getUint32(TAG_OFF, true) !== TAG_MAGIC ||
+        d.getUint16(TAG_OFF + 4, true) !== ABI || d.getUint16(TAG_OFF + 6, true) !== TAG_SIZE) {
+      throw new SprlError(`no sp-1ral app tag at offset ${h32(TAG_OFF)}: not built against the sp-1ral SDK`);
+    }
+    const c = TAG_OFF + 12;
+    const crc = crc32(img.subarray(c + 4), crc32(new Uint8Array(4), crc32(img.subarray(0, c))));
+    if (d.getUint32(TAG_OFF + 8, true) !== img.length || d.getUint32(c, true) !== crc) {
+      throw new SprlError("app tag not sealed for this image (image_size/crc32); run `sprl_pack.py seal`");
+    }
+  }
+
+  /** Parse and validate a .sprl like `sprl_pack.py inspect` / the launcher (sprl_pack.py:108
+   *  parse, same order of checks). Returns the header fields. Async: sha256 via crypto.subtle. */
+  async function parseSprl(blob) {
+    if (blob.length < HEADER_SIZE) throw new SprlError(`file is ${blob.length} bytes; shorter than the ${HEADER_SIZE}-byte header`);
+    if (new TextDecoder("latin1").decode(blob.subarray(0, 8)) !== MAGIC) throw new SprlError("bad magic; not a .sprl");
+    const f = headerFields(blob.subarray(0, HEADER_SIZE));
+    const calc = crc32(blob.subarray(0, CRC_OFF));
+    if (calc !== f.crc32) throw new SprlError(`header crc32 mismatch (stored ${h32(f.crc32)}, computed ${h32(calc)})`);
+    if (f.abi !== ABI) throw new SprlError(`abi ${f.abi}; this tool knows abi ${ABI}`);
+    if (f.header_size !== HEADER_SIZE) throw new SprlError(`header size ${f.header_size}; expected ${HEADER_SIZE}`);
+    if (f.load_addr !== APP_ADDR) throw new SprlError(`load_addr ${h32(f.load_addr)}; the launcher only loads ${h32(APP_ADDR)}`);
+    // Strict (CONTRACTS §3, TC-10): flags 0 and reserved [105, 252) all zero.
+    if (f.flags !== 0 || blob.subarray(FIXED_END, CRC_OFF).some((x) => x)) throw new SprlError("flags/reserved bytes are not zero");
+    const img = blob.subarray(HEADER_SIZE);
+    if (img.length !== f.size) throw new SprlError(`header says ${f.size} image bytes, file has ${img.length}`);
+    if (hex(await sha256(img)) !== f.sha256) throw new SprlError("sha256 of image bytes does not match header");
+    checkVectors(img, f.load_addr);
+    checkTag(img);
+    return f;
+  }
+
+  /** Body (slot bytes 512..) in MAX_DATA chunks, then COMMIT with block 0: the device checks
+   *  the sha256 and writes the header last (CONTRACTS §4, §6; sprl_install.py:232 push).
+   *  progress(done, total) after each request. Throws with .wrote = true once any WRITE was sent. */
+  async function push(link, blob, slot, progress) {
+    await parseSprl(blob);
+    if (blob.length < BLOCK) blob = concat(blob, new Uint8Array(BLOCK - blob.length).fill(0xFF));
+    const total = blob.length;
+    let wrote = false;
+    try {
+      for (let off = BLOCK; off < total; off += MAX_DATA) {
+        wrote = true;
+        await link.call(WRITE, concat(slotArg(slot, off), blob.subarray(off, off + MAX_DATA)));
+        if (progress) progress(Math.min(off + MAX_DATA, total), total);
+      }
+      wrote = true;
+      await link.call(COMMIT, concat(slotArg(slot), blob.subarray(0, BLOCK)), timeoutFor(COMMIT, total));
+    } catch (e) {
+      e.wrote = wrote;
+      throw e;
+    }
+    if (progress) progress(total, total);
+  }
+
+  const erase = (link, slot) => link.call(ERASE, slotArg(slot));
+  const boot = (link, slot) => link.call(BOOT, slotArg(slot));
+  const exit = (link) => link.call(EXIT);
+
+  /** Web Serial port -> transport (read(ms)/write/close). The pending read survives a timeout
+   *  and is reused by the next read(), so no byte is lost. Port must already be open. */
+  function serialTransport(port) {
+    const reader = port.readable.getReader(), writer = port.writable.getWriter();
+    let pending = null, closed = false;
+    return {
+      async write(b) { await writer.write(b); },
+      async read(ms) {
+        if (closed) return null;
+        if (!pending) pending = reader.read().then((r) => r, () => ({ done: true }));
+        let timer;
+        const r = await Promise.race([pending, new Promise((res) => { timer = setTimeout(res, ms, null); })]);
+        clearTimeout(timer);
+        if (r === null) return new Uint8Array(0);
+        pending = null;
+        if (r.done) { closed = true; return null; }
+        return r.value;
+      },
+      async close() {
+        closed = true;
+        try { await reader.cancel(); } catch { /* already gone */ }
+        try { reader.releaseLock(); writer.releaseLock(); } catch { /* already gone */ }
+        try { await port.close(); } catch { /* unplugged */ }
+      },
+    };
+  }
+
+  const SPRL = {
+    USB_VID, USB_PID, INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT, STATUS, SLOTS, BLOCK, MAX_DATA,
+    BOOT_SLOT_CODE, APP_ADDR, APP_SIZE_MAX, SprlError, InstallError, crc32, cobsEncode, cobsDecode,
+    timeoutFor, encodeRequest, slotArg, Link, info, listing, headerFields, parseSprl, push, erase,
+    boot, exit, serialTransport, concat, hex,
+  };
+  if (typeof module === "object" && module.exports) module.exports = SPRL;
+  else root.SPRL = SPRL;
+})(typeof globalThis !== "undefined" ? globalThis : this);

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# sp-1ral / SP-1 USB devices: keep ModemManager off them and give the logged-in user access.
+# ModemManager probes new CDC ACM ports with AT commands, which corrupts the installer protocol
+# (CONTRACTS §6) and the TE bootloader's serial flashing. Install: tools/udev/README.md.
+#
+# 60- so it runs before 73-seat-late.rules (uaccess) and 80-mm-candidate.rules.
+
+ACTION=="remove", GOTO="sprl_end"
+SUBSYSTEM!="usb|tty", GOTO="sprl_end"
+
+# 1209:0006 installer app      [apps/installer/prj.conf CONFIG_CDC_ACM_SERIAL_VID/PID]
+ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0006", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+# 1209:0005 spike              [apps/spike/prj.conf CONFIG_CDC_ACM_SERIAL_VID/PID]
+ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0005", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+# 1209:0001 midi (MIDI + CDC)  [apps/midi/src/main.cpp SP_USB_VID/SP_USB_PID]
+ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+# 2367:1701 TE bootloader      [tools/te_flash.py USB_VID, USB_PID]
+ATTRS{idVendor}=="2367", ATTRS{idProduct}=="1701", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+
+LABEL="sprl_end"

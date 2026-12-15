@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+name: build
+on: [push, pull_request]
+
+jobs:
+  apps:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: sp-1ral
+      - uses: astral-sh/setup-uv@v6
+      - name: Cache workspace + SDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            zephyr
+            modules
+            ~/zephyr-sdk-1.0.1
+          key: ws-${{ hashFiles('sp-1ral/sprl.yaml') }}-sdk-1.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build wget xz-utils
+      # Fetches the pinned sp-1 reference library too: tools/tests needs its solderless JS, and the
+      # JS cross-check FAILS (not skips) under CI=true if it is missing. node ships on the runner.
+      - run: sp-1ral/scripts/setup.sh
+      - name: Build firmware
+        run: |
+          source .venv/bin/activate
+          sprl build -p always -b sp1 -d build/launcher sp-1ral/launcher
+          sprl build -p always -b sp1 -d build/installer sp-1ral/apps/installer
+          sprl build -p always -b sp1 -d build/template sp-1ral/apps/template
+          sprl build -p always -b sp1 -d build/midi sp-1ral/apps/midi
+          sprl build -p always -b sp1 -S sp1-standalone -d build/template-sa sp-1ral/apps/template
+          sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike
+      - name: Host tests
+        run: |
+          bash sp-1ral/launcher/tests/run.sh
+          sh sp-1ral/apps/installer/tests/run.sh
+          .venv/bin/python -m unittest discover sp-1ral/tools/tests
+      - name: Web installer tests
+        run: node sp-1ral/tools/web/test/run.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: build/*/zephyr/zephyr.bin

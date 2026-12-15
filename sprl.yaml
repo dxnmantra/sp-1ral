@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# sp-1ral workspace manifest. Workspace topdir = parent of this repo.
+#   scripts/setup.sh  (then: sprl update)
+manifest:
+  remotes:
+    - name: zephyrproject-rtos
+      url-base: https://github.com/zephyrproject-rtos
+  projects:
+    - name: zephyr
+      remote: zephyrproject-rtos
+      revision: v4.5.0
+      import:
+        # nRF52840 only needs these; skips ~3 GB of other HALs.
+        name-allowlist:
+          - cmsis
+          - cmsis_6
+          - hal_nordic
+    # ericlewis/sp1-midi is no longer fetched: board, drivers and apps/midi are copies in this
+    # repo, pinned to 43f5eae90d999a7defd9a20d06cd1bf4612fa235 (sdk/THIRD_PARTY.md, D-027).
+  self:
+    path: sp-1ral

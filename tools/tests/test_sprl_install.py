@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: Apache-2.0
+"""sprl_install.py: COBS/framing, and end to end against the installer's real C core
+(apps/installer/tests/host.c via --dry-run). The simulator needs `cc`: skipped locally
+without it, FAILS when env CI is set."""
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import sprl_install as si  # noqa: E402
+import sprl_pack  # noqa: E402
+
+TOOLS = os.path.dirname(HERE)
+BUILD = os.path.join(os.path.dirname(os.path.dirname(TOOLS)), "build")
+
+
+def run(*args):
+    return subprocess.run([sys.executable, os.path.join(TOOLS, "sprl_install.py"), *args],
+                          capture_output=True, text=True)
+
+
+def need_cc(test):
+    if shutil.which("cc"):
+        return
+    if os.environ.get("CI"):
+        raise RuntimeError("CI must run the installer simulator: no cc")
+    test.skipTest("no cc for the installer simulator")
+
+
+def fake_sprl(size=70001, name="fake"):
+    img = bytearray((i * 7 + (i >> 9)) & 0xFF for i in range(size))
+    img[:8] = struct.pack("<II", 0x20010000, 0x30009)
+    struct.pack_into("<IHH", img, 0x100, 0x4C525053, 1, 16)   # SDK app tag; pack seals it
+    return sprl_pack.pack(bytes(img), name, "1.2.3", 0x11)
+
+
+class Cobs(unittest.TestCase):
+    def test_roundtrip(self):
+        for data in (b"", b"\0", b"\0\0", b"\x11\x22\0\x33", bytes(range(1, 256)) * 3,
+                     bytes(254), bytes([1] * 254), bytes([1] * 253 + [0]), os.urandom(9000)):
+            e = si.cobs_encode(data)
+            self.assertNotIn(0, e)
+            self.assertEqual(si.cobs_decode(e), data)
+        self.assertEqual(si.cobs_encode(b"\x11\x22\0\x33"), bytes([3, 0x11, 0x22, 2, 0x33]))
+
+    def test_bad_frames(self):
+        for bad in (bytes([3, 1, 0]), bytes([5, 1, 2])):
+            with self.assertRaises(si.InstallError):
+                si.cobs_decode(bad)
+
+    def test_link_drops_bad_crc_and_unmatched(self):
+        def answer(cmd, seq, crc_xor=0, status=0):
+            r = struct.pack("<BBH", cmd | 0x80, status, seq)
+            return si.cobs_encode(r + struct.pack("<I", zlib.crc32(r) ^ crc_xor)) + b"\0"
+        # corrupt, stale, seq-0 "bad packet", wrong cmd, junk: all dropped, never the answer
+        for reply in (answer(1, 1, 1), answer(1, 7), answer(0, 0, status=1), answer(2, 1),
+                      b"\x03\x01\0", b"AT\r\0"):
+            q = [reply]
+            link = si.Link(lambda b: None, lambda: q.pop() if q else b"")
+            with self.assertRaisesRegex(si.InstallError, "no response.*1 stale/corrupt"):
+                link.call(si.INFO, timeout=0.2)
+        # ... and the matching frame behind them is taken
+        q = [answer(1, 1), b"AT\r\0" + answer(0, 0, status=1) + answer(1, 9) + answer(1, 1, 1)]
+        link = si.Link(lambda b: None, lambda: q.pop() if q else b"")
+        self.assertEqual(link.call(si.INFO, timeout=1), b"")
+        link = si.Link(lambda b: None, lambda: b"")
+        with self.assertRaisesRegex(si.InstallError, "no response"):
+            link.call(si.INFO, timeout=0.1)
+        link.seq = 0xFFFF   # seq wraps past 0 (the device's "unknown")
+        with self.assertRaises(si.InstallError):
+            link.call(si.INFO, timeout=0.05)
+        self.assertEqual(link.seq, 1)
+
+    def test_status_table_matches_contracts(self):
+        # CONTRACTS §6 "**Status:**" paragraph == STATUS (R3-02 added 10)
+        text = open(os.path.join(si.REPO, "docs", "CONTRACTS.md"), encoding="utf-8").read()
+        para = text.split("**Status:**", 1)[1].split("\n\n", 1)[0]
+        codes = {int(m) for m in re.findall(r"(?:^|[,(] ?)\s*(\d+) [a-z]", para)}
+        self.assertEqual(codes - {0}, set(si.STATUS))
+        self.assertEqual(si.STATUS[10], "no valid app tag")
+
+    def test_timeouts_cover_the_device_bound(self):
+        # CONTRACTS §6: WRITE <= 9 written blocks + 1 read; host waits that + margin
+        self.assertGreaterEqual(si.timeout_for(si.WRITE), 9 * 1.5 + 0.8 + 5)
+        self.assertGreaterEqual(si.timeout_for(si.COMMIT, 0xCD000),
+                                (0xCD000 // 512) * 0.8 + 1.5 + 0.8)
+        self.assertGreaterEqual(si.timeout_for(si.LIST), 32 * 0.8)
+
+
+class Simulated(unittest.TestCase):
+    """The real installer core on a fake eMMC, kept in a state file between tool runs."""
+
+    def setUp(self):
+        need_cc(self)
+        self.dir = tempfile.mkdtemp()
+        self.state = os.path.join(self.dir, "card.img")
+        self.sprl = os.path.join(self.dir, "fake.sprl")
+        with open(self.sprl, "wb") as f:
+            f.write(fake_sprl())
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def tool(self, *args):
+        return run("--dry-run", "--sim-state", self.state, *args)
+
+    def test_resync_after_stray_bytes(self):
+        """R2-02: a half WRITE frame (an earlier run died) and a ModemManager AT probe are
+        in the device's receive buffer before the session; every call still succeeds."""
+        link, close = si.open_sim(self.state)
+        try:
+            pkt = struct.pack("<BBH", si.WRITE, 0, 77) + struct.pack("<B3xI", 3, 512) + bytes(4096)
+            link.write(si.cobs_encode(pkt + struct.pack("<I", zlib.crc32(pkt)))[:2000])
+            link.write(b"AT\r")
+            link.resync()
+            self.assertEqual(si.info(link)["capacity_blocks"], 7733248)
+            link.write(b"AT\r\0ATE0\r\0")   # junk frames mid-session: answered with seq 0
+            si.push(link, fake_sprl(), 3)
+            self.assertEqual(si.listing(link)[3]["size"], 70001)
+            self.assertEqual(si.info(link)["slots"], 32)
+        finally:
+            close()
+
+    def test_info(self):
+        r = self.tool("info")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("capacity_blocks  7733248", r.stdout)
+        self.assertIn(f"lib_start        {7733248 - 131072}", r.stdout)
+        self.assertIn("version          0.1.0", r.stdout)
+
+    def test_push_ls_boot_rm(self):
+        r = self.tool("push", self.sprl, "--slot", "3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("100%", r.stderr)
+        self.assertIn("slot 3: fake 1.2.3 committed", r.stdout)
+        r = self.tool("ls")
+        lines = r.stdout.splitlines()
+        self.assertEqual(len(lines), 32)
+        self.assertRegex(lines[3], r"^ 3  fake  1\.2\.3  70001 B")
+        self.assertEqual([ln for i, ln in enumerate(lines) if i != 3], [f"{i:2}  -" for i in
+                                                                       range(32) if i != 3])
+        r = self.tool("boot", "--slot", "3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sim: GPREGRET2=0x83", r.stderr)
+        r = self.tool("rm", "--slot", "3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(" 3  -", self.tool("ls").stdout)
+        r = self.tool("boot", "--slot", "3")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("slot is empty", r.stderr)
+
+    def test_bad_input_refused_before_the_device(self):
+        blob = bytearray(fake_sprl())
+        blob[-1] ^= 1
+        with open(self.sprl, "wb") as f:
+            f.write(blob)
+        r = self.tool("push", self.sprl, "--slot", "2")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sha256", r.stderr)
+        self.assertFalse(os.path.exists(self.state))   # simulator never started
+        self.assertNotEqual(run("--dry-run", "rm", "--slot", "32").returncode, 0)
+        self.assertNotEqual(run("--sim-state", self.state, "ls").returncode, 0)
+
+    def test_slot0_note_and_overwrite(self):
+        r = self.tool("push", self.sprl, "--slot", "0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("slot 0 holds the installer", r.stderr)
+        with open(self.sprl, "wb") as f:
+            f.write(fake_sprl(5000, "other"))
+        self.assertEqual(self.tool("push", self.sprl, "--slot", "0").returncode, 0)
+        self.assertRegex(self.tool("ls").stdout.splitlines()[0], r"^ 0  other  1\.2\.3  5000 B")
+
+    def test_tiny_and_full_images(self):
+        for size, slot in ((0x111, 7), (sprl_pack.APP_SIZE_MAX, 31)):
+            with open(self.sprl, "wb") as f:
+                f.write(fake_sprl(size))
+            r = self.tool("push", self.sprl, "--slot", str(slot))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertRegex(self.tool("ls").stdout.splitlines()[slot], rf"  {size} B")
+
+    def test_real_midi_build(self):
+        """pack midi -> push slot 3 -> ls -> boot 3, if build/midi exists."""
+        binp = os.path.join(BUILD, "midi", "zephyr", "zephyr.bin")
+        if not os.path.isfile(binp):
+            self.skipTest("build/midi not built")
+        out = os.path.join(self.dir, "midi.sprl")
+        r = subprocess.run([sys.executable, os.path.join(TOOLS, "sprl_pack.py"), "pack", binp,
+                            "-o", out, "--name", "midi", "--version", "0.1", "--icon", "0x0f"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.tool("push", out, "--slot", "3").returncode, 0)
+        self.assertRegex(self.tool("ls").stdout.splitlines()[3], r"^ 3  midi  0\.1  ")
+        self.assertIn("GPREGRET2=0x83", self.tool("boot", "--slot", "3").stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

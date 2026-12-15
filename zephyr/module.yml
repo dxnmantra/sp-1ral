@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+name: sprl
+build:
+  cmake: sdk
+  kconfig: sdk/Kconfig
+  settings:
+    board_root: sdk
+    dts_root: sdk
+    snippet_root: sdk

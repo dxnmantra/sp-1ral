@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# sp-1ral spike
+
+config SPIKE_T0_HOOK
+	bool "T0: capture registers in soc_early_reset_hook (src/t0.S)"
+	default y
+	select SOC_EARLY_RESET_HOOK
+	help
+	  Runs before Zephyr initializes anything (zephyr reset.S), the same
+	  hook the launcher's fast path uses.
+
+source "Kconfig.zephyr"

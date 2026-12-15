@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: Apache-2.0
+# sp-1ral SDK (Zephyr module Kconfig)
+
+rsource "drivers/Kconfig"
+
+menuconfig SPRL
+	bool "sp-1ral SDK library (handoff, safety kit)"
+	default y if BOARD_SP1
+	depends on SOC_NRF52840
+	select CRC
+	select REBOOT
+	help
+	  Handoff block helpers (CONTRACTS.md §2), sprl_exit() and the
+	  safety kit.
+
+if SPRL
+
+config SPRL_SAFETY
+	bool "Safety kit"
+	default y
+	select GPIO
+	select POWEROFF
+	select INPUT
+	imply PM_DEVICE
+	help
+	  Clears RESETREAS at boot (value kept, see sprl_reset_reason()),
+	  feeds the TE bootloader's watchdog, reboots on fatal errors (and tells
+	  the launcher via GPREGRET2 = FAULT), powers off on a 3 s Function
+	  press and exits to the launcher on a Track1+Track4 hold.
+
+if SPRL_SAFETY
+
+config SPRL_WDT_TIMER_FEED
+	bool "Feed the watchdog from a 1 s kernel timer"
+	default y
+	help
+	  y (default): a k_timer feeds the WDT every 1 s in ISR context. Nothing
+	  for the app to do, but it only catches IRQ-level hangs: a deadlocked
+	  or spinning thread is fed forever.
+	  n: the app calls sprl_wdt_feed() from its own thread(s), at least
+	  every ~4 s (the TE bootloader's WDT is ~5 s). A thread that hangs then
+	  resets the device, which is the point; a missed feed in a long
+	  blocking call (flash erase, big I/O) does too. The launcher uses n.
+	  The kit never starts the WDT; if the bootloader didn't, feeding is a
+	  no-op either way.
+
+config SPRL_POWER_KEY
+	bool "3 s Function press (INPUT_KEY_POWER) -> sprl_poweroff()"
+	default y
+	help
+	  n: the app handles INPUT_KEY_POWER itself and must still offer a way
+	  to power down. The launcher uses n so it can ignore it while copying.
+
+config SPRL_EXIT_GESTURE
+	bool "Track1+Track4 hold -> sprl_exit()"
+	default y
+	help
+	  Hold exactly Track1+Track4 for SPRL_EXIT_HOLD_MS: the LEDs light
+	  as an acknowledgement, and sprl_exit() runs once every Track key
+	  is released (the TE bootloader enters DFU if 1+4 are still held at
+	  reset). Not released within 10 s: cancelled. Apps that play the
+	  Track keys as an instrument may lengthen the hold or turn this off;
+	  then they must document another way back to the launcher
+	  (sdk/README.md).
+
+config SPRL_EXIT_HOLD_MS
+	int "Track1+Track4 hold time (ms)"
+	default 1200
+	depends on SPRL_EXIT_GESTURE
+
+config SPRL_HOOK_MAX_MS
+	int "Time the timer keeps feeding the WDT while an exit/poweroff hook runs (ms)"
+	default 2000
+	help
+	  sprl_on_exit()/sprl_on_poweroff() run with the WDT fed for
+	  at most this long; after that the timer stops feeding and a hook that
+	  hangs ends in a WDT reset (~5 s later). Thread-fed apps
+	  (SPRL_WDT_TIMER_FEED=n) get one feed before the hook.
+
+config SPRL_HOOK_STACK_SIZE
+	int "Stack of the kit's end thread (exit/poweroff sequence + hooks), bytes"
+	default 1024
+	help
+	  sprl_exit()/sprl_poweroff() and the sprl_on_exit()/sprl_on_poweroff()
+	  hooks run on this thread (sprl/sprl.h has the context rules). Static
+	  worst case incl. apps/midi's USB MIDI hook: docs/DECISIONS.md D-029.
+	  Raise it if your hook needs more.
+
+config SPRL_EMMC
+	bool "Bit-bang eMMC driver (sprl/emmc.h)"
+	select GPIO
+	help
+	  1-bit GPIO bit-bang driver for the SP-1 eMMC: init, CMD17 block read
+	  (+ CMD24 block write with SPRL_EMMC_WRITE). Used by the launcher
+	  and the installer. Apps must not write the image library
+	  (CONTRACTS.md §4).
+
+config SPRL_EMMC_WRITE
+	bool "eMMC write path (sprl_emmc_write)"
+	depends on SPRL_EMMC
+	help
+	  Builds sprl_emmc_write() and sprl_emmc_set_write_window(). Without
+	  it, a call is a link error. Writes are refused outside the window
+	  set once at init (D-020). Only the installer sets this: it sets the
+	  window to the 32 library slots. Apps must not write the image
+	  library (CONTRACTS.md §4).
+
+endif # SPRL_SAFETY
+
+module = SPRL
+module-str = sp-1ral
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # SPRL

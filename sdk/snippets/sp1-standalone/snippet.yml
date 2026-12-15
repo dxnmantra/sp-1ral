@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+name: sp1-standalone
+description: |
+  Link the app at 0x20000 using 0x20000-0xFD000, so the TE bootloader runs it
+  directly. This BYPASSES the sp-1ral launcher (and overwrites it if installed).
+boards:
+  sp1/nrf52840:
+    append:
+      EXTRA_DTC_OVERLAY_FILE: sp1-standalone.overlay

@@ -1,0 +1,9 @@
+cmake_minimum_required(VERSION 3.20.0)
+
+# Board sp1 + SDK come from the sp-1ral Zephyr module. Linked at 0x30000 like any app.
+find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+project(sprl_installer)
+
+# launcher/src/core.c: the same crc32, sha256 and header check the launcher uses.
+target_sources(app PRIVATE src/main.c src/inst.c ../../launcher/src/core.c)
+target_include_directories(app PRIVATE src ../../launcher/src)

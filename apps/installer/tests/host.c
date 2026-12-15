@@ -1,0 +1,113 @@
+/*
+ * Host harness: the installer's real protocol core (inst.c + launcher core.c) on
+ * stdin/stdout, with a fake eMMC. tools/sprl_install.py --dry-run drives it.
+ *
+ *   host STATE_FILE [CAPACITY_BLOCKS]
+ *
+ * STATE_FILE backs the 64 MiB library (sparse, created if missing), so separate tool runs
+ * see the same card. Reads outside the library return zeros; a write outside the 32
+ * slots (library MiB 1..32) aborts (exit 3). BOOT/EXIT print what the device would do to stderr and exit 0 after the
+ * response.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#define _XOPEN_SOURCE 700
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "inst.h"
+
+static int fd;
+static uint32_t cap = 7733248u; /* measured SEC_COUNT (CONTRACTS §4) */
+
+static off_t at(uint32_t lba)
+{
+	return (off_t)(lba - (cap - LK_LIB_BLOCKS)) * LK_BLOCK;
+}
+
+static bool in_lib(uint32_t lba)
+{
+	return lba >= cap - LK_LIB_BLOCKS && lba < cap;
+}
+
+static int h_read(uint32_t lba, uint8_t *b, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++, b += LK_BLOCK) {
+		if (!in_lib(lba + i)) {
+			memset(b, 0, LK_BLOCK);
+		} else if (pread(fd, b, LK_BLOCK, at(lba + i)) != LK_BLOCK) {
+			return -EIO;
+		}
+	}
+	return 0;
+}
+
+/* The 32 slots = library MiB 1..32, computed here, not by inst.c (review R2-07d). */
+static bool in_slots(uint32_t lba)
+{
+	uint32_t lo = cap - LK_LIB_BLOCKS + LK_SLOT_BLOCKS;
+
+	return lba >= lo && lba - lo < LK_SLOTS * LK_SLOT_BLOCKS;
+}
+
+static int h_write(uint32_t lba, const uint8_t *b, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++, b += LK_BLOCK) {
+		if (!in_slots(lba + i)) {
+			fprintf(stderr, "VIOLATION: write to block %u outside the 32 slots\n",
+				lba + i);
+			exit(3);
+		}
+		if (pwrite(fd, b, LK_BLOCK, at(lba + i)) != LK_BLOCK) {
+			return -EIO;
+		}
+	}
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	static const struct inst_io io = {h_read, h_write};
+	static struct inst st;
+	static uint8_t out[INST_OUT_MAX];
+	int c;
+
+	if (argc < 2) {
+		fprintf(stderr, "usage: %s STATE_FILE [CAPACITY_BLOCKS]\n", argv[0]);
+		return 2;
+	}
+	if (argc > 2) {
+		cap = (uint32_t)strtoul(argv[2], NULL, 0);
+	}
+	fd = open(argv[1], O_RDWR | O_CREAT, 0644);
+	if (fd < 0 || ftruncate(fd, (off_t)LK_LIB_BLOCKS * LK_BLOCK)) {
+		perror(argv[1]);
+		return 2;
+	}
+	inst_init(&st, &io, cap);
+	while ((c = getchar()) != EOF) {
+		size_t n = inst_rx(&st, (uint8_t)c, out);
+
+		if (n == 0) {
+			continue;
+		}
+		fwrite(out, 1, n, stdout);
+		putchar(0);
+		fflush(stdout);
+		if (st.reboot) {
+			fprintf(stderr, "sim: GPREGRET2=0x%02X, RESETREAS cleared, cold reboot -> "
+					"launcher installs slot %u\n",
+				st.reboot, st.reboot - SPRL_GPREGRET2_BOOT_SLOT);
+			return 0;
+		}
+		if (st.exit) {
+			fprintf(stderr, "sim: sprl_exit() -> GPREGRET2=0x%02X (OPEN_MENU)\n",
+				SPRL_GPREGRET2_OPEN_MENU);
+			return 0;
+		}
+	}
+	return 0;
+}

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# sp-1ral launcher
+
+config LAUNCHER_FASTPATH
+	bool "Jump to the app from soc_early_reset_hook (src/fastpath.S)"
+	default y
+	select SOC_EARLY_RESET_HOOK
+	help
+	  Runs before Zephyr initializes anything, so the app starts with the
+	  peripheral state the TE bootloader left.
+
+source "Kconfig.zephyr"

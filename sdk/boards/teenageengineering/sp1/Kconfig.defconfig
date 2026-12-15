@@ -4,4 +4,12 @@ if BOARD_SP1
 
 source "boards/common/usb/Kconfig.cdc_acm_serial.defconfig"
 
+# SAFETY.md: raw memory/flash shell commands can write GPREGRET or erase the TE bootloader.
+# Off by default here; sdk/CMakeLists.txt fails the build if an app turns them on.
+config DEVMEM_SHELL
+	default n
+
+config FLASH_SHELL
+	default n
+
 endif # BOARD_SP1

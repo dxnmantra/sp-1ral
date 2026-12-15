@@ -2,3 +2,4 @@
 
 # Local vendor prefixes used by the Stem Player board port.
 teenageengineering	Teenage Engineering
+sprl	sp-1ral SDK (sim and SDK-internal nodes)

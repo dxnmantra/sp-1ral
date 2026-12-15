@@ -12,6 +12,9 @@ Every firmware and tool in this repo follows these. Breaking one can brick a uni
 - Don't re-initialize what the bootloader already started (LFCLK/HFCLK, PWM2/3, SAADC) unless
   it has been verified on hardware.
 - Flashing wipes the stock TE firmware for good. Say so before suggesting a flash.
+- No shell command that writes arbitrary memory or flash: `CONFIG_DEVMEM_SHELL` and
+  `CONFIG_FLASH_SHELL` are off on `sp1` and the build fails if an app enables them.
+- Board `sp1` has no SWD flash runners (nrfjprog/jlink/nrfutil can erase the bootloader).
 
 ## Accuracy
 

@@ -342,3 +342,19 @@ How often a host reads is informative, not normative: both hosts wait at most 0.
 (`sprl_install.py` serial timeout, and its simulator's `select`; `sprl.js` `POLL_MS`). Any interval works as
 long as the host keeps reading while a response is pending (a gap near the ~5 s WDT can reset
 the device mid-response) and honours the per-command timeouts above.
+
+## 7. Sim bridge (native_sim, snippet `sp1-sim`)
+
+To be written by WP1 (`docs/SDK-IMPL-PLAN.md`).
+
+## 8. Crash dump
+
+To be written by WP2.
+
+## 9. Mod file (`.sprlmod`)
+
+To be written by WP5.
+
+## 10. Catalog (`catalog.json`)
+
+To be written by WP6.

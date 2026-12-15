@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # WP3 gate (D-038): run with -batch against Renode's GDB server (emu/sp1.resc).
 set pagination off
 set confirm off

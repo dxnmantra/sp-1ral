@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // SP-1 on Renode's stock nRF52840 (platforms/cpus/nrf52840.repl in the release).
 using "platforms/cpus/nrf52840.repl"
 

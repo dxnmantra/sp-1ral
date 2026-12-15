@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 zephyr_include_directories(.)
 zephyr_sources_ifdef(CONFIG_STEM_PLAYER_AUDIO_CODEC_CS42L42 audio/cs42l42_codec.c)
 zephyr_sources_ifdef(CONFIG_STEM_PLAYER_AUDIO_CODEC_TAS2505 audio/tas2505_codec.c)

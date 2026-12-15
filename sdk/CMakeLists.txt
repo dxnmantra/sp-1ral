@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # sp-1ral SDK (Zephyr module CMake)
 
 zephyr_include_directories(include)

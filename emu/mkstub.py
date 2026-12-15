@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Write the 2-word vector stub for 0x0: initial SP + reset vector copied from the image's
 vector table (the image is linked at 0x20000, so its first 8 bytes are those two words).
 Stands in for the TE bootloader's jump; usage: mkstub.py <zephyr.bin> <stub.bin>

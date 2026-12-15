@@ -6,7 +6,7 @@ Answers DESIGN S1-S4, D-004 (LF clock), D-012 (VBUS wake) and the research doc's
 ## Build
 
 ```sh
-cd ~/Documents/code/sp-1 && source .venv/bin/activate
+cd sp-1 && source .venv/bin/activate   # workspace root (parent of sp-1ral)
 sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike
 # -> build/spike/zephyr/zephyr.bin (~119 KB, linked at 0x20000; a build without the
 #    snippet fails a BUILD_ASSERT)

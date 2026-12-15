@@ -1,7 +1,7 @@
 /*
  * sp-1ral safety kit (CONFIG_SPRL_SAFETY). Sources for every pin/number are
  * next to it. sp1-midi = ericlewis/sp1-midi @ 43f5eae; guide =
- * docs/reference/sp1-firmware-guide-2026-12-14.txt.
+ * https://marcabisamra.github.io/sp1-firmware-guide/ (cited as [guide: <page> § <section>]).
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -19,15 +19,16 @@
 
 LOG_MODULE_REGISTER(sprl, CONFIG_SPRL_LOG_LEVEL);
 
-/* TE bootloader leaves a ~5 s WDT running [guide "bootloader starts the watchdog ...
- * resets after 5 seconds"; sp1-midi subsys/system/Watchdog.cpp]. Feed well inside it.
+/* TE bootloader leaves a ~5 s WDT running [guide: wiki.html § Compiling for the
+ * bootloader: the bootloader starts the WDT, an unfed app resets after 5 s; sp1-midi subsys/system/Watchdog.cpp]. Feed well inside it.
  * CONFIG_SPRL_WDT_TIMER_FEED (default y) feeds from a timer ISR, which only catches
  * IRQ-level hangs; n = the app feeds from its threads (Kconfig help has the trade-off).
  * The kit never starts the WDT (research Q7.5 suggests it; not done: a WDT we start
  * can't be stopped, and nothing has run on hardware yet).
  */
 #define WDT_FEED_MS          1000
-/* Track1+Track4: hold [guide: looper "Hold Track 1 + Track 4 ~1.2 s"], then wait for
+/* Track1+Track4: hold [guide: looper.html § Robustness: the looper
+ * recovers on a Track 1 + Track 4 hold of about 1.2 s], then wait for
  * release, because the TE bootloader enters DFU if 1+4 are held at reset [research S2].
  */
 #define EXIT_RELEASE_MAX_MS  10000
@@ -38,7 +39,7 @@ LOG_MODULE_REGISTER(sprl, CONFIG_SPRL_LOG_LEVEL);
  */
 #define FN_RELEASE_MAX_MS    5000
 /* CYBT reset P0.10 active-low [sp1-midi stem_player.dts board_ctrl/bt_transport_reset;
- * guide power chapter]. That node has no binding, so DT gives no macros for it.
+ * guide: power.html § The clean power-down sequence]. That node has no binding, so DT gives no macros for it.
  */
 #define BT_RESET_PIN         10
 
@@ -171,7 +172,7 @@ static const struct gpio_dt_spec fn_btn = GPIO_DT_SPEC_GET(DT_NODELABEL(button_f
 static const struct pwm_dt_spec leds[] = {DT_FOREACH_CHILD(DT_PATH(leds), LED_SPEC)};
 
 /* Order: ref references/05-power-and-battery.md "Power-down in custom firmware" =
- * guide "The clean power-down sequence". Steps 1-6 are best effort.
+ * [guide: power.html § The clean power-down sequence]. Steps 1-6 are best effort.
  */
 FUNC_NORETURN void sprl_poweroff(void)
 {
@@ -222,7 +223,7 @@ FUNC_NORETURN void sprl_poweroff(void)
 	}
 
 	/* Wake source: Function button level (sp1-midi PowerManager::prepare_for_system_off).
-	 * USB attach also wakes [guide].
+	 * USB attach also wakes [guide: power.html § The clean power-down sequence].
 	 */
 	(void)gpio_pin_interrupt_configure_dt(&fn_btn, GPIO_INT_LEVEL_ACTIVE);
 	z_sprl_hw_poweroff();

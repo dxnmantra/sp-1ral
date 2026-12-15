@@ -18,7 +18,7 @@
 #include "../hw.h"
 #include "sprl_sim_bottom.h"
 
-/* TE bootloader WDT ~5 s [guide "bootloader starts the watchdog ... resets after 5 seconds",
+/* TE bootloader WDT ~5 s [guide: wiki.html § Compiling for the bootloader,
  * as in safety.c]
  */
 #define SIM_WDT_MS 5000

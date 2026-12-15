@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+import hashlib
 import json
 import os
 import shutil
@@ -69,6 +70,9 @@ class TestFraming(unittest.TestCase):
 
     def test_table_is_permutation(self):
         self.assertEqual(sorted(t.CRC8_TABLE), list(range(256)))
+        # sha256 of the JS table (P:64-81); the generated table must match it byte for byte.
+        self.assertEqual(hashlib.sha256(t.CRC8_TABLE).hexdigest(),
+                         "9628cf162c7f92519aa84ac45780e7e1e3956cbed134bca73f413b6eda395357")
 
     def test_cobs_round_trip(self):
         cases = [b"", b"\0", b"\0\0", b"\0\0\0", b"\x11\x22\0\x33", b"\x01" * 253,

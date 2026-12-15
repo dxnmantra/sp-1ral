@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.20.0)
 
 # Board sp1 + SDK come from the sp-1ral Zephyr module (zephyr/module.yml). No BOARD_ROOT needed.

@@ -124,7 +124,10 @@ Tests: `bash launcher/tests/run.sh` and `../.venv/bin/python -m unittest discove
 
 Built on community reverse engineering: TimK (SP-1-dev wiki, pin map), ericlewis (sp1-midi
 board files, audio/storage reference code), the solderless.engineering authors, chattock
-(tape looper), and the Lines/Discord community. Not affiliated with Teenage Engineering.
+(tape looper), and the Lines/Discord community.
+
+This project is not affiliated with or endorsed by Teenage Engineering; product names are used
+only to identify the device.
 
 ## License
 

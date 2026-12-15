@@ -1,5 +1,6 @@
 :name: sp1
 :description: sp-1ral launcher image at 0x20000 behind a 2-word vector stub, GDB on :3333.
+# SPDX-License-Identifier: Apache-2.0
 # Set $elf and $stub with -e before including this script (see emu/README.md).
 
 using sysbus

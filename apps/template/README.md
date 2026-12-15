@@ -10,7 +10,7 @@ SDK come from the sp-1ral Zephyr module.
 ## Build
 
 ```sh
-cd ~/Documents/code/sp-1 && source .venv/bin/activate
+cd sp-1 && source .venv/bin/activate   # workspace root (parent of sp-1ral)
 
 # For the launcher (default): linked at 0x30000, the launcher's app slot.
 sprl build -p always -b sp1 -d build/template sp-1ral/apps/template

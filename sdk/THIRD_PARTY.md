@@ -55,3 +55,42 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Lua 5.4 (used by `apps/engine`, outside sdk/)
+
+- Upstream: https://github.com/lua/lua (the official mirror), tag `v5.4.9`, commit
+  `312b9efaa1061c2c4cad08554dbc1351c3270eef`. Fetched by `sprl.yaml` (project `lua`,
+  `modules/lib/lua` in the workspace) with `sprl update lua`; nothing is copied into this repo.
+- License: MIT (notice below, from the end of `lua.h`).
+- Use (D-040): `apps/engine/CMakeLists.txt` compiles the core plus `lbaselib`, `lstrlib`,
+  `ltablib`, `lmathlib`, `lutf8lib` from a copy in the build dir, with two configure-time
+  patches: `luaconf.h` (`LUA_32BITS 1`, `LUAI_MAXCCALLS 24`, `MAXCCALLS 64`, no stdio/locale, string-hash
+  seed and sort pivot from `k_cycle_get_32()`; `math.randomseed()`'s default still calls
+  `time()`) and `lstrlib.c` (`match()` calls `sprl_lua_match_step()`). Not built: `lua.c`,
+  `liolib`, `loslib`, `loadlib`, `ldblib`, `lcorolib`, `linit`, `ltests`.
+- CVEs named in review DP-03 (CVE-2022-28805, CVE-2022-33099, CVE-2021-43519): UNVERIFIED
+  whether 5.4.9 fixes each; they were reported against older 5.4 releases (5.4.4 or earlier),
+  but no fix commit was checked here. 5.4.9 is the newest 5.4 tag on 2026-12-15.
+
+```
+Copyright (C) 1994-2026 Lua.org, PUC-Rio.
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```

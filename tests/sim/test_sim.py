@@ -87,6 +87,35 @@ class SimTest(unittest.TestCase):
         self.assertTrue(len(feeds) >= 2 and 1000 < feeds[-1] <= 2000, feeds)  # 1 s cadence
         self.assertTrue(5000 <= t - feeds[-1] <= 5000 + TICK, (feeds, t))
 
+    def test_gesture_feeds_wdt(self):
+        """Thread-fed app (test app) stops feeding at 2000 ms: alone -> WDT exit 12. A
+        Track1+4 hold or a Function hold started before the WDT fires completes (exit 10 /
+        11) because the kit feeds during the gesture (review W2-04). A combo held forever
+        is fed only until the release timeout, then the WDT fires."""
+        hold = kconfig(TESTAPP, "CONFIG_SPRL_EXIT_HOLD_MS")
+        both = lambda at, down: [{"at": at, "key": k, "down": down} for k in ("track_1", "track_4")]
+        s = self.sim(TESTAPP, ["-testargs", "hang=2000"])
+        self.assertEqual(s.exit_code(), EXIT_WDT)
+        feeds = [e["t"] for e in s.events if "wdt" in e]
+        t = [e["t"] for e in s.events if "exit" in e][0]
+        self.assertTrue(feeds[-1] <= 2000 and 5000 <= t - feeds[-1] <= 5000 + TICK, (feeds, t))
+
+        s = self.sim(TESTAPP, ["-testargs", "hang=2000"],
+                     script=both(5000, True) + both(5000 + hold + 800, False))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        self.assertGreaterEqual([e["t"] for e in s.events if "exit" in e][0], 5000 + hold + 800)
+
+        s = self.sim(TESTAPP, ["-testargs", "hang=2000"],
+                     script=[{"at": 5000, "key": "fn", "down": True},
+                             {"at": 8500, "key": "fn", "down": False}])
+        self.assertEqual(s.exit_code(), EXIT_POWEROFF)
+
+        s = self.sim(TESTAPP, ["-testargs", "hang=2000"], script=both(5000, True))
+        self.assertEqual(s.exit_code(), EXIT_WDT)
+        t = [e["t"] for e in s.events if "exit" in e][0]
+        cancel = 5000 + hold + 10000  # EXIT_RELEASE_MAX_MS (safety.c)
+        self.assertTrue(cancel <= t <= cancel + 5000 + 200, t)
+
     def test_poweroff(self):
         """A 1 s Function press does nothing; held 3 s -> INPUT_KEY_POWER, and exit 11 only
         after release. The RAM block is lost over power-off, GPREGRET2 is kept."""

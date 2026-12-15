@@ -4,7 +4,8 @@
  *   emmc  eMMC window checks as the installer sets it (CONTRACTS §4/§6):
  *         all pass -> sprl_exit() (exit 10), any fails -> k_oops() (exit 13)
  *   rr=X  sprl_reset_reason() == X (hex) -> exit 10, else k_oops() -> 13
- *   none  idle; the bridge reports every decoded key (transport ladder enabled here)
+ *   hang=T the main loop (the only WDT feeder, SPRL_WDT_TIMER_FEED=n) stops at T
+ *   none  feeds forever; the bridge reports every decoded key (transport ladder enabled here)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -75,5 +76,15 @@ int main(void)
 		}
 		sprl_exit();
 	}
+
+	/* Thread-fed like apps/engine: feed every 1 s; hang=T stops feeding at sim time T. */
+	const char *hang = arg("hang=");
+	int64_t stop = hang ? strtoll(hang, NULL, 10) : INT64_MAX;
+
+	while (k_uptime_get() < stop) {
+		sprl_wdt_feed();
+		k_msleep(1000);
+	}
+	k_sleep(K_FOREVER);
 	return 0;
 }

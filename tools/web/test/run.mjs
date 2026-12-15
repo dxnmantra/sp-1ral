@@ -284,6 +284,29 @@ print(json.dumps({"bytes": out.hex(), "t": t}))`, MIDI));
   assert.equal(S.timeoutFor(S.COMMIT, midi.length), ms(pyOut.t.commit));
 });
 
+// ---- (e) preview page logic (tools/web/preview/preview.js) ---------------------------------------
+const PV = require("../preview/preview.js");
+test("preview key map", () => {
+  assert.deepEqual(PV.keyInput("1", true), { key: "track_1", down: true });
+  assert.deepEqual(PV.keyInput(" ", false), { key: "play", down: false });
+  assert.deepEqual(PV.keyInput("f", true), { key: "fn", down: true });
+  assert.equal(PV.keyInput("1", true, true), null); // auto-repeat sends nothing
+  assert.equal(PV.keyInput("x", true), null);
+  for (const k of Object.values(PV.KEYMAP)) assert.ok(PV.KEYS.includes(k), k); // only §7 key names
+  assert.deepEqual(PV.faderInput(2, "0.5"), { fader: 2, v: 0.5 });
+  assert.deepEqual(PV.faderInput(1, 7), { fader: 1, v: 1 });
+});
+test("preview LED frame diff", () => {
+  const s = {};
+  assert.deepEqual(PV.applyLine(s, { t: 0, led: "play_1", pulse: 2048, period: 16384 }), ["play_1"]);
+  assert.equal(s.play_1, 0.125);
+  assert.deepEqual(PV.applyLine(s, { t: 5, led: "play_1", pulse: 2048, period: 16384 }), []); // repeat
+  assert.deepEqual(PV.applyLine(s, { t: 9, led: "play_1", pulse: 0, period: 16384 }), ["play_1"]);
+  assert.deepEqual(PV.applyLine(s, { t: 9, led: "bogus", pulse: 1, period: 1 }), []);
+  assert.deepEqual(PV.applyLine(s, { t: 9, input: 2, v: 1 }), []);
+  assert.ok(PV.ledOpacity(0) < PV.ledOpacity(0.01) && PV.ledOpacity(1) === 1);
+});
+
 // ---- run -------------------------------------------------------------------------------------------
 let fail = 0;
 for (const [name, fn] of tests) {

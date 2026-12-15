@@ -73,6 +73,32 @@ static void wdt_timer_fn(struct k_timer *t)
 
 static K_TIMER_DEFINE(wdt_timer, wdt_timer_fn, NULL);
 
+/* Thread-fed builds (SPRL_WDT_TIMER_FEED=n): a stuck app stops feeding, and a WDT reset
+ * with Track1+4 held puts the TE bootloader into DFU (review W2-04). So the timer feeds
+ * while a kit gesture is in progress, and only then: exit combo held (armed after
+ * SPRL_EXIT_HOLD_MS) or armed (cancelled after EXIT_RELEASE_MAX_MS), Function held (POWER
+ * after 3 s, then sprl_poweroff() feeds its own bounded wait). Gesture over = feeding stops.
+ */
+#define G_EXIT BIT(0)
+#define G_FN   BIT(1)
+static atomic_t gestures;
+
+static __maybe_unused void gesture_feed(atomic_val_t g, bool on)
+{
+	atomic_val_t old;
+
+	if (IS_ENABLED(CONFIG_SPRL_WDT_TIMER_FEED)) {
+		return; /* the timer feeds anyway */
+	}
+	old = on ? atomic_or(&gestures, g) : atomic_and(&gestures, ~g);
+	if (on && !old) {
+		sprl_wdt_feed();
+		k_timer_start(&wdt_timer, K_MSEC(WDT_FEED_MS), K_MSEC(WDT_FEED_MS));
+	} else if (!on && old == g) {
+		k_timer_stop(&wdt_timer);
+	}
+}
+
 __weak void sprl_on_exit(void)
 {
 }
@@ -277,6 +303,7 @@ static void exit_timeout_fn(struct k_work *w)
 	if (atomic_cas(&exit_armed, 1, 0)) {
 		LOG_INF("Track1+Track4 not released -> exit cancelled");
 		exit_ack(false);
+		gesture_feed(G_EXIT, false);
 	}
 }
 static K_WORK_DELAYABLE_DEFINE(exit_timeout, exit_timeout_fn);
@@ -301,14 +328,17 @@ static void on_track(uint16_t code, int32_t value)
 	if (atomic_get(&exit_armed)) {
 		if (t == 0 && atomic_cas(&exit_armed, 1, 0)) {
 			(void)k_work_cancel_delayable(&exit_timeout);
+			gesture_feed(G_EXIT, false); /* sprl_exit() feeds before its hook */
 			end_request(Z_SPRL_END_EXIT);
 		}
 		return;
 	}
 	if (t == EXIT_COMBO) {
 		k_work_schedule(&exit_hold, K_MSEC(CONFIG_SPRL_EXIT_HOLD_MS));
+		gesture_feed(G_EXIT, true);
 	} else {
 		(void)k_work_cancel_delayable(&exit_hold);
+		gesture_feed(G_EXIT, false);
 	}
 }
 #endif
@@ -322,6 +352,9 @@ static void on_input(struct input_event *evt, void *user_data)
 #if defined(CONFIG_SPRL_POWER_KEY)
 	if (evt->code == INPUT_KEY_POWER && evt->value) {
 		end_request(Z_SPRL_END_POWEROFF); /* function_longpress: 3 s on Function */
+	}
+	if (evt->code == INPUT_KEY_MENU) {
+		gesture_feed(G_FN, evt->value);
 	}
 #endif
 #if defined(CONFIG_SPRL_EXIT_GESTURE)

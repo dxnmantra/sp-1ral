@@ -18,3 +18,5 @@ else()
     COMMAND ${PYTHON_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/../../../tools/sprl_pack.py
             seal ${ZEPHYR_BINARY_DIR}/zephyr.bin)
 endif()
+
+add_subdirectory_ifdef(CONFIG_SPRL_DEBUG debug)

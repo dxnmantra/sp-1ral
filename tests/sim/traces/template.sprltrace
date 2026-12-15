@@ -1,0 +1,20 @@
+{"sprltrace": 1, "app": "template", "tag_crc32": "c2b4bd52", "proto": 1, "ms": 5000}
+{"t": 0, "led": {"play_1": 0.125}}
+{"t": 110, "led": {"play_1": 0.0}}
+{"t": 500, "in": {"fader": 2, "v": 0.5}}
+{"t": 1000, "in": {"key": "track_1", "down": true}}
+{"t": 1000, "in": {"key": "track_4", "down": true}}
+{"t": 1020, "led": {"play_1": 0.125}}
+{"t": 1130, "led": {"play_1": 0.0}}
+{"t": 1400, "in": {"key": "track_1", "down": false}}
+{"t": 1400, "in": {"key": "track_4", "down": false}}
+{"t": 2000, "in": {"key": "track_1", "down": true}}
+{"t": 2000, "in": {"key": "track_4", "down": true}}
+{"t": 2040, "led": {"play_1": 0.125}}
+{"t": 2150, "led": {"play_1": 0.0}}
+{"t": 3060, "led": {"play_1": 0.125}}
+{"t": 3170, "led": {"play_1": 0.0}}
+{"t": 3250, "led": {"play_1": 0.5, "play_2": 0.5, "play_3": 0.5, "play_4": 0.5, "track_1": 0.5, "track_2": 0.5, "track_3": 0.5, "track_4": 0.5}}
+{"t": 3500, "in": {"key": "track_1", "down": false}}
+{"t": 3500, "in": {"key": "track_4", "down": false}}
+{"t": 3540, "exit": 10}

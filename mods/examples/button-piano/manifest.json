@@ -1,0 +1,11 @@
+{
+  "name": "button-piano",
+  "version": "1.0",
+  "author": "sp-1ral examples",
+  "api": 1,
+  "icon": 15,
+  "permissions": [
+    "led",
+    "input"
+  ]
+}

@@ -102,6 +102,20 @@ A model, not the hardware: no timing, power, codec or real eMMC behaviour. The t
 `tests/sim/simlib.py` (`sh tests/sim/run.sh`). Full-chip emulation of the launcher (Renode):
 `scripts/setup.sh --emu`, then `emu/gate.sh` (see `emu/README.md`).
 
+### `sprl` commands
+
+`sprl new <name>` (copy the template) · `sprl run [app]` (build for the sim, preview on
+http://127.0.0.1:8765/; a model, not hardware; never opens a browser) · `sprl install
+<app|.sprl>` (dry run unless `--yes`) · `sprl log|dump|doctor|stats` (debug kit, CONTRACTS §8;
+the template has `CONFIG_SPRL_DEBUG=y`, set it to n for a release: +22 KB flash) ·
+`sprl test record|run` (traces, `tests/sim/traces/README.md`) · `sprl mod pack|check`.
+
+### Mods
+
+`apps/engine` runs Lua mods (`.sprlmod`, CONTRACTS §9) with per-tick budgets; examples in
+`mods/examples/`, tools in `tools/sprl_mod.py`. Mods are trusted content until memory
+isolation is proven on hardware (docs/SDK-PLAN.md P6).
+
 New device? [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md): launcher + first app as one bundle, flashed in one go (untested on hardware).
 
 Tests: `bash launcher/tests/run.sh` and `../.venv/bin/python -m unittest discover tools/tests`.

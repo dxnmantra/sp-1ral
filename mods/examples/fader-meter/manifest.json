@@ -1,0 +1,11 @@
+{
+  "name": "fader-meter",
+  "version": "1.0",
+  "author": "sp-1ral examples",
+  "api": 1,
+  "icon": 240,
+  "permissions": [
+    "led",
+    "fader"
+  ]
+}

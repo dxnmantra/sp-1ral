@@ -14,6 +14,8 @@ ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0006", ENV{ID_MM_DEVICE_IGNORE}="1",
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0005", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 1209:0001 midi (MIDI + CDC)  [apps/midi/src/main.cpp SP_USB_VID/SP_USB_PID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+# 1209:0007 debug kit (template) [sdk/lib/sprl/debug/Kconfig CDC_ACM_SERIAL_VID/PID]
+ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0007", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 2367:1701 TE bootloader      [tools/te_flash.py USB_VID, USB_PID]
 ATTRS{idVendor}=="2367", ATTRS{idProduct}=="1701", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 

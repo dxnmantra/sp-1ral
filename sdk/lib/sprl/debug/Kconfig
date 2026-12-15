@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0
+# Debug kit (docs/SDK-PLAN.md P1, CONTRACTS.md §8, D-037).
+
+config SPRL_DEBUG
+	bool "Debug kit: shell + log on the console UART, sprl info, crash dumps"
+	depends on SPRL && !SPRL_EMMC_WRITE
+	select SHELL
+	select SHELL_BACKEND_SERIAL
+	select LOG
+	select THREAD_MONITOR
+	select THREAD_NAME
+	select THREAD_STACK_INFO
+	select INIT_STACKS
+	help
+	  Shell and log on the chosen zephyr,shell-uart: the board's CDC ACM
+	  UART on sp1 (USB 1209:0007, no second interface), the native pty
+	  UART on sp1-sim. Commands: `sprl info`, `sprl threads` (priority,
+	  state, stack use) and `sprl emmc peek <lba>` (with SPRL_EMMC), all
+	  read-only, plus the shell's own built-ins (help, history, clear,
+	  shell ...) and the log commands. Off, and the build fails if an app
+	  turns them on (docs/SAFETY.md, D-035, D-037): the devmem and flash
+	  shells, Zephyr's kernel shell (thread suspend/resume/kill, reboot),
+	  the device shell (init, pm) and the date shell. Not with
+	  SPRL_EMMC_WRITE: the installer uses that UART as a raw binary
+	  channel. Host side: tools/sprl_debug.py.
+
+if SPRL_DEBUG
+
+config SPRL_DEBUG_COREDUMP
+	bool "Crash dump into a RAM buffer (CONTRACTS.md §8)"
+	default y
+	depends on ARCH_SUPPORTS_COREDUMP
+	select DEBUG_COREDUMP
+	help
+	  Zephyr coredump (minimal: faulting thread) through the SDK backend:
+	  a RAM buffer with a struct sprl_dump_hdr, handed to the weak
+	  sprl_dump_store() hook. The SDK hook stores nothing yet: on sp1
+	  there is no dump storage until S2 (M1). No posix port: off on
+	  sp1-sim.
+
+config SPRL_DEBUG_DUMP_SIZE
+	int "Crash dump payload buffer (bytes, RAM)"
+	default 4096
+	depends on SPRL_DEBUG_COREDUMP
+	help
+	  A longer coredump is cut here and flagged truncated.
+
+# Defaults only; the module Kconfig is read before subsys/, so these come first.
+choice DEBUG_COREDUMP_BACKEND
+	default DEBUG_COREDUMP_BACKEND_OTHER if SPRL_DEBUG_COREDUMP
+endchoice
+
+choice DEBUG_COREDUMP_MEMORY_DUMP
+	default DEBUG_COREDUMP_MEMORY_DUMP_MIN if SPRL_DEBUG_COREDUMP
+endchoice
+
+# Debug-kit USB identity (pid.codes test range, tools/udev/60-sprl.rules).
+config CDC_ACM_SERIAL_VID
+	default 0x1209
+
+config CDC_ACM_SERIAL_PID
+	default 0x0007
+
+# docs/SAFETY.md: no shell command that writes memory/flash or stops threads (a killed
+# input or end thread disables the Track1+4 exit and power-off while the timer still feeds
+# the WDT). sdk/lib/sprl/debug/CMakeLists.txt fails the build if any of these is on.
+config DEVMEM_SHELL
+	default n
+
+config FLASH_SHELL
+	default n
+
+config KERNEL_SHELL
+	default n
+
+config KERNEL_THREAD_SHELL_SUSPEND
+	default n
+
+config KERNEL_THREAD_SHELL_RESUME
+	default n
+
+config KERNEL_THREAD_SHELL_KILL
+	default n
+
+config DEVICE_SHELL
+	default n
+
+config DATE_SHELL
+	default n
+
+endif # SPRL_DEBUG

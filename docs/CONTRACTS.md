@@ -430,11 +430,152 @@ Host harness: `tests/sim/simlib.py` (stdlib); checks: `tests/sim/run.sh`.
 
 ## 8. Crash dump
 
-To be written by WP2.
+Debug builds (`CONFIG_SPRL_DEBUG`, D-037) on an arch with coredump support (sp1; not the
+sim) run Zephyr's coredump on a fatal error (`MEMORY_DUMP_MIN`: registers, the faulting
+thread's struct and stack) through the SDK backend (`DEBUG_COREDUMP_BACKEND_OTHER`,
+`sdk/lib/sprl/debug/dump.c`). It writes a RAM buffer, then calls the weak hook
+`sprl_dump_store(dump, len)` in fatal context, before the safety kit's reboot (§2a FAULT).
+**Storage on sp1: none yet.** The SDK hook only logs the size and tag; the dump storage
+(a flash partition at the top of the app slot, DP-01) needs S2 and is an M1 decision. The
+logging-over-CDC backend is not used: it loses the bytes in fault context (IP-05).
+
+**Dump = header + payload.** Integers little-endian (`struct sprl_dump_hdr`,
+`sdk/include/sprl/debug.h`):
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 8 | magic `"SPRLDUMP"` |
+| 8 | 2 | version (=1) |
+| 10 | 2 | flags: bit 0 = truncated (the payload was cut at `CONFIG_SPRL_DEBUG_DUMP_SIZE`, default 4096); other bits 0 |
+| 12 | 4 | len: payload bytes after the header |
+| 16 | 4 | tag_crc32: §3a app tag crc32 of the image that crashed |
+| 20 | 4 | tag_size: §3a app tag image_size |
+| 24 | 4 | crc32 (IEEE, = `zlib.crc32`) over header bytes [0, 24), then the payload |
+
+The payload is Zephyr's coredump stream unchanged: the bytes the logging backend prints
+between `#CD:BEGIN#` and `#CD:END#` (header `ZE` v2, arch block, memory blocks;
+`zephyr/scripts/coredump/coredump_parser/log_parser.py`), so `coredump_gdbserver.py` takes it
+as is. A reader refuses a dump whose magic, version, length (file size = 28 + len) or CRC is
+wrong, and only warns on the truncated flag.
+
+**Text form** (a log or a UART, for any future transport): one line containing
+`#SPRL-HDR:<56 hex digits of the header>`, then Zephyr's `#CD:BEGIN#`, `#CD:<hex>` lines,
+`#CD:END#` (any prefix before `#`; `#CD:ERROR CANNOT DUMP#` = no dump). Zephyr's
+`coredump_serial_log_parser.py` reads the same lines and ignores the header line.
+
+**ELF match:** the dump is tied to an ELF only by the tag: `tools/sprl_debug.py dump` picks the
+`zephyr.elf` whose sibling `zephyr.bin` seals (§3a) to the same crc32 and size. No match:
+exit 4, never a guess. Unsealed images (native_sim, tag 0/0) match nothing.
+
+**Debug-kit USB identity:** `SPRL_DEBUG` sets the CDC ACM console to 1209:0007 (pid.codes
+test range; `tools/udev/60-sprl.rules`). `sprl_debug.py` auto-detects only that ID and sends
+shell lines only to it (or to `--port`): each starts with Ctrl-U (0x15, clears a half-typed
+line without running it) and ends with CR. It never writes to the installer, spike, midi or
+the TE bootloader. After a fault the device reboots into the launcher, which has no USB: the
+log stops until the app runs again.
 
 ## 9. Mod file (`.sprlmod`)
 
-To be written by WP5.
+A mod is content for `apps/engine`: Lua 5.4 text plus data files (D-040). Mods are **trusted
+content**: the engine bounds CPU per tick, memory and the library surface, but the VM runs in
+the same address space as the safety kit (no MPU/userspace isolation yet, a device item), so a
+mod is not "safe by construction". Packer/checker: `tools/sprl_mod.py` (`pack`, `check`,
+`sim-put`; `main(argv) -> int`).
+
+**File** = 96-byte header + body; body = manifest + file table. Little-endian. At most
+32,768 bytes in all.
+
+| Off | Size | Field |
+|---|---|---|
+| 0 | 8 | magic `"SPRLMOD1"` |
+| 8 | 2 | api (=1) |
+| 10 | 2 | header size (=96) |
+| 12 | 2 | permissions: bit0 `led`, bit1 `input`, bit2 `fader`, bit3 `store`; other bits 0 |
+| 14 | 1 | icon: 8-LED bitmask, bit0..3 = Track1..4, bit4..7 = Play1..4 (as §3) |
+| 15 | 1 | reserved, 0 |
+| 16 | 4 | manifest length M (`M < body length`) |
+| 20 | 4 | body length B |
+| 24 | 32 | sha256 of the body |
+| 56 | 32 | name, UTF-8, NUL-padded, byte 31 = 0 |
+| 88 | 4 | crc32 of the body |
+| 92 | 4 | crc32 of bytes [0, 92) |
+
+- Header name, icon, permissions and api mirror the manifest; `check` refuses a mismatch. The
+  engine reads only the header (no JSON parser on the device) and checks magic, api, sizes,
+  permission bits, reserved byte, name termination, both crc32s. The sha256 is for host tools
+  and the catalog; the engine has no hash code yet.
+- **Manifest** (body bytes [0, M)): a JSON object with exactly `name` (1-31 UTF-8 bytes),
+  `version` (1-15), `author` (1-63), `api` (=1), `icon` (0-255), `permissions` (unique, from
+  `led`, `input`, `fader`, `store`). The packer writes it with sorted keys, no spaces.
+- **File table** (body bytes [M, B)): entries until the end, each `u16 name length (1-32)`,
+  `u16 0`, `u32 size`, name, data. Names `[A-Za-z0-9._-]`, not starting with `.`, unique.
+  `main.lua` is required and must be text (not starting with `\x1b`); the other files are
+  data, visible to the mod as `files[name]` (strings). A mod directory for `pack` is
+  `manifest.json` + `main.lua` + data files, flat.
+
+**Storage: sim only** (IP-20). In the sim's `emmc.img` (§7), below the image library (§4):
+`area = lib_start - 16 MiB` (block 7,569,408 with the SP-1 capacity).
+
+| Block | Content |
+|---|---|
+| `area` | engine state: magic `"SPRLENG1"`, u8 running slot, u8 faulted slot (0xFF = none), 2 pad, u32 running header crc32, u32 faulted header crc32, u32 crc32 of the 20 bytes before |
+| `area + 1 + i`, i = 0..14 | store of slot i: magic `"SPRLKV1\0"`, u32 crc32 of the entries, 4 pad, 15 × 32-byte entries (key[12] NUL-padded, u8 type 0 empty / 1 int32 / 2 string, u8 length, value[18]) |
+| `area + (i + 1) × 2048`, i = 0..14 | slot i: one `.sprlmod` file from its first byte (1 MiB per slot) |
+
+The engine's eMMC write window is `[area, area + 16)`: state and store blocks only. Slots are
+written by host tools (`sprl_mod.py sim-put`). The `.sprl` library (§4) and the installer
+(§6) are unchanged. On the device there is no mod storage yet: an install path (library
+entry kind, installer command, write window, D-entry) is designed with M5. Until then a `sp1`
+build of the engine carries one built-in mod (`mods/examples/button-piano`) in slot 0.
+
+**Engine rules:**
+- Autostart: the lowest valid slot, unless the state names it (same header crc32) as faulted.
+  Before a mod starts the engine records it as running; an exit gesture or power-off (kit
+  hooks) clears that. A running mark found at boot (WDT reset, fault reboot, power loss, a sim
+  killed or stopped by `--stop_at`) becomes the faulted mark. A Lua error or budget overrun
+  marks it faulted at once. No storage (sp1): no autostart.
+- Menu: Track k LED at 1/4 = a mod in slot k-1; Play 4 at 1/4 = a mod faulted. Press and
+  release Track k alone to start slot k-1 (this clears its faulted mark). A mod error returns
+  here with a log line `mod '<name>' (slot <n>) stopped: <reason>`; never a reboot.
+- Budget per 10 ms tick: 5,000 units. A VM instruction costs 1; a pattern-match step
+  1 + (remaining subject x remaining pattern) / 64; each `find`/`match`/`gmatch`/`gsub` call
+  subject x pattern / 64; `load` source bytes / 16. On the device also a 50 ms wall-clock
+  deadline per tick (native_sim time stands still while code runs, so only the units apply
+  there). Heap 64 KiB (the file buffer is separate, so a full 32,768-byte mod loads);
+  `string.rep`/`table.concat` results 8,192 B; `table.concat`/`table.move` 4,096 elements;
+  pattern subject 4,096 B, pattern 256 B; 16 timers.
+- 24 nested C calls (`LUAI_MAXCCALLS`). The parser counts against the same limit, so source
+  nesting (parentheses, blocks, functions, table constructors) is limited to about 20 levels
+  in a main chunk, fewer inside callbacks or nested `load`; past it the error is
+  `C stack overflow`.
+- An overrun is not catchable: `pcall`/`xpcall` rethrow it and `xpcall`'s handler is skipped.
+  `setmetatable` refuses a metatable with a `__gc` key (finalizers would run outside the
+  budget). Loops inside C library code that run no VM
+  instruction (e.g. `table.insert` on a table whose `__len` claims 2^31) end in a WDT reset
+  on the device (the engine feeds only from its loop; `CONFIG_SPRL_WDT_TIMER_FEED=n`); on
+  `native_sim` such a loop stops sim time instead (§7 limits, DP-06).
+
+**Mod API (api 1).** Globals: `assert error getmetatable ipairs next pairs rawequal rawlen
+rawget rawset select setmetatable tonumber tostring type _G _VERSION string table math utf8`
+(`string.dump` removed; `setmetatable` without `__gc`); `pcall`/`xpcall` (overruns rethrown); `load(text [, name [, mode
+[, env]]])` (strings only, text only, `mode` ignored); `collectgarbage("count")` only;
+`log(...)`; `files`; `timer`; and per permission `led`, `input`, `fader`, `store`. No `io`,
+`os`, `debug`, `package`, `require`, `dofile`, `loadfile`, `print`, `warn`, `coroutine`.
+Numbers are 32-bit (`LUA_32BITS`: int32 integers, float).
+
+| Call | Effect |
+|---|---|
+| `led.set(i, duty)` | LED i = 1..8 (Track1..4, Play1..4), duty 0..1 (clamped) |
+| `led.fade(i, duty, ms)` | linear fade to duty over ms (0..60000), in 10 ms steps |
+| `input.on(key, fn \| nil)` | key = `track_1`..`track_4`, `play`, `fn`; `fn(down)` on press/release |
+| `timer.every(ms, fn)` / `timer.after(ms, fn)` | ms 1..86,400,000; returns an id; fires on the first tick at or after the due time |
+| `timer.cancel(id)` | an id stays unique: a stale id never cancels a later timer |
+| `fader.get(i)` | fader i = 1..4 as 0..1 |
+| `store.get(key)` / `store.put(key, v)` | key 1-11 bytes; v integer, string ≤ 18 B, or nil (delete); 15 keys; written at most once a second; sim only |
+| `log(...)` | one log line `mod: ...` (≤ 120 chars) |
+
+The safety kit's gestures stay active under every mod: Track1+Track4 hold = back to the
+launcher, 3 s Function = power off.
 
 ## 10. Catalog (`catalog.json`)
 

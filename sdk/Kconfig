@@ -49,6 +49,9 @@ config SPRL_WDT_TIMER_FEED
 	  every ~4 s (the TE bootloader's WDT is ~5 s). A thread that hangs then
 	  resets the device, which is the point; a missed feed in a long
 	  blocking call (flash erase, big I/O) does too. The launcher uses n.
+	  With n the kit still feeds while its own gestures run (Track1+Track4
+	  hold/release, Function hold), and only then, so the gesture finishes
+	  before a WDT reset can catch Track1+4 held (DFU).
 	  The kit never starts the WDT; if the bootloader didn't, feeding is a
 	  no-op either way.
 
@@ -120,3 +123,5 @@ module-str = sp-1ral
 source "subsys/logging/Kconfig.template.log_config"
 
 endif # SPRL
+
+rsource "lib/sprl/debug/Kconfig"

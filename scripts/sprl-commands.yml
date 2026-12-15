@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# sprl extension commands (D-039). Help strings match the classes in sprl_cmds/commands.py.
+west-commands:
+  - file: scripts/sprl_cmds/commands.py
+    commands:
+      - name: new
+        class: New
+        help: create an app from the template
+      - name: run
+        class: Run
+        help: run an app on the virtual SP-1 with a browser preview
+      - name: install
+        class: Install
+        help: install an app into the library (dry run unless --yes)
+      - name: log
+        class: Log
+        help: show an app's log (USB CDC, or the running sim's pty)
+      - name: dump
+        class: Dump
+        help: read and decode a crash dump
+      - name: doctor
+        class: Doctor
+        help: check the device, port and permissions
+      - name: stats
+        class: Stats
+        help: show runtime stats from the debug kit
+      - name: test
+        class: Test
+        help: record or replay .sprltrace files on the sim
+      - name: mod
+        class: Mod
+        help: pack or check a .sprlmod (mod pack|check ...)

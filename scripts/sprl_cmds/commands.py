@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: Apache-2.0
+"""sprl extension commands (docs/SDK-PLAN.md P3, D-039). Declared in scripts/sprl-commands.yml.
+
+Thin wrappers: the host logic lives in tools/ (sprl_sim.py, sprl_pack.py, sprl_install.py,
+sprl_debug.py, sprl_mod.py) so it is testable without the workspace tool. Nothing here
+touches a device unless `install --yes` is given.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+from west.commands import CommandError, WestCommand
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TOOLS = os.path.join(REPO, "tools")
+SIM_BOARD = ["-b", "native_sim/native/64", "-S", "sp1-sim"]
+
+
+def _tool(name):
+    """Import tools/<name>.py lazily; None if this checkout does not have it."""
+    if TOOLS not in sys.path:
+        sys.path.insert(0, TOOLS)
+    try:
+        return __import__(name)
+    except ModuleNotFoundError as e:
+        if e.name != name:
+            raise
+        return None
+
+
+def _done(rc):
+    if rc:
+        raise CommandError(returncode=rc)
+
+
+def _app_name(app_dir):
+    return os.path.basename(os.path.abspath(app_dir).rstrip(os.sep))
+
+
+class _Cmd(WestCommand):
+    NAME = HELP = ""
+
+    def __init__(self):
+        super().__init__(self.NAME, self.HELP, self.__doc__ or self.HELP)
+
+    def do_add_parser(self, parser_adder):
+        p = parser_adder.add_parser(self.name, help=self.help, description=self.description,
+                                    formatter_class=argparse.RawDescriptionHelpFormatter)
+        self.args(p)
+        return p
+
+    def args(self, p):
+        pass
+
+    def build(self, app_dir, board_args, build_dir):
+        cmd = [sys.executable, "-m", "west", "build", "-p", "auto", *board_args, "-d", build_dir, app_dir]
+        self.inf("building: " + " ".join(cmd[2:]))
+        _done(subprocess.run(cmd, cwd=self.topdir).returncode)
+
+    def sim_exe(self, app_dir):
+        d = os.path.join(self.topdir, "build", _app_name(app_dir) + "-sim")
+        self.build(os.path.abspath(app_dir), SIM_BOARD, d)
+        return os.path.join(d, "zephyr", "zephyr.exe")
+
+
+class New(_Cmd):
+    """Create an app from apps/template (whatever the template holds today).
+
+    sprl new my_app            -> sp-1ral/apps/my_app
+    sprl new my_app --dir DIR  -> DIR/my_app
+    """
+    NAME, HELP = "new", "create an app from the template"
+
+    def args(self, p):
+        p.add_argument("name", help="app name: a-z, 0-9, _ (max 31 chars; the .sprl header holds 32)")
+        p.add_argument("--dir", default=os.path.join(REPO, "apps"), help="parent dir (default: apps/)")
+
+    def do_run(self, args, unknown):
+        _done(new_app(args.name, args.dir, self.inf, self.err))
+
+
+NAME_RE = r"[a-z][a-z0-9_]{0,30}"   # app names: no path parts; the .sprl name field is 32 B
+
+
+def trace_exe(topdir, app):
+    """build/<app>-sim/zephyr/zephyr.exe for a trace's "app"; ValueError unless a plain name."""
+    if not isinstance(app, str) or not re.fullmatch(NAME_RE, app):
+        raise ValueError("trace app %r is not an app name (%s)" % (app, NAME_RE))
+    return os.path.join(topdir, "build", app + "-sim", "zephyr", "zephyr.exe")
+
+
+def debug_argv(cmd, argv, environ=os.environ):
+    """`log` without --port/--pty: add --pty of the sim running in $SPRL_SIM_DIR, if any.
+    No $SPRL_SIM_DIR, a dead or foreign pid: nothing added (never ./run.json)."""
+    sim_dir = environ.get("SPRL_SIM_DIR")
+    if cmd == "log" and sim_dir and not {"--port", "--pty"} & set(argv):
+        pty = _tool("sprl_sim").live_pty(sim_dir)
+        if pty:
+            return argv + ["--pty", pty]
+    return argv
+
+
+def new_app(name, parent, out=print, err=print):
+    if not re.fullmatch(NAME_RE, name):
+        err("bad name %r: use a-z, 0-9, _ and start with a letter (max 31)" % name)
+        return 2
+    dst = os.path.join(parent, name)
+    if os.path.exists(dst):
+        err("%s already exists" % dst)
+        return 2
+    shutil.copytree(os.path.join(REPO, "apps", "template"), dst,
+                    ignore=shutil.ignore_patterns("build*", "__pycache__", "sprl-sim"))
+    for f, old, new in (("CMakeLists.txt", "project(sprl_template)", "project(%s)" % name),
+                        ("README.md", "# template\n", "# %s\n" % name)):
+        p = os.path.join(dst, f)
+        if os.path.exists(p):
+            with open(p) as fh:
+                s = fh.read()
+            with open(p, "w") as fh:
+                fh.write(s.replace(old, new, 1))
+    out("created %s\n  sprl run %s          # virtual SP-1 (sim)\n"
+        "  sprl build -b sp1 -d build/%s %s" % (dst, dst, name, dst))
+    return 0
+
+
+class Run(_Cmd):
+    """Build an app for the virtual SP-1 (native_sim/native/64 -S sp1-sim) and run it.
+
+    Writes $SPRL_SIM_DIR/run.json {"pid","pty","sock","http"} (default sim dir:
+    build/<app>-sim/sprl-sim) and serves the preview on 127.0.0.1 only. It prints the URL and
+    never opens a browser. Ctrl-C stops the sim. A model, not hardware.
+    """
+    NAME, HELP = "run", "run an app on the virtual SP-1 with a browser preview"
+
+    def args(self, p):
+        p.add_argument("app", nargs="?", default=".", help="app dir (default: .)")
+        p.add_argument("--headless", action="store_true", help="also print bridge lines to stdout")
+        p.add_argument("--http-port", type=int, default=8765)
+        p.add_argument("--exe", help="skip the build, run this zephyr.exe")
+
+    def do_run(self, args, unknown):
+        exe = args.exe or self.sim_exe(args.app)
+        sim_dir = os.environ.get("SPRL_SIM_DIR") or os.path.join(os.path.dirname(os.path.dirname(exe)), "sprl-sim")
+        _done(_tool("sprl_sim").serve(exe, sim_dir, args.http_port, args.headless))
+
+
+class Install(_Cmd):
+    """Pack an app (or take a .sprl) and install it into a library slot over USB.
+
+    DRY RUN unless --yes: prints what would be written and touches no device.
+    With --yes it runs tools/sprl_install.py push. Only launcher images (linked at 0x30000)
+    are accepted; standalone (0x20000) images are refused.
+    """
+    NAME, HELP = "install", "install an app into the library (dry run unless --yes)"
+
+    def args(self, p):
+        p.add_argument("target", help="app dir or .sprl file")
+        p.add_argument("--yes", action="store_true", help="really write to the device")
+        p.add_argument("--slot", type=int, default=1, choices=range(32), metavar="0..31")
+        p.add_argument("--port", help="serial device (default: find the installer by USB id)")
+        p.add_argument("--version", default="0.1")
+        p.add_argument("--icon", default="0b00010001", help="LED icon bitmask (sprl_pack.py)")
+
+    def do_run(self, args, unknown):
+        sprl = args.target
+        if not sprl.endswith(".sprl"):
+            name = _app_name(sprl)
+            d = os.path.join(self.topdir, "build", name)
+            self.build(os.path.abspath(sprl), ["-b", "sp1"], d)
+            sprl = os.path.join(d, name + ".sprl")
+            _done(_tool("sprl_pack").main(["pack", os.path.join(d, "zephyr", "zephyr.bin"), "-o", sprl,
+                                           "--name", name, "--version", args.version, "--icon", args.icon]))
+        _done(install(sprl, args.slot, args.yes, args.port))
+
+
+def install(sprl, slot, yes, port=None, out=print):
+    pack = _tool("sprl_pack")
+    try:   # parse() refuses anything not linked at 0x30000 (standalone images) or untagged
+        with open(sprl, "rb") as f:
+            h = pack.parse(f.read())
+    except (OSError, pack.SprlError) as e:
+        out("error: %s" % e)
+        return 1
+    what = "%s (%s %s, %d B image) -> library slot %d" % (sprl, h["name"], h["version"], h["size"], slot)
+    if not yes:
+        out("dry run: would write %s, replacing whatever that slot holds.\n"
+            "Nothing was sent to any device. Rerun with --yes to install." % what)
+        return 0
+    out("installing %s" % what)
+    return _tool("sprl_install").main((["--port", port] if port else []) + ["push", "--slot", str(slot), sprl])
+
+
+class _Forward(_Cmd):
+    """Forward to tools/<TOOL>.py main(argv)."""
+    TOOL = WHAT = ""
+
+    def __init__(self):
+        WestCommand.__init__(self, self.NAME, self.HELP, self.HELP, accepts_unknown_args=True)
+
+    def args(self, p):
+        p.add_argument("rest", nargs=argparse.REMAINDER, help="passed to tools/%s.py" % self.TOOL)
+
+    def argv(self, args, unknown):
+        return [self.NAME] + args.rest + unknown
+
+    def do_run(self, args, unknown):
+        mod = _tool(self.TOOL)
+        if mod is None:
+            self.err("tools/%s.py is not in this checkout (%s); nothing to run" % (self.TOOL, self.WHAT))
+            _done(2)
+        _done(mod.main(self.argv(args, unknown)))
+
+
+class _Debug(_Forward):
+    TOOL, WHAT = "sprl_debug", "the debug kit"
+
+    def argv(self, args, unknown):
+        argv = super().argv(args, unknown)
+        return [argv[0]] + debug_argv(self.NAME, argv[1:])
+
+
+class Log(_Debug):
+    NAME, HELP = "log", "show an app's log (USB CDC, or the running sim's pty)"
+
+
+class Dump(_Debug):
+    NAME, HELP = "dump", "read and decode a crash dump"
+
+
+class Doctor(_Debug):
+    NAME, HELP = "doctor", "check the device, port and permissions"
+
+
+class Stats(_Debug):
+    NAME, HELP = "stats", "show runtime stats from the debug kit"
+
+
+class Mod(_Forward):
+    NAME, HELP, TOOL, WHAT = "mod", "pack or check a .sprlmod (mod pack|check ...)", "sprl_mod", "the mod tools"
+
+    def argv(self, args, unknown):
+        return args.rest + unknown
+
+
+class Test(_Cmd):
+    """Recorded traces (.sprltrace, tests/sim/traces/README.md) on the virtual SP-1.
+
+    sprl test record APP -o T.sprltrace [--inputs IN.jsonl] [--ms N]
+    sprl test run T.sprltrace... [--exe EXE]   (exit 1 on mismatch)
+    """
+    NAME, HELP = "test", "record or replay .sprltrace files on the sim"
+
+    def args(self, p):
+        sub = p.add_subparsers(dest="sub", required=True)
+        r = sub.add_parser("record")
+        r.add_argument("app")
+        r.add_argument("-o", "--output", required=True)
+        r.add_argument("--inputs")
+        r.add_argument("--ms", type=int, default=3000)
+        r.add_argument("--exe", help="skip the build, use this zephyr.exe")
+        t = sub.add_parser("run")
+        t.add_argument("trace", nargs="+")
+        t.add_argument("--exe", help="default: build/<app in the trace>-sim/zephyr/zephyr.exe")
+
+    def do_run(self, args, unknown):
+        sim = _tool("sprl_sim")
+        if args.sub == "record":
+            exe = args.exe or self.sim_exe(args.app)
+            argv = ["record", exe, "-o", args.output, "--ms", str(args.ms), "--app", _app_name(args.app)]
+            _done(sim.main(argv + (["--inputs", args.inputs] if args.inputs else [])))
+            return
+        rc = 0
+        for t in args.trace:
+            try:
+                exe = args.exe or trace_exe(self.topdir, sim.load(t)[0].get("app"))
+            except (OSError, ValueError) as e:
+                self.err("%s: %s" % (t, e))
+                rc = 2
+                continue
+            if not os.path.exists(exe):
+                self.err("%s: no %s; build it with `sprl run <app>` or pass --exe" % (t, exe))
+                rc = 2
+                continue
+            rc = max(rc, sim.main(["replay", t, "--exe", exe]))
+        _done(rc)

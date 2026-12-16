@@ -309,8 +309,19 @@ async function runDoom() {
   // real fullscreen (top layer: no transformed ancestor can trap it); hold esc to leave it,
   // a tap of esc goes to the game's menu
   con.requestFullscreen?.().then(() => navigator.keyboard?.lock?.(["Escape"])).catch(() => {});
+  // keys from anywhere in the window (fullscreen moves focus off the command line)
+  const onKey = (e) => {
+    if (!doom) return;
+    e.preventDefault();
+    e.stopPropagation();
+    doom.key(e, e.type === "keydown");
+  };
+  addEventListener("keydown", onKey, true);
+  addEventListener("keyup", onKey, true);
   const end = (msg) => {
     doom = null;
+    removeEventListener("keydown", onKey, true);
+    removeEventListener("keyup", onKey, true);
     con.classList.remove("doom");
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     el.replaceChildren(msg + "\n");
@@ -336,9 +347,9 @@ async function sendLine() {
 }
 // click anywhere in the terminal types into it (a drag still selects text)
 con.addEventListener("click", () => { if (!getSelection().toString()) $("k-line").focus(); });
-$("k-line").addEventListener("keyup", (e) => { if (doom) doom.key(e, false); else if (moo) moo.held.delete(e.key); });
+$("k-line").addEventListener("keyup", (e) => moo && moo.held.delete(e.key));
 $("k-line").addEventListener("keydown", (e) => {
-  if (doom) { e.preventDefault(); return doom.key(e, true); }
+  if (doom) return; // the window-level listeners in runDoom() have it
   if (moo) {
     e.preventDefault();
     if (e.key === "Escape") return moo.stop();

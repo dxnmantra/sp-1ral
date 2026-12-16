@@ -34,6 +34,8 @@ Open-source multi-firmware launcher + SDK for the Teenage Engineering SP-1 stem 
 
 **▲ ▲ ▲  ALL CREDIT ABOVE. ALL OF IT. CHECK AGAIN IF YOU NEED TO.  ▲ ▲ ▲**
 
+**Every hardware fact here is sourced and cited. Nothing is called working until it has run on a real SP-1.**
+
 Keep several custom firmwares on the device and switch between them with the buttons, without a
 PC. Firmware authors build against one SDK that hands them the hardware ready to use and keeps the
 device recoverable.

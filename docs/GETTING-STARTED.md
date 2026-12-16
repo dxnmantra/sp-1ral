@@ -159,10 +159,10 @@ installer (5b). The 64 slots are shown 8 at a time, in 8 pages:
   LED position is kept, so FF then RW returns to the same slot.
 - **Page indicator:** each page has its own LED: Track 1-4 = pages 1-4, Play 1-4 = pages 5-8.
   When the menu opens and after each rocker press, only that LED lights, at full brightness,
-  for 0.4 s. Then the slot view comes back: dimmer, valid slots steady, the selected slot
-  blinking fast. In the slot view the page LED keeps breathing: a slow fade up to full
-  brightness and back, about 2.4 s per breath. When the page LED is also the selected slot,
-  it blinks like any selected slot instead.
+  for 0.4 s. Then the slot view comes back: valid slots steady and dim, the selected slot
+  blinking fast at full brightness. In the slot view the page LED keeps breathing: a slow fade
+  up to full brightness and back, about 2.4 s per breath. When the page LED is also the
+  selected slot, it blinks and the blink itself fades up and down, so both still show.
 - **Track n** picks a column, **Play** switches rows (Track LEDs = first 4 slots of the page,
   Play LEDs = last 4), a short **Function** press installs and boots the selected slot.
   An empty page can still be browsed; Function does nothing on an empty slot.

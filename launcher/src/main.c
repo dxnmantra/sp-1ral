@@ -71,8 +71,9 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
  * - Flash: on menu entry and after each rocker FF/RW, for PAGE_FLASH_MS only the page LED
  *   is lit, at full brightness, nothing blinks.
  * - Breath: in the slot view the page LED fades slowly from its slot level (off or 1/8)
- *   to full and back (core.c lk_breath, LK_BREATH_MS), unless it is the cursor: the cursor
- *   blink wins. Steady 1/8 = valid slot, fast 1/8 blink = cursor, slow fade = page.
+ *   to full and back (core.c lk_breath, LK_BREATH_MS).
+ * - Steady 1/8 = valid slot, fast full-brightness blink = cursor, slow fade = page. Cursor on
+ *   the page LED: it blinks, and its bright phase follows the fade (1/8..full), so both show.
  */
 #define PAGE_FLASH_MS 400
 #define BLINK_MS      250 /* cursor on/off */
@@ -268,14 +269,19 @@ static void leds_page(uint32_t page) /* page LED only, full brightness */
 	}
 }
 
-/* Slot view: valid = steady 1/8, cursor sel blinks, page LED breathes (cursor wins). */
+/* Slot view: valid = steady 1/8, cursor sel blinks at full, page LED breathes (both: a fading blink). */
 static void leds_menu(uint8_t on_mask, uint32_t sel, uint32_t page, uint32_t ms)
 {
 	for (uint32_t i = 0; i < 8; i++) {
 		uint32_t dim = leds[i].period / 8, lvl = (on_mask & BIT(i)) ? dim : 0;
 
-		if (i == sel) {
-			lvl = (ms / BLINK_MS) % 2 == 0 ? dim : 0;
+		bool blink_on = (ms / BLINK_MS) % 2 == 0;
+
+		if (i == sel && i == page) {
+			/* both: the blink's bright phase follows the page fade (dim..full) */
+			lvl = blink_on ? lk_breath(ms, dim, leds[i].period) : 0;
+		} else if (i == sel) {
+			lvl = blink_on ? leds[i].period : 0; /* the cursor: full-brightness blink */
 		} else if (i == page) {
 			lvl = lk_breath(ms, lvl, leds[i].period);
 		}

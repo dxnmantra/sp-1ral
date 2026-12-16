@@ -272,7 +272,7 @@ html:has(> .studio) { background: #140f0c; }
 .studio dialog::backdrop { background: rgb(var(--shade-rgb) / .6); }
 
 /* ---- LEDs: anything that depicts one --------------------------------------------------------- */
-.devwrap .led { width: 6px; height: 6px; border-radius: 50%; background: #4a3c30; box-shadow: var(--pit); }
+.devwrap .led { position: absolute; width: 6px; height: 6px; border-radius: 50%; background: #4a3c30; box-shadow: var(--pit); }
 .devwrap .led i { position: absolute; inset: 0; border-radius: 50%; background: rgb(var(--led-rgb));
   box-shadow: 0 0 3px 1px rgb(var(--led-rgb) / .95), 0 0 10px 3px rgb(var(--led-rgb) / .55), 0 0 26px 8px rgb(var(--led-rgb) / .22); transition: opacity .15s; }
 .cell, .dots span { position: relative; display: inline-block; width: 8px; height: 8px; margin: 1px; border-radius: 50%; background: #3b3129; box-shadow: var(--pit); }
@@ -304,6 +304,7 @@ html:has(> .studio) { background: #140f0c; }
 .devwrap .slot { position: absolute; top: var(--slot-top); width: 10px; height: 88px; border-radius: 5px; background: #1b1612; box-shadow: var(--pit), var(--lip); }
 .devwrap .key { position: absolute; top: var(--key-y); width: 19px; height: 40px; border-radius: 4px; background: linear-gradient(var(--light-angle), #ebe8e3, #c7c3bd 60%, #aeaaa4);
   box-shadow: var(--bevel-hi), var(--bevel-lo), 0 0 0 2px #2b241e; }
+.devwrap .key.down { box-shadow: var(--pit), 0 0 0 2px #2b241e, 0 0 0 3px rgb(var(--accent-rgb) / .35); } /* held (live MIDI) */
 .plastic .key { background: linear-gradient(var(--light-angle), #dcd8d1, #c5c0b8); }
 .devwrap .knob { width: 20px; height: 28px; border-radius: 4px; background: linear-gradient(var(--light-angle), #f4f2ee, #cbc7c1 60%, #aaa6a0);
   box-shadow: var(--bevel-hi), var(--bevel-lo), calc(var(--light-x) * 3px) calc(var(--light-y) * 4px) calc(var(--soft) * 5px) rgb(var(--shade-rgb) / .55); transition: top .12s; }

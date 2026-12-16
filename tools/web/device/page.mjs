@@ -29,6 +29,13 @@ function status(el, msg, error = false) {
 /** Open a port with this USB id: an already-permitted one if `reuse`, else the filtered picker. */
 async function openPort(usb, baudRate, reuse) {
   let port = reuse ? (await navigator.serial.getPorts()).find((p) => K.isPort(p, usb)) : null;
+  if (!port) { // another sp-1 app is plugged in: say so instead of an empty port picker
+    const other = (await navigator.serial.getPorts()).find((p) => p.connected !== false && p.getInfo().usbVendorId === 0x1209);
+    if (other) {
+      const pid = other.getInfo().usbProductId.toString(16).padStart(4, "0");
+      throw new Error(`the sp-1 is running another app (1209:${pid}), not this one (1209:${usb.usbProductId.toString(16).padStart(4, "0")})`);
+    }
+  }
   port ??= await navigator.serial.requestPort({ filters: [usb] });
   if (!K.isPort(port, usb)) throw new Error("that is not the expected USB device; nothing was sent");
   await port.open({ baudRate });

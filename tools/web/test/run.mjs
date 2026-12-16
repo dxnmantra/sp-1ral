@@ -456,6 +456,19 @@ const synth = (n) => {
   b.writeUInt32LE(0x20003A08, 0); b.writeUInt32LE(0x20081, 4);
   return new Uint8Array(b);
 };
+const MI = await import("../device/midi.mjs");
+test("device: live view from apps/midi MIDI (faders, track keys + LEDs, channel 1 only)", () => {
+  assert.deepEqual(MI.midiView([0xb0, 1, 127]), { fader: { fader_1: 1 } }); // 127 = top
+  assert.deepEqual(MI.midiView([0xb0, 4, 0]), { fader: { fader_4: 0 } });
+  assert.equal(MI.midiView([0xb0, 7, 50]), null); // volume: nothing to draw
+  assert.deepEqual(MI.midiView([0x90, 60, 100]), { down: { track_1: true }, led: { led_track_1: MI.TRACK_LED } });
+  assert.deepEqual(MI.midiView([0x80, 75, 0]), { down: { track_4: false }, led: { led_track_4: 0 } }); // octave up
+  assert.deepEqual(MI.midiView([0x90, 49, 0]), { down: { track_2: false }, led: { led_track_2: 0 } }); // on, velocity 0
+  assert.equal(MI.midiView([0x90, 64, 100]), null); // not a track note
+  assert.equal(MI.midiView([0x91, 60, 100]), null); // channel 2
+  assert.equal(MI.midiView([0xf0, 0x7f, 0x7f, 0x06, 0x02, 0xf7]), null); // MMC (sysex never arrives anyway)
+  assert.ok(MI.SP1.test("SP-1 MIDI Controller") && !MI.SP1.test("Midi Through"));
+});
 test("device: after a flash, the page says whether the device came back (and as what)", async () => {
   const port = (v, d) => ({ getInfo: () => ({ usbVendorId: v, usbProductId: d }) });
   let t = 0;

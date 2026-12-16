@@ -13,6 +13,8 @@
 // https://solderless.engineering/doom/). I only found it after starting this one, which was written
 // independently; no code from it is used here.
 
+import { listenSp1 } from "./midi.mjs";
+
 const DEAD = 0.12; // fader dead zone around the middle (fraction of half the travel)
 export const TURN = 220, WALK = 50; // full deflection: about doom's fast turn / its max run speed
 
@@ -51,22 +53,7 @@ export function midiIn([st, a, b], state, out) {
 
 /** Listen to every MIDI input that looks like an SP-1. -> { frame() -> [dx, dy], close() } or null. */
 export async function connectPad(out) {
-  if (!navigator.requestMIDIAccess) return null;
-  let access;
-  try {
-    access = await navigator.requestMIDIAccess();
-  } catch {
-    return null;
-  }
   let state = { turn: 0, walk: 0, weapon: 2 };
-  const onMsg = (m) => { state = midiIn(m.data, state, out); };
-  const hook = () => {
-    for (const i of access.inputs.values()) i.onmidimessage = /sp-1|sp1|stem/i.test(i.name) ? onMsg : null;
-  };
-  hook();
-  access.onstatechange = hook; // plugged in (or switched app) mid-game
-  return {
-    frame: () => [Math.round(state.turn * TURN), Math.round(state.walk * WALK)],
-    close() { for (const i of access.inputs.values()) i.onmidimessage = null; access.onstatechange = null; },
-  };
+  const close = await listenSp1((m) => { state = midiIn(m, state, out); }); // also plugged in (or switched app) mid-game
+  return close && { frame: () => [Math.round(state.turn * TURN), Math.round(state.walk * WALK)], close };
 }

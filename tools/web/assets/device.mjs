@@ -288,9 +288,9 @@ export async function mount(alt) {
   backBtn.addEventListener("click", back);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !backBtn.hidden) back(); });
 
-  /** Merge live state ({led: {led_track_1: duty}, fader: {fader_1: v}, down: {play: true}}) and redraw. */
+  /** Merge live state ({led: {led_track_1: duty}, fader: {fader_1: v}, down: {play: true}, active: "fader_1"}) and redraw. active: the fader whose readout shows at home. */
   function set(patch) {
-    for (const k in patch) Object.assign(live[k], patch[k]);
+    for (const k in patch) k === "active" ? (live.active = patch.active) : Object.assign(live[k], patch[k]);
     place();
   }
 

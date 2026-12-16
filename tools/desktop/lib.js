@@ -99,7 +99,7 @@ const vidOk = (port) => {
 
 /** Permission check and request: serial, and clipboard writes (the copy buttons), only from app://.
  *  Never clipboard reads. */
-const PERMS = ["serial", "clipboard-sanitized-write", "midi"]; // midi: the SP-1 as doom's controller (no sysex)
+const PERMS = ["serial", "clipboard-sanitized-write", "midi"]; // midi: the SP-1 as doom's controller and the device page's live view (no sysex)
 const permissionOk = (permission, origin) => PERMS.includes(permission) && isApp(origin);
 
 /** setDevicePermissionHandler: only serial ports with an allowed VID, only from app://. */

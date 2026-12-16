@@ -14,7 +14,7 @@
   <span aria-current="page">[01 device]</span><a href="../editors/">02 mods</a><a href="../preview/">03 preview</a>
 </nav>
 <p class="strip mono" id="usb-strip" role="status" title="USB devices this page may use, by USB id">usb <b id="usb-state" data-lamp="off">none</b>
-  · mode: <b id="usb-mode">--</b> · hardware: <b>sp-1</b></p>
+  · mode: <b id="usb-mode">--</b> · hardware: <b>sp-1</b><span id="midi-live" hidden> · <b data-lamp="on">live: sp-1 midi</b></span></p>
 
 <p class="banner lasting" role="note"><strong>Tested on one unit so far:</strong> flashing, the spike, power-off and
 wake, a firmware rewriting itself. The launcher and apps have not run on hardware yet. Flashing replaces the stock TE
@@ -149,18 +149,22 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
       <div class="slot" style="left: calc(var(--fader-x3) - 5px)"></div>
       <div class="slot" style="left: calc(var(--fader-x4) - 5px)"></div>
       <div class="key" style="left: calc(var(--fader-x1) - 9.5px)"></div>
+      <div class="led" style="left: calc(var(--fader-x1) - 3px); top: var(--track-led-y)"><i style="opacity: 0"></i></div>
       <div class="key" style="left: calc(var(--fader-x2) - 9.5px)"></div>
+      <div class="led" style="left: calc(var(--fader-x2) - 3px); top: var(--track-led-y)"><i style="opacity: 0"></i></div>
       <div class="key" style="left: calc(var(--fader-x3) - 9.5px)"></div>
+      <div class="led" style="left: calc(var(--fader-x3) - 3px); top: var(--track-led-y)"><i style="opacity: 0"></i></div>
       <div class="key" style="left: calc(var(--fader-x4) - 9.5px)"></div>
+      <div class="led" style="left: calc(var(--fader-x4) - 3px); top: var(--track-led-y)"><i style="opacity: 0"></i></div>
       <div class="side">
         <svg width="14" height="12" viewBox="0 0 14 12" style="position: absolute; left: 18px; top: 66px"><polygon points="7,0 14,12 0,12" fill="#cc3f27"/></svg>
         <svg width="6" height="18" viewBox="0 0 6 18" style="position: absolute; left: 22px; top: 330px"><circle cx="3" cy="3" r="2.6" fill="#3a332c"/><circle cx="3" cy="15" r="2.6" fill="#3a332c"/></svg>
       </div>
     </div>
-    <div class="knob" style="left: calc(var(--fader-x1) - 10px); top: calc(var(--slot-top) - 4px + .5 * var(--slot-travel))"></div>
-    <div class="knob" style="left: calc(var(--fader-x2) - 10px); top: calc(var(--slot-top) - 4px + .5 * var(--slot-travel))"></div>
-    <div class="knob" style="left: calc(var(--fader-x3) - 10px); top: calc(var(--slot-top) - 4px + .5 * var(--slot-travel))"></div>
-    <div class="knob" style="left: calc(var(--fader-x4) - 10px); top: calc(var(--slot-top) - 4px + .5 * var(--slot-travel))"></div>
+    <div class="knob" style="left: calc(var(--fader-x1) - 10px); top: calc(var(--slot-top) - 4px + (1 - var(--v, .5)) * var(--slot-travel))"></div>
+    <div class="knob" style="left: calc(var(--fader-x2) - 10px); top: calc(var(--slot-top) - 4px + (1 - var(--v, .5)) * var(--slot-travel))"></div>
+    <div class="knob" style="left: calc(var(--fader-x3) - 10px); top: calc(var(--slot-top) - 4px + (1 - var(--v, .5)) * var(--slot-travel))"></div>
+    <div class="knob" style="left: calc(var(--fader-x4) - 10px); top: calc(var(--slot-top) - 4px + (1 - var(--v, .5)) * var(--slot-travel))"></div>
   </div>
 </div>
 </div>
@@ -181,8 +185,10 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
 <script type="module" src="panels.mjs"></script>
 <script type="module">
 import { mount } from "../assets/device.mjs";
+import { showLive } from "./midi.mjs";
 const pic = await mount("SP-1, aluminium, rendered");
 if (pic) document.getElementById("stage").replaceChildren(pic.el);
+showLive(document.getElementById("stage"), pic, document.getElementById("midi-live"));
 </script>
 </body>
 </html>

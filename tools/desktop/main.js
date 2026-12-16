@@ -33,7 +33,9 @@ function lockSession(ses) {
     const ports = L.ports(list);
     const w = BrowserWindow.fromWebContents(wc);
     if (!ports.length) {
-      await dialog.showMessageBox(w, { type: "info", message: "No SP-1 serial port found.", detail: "Allowed USB vendors: 1209 (pid.codes), 2367 (TE bootloader)." });
+      await dialog.showMessageBox(w, { type: "info", message: "the sp-1 isn't running what this needs",
+        detail: "the console needs the spike (1209:0005), the slot panel the installer (1209:5370), the flash tab the " +
+          "te bootloader (2367:1701). the sp-1 may be off, or running another app (the midi app is 1209:0001)." });
       return cb("");
     }
     const labels = ports.map((p) => `${p.displayName || p.portName}  ${hex(p.vendorId)}:${hex(p.productId)}  ${p.portName}`);

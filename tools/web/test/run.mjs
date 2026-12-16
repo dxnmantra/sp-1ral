@@ -435,6 +435,7 @@ const { createHash } = await import("node:crypto");
 const SK = await import("../device/spike.mjs");
 const { createMoo } = await import("../device/moo.mjs");
 const DT = await import("../device/doomterm.mjs");
+const DA = await import("../device/doomaudio.mjs");
 const hexOf = (b) => Buffer.from(b).toString("hex");
 const pyDryRun = (file, ...extra) => execFileSync(PY, [path.join(TOOLS, "te_flash.py"), file, "--dry-run", ...extra],
   { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }).trim().split("\n").map((l) => l.trim().split(/\s+/)[1]);
@@ -610,6 +611,19 @@ test("device: log entry matches apps/spike/LOG-TEMPLATE.md", () => {
   assert.equal(DT.doomKey("w"), 0xad); // wasd = the arrows
   assert.equal(DT.doomKey("W"), 0xad); // shift (run) held
   assert.equal(DT.doomKey("q"), 0xa0);
+  // doom sound: a DMX lump (format 3, rate, count incl. 32 pad bytes) -> PCM; a MIDI note -> timed events
+  const lump = new Uint8Array(8 + 16 + 4 + 16);
+  lump.set([3, 0, 0x11, 0x2b, 4 + 32, 0, 0, 0]);
+  lump.set([128, 255, 0, 192], 24);
+  const d = DA.dmx(lump);
+  assert.equal(d.rate, 11025);
+  assert.deepEqual([...d.samples].map((v) => Math.round(v * 128)), [0, 127, -128, 64]);
+  assert.equal(DA.dmx(new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0])), null);
+  const trk = [0, 0x90, 60, 100, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0]; // 96 ticks = 1 beat = 0.5 s
+  const midi = new Uint8Array([0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0, 96,
+    0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, trk.length, ...trk]);
+  const m = DA.parseMidi(midi);
+  assert.deepEqual(m.events.map((e) => [e.t, e.type, e.a]), [[0, 9, 60], [0.5, 8, 60]]);
   const img = { data: new Uint8ClampedArray(8) };
   assert.deepEqual([...DT.framePixels(new Uint32Array([0x00112233, 0x00ffffff]), img).data], [0x11, 0x22, 0x33, 255, 255, 255, 255, 255]);
   const px = new Uint32Array(320 * 200).fill(0xffffff);

@@ -2,6 +2,8 @@
 // drawn into the console as colored text (`doom`) or as pixels (`doompx`). Keys: w/s or up/down walk,
 // a/d or left/right turn, q/e strafe, ctrl fires, space opens, shift runs, esc is the game's menu,
 // ctrl+c leaves.
+import { createDoomAudio } from "./doomaudio.mjs";
+
 export const COLS = 160, ROWS = 54; // 320x200 at 2 x 3.7 pixels per character
 const RAMP = " ░▒▓█";
 const HINT = '<span class="ansi-0">w/s walk · a/d turn · q/e strafe · ctrl fire · space open · shift run · '
@@ -61,11 +63,13 @@ export async function startDoom(el, onExit, { pixels = false } = {}) {
   if (!wad) throw new Error("no game data: put freedoom1.wad in tools/web/device/doom/ (freedoom.github.io)");
   const { default: createDoom } = await import(new URL("doom.mjs", base).href);
   let raf = 0, done = false, M, ctx, img;
+  const audio = createDoomAudio(); // made here: `doom` + Enter is the user gesture audio needs
   const held = new Set();
   const stop = (msg = "doom: bye.") => {
     if (done) return;
     done = true;
     cancelAnimationFrame(raf);
+    audio.close();
     onExit(msg);
   };
   M = await createDoom({
@@ -84,6 +88,7 @@ export async function startDoom(el, onExit, { pixels = false } = {}) {
       ctx.putImageData(framePixels(px, img), 0, 0);
     },
     onExit: () => stop(),
+    ...audio,
     quit: () => stop(),
   });
   M.FS.writeFile("/freedoom1.wad", new Uint8Array(wad));

@@ -11,8 +11,9 @@
  *      touches any peripheral (or writes REFUSED and lets this main open the menu).
  * Cost: one extra pass through the TE bootloader per app boot.
  *
- * WDT: fed from this thread only (CONFIG_SPRL_WDT_TIMER_FEED=n): menu loop,
- * every eMMC command, every flash page. A hang here resets the device.
+ * WDT: the kit's timer feeds it only while the system workqueue/input heartbeat and this
+ * thread's channel (sprl_wdt_feed(), CONFIG_SPRL_WDT_APP_FEED) are alive. This thread feeds
+ * from the menu loop, every eMMC command, every flash page. A hang here resets the device.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -41,14 +42,21 @@ BUILD_ASSERT(POWER_RESETREAS_RESETPIN_Msk == LK_RR_RESETPIN &&
 	     POWER_RESETREAS_DOG_Msk == LK_RR_DOG && POWER_RESETREAS_SREQ_Msk == LK_RR_SREQ &&
 	     POWER_RESETREAS_LOCKUP_Msk == LK_RR_LOCKUP && POWER_RESETREAS_OFF_Msk == LK_RR_OFF &&
 	     POWER_RESETREAS_DIF_Msk == LK_RR_DIF && POWER_RESETREAS_VBUS_Msk == LK_RR_VBUS);
-/* The launcher itself must sit at 0x20000 inside 64 KB. */
+/* The launcher code sits at 0x20000 and ends below its lstate page (0x2F000, the last
+ * page of the 64 KB launcher region): the linker refuses code that would grow into it.
+ */
 BUILD_ASSERT(DT_REG_ADDR(DT_CHOSEN(zephyr_code_partition)) == SPRL_LAUNCHER_ADDR);
+BUILD_ASSERT(DT_REG_ADDR(DT_CHOSEN(zephyr_code_partition)) +
+		     DT_REG_SIZE(DT_CHOSEN(zephyr_code_partition)) <= LK_LSTATE_ADDR);
+BUILD_ASSERT(CONFIG_FLASH_LOAD_OFFSET + CONFIG_FLASH_LOAD_SIZE <= LK_LSTATE_ADDR);
+BUILD_ASSERT(DT_REG_ADDR(DT_NODELABEL(lstate_partition)) == LK_LSTATE_ADDR &&
+	     DT_REG_SIZE(DT_NODELABEL(lstate_partition)) == LK_PAGE);
 /* The launcher owns power-off and has no exit gesture (sdk Kconfig). */
 BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
 	     !IS_ENABLED(CONFIG_SPRL_EXIT_GESTURE) &&
-	     !IS_ENABLED(CONFIG_SPRL_WDT_TIMER_FEED));
+	     IS_ENABLED(CONFIG_SPRL_WDT_APP_FEED));
 
-#define LSTATE        ((const struct sprl_lstate *)SPRL_LSTATE_ADDR)
+#define LSTATE        ((const struct sprl_lstate *)LK_LSTATE_ADDR)
 #define APP           ((const uint8_t *)SPRL_APP_ADDR)
 /* No source gives a BTN_COM settle time or an adc-keys latency at boot.
  * 150 ms = settle + a few 20 ms
@@ -66,8 +74,8 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
  */
 #define RELEASE_MS    10000
 #define CHARGE_BLIP_MS 300
-/* Page indicator, 8 pages: page p's LED = the LED of in-page slot p (pages 1-4 = Track1-4,
- * 5-8 = Play1-4).
+/* Page indicator, 8 pages: page p's LED = the LED of in-page slot p (pages 1-4 = Track1-4
+ * left to right, 5-8 = Play1-4 top to bottom).
  * - Flash: on menu entry and after each rocker FF/RW, for PAGE_FLASH_MS only the page LED
  *   is lit, at full brightness, nothing blinks.
  * - Breath: in the slot view the page LED fades slowly from its slot level (off or 1/8)
@@ -81,7 +89,10 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
 
 static const struct device *const flash = DEVICE_DT_GET(DT_CHOSEN(zephyr_flash_controller));
 static const struct gpio_dt_spec fn_btn = GPIO_DT_SPEC_GET(DT_NODELABEL(button_fnc), gpios);
-/* slots 0-3 = Track1-4 LEDs, 4-7 = Play1-4 LEDs (sp1.dts leds node) */
+/* slots 0-3 = Track1-4 LEDs, 4-7 = Play1-4 LEDs, by sp1.dts label only (no pins here):
+ * led_play_1 is the top Play LED (P1.13) ... led_play_4 the bottom (P0.01), the same order
+ * as the app icon bits (CONTRACTS §3), so in-page slots 4-7 and pages 5-8 count top down.
+ */
 static const struct pwm_dt_spec leds[8] = {
 	PWM_DT_SPEC_GET(DT_NODELABEL(led_track_1)), PWM_DT_SPEC_GET(DT_NODELABEL(led_track_2)),
 	PWM_DT_SPEC_GET(DT_NODELABEL(led_track_3)), PWM_DT_SPEC_GET(DT_NODELABEL(led_track_4)),
@@ -124,9 +135,9 @@ INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);
 /* ---- flash + eMMC for lk_install(), guarded ---- */
 
 /* Every erase/write goes through these two. lk_flash_range_ok() refuses anything
- * outside the app slot (0x30000-0xFD000) and the lstate page (0xFE000): the TE
- * bootloader, the launcher itself, app settings and the reserved page 0xFF000 are
- * unreachable.
+ * outside the app slot (0x30000-0xFD000) and the lstate page (0x2F000): the TE
+ * bootloader, the launcher code, app settings, 0xFE000 and the reserved page 0xFF000
+ * are unreachable.
  */
 static int io_erase(uint32_t addr)
 {

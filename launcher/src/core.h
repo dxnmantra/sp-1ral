@@ -20,6 +20,11 @@
 #define LK_SLOT_BLOCKS    (1024u * 1024u / LK_BLOCK)
 #define LK_SLOTS          SPRL_BOOT_SLOTS /* 64, every slot has a GPREGRET2 code */
 #define LK_PAGE           4096u /* nRF52840 flash page */
+/* CONTRACTS §5: the lstate page is the last page of the launcher region (0x2F000). The
+ * launcher image links into 0x20000-0x2F000 (boards/sp1.overlay, BUILD_ASSERTs in main.c).
+ * 0xFE000 held foreign data before any launcher ran; the launcher never writes it.
+ */
+#define LK_LSTATE_ADDR    (SPRL_LAUNCHER_ADDR + SPRL_LAUNCHER_SIZE - LK_PAGE)
 
 /* RAM the app's initial SP may point into (CONTRACTS §3). */
 #define LK_RAM_START      0x20000000u
@@ -114,8 +119,9 @@ bool lk_app_ok(const struct sprl_lstate *s, const uint8_t *app, void (*feed)(voi
 struct lk_io;
 int lk_adopt(const struct lk_io *io);
 
-/* Only the app slot and the lstate page may be erased/written. Everything below
- * 0x30000 (TE bootloader, launcher) and 0xFF000 (reserved) is refused.
+/* Only the app slot (0x30000-0xFD000) and the lstate page (0x2F000) may be
+ * erased/written. The TE bootloader, the launcher code, app settings, 0xFE000 and the
+ * reserved 0xFF000 are refused.
  */
 bool lk_flash_range_ok(uint32_t addr, uint32_t len);
 
@@ -168,7 +174,8 @@ struct lk_inputs {
 enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot);
 
 /* Menu cursor, paged. sel = absolute library slot 0..63; page = sel / 8 shows on
- * the 8 LEDs: in-page index 0-3 = Track1-4, 4-7 = Play1-4. Track n picks the column, Play
+ * the 8 LEDs: in-page index 0-3 = Track1-4 (left to right), 4-7 = Play1-4 (top to bottom),
+ * page p on LED p the same way (pages 5-8 = Play1-4 top down). Track n picks the column, Play
  * flips the row, NEXT/PREV (rocker FF/RW) move one page and keep the in-page position, so
  * NEXT then PREV comes back to the same slot. Pages wrap (63 -> NEXT -> 7, 0 -> PREV -> 56).
  * Empty pages are reachable like any other; whether a slot can be installed is main's

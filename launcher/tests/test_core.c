@@ -412,14 +412,17 @@ static void test_flash_guard(void)
 	CHECK(!lk_flash_range_ok(0x00000, 0x1000));
 	CHECK(!lk_flash_range_ok(0x1F000, 0x1000));
 	CHECK(!lk_flash_range_ok(0x20000, 0x1000)); /* launcher */
-	CHECK(!lk_flash_range_ok(0x2F000, 0x1000));
+	CHECK(!lk_flash_range_ok(0x2E000, 0x1000)); /* launcher, last code page */
+	CHECK(!lk_flash_range_ok(0x2EFFF, 2));      /* launcher code into lstate */
+	CHECK(LK_LSTATE_ADDR == 0x2F000);
+	CHECK(lk_flash_range_ok(0x2F000, 0x1000));  /* lstate */
 	CHECK(!lk_flash_range_ok(0x2F000, 0x2000)); /* straddles into the slot */
 	CHECK(lk_flash_range_ok(0x30000, 0x1000));
 	CHECK(lk_flash_range_ok(0xFC000, 0x1000));
 	CHECK(!lk_flash_range_ok(0xFC000, 0x1001)); /* into app settings */
 	CHECK(!lk_flash_range_ok(0xFD000, 0x1000)); /* app settings */
-	CHECK(lk_flash_range_ok(0xFE000, 0x1000));  /* lstate */
-	CHECK(!lk_flash_range_ok(0xFE000, 0x1001)); /* into the reserved page */
+	CHECK(!lk_flash_range_ok(0xFE000, 0x1000)); /* foreign data before any launcher ran */
+	CHECK(!lk_flash_range_ok(0xFE000, 1));
 	CHECK(!lk_flash_range_ok(0xFF000, 0x1000)); /* reserved */
 	CHECK(!lk_flash_range_ok(0xFFFFF000, 0x2000)); /* wraps */
 	CHECK(!lk_flash_range_ok(0x30000, 0));
@@ -495,6 +498,14 @@ static void test_decide(void)
 	D(LK_MENU_SAFE, .resetreas = DOG, .menu_combo = true, .app_ok = true);
 	D(LK_MENU_SAFE, .resetreas = DOG, .ram_valid = true, .ram_request = SPRL_REQ_BOOT_SLOT,
 	  .ram_arg = 1, .app_ok = true);
+	/* SDK dead-man (Function held 8 s -> WDT reset): GPREGRET2 reads 0 after a WDT reset
+	 * on hardware, Function may still be down; RESETREAS.DOG alone -> safe menu, never the app.
+	 * Also with a stale BOOT_SLOT / OPEN_MENU the app left behind.
+	 */
+	D(LK_MENU_SAFE, .resetreas = DOG, .gpregret2 = 0, .app_ok = true);
+	D(LK_MENU_SAFE, .resetreas = DOG | OFF, .gpregret2 = 0, .app_ok = true);
+	D(LK_MENU_SAFE, .resetreas = DOG, .gpregret2 = SLOT0 + 7, .app_ok = true);
+	D(LK_MENU_SAFE, .resetreas = DOG, .gpregret2 = MENU, .app_ok = true);
 	/* The fast path refused LAUNCH (any RESETREAS) -> menu, never relaunch */
 	D(LK_MENU_SAFE, .resetreas = SREQ, .gpregret2 = SPRL_GPREGRET2_REFUSED, .app_ok = true);
 	D(LK_MENU_SAFE, .resetreas = 0, .gpregret2 = SPRL_GPREGRET2_REFUSED, .app_ok = true);
@@ -502,7 +513,10 @@ static void test_decide(void)
 	/* USB plug-in from SYSTEM_OFF -> charge standby; Function wake boots */
 	D(LK_CHARGE, .resetreas = VBUS, .app_ok = true);
 	D(LK_CHARGE, .resetreas = VBUS, .app_ok = true, .menu_combo = true);
-	D(LK_CHARGE, .resetreas = VBUS | DOG, .app_ok = true);
+	/* ... but a crash during a charge wake wins: DOG/LOCKUP/FAULT before VBUS */
+	D(LK_MENU_SAFE, .resetreas = VBUS | DOG, .app_ok = true);
+	D(LK_MENU_SAFE, .resetreas = VBUS | LOCKUP, .app_ok = true);
+	D(LK_MENU_SAFE, .resetreas = VBUS | SREQ, .gpregret2 = SPRL_GPREGRET2_FAULT, .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = VBUS | OFF, .app_ok = true);
 	D(LK_CHARGE, .resetreas = VBUS | SREQ, .gpregret2 = MENU, .app_ok = true);
 	D(LK_INSTALL_SLOT, .resetreas = SREQ, .gpregret2 = SLOT0 + 2); /* real request */
@@ -540,11 +554,11 @@ static void test_decide(void)
 	CHECK(!lk_gpregret2_ours(0) && !lk_gpregret2_ours(0xA0) && !lk_gpregret2_ours(0xCF) &&
 	      !lk_gpregret2_ours(0xF0) && !lk_gpregret2_ours(0x6D));
 	/* None of ours collides with a code another firmware writes (CONTRACTS §2a,
-	 * incl. the spike's own 0xC0-0xC3)
+	 * incl. the spike's own 0xC0-0xC3) or the DFU magic high bytes 0x7E / 0x1A
 	 */
 	static const uint8_t foreign[] = {0x3F, 0x41, 0x49, 0x4D, 0x53, 0x6D, 0xA4, 0xA5, 0xA6,
 					  0xA7, 0xA8, 0xA9, 0xAA, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4,
-					  0xB5, 0xC0, 0xC1, 0xC2, 0xC3};
+					  0xB5, 0xC0, 0xC1, 0xC2, 0xC3, 0x7E, 0x1A};
 	for (size_t i = 0; i < sizeof(foreign); i++) {
 		CHECK(!lk_gpregret2_ours(foreign[i]));
 	}
@@ -589,7 +603,7 @@ static int f_write(uint32_t a, const void *d, uint32_t len)
 	if (cut) {
 		return -EIO;
 	}
-	if (lstate_write_ignored && a == SPRL_LSTATE_ADDR) {
+	if (lstate_write_ignored && a == LK_LSTATE_ADDR) {
 		return 0; /* e.g. an ACL/BPROT region: the NVMC silently drops it */
 	}
 	int n = ops == cut_at ? (int)len / 2 : (int)len;
@@ -661,7 +675,7 @@ static void put_old(uint32_t size, bool with_lstate)
 		lk_sha256(img_old, size, s.app_sha256);
 		LK_LSTATE_SIZE(&s) = size;
 		lk_lstate_seal(&s);
-		memcpy(fl + SPRL_LSTATE_ADDR, &s, sizeof(s));
+		memcpy(fl + LK_LSTATE_ADDR, &s, sizeof(s));
 	}
 }
 
@@ -672,7 +686,7 @@ static void reset_faults(void)
 	cut = lstate_write_ignored = false; /* erase_back_half: set by the caller */
 }
 
-#define LSTATE_FL ((const struct sprl_lstate *)(fl + SPRL_LSTATE_ADDR))
+#define LSTATE_FL ((const struct sprl_lstate *)(fl + LK_LSTATE_ADDR))
 #define APP_FL    (fl + SPRL_APP_ADDR)
 
 /* What the next boot would do with this flash: boot old, boot new, or not boot. Never
@@ -740,7 +754,7 @@ static void test_install(void)
 			 * lost lstate): the tag crc catches it.
 			 */
 			memcpy(snap_fl, fl, sizeof(fl));
-			memset(fl + SPRL_LSTATE_ADDR, 0xFF, LK_PAGE);
+			memset(fl + LK_LSTATE_ADDR, 0xFF, LK_PAGE);
 			r = boot_result(OLD, NEW);
 			CHECK(r != B_HALF);
 			saw_dbl += erase_back_half && r == B_NONE &&
@@ -832,9 +846,13 @@ static void test_install(void)
 	make_image(img_new, SPRL_APP_SIZE, 3);
 	put_slot(img_new, SPRL_APP_SIZE);
 	reset_faults();
+	static const uint8_t fe000[4] = {0xF0, 0x07, 0x00, 0x00}; /* found there on U1 */
+	memcpy(fl + 0xFE000, fe000, 4);
 	CHECK(lk_install(&fio, 31, 0, iobuf) == 0);
 	CHECK(boot_result(0, SPRL_APP_SIZE) == B_NEW);
 	CHECK(fl[SPRL_SETTINGS_ADDR] == 0xFF); /* nothing past the slot */
+	CHECK(!memcmp(fl + 0xFE000, fe000, 4) && fl[0xFE004] == 0xFF); /* 0xFE000 untouched */
+	CHECK(LSTATE_FL->selected_slot == 31);                          /* lstate at 0x2F000 */
 }
 
 static void set_vec(int i, uint32_t v)
@@ -882,7 +900,7 @@ static void test_adopt(void)
 	s = *LSTATE_FL;
 	LK_LSTATE_PENDING(&s) = LK_PENDING;
 	lk_lstate_seal(&s);
-	memcpy(fl + SPRL_LSTATE_ADDR, &s, sizeof(s));
+	memcpy(fl + LK_LSTATE_ADDR, &s, sizeof(s));
 	CHECK(!lk_app_ok(LSTATE_FL, APP_FL, NULL));
 	reset_faults();
 	CHECK(lk_adopt(&fio) == 0 && lk_app_ok(LSTATE_FL, APP_FL, NULL));
@@ -1015,7 +1033,8 @@ static void test_menu(void)
 		}
 	}
 	/* Track n = column, row kept; Play flips the row (also when Play is the held key
-	 * of the adopt gesture: it never leaves the page)
+	 * of the adopt gesture: it never leaves the page). Row 2 = Play1-4 top to bottom
+	 * (main.c leds[], sp1.dts labels), so Track n <-> the n-th Play LED from the top.
 	 */
 	CHECK(lk_menu_key(20, LK_MK_TRACK3) == 22 &&lk_menu_key(17, LK_MK_TRACK4) == 19);
 	CHECK(lk_menu_key(18, LK_MK_PLAY) == 22 && lk_menu_key(22, LK_MK_PLAY) == 18);

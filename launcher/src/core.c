@@ -288,7 +288,7 @@ bool lk_flash_range_ok(uint32_t addr, uint32_t len)
 		return false;
 	}
 	return (addr >= SPRL_APP_ADDR && end <= SPRL_APP_ADDR + SPRL_APP_SIZE) ||
-	       (addr >= SPRL_LSTATE_ADDR && end <= SPRL_LSTATE_ADDR + LK_PAGE);
+	       (addr >= LK_LSTATE_ADDR && end <= LK_LSTATE_ADDR + LK_PAGE);
 }
 
 /* ---- install ---- */
@@ -356,12 +356,12 @@ static bool flash_sha_ok(const struct lk_io *io, uint32_t pages)
 static int lstate_put(const struct lk_io *io, struct sprl_lstate *s)
 {
 	lk_lstate_seal(s);
-	return put(io, SPRL_LSTATE_ADDR, s, sizeof(*s));
+	return put(io, LK_LSTATE_ADDR, s, sizeof(*s));
 }
 
 int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t *buf)
 {
-	const struct sprl_lstate *cur = (const void *)io->map(SPRL_LSTATE_ADDR);
+	const struct sprl_lstate *cur = (const void *)io->map(LK_LSTATE_ADDR);
 	bool had = lk_lstate_ok(cur);
 	struct sprl_lstate s;
 	uint8_t got[32];
@@ -465,7 +465,7 @@ int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t
 
 int lk_adopt(const struct lk_io *io)
 {
-	const struct sprl_lstate *cur = (const void *)io->map(SPRL_LSTATE_ADDR);
+	const struct sprl_lstate *cur = (const void *)io->map(LK_LSTATE_ADDR);
 	const uint8_t *app = io->map(SPRL_APP_ADDR);
 	struct sprl_lstate s;
 	uint32_t size;
@@ -513,6 +513,17 @@ uint32_t lk_breath(uint32_t ms, uint32_t lo, uint32_t hi)
 	return hi <= lo ? lo : lo + (uint32_t)((uint64_t)(hi - lo) * y / 1024u);
 }
 
+/* GPREGRET2 values another reader may act on, never one of ours (CONTRACTS §2a):
+ * CircuitPython's DFU magic GPREGRET | GPREGRET2 << 8 == 0x7EB3 puts 0x7E in GPREGRET2,
+ * a reported 0x1A96 puts 0x1A there; the TE bootloader may read either.
+ */
+#define LK_NOT_OURS(c)                                                                     \
+	((c) != SPRL_GPREGRET2_OPEN_MENU && (c) != SPRL_GPREGRET2_LAUNCH &&                \
+	 (c) != SPRL_GPREGRET2_REFUSED && (c) != SPRL_GPREGRET2_FAULT &&                   \
+	 ((c) < SPRL_GPREGRET2_BOOT_SLOT || (c) >= SPRL_GPREGRET2_BOOT_SLOT + 32u) &&      \
+	 ((c) < SPRL_GPREGRET2_BOOT_SLOT_HI || (c) >= SPRL_GPREGRET2_BOOT_SLOT_HI + 32u))
+BUILD_ASSERT(LK_NOT_OURS(0x7Eu) && LK_NOT_OURS(0x1Au), "GPREGRET2 code collides with DFU magic");
+
 bool lk_gpregret2_ours(uint8_t g)
 {
 	return g == SPRL_GPREGRET2_OPEN_MENU || g == SPRL_GPREGRET2_LAUNCH ||
@@ -537,11 +548,18 @@ enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot)
 		return LK_MENU_SAFE;
 	}
 
-	/* 1. GPREGRET2, primary channel. */
+	/* 1. A crash: watchdog (incl. the SDK's Function-held dead-man), lock-up, or the
+	 *    SDK fatal handler's FAULT before its soft reset. Checked before VBUS, so a
+	 *    crash during a charge wake still lands in the safe menu. A WDT reset keys on
+	 *    RESETREAS.DOG only: GPREGRET2 reads 0 after it on hardware.
+	 */
+	if ((r & (LK_RR_DOG | LK_RR_LOCKUP)) ||
+	    ((r & LK_RR_SREQ) && g == SPRL_GPREGRET2_FAULT)) {
+		return LK_MENU_SAFE;
+	}
+
+	/* 2. GPREGRET2, primary channel. */
 	if (req) {
-		if (g == SPRL_GPREGRET2_FAULT) {
-			return LK_MENU_SAFE; /* SDK fatal handler: the app crashed */
-		}
 		if (g == SPRL_GPREGRET2_OPEN_MENU) {
 			return LK_MENU;
 		}
@@ -551,14 +569,9 @@ enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot)
 		}
 	}
 
-	/* 2. Woken from SYSTEM_OFF by USB, not by Function: charge, don't boot. */
+	/* 3. Woken from SYSTEM_OFF by USB, not by Function: charge, don't boot. */
 	if ((r & LK_RR_VBUS) && !(r & LK_RR_OFF)) {
 		return LK_CHARGE;
-	}
-
-	/* 3. Watchdog or lock-up: the app (or we) crashed. Don't relaunch it. */
-	if (r & (LK_RR_DOG | LK_RR_LOCKUP)) {
-		return LK_MENU_SAFE;
 	}
 
 	/* 4. RAM handoff block, best effort, same soft-reset gate. */

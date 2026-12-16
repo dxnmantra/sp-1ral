@@ -1,8 +1,26 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Launcher: link into launcher_partition (0x20000-0x30000, CONTRACTS §1).
+ * Launcher: link into launcher_partition (0x20000-0x2F000, CONTRACTS §1); its last
+ * page 0x2F000 holds the lstate (§5), so code can never grow into it.
  * Unused peripherals off to keep the image small; the app re-inits what it needs.
  */
+/delete-node/ &launcher_partition;
+/delete-node/ &lstate_partition;
+
+&flash0 {
+	partitions {
+		launcher_partition: partition@20000 {
+			label = "launcher";
+			reg = <0x00020000 0x0000f000>;
+		};
+
+		lstate_partition: partition@2f000 {
+			label = "launcher-state";
+			reg = <0x0002f000 0x00001000>;
+		};
+	};
+};
+
 / {
 	chosen {
 		zephyr,code-partition = &launcher_partition;

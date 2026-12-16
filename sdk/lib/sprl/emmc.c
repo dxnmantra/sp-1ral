@@ -362,7 +362,7 @@ int sprl_emmc_init(uint32_t *blocks)
 int sprl_emmc_read(uint32_t lba, uint8_t *buf, uint32_t n)
 {
 	for (uint32_t i = 0; i < n; i++, buf += SPRL_EMMC_BLOCK) {
-		/* ponytail: CMD17 per block; CMD23+CMD18 if install time matters */
+		/* CMD17 per block; CMD23+CMD18 if install time matters */
 		if (read_block(17, lba + i, buf)) {
 			return -EIO;
 		}
@@ -402,7 +402,7 @@ int sprl_emmc_write(uint32_t lba, const uint8_t *buf, uint32_t n)
 		int64_t end = k_uptime_get() + SPRL_EMMC_WRITE_BLOCK_MAX_MS - RESP_MS;
 		int err;
 
-		/* ponytail: CMD24 per block; CMD25 multi-block if push time matters */
+		/* CMD24 per block; CMD25 multi-block if push time matters */
 		for (int t = 1;; t++) {
 			err = write_once(lba + i, buf, end - SETTLE_MS);
 			if (!err || wait_tran(end) || t == TRIES ||

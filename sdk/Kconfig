@@ -69,7 +69,7 @@ config SPRL_EXIT_GESTURE
 	  Hold exactly Track1+Track4 for SPRL_EXIT_HOLD_MS: the LEDs light
 	  as an acknowledgement, and sprl_exit() runs once every Track key
 	  is released (the TE bootloader enters DFU if 1+4 are still held at
-	  reset). Not released within 10 s: cancelled. Apps that play the
+	  reset). Not released within 10 s: canceled. Apps that play the
 	  Track keys as an instrument may lengthen the hold or turn this off;
 	  then they must document another way back to the launcher
 	  (sdk/README.md).

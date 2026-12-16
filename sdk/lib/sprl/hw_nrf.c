@@ -4,11 +4,14 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <zephyr/kernel.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/sys/poweroff.h>
 #include <zephyr/sys/reboot.h>
 #include <hal/nrf_power.h>
 #include <hal/nrf_wdt.h>
+#include <hal/nrf_gpio.h>
+#include <soc_nrf_common.h>
 #include "hw.h"
 
 /* CONTRACTS §2: nothing may link over the handoff block. */
@@ -64,4 +67,31 @@ FUNC_NORETURN void z_sprl_hw_poweroff(void)
 {
 	nrf_power_resetreas_clear(NRF_POWER, UINT32_MAX);
 	sys_poweroff();
+}
+
+/* Pulling the USB plug wakes SYSTEM_OFF with RESETREAS = VBUS alone, and no USB power by the time
+ * the app starts (U1, 2026-12-16). Then it was the unplug, not a plug-in: back to SYSTEM_OFF with
+ * the same wake setup as sprl_poweroff() (button rail high, Function sense low). Before the
+ * kernel: raw registers, nothing else is up yet.
+ */
+void z_sprl_hw_false_usb_wake(void)
+{
+	const uint32_t resetreas = nrf_power_resetreas_get(NRF_POWER);
+
+	const uint32_t rail = NRF_DT_GPIOS_TO_PSEL(DT_NODELABEL(btn_com_reg), enable_gpios);
+	const uint32_t fn = NRF_DT_GPIOS_TO_PSEL(DT_NODELABEL(button_fnc), gpios);
+
+	if (resetreas != NRF_POWER_RESETREAS_VBUS_MASK) {
+		return;
+	}
+	k_busy_wait(20000); /* let a bouncing plug settle */
+	if (nrf_power_usbregstatus_vbusdet_get(NRF_POWER)) {
+		return; /* a real plug-in */
+	}
+	nrf_gpio_pin_set(rail);
+	nrf_gpio_cfg_output(rail);
+	nrf_gpio_cfg_sense_input(fn, NRF_GPIO_PIN_PULLUP, NRF_GPIO_PIN_SENSE_LOW);
+	nrf_power_resetreas_clear(NRF_POWER, UINT32_MAX);
+	nrf_power_system_off(NRF_POWER);
+	CODE_UNREACHABLE;
 }

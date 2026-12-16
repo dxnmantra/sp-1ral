@@ -9,12 +9,12 @@
   (the driver `.c` files, the bindings, `Kconfig.sp1`, `Kconfig.defconfig`, `sp1_defconfig`,
   `sp1.yaml`). Both are compatible with distributing sp-1ral under Apache-2.0; the MIT
   notice below must stay with the copies. The `apps/midi` files had no SPDX upstream and carry
-  `MIT` (the repo licence) plus this attribution.
+  `MIT` (the repo license) plus this attribution.
 - **No SPDX line** (none upstream, none invented here): `boards/teenageengineering/sp1/sp1.dts`,
   `sp1-pinctrl.dtsi`, `board.cmake`, `board.yml`, `drivers/audio/cs42l42_codec.h`,
   `drivers/audio/tas2505_codec.h`, `drivers/charger/charger_bq24232.h` and `drivers/Kconfig`.
   These come from the MIT-licensed sp1-midi repo at the commit above and are under its MIT
-  licence (notice below), with the sp-1ral changes listed in the table.
+  license (notice below), with the sp-1ral changes listed in the table.
 - No longer fetched by `sprl.yaml`; this commit is the provenance pin.
 
 | sp-1ral file | upstream file | changes |

@@ -206,7 +206,7 @@ static int early(void)
 	boot_timing();
 	return 0;
 }
-SYS_INIT(early, EARLY, 0);
+SYS_INIT(early, EARLY, 1); /* after the SDK's unplug-wake check (EARLY 0) */
 
 /* ---------------- WDT ---------------- */
 
@@ -248,6 +248,7 @@ static int cmd_t0(const struct shell *sh, size_t argc, char **argv)
 {
 	uint32_t rr = T0(R_RESETREAS);
 
+	shell_print(sh, "T0 spike built " __DATE__ " " __TIME__); /* which build is on the device */
 	shell_print(sh, "T0 hook=%s MSP=%08x (vector[0]=%08x) CONTROL=%x", t0_ok ? "ok" : "MISSING",
 		    t0_raw.msp, *(const uint32_t *)0x20000, t0_raw.control);
 	for (int i = 0; i < R_COUNT; i += 4) {
@@ -758,6 +759,96 @@ static int cmd_adc(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/* ---------------- unplug wake (SYSTEM_OFF wakes when USB is pulled) ---------------- */
+
+/* Every pin with SENSE set: any of them wakes SYSTEM_OFF [MDK GPIO PIN_CNF.SENSE]. */
+static void sense_audit(const struct shell *sh)
+{
+	static const char *const lvl[] = {"", "?", "high", "low"};
+	int n = 0;
+
+	for (int port = 0; port < 2; port++) {
+		NRF_GPIO_Type *g = port ? NRF_P1 : NRF_P0;
+
+		for (int i = 0; i < (port ? 16 : 32); i++) {
+			uint32_t sense = (g->PIN_CNF[i] >> GPIO_PIN_CNF_SENSE_Pos) & 3;
+
+			if (sense) {
+				shell_print(sh, "sense P%d.%02d=%s now=%u", port, i, lvl[sense],
+					    (unsigned)((g->IN >> i) & 1));
+				n++;
+			}
+		}
+	}
+	shell_print(sh, "sense: %d pin(s) can wake SYSTEM_OFF (+ USB plug-in)", n);
+}
+
+/* Function (P0.27) and VBUS, every 20 ms from boot; changes only. Survives an unplug (no reset). */
+#define PINLOG_N 64
+static struct { uint32_t ms; uint8_t fn, vbus; } pinlog[PINLOG_N];
+static atomic_t pinlog_len;
+
+static void pinlog_main(void *a, void *b, void *c)
+{
+	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
+	uint8_t fn = 2, vbus = 2;
+
+	for (;;) {
+		uint8_t f = nrf_gpio_pin_read(FN_PIN);
+		uint8_t v = !!(NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk);
+		int n = atomic_get(&pinlog_len);
+
+		if ((f != fn || v != vbus) && n < PINLOG_N) {
+			pinlog[n].ms = k_uptime_get_32();
+			pinlog[n].fn = f;
+			pinlog[n].vbus = v;
+			atomic_set(&pinlog_len, n + 1);
+		}
+		fn = f;
+		vbus = v;
+		k_msleep(20);
+	}
+}
+K_THREAD_DEFINE(pinlog_tid, 512, pinlog_main, NULL, NULL, NULL, K_LOWEST_APPLICATION_THREAD_PRIO, 0, 0);
+
+static int cmd_pinlog(const struct shell *sh, size_t argc, char **argv)
+{
+	int n = atomic_get(&pinlog_len);
+
+	shell_print(sh, "pinlog: Function P0.27 (0=pressed) and VBUS, every change since boot (%d%s)", n,
+		    n == PINLOG_N ? ", full" : "");
+	for (int i = 0; i < n; i++) {
+		shell_print(sh, "pinlog %7u ms fn=%u vbus=%u", pinlog[i].ms, pinlog[i].fn, pinlog[i].vbus);
+	}
+	shell_print(sh, "now: fn=%u vbus=%u", nrf_gpio_pin_read(FN_PIN),
+		    !!(NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk));
+	sense_audit(sh);
+	return 0;
+}
+
+extern struct z_sprl_poweroff_opts { bool drop_btn_rail; bool no_fn_wake; } z_sprl_poweroff_opts;
+
+/* spike offx <drop|keep> <fn|usb>: button rail P1.10 low (the old sequence) or left high (normal); wake on
+ * Function + USB (normal) or USB plug-in only. */
+static int cmd_offx(const struct shell *sh, size_t argc, char **argv)
+{
+	bool keep = !strcmp(argv[1], "keep"), usb = !strcmp(argv[2], "usb");
+
+	if ((!keep && strcmp(argv[1], "drop")) || (!usb && strcmp(argv[2], "fn"))) {
+		shell_error(sh, "usage: spike offx <drop|keep> <fn|usb>");
+		return -EINVAL;
+	}
+	z_sprl_poweroff_opts.drop_btn_rail = !keep;
+	z_sprl_poweroff_opts.no_fn_wake = usb;
+	sense_audit(sh);
+	shell_print(sh, "GPREGRET2=%02x, SYSTEM_OFF, button rail %s, wake: %s.", GPR2_OFF,
+		    keep ? "kept high" : "off", usb ? "USB plug-in only" : "Function or USB plug-in");
+	k_msleep(200);
+	stamp(GPR2_OFF);
+	sprl_poweroff();
+	return 0;
+}
+
 static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 {
 	shell_print(sh, "== sp-1ral spike all ==");
@@ -788,6 +879,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(spike_cmds,
 	SHELL_CMD(boottiming, NULL, "T6: ladder settle times at boot", cmd_boottiming),
 	SHELL_CMD(emmc, NULL, "T7: eMMC init + block 0 (read only)", cmd_emmc),
 	SHELL_CMD(adc, NULL, "live ladders 10 s", cmd_adc),
+	SHELL_CMD(pinlog, NULL, "Function + VBUS changes since boot, and the wake pins", cmd_pinlog),
+	SHELL_CMD_ARG(offx, NULL, "SYSTEM_OFF variant: <drop|keep> button rail, wake <fn|usb>",
+		      cmd_offx, 3, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(spike, &spike_cmds, "sp-1ral hardware spike", NULL);
 

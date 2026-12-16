@@ -333,7 +333,7 @@ static void bridge_main(void *p1, void *p2, void *p3)
 				n = 0;
 			}
 		}
-		k_sleep(K_TICKS(1)); /* ponytail: tick polling; a host IRQ if latency matters */
+		k_sleep(K_TICKS(1)); /* tick polling; a host IRQ if latency matters */
 	}
 }
 K_THREAD_DEFINE(sprl_sim_bridge, 2048, bridge_main, NULL, NULL, NULL, K_PRIO_PREEMPT(0), 0, 0);

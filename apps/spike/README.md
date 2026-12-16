@@ -35,6 +35,8 @@ code is linked). It also gets the same RAM layout as the launcher and apps (sram
 | `spike selfwrite` | T1 (S1+S2): writes `MOD1` into 3 pages of the spike's **own** image (three dedicated 4 KB marker pages: 0x21000 after the vectors, one in .rodata, one placed last by `src/last_page.ld` after the .data load image; each page holds only its marker, and `selfwrite` refuses any other page) | **own flash only** |
 | `spike ramfill` | T2: fills all RAM above the image (incl. 0x2003FF00-0x20040000), GPREGRET2=0xC0 | free RAM + GPREGRET2 |
 | `spike reboot` / `wdtreset` / `off` | resets: soft (SREQ) / WDT (stops feeding, ~5 s) / SYSTEM_OFF; stamp GPREGRET2 0xC1/0xC2/0xC3 | GPREGRET2, resets |
+| `spike pinlog` | Function (P0.27) and VBUS: every change since boot (kept across an unplug), plus every pin that can wake SYSTEM_OFF | no |
+| `spike offx <drop\|keep> <fn\|usb>` | SYSTEM_OFF variants: button rail P1.10 off (the old sequence) or kept high (normal); wake on Function + USB (normal) or USB plug-in only | GPREGRET2, resets |
 | `spike ramcheck` | T2+T3: RAM ranges that survived (`+` intact, `-` changed) + whether GPREGRET2 survived | no |
 | `spike ff000 [full]` | T4: 0xFF000 (+0xFE000) crc32, first/last 64 B, non-FF count; `full` = hex of the non-FF lines | no |
 | `spike uicr` | T5: NFCPINS, APPROTECT + FICR variant, ACL regions | no |

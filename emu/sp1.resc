@@ -15,7 +15,7 @@ macro reset
 """
 runMacro $reset
 
-# What the launcher touches early. Modelled: GPIO, CLOCK (also POWER's base), WDT, RTC.
+# What the launcher touches early. Modeled: GPIO, CLOCK (also POWER's base), WDT, RTC.
 # The rest are not in the platform: their accesses log as "non existing peripheral" warnings.
 sysbus LogPeripheralAccess gpio0 true
 sysbus LogPeripheralAccess gpio1 true

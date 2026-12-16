@@ -2,7 +2,7 @@
 
 USB MIDI 2.0 controller for the SP-1. Port of
 [ericlewis/sp1-midi](https://github.com/ericlewis/sp1-midi) at commit
-`43f5eae90d999a7defd9a20d06cd1bf4612fa235`. MIT licence, "Copyright (c) 2026 Eric Lewis"
+`43f5eae90d999a7defd9a20d06cd1bf4612fa235`. MIT license, "Copyright (c) 2026 Eric Lewis"
 (full text in `sdk/THIRD_PARTY.md`). The upstream `app/` and `subsys/power/` files have
 no SPDX lines; each copied file now has an attribution header (`SPDX-License-Identifier: MIT`),
 and every change is marked `sp-1ral:`.
@@ -63,7 +63,7 @@ failures on 4.5), the board, the drivers (the SDK has its own copies).
   would have added a second CDC interface. `CONFIG_CDC_ACM_SERIAL_INITIALIZE_AT_BOOT=n` is kept,
   so the app's own `usbd` context (1209:0001) registers MIDI + the board CDC node.
 
-## Behaviour vs upstream
+## Behavior vs upstream
 
 - **Track1+Track4.** The chord sends note-on 60 and 63 (with the octave offset), as upstream.
   Held for **3 s** (`CONFIG_SPRL_EXIT_HOLD_MS=3000` in `prj.conf`; the SDK default is 1.2 s),

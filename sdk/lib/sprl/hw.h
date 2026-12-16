@@ -18,6 +18,8 @@
 
 /* RESETREAS at boot; clears the bits it returns. */
 uint32_t z_sprl_hw_resetreas_take(void);
+/* Unplug-caused VBUS wake (no USB power): straight back to SYSTEM_OFF. Else returns. */
+void z_sprl_hw_false_usb_wake(void);
 void z_sprl_hw_wdt_feed(void);
 uint8_t z_sprl_hw_gpregret2_get(void);
 void z_sprl_hw_gpregret2_set(uint8_t val);

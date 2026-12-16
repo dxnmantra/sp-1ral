@@ -91,7 +91,7 @@ static void gestures(void)
 			sprl_emmc_off();
 			sprl_exit();
 		}
-		if (now - armed_at > EXIT_RELEASE_MAX_MS) { /* not released: cancelled */
+		if (now - armed_at > EXIT_RELEASE_MAX_MS) { /* not released: canceled */
 			armed_at = -1;
 			atomic_set(&spoiled, 1);
 			ack(false);

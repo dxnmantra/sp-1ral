@@ -187,3 +187,8 @@ FUNC_NORETURN void z_sprl_hw_poweroff(void)
 {
 	sim_exit(Z_SPRL_HW_POWEROFF);
 }
+
+void z_sprl_hw_false_usb_wake(void)
+{
+	/* the sim has no USB power to lose */
+}

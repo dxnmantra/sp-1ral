@@ -85,7 +85,7 @@ static void leds_tick(void)
 }
 
 /* The kit's Track1+Track4 exit gesture writes every LED itself (the ack, and all off when
- * the exit is cancelled), behind this cache. Once every Track key is up after that combo,
+ * the exit is canceled), behind this cache. Once every Track key is up after that combo,
  * rewrite them all.
  */
 static void leds_resync_after_combo(uint8_t key, bool down)

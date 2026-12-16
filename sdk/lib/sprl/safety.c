@@ -77,7 +77,7 @@ static K_TIMER_DEFINE(wdt_timer, wdt_timer_fn, NULL);
 /* Thread-fed builds (SPRL_WDT_TIMER_FEED=n): a stuck app stops feeding, and a WDT reset
  * with Track1+4 held puts the TE bootloader into DFU. So the timer feeds
  * while a kit gesture is in progress, and only then: exit combo held (armed after
- * SPRL_EXIT_HOLD_MS) or armed (cancelled after EXIT_RELEASE_MAX_MS), Function held (POWER
+ * SPRL_EXIT_HOLD_MS) or armed (canceled after EXIT_RELEASE_MAX_MS), Function held (POWER
  * after 3 s, then sprl_poweroff() feeds its own bounded wait). Gesture over = feeding stops.
  */
 #define G_EXIT BIT(0)
@@ -135,6 +135,16 @@ static int safety_early_init(void)
 }
 SYS_INIT(safety_early_init, PRE_KERNEL_1, 0);
 
+/* An unplug-caused USB wake goes back off before anything runs, so it can't consume GPREGRET2,
+ * RESETREAS or the handoff block: EARLY, priority 0. Apps' own EARLY hooks use priority 1 or later.
+ */
+static int false_usb_wake_init(void)
+{
+	z_sprl_hw_false_usb_wake();
+	return 0;
+}
+SYS_INIT(false_usb_wake_init, EARLY, 0);
+
 #ifdef CONFIG_SPRL_WDT_TIMER_FEED
 static int safety_timer_init(void)
 {
@@ -174,6 +184,9 @@ static const struct pwm_dt_spec leds[] = {DT_FOREACH_CHILD(DT_PATH(leds), LED_SP
 /* Order: ref references/05-power-and-battery.md "Power-down in custom firmware" =
  * [guide: power.html § The clean power-down sequence]. Steps 1-6 are best effort.
  */
+/* Hardware-test knobs (apps/spike `spike offx`), not API: both false = the normal sequence. */
+struct z_sprl_poweroff_opts { bool drop_btn_rail; bool no_fn_wake; } z_sprl_poweroff_opts;
+
 FUNC_NORETURN void sprl_poweroff(void)
 {
 	z_sprl_end_thread(Z_SPRL_END_POWEROFF);
@@ -200,8 +213,12 @@ FUNC_NORETURN void sprl_poweroff(void)
 	(void)gpio_pin_configure_dt(&emmc_pwr, GPIO_OUTPUT_INACTIVE);
 	(void)gpio_pin_configure_dt(&emmc_rst, GPIO_OUTPUT_ACTIVE);
 
-	/* 5. button common rail off (P1.10), 6. 3.072 MHz osc off (P0.13) */
-	(void)gpio_pin_configure_dt(&btn_rail, GPIO_OUTPUT_INACTIVE);
+	/* 5. The button common rail (P1.10) stays on: off, Function (P0.27) falls to "pressed" once USB
+	 * power goes and wakes the device at once (U1, 2026-12-16). 6. 3.072 MHz osc off (P0.13).
+	 */
+	if (z_sprl_poweroff_opts.drop_btn_rail) {
+		(void)gpio_pin_configure_dt(&btn_rail, GPIO_OUTPUT_INACTIVE);
+	}
 	(void)gpio_pin_configure(DEVICE_DT_GET(DT_PARENT(OSC_HOG)),
 				 DT_GPIO_HOG_PIN_BY_IDX(OSC_HOG, 0),
 				 GPIO_OUTPUT_INACTIVE | DT_GPIO_HOG_FLAGS_BY_IDX(OSC_HOG, 0));
@@ -225,7 +242,8 @@ FUNC_NORETURN void sprl_poweroff(void)
 	/* Wake source: Function button level (sp1-midi PowerManager::prepare_for_system_off).
 	 * USB attach also wakes [guide: power.html § The clean power-down sequence].
 	 */
-	(void)gpio_pin_interrupt_configure_dt(&fn_btn, GPIO_INT_LEVEL_ACTIVE);
+	(void)gpio_pin_interrupt_configure_dt(&fn_btn, z_sprl_poweroff_opts.no_fn_wake
+							  ? GPIO_INT_DISABLE : GPIO_INT_LEVEL_ACTIVE);
 	z_sprl_hw_poweroff();
 }
 
@@ -302,7 +320,7 @@ static void exit_timeout_fn(struct k_work *w)
 {
 	ARG_UNUSED(w);
 	if (atomic_cas(&exit_armed, 1, 0)) {
-		LOG_INF("Track1+Track4 not released -> exit cancelled");
+		LOG_INF("Track1+Track4 not released -> exit canceled");
 		exit_ack(false);
 		gesture_feed(G_EXIT, false);
 	}

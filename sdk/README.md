@@ -58,7 +58,7 @@ See `apps/template/` for a full app.
   - `CONFIG_SPRL_EXIT_GESTURE` (default y): Track1+Track4 (exactly those two) held
     `CONFIG_SPRL_EXIT_HOLD_MS` (default 1200) -> all LEDs on -> `sprl_exit()` once
     every Track key is released (the TE bootloader enters DFU if 1+4 are held at reset).
-    Not released within 10 s: cancelled.
+    Not released within 10 s: canceled.
   - `CONFIG_SPRL_EMMC` (default n): bit-bang eMMC driver, `sprl/emmc.h`. Read only.
     - `CONFIG_SPRL_EMMC_WRITE` (default n): adds `sprl_emmc_write()` and
       `sprl_emmc_set_write_window()`; without it a write call is a link error. Every write

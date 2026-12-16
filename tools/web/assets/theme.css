@@ -398,7 +398,7 @@ html:has(> .studio) { background: #140f0c; }
   box-shadow: var(--pit), var(--well), 0 0 0 5px rgb(var(--accent-rgb) / .35); }
 .studio button.big[disabled] { color: #4a4139; background: linear-gradient(var(--light-angle), #9e9a94, #8a867f); box-shadow: var(--well); }
 .studio button.big::before { position: absolute; left: 50%; top: -14px; margin-left: -3px; }
-.panel[hidden] { display: none; }
+.panel[hidden], .studio progress[hidden], .row > button[hidden] { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .studio *, .studio *::before, .studio *::after { transition: none !important; }

@@ -33,13 +33,16 @@ function say(msg, error = false) {
 }
 
 function controls() {
+  // one row: "connect installer…" until connected, then the slot actions in its place
+  $("lib-connect").hidden = !!link;
   $("lib-connect").disabled = busy || !!port || !("serial" in navigator);
-  $("lib-refresh").disabled = busy || !link;
-  const none = busy || !link || sel === null;
+  for (const id of ["lib-push", "lib-boot", "lib-erase", "lib-refresh"]) $(id).hidden = !link;
+  $("lib-refresh").disabled = busy;
+  const none = busy || sel === null;
   $("lib-push").disabled = none;
   $("lib-boot").disabled = none || !slots[sel];
   $("lib-erase").disabled = none || !slots[sel];
-  $("lib-push").textContent = sel === null ? "install .sprl…" : `install .sprl into slot ${sel}…`;
+  $("lib-push").title = sel === null ? "pick a slot first" : `install a .sprl into slot ${sel}`;
   const p = slotPage(slots, page);
   $("lib-prev").disabled = p.page === 0;
   $("lib-next").disabled = p.page === p.pages - 1;
@@ -133,10 +136,11 @@ $("lib-connect").addEventListener("click", () => run(async () => {
 $("lib-refresh").addEventListener("click", () => run(loadList));
 
 // ---- install / start / erase (same flow and wording as app.js) -----------------------------------
-$("lib-push").addEventListener("click", () => $("lib-file").click());
-$("lib-file").addEventListener("change", () => run(async () => {
-  const f = $("lib-file").files[0], s = sel;
-  $("lib-file").value = "";
+const picker = Object.assign(document.createElement("input"), { type: "file", accept: ".sprl" }); // never in the page
+$("lib-push").addEventListener("click", () => picker.click());
+picker.addEventListener("change", () => run(async () => {
+  const f = picker.files[0], s = sel;
+  picker.value = "";
   if (!f || s === null) return;
   const blob = new Uint8Array(await f.arrayBuffer());
   const h = await S.parseSprl(blob); // same checks as sprl_pack.py inspect, before anything is sent

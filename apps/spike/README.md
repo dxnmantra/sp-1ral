@@ -86,5 +86,5 @@ log entry with every output under its section (Copy log entry / Download).
    `spike ff000 full` (paste as `T4 after flash 2`). Same crc32 as step 2 = the web flash doesn't
    rewrite 0xFF000. The T1 markers are back to `ORIG`.
 
-Report back: the log entry. LF clock = step 2's `LFCLK` line, VBUS wake = step 3,
+Report back: post the log entry in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). LF clock = step 2's `LFCLK` line, VBUS wake = step 3,
 S4 = step 4, S3 = step 5, S1/S2 = step 7.

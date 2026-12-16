@@ -2,7 +2,7 @@
 
 > **Status: UNTESTED ON HARDWARE.** Every step below is checked on the host only (build, bundle
 > layout, `te_flash.py --dry-run`). Nobody has flashed a bundle to a real SP-1 yet. If you try it,
-> please report what happened.
+> please report what happened in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
 
 > **WARNING: flashing replaces the stock Teenage Engineering firmware for good.** There is no TE
 > firmware image to put back. The TE bootloader (0x00000-0x20000) is never written, so the
@@ -131,7 +131,7 @@ Put the installer in **slot 0** first: from any app, Track 1 + Track 4 → launc
 gets you back to the installer. Every command works without hardware too:
 `sprl_install.py --dry-run --sim-state card.img ...` runs the installer's real C core on a
 fake eMMC. The eMMC write path is **untested on hardware**; please report how
-the first real push goes.
+the first real push goes in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
 
 ### Browser installer
 
@@ -177,8 +177,8 @@ The stock TE firmware cannot be restored.
 | "image is 0x... bytes; max is 0x10000" (launcher) | Launcher outgrew its 64 KB slot; that's a launcher bug, not a bundle one. |
 | `te_flash.py`: "does not match its sidecar" | `bundle.bin` changed after bundling, or a stale `.json`. Re-run `sprl_bundle.py`. |
 | `te_flash.py`: "no SP-1 bootloader (2367:1701)" | Not in bootloader mode: off, Track 1 + Track 4, then USB-C. Or pass `--port`. |
-| Flash completes, nothing lights up | Unknown territory (untested). Re-enter the bootloader (Track 1 + Track 4 + USB-C); if that works, try flashing only the launcher, or a known firmware, and report it. |
+| Flash completes, nothing lights up | Unknown territory (untested). Re-enter the bootloader (Track 1 + Track 4 + USB-C); if that works, try flashing only the launcher, or a known firmware, and report it in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). |
 | Device opens the menu instead of the app | The launcher judged the app bad: a launcher state page from an earlier install (it records a size and may be PENDING; the bundle doesn't clear it), or no valid app tag / bad vectors (an app not built with the SDK, or corrupted flash). In the menu: hold Play, then hold Function 3 s ("boot app slot as-is"). |
 | `sprl_install.py`: "no installer found (1209:5370)" | The installer isn't running: launcher menu → slot 0, or flash the launcher + installer bundle. Or pass `--port`. |
-| `sprl_install.py`: "no usable eMMC" | eMMC init failed (Play 1 blinks fast). Untested driver path; please report it. |
+| `sprl_install.py`: "no usable eMMC" | eMMC init failed (Play 1 blinks fast). Untested driver path; please report it in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). |
 | Device reboots every ~5 s | Firmware not feeding the TE bootloader's watchdog. Recover via Track 1 + Track 4. |

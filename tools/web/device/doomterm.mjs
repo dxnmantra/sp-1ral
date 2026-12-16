@@ -2,7 +2,9 @@
 // drawn as colored text into the console. Keys: arrows move, ctrl fires, space opens, shift runs,
 // alt strafes, esc is the game's menu, ctrl+c leaves.
 export const COLS = 160, ROWS = 54; // 320x200 at 2 x 3.7 pixels per character
-const RAMP = " ░▒▓█"; // shade blocks: reads as a picture, not as letters
+const RAMP = " ░▒▓█";
+const HINT = '<span class="ansi-0">arrows move · ctrl fire · space open · shift run · alt strafe · 1-7 weapon · '
+  + 'tab map · esc menu · ctrl+c quit</span>'; // shade blocks: reads as a picture, not as letters
 
 // Browser key -> doom key (doom/doomkeys.h in doomgeneric).
 const KEYS = { ArrowUp: 0xad, ArrowDown: 0xaf, ArrowLeft: 0xac, ArrowRight: 0xae, Control: 0xa3, " ": 0xa2,
@@ -53,12 +55,12 @@ export async function startDoom(el, onExit) {
   M = await createDoom({
     locateFile: (f) => new URL(f, base).href,
     print: () => {}, printErr: () => {},
-    onFrame: (ptr, w, h) => { el.innerHTML = frameHtml(M.HEAPU32.subarray(ptr >> 2, (ptr >> 2) + w * h), w, h); },
+    onFrame: (ptr, w, h) => { el.innerHTML = frameHtml(M.HEAPU32.subarray(ptr >> 2, (ptr >> 2) + w * h), w, h) + HINT; },
     onExit: () => stop(),
     quit: () => stop(),
   });
   M.FS.writeFile("/freedoom1.wad", new Uint8Array(wad));
-  M.callMain(["-iwad", "/freedoom1.wad"]);
+  M.callMain(["-iwad", "/freedoom1.wad", "-warp", "1", "1", "-skill", "3"]); // straight into a game: its menus are unreadable as text
   const loop = () => {
     if (done) return;
     try { M._doomgeneric_Tick(); } catch (e) { return stop(e && e.name === "ExitStatus" ? "doom: bye." : `doom stopped: ${e.message || e}`); }

@@ -76,21 +76,26 @@
         };
     };
 
-    /* PWM3: Playback LEDs */
+    /* PWM3: Playback LEDs, OUTn = Play n+1, top to bottom. sp-1ral: reversed from sp1-midi
+     * (which had P0.01 first) to match [ref: assets/SP-1-dev-2026-05-13/src/stemplayer_pins.h]
+     * PIN_LED_1 P1.13 ... PIN_LED_4 P0.01 and Adafruit circuitpython
+     * ports/nordic/boards/teenage_engineering_sp1/pins.c LED_PLAY1 = P1_13 (Adafruit's pinout
+     * guide: "P1.13 = Play 1, the top one").
+     */
     pwm3_default: pwm3_default {
         group1 {
-            psels = <NRF_PSEL(PWM_OUT0, 0, 1)>,  /* P0.01 */
-                    <NRF_PSEL(PWM_OUT1, 1, 12)>, /* P1.12 */
-                    <NRF_PSEL(PWM_OUT2, 0, 0)>,  /* P0.00 */
-                    <NRF_PSEL(PWM_OUT3, 1, 13)>; /* P1.13 */
+            psels = <NRF_PSEL(PWM_OUT0, 1, 13)>, /* P1.13 Play 1 (top) */
+                    <NRF_PSEL(PWM_OUT1, 0, 0)>,  /* P0.00 Play 2 */
+                    <NRF_PSEL(PWM_OUT2, 1, 12)>, /* P1.12 Play 3 */
+                    <NRF_PSEL(PWM_OUT3, 0, 1)>;  /* P0.01 Play 4 (bottom) */
         };
     };
     pwm3_sleep: pwm3_sleep {
         group1 {
-            psels = <NRF_PSEL(PWM_OUT0, 0, 1)>,
-                    <NRF_PSEL(PWM_OUT1, 1, 12)>,
-                    <NRF_PSEL(PWM_OUT2, 0, 0)>,
-                    <NRF_PSEL(PWM_OUT3, 1, 13)>;
+            psels = <NRF_PSEL(PWM_OUT0, 1, 13)>,
+                    <NRF_PSEL(PWM_OUT1, 0, 0)>,
+                    <NRF_PSEL(PWM_OUT2, 1, 12)>,
+                    <NRF_PSEL(PWM_OUT3, 0, 1)>;
             low-power-enable;
         };
     };

@@ -24,7 +24,6 @@ struct bq24232_config {
 
 struct bq24232_data {
 	bool charge_enabled;
-	bool iset_override_enabled;
 };
 
 static int bq24232_set_charge_enable(const struct device *dev, bool enable)
@@ -33,36 +32,17 @@ static int bq24232_set_charge_enable(const struct device *dev, bool enable)
 	struct bq24232_data *const data = dev->data;
 	int ret;
 
-	if (enable) {
-		ret = gpio_pin_configure_dt(&config->ce_gpio, GPIO_OUTPUT_ACTIVE);
-	} else {
-		ret = gpio_pin_configure_dt(&config->ce_gpio, GPIO_INPUT | GPIO_PULL_DOWN);
-	}
+	/* nCE is active low (ce-gpios GPIO_ACTIVE_LOW): enable = drive low, disable = drive high
+	 * [ref: wiki/Battery-charger.md "nCE is an active low input and enables charging"].
+	 * sp1-midi "disabled" with an input pull-down, which on an active-low enable charges.
+	 */
+	ret = gpio_pin_configure_dt(&config->ce_gpio,
+				    enable ? GPIO_OUTPUT_ACTIVE : GPIO_OUTPUT_INACTIVE);
 	if (ret < 0) {
 		return ret;
 	}
 
 	data->charge_enabled = enable;
-	return 0;
-}
-
-static int bq24232_set_iset_override(const struct device *dev, bool enable)
-{
-	const struct bq24232_config *const config = dev->config;
-	struct bq24232_data *const data = dev->data;
-	int ret;
-
-	if (enable) {
-		ret = gpio_pin_configure_dt(&config->iset_override_gpio, GPIO_OUTPUT_ACTIVE);
-	} else {
-		ret = gpio_pin_configure_dt(&config->iset_override_gpio,
-					    GPIO_INPUT | GPIO_PULL_DOWN);
-	}
-	if (ret < 0) {
-		return ret;
-	}
-
-	data->iset_override_enabled = enable;
 	return 0;
 }
 
@@ -124,19 +104,11 @@ static int bq24232_get_prop(const struct device *dev,
 	case CHARGER_PROP_STATUS:
 		return bq24232_read_status(dev, &val->status);
 	case CHARGER_PROP_CHARGE_TYPE:
-		if (!data->charge_enabled) {
-			val->charge_type = CHARGER_CHARGE_TYPE_NONE;
-		} else if (data->iset_override_enabled) {
-			val->charge_type = CHARGER_CHARGE_TYPE_STANDARD;
-		} else {
-			val->charge_type = CHARGER_CHARGE_TYPE_FAST;
-		}
+		val->charge_type = data->charge_enabled ? CHARGER_CHARGE_TYPE_FAST
+							 : CHARGER_CHARGE_TYPE_NONE;
 		return 0;
 	case CHARGER_PROP_HEALTH:
 		val->health = CHARGER_HEALTH_GOOD;
-		return 0;
-	case BQ24232_CHARGER_PROP_ISET_OVERRIDE:
-		val->custom_bool = data->iset_override_enabled;
 		return 0;
 	default:
 		return -ENOTSUP;
@@ -147,12 +119,10 @@ static int bq24232_set_prop(const struct device *dev,
 			    const charger_prop_t prop,
 			    const union charger_propval *val)
 {
-	switch (prop) {
-	case BQ24232_CHARGER_PROP_ISET_OVERRIDE:
-		return bq24232_set_iset_override(dev, val->custom_bool);
-	default:
-		return -ENOTSUP;
-	}
+	ARG_UNUSED(dev);
+	ARG_UNUSED(prop);
+	ARG_UNUSED(val);
+	return -ENOTSUP;
 }
 
 static int bq24232_charge_enable(const struct device *dev, const bool enable)
@@ -182,12 +152,20 @@ static int bq24232_init(const struct device *dev)
 		return ret;
 	}
 
-	ret = bq24232_set_iset_override(dev, false);
+	/* P1.00: input, no pull, never driven. Sources disagree on what it is (Adafruit pinout
+	 * guide "CHARGE_ISET"; wiki/Battery-charger.md: ISET reaches the MCU through a divider);
+	 * Adafruit board.c leaves it "deliberately ... untouched". Pulling or driving it low
+	 * would parallel R_ISET and raise the fast-charge current.
+	 */
+	ret = gpio_pin_configure_dt(&config->iset_override_gpio, GPIO_INPUT);
 	if (ret < 0) {
 		return ret;
 	}
 
-	return bq24232_set_charge_enable(dev, false);
+	/* Charging on, as the board's boot hog left it (Adafruit board.c: "drive it low so a
+	 * plugged-in device charges").
+	 */
+	return bq24232_set_charge_enable(dev, true);
 }
 
 static DEVICE_API(charger, bq24232_driver_api) = {

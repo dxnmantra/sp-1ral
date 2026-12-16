@@ -26,5 +26,5 @@ properties:
     type: phandle-array
     required: true
     description: |
-      Charge-current override control. The active state enables the alternate
-      ISET path used by the board to reduce charge current.
+      Pin wired to the ISET node. Unverified what it does; the driver keeps it
+      an input with no pull and never drives it.

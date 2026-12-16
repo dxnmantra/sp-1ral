@@ -11,3 +11,9 @@ properties:
     type: phandle-array
     required: true
     description: Active-low reset pin for the codec.
+
+  osc-en-gpios:
+    type: phandle-array
+    description: |
+      Enable of the oscillator that supplies SCLK. The driver turns it on after
+      asserting reset, as the power-up sequence requires.

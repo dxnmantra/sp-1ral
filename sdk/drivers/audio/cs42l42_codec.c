@@ -24,6 +24,7 @@ enum {
 	CS42L42_REG_MCLK_CTL = 0x1009,
 	CS42L42_REG_PWR_CTL1 = 0x1101,
 	CS42L42_REG_PWR_CTL7 = 0x1107,
+	CS42L42_REG_OSC_SWITCH_STATUS = 0x1109,
 	CS42L42_REG_CODEC_CTL = 0x1121,
 	CS42L42_REG_MISC_DET_CTL = 0x1B74,
 	CS42L42_REG_MIC_DET_CTL1 = 0x1B75,
@@ -56,8 +57,12 @@ enum {
 	CS42L42_REG_MIXER_CHB_VOL = 0x2303,
 	CS42L42_REG_DAC_CTL = 0x240E,
 	CS42L42_REG_SP_RX_CH_SEL = 0x2501,
-	CS42L42_REG_HP_VOL_A = 0x2601,
-	CS42L42_REG_HP_VOL_B = 0x2609,
+	/* sp-1ral: sp1-midi named these HP_VOL_A/B and wrote volume there; they are the SRC
+	 * sample-rate registers [ref: wiki/I2C.md "0x2601 SRC Input Sample Rate", "0x2609 SRC
+	 * Output Sample Rate"]. Volume is the mixer (0x2301/0x2303).
+	 */
+	CS42L42_REG_SRC_SDIN_FS = 0x2601,
+	CS42L42_REG_SRC_SDOUT_FS = 0x2609,
 	CS42L42_REG_ASP_TX_SIZE_ENABLE = 0x2901,
 	CS42L42_REG_ASP_TX_CHANNEL_ENABLE = 0x2902,
 	CS42L42_REG_ASP_TX_CHANNEL_AP_RES = 0x2903,
@@ -128,9 +133,14 @@ enum {
 	CS42L42_ASP_TX_CHANNELS_STEREO = 0x03,
 	CS42L42_ASP_TX_CHANNEL_AP_RES_24 = 0x4A,
 	CS42L42_PLL_DIV_INT_3072 = 0x3E,
-	CS42L42_PLL_DIV_FRAC0_3072 = 0x80,
+	/* PLL x 62.5 from 3.072 MHz SCLK = 192 MHz, / 16 = 12 MHz MCLKINT. Fraction 0x800000,
+	 * FRAC2 (0x1504) is its top byte [ref: wiki/I2C.md "i2c_write(0x04, 0x80); // 0x1504";
+	 * Adafruit_CircuitPython_CS42L42 PLL table 3_072_000: int 0x3E, frac 0x800000].
+	 * sp1-midi wrote 0x00 here (x 62.0, 11.904 MHz).
+	 */
+	CS42L42_PLL_DIV_FRAC0_3072 = 0x00,
 	CS42L42_PLL_DIV_FRAC1_3072 = 0x00,
-	CS42L42_PLL_DIV_FRAC2_3072 = 0x00,
+	CS42L42_PLL_DIV_FRAC2_3072 = 0x80,
 	CS42L42_PLL_DIV_OUT_3072 = 0x10,
 	CS42L42_PLL_CAL_RATIO_3072 = 0x7D,
 	CS42L42_PLL_MODE_3072 = 0x03,
@@ -141,6 +151,19 @@ enum {
 	CS42L42_DETECT_ENABLE_VALUE = 0x8F,
 	CS42L42_DETECT_STATUS_LATCH_VALUE = 0xC2,
 	CS42L42_FINAL_HP_VOL_DEFAULT = 0x86,
+	/* 0x1109: RCO off and SCLK selected as MCLKINT [ref: wiki/I2C.md; Adafruit driver
+	 * masks with 0x07].
+	 */
+	CS42L42_OSC_SWITCHED = 0x02,
+	CS42L42_OSC_STATUS_MASK = 0x07,
+	/* Mixer input volume: 1 dB steps of attenuation, 0x00 = 0 dB, 0x3E = -62 dB,
+	 * 0x3F = mute [Adafruit_CircuitPython_CS42L42 "_MIXER_MUTE_CODE = 0x3F"].
+	 */
+	CS42L42_MIXER_VOL_MUTE = 0x3F,
+	/* Default -20 dB: Adafruit's quickstart headphone level ("_QUICKSTART_DAC_VOLUME_DB =
+	 * -20.0"). Calibration knob; TimK's example uses 0 dB.
+	 */
+	CS42L42_MIXER_VOL_DEFAULT = 20,
 };
 
 struct cs42l42_script_reg_write {
@@ -176,12 +199,12 @@ static const struct cs42l42_script_reg_write setup_script_route[] = {
 	{CS42L42_REG_ASP_FRM_CFG, 0x1A},
 	{CS42L42_REG_ASP_RX_CH1_AP_RES, 0x02},
 	{CS42L42_REG_ASP_RX_CH2_AP_RES, 0x42},
-	{CS42L42_REG_HP_VOL_A, 0x4C},
-	{CS42L42_REG_HP_VOL_B, 0x4C},
+	{CS42L42_REG_SRC_SDIN_FS, 0x4C},
+	{CS42L42_REG_SRC_SDOUT_FS, 0x4C},
 	{CS42L42_REG_ASP_RX_ENABLE, 0x0C},
 	{CS42L42_REG_DAC_CTL, 0x01},
-	{CS42L42_REG_MIXER_CHA_VOL, 0x00},
-	{CS42L42_REG_MIXER_CHB_VOL, 0x00},
+	{CS42L42_REG_MIXER_CHA_VOL, CS42L42_MIXER_VOL_MUTE}, /* set_volume_raw() follows */
+	{CS42L42_REG_MIXER_CHB_VOL, CS42L42_MIXER_VOL_MUTE},
 	{CS42L42_REG_PWR_CTL1, 0x96},
 	{CS42L42_REG_CODEC_CTL, 0x41},
 	{CS42L42_REG_MIC_DET_CTL1, CS42L42_DETECT_ENABLE_VALUE},
@@ -197,6 +220,7 @@ static const struct cs42l42_script_reg_write setup_script_final[] = {
 struct cs42l42_config {
 	struct i2c_dt_spec i2c;
 	struct gpio_dt_spec reset_gpio;
+	struct gpio_dt_spec osc_gpio; /* optional */
 };
 
 struct cs42l42_data {
@@ -220,10 +244,21 @@ static bool cs42l42_reset_pulse(const struct device *dev)
 		return false;
 	}
 
+	/* [ref: wiki/I2C.md "CS42L42 setup example", datasheet 5.1]: assert RST before SCLK
+	 * is applied, then start the oscillator (off first: the boot hog leaves it off, but a
+	 * second configure finds it on), then release RST and wait >= 2.5 ms.
+	 */
 	if (gpio_pin_configure_dt(&cfg->reset_gpio, GPIO_OUTPUT_ACTIVE) < 0) {
 		return false;
 	}
+	if (cfg->osc_gpio.port != NULL &&
+	    gpio_pin_configure_dt(&cfg->osc_gpio, GPIO_OUTPUT_INACTIVE) < 0) {
+		return false;
+	}
 	k_sleep(K_MSEC(1));
+	if (cfg->osc_gpio.port != NULL && gpio_pin_set_dt(&cfg->osc_gpio, 1) < 0) {
+		return false;
+	}
 	if (gpio_pin_set_dt(&cfg->reset_gpio, 0) < 0) {
 		return false;
 	}
@@ -372,7 +407,24 @@ static bool cs42l42_init_stage(const struct device *dev)
 	}
 	cs42l42_delay_ms(1);
 
-	return cs42l42_run_script(dev, setup_script_post_power, ARRAY_SIZE(setup_script_post_power));
+	if (!cs42l42_run_script(dev, setup_script_post_power, ARRAY_SIZE(setup_script_post_power))) {
+		return false;
+	}
+
+	/* Confirm the internal MCLK switched from the RCO to SCLK [ref: wiki/I2C.md, datasheet
+	 * 4.2: read 0x1109 until 0x02, 10 tries]. Fails if SCLK (the oscillator) is not running.
+	 */
+	uint8_t st = 0U;
+
+	for (int i = 0; i < 10; i++) {
+		cs42l42_delay_ms(1);
+		if (cs42l42_read_reg(dev, CS42L42_REG_OSC_SWITCH_STATUS, &st) &&
+		    (st & CS42L42_OSC_STATUS_MASK) == CS42L42_OSC_SWITCHED) {
+			return true;
+		}
+	}
+	LOG_ERR("CS42L42 oscillator switch timed out (0x1109=0x%02x): no SCLK?", st);
+	return false;
 }
 
 static bool cs42l42_start_stream_script(const struct device *dev)
@@ -403,8 +455,8 @@ static bool cs42l42_set_volume_raw(const struct device *dev, uint8_t volume)
 	struct cs42l42_data *const data = dev->data;
 
 	cs42l42_reset_page_cache(data);
-	return cs42l42_write_reg(dev, CS42L42_REG_HP_VOL_A, volume) &&
-	       cs42l42_write_reg(dev, CS42L42_REG_HP_VOL_B, volume);
+	return cs42l42_write_reg(dev, CS42L42_REG_MIXER_CHA_VOL, volume) &&
+	       cs42l42_write_reg(dev, CS42L42_REG_MIXER_CHB_VOL, volume);
 }
 
 static bool cs42l42_set_mute_raw(const struct device *dev, bool mute)
@@ -507,6 +559,10 @@ static int cs42l42_set_property(const struct device *dev,
 		    channel != AUDIO_CHANNEL_HEADPHONE_LEFT &&
 		    channel != AUDIO_CHANNEL_HEADPHONE_RIGHT) {
 			return -ENOTSUP;
+		}
+		/* Raw mixer code: 0 = 0 dB ... 0x3E = -62 dB, 0x3F = mute. */
+		if (val.vol < 0 || val.vol > CS42L42_MIXER_VOL_MUTE) {
+			return -EINVAL;
 		}
 		if (!cs42l42_set_volume_raw(dev, (uint8_t)val.vol)) {
 			return -EIO;
@@ -624,14 +680,15 @@ static int cs42l42_init(const struct device *dev)
 	if (!i2c_is_ready_dt(&cfg->i2c)) {
 		return -ENODEV;
 	}
-	if (!gpio_is_ready_dt(&cfg->reset_gpio)) {
+	if (!gpio_is_ready_dt(&cfg->reset_gpio) ||
+	    (cfg->osc_gpio.port != NULL && !gpio_is_ready_dt(&cfg->osc_gpio))) {
 		return -ENODEV;
 	}
 
 	data->current_page = 0xFFU;
 	data->configured = false;
 	data->muted = true;
-	data->volume = 0x4CU;
+	data->volume = CS42L42_MIXER_VOL_DEFAULT;
 	data->error_cb = NULL;
 
 	return 0;
@@ -654,6 +711,7 @@ static DEVICE_API(audio_codec, cs42l42_api) = {
 	static const struct cs42l42_config cs42l42_config_##inst = {                         \
 		.i2c = I2C_DT_SPEC_INST_GET(inst),                                           \
 		.reset_gpio = GPIO_DT_SPEC_INST_GET(inst, reset_gpios),                      \
+		.osc_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, osc_en_gpios, {0}),               \
 	};                                                                                   \
                                                                                              \
 	static struct cs42l42_data cs42l42_data_##inst;                                     \

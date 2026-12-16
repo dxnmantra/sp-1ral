@@ -43,6 +43,10 @@
 		led3 = &led_play_4;
 	};
 
+	/* sp-1ral: Play 1 = top ... Play 4 = bottom; led_play_N = pwm3 channel N-1, pins in
+	 * sp1-pinctrl.dtsi (P1.13, P0.00, P1.12, P0.01). sp1-midi had the play row reversed.
+	 * Track 1-4 = pwm2 0-3 = P0.29, P0.26, P1.15, P1.14 (all sources agree).
+	 */
 	leds {
 		compatible = "pwm-leds";
 
@@ -224,6 +228,11 @@
 			zephyr,code = <INPUT_KEY_4>;
 		};
 
+		/* Play (alone or with tracks) sits 3-8 mV above all four tracks held (1584): adc-keys
+		 * picks the nearest level, so a few LSB of noise can read Play as T1-T4 held. U1 reads
+		 * Play at ~1592-1594 mV (measured); Adafruit's pinout guide gives ~1641 mV and a 3%
+		 * window. No source gives better levels, so they stay; app code should confirm Play.
+		 */
 		play_key {
 			press-thresholds-mv = <1587 1589 1591 1592>;
 			zephyr,code = <INPUT_KEY_PLAY>;
@@ -273,6 +282,7 @@
 		pgood-gpios = <&gpio0 24 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 		chg-gpios = <&gpio0 22 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 		ce-gpios = <&gpio0 21 GPIO_ACTIVE_LOW>;
+		/* P1.00 = the ISET node through a resistor; the driver leaves it an input, no pull. */
 		iset-override-gpios = <&gpio1 0 GPIO_ACTIVE_LOW>;
 	};
 
@@ -295,6 +305,7 @@
 		compatible = "cirrus,cs42l42";
 		reg = <0x48>;
 		reset-gpios = <&gpio0 15 GPIO_ACTIVE_LOW>;
+		osc-en-gpios = <&gpio0 13 GPIO_ACTIVE_HIGH>; /* same pin as osc_en_hog */
 	};
 
 	tas2505: tas2505@18 {
@@ -314,6 +325,10 @@ zephyr_udc0: &usbd {
  */
 #include <../boards/common/usb/cdc_acm_serial.dtsi>
 
+/* CYBT-353027-02. RTS out P1.01 / CTS in P1.03 is inherited from sp1-midi; TimK lists
+ * PIN_UART_CTS P1.01 / PIN_UART_RTS P1.03 without saying which side names them. Not verified
+ * on hardware. The module is held in reset at boot (reset_hog) until an app manages it.
+ */
 &uart0 {
 	status = "okay";
 	current-speed = <115200>;
@@ -413,11 +428,38 @@ zephyr_udc0: &usbd {
 &gpio0 {
 	status = "okay";
 
+	/* sp-1ral: boot state as Adafruit circuitpython ports/nordic/boards/teenage_engineering_sp1
+	 * board.c default_low_pins[]: oscillator off, codecs and BT module held in reset, charging
+	 * on. sp1-midi drove the oscillator high here instead. The CS42L42 driver starts the
+	 * oscillator itself, after asserting its reset [ref: wiki/I2C.md "assert RST before
+	 * applying SCLK"]; the codec drivers release their resets.
+	 */
 	osc_en_hog: osc-en-hog {
 		gpio-hog;
 		gpios = <13 GPIO_ACTIVE_HIGH>;
-		output-high;
+		output-low;
 		line-name = "osc-en";
+	};
+
+	/* Physical low = reset asserted (all active low): TAS2505 P0.09, BT nRST P0.10,
+	 * CS42L42 P0.15. P0.09/P0.10 are the NFC pins (stock UICR.NFCPINS = GPIO, see top).
+	 */
+	reset_hog: reset-hog {
+		gpio-hog;
+		gpios = <9 GPIO_ACTIVE_HIGH>, <10 GPIO_ACTIVE_HIGH>, <15 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "resets";
+	};
+
+	/* BQ24232 nCE (P0.21) low = charging enabled, so a plugged-in device charges under any
+	 * sp-1ral firmware and stays so through SYSTEM_OFF (Adafruit board.c: "active low:
+	 * drive it low so a plugged-in device charges"; [ref: wiki/Battery-charger.md]).
+	 */
+	charge_en_hog: charge-en-hog {
+		gpio-hog;
+		gpios = <21 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "charge-en";
 	};
 };
 
@@ -474,7 +516,13 @@ zephyr_udc0: &usbd {
 
 		launcher_partition: partition@20000 {
 			label = "launcher";
-			reg = <0x00020000 0x00010000>;
+			reg = <0x00020000 0x0000f000>;
+		};
+
+		/* Launcher state page: the last page of the launcher region. */
+		lstate_partition: partition@2f000 {
+			label = "launcher-state";
+			reg = <0x0002f000 0x00001000>;
 		};
 
 		slot0_partition: partition@30000 {
@@ -488,11 +536,8 @@ zephyr_udc0: &usbd {
 			reg = <0x000fd000 0x00001000>;
 		};
 
-		lstate_partition: partition@fe000 {
-			label = "launcher-state";
-			reg = <0x000fe000 0x00001000>;
-		};
-
-		/* 0xFF000-0x100000: reserved for the TE bootloader, no partition. */
+		/* 0xFE000-0x100000: not ours, no partition (0xFF000 is reserved for the TE
+		 * bootloader).
+		 */
 	};
 };

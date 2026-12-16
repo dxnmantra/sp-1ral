@@ -140,6 +140,16 @@ static bool tas2505_set_volume_raw(const struct device *dev, uint8_t volume)
 	return tas2505_write_reg(dev, 1, 46, volume);
 }
 
+/* Register meanings from TI SLAU472 (TAS2505 Application Reference Guide) register map:
+ * P1/R45 D1 = speaker driver power; P1/R46 D6-D0 = speaker volume, 0x00 = 0 dB down in
+ * ~0.5 dB steps to 0x74 = -72.3 dB, 0x7F = mute; P1/R48 D6-D4 = speaker driver gain,
+ * 000 = muted, 001 = 6 dB ... 100 = 24 dB, 101 = 32 dB.
+ */
+/* Speaker driver gain 101 = 32 dB, the maximum (value inherited from sp1-midi, not
+ * measured). Calibration knob: lower it if the speaker distorts or the battery browns out.
+ */
+#define TAS2505_SPK_GAIN 0x50
+
 static bool tas2505_set_mute_raw(const struct device *dev, bool mute)
 {
 	struct tas2505_data *const data = dev->data;
@@ -151,8 +161,9 @@ static bool tas2505_set_mute_raw(const struct device *dev, bool mute)
 		       tas2505_write_reg(dev, 1, 45, 0x00);
 	}
 
-	return tas2505_write_reg(dev, 1, 46, 0x00) &&
-	       tas2505_write_reg(dev, 1, 48, 0x50) &&
+	/* Stored volume first, then gain, then power the driver: never a moment at 0 dB. */
+	return tas2505_write_reg(dev, 1, 46, data->volume) &&
+	       tas2505_write_reg(dev, 1, 48, TAS2505_SPK_GAIN) &&
 	       tas2505_write_reg(dev, 1, 45, 0x02) &&
 	       tas2505_write_reg(dev, 0, 63, 0xB0) &&
 	       tas2505_write_reg(dev, 0, 65, 0x0A) &&
@@ -302,7 +313,12 @@ static int tas2505_set_property(const struct device *dev,
 		return 0;
 
 	case AUDIO_PROPERTY_OUTPUT_VOLUME:
-		if (!tas2505_set_volume_raw(dev, (uint8_t)val.vol)) {
+		/* Raw P1/R46 code: 0x00 = 0 dB ... 0x74 = -72.3 dB, 0x7F = mute (SLAU472). */
+		if (val.vol < 0 || val.vol > 0x7F || (val.vol > 0x74 && val.vol < 0x7F)) {
+			return -EINVAL;
+		}
+		/* While muted only store it; unmute applies it. */
+		if (!data->muted && !tas2505_set_volume_raw(dev, (uint8_t)val.vol)) {
 			return -EIO;
 		}
 		data->volume = (uint8_t)val.vol;

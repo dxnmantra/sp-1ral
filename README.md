@@ -2,6 +2,38 @@
 
 Open-source multi-firmware launcher + SDK for the Teenage Engineering SP-1 stem player.
 
+```
+╔══════════════════════════════════════════════════════════════════════╗
+║                                                                      ║
+║    ★ ★ ★   A T T R I B U T I O N   ★ ★ ★                             ║
+║                                                                      ║
+║    YES, YOU ARE CREDITED.  YES, BY NAME.  YES, AT THE VERY TOP.      ║
+║                                                                      ║
+╚══════════════════════════════════════════════════════════════════════╝
+```
+
+> [!IMPORTANT]
+> **Every borrowed line of code, every pin number and every byte offset in this repo came from
+> someone else first.** They are listed here, by name, with exactly what was taken. Every licence
+> is honoured to the letter; the full notices are in [sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md).
+>
+> **Think your work is in here and you're not on this list?** Open a
+> [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). You'll be added the same day.
+> No argument. No debate. ***Credited.***
+
+| 🏆 who | 📦 what sp-1ral uses | 📜 licence / form |
+|---|---|---|
+| **ericlewis** — [sp1-midi](https://github.com/ericlewis/sp1-midi) | board files, audio codec + charger drivers, bindings, `apps/midi` port, sim pin values | **MIT**, copied with notice ([sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md)) |
+| **TimK** (tkt1000) — SP-1-dev wiki | pin map, hardware notes | cited in comments |
+| **chattock** — tape looper and firmware sources | startup/dispatch behaviour, eMMC layout facts | cited in comments |
+| **the solderless.engineering authors** | bootloader entry, firmware upload flow | cited in comments |
+| **marcabisamra** — [SP-1 knowledge base](https://github.com/marcabisamra/SP-1-knowledgebase-skill) | the reference library cited as `[ref: ...]` | cited in comments |
+| **Lua.org, PUC-Rio** — [Lua 5.4](https://github.com/lua/lua) | the mod engine's interpreter | **MIT**, fetched at build time, notice in [sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md) |
+| **the Zephyr Project** | the RTOS everything runs on | **Apache-2.0**, fetched at build time |
+| **the Lines/Discord SP-1 community** | years of reverse engineering everyone builds on | 🙇 |
+
+**▲ ▲ ▲  ALL CREDIT ABOVE. ALL OF IT. CHECK AGAIN IF YOU NEED TO.  ▲ ▲ ▲**
+
 Keep several custom firmwares on the device and switch between them with the buttons, without a
 PC. Firmware authors build against one SDK that hands them the hardware ready to use and keeps the
 device recoverable.
@@ -123,9 +155,7 @@ Tests: `bash launcher/tests/run.sh` and `../.venv/bin/python -m unittest discove
 
 ## Credits
 
-Built on community reverse engineering: TimK (SP-1-dev wiki, pin map), ericlewis (sp1-midi
-board files, audio/storage reference code), the solderless.engineering authors, chattock
-(tape looper), and the Lines/Discord community.
+See [Attribution](#sp-1ral) at the top of this file.
 
 This project is not affiliated with or endorsed by Teenage Engineering; product names are used
 only to identify the device.

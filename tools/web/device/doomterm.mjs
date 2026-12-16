@@ -3,6 +3,7 @@
 // a/d or left/right turn, q/e strafe, ctrl fires, space opens, shift runs, esc is the game's menu,
 // ctrl+c leaves.
 import { createDoomAudio } from "./doomaudio.mjs";
+import { connectPad } from "./doompad.mjs";
 
 export const COLS = 160, ROWS = 54; // 320x200 at 2 x 3.7 pixels per character
 const RAMP = " ░▒▓█";
@@ -70,6 +71,7 @@ export async function startDoom(el, onExit, { pixels = false } = {}) {
     done = true;
     cancelAnimationFrame(raf);
     audio.close();
+    pad?.close();
     onExit(msg);
   };
   M = await createDoom({
@@ -92,9 +94,21 @@ export async function startDoom(el, onExit, { pixels = false } = {}) {
     quit: () => stop(),
   });
   M.FS.writeFile("/freedoom1.wad", new Uint8Array(wad));
+  // the SP-1 as a controller (doompad.mjs): buttons as keys, fader 1 turns, fader 2 walks
+  const pad = await connectPad({
+    key: (down, k) => M._sprl_key(down ? 1 : 0, k),
+    weapon: (n) => { // press now, release a little later: doom reads the key state when it builds a tic
+      M._sprl_key(1, 48 + n);
+      setTimeout(() => !done && M._sprl_key(0, 48 + n), 120);
+    },
+  });
   M.callMain(["-iwad", "/freedoom1.wad", "-warp", "1", "1", "-skill", "3"]); // straight into a game: its menus are unreadable as text
   const loop = () => {
     if (done) return;
+    if (pad) {
+      const [dx, dy] = pad.frame();
+      if (dx || dy) M._sprl_mouse(dx, dy);
+    }
     try { M._doomgeneric_Tick(); } catch (e) { return stop(e && e.name === "ExitStatus" ? "doom: bye." : `doom stopped: ${e.message || e}`); }
     raf = requestAnimationFrame(loop);
   };

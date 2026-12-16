@@ -436,6 +436,7 @@ const SK = await import("../device/spike.mjs");
 const { createMoo } = await import("../device/moo.mjs");
 const DT = await import("../device/doomterm.mjs");
 const DA = await import("../device/doomaudio.mjs");
+const DP = await import("../device/doompad.mjs");
 const hexOf = (b) => Buffer.from(b).toString("hex");
 const pyDryRun = (file, ...extra) => execFileSync(PY, [path.join(TOOLS, "te_flash.py"), file, "--dry-run", ...extra],
   { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }).trim().split("\n").map((l) => l.trim().split(/\s+/)[1]);
@@ -624,6 +625,23 @@ test("device: log entry matches apps/spike/LOG-TEMPLATE.md", () => {
     0x4d, 0x54, 0x72, 0x6b, 0, 0, 0, trk.length, ...trk]);
   const m = DA.parseMidi(midi);
   assert.deepEqual(m.events.map((e) => [e.t, e.type, e.a]), [[0, 9, 60], [0.5, 8, 60]]);
+  // the SP-1 as controller: dead zone, fader -> turn/walk, notes -> keys, weapon cycling
+  assert.equal(DP.axis(64), 0);
+  assert.equal(DP.axis(127), 1);
+  assert.equal(DP.axis(0), -1);
+  const seen = [];
+  const out = { key: (down, k) => seen.push([down, k]), weapon: (n) => seen.push(["w", n]) };
+  let st = { turn: 0, walk: 0, weapon: 2 };
+  st = DP.midiIn([0xb0, 1, 127], st, out);
+  st = DP.midiIn([0xb0, 2, 0], st, out);
+  assert.deepEqual([st.turn, st.walk], [1, -1]);
+  st = DP.midiIn([0x90, 60, 100], st, out); // track 1: fire down
+  st = DP.midiIn([0x80, 60, 0], st, out); // up
+  st = DP.midiIn([0x90, 72 + 3, 100], st, out); // track 4 an octave up: next weapon
+  st = DP.midiIn([0x90, 61, 100], { ...st }, out); // track 2: use
+  st = DP.midiIn([0x91, 60, 100], st, out); // channel 2: ignored
+  assert.deepEqual(seen, [[true, 0xa3], [false, 0xa3], ["w", 3], [true, 0xa2]]);
+  assert.equal(st.weapon, 3);
   const img = { data: new Uint8ClampedArray(8) };
   assert.deepEqual([...DT.framePixels(new Uint32Array([0x00112233, 0x00ffffff]), img).data], [0x11, 0x22, 0x33, 255, 255, 255, 255, 255]);
   const px = new Uint32Array(320 * 200).fill(0xffffff);

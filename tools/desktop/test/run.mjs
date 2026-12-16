@@ -97,6 +97,9 @@ test("permissions: serial + clipboard writes only, app:// only", () => {
   assert.ok(L.permissionOk("clipboard-sanitized-write", "app://sprl/device/"));
   assert.equal(L.permissionOk("clipboard-sanitized-write", "http://127.0.0.1:8766"), false);
   assert.equal(L.permissionOk("clipboard-read", "app://sprl"), false);
+  assert.equal(L.permissionOk("midi", "app://sprl"), true); // the SP-1 as doom's controller
+  assert.equal(L.permissionOk("midiSysex", "app://sprl"), false);
+  assert.equal(L.permissionOk("midi", "http://example.com"), false);
   assert.ok(L.permissionOk("serial", "app://sprl/device/"));
   for (const [perm, origin] of [["serial", "http://127.0.0.1:8766"], ["serial", "app://other"], ["serial", "app://x@sprl"], ["serial", "app://sprl.evil"],["serial", "file:///"],
     ["serial", ""], ["serial", undefined], ["usb", "app://sprl"], ["hid", "app://sprl"], ["media", "app://sprl"], ["notifications", "app://sprl"]])

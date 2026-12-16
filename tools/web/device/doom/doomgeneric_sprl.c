@@ -17,6 +17,15 @@ EMSCRIPTEN_KEEPALIVE void sprl_key(int pressed, int key)
 	if (kw - kr < KQ) kq[kw++ % KQ] = (unsigned short)((pressed ? 0x100 : 0) | (key & 0xff));
 }
 
+/* Analog input (the SP-1's faders): one mouse event per frame; doom turns by dx and walks by dy
+ * for the next tic (g_game.c: mousex -> angleturn, mousey -> forward). */
+#include "d_event.h"
+EMSCRIPTEN_KEEPALIVE void sprl_mouse(int dx, int dy)
+{
+	event_t e = { ev_mouse, 0, dx, dy, 0 };
+	D_PostEvent(&e);
+}
+
 void DG_Init(void) {}
 void DG_DrawFrame(void) { js_frame(DG_ScreenBuffer, DOOMGENERIC_RESX, DOOMGENERIC_RESY); }
 void DG_SleepMs(uint32_t ms) { (void)ms; }

@@ -25,5 +25,5 @@ docker run --rm -u $(id -u):$(id -g) -v $PWD:/src -w /src emscripten/emsdk:lates
   -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -DFEATURE_SOUND -Istub -w $SRC doomgeneric_sprl.c \
   -sMODULARIZE -sEXPORT_ES6 -sEXPORT_NAME=createDoom -sENVIRONMENT=web -sALLOW_MEMORY_GROWTH \
   -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sFORCE_FILESYSTEM -sEXPORTED_RUNTIME_METHODS=FS,callMain,HEAPU32,HEAPU8 \
-  -sEXPORTED_FUNCTIONS=_main,_doomgeneric_Tick,_sprl_key -o doom.mjs
+  -sEXPORTED_FUNCTIONS=_main,_doomgeneric_Tick,_sprl_key,_sprl_mouse -o doom.mjs
 ```

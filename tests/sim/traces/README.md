@@ -37,5 +37,5 @@ extra changes fail. On failure the replay prints the earliest mismatch, e.g.
 
 - At most 32 inputs per trace: the bridge holds 32 waiting lines and all are sent at boot.
 - Only `led` and `exit` are compared; `input`/`wdt` lines are not recorded.
-- Traces pin behaviour, not hardware timing: the sim does not model timing (a model, not
+- Traces pin behavior, not hardware timing: the sim does not model timing (a model, not
   hardware). Re-record when an app or the SDK changes on purpose.

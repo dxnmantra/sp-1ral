@@ -2,10 +2,13 @@
 """sprl extension commands. Declared in scripts/sprl-commands.yml.
 
 Thin wrappers: the host logic lives in tools/ (sprl_sim.py, sprl_pack.py, sprl_install.py,
-sprl_debug.py, sprl_mod.py) so it is testable without the workspace tool. Nothing here
-touches a device unless `install --yes` is given.
+sprl_debug.py, sprl_mod.py, sprl_spike.py, te_flash.py) so it is testable without the workspace
+tool. Nothing here touches a device except `install --yes`, `spike step` (the spike's test shell; some steps
+reset it), `spike selfwrite --yes` and `te-flash --confirm ERASE`.
 """
 import argparse
+import contextlib
+import io
 import os
 import re
 import shutil
@@ -31,6 +34,21 @@ def _tool(name):
         return None
 
 
+_REF = {}
+
+
+def reference(name):
+    """The command's section of docs/CLI.md (tools/sprl_commands.py sections()), so `sprl help
+    NAME` and `--help` say what the reference says. None if the registry can't be read."""
+    if not _REF:
+        try:
+            sc = _tool("sprl_commands")
+            _REF.update(sc.sections(sc.load()))
+        except Exception:  # noqa: BLE001 (help falls back to the docstring; `sprl commands` reports why)
+            _REF[None] = None
+    return _REF.get(name)
+
+
 def _done(rc):
     if rc:
         raise CommandError(returncode=rc)
@@ -47,7 +65,8 @@ class _Cmd(WestCommand):
         super().__init__(self.NAME, self.HELP, self.__doc__ or self.HELP)
 
     def do_add_parser(self, parser_adder):
-        p = parser_adder.add_parser(self.name, help=self.help, description=self.description,
+        p = parser_adder.add_parser(self.name, help=self.help, prog="sprl " + self.name,
+                                    description=reference(self.name) or self.description,
                                     formatter_class=argparse.RawDescriptionHelpFormatter)
         self.args(p)
         return p
@@ -185,16 +204,29 @@ class Studio(_Cmd):
     """
     NAME, HELP = "studio", "open the desktop shell (device page, editors, catalog)"
 
+    def args(self, p):
+        p.add_argument("--page", choices=STUDIO_PAGES, help="open this page (default: device); "
+                       "the palette's Go to ... commands")
+        p.add_argument("--potato", choices=POTATO_MODES, help="posters instead of the fly-to clips: on, off or "
+                       "auto (the default: on for weak machines); the studio remembers it")
+
     def do_run(self, args, unknown):
-        _done(studio())
+        _done(studio(page=args.page, potato=args.potato))
 
 
-def studio(desktop=DESKTOP, run=subprocess.call, out=print):
+# The palette's sprl.go.<page> commands; tools/desktop/lib.js PAGES maps them to URLs.
+STUDIO_PAGES = ("device", "flash", "spike", "editors", "led", "input", "manifest", "catalog", "preview", "agent")
+# The palette's sprl.studio.potato modes; tools/desktop/lib.js startUrl passes one as ?potato=.
+POTATO_MODES = ("auto", "on", "off")
+
+
+def studio(desktop=DESKTOP, run=subprocess.call, out=print, page=None, potato=None):
     if not os.path.isdir(os.path.join(desktop, "node_modules", "electron")):
         out("tools/desktop has no node_modules. Install once (needs node + npm):\n"
             "  cd %s && npm install" % desktop)
         return 1
-    return run(["npx", "--no-install", "electron", desktop], cwd=desktop)
+    return run(["npx", "--no-install", "electron", desktop] + (["--page=" + page] if page else [])
+               + (["--potato=" + potato] if potato else []), cwd=desktop)
 
 
 class Install(_Cmd):
@@ -293,6 +325,123 @@ class Mod(_Forward):
 
     def argv(self, args, unknown):
         return args.rest + unknown
+
+
+class Commands(_Forward):
+    """`sprl commands list [--json]` / `show ID` / `docs`: the command registry
+    (tools/web/assets/commands.json), validated first. `docs` prints docs/CLI.md."""
+    NAME, HELP = "commands", "list the command registry (commands list|show|docs)"
+    TOOL, WHAT = "sprl_commands", "the command registry"
+
+    def argv(self, args, unknown):
+        return args.rest + unknown
+
+
+class Agent(_Forward):
+    """`sprl agent mcp` / `call TOOL ['{json}']...` / `approve` / `status`. Register agent hosts
+    with `python tools/sprl_agent.py mcp` directly, so nothing else can write to the stdio stream."""
+    NAME, HELP = "agent", "agent (MCP) server, approver and one-shot client (agent mcp|call|approve|status ...)"
+    TOOL, WHAT = "sprl_agent", "the agent server"
+
+    def argv(self, args, unknown):
+        return args.rest + unknown
+
+
+class Spike(_Forward):
+    """`sprl spike step STEP` / `selfwrite [--yes]` / `log`: the device page's spike day-1 tests
+    over the spike's own USB serial (1209:0005). See tools/sprl_spike.py --help."""
+    NAME, HELP = "spike", "run the spike's day-1 test steps over USB serial (spike step|selfwrite|log ...)"
+    TOOL, WHAT = "sprl_spike", "the spike runner"
+
+    def argv(self, args, unknown):
+        return args.rest + unknown
+
+
+class Sim(_Forward):
+    """`sprl sim press KEY [--up]` / `sim fader N V`: the preview's keys and faders on the sim
+    that `sprl run` started (found by its run.json). See tools/sprl_sim.py --help."""
+    NAME, HELP = "sim", "press keys or move faders on the running sim (sim press|fader ...)"
+    TOOL, WHAT = "sprl_sim", "the sim host"
+
+    def argv(self, args, unknown):
+        return args.rest + unknown
+
+
+EXPORT_MJS = os.path.join(TOOLS, "web", "editors", "export.mjs")
+
+
+class Export(_Cmd):
+    """The editors' Export button, headless: tools/web/editors/export.mjs (same code) turns the
+    JSON an editor's Save button writes into the mod file, on stdout.
+
+    sprl export led design.json > mymod/leds.lua
+    sprl export input < map.json > mymod/inputs.lua
+    sprl export manifest draft.json > mymod/manifest.json
+    """
+    NAME, HELP = "export", "export leds.lua, inputs.lua or manifest.json from a saved editor design"
+
+    def args(self, p):
+        p.add_argument("kind", choices=("led", "input", "manifest"), help="which editor")
+        p.add_argument("file", nargs="?", help="the saved editor JSON (default: stdin)")
+
+    def do_run(self, args, unknown):
+        _done(export(args.kind, args.file))
+
+
+def export(kind, file=None, run=subprocess.call, out=print):
+    if not shutil.which("node"):
+        out("sprl export needs node on PATH")
+        return 2
+    return run(["node", EXPORT_MJS, kind, file or "/dev/stdin"])
+
+
+class Flash(_Cmd):
+    """Flash a 0x20000 image (the launcher, a standalone app or a bundle) through the TE
+    bootloader with tools/te_flash.py and all of its checks.
+
+    Flashing REPLACES THE STOCK TE FIRMWARE FOR GOOD. A dry run unless you type the word:
+      sprl te-flash build/launcher/zephyr/zephyr.bin                  checks + dry run, no device
+      sprl te-flash build/launcher/zephyr/zephyr.bin --confirm ERASE  flash for real
+      sprl te-flash build/launcher/zephyr/zephyr.bin --confirm        asks you to type ERASE
+    Enter the bootloader first: device off, hold Track 1 + Track 4, plug in USB-C.
+    Named te-flash so it does not shadow the workspace tool's built-in `flash`.
+    """
+    NAME, HELP = "te-flash", "flash a 0x20000 image via the TE bootloader (dry run unless --confirm ERASE)"
+
+    def args(self, p):
+        p.add_argument("bin", help="zephyr.bin linked at 0x20000, inside its build dir")
+        p.add_argument("--port", help="serial device (default: find the bootloader, 2367:1701)")
+        p.add_argument("--link-addr", help="only when no zephyr/.config sits beside the .bin")
+        p.add_argument("--confirm", nargs="?", const="", metavar="WORD",
+                       help="the confirmation word, ERASE, to flash for real; without WORD you are asked")
+
+    def do_run(self, args, unknown):
+        _done(flash(args.bin, args.confirm, args.port, args.link_addr))
+
+
+def flash(bin_path, confirm=None, port=None, link_addr=None, out=print, ask=input):
+    """confirm None: te_flash dry run. "": ask for the word. Anything but the exact word: refused."""
+    sc = _tool("sprl_commands")
+    conf = sc.command(sc.load(), "sprl.device.flash")["confirm"]
+    word, te = conf["typed"], _tool("te_flash")
+    extra = ["--link-addr", link_addr] if link_addr else []
+    out("WARNING: " + conf["warning"])
+    if confirm is None:
+        with contextlib.redirect_stdout(io.StringIO()):   # the packet dump; the summary goes to stderr
+            rc = te.main([bin_path, "--dry-run"] + extra)
+        if rc == 0:
+            out("dry run only: nothing was sent to any device. To flash for real:\n"
+                "  sprl te-flash %s --confirm %s" % (bin_path, word))
+        return rc
+    if confirm == "":
+        try:
+            confirm = ask("Type %s to erase the stock TE firmware and flash %s: " % (word, bin_path))
+        except EOFError:
+            confirm = ""
+    if confirm != word:
+        out("not flashed: the confirmation word is %s, typed exactly. Nothing was sent." % word)
+        return 1
+    return te.main([bin_path, "--yes"] + (["--port", port] if port else []) + extra)
 
 
 class Test(_Cmd):

@@ -71,7 +71,7 @@ fi
 (cd "$SDK_DIR" && ./setup.sh -t arm-zephyr-eabi -h -c)
 
 # Reference library (gitignored). Third-party docs + the solderless JS that tools/tests
-# compares te_flash.py against. Not vendored: its licence is unknown.
+# compares te_flash.py against. Not vendored: its license is unknown.
 REF="$REPO/ref/sp-1"
 if [ -z "${SKIP_REF:-}" ] && [ ! -e "$REF" ]; then
   git init -q "$REF"

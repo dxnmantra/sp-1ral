@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Runs docs/tutorials/first-app.md and first-mod.md verbatim (CI: the engine step): every line of every ```sh block
-# in order (from the workspace root), and writes every file block (```lang PATH). Long-running
-# commands (sprl run, the static server) run in the background until their expected output
-# shows, then are stopped by process group. `sprl install` runs with a Python audit hook that
-# refuses and records any open of a serial device: it must stay a dry run.
+# Runs docs/tutorials/first-app.md, first-mod.md and agent.md verbatim (CI: the engine step): every line of
+# every ```sh block in order (from the workspace root), and writes every file block (```lang PATH).
+# Long-running commands (sprl run, the static server) run in the background until their expected
+# output shows, then are stopped by process group. `sprl install` and `sprl agent call` run with
+# a Python audit hook that refuses and records any open of a serial device: no device, ever.
 # Headless; touches no device; opens no browser. Removes what it created.
 #   bash sp-1ral/docs/tutorials/check.sh
 set -euo pipefail
@@ -24,7 +24,7 @@ cleanup() {
 trap cleanup EXIT
 
 # Everything the tutorials create; none may exist (nothing of yours is reused or overwritten).
-for p in sp-1ral/apps/hello my-mods build/hello build/hello-sim build/engine-sim; do
+for p in sp-1ral/apps/hello my-mods build/hello build/hello-sim build/engine-sim build/agent-tutorial; do
   [ ! -e "$p" ] || fail "$p exists; move it away first (this check creates and removes it)"
   created+=("$p")
 done
@@ -96,6 +96,19 @@ check_line() {
       grep -q "Nothing was sent to any device" "$tmp/install.log" || fail "no 'nothing sent' line"
       [ ! -e "$tmp/opened" ] || fail "a serial device was opened: $(cat "$tmp/opened")"
       ;;
+    "sprl agent call "*)
+      SPRL_TUTORIAL_OPENED=$tmp/opened PYTHONPATH="$tmp${PYTHONPATH:+:$PYTHONPATH}" \
+        bash -c "$line" > "$tmp/agent.log" 2> "$tmp/agent.err" || { cat "$tmp/agent.log" "$tmp/agent.err" >&2; fail "'$line'"; }
+      head -40 "$tmp/agent.log"
+      [ ! -e "$tmp/opened" ] || fail "a serial device was opened: $(cat "$tmp/opened")"
+      want() { grep -qF -- "$1" "$tmp/agent.log" || { cat "$tmp/agent.err" >&2; fail "'$line': no $1"; }; }
+      case "$line" in
+        *sprl.device.flash*) want '"decision": "denied"'; want "refused, as expected" ;;
+        *"--allow device-write"*) want '"decision": "flag"'; want '"dry_run": false' ;;
+        *sprl.install*) want '"dry_run": true'; want '"occupied": false' ;;
+        *sprl.job.events*) want '"key": "track_1"'; want '"led": "play_1"' ;;
+      esac
+      ;;
     *) eval "$line" > "$tmp/out.log" 2>&1 || { cat "$tmp/out.log" >&2; fail "'$line'"; }
       cat "$tmp/out.log"
       ;;
@@ -130,4 +143,6 @@ run_tutorial first-app.md
 [ -f sp-1ral/apps/hello/src/main.c ] || fail "sprl new made no app"
 run_tutorial first-mod.md
 cmp -s my-mods/glow/leds.lua sp-1ral/tools/web/test/editors/leds.lua || fail "export differs from the editor golden file"
-echo "PASS: both tutorials ran verbatim (install stayed a dry run, no device opened)"
+run_tutorial agent.md
+[ ! -e build/agent-tutorial ] || fail "agent.md left build/agent-tutorial behind"
+echo "PASS: all three tutorials ran verbatim (installs stayed on the dry run or the fake library, no device opened)"

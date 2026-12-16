@@ -36,7 +36,7 @@ This builds the app for `native_sim/native/64 -S sp1-sim` into `build/hello-sim`
 `led` lines are PWM changes (duty = pulse / period), `t` is sim time in ms. The terminal also
 prints `preview: http://127.0.0.1:8765/`: open that page yourself to see the face and press
 keys (`1`-`4` tracks, Space play, `F` Function). Nothing opens a browser for you. Ctrl-C stops
-the sim. The sim is a model, not hardware: no timing, power, audio or LED colour.
+the sim. The sim is a model, not hardware: no timing, power, audio or LED color.
 
 Edit `sp-1ral/apps/hello/src/main.c` (for example the blink period) and run the same command
 again; it rebuilds what changed.

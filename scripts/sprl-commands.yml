@@ -36,3 +36,21 @@ west-commands:
       - name: mod
         class: Mod
         help: pack or check a .sprlmod (mod pack|check ...)
+      - name: commands
+        class: Commands
+        help: list the command registry (commands list|show|docs)
+      - name: agent
+        class: Agent
+        help: agent (MCP) server, approver and one-shot client (agent mcp|call|approve|status ...)
+      - name: spike
+        class: Spike
+        help: run the spike's day-1 test steps over USB serial (spike step|selfwrite|log ...)
+      - name: sim
+        class: Sim
+        help: press keys or move faders on the running sim (sim press|fader ...)
+      - name: export
+        class: Export
+        help: export leds.lua, inputs.lua or manifest.json from a saved editor design
+      - name: te-flash
+        class: Flash
+        help: flash a 0x20000 image via the TE bootloader (dry run unless --confirm ERASE)

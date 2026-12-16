@@ -5,17 +5,23 @@
   sprl_sim.py serve EXE [--sim-dir D] [--http-port N] [--headless] [--no-rt]
   sprl_sim.py record EXE -o T.sprltrace [--inputs IN.jsonl] [--ms N] [--app NAME]
   sprl_sim.py replay T.sprltrace [--exe EXE]
+  sprl_sim.py press KEY [--up] [--sim-dir D]      (sprl sim press: the preview's key, from the CLI)
+  sprl_sim.py fader N V [--sim-dir D]             (sprl sim fader: fader N 1-4 to V 0..1)
 
 serve: starts the sim (real time), writes D/run.json {"pid","pty","sock","http"} and serves
-on 127.0.0.1 only: GET / (preview page), GET /preview/*, /editors/*, /catalog/*, /device/* (tools/web; nothing else,
+on 127.0.0.1 only: GET / (preview page), GET /preview/*, /editors/*, /catalog/*, /device/*, /assets/*, /sprl.js (tools/web; nothing else,
 no listings), GET /events (Server-Sent Events, one bridge line per event), POST /input (one
 §7 input as JSON). Requests whose Host or Origin is not this server get 403. Never opens a
 browser. --headless also prints every bridge line to stdout. Ctrl-C, SIGTERM and SIGHUP stop
 the sim and remove run.json.
+press/fader: POST /input to the running sim found by its run.json (--sim-dir, $SPRL_SIM_DIR,
+else the one live build/*-sim/sprl-sim).
 record/replay: --no-rt, inputs sent with "at", trace format in tests/sim/traces/README.md.
 Stdlib only. Touches no device.
 """
 import argparse
+import glob
+import http.client
 import json
 import os
 import re
@@ -25,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
@@ -36,7 +43,8 @@ from simlib import Sim  # noqa: E402
 TICK_MS = 10        # native_sim kernel tick; replay time tolerance
 DUTY_TOL = 0.02     # replay duty tolerance
 MAX_INPUTS = 32     # the bridge holds at most 32 waiting lines (§7)
-SERVED = ("preview", "editors", "catalog", "device")   # the only tools/web dirs served; nothing else, no listings
+SERVED = ("preview", "editors", "catalog", "device", "assets", "agent")   # the only tools/web dirs served; nothing else, no listings
+SERVED_FILES = ("sprl.js",)   # plus these tools/web files: the installer protocol, for the device page
 KEYS = ("track_1", "track_2", "track_3", "track_4", "play", "rwd", "fwd", "vol_down", "vol_up", "fn")
 
 
@@ -66,6 +74,8 @@ def input_error(o):
 
 # ---- preview server ----------------------------------------------------------------------------
 class Handler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".woff2": "font/woff2"}   # the bundled fonts
+
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=WEB, **kw)
 
@@ -91,7 +101,8 @@ class Handler(SimpleHTTPRequestHandler):
             p, sep, q = self.path.partition("?")
             self.path = p + "index.html" + sep + q
         p = self.translate_path(self.path)   # normalised: no "..", no query
-        if not (os.path.isfile(p) and any(p.startswith(os.path.join(WEB, d, "")) for d in SERVED)):
+        ok = any(p.startswith(os.path.join(WEB, d, "")) for d in SERVED) or p in [os.path.join(WEB, f) for f in SERVED_FILES]
+        if not (os.path.isfile(p) and ok):
             self.send_error(404)
             return None
         return super().send_head()   # files only, so never a listing
@@ -117,7 +128,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if sim.closed and i == len(sim.events):
                     self.wfile.write(b"event: end\ndata: {}\n\n")
                     return
-                time.sleep(0.05)   # ponytail: polls the event list; a condition wait if it ever matters
+                time.sleep(0.05)   # polls the event list; a condition wait if it ever matters
         except OSError:
             pass
 
@@ -209,10 +220,10 @@ def stop(sim, srv):
         pass
 
 
-def live_pty(sim_dir):
-    """The uart pty from sim_dir/run.json, only if its pid is alive and is the sim of this
-    sim dir (its command line has --sprl-dir=<sim_dir>); else None. A stale pty number may
-    belong to another terminal by now."""
+def live_info(sim_dir):
+    """sim_dir/run.json, only if its pid is alive and is the sim of this sim dir (its command
+    line has --sprl-dir=<sim_dir>); else None. A stale pty or port may belong to another
+    program by now."""
     try:
         with open(os.path.join(sim_dir, "run.json")) as f:
             info = json.load(f)
@@ -221,7 +232,42 @@ def live_pty(sim_dir):
     except (OSError, ValueError, KeyError, TypeError):
         return None
     want = ("--sprl-dir=" + os.path.abspath(sim_dir)).encode()
-    return info.get("pty") if want in argv else None
+    return info if want in argv else None
+
+
+def live_pty(sim_dir):
+    """The uart pty of the live sim in sim_dir, else None."""
+    return (live_info(sim_dir) or {}).get("pty")
+
+
+def find_live(sim_dir=None, build=os.path.join(os.path.dirname(os.path.dirname(HERE)), "build")):
+    """run.json of the running sim: sim_dir, else $SPRL_SIM_DIR, else the one live
+    <build>/*-sim/sprl-sim (`sprl run`'s default). ValueError if none or more than one."""
+    sim_dir = sim_dir or os.environ.get("SPRL_SIM_DIR")
+    dirs = [sim_dir] if sim_dir else sorted(glob.glob(os.path.join(build, "*-sim", "sprl-sim")))
+    live = [i for i in map(live_info, dirs) if i and i.get("http")]
+    if len(live) != 1:
+        raise ValueError("no running sim (start one with `sprl run`)" if not live else
+                         "more than one running sim; pass --sim-dir or set SPRL_SIM_DIR")
+    return live[0]
+
+
+def post_input(url, line, timeout=5):
+    """POST one §7 input line to a preview server's /input (127.0.0.1 only)."""
+    if input_error(line):
+        raise ValueError("bad input %s: %s" % (json.dumps(line), input_error(line)))
+    u = urllib.parse.urlsplit(url)
+    if u.hostname != "127.0.0.1":
+        raise ValueError("%s: not a local sim" % url)
+    c = http.client.HTTPConnection("127.0.0.1", u.port, timeout=timeout)
+    try:
+        c.request("POST", "/input", json.dumps(line), {"Content-Type": "application/json"})
+        r = c.getresponse()
+        body = r.read()
+    finally:
+        c.close()
+    if r.status != 204:
+        raise ValueError("sim refused the input (%d): %s" % (r.status, body.decode(errors="replace")))
 
 
 def serve(exe, sim_dir, http_port, headless=False, rt=True):
@@ -378,8 +424,22 @@ def main(argv=None):
     p = sub.add_parser("replay", help="replay traces; exit 1 on mismatch")
     p.add_argument("trace", nargs="+")
     p.add_argument("--exe", required=True)
+    k = sub.add_parser("press", help="press (or --up: release) a key on the running sim")
+    k.add_argument("key", choices=KEYS)
+    k.add_argument("--up", action="store_true", help="release instead of press")
+    f = sub.add_parser("fader", help="move a fader on the running sim")
+    f.add_argument("fader", type=int, choices=(1, 2, 3, 4), help="fader 1-4")
+    f.add_argument("value", type=float, help="position 0 (bottom) to 1 (top)")
+    for x in (k, f):
+        x.add_argument("--sim-dir", help="sim dir with run.json (default: $SPRL_SIM_DIR, else the one "
+                                         "running build/*-sim/sprl-sim)")
     a = ap.parse_args(argv)
     try:
+        if a.cmd in ("press", "fader"):
+            line = {"key": a.key, "down": not a.up} if a.cmd == "press" else {"fader": a.fader, "v": a.value}
+            post_input(find_live(a.sim_dir)["http"], line)
+            print("sent %s" % json.dumps(line))
+            return 0
         if a.cmd == "serve":
             return serve(a.exe, a.sim_dir, a.http_port, a.headless, not a.no_rt)
         if a.cmd == "record":

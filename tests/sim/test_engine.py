@@ -248,7 +248,7 @@ class EngineTest(unittest.TestCase):
         self.assertNotIn("stopped", log)
 
     def test_timer_stale_id(self):
-        """A cancelled id does not cancel the timer that reuses its slot."""
+        """A canceled id does not cancel the timer that reuses its slot."""
         s, log = self.run_sim(mod(
             "local a = timer.after(50, function() end)\ntimer.cancel(a)\n"
             'local b = timer.after(100, function() log("B fired") end)\n'

@@ -14,9 +14,11 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stdout
@@ -276,11 +278,12 @@ class Serve(unittest.TestCase):
         self.assertEqual(self.raw(post + "Content-Length: 100000\n", body), 413)   # never read
         self.assertEqual(self.raw(post + "Content-Length: 25\n", body), 204)
         self.assertEqual(self.p.poll(), None)   # no traceback killed it
-        for path in ("/test/run.mjs", "/sprl.js", "/index.html.bak", "/preview/", "/preview",
-                     "/", "/preview/../sprl.js", "/%2e%2e/README.md", "/editors/"):
+        for path in ("/test/run.mjs", "/app.js", "/index.html.bak", "/preview/", "/preview",
+                     "/", "/preview/../app.js", "/%2e%2e/README.md", "/editors/", "/preview/../sprl.js"):
             r = self.req("GET", path)
             r.read()
-            self.assertEqual(r.status, 200 if path in ("/", "/preview/", "/editors/") else 404, path)   # dir -> index.html
+            ok = ("/", "/preview/", "/editors/", "/preview/../sprl.js")   # dir -> index.html; sprl.js is SERVED_FILES
+            self.assertEqual(r.status, 200 if path in ok else 404, path)
 
     def test_refusals(self):
         self.assertEqual(self.post({"key": "fn", "down": True}, Origin="http://evil.example").status, 403)
@@ -349,6 +352,163 @@ class Studio(unittest.TestCase):
         self.assertEqual(calls, [(["npx", "--no-install", "electron", d], d)])
         self.assertEqual(commands.DESKTOP, os.path.join(REPO, "tools", "desktop"))
 
+    def test_page(self):
+        d = tmpdir(self)
+        os.makedirs(os.path.join(d, "node_modules", "electron"))
+        calls = []
+        run = lambda argv, cwd: calls.append(argv) or 0  # noqa: E731
+        self.assertEqual(commands.studio(d, run, page="flash"), 0)
+        self.assertEqual(calls, [["npx", "--no-install", "electron", d, "--page=flash"]])
+
+    def test_potato(self):
+        d = tmpdir(self)
+        os.makedirs(os.path.join(d, "node_modules", "electron"))
+        calls = []
+        run = lambda argv, cwd: calls.append(argv) or 0  # noqa: E731
+        self.assertEqual(commands.studio(d, run, page="preview", potato="on"), 0)
+        self.assertEqual(calls, [["npx", "--no-install", "electron", d, "--page=preview", "--potato=on"]])
+
+
+class SimInput(unittest.TestCase):
+    """`sprl sim press|fader`: POST /input to the sim found by run.json. A fake sim behind the
+    real preview handler; a sleeping child stands in for the sim's pid."""
+
+    def setUp(self):
+        self.sent = []
+        srv = sprl_sim.web(0)
+        srv.sim = mock.Mock(send=self.sent.append)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        self.dir = tmpdir(self)
+        self.write_run(self.dir, srv.server_address[1])
+
+    def write_run(self, d, port):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--sprl-dir=" + os.path.abspath(d)])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        with open(os.path.join(d, "run.json"), "w") as f:
+            json.dump({"pid": p.pid, "pty": None, "http": "http://127.0.0.1:%d/" % port}, f)
+
+    def main(self, *argv):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), mock.patch("sys.stderr", err):
+            rc = sprl_sim.main(list(argv))
+        return rc, err.getvalue()
+
+    def test_press_and_fader(self):
+        self.assertEqual(self.main("press", "play", "--sim-dir", self.dir)[0], 0)
+        self.assertEqual(self.main("press", "fn", "--up", "--sim-dir", self.dir)[0], 0)
+        with mock.patch.dict(os.environ, {"SPRL_SIM_DIR": self.dir}):
+            self.assertEqual(self.main("fader", "2", "0.25")[0], 0)
+        self.assertEqual(self.sent, [{"key": "play", "down": True}, {"key": "fn", "down": False}, {"fader": 2, "v": 0.25}])
+
+    def test_refusals(self):
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
+            sprl_sim.main(["fader", "5", "0.5", "--sim-dir", self.dir])
+        rc, err = self.main("fader", "1", "1.5", "--sim-dir", self.dir)
+        self.assertEqual(rc, 2)
+        self.assertIn("fader 1..4, v 0..1", err)
+        rc, err = self.main("press", "play", "--sim-dir", tmpdir(self))   # no run.json
+        self.assertEqual(rc, 2)
+        self.assertIn("no running sim", err)
+        self.assertEqual(self.sent, [])
+
+    def test_find_live_in_build(self):
+        build = tmpdir(self)
+        for app in ("a", "b"):
+            os.makedirs(os.path.join(build, app + "-sim", "sprl-sim"))
+        with mock.patch.dict(os.environ, {"SPRL_SIM_DIR": ""}):
+            with self.assertRaisesRegex(ValueError, "no running sim"):
+                sprl_sim.find_live(build=build)
+            self.write_run(os.path.join(build, "a-sim", "sprl-sim"), 1)
+            self.assertEqual(sprl_sim.find_live(build=build)["http"], "http://127.0.0.1:1/")
+            self.write_run(os.path.join(build, "b-sim", "sprl-sim"), 2)
+            with self.assertRaisesRegex(ValueError, "more than one"):
+                sprl_sim.find_live(build=build)
+
+
+@need_cmds
+class Export(unittest.TestCase):
+    def test_runs_export_mjs(self):
+        calls = []
+        self.assertEqual(commands.export("led", "d.json", run=lambda argv: calls.append(argv) or 0), 0)
+        commands.export("input", None, run=lambda argv: calls.append(argv) or 0)
+        mjs = os.path.join(TOOLS, "web", "editors", "export.mjs")
+        self.assertEqual(calls, [["node", mjs, "led", "d.json"], ["node", mjs, "input", "/dev/stdin"]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_real_node_reports_a_bad_file(self):
+        bad = os.path.join(tmpdir(self), "bad.json")
+        with open(bad, "w") as f:
+            f.write("{")
+        run = lambda argv: subprocess.run(argv, capture_output=True).returncode  # noqa: E731
+        self.assertEqual(commands.export("manifest", bad, run=run), 1)
+
+
+@need_cmds
+class Flash(unittest.TestCase):
+    """`sprl te-flash`: te_flash.py's own checks; a dry run unless the human types ERASE. The
+    real path runs against te_flash.FakePort, never a serial port."""
+
+    def setUp(self):
+        import te_flash
+        self.t = te_flash
+        d = os.path.join(tmpdir(self), "zephyr")
+        os.makedirs(d)
+        self.bin = os.path.join(d, "zephyr.bin")
+        with open(self.bin, "wb") as f:   # SP in RAM, Thumb reset vector inside a 0x20000 image
+            f.write(struct.pack("<II", 0x20010000, 0x20009) + bytes(4088))
+        with open(os.path.join(d, ".config"), "w") as f:
+            f.write("CONFIG_FLASH_BASE_ADDRESS=0x0\nCONFIG_FLASH_LOAD_OFFSET=0x20000\n")
+        self.fake = te_flash.FakePort()
+        self.opened = []
+        p1 = mock.patch.object(te_flash, "SerialPort", lambda dev: (self.opened.append(dev), self.fake)[1])
+        p2 = mock.patch.object(te_flash, "find_port", lambda: "/dev/fake-bootloader")
+        for p in (p1, p2):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def flash(self, *a, **kw):
+        out = []
+        with redirect_stdout(io.StringIO()), mock.patch("sys.stderr", io.StringIO()):
+            rc = commands.flash(self.bin, *a, out=out.append, **kw)
+        return rc, "\n".join(out)
+
+    def test_dry_run_by_default(self):
+        rc, out = self.flash()
+        self.assertEqual(rc, 0)
+        self.assertIn("STOCK TE FIRMWARE FOR GOOD", out)
+        self.assertIn("sprl te-flash %s --confirm ERASE" % self.bin, out)
+        self.assertEqual((self.opened, self.fake.writes), ([], []))
+        # not "flash": that would shadow the workspace tool's built-in and warn on every sprl run
+        self.assertEqual(commands.Flash.NAME, "te-flash")
+
+    def test_word_gate(self):
+        for word in ("", "erase", "ERASE ", "yes", "ERAS"):
+            ask = mock.Mock(return_value=word)
+            rc, out = self.flash(word or "", ask=ask)
+            self.assertEqual(rc, 1, word)
+            self.assertIn("not flashed", out)
+        rc, out = self.flash("", ask=mock.Mock(side_effect=EOFError))
+        self.assertEqual(rc, 1)
+        self.assertEqual((self.opened, self.fake.writes), ([], []))
+
+    def test_guards_run_before_the_word(self):
+        with open(self.bin, "r+b") as f:
+            f.write(struct.pack("<I", 0xFFFFFFFF))   # SP outside RAM
+        rc, _ = self.flash("ERASE")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.opened, [])
+
+    def test_erase_flashes(self):
+        rc, out = self.flash("ERASE", port="/dev/x")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.opened, ["/dev/x"])
+        cmds = [self.t.parse_response(w)[0] for w in self.fake.writes]
+        self.assertEqual(cmds[:2], [0x52, 0x46])
+        rc, _ = self.flash("", ask=mock.Mock(return_value="ERASE"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.opened, ["/dev/x", "/dev/fake-bootloader"])
+
 
 class Web(unittest.TestCase):
     """`sprl web`: tools/web on 127.0.0.1 without a sim; prints the URL, never opens a browser."""
@@ -368,7 +528,8 @@ class Web(unittest.TestCase):
         listen = [s for s in open("/proc/net/tcp").read().splitlines()[1:] if s.split()[1].endswith(":%04X" % port)]
         self.assertTrue(listen and all(s.split()[1].startswith("0100007F:") for s in listen), listen)
         for path, want in (("/device/", 200), ("/device/flash.mjs", 200), ("/device/spike.mjs", 200),
-                           ("/device/page.mjs", 200), ("/events", 404), ("/sprl.js", 404), ("/test/run.mjs", 404)):
+                           ("/device/page.mjs", 200), ("/events", 404), ("/sprl.js", 200), ("/device/panels.mjs", 200),
+                           ("/app.js", 404), ("/test/run.mjs", 404)):
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             c.request("GET", path)
             r = c.getresponse()

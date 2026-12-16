@@ -47,10 +47,10 @@ class Catalog(unittest.TestCase):
         p = os.path.join(d, "blink.sprlmod")
         with open(p, "wb") as f:
             f.write(sprl_mod.pack(os.path.join(REPO, "mods", "examples", "blink")))
-        rc, out = run(["entry", p, "--source", "mods/examples/blink", "--licence", "Apache-2.0"])
+        rc, out = run(["entry", p, "--source", "mods/examples/blink", "--license", "Apache-2.0"])
         self.assertEqual(rc, 0, out)
         self.assertEqual(json.loads(out), shipped()["mods"][0])
-        self.assertEqual(run(["entry", p, "--source", "../x", "--licence", "Apache-2.0"])[0], 1)
+        self.assertEqual(run(["entry", p, "--source", "../x", "--license", "Apache-2.0"])[0], 1)
 
     def test_refusals(self):
         good = shipped()["mods"][0]
@@ -60,7 +60,7 @@ class Catalog(unittest.TestCase):
             ({"api": 2}, "api"), ({"icon": 256}, "icon"), ({"icon": True}, "icon"),
             ({"size": 96}, "size"), ({"size": 32769}, "size"), ({"size": "470"}, "size"),
             ({"sha256": "AB" * 32}, "sha256"), ({"sha256": "ab"}, "sha256"),
-            ({"licence": ""}, "licence"), ({"licence": "MIT; rm -rf"}, "licence"),
+            ({"license": ""}, "license"), ({"license": "MIT; rm -rf"}, "license"),
             ({"source": "http://example.com/m"}, "source"), ({"source": "../mods/x"}, "source"),
             ({"source": "/etc/passwd"}, "source"), ({"source": "mods/../x"}, "source"),
             ({"source": "javascript:alert(1)"}, "source"), ({"source": "https://a b"}, "source"),
@@ -70,11 +70,11 @@ class Catalog(unittest.TestCase):
             errs = sprl_catalog.errors({"catalog": 1, "mods": [e]})
             self.assertTrue(errs and want in errs[0], (change, errs))
         e = dict(good)
-        del e["licence"]
+        del e["license"]
         self.assertIn("keys must be exactly", sprl_catalog.errors({"catalog": 1, "mods": [e]})[0])
         self.assertEqual(sprl_catalog.errors({"catalog": 2, "mods": []}), ['want {"catalog": 1, "mods": [...]}'])
         self.assertIn("duplicate", sprl_catalog.errors({"catalog": 1, "mods": [good, good]})[0])
-        ok = dict(good, source="https://example.org/mods/blink-1.0.sprlmod", licence="MIT OR Apache-2.0")
+        ok = dict(good, source="https://example.org/mods/blink-1.0.sprlmod", license="MIT OR Apache-2.0")
         self.assertEqual(sprl_catalog.errors({"catalog": 1, "mods": [ok]}, REPO), [])   # https: not fetched
 
     def test_root_check_catches_a_wrong_hash_or_size(self):
@@ -124,19 +124,28 @@ class Served(unittest.TestCase):
         return r.status, r.getheader("Content-Type"), r.read()
 
     def test_allowlist(self):
-        self.assertEqual(sprl_sim.SERVED, ("preview", "editors", "catalog", "device"))
+        self.assertEqual(sprl_sim.SERVED, ("preview", "editors", "catalog", "device", "assets", "agent"))
+        self.assertEqual(sprl_sim.SERVED_FILES, ("sprl.js",))
         for path in ("/catalog/", "/editors/", "/catalog/?v=1", "/catalog/index.html", "/catalog/catalog.json", "/editors/index.html",
                      "/editors/led.html", "/editors/input.html", "/editors/manifest.html",
-                     "/editors/editors.css", "/preview/preview.js"):
+                     "/editors/editors.css", "/preview/preview.js", "/assets/theme.css", "/assets/device.mjs", "/assets/sp1-front.svg"):
             self.assertEqual(self.get(path)[0], 200, path)
         status, ctype, body = self.get("/editors/editors.mjs")   # module scripts need a JS type
         self.assertEqual((status, ctype), (200, "text/javascript"))
+        for path, want in (("/assets/palette/registry.mjs", "text/javascript"), ("/assets/palette/palette.mjs", "text/javascript"),
+                           ("/assets/palette/palette.css", "text/css"), ("/assets/palette/arg-vectors.json", "application/json"),
+                           ("/assets/commands.json", "application/json")):   # the palette module folder
+            self.assertEqual(self.get(path)[:2], (200, want), path)
+        status, ctype, body = self.get("/assets/fonts/Inter-Regular-latin.woff2")   # bundled fonts
+        self.assertEqual((status, ctype, body[:4]), (200, "font/woff2", b"wOF2"))
+        status, ctype, body = self.get("/device/../sprl.js")   # the one top-level file: the installer protocol
+        self.assertEqual((status, "javascript" in ctype, b"USB_PID" in body), (200, True, True))
         self.assertEqual(json.loads(self.get("/catalog/catalog.json")[2]), shipped())
         self.assertIn(b"Mod library", self.get("/catalog/")[2])   # dir -> its index.html
         self.assertIn(b"Mod editors", self.get("/editors/")[2])
-        for path in ("/catalog", "/test/", "/test/editors/", "/catalog/../", "/editors/../../", "/test/editors/leds.lua", "/test/run.mjs", "/sprl.js",
-                     "/app.js", "/README.md", "/catalog/../sprl.js", "/%2e%2e/sprl_catalog.py",
-                     "/catalogx/catalog.json", "/editors/../../sprl_sim.py"):
+        for path in ("/catalog", "/test/", "/test/editors/", "/catalog/../", "/editors/../../", "/test/editors/leds.lua", "/test/run.mjs", "/sprl.js/",
+                     "/app.js", "/README.md", "/catalog/../app.js", "/%2e%2e/sprl_catalog.py", "/index.html.bak",
+                     "/catalogx/catalog.json", "/editors/../../sprl_sim.py", "/assets", "/assets/../app.js", "/assetsx/theme.css"):
             self.assertEqual(self.get(path)[0], 404, path)
 
 

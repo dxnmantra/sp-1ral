@@ -220,6 +220,19 @@ class SerialPort:
         self.s.close()
 
 
+def await_reboot(comports, secs=10.0, step=0.25, sleep=time.sleep, now=time.monotonic):
+    """After flash(): wait for an sp-1ral USB device (VID 0x1209) -> (ok, message). Same as
+    flash.mjs awaitReboot(). Not ok on timeout, which firmware without USB also looks like."""
+    end = now() + secs
+    while now() < end:
+        for p in comports():
+            if p.vid == 0x1209:
+                return True, f"rebooted: the new firmware is up (usb {p.vid:04x}:{p.pid:04x}, {p.device})."
+        sleep(step)
+    return False, (f"no sp-1ral usb device within {secs:g} s. firmware without usb looks like this too: "
+                   "check the leds. stuck: track 1 + track 4 + usb-c gets back to the te bootloader.")
+
+
 def find_port():
     try:
         from serial.tools import list_ports
@@ -397,6 +410,10 @@ def main(argv=None):
             raise FlashError("device did not re-enumerate within 15 s")
 
         flash(Link(port), fw, reconnect=reconnect)
+        port.close()
+        from serial.tools import list_ports
+        ok, msg = await_reboot(list_ports.comports)
+        print(msg, file=sys.stdout if ok else sys.stderr)   # the flash itself worked either way: exit 0
     except (FlashError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

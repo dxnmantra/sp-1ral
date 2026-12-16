@@ -4,4 +4,10 @@
 # sprl.yaml (manifest.file in the workspace config). setup.sh links this into .venv/bin.
 #   sprl build -p always -b sp1 -d build/launcher sp-1ral/launcher
 #   sprl update
+# Runs from any directory: it uses its own workspace's .venv, and outside a workspace it runs
+# from the workspace it lives in (relative paths are then taken from there). A link to it on
+# PATH (e.g. ~/.local/bin/sprl) is enough; no venv to activate.
+ws=$(CDPATH= cd -- "$(dirname -- "$(readlink -f -- "$0")")/../.." && pwd) || exit 1
+if [ -x "$ws/.venv/bin/west" ]; then PATH="$ws/.venv/bin:$PATH"; export PATH; fi
+west topdir >/dev/null 2>&1 || cd "$ws" || exit 1
 exec west "$@"

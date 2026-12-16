@@ -53,6 +53,32 @@ def run_py_flash(fw, state):
     return [w.hex() for w in fake.writes], sleeps
 
 
+class TestAwaitReboot(unittest.TestCase):
+    """After a flash the CLI says whether the device came back, like the studio (flash.mjs awaitReboot)."""
+
+    def run_clock(self, seen, secs=10.0):
+        clock = [0.0]
+
+        def sleep(s):
+            clock[0] += s
+        ok, msg = t.await_reboot(lambda: seen(clock[0]), secs=secs, sleep=sleep, now=lambda: clock[0])
+        return ok, msg, clock[0]
+
+    def test_spike_comes_back(self):
+        P = lambda vid, pid, dev: type("P", (), {"vid": vid, "pid": pid, "device": dev})  # noqa: E731
+        boot, spike = P(0x2367, 0x1701, "/dev/ttyACM0"), P(0x1209, 0x0005, "/dev/ttyACM0")
+        ok, msg, at = self.run_clock(lambda now: [boot] if now < 1.0 else [boot, spike])
+        self.assertTrue(ok)
+        self.assertEqual(msg, "rebooted: the new firmware is up (usb 1209:0005, /dev/ttyACM0).")
+        self.assertTrue(1.0 <= at < 1.5)
+
+    def test_nothing_comes_back(self):
+        ok, msg, at = self.run_clock(lambda now: [], secs=3.0)
+        self.assertFalse(ok)
+        self.assertTrue(msg.startswith("no sp-1ral usb device within 3 s."))
+        self.assertTrue(3.0 <= at < 3.5)
+
+
 class TestFraming(unittest.TestCase):
     # Vectors produced by running the solderless JS (protocol.js crc8/buildPacket) under node.
     def test_crc8_vectors(self):

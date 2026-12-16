@@ -18,7 +18,7 @@ const VIDS = [0x1209, 0x2367];
 const TYPES = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
-  ".webp": "image/webp", ".webm": "video/webm", ".woff2": "font/woff2",
+  ".webp": "image/webp", ".webm": "video/webm", ".woff2": "font/woff2", ".wasm": "application/wasm",
 };
 
 /** app://sprl/<dir>/<file> -> absolute path under tools/web/<SERVED dir>, or null (= 404). */

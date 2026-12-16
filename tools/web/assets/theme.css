@@ -229,6 +229,13 @@ html:has(> .studio) { background: #140f0c; }
 .studio pre.term input { all: unset; field-sizing: content; min-width: 24ch; max-width: 100%; font: inherit;
   color: #f3ebe0; caret-color: rgb(var(--accent-rgb)); caret-shape: block; vertical-align: baseline; }
 .studio pre.term input:disabled { min-width: 0; }
+/* `doom` in the console: small square-ish cells, no wrapping, tall enough for the whole frame */
+/* `doom`: the console grows to the window while it plays; 160 x 54 cells (doomterm.mjs COLS/ROWS),
+   a cell is ~1.84x taller than wide, so the frame keeps its shape */
+.studio pre.term.doom { position: fixed; inset: 0; z-index: 50; margin: 0; max-height: none; overflow: hidden;
+  display: grid; place-content: center; white-space: pre; letter-spacing: 0; border-radius: 0;
+  font-size: min(calc(96vw / 96), calc(92vh / 59.4)); line-height: 1.1; background: #0b0806; }
+.studio pre.term.doom input { position: absolute; opacity: 0; }
 /* console colors (ANSI SGR, device/spike.mjs ansi()): toned for the dark panel; red is the play triangle's */
 .studio .ansi-b { font-weight: 600; color: #f3ebe0; }
 .studio .ansi-0 { color: #8a7e70; } .studio .ansi-1 { color: rgb(var(--mark-rgb) / 1); filter: brightness(1.35); }

@@ -5,6 +5,7 @@
 import * as F from "./flash.mjs";
 import * as K from "./spike.mjs";
 import { createMoo } from "./moo.mjs";
+import { startDoom } from "./doomterm.mjs";
 
 const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
@@ -299,9 +300,29 @@ function startMoo() {
   con.scrollTop = con.scrollHeight;
   moo = { held, stop };
 }
+/** `doom`: the game takes over the console until it ends (ctrl+c, or quit from its menu). */
+let doom = null;
+async function runDoom() {
+  const el = document.createElement("span");
+  $("k-line").before(el);
+  con.classList.add("doom");
+  const end = (msg) => {
+    doom = null;
+    con.classList.remove("doom");
+    el.replaceChildren(msg + "\n");
+    con.scrollTop = con.scrollHeight;
+    $("k-line").focus();
+  };
+  try {
+    doom = await startDoom(el, end);
+  } catch (e) {
+    end(`doom: ${e.message}`);
+  }
+}
 async function sendLine() {
   const line = $("k-line").value;
   if (line.trim().toLowerCase() === "moo") { $("k-line").value = ""; hist.push(line); hi = hist.length; return startMoo(); }
+  if (line.trim().toLowerCase() === "doom") { $("k-line").value = ""; hist.push(line); hi = hist.length; return runDoom(); }
   if (!kt) return status(kst, "Not connected.", true);
   $("k-line").value = "";
   if (line.trim() && hist[hist.length - 1] !== line) hist.push(line);
@@ -311,8 +332,9 @@ async function sendLine() {
 }
 // click anywhere in the terminal types into it (a drag still selects text)
 con.addEventListener("click", () => { if (!getSelection().toString()) $("k-line").focus(); });
-$("k-line").addEventListener("keyup", (e) => moo && moo.held.delete(e.key));
+$("k-line").addEventListener("keyup", (e) => { if (doom) doom.key(e, false); else if (moo) moo.held.delete(e.key); });
 $("k-line").addEventListener("keydown", (e) => {
+  if (doom) { e.preventDefault(); return doom.key(e, true); }
   if (moo) {
     e.preventDefault();
     if (e.key === "Escape") return moo.stop();

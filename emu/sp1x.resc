@@ -1,0 +1,25 @@
+# SP-1 emulator: launcher at 0x20000 + app at 0x30000 behind the vector stub, models from sp1_periph.cs.
+# Set $app (sealed zephyr.bin, at 0x30000), $lau (launcher ELF), $stub, $ff (1 MiB of 0xFF) before including.
+include $ORIGIN/sp1_periph.cs
+mach create "sp1"
+machine LoadPlatformDescription $ORIGIN/sp1x.repl
+macro reset
+"""
+    sysbus LoadBinary $ff 0x0
+    sysbus LoadBinary $stub 0x0
+    sysbus LoadELF $lau false
+    sysbus LoadBinary $app 0x30000
+    cpu VectorTableOffset 0x0
+    gpio0 OnGPIO 27 true
+    # TE bootloader stand-in: the ~5 s WDT (ignored by the model while it already runs)
+    sysbus WriteDoubleWord 0x40010504 163839
+    sysbus WriteDoubleWord 0x40010508 1
+    sysbus WriteDoubleWord 0x4001050C 1
+    sysbus WriteDoubleWord 0x40010000 1
+"""
+runMacro $reset
+logLevel 3
+logLevel 1 clock
+logLevel 1 wdt
+logLevel 1 pwm2
+logLevel 1 pwm3

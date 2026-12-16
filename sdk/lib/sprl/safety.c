@@ -286,16 +286,22 @@ static const struct gpio_dt_spec fn_btn = GPIO_DT_SPEC_GET(DT_NODELABEL(button_f
 static const struct pwm_dt_spec leds[] = {DT_FOREACH_CHILD(DT_PATH(leds), LED_SPEC)};
 
 /* PWM drivers aren't safe against two concurrent setters (the kit's exit ack vs an app's
- * LED loop). A spinlock, not a mutex: works from ISRs, and pwm_nrfx's only wait is a
- * one-period stop.
+ * LED loop). A mutex, not a spinlock: after a stop, pwm_nrfx waits until its own PWM
+ * interrupt reports STOPPED, so a write with interrupts locked could spin forever (and
+ * starve the WDT timer). Threads only.
  */
+static K_MUTEX_DEFINE(led_lock);
+
 int sprl_led_set(const struct pwm_dt_spec *led, uint32_t pulse_ns)
 {
-	static struct k_spinlock lock;
-	k_spinlock_key_t key = k_spin_lock(&lock);
-	int ret = pwm_set_pulse_dt(led, pulse_ns);
+	int ret;
 
-	k_spin_unlock(&lock, key);
+	if (k_is_in_isr()) {
+		return -EWOULDBLOCK;
+	}
+	(void)k_mutex_lock(&led_lock, K_FOREVER);
+	ret = pwm_set_pulse_dt(led, pulse_ns);
+	k_mutex_unlock(&led_lock);
 	return ret;
 }
 

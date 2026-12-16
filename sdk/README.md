@@ -75,8 +75,8 @@ See `apps/template/` for a full app.
     `CONFIG_HW_STACK_PROTECTION`, so a stack overflow faults (reboot) instead of silently
     corrupting another thread. Under `INPUT_MODE_THREAD` the input thread runs at -1
     (cooperative, `CONFIG_INPUT_THREAD_PRIORITY`), above every preemptible app thread.
-  - `sprl_led_set(led, pulse_ns)`: `pwm_set_pulse_dt()` under the kit's LED lock, any
-    context. The kit's exit ack and power-off use it; use it for your own LED writes so
+  - `sprl_led_set(led, pulse_ns)`: `pwm_set_pulse_dt()` under the kit's LED lock (a
+    mutex: threads only). The kit's exit ack and power-off use it; use it for your own LED writes so
     they don't race the kit's.
   - `k_sys_fatal_error_handler`: GPREGRET2 = FAULT (0x5D), cold reboot. The launcher then
     opens its menu instead of relaunching the app.

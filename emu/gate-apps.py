@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""App gate on the Renode SP-1 model: launcher at 0x20000 + an app at 0x30000, headless.
+
+usage: emu/gate-apps.py [PREFIX] [-c CASE ...] [-j JOBS]
+  PREFIX  build dir prefix (default $WS/build/gate): uses PREFIX-launcher, PREFIX-midi,
+          PREFIX-template, PREFIX-installer (sp1 builds, see emu/README.md).
+Exit 0 = every case passed. Logs: $WS/build/emu-gate/<case>.{resc,log}.
+
+Cases (times are virtual):
+  a-<app>     ADC START->STARTED with no delay (`adc StartedImmediate true`) + 60 s of Track
+              ladder, rocker and fader chatter (midi: + Function taps, MIDI forced ready).
+              Pass: no WDT reset, SAADC conversions grow every second, keys reach
+              input_report in every 10 s window.
+  c-<app>     ADC END dropped (`adc DropEnd true`): the system workqueue stalls in adc-keys.
+              Pass: WDT (DOG) reset <= 8 s later into the launcher, which then stays in its
+              menu (boot_reason has DOG, no relaunch, no second WDT reset).
+  cfn-<app>   same, with Function held from the start of the stall. Pass: DOG reset <= 14 s.
+  d-midi      healthy midi, 60 s of light input. Pass: no reset, no WDT timeout.
+"""
+import argparse
+import os
+import random
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WS = os.path.dirname(REPO)
+SDK = os.environ.get("ZEPHYR_SDK_INSTALL_DIR", os.path.expanduser("~/zephyr-sdk-1.0.1"))
+BIN = os.path.join(SDK, "gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-")
+RENODE = os.environ.get("RENODE", os.path.join(WS, "tools/renode/renode_1.17.1-portable/renode"))
+OUT = os.path.join(WS, "build/emu-gate")
+
+READY = 2.0  # the app runs by then (launcher pass + soft reset take ~0.3 s)
+TRACK = [0, 179, 364, 517, 655, 779, 893, 996, 1091, 1178, 1259, 1334, 1403, 1467, 1528, 1584, 1590]
+ROCKER = [0, 398, 1190]  # AIN1: none, RW, FF (sp1.dts adc_keys_transport)
+DOG = 1 << 1
+VT = r"vt=(\d+\.\d+)"
+
+
+def syms(elf):
+    out = subprocess.run([BIN + "nm", "-C", elf], capture_output=True, text=True, check=True).stdout
+    return {p[2]: int(p[0], 16) for p in (l.split(None, 2) for l in out.splitlines()) if len(p) == 3}
+
+
+def key_hook(elf):
+    """Log every EV_KEY report (input_report(dev, type, code, value, ...)) with its virtual time."""
+    return f'''cpu AddHook {syms(elf)["input_report"]:#x} """from Antmicro.Renode.Logging import LogLevel
+r = lambda n: self.GetRegisterUnsafe(n).RawValue
+if r(1) == 1:
+    self.Log(LogLevel.Error, "KEY code=%d value=%d vt=%.3f" % (r(2), r(3), self.GetMachine().LocalTimeSource.ElapsedVirtualTime.TotalSeconds))
+"""'''
+
+
+def midi_ready(elf):
+    """No USB host in the model: call on_midi_ready(NULL, true) once from the main thread
+    (hooked after idle_run's k_sleep) and force the MIDI 2.0 alt setting, so the app sends."""
+    s = syms(elf)
+    dis = subprocess.run([BIN + "objdump", "-d", "-C", "--no-show-raw-insn", elf],
+                         capture_output=True, text=True, check=True).stdout
+    body = re.search(r"<app::idle_run\(void\*\)>:\n(.*?)\n\n", dis, re.S).group(1).splitlines()
+    i = next(i for i, l in enumerate(body) if re.search(r"\bbl\b.*k_sleep", l))
+    at = int(body[i + 1].split(":")[0], 16)
+    ready = s["g_midi"] + 24                 # MidiController::ready (idle_run: ldrb [r2, #24])
+    alt = s["usbd_midi_data_0"] + 0x70       # usbd_midi_data.altsetting
+    fn = s["on_midi_ready(device const*, bool)"]
+    return [f'''cpu AddHook {at:#x} """from Antmicro.Renode.Peripherals.CPU import RegisterValue
+if self.GetMachine().SystemBus.ReadByte({ready:#x}) == 0:
+    self.SetRegisterUnsafe(0, RegisterValue.Create(0, 32))
+    self.SetRegisterUnsafe(1, RegisterValue.Create(1, 32))
+    self.SetRegisterUnsafe(14, RegisterValue.Create({at | 1:#x}, 32))
+    self.PC = RegisterValue.Create({fn:#x}, 32)
+"""''', f"sysbus WriteByte {alt:#x} 1"]
+
+
+class Scen:
+    def __init__(self, seed):
+        self.L, self.t, self.rnd = [], 0.0, random.Random(seed)
+
+    def run(self, sec, step=0.05):
+        """Advance; sample the SAADC conversion count at every whole second."""
+        for _ in range(max(1, round(sec / step))):
+            self.L.append(f'emulation RunFor "{step:.3f}"')
+            before, self.t = self.t, self.t + step
+            if int(self.t + 1e-6) > int(before + 1e-6):
+                self.L += [f'echo "@conv {self.t:.2f}"', "adc Conversions"]
+
+    def chatter(self, sec, rocker=False, fn_taps=0.0, gap=(0.01, 0.02, 0.03, 0.05)):
+        end = self.t + sec
+        while self.t < end:
+            self.L.append(f"adc SetMv 0 {self.rnd.choice(TRACK)}")
+            if rocker:
+                self.L.append(f"adc SetMv 1 {self.rnd.choice(ROCKER)}")
+            for ain in (2, 3, 6, 7):
+                self.L.append(f"adc SetMv {ain} {self.rnd.randint(0, 3300)}")
+            if self.rnd.random() < fn_taps:
+                self.L.append("gpio0 OnGPIO 27 false")
+                self.run(0.03, 0.03)
+                self.L.append("gpio0 OnGPIO 27 true")
+            g = self.rnd.choice(gap)
+            self.run(g, min(g, 0.05))
+        self.L += ["adc SetMv 0 0", "adc SetMv 1 0"]
+
+
+def build(case, prefix):
+    kind, app = case.split("-", 1)
+    lau = f"{prefix}-launcher/zephyr"
+    elf = f"{prefix}-{app}/zephyr/zephyr.elf"
+    img = os.path.join(OUT, "empty.bin") if app == "launcher" else f"{prefix}-{app}/zephyr/zephyr.bin"
+    s = Scen(seed=sum(map(ord, case)))
+    s.L = [f"$ff=@{OUT}/ff.bin", f"$stub=@{OUT}/stub.bin", f"$lau=@{lau}/zephyr.elf", f"$app=@{img}",
+           f"include @{REPO}/emu/sp1x.resc", "logLevel 2 pwm2", "logLevel 2 pwm3", "logLevel 2 adc",
+           key_hook(f"{lau}/zephyr.elf")]
+    if app != "launcher":
+        s.L.append(key_hook(elf))
+    if kind == "a" and app == "launcher":
+        s.L.append("adc StartedImmediate true")  # the launcher's own boot (no reset follows)
+    s.run(READY)
+    if app == "midi":
+        s.L += midi_ready(elf)
+    if kind == "a":
+        if app != "launcher":
+            s.L.append("adc StartedImmediate true")  # a reset clears it: set once the app runs
+        s.chatter(60.0, rocker=app == "launcher", fn_taps=0.05 if app == "midi" else 0.0)
+    elif kind in ("c", "cfn"):
+        s.chatter(3.0, gap=(0.1, 0.2))
+        s.L.append("adc DropEnd true")
+        if kind == "cfn":
+            s.L.append("gpio0 OnGPIO 27 false")
+        s.chatter(14.5 if kind == "cfn" else 8.5, gap=(0.1, 0.2))
+        s.L.append("gpio0 OnGPIO 27 true")
+        s.run(6.0)  # launcher after the reset: must stay in its menu
+    elif kind == "d":
+        s.chatter(60.0, gap=(0.5, 1.0))
+    s.L += ['echo "@timeouts"', "wdt Timeouts", 'echo "@boot_reason"',
+            f"sysbus ReadDoubleWord {syms(lau + '/zephyr.elf')['boot_reason']:#x}",
+            'echo "@pc"', "cpu PC", "quit"]
+    return s
+
+
+def check(case, log):
+    kind, app = case.split("-", 1)
+    text = open(log, errors="replace").read()
+    lines = text.splitlines()
+
+    def after(tag):  # the value printed after an echo tag
+        i = next((i for i, l in enumerate(lines) if l.strip() == tag), None)
+        return None if i is None else after_line(lines, i)
+
+    wdt = [float(x) for x in re.findall(r"WDT TIMEOUT.*?" + VT, text)]
+    resets = [(int(a, 16), float(b)) for a, b in re.findall(r"SP1 reset: RESETREAS=0x([0-9A-F]+).*?" + VT, text)]
+    launches = [float(x) for x in re.findall(r"GPREGRET2 <- 0x5B " + VT, text)]
+    keys = [float(x) for x in re.findall(r"KEY code=\d+ value=1 " + VT, text)]
+    off = [float(x) for x in re.findall(r"SYSTEM_OFF entered.*?" + VT, text)]
+    conv = []
+    for i, l in enumerate(lines):
+        m = re.fullmatch(r"@conv (\d+\.\d+)", l.strip())
+        if m:
+            v = after_line(lines, i)
+            if v is not None:
+                conv.append((float(m.group(1)), v))
+    fails, info = [], []
+    if "quit" not in text and "Renode is quitting" not in text:
+        fails.append("run did not finish")
+    if kind in ("a", "d"):
+        t0 = READY + 1
+        if wdt:
+            fails.append(f"WDT timeout at {wdt}")
+        late = [t for _, t in resets if t > 0.6]
+        if late:
+            fails.append(f"reset at {late}")
+        if off:
+            fails.append(f"SYSTEM_OFF at {off}")
+        pc = after("@pc")
+        if pc is None or (pc < 0x30000) != (app == "launcher"):
+            fails.append(f"final PC {pc} not in the {'launcher' if app == 'launcher' else 'app'}")
+        stuck = [t for (t, v), (_, pv) in zip(conv[1:], conv) if t >= t0 and v <= pv]
+        if stuck:
+            fails.append(f"SAADC conversions stalled at t={stuck[:5]}")
+        end = conv[-1][0] if conv else 0
+        if kind == "a":
+            empty = [w for w in range(int(t0), int(end) - 9, 10) if not any(w <= k < w + 10 for k in keys)]
+            if empty:
+                fails.append(f"no key reports in 10 s windows starting {empty}")
+        info.append(f"{len(keys)} key presses, conversions {conv[0][1] if conv else '?'}->"
+                    f"{conv[-1][1] if conv else '?'} over {end:.0f} s")
+    else:
+        m = re.search(r"DropEnd=True " + VT, text)
+        th = float(m.group(1)) if m else None
+        limit = 14.0 if kind == "cfn" else 8.0
+        dog = [t for r, t in resets if r & DOG and th is not None and t > th]
+        if th is None or not wdt:
+            fails.append("no WDT reset")
+        else:
+            dt = wdt[0] - th
+            info.append(f"stall at {th:.3f} s, WDT reset {dt:.3f} s later")
+            if dt > limit:
+                fails.append(f"WDT reset {dt:.3f} s after the stall (> {limit} s)")
+        if not dog:
+            fails.append("no reset with RESETREAS.DOG")
+        br = after("@boot_reason")
+        if br is None or not br & DOG:
+            fails.append(f"launcher boot_reason={br} (no DOG)")
+        if len(wdt) > 1:
+            fails.append(f"second WDT reset at {wdt[1:]}")
+        if dog and [t for t in launches if t > dog[0]]:
+            fails.append("launcher relaunched the app after the DOG reset")
+        pc = after("@pc")
+        if pc is None or pc >= 0x30000:
+            fails.append(f"final PC {pc} not in the launcher")
+        info.append(f"launcher boot_reason=0x{br or 0:x}, final PC 0x{pc or 0:x}")
+    return fails, info
+
+
+def after_line(lines, i):
+    for v in lines[i + 1:i + 6]:
+        m = re.fullmatch(r"\s*(0x[0-9A-Fa-f]+|\d+)\s*", v)
+        if m:
+            return int(m.group(1), 0)
+    return None
+
+
+def run_case(case, prefix):
+    resc, log = os.path.join(OUT, case + ".resc"), os.path.join(OUT, case + ".log")
+    open(resc, "w").write("\n".join(build(case, prefix).L) + "\n")
+    with open(log, "w") as f:
+        try:
+            subprocess.run([RENODE, "--disable-gui", "--plain", "--console", "-e", f"include @{resc}"],
+                           stdout=f, stderr=subprocess.STDOUT, timeout=900, start_new_session=True)
+        except subprocess.TimeoutExpired:
+            pass
+    fails, info = check(case, log)
+    return case, fails, info, log
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("prefix", nargs="?", default=os.path.join(WS, "build/gate"))
+    ap.add_argument("-c", "--case", action="append",
+                    help="default: a-midi a-launcher a-installer a-template c-midi c-template "
+                         "cfn-midi cfn-template d-midi")
+    ap.add_argument("-j", "--jobs", type=int, default=4)
+    a = ap.parse_args()
+    cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "c-midi", "c-template",
+                       "cfn-midi", "cfn-template", "d-midi"]
+    prefix = os.path.abspath(a.prefix)
+    os.makedirs(OUT, exist_ok=True)
+    open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)
+    open(os.path.join(OUT, "empty.bin"), "wb").write(b"\xff" * 0x1000)
+    subprocess.run([sys.executable, os.path.join(REPO, "emu/mkstub.py"),
+                    f"{prefix}-launcher/zephyr/zephyr.bin", os.path.join(OUT, "stub.bin")], check=True)
+    bad = 0
+    with ThreadPoolExecutor(a.jobs) as ex:
+        for case, fails, info, log in ex.map(lambda c: run_case(c, prefix), cases):
+            bad += bool(fails)
+            print(f"{'FAIL' if fails else 'PASS'} {case}: {'; '.join(fails + info)}  [{log}]")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

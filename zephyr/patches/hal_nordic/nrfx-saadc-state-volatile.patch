@@ -1,0 +1,14 @@
+--- a/nrfx/drivers/src/nrfx_saadc.c
++++ b/nrfx/drivers/src/nrfx_saadc.c
+@@ -71,7 +71,10 @@
+     nrf_saadc_value_t          calib_samples[2];             ///< Scratch buffer for post-calibration samples.
+     uint16_t                   samples_converted;            ///< Number of samples present in result buffer when in the blocking mode.
+     nrfy_saadc_channel_input_t channels_input[SAADC_CH_NUM]; ///< Array holding input of each of the channels.
+-    nrf_saadc_state_t          saadc_state;                  ///< State of the SAADC driver.
++    // Volatile: the STARTED/END interrupt handlers read the state. Without it the compiler may
++    // move the store after the START task trigger, so an early STARTED event sees the old state,
++    // issues no SAMPLE, and the conversion never ends.
++    volatile nrf_saadc_state_t saadc_state;                  ///< State of the SAADC driver.
+     nrf_saadc_state_t          saadc_state_prev;             ///< Previous state of the SAADC driver.
+     uint8_t                    channels_configured;          ///< Bitmask of the configured channels.
+     uint8_t                    channels_activated;           ///< Bitmask of the activated channels.

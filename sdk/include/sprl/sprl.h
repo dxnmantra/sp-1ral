@@ -43,7 +43,8 @@ int sprl_wdt_channel_add(const char *name, uint32_t deadline_ms);
 void sprl_wdt_channel_feed(int id);
 
 /* pwm_set_pulse_dt() under the kit's LED lock, so app LED writes don't race the kit's
- * exit ack and power-off. Any context, ISRs included.
+ * exit ack and power-off. Threads only (-EWOULDBLOCK in an ISR: the PWM driver waits for
+ * its own interrupt).
  */
 struct pwm_dt_spec;
 int sprl_led_set(const struct pwm_dt_spec *led, uint32_t pulse_ns);

@@ -9,6 +9,10 @@ Runs the real launcher image (linked at 0x20000) on Renode's stock nRF52840 mode
 | `sp1.resc` | load stub + ELF, peripheral access logging, GDB server on :3333 |
 | `mkstub.py` | writes the stub: initial SP + reset vector copied from `zephyr.bin` |
 | `gate.gdb` | batch GDB script: `main`, first LED write, post-scan menu loop |
+| `sp1_periph.cs` | register models: CLOCK/POWER (RESETREAS, GPREGRET2 kept over reset), WDT (DOG reset), PWM, SAADC (per-AIN mV), USBD stub |
+| `sp1x.repl` | `sp1.repl` with those models in place of Renode's CLOCK and WDT |
+| `sp1x.resc` | launcher ELF at 0x20000 + app image at 0x30000; the TE bootloader's ~5 s WDT on every reset |
+| `gate-apps.py` | app gate: scripted input and fault injection, pass/fail per case |
 
 ## Install (once, no sudo)
 
@@ -41,3 +45,31 @@ access count.
 `renode.log` is ~80 MB: gpio0 logging records the eMMC bit-bang. Drop the `gpio0` line in
 `sp1.resc` for a quiet run. Interactive: run the Renode line from `gate.sh` without `-P -1`
 and with `--console` to get the monitor on the terminal; then `start`, `pause`, `cpu PC`, `quit`.
+
+## App gate
+
+Launcher at 0x20000 + an app at 0x30000 on the `sp1x` models, monitor only (no GDB),
+headless, cases in parallel. Build the four images first (from `$WS`):
+
+```sh
+for a in launcher apps/installer apps/midi apps/template; do
+  sprl build -p always -b sp1 -d build/gate-$(basename $a) sp-1ral/$a
+done
+sp-1ral/emu/gate-apps.py                 # or: gate-apps.py <prefix> [-c CASE ...] [-j JOBS]
+```
+
+Exit 0 = every case passed. One line per case, logs in `$WS/build/emu-gate/<case>.{resc,log}`.
+Times are virtual.
+
+| Case | Input / fault | Pass |
+|---|---|---|
+| `a-midi`, `a-installer`, `a-template` | `adc StartedImmediate true` (STARTED in the same bus write as START), 60 s of Track ladder and fader chatter; midi also Function taps and MIDI forced ready | no WDT reset, SAADC conversions grow every second, keys reach `input_report` in every 10 s window |
+| `a-launcher` | same knob from power-on, no app, Track and rocker presses in the menu | same, and the launcher stays in its menu |
+| `c-midi`, `c-template` | `adc DropEnd true`: a conversion never ends, the system workqueue stalls in adc-keys | WDT (DOG) reset <= 8 s later; the launcher sees DOG and stays in its menu (no relaunch, no second WDT reset) |
+| `cfn-midi`, `cfn-template` | same, Function held from the start of the stall | DOG reset <= 14 s later |
+| `d-midi` | healthy, 60 s of light input | no reset |
+
+Model knobs (Renode monitor): `adc StartedImmediate`, `adc DropEnd`, `adc SetMv <ain> <mV>`,
+`pwm2 DropStopped` (fault: a running PWM never raises STOPPED), `gpio0 OnGPIO 27 false|true`
+(Function down/up), counters `wdt Feeds|Timeouts`, `adc Conversions`, `clock ResetReas`. Reset
+and WDT log lines carry the virtual time (`vt=`).

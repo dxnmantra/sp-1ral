@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Patches to fetched modules. `sprl update` applies them (scripts/sprl); `sprl patch list|apply`
+# by hand. sdk/CMakeLists.txt stops the build if one is missing. Format:
+# zephyr/scripts/schemas/patch-schema.yml.
+patches:
+  - path: hal_nordic/nrfx-saadc-state-volatile.patch
+    sha256sum: 4b603b3febe929aea4d0824fd6d07bc30adda0a171a4ff51d4a144fc7032a8d3
+    module: hal_nordic
+    author: dxnmantra
+    email: 369562118+dxnmantra@users.noreply.github.com
+    date: 2026-12-16
+    upstreamable: true
+    comments: |
+      nrfx_saadc_mode_trigger() stores m_cb.saadc_state and then triggers START. The state is
+      not volatile, so with -O2 GCC emits the START store first. A STARTED interrupt in that
+      window sees the old state, issues no SAMPLE, and END never comes: adc_read() then waits
+      forever and the system workqueue (adc-keys) with it. Present in nrfx 4.6.0 and in
+      hal_nordic main as of 2026-12-16.

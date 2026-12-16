@@ -8,6 +8,10 @@
 //   track 3   prev weapon   track 4   next weapon
 //   play      fire          function  open / use
 //   rocker    strafe left / right      volume -/+  prev / next weapon
+//
+// Prior art: solderless.engineering also has an SP-1-controlled doom in the browser ("spoom1",
+// https://solderless.engineering/doom/). I only found it after starting this one, which was written
+// independently; no code from it is used here.
 
 const DEAD = 0.12; // fader dead zone around the middle (fraction of half the travel)
 export const TURN = 220, WALK = 50; // full deflection: about doom's fast turn / its max run speed

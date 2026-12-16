@@ -27,3 +27,9 @@ docker run --rm -u $(id -u):$(id -g) -v $PWD:/src -w /src emscripten/emsdk:lates
   -sINVOKE_RUN=0 -sEXIT_RUNTIME=0 -sFORCE_FILESYSTEM -sEXPORTED_RUNTIME_METHODS=FS,callMain,HEAPU32,HEAPU8 \
   -sEXPORTED_FUNCTIONS=_main,_doomgeneric_Tick,_sprl_key,_sprl_mouse -o doom.mjs
 ```
+
+## Prior art
+
+Prior art: solderless.engineering also has an SP-1-controlled doom in the browser ("spoom1",
+https://solderless.engineering/doom/). I only found it after starting this one, which was written
+independently; no code from it is used here.

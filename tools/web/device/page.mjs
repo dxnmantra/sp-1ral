@@ -306,9 +306,13 @@ async function runDoom() {
   const el = document.createElement("span");
   $("k-line").before(el);
   con.classList.add("doom");
+  // real fullscreen (top layer: no transformed ancestor can trap it); hold esc to leave it,
+  // a tap of esc goes to the game's menu
+  con.requestFullscreen?.().then(() => navigator.keyboard?.lock?.(["Escape"])).catch(() => {});
   const end = (msg) => {
     doom = null;
     con.classList.remove("doom");
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     el.replaceChildren(msg + "\n");
     con.scrollTop = con.scrollHeight;
     $("k-line").focus();

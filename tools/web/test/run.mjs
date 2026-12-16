@@ -611,7 +611,7 @@ test("device: log entry matches apps/spike/LOG-TEMPLATE.md", () => {
   const html = DT.frameHtml(px, 320, 200);
   const rows = html.replace(/<[^>]+>/g, "").split("\n").filter(Boolean);
   assert.equal(rows.length, DT.ROWS);
-  assert.ok(rows.every((l) => l.length === DT.COLS && /^@+$/.test(l)));
+  assert.ok(rows.every((l) => l.length === DT.COLS && /^█+$/.test(l)));
   assert.ok(SK.atPrompt("spike all\r\nT0 ...\r\n\x1b[1;32mspike> \x1b[m"));
   assert.ok(!SK.atPrompt("spike all\r\nT0 ..."));
 });

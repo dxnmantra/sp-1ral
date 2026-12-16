@@ -2,7 +2,7 @@
 // drawn as colored text into the console. Keys: arrows move, ctrl fires, space opens, shift runs,
 // alt strafes, esc is the game's menu, ctrl+c leaves.
 export const COLS = 160, ROWS = 54; // 320x200 at 2 x 3.7 pixels per character
-const RAMP = " .,:;i1tfLCG08@";
+const RAMP = " ░▒▓█"; // shade blocks: reads as a picture, not as letters
 
 // Browser key -> doom key (doom/doomkeys.h in doomgeneric).
 const KEYS = { ArrowUp: 0xad, ArrowDown: 0xaf, ArrowLeft: 0xac, ArrowRight: 0xae, Control: 0xa3, " ": 0xa2,
@@ -24,7 +24,7 @@ export function frameHtml(px, w, h, cols = COLS, rows = ROWS) {
         }
       R /= n; G /= n; B /= n;
       const lum = (0.3 * R + 0.59 * G + 0.11 * B) / 255;
-      const ch = RAMP[Math.min(RAMP.length - 1, Math.floor(Math.pow(lum, 0.8) * 1.4 * RAMP.length))];
+      const ch = RAMP[Math.min(RAMP.length - 1, Math.floor(Math.pow(lum, 0.6) * 1.6 * RAMP.length))];
       // the frame's own color, lifted so dark rooms still read on the dark console; 6 steps a channel
       const q = (v) => (Math.min(5, Math.round((Math.min(255, v * 1.7 + 30)) / 51)) * 51).toString(16).padStart(2, "0");
       const color = `#${q(R)}${q(G)}${q(B)}`;

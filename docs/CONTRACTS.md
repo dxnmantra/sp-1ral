@@ -30,7 +30,8 @@ A retained register, shown in the field to survive the TE bootloader [chattock:t
 |---|---|---|
 | 0x00 | no request | |
 | 0x5A | OPEN_MENU | apps (`sprl_exit()`) |
-| 0x80 + n | BOOT_SLOT n (n = 0..31, so 0x80..0x9F) | apps |
+| 0x80 + n | BOOT_SLOT n, n = 0..31 (0x80..0x9F) | apps |
+| 0xD0 + (n - 32) | BOOT_SLOT n, n = 32..63 (0xD0..0xEF) | apps |
 | 0x5B | LAUNCH: the pre-Zephyr fast path (`soc_early_reset_hook`) jumps to 0x30000 | launcher only |
 | 0x5C | REFUSED: the fast path refused LAUNCH (no SREQ or bad vectors); main opens the menu | launcher only |
 | 0x5D | FAULT: the SDK fatal error handler, just before its reboot; the launcher opens the menu | SDK only |
@@ -42,6 +43,9 @@ RESETREAS has SREQ and no other bit except DIF (debugger). RESETREAS accumulates
 DOG/LOCKUP/OFF/VBUS/RESETPIN is not a request. LAUNCH/REFUSED are honoured whatever RESETREAS
 says (the launcher wrote them itself). The launcher clears its own codes (the table) after
 reading and leaves any other value for the firmware that wrote it.
+
+BOOT_SLOT is split in two ranges so it skips the chattock codes below; encode and decode only
+with `sprl_gpregret2_boot_slot()` / `sprl_gpregret2_slot()` (`sprl/abi.h`).
 
 Codes other firmwares write, all avoided: 0x3F 0x41 0x49 0x4D 0x53 0x6D (looper WDT culprit),
 0xA4-0xAA (chattock), 0xB0-0xB5 (chattock startup stamps) [a grep of
@@ -156,13 +160,14 @@ the nRF52840's 64-entry vector table (`struct sprl_app_tag`, `sdk/include/sprl/a
   Measured SEC_COUNT is 7,733,248 blocks (3,959,422,976 B), so lib_start = block 7,602,176 [chattock maintenance425 main.c:134-140].
   Safe from stock albums, sp1-midi, marc-looper, usb-audio and feldd. **Not** safe from chattock
   Tape Looper 4.x (FAT32 to the end of the card); that firmware is unsupported.
-- 32 slots of 1 MiB each. Slot `i` starts at `lib_start + (i+1) MiB`; MiB 0 is reserved.
+- 64 slots of 1 MiB each, the whole library. Slot `i` (0..63) starts at `lib_start + i MiB`;
+  slot 63 ends at the end of the card.
 - A slot is valid if its header passes the launcher's check (`lk_header_ok`, §3): magic, abi,
   hdr_size 256, flags 0, reserved 0, load_addr 0x30000, 8 < image_size ≤ 0xCD000, crc32. There
-  is no separate index: the launcher scans 32 headers.
+  is no separate index: the launcher scans 64 headers.
 - Slot `i` = block 0: the 256-byte §3 header + image bytes 0..255; image byte `k` at slot byte
   `256 + k`. Bytes past the image are don't-care (the launcher treats them as 0xFF).
-- Only the **installer** app (`apps/installer`, §6) writes the library, only inside the 32
+- Only the **installer** app (`apps/installer`, §6) writes the library, only inside the 64
   slots, body first and header last. The launcher only reads it. Other apps must never write there.
 - **Slot 0 holds the installer** by convention, so the launcher menu can always get back to it
   (Track 1 in the menu's first row). `sprl_install.py push --slot 0` prints a note for an
@@ -256,17 +261,17 @@ out, a seq-0 answer to junk, a frame failing COBS/crc32) and keep reading until 
 | 4+n | 4 | crc32 (IEEE, = zlib.crc32) of bytes [0, 4+n) | same |
 
 A request is at most 4 + 8 + 4096 + 4 = 4112 bytes. A **response** can be larger: LIST is
-4 + 8224 + 4 = 8232 bytes decoded (`INST_RESP_MAX`), up to 8232 + 8232/254 + 2 = 8266 bytes on
+4 + 16448 + 4 = 16456 bytes decoded (`INST_RESP_MAX`), up to 16456 + 16456/254 + 2 = 16522 bytes on
 the wire with the COBS overhead and the 0x00 (`INST_OUT_MAX`). A host must accept frames of at
 least that size; don't size the receive buffer from the request limit. An undecodable or
 oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
-**Commands** (slot = u8 0..31 followed by 3 pad bytes):
+**Commands** (slot = u8 0..63 followed by 3 pad bytes):
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=1), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (32), u8 0, u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
-| 0x02 | LIST | — | 32 × (u8 valid, 256 B slot header as stored) = 8224 B. valid = the launcher's header check (`lk_header_ok`) |
+| 0x01 | INFO | — | u16 abi, u16 proto (=1), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 0, u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
 | 0x05 | ERASE | slot | — |
@@ -283,7 +288,7 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   (block 0 ← zeros, read back; the WRITE fails with status 5 unless the header no longer
   passes) and makes it the open slot. The open state is global, not per slot, and it is
   cleared (no slot open) by:
-  - an ERASE of **any** slot (card present, well-formed request, slot 0..31), before the erase runs, whatever
+  - an ERASE of **any** slot (card present, well-formed request, slot 0..63), before the erase runs, whatever
     its result;
   - a COMMIT of **any** slot that got past the header and sha256 checks, whatever the write's
     result. A COMMIT refused with status 3, 6, 7 or 8, or failing with 5 while reading the body
@@ -300,7 +305,7 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   have left its (correct) header on the card; the next WRITE invalidates it again.
 - **ERASE**: block 0 ← zeros, read back; fails (status 5) unless the header no longer passes.
 - **BOOT**: the slot must be valid. After the response: eMMC off, RAM block request BOOT_SLOT,
-  GPREGRET2 = 0x80 + slot (§2a), RESETREAS cleared, cold reboot; the launcher installs the slot.
+  GPREGRET2 = the slot's BOOT_SLOT code (§2a: 0x80 + slot, or 0xD0 + slot - 32 from slot 32), RESETREAS cleared, cold reboot; the launcher installs the slot.
 - **EXIT**: after the response, `sprl_exit()` (GPREGRET2 = 0x5A, launcher menu).
 
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
@@ -309,9 +314,9 @@ argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed
 no valid §3a app tag for exactly `image_size`, the launcher's install rule; header not written).
 
 **Write guard** (`inst_write_ok`, every eMMC write goes through it): only blocks in
-`[lib_start + 1 MiB, lib_start + 33 MiB)` (the 32 slots), so never below `lib_start`, never
-library MiB 0, never past the card capacity; card > 128 MiB. Behind it, the driver refuses
-any write outside the window the installer sets once at init to the same 32 slots
+`[lib_start, lib_start + 64 MiB)` (the 64 slots, the whole library), so never below
+`lib_start`, never past the card capacity; card > 128 MiB. Behind it, the driver refuses
+any write outside the window the installer sets once at init to the same 64 slots
 (`sprl_emmc_set_write_window`).
 
 **eMMC writes** (`sdk/lib/sprl/emmc.c`, `CONFIG_SPRL_EMMC_WRITE`, default n): CMD24
@@ -329,7 +334,7 @@ Untested on hardware.
 | WRITE (invalidate + read-back + ≤ 8 blocks) | 9 × 1.5 + 0.8 = 14.3 s |
 | ERASE | 1.5 + 0.8 = 2.3 s |
 | COMMIT (body read-back + header write + read-back) | ⌈size/512⌉ × 0.8 + 2.3 s |
-| LIST | 32 × 0.8 = 25.6 s |
+| LIST | 64 × 0.8 = 51.2 s |
 | INFO, BOOT, EXIT | ≤ 0.8 s |
 
 A healthy card is far faster; the bounds are for a card that times out every try. The

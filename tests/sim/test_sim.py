@@ -22,7 +22,7 @@ TICK = 10  # ms, CONFIG_SYS_CLOCK_TICKS_PER_SEC=100 on native_sim
 KEYS = {"track_1": 2, "track_2": 3, "track_3": 4, "track_4": 5, "play": 207,
         "rwd": 158, "fwd": 208, "vol_down": 114, "vol_up": 115, "fn": 139}
 LIB_START = 7602176
-WIN_FIRST, WIN_COUNT = LIB_START + 2048, 32 * 2048
+WIN_FIRST, WIN_COUNT = LIB_START, 64 * 2048   # the 64 slots end at the card's end
 
 
 def handoff(s):
@@ -183,8 +183,9 @@ class SimTest(unittest.TestCase):
                 f.seek(n * 512)
                 return f.read(512)
             self.assertEqual(blk(WIN_FIRST), b"\xa5" * 512)
-            for n in (0, WIN_FIRST - 1, WIN_FIRST + WIN_COUNT - 1, WIN_FIRST + WIN_COUNT):
+            for n in (0, WIN_FIRST - 1, WIN_FIRST + WIN_COUNT - 1):
                 self.assertEqual(blk(n), bytes(512), n)
+            self.assertEqual(blk(WIN_FIRST + WIN_COUNT), b"")   # past the card
 
     def test_keys(self):
         """Every bridge key, and T1+T4, decodes to its input code; play+T1 is refused."""

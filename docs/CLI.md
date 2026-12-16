@@ -470,7 +470,7 @@ are accepted; standalone (0x20000) images are refused.
 
 ### sprl.install: Install app into library slot
 
-Write an app into one of the 32 library slots over USB.
+Write an app into one of the 64 library slots over USB.
 
 Packs the app (or takes a .sprl) and writes it into a library slot over USB, replacing what the slot holds. Only launcher images (0x30000) are accepted. Dry run unless confirmed.
 
@@ -481,7 +481,7 @@ sprl install TARGET [--slot=SLOT] [--port=PORT] [--version=VERSION] [--icon=ICON
 | Argument | Type | Values | Default | Description |
 |---|---|---|---|---|
 | `TARGET` (required) | string, path (sprl, must exist) |  |  | app dir or .sprl file |
-| `--slot` | integer | 0..31 | `1` | library slot |
+| `--slot` | integer | 0..63 | `1` | library slot |
 | `--port` | string, port |  |  | serial device; default finds the installer by USB id |
 | `--version` | string | at most 15 chars | `0.1` | version written into the .sprl |
 | `--icon` | string | `^(0b[01]{1,8}\|0x[0-9a-fA-F]{1,2}\|[0-9]{1,3})$` | `0b00010001` | LED icon bitmask |
@@ -871,7 +871,7 @@ From `tools/sprl_agent.py`'s parser.
 | `sprl.device.flash` | destructive | typed-approval | Open the Flash tab; flashing replaces the stock TE firmware. |
 | `sprl.doctor` | read | allow | Check the device, port and permissions. |
 | `sprl.editors.export` | read | allow | Export the editor's design as a mod file. |
-| `sprl.install` | device | approve | Write an app into one of the 32 library slots over USB. |
+| `sprl.install` | device | approve | Write an app into one of the 64 library slots over USB. |
 | `sprl.job.events` | read | allow | Lines a background job (sprl.run, sprl.log) produced since index `since`. |
 | `sprl.job.stop` | local | allow | Stop a background job (sim or log) started by another tool. |
 | `sprl.log` | read | allow | Print an app's log until stopped. |

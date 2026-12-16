@@ -448,12 +448,29 @@ static void test_decide(void)
 	D(LK_MENU, .resetreas = SREQ, .gpregret2 = MENU, .app_ok = true);
 	D(LK_INSTALL_SLOT, .resetreas = SREQ, .gpregret2 = SLOT0 + 5, .app_ok = true);
 	CHECK(slot == 5);
-	D(LK_INSTALL_SLOT, .resetreas = SREQ, .gpregret2 = SLOT0 + 31);
+	D(LK_INSTALL_SLOT, .resetreas = SREQ, .gpregret2 = 0x9F);
 	CHECK(slot == 31);
+	D(LK_INSTALL_SLOT, .resetreas = SREQ, .gpregret2 = 0xD0); /* second range */
+	CHECK(slot == 32);
+	D(LK_INSTALL_SLOT, .resetreas = SREQ, .gpregret2 = 0xEF);
+	CHECK(slot == 63);
 	D(LK_INSTALL_SLOT, .resetreas = SREQ | DIF, .gpregret2 = SLOT0); /* debugger on */
 	CHECK(slot == 0);
-	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = SLOT0 + 32, .app_ok = true); /* range */
+	/* range edges: not slot requests */
+	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xA0, .app_ok = true);
+	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xCF, .app_ok = true);
+	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xF0, .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = SLOT0 - 1, .app_ok = true);
+	/* encode/decode round trip, every slot; nothing else decodes */
+	for (uint32_t n = 0; n < LK_SLOTS; n++) {
+		CHECK(sprl_gpregret2_slot(sprl_gpregret2_boot_slot(n)) == (int)n);
+	}
+	int codes = 0;
+
+	for (uint32_t g = 0; g < 256; g++) {
+		codes += sprl_gpregret2_slot((uint8_t)g) >= 0;
+	}
+	CHECK(codes == (int)LK_SLOTS);
 	/* old v1 BOOT_SLOT base 0x60+n and the looper's 'm' (0x6D): not ours */
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0x6D, .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0x60, .app_ok = true);
@@ -467,7 +484,9 @@ static void test_decide(void)
 	D(LK_BOOT_APP, .resetreas = SREQ | LK_RR_RESETPIN, .gpregret2 = SLOT0, .app_ok = true);
 	/* other firmwares' codes are ignored */
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xA6, .app_ok = true);
+	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xB2, .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xB3, .app_ok = true);
+	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xC1, .app_ok = true);
 	/* Watchdog / lock-up / SDK fatal -> menu, idle powers off */
 	D(LK_MENU_SAFE, .resetreas = DOG, .app_ok = true);
 	D(LK_MENU_SAFE, .resetreas = LOCKUP, .app_ok = true);
@@ -494,7 +513,10 @@ static void test_decide(void)
 	  .ram_request = SPRL_REQ_BOOT_SLOT, .ram_arg = 3);
 	CHECK(slot == 3);
 	D(LK_MENU, .resetreas = SREQ, .ram_valid = true, .ram_request = SPRL_REQ_BOOT_SLOT,
-	  .ram_arg = 32, .app_ok = true);
+	  .ram_arg = 64, .app_ok = true);
+	D(LK_INSTALL_SLOT, .resetreas = SREQ, .ram_valid = true,
+	  .ram_request = SPRL_REQ_BOOT_SLOT, .ram_arg = 63);
+	CHECK(slot == 63);
 	D(LK_BOOT_APP, .resetreas = 0, .ram_valid = true, .ram_request = SPRL_REQ_OPEN_MENU,
 	  .app_ok = true); /* stale block after a power-on */
 	D(LK_BOOT_APP, .resetreas = SREQ, .ram_valid = false, .ram_request = SPRL_REQ_OPEN_MENU,
@@ -511,10 +533,12 @@ static void test_decide(void)
 	D(LK_MENU, .resetreas = SREQ, .app_ok = false);
 
 	/* codes main consumes vs leaves for other firmwares */
-	CHECK(lk_gpregret2_ours(MENU) && lk_gpregret2_ours(SLOT0) && lk_gpregret2_ours(SLOT0 + 31));
+	CHECK(lk_gpregret2_ours(MENU) && lk_gpregret2_ours(SLOT0) && lk_gpregret2_ours(0x9F));
+	CHECK(lk_gpregret2_ours(0xD0) && lk_gpregret2_ours(0xEF));
 	CHECK(lk_gpregret2_ours(SPRL_GPREGRET2_LAUNCH) && lk_gpregret2_ours(SPRL_GPREGRET2_REFUSED) &&
 	      lk_gpregret2_ours(SPRL_GPREGRET2_FAULT));
-	CHECK(!lk_gpregret2_ours(0) && !lk_gpregret2_ours(SLOT0 + 32) && !lk_gpregret2_ours(0x6D));
+	CHECK(!lk_gpregret2_ours(0) && !lk_gpregret2_ours(0xA0) && !lk_gpregret2_ours(0xCF) &&
+	      !lk_gpregret2_ours(0xF0) && !lk_gpregret2_ours(0x6D));
 	/* None of ours collides with a code another firmware writes (CONTRACTS §2a,
 	 * incl. the spike's own 0xC0-0xC3)
 	 */
@@ -961,9 +985,11 @@ static void test_install_untagged(void)
 static void test_menu(void)
 {
 	/* wrap at both ends, in-page position kept */
-	CHECK(lk_menu_key(31, LK_MK_NEXT) == 7 && lk_menu_key(0, LK_MK_PREV) == 24);
+	CHECK(LK_PAGES == 8);
+	CHECK(lk_menu_key(63, LK_MK_NEXT) == 7 && lk_menu_key(0, LK_MK_PREV) == 56);
 	CHECK(lk_menu_key(5, LK_MK_NEXT) == 13 && lk_menu_key(13, LK_MK_PREV) == 5);
-	/* every slot: NEXT x4 and PREV x4 are full circles, NEXT/PREV undo each other,
+	CHECK(lk_menu_key(31, LK_MK_NEXT) == 39 && lk_menu_key(39, LK_MK_PREV) == 31);
+	/* every slot: NEXT x8 and PREV x8 are full circles, NEXT/PREV undo each other,
 	 * one page per press, position in the page persists
 	 */
 	for (uint32_t s = 0; s < LK_SLOTS; s++) {
@@ -1023,6 +1049,37 @@ static void test_menu(void)
 	CHECK(lk_menu_start(&ls) == 0);
 }
 
+/* page LED breathing curve */
+static void test_breath(void)
+{
+	const uint32_t T = LK_BREATH_MS, lo = 125, hi = 1000;
+
+	CHECK(T >= 2000 && T <= 3000); /* slow next to the 500 ms cursor blink */
+	CHECK(lk_breath(0, lo, hi) == lo && lk_breath(T / 2, lo, hi) == hi);
+	CHECK(lk_breath(T, lo, hi) == lo && lk_breath(5 * T + T / 2, lo, hi) == hi); /* periodic */
+	CHECK(lk_breath(0xFFFFFFFFu, 0, 1000) <= 1000);
+	CHECK(lk_breath(T / 4, 0, 1000) == 500); /* symmetric curve: midway at the quarter */
+	CHECK(lk_breath(7, 300, 300) == 300 && lk_breath(T / 2, 300, 100) == 300); /* flat */
+	/* full PWM period range (ns) without overflow */
+	CHECK(lk_breath(T / 2, 0, 0xFFFFFFFFu) == 0xFFFFFFFFu);
+
+	uint32_t prev = lk_breath(0, lo, hi);
+
+	for (uint32_t ms = 1; ms <= T; ms++) {
+		uint32_t v = lk_breath(ms, lo, hi), d = v > prev ? v - prev : prev - v;
+
+		CHECK(v >= lo && v <= hi);
+		/* up the first half, down the second, mirrored */
+		CHECK(ms <= T / 2 ? v >= prev : v <= prev);
+		CHECK(v == lk_breath(T - ms, lo, hi));
+		/* smooth: no step bigger than 1/400 of the swing per ms (25 ms frames: < 7%) */
+		CHECK(d * 400 <= hi - lo + 400);
+		prev = v;
+	}
+	/* eases in: the first 5% of the half-period moves under 2% of the swing */
+	CHECK(lk_breath(T / 40, 0, 1000) < 20);
+}
+
 /* run.sh BUNDLE: the app half of a sprl_bundle.py bundle (offset 0x10000) must boot with
  * no lstate, as on a freshly bundle-flashed device.
  */
@@ -1060,6 +1117,7 @@ int main(int argc, char **argv)
 	test_adopt();
 	test_install_untagged();
 	test_menu();
+	test_breath();
 	if (argc > 1) {
 		test_bundle(argv[1]);
 	}

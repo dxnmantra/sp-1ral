@@ -96,7 +96,7 @@ protocol. **Status: UNTESTED ON HARDWARE** (the eMMC write path has never run on
 
 ```sh
 tools/sprl_install.py info                       # installer version, eMMC size, lib_start
-tools/sprl_install.py ls                         # 32 slots: name, version, size, sha256
+tools/sprl_install.py ls                         # 64 slots: name, version, size, sha256
 tools/sprl_install.py push app.sprl --slot 3     # chunked WRITE (4 KB), then COMMIT
 tools/sprl_install.py rm --slot 3                # invalidate the header
 tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher installs slot 3

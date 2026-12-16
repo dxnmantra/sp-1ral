@@ -114,7 +114,7 @@ config SPRL_EMMC_WRITE
 	  Builds sprl_emmc_write() and sprl_emmc_set_write_window(). Without
 	  it, a call is a link error. Writes are refused outside the window
 	  set once at init. Only the installer sets this: it sets the
-	  window to the 32 library slots. Apps must not write the image
+	  window to the 64 library slots. Apps must not write the image
 	  library (CONTRACTS.md §4).
 
 endif # SPRL_SAFETY

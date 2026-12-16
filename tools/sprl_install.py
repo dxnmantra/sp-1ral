@@ -36,10 +36,14 @@ INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT = range(1, 8)   # CONTRACTS §6
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
           9: "slot is empty", 10: "no valid app tag"}
-SLOTS, BLOCK, MAX_DATA = 32, 512, 4096
-BOOT_SLOT_CODE = 0x80                # CONTRACTS §2a GPREGRET2 BOOT_SLOT base
+SLOTS, BLOCK, MAX_DATA = 64, 512, 4096
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS_BUILD = os.path.join(REPO, "apps", "installer", "tests", "run.sh")
+
+
+def boot_slot_code(slot):
+    """CONTRACTS §2a GPREGRET2 BOOT_SLOT code (sprl/abi.h sprl_gpregret2_boot_slot)."""
+    return 0x80 + slot if slot < 32 else 0xD0 + slot - 32
 
 
 class InstallError(Exception):
@@ -219,6 +223,9 @@ def info(link):
 
 def listing(link):
     body = link.call(LIST)
+    if len(body) != SLOTS * 257:   # e.g. an installer built for the old 32-slot library
+        raise InstallError(f"LIST payload is {len(body)} bytes, expected {SLOTS * 257}"
+                           " (installer older than this tool?)")
     out = []
     for s in range(SLOTS):
         rec = body[s * 257:(s + 1) * 257]
@@ -254,9 +261,10 @@ def main(argv=None) -> int:
     ap.add_argument("--sim-state", help="--dry-run: file that keeps the fake library between runs")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", help="installer version, eMMC size, library start")
-    sub.add_parser("ls", help="list the 32 library slots")
+    sub.add_parser("ls", help=f"list the {SLOTS} library slots")
     slot = argparse.ArgumentParser(add_help=False)
-    slot.add_argument("--slot", type=int, required=True, choices=range(SLOTS), metavar="0..31")
+    slot.add_argument("--slot", type=int, required=True, choices=range(SLOTS),
+                      metavar=f"0..{SLOTS - 1}")
     p = sub.add_parser("push", parents=[slot], help="write a .sprl into a slot")
     p.add_argument("sprl")
     sub.add_parser("rm", parents=[slot], help="invalidate a slot's header")
@@ -295,7 +303,7 @@ def main(argv=None) -> int:
         else:
             link.call(BOOT, struct.pack("<B3x", a.slot))
             print(f"slot {a.slot}: rebooting into the launcher (GPREGRET2 = "
-                  f"{BOOT_SLOT_CODE + a.slot:#04x})")
+                  f"{boot_slot_code(a.slot):#04x})")
     except (InstallError, SprlError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

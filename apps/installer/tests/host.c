@@ -5,8 +5,8 @@
  *   host STATE_FILE [CAPACITY_BLOCKS]
  *
  * STATE_FILE backs the 64 MiB library (sparse, created if missing), so separate tool runs
- * see the same card. Reads outside the library return zeros; a write outside the 32
- * slots (library MiB 1..32) aborts (exit 3). BOOT/EXIT print what the device would do to stderr and exit 0 after the
+ * see the same card. Reads outside the library return zeros; a write outside the 64
+ * slots (library MiB 0..63) aborts (exit 3). BOOT/EXIT print what the device would do to stderr and exit 0 after the
  * response.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -45,10 +45,10 @@ static int h_read(uint32_t lba, uint8_t *b, uint32_t n)
 	return 0;
 }
 
-/* The 32 slots = library MiB 1..32, computed here, not by inst.c. */
+/* The 64 slots = library MiB 0..63, computed here, not by inst.c. */
 static bool in_slots(uint32_t lba)
 {
-	uint32_t lo = cap - LK_LIB_BLOCKS + LK_SLOT_BLOCKS;
+	uint32_t lo = cap - LK_LIB_BLOCKS;
 
 	return lba >= lo && lba - lo < LK_SLOTS * LK_SLOT_BLOCKS;
 }
@@ -57,7 +57,7 @@ static int h_write(uint32_t lba, const uint8_t *b, uint32_t n)
 {
 	for (uint32_t i = 0; i < n; i++, b += LK_BLOCK) {
 		if (!in_slots(lba + i)) {
-			fprintf(stderr, "VIOLATION: write to block %u outside the 32 slots\n",
+			fprintf(stderr, "VIOLATION: write to block %u outside the 64 slots\n",
 				lba + i);
 			exit(3);
 		}
@@ -99,8 +99,8 @@ int main(int argc, char **argv)
 		fflush(stdout);
 		if (st.reboot) {
 			fprintf(stderr, "sim: GPREGRET2=0x%02X, RESETREAS cleared, cold reboot -> "
-					"launcher installs slot %u\n",
-				st.reboot, st.reboot - SPRL_GPREGRET2_BOOT_SLOT);
+					"launcher installs slot %d\n",
+				st.reboot, sprl_gpregret2_slot(st.reboot));
 			return 0;
 		}
 		if (st.exit) {

@@ -91,7 +91,7 @@ class Cobs(unittest.TestCase):
         self.assertGreaterEqual(si.timeout_for(si.WRITE), 9 * 1.5 + 0.8 + 5)
         self.assertGreaterEqual(si.timeout_for(si.COMMIT, 0xCD000),
                                 (0xCD000 // 512) * 0.8 + 1.5 + 0.8)
-        self.assertGreaterEqual(si.timeout_for(si.LIST), 32 * 0.8)
+        self.assertGreaterEqual(si.timeout_for(si.LIST), 64 * 0.8)
 
 
 class Simulated(unittest.TestCase):
@@ -124,7 +124,7 @@ class Simulated(unittest.TestCase):
             link.write(b"AT\r\0ATE0\r\0")   # junk frames mid-session: answered with seq 0
             si.push(link, fake_sprl(), 3)
             self.assertEqual(si.listing(link)[3]["size"], 70001)
-            self.assertEqual(si.info(link)["slots"], 32)
+            self.assertEqual(si.info(link)["slots"], 64)
         finally:
             close()
 
@@ -142,10 +142,10 @@ class Simulated(unittest.TestCase):
         self.assertIn("slot 3: fake 1.2.3 committed", r.stdout)
         r = self.tool("ls")
         lines = r.stdout.splitlines()
-        self.assertEqual(len(lines), 32)
+        self.assertEqual(len(lines), 64)
         self.assertRegex(lines[3], r"^ 3  fake  1\.2\.3  70001 B")
         self.assertEqual([ln for i, ln in enumerate(lines) if i != 3], [f"{i:2}  -" for i in
-                                                                       range(32) if i != 3])
+                                                                       range(64) if i != 3])
         r = self.tool("boot", "--slot", "3")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("sim: GPREGRET2=0x83", r.stderr)
@@ -165,7 +165,7 @@ class Simulated(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("sha256", r.stderr)
         self.assertFalse(os.path.exists(self.state))   # simulator never started
-        self.assertNotEqual(run("--dry-run", "rm", "--slot", "32").returncode, 0)
+        self.assertNotEqual(run("--dry-run", "rm", "--slot", "64").returncode, 0)
         self.assertNotEqual(run("--sim-state", self.state, "ls").returncode, 0)
 
     def test_slot0_note_and_overwrite(self):
@@ -178,12 +178,25 @@ class Simulated(unittest.TestCase):
         self.assertRegex(self.tool("ls").stdout.splitlines()[0], r"^ 0  other  1\.2\.3  5000 B")
 
     def test_tiny_and_full_images(self):
-        for size, slot in ((0x111, 7), (sprl_pack.APP_SIZE_MAX, 31)):
+        for size, slot in ((0x111, 7), (sprl_pack.APP_SIZE_MAX, 63)):
             with open(self.sprl, "wb") as f:
                 f.write(fake_sprl(size))
             r = self.tool("push", self.sprl, "--slot", str(slot))
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertRegex(self.tool("ls").stdout.splitlines()[slot], rf"  {size} B")
+        # slot 63 is in the second BOOT_SLOT range (CONTRACTS §2a)
+        r = self.tool("boot", "--slot", "63")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("GPREGRET2 = 0xef", r.stdout)
+        self.assertIn("sim: GPREGRET2=0xEF", r.stderr)
+        self.assertIn("launcher installs slot 63", r.stderr)
+
+    def test_boot_slot_code(self):
+        """Two ranges around the chattock codes; same as sprl/abi.h."""
+        self.assertEqual([si.boot_slot_code(n) for n in (0, 31, 32, 63)], [0x80, 0x9F, 0xD0, 0xEF])
+        codes = {si.boot_slot_code(n) for n in range(si.SLOTS)}
+        self.assertEqual(len(codes), 64)
+        self.assertFalse(codes & {*range(0xA4, 0xAB), *range(0xB0, 0xB6), *range(0xC0, 0xC4)})
 
     def test_real_midi_build(self):
         """pack midi -> push slot 3 -> ls -> boot 3, if build/midi exists."""

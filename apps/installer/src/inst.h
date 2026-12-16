@@ -45,7 +45,7 @@ enum {
 	INST_E_TAG = 10,    /* COMMIT: image has no valid app tag (CONTRACTS §3a) */
 };
 
-/* Packet = 4-byte head + payload + crc32. Largest: LIST response, 32 x (1 + 256). */
+/* Packet = 4-byte head + payload + crc32. Largest: LIST response, 64 x (1 + 256). */
 #define INST_REQ_MAX  (4u + 8u + INST_MAX_DATA + 4u)
 #define INST_RESP_MAX (4u + LK_SLOTS * (1u + SPRL_IMG_HDR_SIZE) + 4u)
 #define INST_COBS_MAX(n) ((n) + (n) / 254u + 2u)
@@ -75,8 +75,8 @@ struct inst {
  */
 void inst_init(struct inst *st, const struct inst_io *io, uint32_t blocks);
 
-/* The write guard (CONTRACTS §6): only [lib_start + 1 MiB, lib_start + 33 MiB) = the 32
- * slots, never MiB 0 of the library, never below lib_start, never past the card.
+/* The write guard (CONTRACTS §6): only [lib_start, lib_start + 64 MiB) = the 64
+ * slots, never below lib_start, never past the card.
  * lib_start = cap - 64 MiB. All in 512-byte blocks.
  */
 bool inst_write_ok(uint32_t cap, uint32_t lba, uint32_t n);

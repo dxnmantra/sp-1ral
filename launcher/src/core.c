@@ -504,11 +504,20 @@ uint32_t lk_menu_start(const struct sprl_lstate *s)
 	return lk_lstate_ok(s) && s->selected_slot < LK_SLOTS ? s->selected_slot : 0;
 }
 
+uint32_t lk_breath(uint32_t ms, uint32_t lo, uint32_t hi)
+{
+	uint32_t ph = ms % LK_BREATH_MS, half = LK_BREATH_MS / 2;
+	uint32_t x = (ph < half ? ph : LK_BREATH_MS - ph) * 1024u / half; /* 0..1024 */
+	uint32_t y = (uint32_t)((uint64_t)x * x * (3u * 1024u - 2u * x) >> 20); /* smoothstep */
+
+	return hi <= lo ? lo : lo + (uint32_t)((uint64_t)(hi - lo) * y / 1024u);
+}
+
 bool lk_gpregret2_ours(uint8_t g)
 {
 	return g == SPRL_GPREGRET2_OPEN_MENU || g == SPRL_GPREGRET2_LAUNCH ||
 	       g == SPRL_GPREGRET2_REFUSED || g == SPRL_GPREGRET2_FAULT ||
-	       (g >= SPRL_GPREGRET2_BOOT_SLOT && g < SPRL_GPREGRET2_BOOT_SLOT + LK_SLOTS);
+	       sprl_gpregret2_slot(g) >= 0;
 }
 
 enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot)
@@ -536,8 +545,8 @@ enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot)
 		if (g == SPRL_GPREGRET2_OPEN_MENU) {
 			return LK_MENU;
 		}
-		if (g >= SPRL_GPREGRET2_BOOT_SLOT && g < SPRL_GPREGRET2_BOOT_SLOT + LK_SLOTS) {
-			*slot = g - SPRL_GPREGRET2_BOOT_SLOT;
+		if (sprl_gpregret2_slot(g) >= 0) {
+			*slot = (uint32_t)sprl_gpregret2_slot(g);
 			return LK_INSTALL_SLOT;
 		}
 	}

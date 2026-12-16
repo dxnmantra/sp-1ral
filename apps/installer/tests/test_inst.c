@@ -55,8 +55,8 @@ static int f_read(uint32_t lba, uint8_t *b, uint32_t n)
 
 static int f_write(uint32_t lba, const uint8_t *b, uint32_t n)
 {
-	/* independent of inst_write_ok(): slot area = library MiB 1..32 */
-	bool in = n > 0 && lba >= LIB + 2048 && lba < LIB + 33 * 2048 && n <= LIB + 33 * 2048 - lba;
+	/* independent of inst_write_ok(): slot area = library MiB 0..63 */
+	bool in = n > 0 && lba >= LIB && lba < LIB + 64 * 2048 && n <= LIB + 64 * 2048 - lba;
 
 	CHECK(in);
 	if (!in) {
@@ -151,7 +151,7 @@ static bool listed_valid(uint32_t slot)
 	uint8_t *b;
 	size_t n;
 
-	CHECK(call(INST_LIST, NULL, 0, &b, &n) == INST_OK && n == 32 * 257);
+	CHECK(call(INST_LIST, NULL, 0, &b, &n) == INST_OK && n == 64 * 257);
 	return b[slot * 257] == 1;
 }
 
@@ -229,29 +229,29 @@ static void test_cobs(void)
 
 static void test_guard(void)
 {
-	const uint32_t lo = LIB + 2048, hi = LIB + 33 * 2048;
+	const uint32_t lo = LIB, hi = LIB + 64 * 2048;
 
-	CHECK(inst_slot_lba(CAP, 0) == lo && inst_slot_lba(CAP, 31) == hi - 2048);
-	CHECK(inst_write_ok(CAP, lo, 1));
-	CHECK(inst_write_ok(CAP, lo, 33 * 2048 - 2048)); /* all 32 slots at once */
+	CHECK(hi == CAP); /* the whole library, nothing past it */
+	CHECK(inst_slot_lba(CAP, 0) == lo && inst_slot_lba(CAP, 63) == hi - 2048);
+	CHECK(inst_slot_lba(CAP, 1) == lo + 2048);
+	CHECK(inst_write_ok(CAP, lo, 1));               /* lib_start = slot 0 */
+	CHECK(inst_write_ok(CAP, lo, 64 * 2048));       /* all 64 slots at once */
 	CHECK(inst_write_ok(CAP, hi - 1, 1));
-	CHECK(!inst_write_ok(CAP, lo - 1, 1));          /* library MiB 0 */
-	CHECK(!inst_write_ok(CAP, lo - 1, 2));          /* straddles into MiB 0 */
-	CHECK(!inst_write_ok(CAP, LIB, 1));             /* lib_start */
-	CHECK(!inst_write_ok(CAP, LIB - 1, 1));         /* below the library: albums */
+	CHECK(!inst_write_ok(CAP, lo - 1, 1));          /* below the library: albums */
+	CHECK(!inst_write_ok(CAP, lo - 1, 2));          /* straddles into the library */
 	CHECK(!inst_write_ok(CAP, 0, 1));
-	CHECK(!inst_write_ok(CAP, hi, 1));              /* library MiB 33..63 */
 	CHECK(!inst_write_ok(CAP, hi - 1, 2));
-	CHECK(!inst_write_ok(CAP, CAP - 1, 1));
 	CHECK(!inst_write_ok(CAP, CAP, 1));             /* past the card */
 	CHECK(!inst_write_ok(CAP, lo, 0));
+	CHECK(!inst_write_ok(CAP, lo, 64 * 2048 + 1));
 	CHECK(!inst_write_ok(CAP, lo, 0xFFFFFFFFu));    /* wraps */
 	CHECK(!inst_write_ok(CAP, 0xFFFFFFFFu, 2));
 	CHECK(!inst_write_ok(0, 2048, 1));              /* no card */
-	CHECK(!inst_write_ok(2 * LK_LIB_BLOCKS, LK_LIB_BLOCKS + 2048, 1)); /* too small */
-	CHECK(inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS + 1 + 2048, 1));
+	CHECK(!inst_write_ok(2 * LK_LIB_BLOCKS, LK_LIB_BLOCKS, 1)); /* too small */
+	CHECK(inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS + 1, 1));
+	CHECK(!inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS, 1));
 
-	/* the driver's write window (sprl/emmc.h), set by the installer to the 32
+	/* the driver's write window (sprl/emmc.h), set by the installer to the 64
 	 * slots, agrees with inst_write_ok() everywhere near the edges
 	 */
 	const uint32_t cnt = hi - lo, pts[] = {0, 1, LIB - 1, LIB, lo - 2, lo - 1, lo, lo + 1,
@@ -296,13 +296,13 @@ static void test_protocol(void)
 
 	memcpy(&cap, b + 4, 4);
 	memcpy(&ls, b + 8, 4);
-	CHECK(cap == CAP && ls == LIB && b[12] == 32 && b[14] == 0 && b[15] == 0x10);
+	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[14] == 0 && b[15] == 0x10);
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(call(0x08, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(call(0x7F, NULL, 0, NULL, NULL) == INST_E_CMD);
-	CHECK(slot_cmd(INST_ERASE, 32) == INST_E_ARG);
+	CHECK(slot_cmd(INST_ERASE, 64) == INST_E_ARG);
 	CHECK(slot_cmd(INST_BOOT, 255) == INST_E_ARG);
 	CHECK(call(INST_ERASE, junk, 3, NULL, NULL) == INST_E_ARG);
 	CHECK(call(INST_COMMIT, junk, 4, NULL, NULL) == INST_E_ARG);
@@ -349,7 +349,9 @@ static void test_protocol(void)
 	CHECK(wr(2, MiB - 512, d, 513) == INST_E_ARG); /* past the slot */
 	CHECK(wr(2, MiB, d, 1) == INST_E_ARG);
 	CHECK(wr(2, 0xFFFFFE00u, d, 512) == INST_E_ARG);
-	CHECK(wr(32, 512, d, 512) == INST_E_ARG);
+	CHECK(wr(64, 512, d, 512) == INST_E_ARG);
+	CHECK(wr(63, MiB - 512, d, 512) == INST_OK); /* last block of the card */
+	CHECK(wr(63, MiB - 512, d, 513) == INST_E_ARG);
 	CHECK(wr(2, 512, d, INST_MAX_DATA) == INST_OK);
 
 	/* a short last block is padded with 0xFF, not with what the buffer held before */
@@ -406,7 +408,7 @@ static void test_push(void)
 	CHECK(log_lba[0] == s3 && log_lba[writes - 1] == s3);
 	w0 = writes;
 	CHECK(listed_valid(3));
-	for (uint32_t s = 0; s < 32; s++) {
+	for (uint32_t s = 0; s < 64; s++) {
 		CHECK(listed_valid(s) == (s == 3));
 	}
 
@@ -492,8 +494,12 @@ static void test_push(void)
 	CHECK(push(7, total) == INST_E_TAG && !listed_valid(7));
 	/* full-size image */
 	total = make_sprl(SPRL_APP_SIZE, 11);
-	CHECK(push(31, total) == INST_OK && listed_valid(31));
-	CHECK(slot_cmd(INST_BOOT, 31) == INST_OK && st.reboot == 0x9F);
+	CHECK(push(63, total) == INST_OK && listed_valid(63)); /* last slot, ends at the card's end */
+	CHECK(slot_cmd(INST_BOOT, 63) == INST_OK && st.reboot == 0xEF);
+	CHECK(push(32, total) == INST_OK && slot_cmd(INST_BOOT, 32) == INST_OK && st.reboot == 0xD0);
+	CHECK(push(31, total) == INST_OK && slot_cmd(INST_BOOT, 31) == INST_OK && st.reboot == 0x9F);
+	CHECK(push(0, total) == INST_OK && listed_valid(0)); /* first slot, at lib_start */
+	CHECK(slot_cmd(INST_BOOT, 0) == INST_OK && st.reboot == 0x80);
 }
 
 /* Faults in every mode at every write; the slot never shows a valid header

@@ -12,13 +12,13 @@
 #include <stdint.h>
 #include <sprl/abi.h>
 
-/* CONTRACTS §4: the library is the last 64 MiB of the eMMC user area, 32 slots of 1 MiB,
- * slot i at lib_start + (i+1) MiB (MiB 0 reserved). In 512-byte blocks:
+/* CONTRACTS §4: the library is the last 64 MiB of the eMMC user area, 64 slots of 1 MiB,
+ * slot i at lib_start + i MiB. In 512-byte blocks:
  */
 #define LK_BLOCK          512u
 #define LK_LIB_BLOCKS     (64u * 1024u * 1024u / LK_BLOCK)
 #define LK_SLOT_BLOCKS    (1024u * 1024u / LK_BLOCK)
-#define LK_SLOTS          32u
+#define LK_SLOTS          SPRL_BOOT_SLOTS /* 64, every slot has a GPREGRET2 code */
 #define LK_PAGE           4096u /* nRF52840 flash page */
 
 /* RAM the app's initial SP may point into (CONTRACTS §3). */
@@ -167,10 +167,10 @@ struct lk_inputs {
 
 enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot);
 
-/* Menu cursor, paged. sel = absolute library slot 0..31; page = sel / 8 shows on
+/* Menu cursor, paged. sel = absolute library slot 0..63; page = sel / 8 shows on
  * the 8 LEDs: in-page index 0-3 = Track1-4, 4-7 = Play1-4. Track n picks the column, Play
  * flips the row, NEXT/PREV (rocker FF/RW) move one page and keep the in-page position, so
- * NEXT then PREV comes back to the same slot. Pages wrap (31 -> NEXT -> 7, 0 -> PREV -> 24).
+ * NEXT then PREV comes back to the same slot. Pages wrap (63 -> NEXT -> 7, 0 -> PREV -> 56).
  * Empty pages are reachable like any other; whether a slot can be installed is main's
  * valid mask, not the cursor's business.
  */
@@ -183,6 +183,13 @@ uint32_t lk_menu_key(uint32_t sel, enum lk_mkey k);
  * the library, else 0 (no lstate, ADOPTED = SPRL_SLOT_UNKNOWN).
  */
 uint32_t lk_menu_start(const struct sprl_lstate *s);
+
+/* Page indicator: the LED at the page's position breathes from lo up to hi and back once
+ * per LK_BREATH_MS (smoothstep on a triangle: no kink at either end). ms = any free-running
+ * millisecond clock; lo at ms = 0 (mod period), hi at half the period.
+ */
+#define LK_BREATH_MS 2400u
+uint32_t lk_breath(uint32_t ms, uint32_t lo, uint32_t hi);
 
 /* GPREGRET2 values the launcher owns; main clears only these (other firmwares' codes
  * are theirs to read).

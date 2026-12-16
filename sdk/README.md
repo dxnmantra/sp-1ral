@@ -63,7 +63,7 @@ See `apps/template/` for a full app.
     - `CONFIG_SPRL_EMMC_WRITE` (default n): adds `sprl_emmc_write()` and
       `sprl_emmc_set_write_window()`; without it a write call is a link error. Every write
       outside the window (set once at init; none set = all refused) returns -EPERM. Only the
-      installer sets it (window = the 32 library slots). Apps must not write the image
+      installer sets it (window = the 64 library slots). Apps must not write the image
       library (CONTRACTS §4).
 - `sprl_exit()` always writes 0x5A (OPEN_MENU) to GPREGRET2, the primary handoff
   channel; the RAM block is best effort. GPREGRET itself is never written.

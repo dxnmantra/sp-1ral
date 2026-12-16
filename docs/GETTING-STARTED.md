@@ -153,14 +153,16 @@ ModemManager note in `tools/web/README.md` (udev rule in `tools/udev/`). Also un
 
 Hold **Function + Play** while powering on. The menu shows library slots on the LEDs.
 The library is on the eMMC and is **empty** on a fresh device until you push images with the
-installer (5b). The 32 slots are shown 8 at a time, in 4 pages:
+installer (5b). The 64 slots are shown 8 at a time, in 8 pages:
 
-- **Rocker FF / RW:** next / previous page. It wraps around (page 4 → 1, 1 → 4). The selected
+- **Rocker FF / RW:** next / previous page. It wraps around (page 8 → 1, 1 → 8). The selected
   LED position is kept, so FF then RW returns to the same slot.
-- **Page indicator:** when the menu opens and after each rocker press, a single Track LED
-  (Track 1-4 = page 1-4) lights at full brightness for 0.4 s. Then the slot view comes back:
-  dimmer, valid slots steady, the selected slot blinking. Nothing blinks while the page
-  number shows.
+- **Page indicator:** each page has its own LED: Track 1-4 = pages 1-4, Play 1-4 = pages 5-8.
+  When the menu opens and after each rocker press, only that LED lights, at full brightness,
+  for 0.4 s. Then the slot view comes back: dimmer, valid slots steady, the selected slot
+  blinking fast. In the slot view the page LED keeps breathing: a slow fade up to full
+  brightness and back, about 2.4 s per breath. When the page LED is also the selected slot,
+  it blinks like any selected slot instead.
 - **Track n** picks a column, **Play** switches rows (Track LEDs = first 4 slots of the page,
   Play LEDs = last 4), a short **Function** press installs and boots the selected slot.
   An empty page can still be browsed; Function does nothing on an empty slot.

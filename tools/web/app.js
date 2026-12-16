@@ -215,7 +215,7 @@
     const s = slot(), cur = slots[s];
     if (!cur) throw new Error(`slot ${s} is empty; nothing to boot`);
     if (!(await confirmDialog(`Boot slot ${s}?`,
-      `The installer reboots the SP-1 (GPREGRET2 = 0x${(S.BOOT_SLOT_CODE + s).toString(16)}). The launcher then ` +
+      `The installer reboots the SP-1 (GPREGRET2 = 0x${S.bootSlotCode(s).toString(16)}). The launcher then ` +
       `copies "${cur.name}" ${cur.version} from the eMMC into the app flash, checks its sha256 and runs it. ` +
       "This replaces the app in flash, the installer included (its copy in the library, slot 0 by convention, stays). " +
       "The USB connection drops. To come back: Track 1 + Track 4 → launcher menu → slot 0.", `Boot slot ${s}`))) return;

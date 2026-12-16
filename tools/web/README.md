@@ -1,7 +1,7 @@
 # Browser installer (`tools/web/`)
 
 A Web Serial page for the installer app (`apps/installer`, USB CDC ACM **1209:5370**,
-CONTRACTS §6): INFO, LIST of the 32 library slots, push a `.sprl` (body first, COMMIT with the
+CONTRACTS §6): INFO, LIST of the 64 library slots, push a `.sprl` (body first, COMMIT with the
 header last), erase, boot a slot, exit to the launcher menu. Same protocol and checks as
 `tools/sprl_install.py` / `sprl_pack.py inspect`, no Python needed.
 

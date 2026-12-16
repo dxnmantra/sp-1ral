@@ -21,9 +21,10 @@
     5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
     9: "slot is empty", 10: "no valid app tag",
   };
-  const SLOTS = 32, BLOCK = 512, MAX_DATA = 4096; // CONTRACTS §4 32 slots, §6 max_data 4096; sprl_install.py:38
-  const BOOT_SLOT_CODE = 0x80; // CONTRACTS §2a/§6 BOOT: GPREGRET2 = 0x80 + slot; sprl_install.py:39
-  const LIST_REC = 1 + 256;    // CONTRACTS §6 LIST: 32 × (u8 valid, 256 B header); sprl_install.py:223
+  const SLOTS = 64, BLOCK = 512, MAX_DATA = 4096; // CONTRACTS §4 64 slots, §6 max_data 4096; sprl_install.py:38
+  // CONTRACTS §2a/§6 BOOT: GPREGRET2 code of a slot (sprl/abi.h; sprl_install.py boot_slot_code)
+  const bootSlotCode = (slot) => (slot < 32 ? 0x80 + slot : 0xD0 + slot - 32);
+  const LIST_REC = 1 + 256;    // CONTRACTS §6 LIST: 64 × (u8 valid, 256 B header); sprl_install.py:223
   // CONTRACTS §6 "Device time bounds" (ms); sprl_install.py:83 WRITE_BLOCK_S, READ_BLOCK_S, MARGIN_S
   const WRITE_BLOCK_MS = 1500, READ_BLOCK_MS = 800, MARGIN_MS = 5000;
   const RESYNC_DRAIN_MS = 300; // CONTRACTS §6 Host rules "0.3 s"; sprl_install.py:108
@@ -106,7 +107,7 @@
     if (cmd === WRITE) bound = (1 + MAX_DATA / BLOCK) * WRITE_BLOCK_MS + READ_BLOCK_MS; // invalidate + 8 blocks + read-back = 14.3 s
     else if (cmd === ERASE) bound = WRITE_BLOCK_MS + READ_BLOCK_MS;                     // 2.3 s
     else if (cmd === COMMIT) bound = Math.ceil(imageSize / BLOCK) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
-    else if (cmd === LIST) bound = SLOTS * READ_BLOCK_MS;                                // 25.6 s
+    else if (cmd === LIST) bound = SLOTS * READ_BLOCK_MS;                                // 51.2 s
     else bound = READ_BLOCK_MS;                                                          // INFO, BOOT, EXIT ≤ 0.8 s
     return bound + MARGIN_MS;
   }
@@ -349,7 +350,7 @@
 
   const SPRL = {
     USB_VID, USB_PID, INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT, STATUS, SLOTS, BLOCK, MAX_DATA,
-    BOOT_SLOT_CODE, APP_ADDR, APP_SIZE_MAX, SprlError, InstallError, crc32, cobsEncode, cobsDecode,
+    bootSlotCode, APP_ADDR, APP_SIZE_MAX, SprlError, InstallError, crc32, cobsEncode, cobsDecode,
     timeoutFor, encodeRequest, slotArg, Link, info, listing, headerFields, parseSprl, push, erase,
     boot, exit, serialTransport, concat, hex,
   };

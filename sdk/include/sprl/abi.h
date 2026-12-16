@@ -45,7 +45,33 @@ extern "C" {
  */
 #define SPRL_GPREGRET2_NONE      0x00u
 #define SPRL_GPREGRET2_OPEN_MENU 0x5Au
-#define SPRL_GPREGRET2_BOOT_SLOT 0x80u /* + slot n, n = 0..31 -> 0x80..0x9F */
+/* BOOT_SLOT n in two ranges, around the chattock codes:
+ *   n = 0..31  -> 0x80 + n        (0x80..0x9F)
+ *   n = 32..63 -> 0xD0 + (n - 32) (0xD0..0xEF)
+ * Encode/decode only through the two helpers below.
+ */
+#define SPRL_GPREGRET2_BOOT_SLOT    0x80u
+#define SPRL_GPREGRET2_BOOT_SLOT_HI 0xD0u
+#define SPRL_BOOT_SLOTS             64u
+
+/* GPREGRET2 code for slot n (n < SPRL_BOOT_SLOTS) */
+static inline uint8_t sprl_gpregret2_boot_slot(uint32_t n)
+{
+	return (uint8_t)(n < 32u ? SPRL_GPREGRET2_BOOT_SLOT + n
+				 : SPRL_GPREGRET2_BOOT_SLOT_HI + (n - 32u));
+}
+
+/* Slot n of a BOOT_SLOT code, or -1 if g is not one */
+static inline int sprl_gpregret2_slot(uint8_t g)
+{
+	if (g >= SPRL_GPREGRET2_BOOT_SLOT && g < SPRL_GPREGRET2_BOOT_SLOT + 32u) {
+		return g - SPRL_GPREGRET2_BOOT_SLOT;
+	}
+	if (g >= SPRL_GPREGRET2_BOOT_SLOT_HI && g < SPRL_GPREGRET2_BOOT_SLOT_HI + 32u) {
+		return 32 + (g - SPRL_GPREGRET2_BOOT_SLOT_HI);
+	}
+	return -1;
+}
 /* Launcher-internal, never written by apps:
  *  LAUNCH  "app slot checked, jump at the next reset" (launcher/src/fastpath.S)
  *  REFUSED written by the fast path when it refuses LAUNCH; main then opens the menu

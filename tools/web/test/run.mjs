@@ -149,7 +149,7 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   const state = path.join(TMP, "card-e2e.img");
   let h = await session(state);
   const inf = await S.info(h.link);
-  assert.deepEqual(inf, { abi: 1, proto: 1, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 32, max_data: 4096, version: "0.1.0" });
+  assert.deepEqual(inf, { abi: 1, proto: 1, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, max_data: 4096, version: "0.1.0" });
   const seen = [];
   await S.push(h.link, midi, 3, (d, t) => seen.push([d, t]));
   assert.ok(seen.length > 2 && seen.every(([d], i) => i === 0 || d >= seen[i - 1][0]));
@@ -161,10 +161,12 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   assert.equal(ls[3].size, hdr.size);
   assert.equal(ls[3].sha256, hdr.sha256);
   assert.equal(ls[3].led_icon, 0x0f);
-  assert.deepEqual(ls.map((e, i) => (i === 3 ? null : e)), Array(32).fill(null));
+  assert.deepEqual(ls.map((e, i) => (i === 3 ? null : e)), Array(64).fill(null));
   await S.boot(h.link, 3);
   await h.exited;
   assert.match(h.stderr(), /GPREGRET2=0x83/);
+  // CONTRACTS §2a: two BOOT_SLOT ranges, as sprl/abi.h and sprl_install.py
+  assert.deepEqual([0, 31, 32, 63].map(S.bootSlotCode), [0x80, 0x9F, 0xD0, 0xEF]);
   assert.equal(await h.transport.read(100), null); // reboot = port gone
 
   h = await session(state); // "after the reboot": same card
@@ -215,7 +217,7 @@ test("c: half WRITE frame + AT probe before the session, junk frames mid-session
   await h.transport.write(new TextEncoder().encode("AT\r\0ATE0\r\0")); // answered with seq 0
   await S.push(link, midi, 3);
   assert.equal((await S.listing(link))[3].size, midi.length - 256);
-  assert.equal((await S.info(link)).slots, 32);
+  assert.equal((await S.info(link)).slots, 64);
   h.proc.kill();
 });
 
@@ -332,20 +334,22 @@ test("device: status strip USB id -> mode (same ids as the tools)", () => {
   assert.deepEqual(ST.usbStrip([id(0x1209, 0x5370), id(0x1209, 0x5370)]), { usb: "connected", mode: "installer" });
   assert.deepEqual(ST.usbStrip([id(0x2367, 0x1701), id(0x1209, 0x0005)]), { usb: "connected", mode: "bootloader + spike" });
 });
-test("device: launcher slot pages (32 slots, 8 a page)", () => {
+test("device: launcher slot pages (64 slots, 8 a page)", () => {
   const slots = Array(S.SLOTS).fill(null);
+  assert.equal(slots.length, 64);
   slots[0] = { name: "installer", version: "1.0.0" };
   slots[9] = { name: "midi", version: "0.2" };
   let p = ST.slotPage(slots, 0);
-  assert.equal(p.pages, 4);
+  assert.equal(p.pages, 8);
   assert.equal(p.rows.length, 8);
   assert.deepEqual(p.rows[0], { n: 0, empty: false, label: "slot 0: installer 1.0.0" });
   assert.deepEqual(p.rows[1], { n: 1, empty: true, label: "slot 1: empty" });
   p = ST.slotPage(slots, 1);
   assert.deepEqual(p.rows[1], { n: 9, empty: false, label: "slot 9: midi 0.2" });
-  assert.equal(ST.slotPage(slots, 99).page, 3); // clamped
+  assert.equal(ST.slotPage(slots, 99).page, 7); // clamped
   assert.equal(ST.slotPage(slots, -1).page, 0);
   assert.equal(ST.slotPage(slots, 3).rows.at(-1).n, 31);
+  assert.equal(ST.slotPage(slots, 7).rows.at(-1).n, 63);
   assert.deepEqual(ST.slotPage([], 0), { page: 0, pages: 1, rows: [] });
 });
 

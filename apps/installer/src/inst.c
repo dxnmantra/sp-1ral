@@ -80,7 +80,7 @@ size_t inst_cobs_decode(const uint8_t *in, size_t n, uint8_t *out)
 
 uint32_t inst_slot_lba(uint32_t cap, uint32_t slot)
 {
-	return cap - LK_LIB_BLOCKS + (slot + 1u) * LK_SLOT_BLOCKS;
+	return cap - LK_LIB_BLOCKS + slot * LK_SLOT_BLOCKS;
 }
 
 bool inst_write_ok(uint32_t cap, uint32_t lba, uint32_t n)
@@ -88,8 +88,8 @@ bool inst_write_ok(uint32_t cap, uint32_t lba, uint32_t n)
 	if (cap <= 2u * LK_LIB_BLOCKS || n == 0) {
 		return false;
 	}
-	uint32_t lo = inst_slot_lba(cap, 0);                /* lib_start + 1 MiB */
-	uint32_t hi = lo + LK_SLOTS * LK_SLOT_BLOCKS;       /* lib_start + 33 MiB */
+	uint32_t lo = inst_slot_lba(cap, 0);                /* lib_start */
+	uint32_t hi = lo + LK_SLOTS * LK_SLOT_BLOCKS;       /* lib_start + 64 MiB = cap */
 
 	return hi <= cap && lba >= lo && lba < hi && n <= hi - lba;
 }
@@ -296,7 +296,7 @@ static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, ui
 		}
 		err = slot_header(st, slot);
 		if (!err) {
-			st->reboot = (uint8_t)(SPRL_GPREGRET2_BOOT_SLOT + slot); /* CONTRACTS §2a */
+			st->reboot = sprl_gpregret2_boot_slot(slot); /* CONTRACTS §2a */
 		}
 		return err;
 	}

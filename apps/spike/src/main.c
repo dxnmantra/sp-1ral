@@ -46,7 +46,7 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_WDT_TIMER_FEED), "wdtreset must own the fee
 BUILD_ASSERT(!IS_ENABLED(CONFIG_INIT_ARCH_HW_AT_BOOT));
 
 /* GPREGRET2 codes, spike only: 0xC0-0xC3 collide with nothing in CONTRACTS §2a (0x00,
- * 0x5A-0x5D, 0x80-0x9F) nor the other firmwares' 0x3F 0x41 0x49 0x4D 0x53 0x6D 0xA4-0xAA
+ * 0x5A-0x5D, BOOT_SLOT 0x80-0x9F and 0xD0-0xEF, sprl_gpregret2_slot() in sprl/abi.h) nor the other firmwares' 0x3F 0x41 0x49 0x4D 0x53 0x6D 0xA4-0xAA
  * 0xB0-0xB5 (CONTRACTS §2a). Cleared at boot (only these) after T0 read them.
  */
 #define GPR2_FILLED 0xC0 /* ramfill done, no spike reset command yet */

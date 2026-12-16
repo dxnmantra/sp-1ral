@@ -18,8 +18,8 @@
 #include <sprl/sprl.h>
 
 #define LIB_START 7602176u                 /* SEC_COUNT 7,733,248 - 64 MiB */
-#define WIN_FIRST (LIB_START + 2048u)      /* slot 0: lib_start + 1 MiB */
-#define WIN_COUNT (32u * 2048u)            /* 32 slots of 1 MiB */
+#define WIN_FIRST LIB_START                /* slot 0: lib_start */
+#define WIN_COUNT (64u * 2048u)            /* 64 slots of 1 MiB, to the card's end */
 
 /* -testargs word: argument matching `a` (exact, or "a=..." when a ends in '='), or NULL */
 static const char *arg(const char *a)

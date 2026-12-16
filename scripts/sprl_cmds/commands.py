@@ -241,7 +241,7 @@ class Install(_Cmd):
     def args(self, p):
         p.add_argument("target", help="app dir or .sprl file")
         p.add_argument("--yes", action="store_true", help="really write to the device")
-        p.add_argument("--slot", type=int, default=1, choices=range(32), metavar="0..31")
+        p.add_argument("--slot", type=int, default=1, choices=range(64), metavar="0..63")
         p.add_argument("--port", help="serial device (default: find the installer by USB id)")
         p.add_argument("--version", default="0.1")
         p.add_argument("--icon", default="0b00010001", help="LED icon bitmask (sprl_pack.py)")

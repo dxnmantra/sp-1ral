@@ -133,7 +133,7 @@ static FUNC_NORETURN void boot_slot(uint8_t code)
 	sprl_emmc_off();
 	(void)sprl_handoff_read(&h); /* RAM block too, best effort */
 	h.request = SPRL_REQ_BOOT_SLOT;
-	h.request_arg = code - SPRL_GPREGRET2_BOOT_SLOT;
+	h.request_arg = (uint32_t)sprl_gpregret2_slot(code); /* inst.c only sets valid codes */
 	sprl_handoff_write(&h);
 	sprl_gpregret2_set(code);
 	nrf_power_resetreas_clear(NRF_POWER, UINT32_MAX); /* the launcher needs SREQ only */
@@ -143,7 +143,7 @@ static FUNC_NORETURN void boot_slot(uint8_t code)
 int main(void)
 {
 	uint32_t blocks = 0;
-	/* The driver refuses every write outside the 32 slots, behind inst.c's guard. */
+	/* The driver refuses every write outside the 64 slots, behind inst.c's guard. */
 	bool card = sprl_emmc_init(&blocks) == 0 && blocks > 2u * LK_LIB_BLOCKS &&
 		    sprl_emmc_set_write_window(inst_slot_lba(blocks, 0),
 					       LK_SLOTS * LK_SLOT_BLOCKS) == 0;

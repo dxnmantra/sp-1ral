@@ -66,11 +66,17 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
  */
 #define RELEASE_MS    10000
 #define CHARGE_BLIP_MS 300
-/* Page indicator: on menu entry and after each rocker FF/RW, for this long only
- * Track LED page+1 is lit, at full brightness, nothing blinks. The slot view uses 1/8
- * brightness and always blinks the cursor, so the two can't be mistaken for each other.
+/* Page indicator, 8 pages: page p's LED = the LED of in-page slot p (pages 1-4 = Track1-4,
+ * 5-8 = Play1-4).
+ * - Flash: on menu entry and after each rocker FF/RW, for PAGE_FLASH_MS only the page LED
+ *   is lit, at full brightness, nothing blinks.
+ * - Breath: in the slot view the page LED fades slowly from its slot level (off or 1/8)
+ *   to full and back (core.c lk_breath, LK_BREATH_MS), unless it is the cursor: the cursor
+ *   blink wins. Steady 1/8 = valid slot, fast 1/8 blink = cursor, slow fade = page.
  */
 #define PAGE_FLASH_MS 400
+#define BLINK_MS      250 /* cursor on/off */
+#define FRAME_MS      25  /* menu LED update + WDT feed period, smooth enough for the fade */
 
 static const struct device *const flash = DEVICE_DT_GET(DT_CHOSEN(zephyr_flash_controller));
 static const struct gpio_dt_spec fn_btn = GPIO_DT_SPEC_GET(DT_NODELABEL(button_fnc), gpios);
@@ -171,7 +177,7 @@ static int lib_ready(void)
 
 static uint32_t slot_lba(uint32_t slot)
 {
-	return emmc_blocks - LK_LIB_BLOCKS + (slot + 1) * LK_SLOT_BLOCKS;
+	return emmc_blocks - LK_LIB_BLOCKS + slot * LK_SLOT_BLOCKS;
 }
 
 static bool slot_valid(uint32_t slot)
@@ -255,10 +261,25 @@ static void leds_show(uint8_t on_mask, uint32_t sel, bool blink_on)
 	}
 }
 
-static void leds_page(uint32_t page) /* Track LED page+1, full brightness */
+static void leds_page(uint32_t page) /* page LED only, full brightness */
 {
 	for (uint32_t i = 0; i < 8; i++) {
 		(void)pwm_set_pulse_dt(&leds[i], i == page ? leds[i].period : 0);
+	}
+}
+
+/* Slot view: valid = steady 1/8, cursor sel blinks, page LED breathes (cursor wins). */
+static void leds_menu(uint8_t on_mask, uint32_t sel, uint32_t page, uint32_t ms)
+{
+	for (uint32_t i = 0; i < 8; i++) {
+		uint32_t dim = leds[i].period / 8, lvl = (on_mask & BIT(i)) ? dim : 0;
+
+		if (i == sel) {
+			lvl = (ms / BLINK_MS) % 2 == 0 ? dim : 0;
+		} else if (i == page) {
+			lvl = lk_breath(ms, lvl, leds[i].period);
+		}
+		(void)pwm_set_pulse_dt(&leds[i], lvl);
 	}
 }
 
@@ -267,8 +288,8 @@ static void leds_page(uint32_t page) /* Track LED page+1, full brightness */
  */
 static FUNC_NORETURN void menu(bool app_ok, bool safe)
 {
-	uint32_t valid = 0; /* bit i = library slot i has a good header */
-	/* All 32 slots, 8 per page; rocker FF/RW pages (core.c lk_menu_key). */
+	uint64_t valid = 0; /* bit i = library slot i has a good header */
+	/* All 64 slots, 8 per page (8 pages); rocker FF/RW pages (core.c lk_menu_key). */
 	uint32_t sel = lk_menu_start(LSTATE);
 	int64_t last, fn_down = -1, page_until;
 	struct key k;
@@ -276,24 +297,25 @@ static FUNC_NORETURN void menu(bool app_ok, bool safe)
 	leds_show(0xFF, 0xFF, false); /* all on = reading the library */
 	for (uint32_t i = 0; i < LK_SLOTS; i++) {
 		if (slot_valid(i)) {
-			valid |= BIT(i);
+			valid |= BIT64(i);
 		}
 		sprl_wdt_feed();
 	}
 
 	last = k_uptime_get();
 	page_until = last + PAGE_FLASH_MS; /* show the starting page */
-	for (int t = 0;; t++) {
+	for (;;) {
 		uint32_t page = sel / LK_PAGE_SLOTS;
+		int64_t now = k_uptime_get();
 
 		sprl_wdt_feed();
-		if (k_uptime_get() < page_until) {
+		if (now < page_until) {
 			leds_page(page);
 		} else {
-			leds_show((uint8_t)(valid >> (page * LK_PAGE_SLOTS)), sel % LK_PAGE_SLOTS,
-				  (t / 5) % 2 == 0); /* 250 ms on/off */
+			leds_menu((uint8_t)(valid >> (page * LK_PAGE_SLOTS)), sel % LK_PAGE_SLOTS,
+				  page, (uint32_t)now);
 		}
-		if (k_msgq_get(&keys, &k, K_MSEC(50)) == 0) {
+		if (k_msgq_get(&keys, &k, K_MSEC(FRAME_MS)) == 0) {
 			last = k_uptime_get();
 			if (k.code == INPUT_KEY_POWER && k.value && atomic_test_bit(&held, 4)) {
 				/* Play held through the 3 s Function press = boot the
@@ -323,13 +345,13 @@ static FUNC_NORETURN void menu(bool app_ok, bool safe)
 				fn_down = k_uptime_get();
 			} else if (k.code == INPUT_KEY_MENU && fn_down >= 0) {
 				/* release of a press seen in the menu (not the power-on press) */
-				if (k_uptime_get() - fn_down < CONFIRM_MS && (valid & BIT(sel))) {
+				if (k_uptime_get() - fn_down < CONFIRM_MS && (valid & BIT64(sel))) {
 					/* steady = installing */
 					leds_show(BIT(sel % LK_PAGE_SLOTS), 0xFF, false);
 					if (install(sel) == 0) {
 						launch();
 					}
-					valid &= ~BIT(sel); /* failed: show it as not bootable */
+					valid &= ~BIT64(sel); /* failed: show it as not bootable */
 					app_ok = lk_app_ok(LSTATE, APP, sprl_wdt_feed);
 					k_msgq_purge(&keys); /* drop presses made while copying */
 					last = k_uptime_get();

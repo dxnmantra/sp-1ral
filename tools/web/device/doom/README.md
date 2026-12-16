@@ -1,7 +1,8 @@
 # doom (studio console)
 
-Type `doom` in the device page's console. It starts in the first level (medium skill). Arrows move, ctrl fires, space opens doors, shift runs,
-alt strafes, esc is the game's menu (hold esc to leave fullscreen), ctrl+c leaves. The game runs in the studio, not on the SP-1.
+Type `doom` (drawn as text) or `doompx` (drawn as pixels) in the device page's console. It starts in
+the first level (medium skill). W/S or up/down walk, A/D or left/right turn, Q/E strafe, ctrl fires,
+space opens doors, shift runs, esc is the game's menu (hold esc to leave fullscreen), ctrl+c leaves. The game runs in the studio, not on the SP-1.
 
 This folder is an exception to the repository's license:
 

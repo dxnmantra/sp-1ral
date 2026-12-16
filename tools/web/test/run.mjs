@@ -607,6 +607,11 @@ test("device: log entry matches apps/spike/LOG-TEMPLATE.md", () => {
   assert.equal(DT.doomKey("ArrowUp"), 0xad);
   assert.equal(DT.doomKey("Y"), "y".charCodeAt(0));
   assert.equal(DT.doomKey("F5"), 0);
+  assert.equal(DT.doomKey("w"), 0xad); // wasd = the arrows
+  assert.equal(DT.doomKey("W"), 0xad); // shift (run) held
+  assert.equal(DT.doomKey("q"), 0xa0);
+  const img = { data: new Uint8ClampedArray(8) };
+  assert.deepEqual([...DT.framePixels(new Uint32Array([0x00112233, 0x00ffffff]), img).data], [0x11, 0x22, 0x33, 255, 255, 255, 255, 255]);
   const px = new Uint32Array(320 * 200).fill(0xffffff);
   const html = DT.frameHtml(px, 320, 200);
   const rows = html.replace(/<[^>]+>/g, "").split("\n").filter(Boolean);

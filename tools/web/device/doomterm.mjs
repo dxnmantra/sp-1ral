@@ -1,15 +1,20 @@
 // `doom` in the console: the doomgeneric engine (doom/, GPL-2.0) with Freedoom's data (BSD),
-// drawn as colored text into the console. Keys: arrows move, ctrl fires, space opens, shift runs,
-// alt strafes, esc is the game's menu, ctrl+c leaves.
+// drawn into the console as colored text (`doom`) or as pixels (`doompx`). Keys: w/s or up/down walk,
+// a/d or left/right turn, q/e strafe, ctrl fires, space opens, shift runs, esc is the game's menu,
+// ctrl+c leaves.
 export const COLS = 160, ROWS = 54; // 320x200 at 2 x 3.7 pixels per character
 const RAMP = " ░▒▓█";
-const HINT = '<span class="ansi-0">arrows move · ctrl fire · space open · shift run · alt strafe · 1-7 weapon · '
-  + 'tab map · esc menu · ctrl+c quit</span>'; // shade blocks: reads as a picture, not as letters
+const HINT = '<span class="ansi-0">w/s walk · a/d turn · q/e strafe · ctrl fire · space open · shift run · '
+  + '1-7 weapon · tab map · esc menu · ctrl+c quit</span>'; // shade blocks: reads as a picture, not as letters
 
 // Browser key -> doom key (doom/doomkeys.h in doomgeneric).
 const KEYS = { ArrowUp: 0xad, ArrowDown: 0xaf, ArrowLeft: 0xac, ArrowRight: 0xae, Control: 0xa3, " ": 0xa2,
-  Shift: 0x80 + 0x36, Alt: 0x80 + 0x38, Escape: 27, Enter: 13, Tab: 9, Backspace: 0x7f, ",": 0xa0, ".": 0xa1 };
-export const doomKey = (k) => KEYS[k] ?? (k.length === 1 && /[a-z0-9\-=]/i.test(k) ? k.toLowerCase().charCodeAt(0) : 0);
+  Shift: 0x80 + 0x36, Alt: 0x80 + 0x38, Escape: 27, Enter: 13, Tab: 9, Backspace: 0x7f, ",": 0xa0, ".": 0xa1,
+  w: 0xad, s: 0xaf, a: 0xac, d: 0xae, q: 0xa0, e: 0xa1 }; // wasd + q/e strafe, for keyboards without arrows
+export const doomKey = (k) => {
+  const l = k.length === 1 ? k.toLowerCase() : k; // shift (run) turns w into W
+  return KEYS[l] ?? (l.length === 1 && /[a-z0-9\-=]/.test(l) ? l.charCodeAt(0) : 0);
+};
 
 /** One frame (0x00RRGGBB, w x h) -> HTML: a ramp character per cell, colored by its average. */
 export function frameHtml(px, w, h, cols = COLS, rows = ROWS) {
@@ -39,13 +44,23 @@ export function frameHtml(px, w, h, cols = COLS, rows = ROWS) {
   return out;
 }
 
-/** Start the game in `el`. -> { key(e, down), stop() }; onExit(msg) once it ends. */
-export async function startDoom(el, onExit) {
+/** One frame (0x00RRGGBB) into an RGBA ImageData of the same size. */
+export function framePixels(px, img) {
+  const d = img.data;
+  for (let i = 0, j = 0; i < px.length; i++, j += 4) {
+    const p = px[i];
+    d[j] = (p >> 16) & 255; d[j + 1] = (p >> 8) & 255; d[j + 2] = p & 255; d[j + 3] = 255;
+  }
+  return img;
+}
+
+/** Start the game in `el` (pixels: a canvas, else text). -> { key(e, down), stop() }; onExit(msg) once it ends. */
+export async function startDoom(el, onExit, { pixels = false } = {}) {
   const base = new URL("./doom/", import.meta.url);
   const wad = await fetch(new URL("freedoom1.wad", base)).then((r) => (r.ok ? r.arrayBuffer() : null), () => null);
   if (!wad) throw new Error("no game data: put freedoom1.wad in tools/web/device/doom/ (freedoom.github.io)");
   const { default: createDoom } = await import(new URL("doom.mjs", base).href);
-  let raf = 0, done = false, M;
+  let raf = 0, done = false, M, ctx, img;
   const stop = (msg = "doom: bye.") => {
     if (done) return;
     done = true;
@@ -55,7 +70,18 @@ export async function startDoom(el, onExit) {
   M = await createDoom({
     locateFile: (f) => new URL(f, base).href,
     print: () => {}, printErr: () => {},
-    onFrame: (ptr, w, h) => { el.innerHTML = frameHtml(M.HEAPU32.subarray(ptr >> 2, (ptr >> 2) + w * h), w, h) + HINT; },
+    onFrame: (ptr, w, h) => {
+      const px = M.HEAPU32.subarray(ptr >> 2, (ptr >> 2) + w * h);
+      if (!pixels) return void (el.innerHTML = frameHtml(px, w, h) + HINT);
+      if (!ctx) {
+        const cv = Object.assign(document.createElement("canvas"), { width: w, height: h, className: "doom-px" });
+        el.replaceChildren(cv, "\n");
+        el.insertAdjacentHTML("beforeend", HINT);
+        ctx = cv.getContext("2d");
+        img = ctx.createImageData(w, h);
+      }
+      ctx.putImageData(framePixels(px, img), 0, 0);
+    },
     onExit: () => stop(),
     quit: () => stop(),
   });

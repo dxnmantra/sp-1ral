@@ -300,9 +300,9 @@ function startMoo() {
   con.scrollTop = con.scrollHeight;
   moo = { held, stop };
 }
-/** `doom`: the game takes over the console until it ends (ctrl+c, or quit from its menu). */
+/** `doom` / `doompx`: the game takes over the console until it ends (ctrl+c, or quit from its menu). */
 let doom = null;
-async function runDoom() {
+async function runDoom(opts) {
   const el = document.createElement("span");
   $("k-line").before(el);
   con.classList.add("doom");
@@ -329,7 +329,7 @@ async function runDoom() {
     $("k-line").focus();
   };
   try {
-    doom = await startDoom(el, end);
+    doom = await startDoom(el, end, opts);
   } catch (e) {
     end(`doom: ${e.message}`);
   }
@@ -337,7 +337,11 @@ async function runDoom() {
 async function sendLine() {
   const line = $("k-line").value;
   if (line.trim().toLowerCase() === "moo") { $("k-line").value = ""; hist.push(line); hi = hist.length; return startMoo(); }
-  if (line.trim().toLowerCase() === "doom") { $("k-line").value = ""; hist.push(line); hi = hist.length; return runDoom(); }
+  const cmd = line.trim().toLowerCase();
+  if (cmd === "doom" || cmd === "doompx") {
+    $("k-line").value = ""; hist.push(line); hi = hist.length;
+    return runDoom({ pixels: cmd === "doompx" });
+  }
   if (!kt) return status(kst, "Not connected.", true);
   $("k-line").value = "";
   if (line.trim() && hist[hist.length - 1] !== line) hist.push(line);

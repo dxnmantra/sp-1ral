@@ -36,7 +36,7 @@ async function openPort(usb, baudRate, reuse) {
   return port;
 }
 
-const confirmDialog = (title, text, ok) => new Promise((resolve) => {
+export const confirmDialog = (title, text, ok) => new Promise((resolve) => {
   const d = $("confirm");
   $("confirm-title").textContent = title;
   $("confirm-text").textContent = text;

@@ -120,7 +120,9 @@ the menu).
 
 ## 5b. Fill the library with the installer
 
-With the installer running (`pyserial` needed: `uv pip install pyserial`):
+In the studio (`sprl studio`), device page, **launcher slots**: with the installer running, click
+**connect installer…**, pick a slot, then **install .sprl…** (and **start** to run it). The same
+from a terminal (`pyserial` needed: `uv pip install pyserial`):
 
 ```sh
 sp-1ral/tools/sprl_pack.py pack build/installer/zephyr/zephyr.bin -o installer.sprl \

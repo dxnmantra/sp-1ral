@@ -42,6 +42,11 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
       <button id="lib-next" type="button" aria-label="next page">&rsaquo;</button></div>
     <div class="row"><button id="lib-connect" type="button">connect installer…</button>
       <button id="lib-refresh" type="button" disabled>refresh</button></div>
+    <div class="row"><button id="lib-push" type="button" disabled>install .sprl…</button>
+      <button id="lib-boot" type="button" disabled>start</button>
+      <button id="lib-erase" type="button" disabled>erase</button>
+      <input id="lib-file" type="file" accept=".sprl" hidden></div>
+    <progress id="lib-progress" max="1" value="0" hidden aria-label="install progress"></progress>
     <div id="lib-status" class="status" role="status" aria-live="polite">Run the installer (launcher menu → slot 0), then connect (1209:5370).</div>
   </section>
 </div>

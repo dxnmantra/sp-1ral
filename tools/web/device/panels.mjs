@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Device page studio panels: the USB status strip, device information (INFO) and the launcher
-// slot list (LIST). Read-only: the installer protocol is ../sprl.js (window.SPRL, loaded first),
-// as the installer page (tools/web/index.html, app.js) uses it; pushing, erasing and booting a
-// slot stay on that page. Opens only the installer's USB id, 1209:5370.
+// slot list (LIST), and install / start / erase on the selected slot. The installer protocol is
+// ../sprl.js (window.SPRL, loaded first), as the installer page (tools/web/index.html, app.js) uses
+// it. Opens only the installer's USB id, 1209:5370.
 import { usbMode, usbStrip, slotPage } from "./studio.mjs";
+import { confirmDialog } from "./page.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -34,6 +35,11 @@ function say(msg, error = false) {
 function controls() {
   $("lib-connect").disabled = busy || !!port || !("serial" in navigator);
   $("lib-refresh").disabled = busy || !link;
+  const none = busy || !link || sel === null;
+  $("lib-push").disabled = none;
+  $("lib-boot").disabled = none || !slots[sel];
+  $("lib-erase").disabled = none || !slots[sel];
+  $("lib-push").textContent = sel === null ? "install .sprl…" : `install .sprl into slot ${sel}…`;
   const p = slotPage(slots, page);
   $("lib-prev").disabled = p.page === 0;
   $("lib-next").disabled = p.page === p.pages - 1;
@@ -125,6 +131,52 @@ $("lib-connect").addEventListener("click", () => run(async () => {
   await loadList();
 }));
 $("lib-refresh").addEventListener("click", () => run(loadList));
+
+// ---- install / start / erase (same flow and wording as app.js) -----------------------------------
+$("lib-push").addEventListener("click", () => $("lib-file").click());
+$("lib-file").addEventListener("change", () => run(async () => {
+  const f = $("lib-file").files[0], s = sel;
+  $("lib-file").value = "";
+  if (!f || s === null) return;
+  const blob = new Uint8Array(await f.arrayBuffer());
+  const h = await S.parseSprl(blob); // same checks as sprl_pack.py inspect, before anything is sent
+  const cur = slots[s];
+  if (!(await confirmDialog(`install ${h.name} into slot ${s}?`,
+    (cur ? `Slot ${s} holds "${cur.name}" ${cur.version}; it is invalid from the first write until this install completes. `
+      : "") + "This writes the SP-1's eMMC library (the last 64 MiB, away from the stock albums). An interrupted " +
+      "install leaves the slot empty, never half-written.", `install into slot ${s}`))) return say("Canceled. Nothing was sent.");
+  const note = s === 0 && !h.name.toLowerCase().includes("installer") ? " Note: slot 0 holds the installer by convention." : "";
+  const bar = $("lib-progress");
+  bar.hidden = false; bar.value = 0;
+  say(`Installing ${h.name} into slot ${s}…${note}`);
+  try {
+    await S.push(link, blob, s, (done, total) => { bar.max = total; bar.value = done; });
+  } catch (e) {
+    throw new Error(e.wrote ? `${e.message}. Install interrupted: slot ${s} is empty until it is installed again.` : e.message);
+  } finally {
+    bar.hidden = true;
+  }
+  await loadList();
+  say(`Slot ${s}: ${h.name} ${h.version} installed.${note}`);
+}));
+$("lib-boot").addEventListener("click", () => run(async () => {
+  const s = sel, cur = slots[s];
+  if (!(await confirmDialog(`start slot ${s}?`,
+    `The SP-1 restarts into the launcher, which copies "${cur.name}" ${cur.version} into the app flash, checks it and ` +
+    "runs it. That replaces the installer in flash (its copy in slot 0 stays). The connection drops; to come back: " +
+    "Track 1 + Track 4 → launcher menu → slot 0.", `start slot ${s}`))) return;
+  await S.boot(link, s);
+  await drop();
+  say(`Slot ${s}: restarting into ${cur.name}. Disconnected.`);
+}));
+$("lib-erase").addEventListener("click", () => run(async () => {
+  const s = sel, cur = slots[s];
+  if (!(await confirmDialog(`erase slot ${s}?`,
+    `"${cur.name}" ${cur.version} is removed from the library; install the .sprl again to get it back.`, `erase slot ${s}`))) return;
+  await S.erase(link, s);
+  await loadList();
+  say(`Slot ${s} erased.`);
+}));
 $("lib-prev").addEventListener("click", () => { page--; renderSlots(); });
 $("lib-next").addEventListener("click", () => { page++; renderSlots(); });
 if ("serial" in navigator) {

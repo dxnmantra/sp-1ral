@@ -5,6 +5,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <errno.h>
 #include <zephyr/kernel.h>
 #include <zephyr/init.h>
 #include <zephyr/fatal.h>
@@ -20,13 +21,24 @@
 LOG_MODULE_REGISTER(sprl, CONFIG_SPRL_LOG_LEVEL);
 
 /* TE bootloader leaves a ~5 s WDT running [guide: wiki.html § Compiling for the
- * bootloader: the bootloader starts the WDT, an unfed app resets after 5 s; sp1-midi subsys/system/Watchdog.cpp]. Feed well inside it.
- * CONFIG_SPRL_WDT_TIMER_FEED (default y) feeds from a timer ISR, which only catches
- * IRQ-level hangs; n = the app feeds from its threads (Kconfig help has the trade-off).
- * The kit never starts the WDT (research Q7.5 suggests it; not done: a WDT we start
- * can't be stopped, and nothing has run on hardware yet).
+ * bootloader: the bootloader starts the WDT, an unfed app resets after 5 s; sp1-midi subsys/system/Watchdog.cpp].
+ * The kit's timer ISR is its only feeder (plus one feed at boot), and it feeds only while
+ * the device can still be recovered (wdt_starved() below), like sp1-midi's per-channel
+ * deadlines and CircuitPython's main-loop feed. The kit never starts the WDT (research
+ * Q7.5 suggests it; not done: a WDT we start can't be stopped).
  */
-#define WDT_FEED_MS          1000
+#define WDT_TICK_MS          500
+/* The kit's heartbeat (system workqueue -> input path) must be this fresh. */
+#define LIVE_MS              2000
+/* sprl_wdt_feed() deadline with CONFIG_SPRL_WDT_APP_FEED ("at least every ~4 s"). */
+#define APP_FEED_MS          4000
+/* A kit gesture overrides late app channels for at most this long (a stuck key can't). */
+#define GESTURE_FEED_MAX_MS  10000
+/* Dead-man: Function (P0.27) held this long = stop feeding for good (audit F2). */
+#define DEADMAN_MS           8000
+/* End sequence budget past CONFIG_SPRL_HOOK_MAX_MS (driver calls, LEDs, reboot). */
+#define END_REST_MS          1000
+#define WDT_CHANNELS         4 /* [0] = the app's sprl_wdt_feed() */
 /* Track1+Track4: hold [guide: looper.html § Robustness: the looper
  * recovers on a Track 1 + Track 4 hold of about 1.2 s], then wait for
  * release, because the TE bootloader enters DFU if 1+4 are held at reset [research S2].
@@ -50,53 +62,141 @@ uint32_t sprl_reset_reason(void)
 	return reset_reason;
 }
 
-/* ---- watchdog ---- */
+/* ---- watchdog ----
+ * Times are 32-bit ms uptime in atomics, so the ISR never sees a torn value.
+ */
+static atomic_t live_at;   /* last kit heartbeat seen on the input path */
+static atomic_t end_by;    /* 0, or when the exit/poweroff sequence stops being fed */
+static atomic_t gestures;  /* G_* bits */
+static atomic_t g_since;   /* when the current gesture started */
+static atomic_t nch = ATOMIC_INIT(1);
+static struct {
+	const char *name;
+	atomic_t deadline; /* ms, 0 = unused */
+	atomic_t fed;
+} ch[WDT_CHANNELS] = {{.name = "app (sprl_wdt_feed)"}};
+
+#define G_EXIT BIT(0)
+#define G_FN   BIT(1)
+
+static bool late(uint32_t now, const atomic_t *at, uint32_t ms)
+{
+	return now - (uint32_t)atomic_get(at) >= ms;
+}
+
+int sprl_wdt_channel_add(const char *name, uint32_t deadline_ms)
+{
+	atomic_val_t id;
+
+	if (deadline_ms == 0) {
+		return -EINVAL;
+	}
+	id = atomic_inc(&nch);
+	if (id >= WDT_CHANNELS) {
+		return -ENOMEM;
+	}
+	ch[id].name = name;
+	atomic_set(&ch[id].fed, (atomic_val_t)k_uptime_get_32());
+	atomic_set(&ch[id].deadline, (atomic_val_t)deadline_ms);
+	return (int)id;
+}
+
+void sprl_wdt_channel_feed(int id)
+{
+	if (id >= 0 && id < WDT_CHANNELS) {
+		atomic_set(&ch[id].fed, (atomic_val_t)k_uptime_get_32());
+	}
+}
 
 void sprl_wdt_feed(void)
 {
-	z_sprl_hw_wdt_feed();
+	sprl_wdt_channel_feed(0);
 }
 
-/* While an exit/poweroff hook runs, the timer feeds only until hook_end (32-bit ms
- * uptime, atomics so the ISR never sees a torn value).
+/* Dead-man (ISR state only): Function held DEADMAN_MS -> latched, never fed again. Works
+ * when every thread is stuck; under irq_lock the ISR doesn't run, but then nothing feeds.
  */
-static atomic_t hook_on;
-static atomic_t hook_end;
+static bool deadman(uint32_t now)
+{
+	static bool dead, was_down;
+	static uint32_t since;
+
+	if (!dead) {
+		bool down = z_sprl_hw_fn_down();
+
+		if (down && !was_down) {
+			since = now;
+		}
+		was_down = down;
+		dead = down && now - since >= DEADMAN_MS;
+	}
+	return dead;
+}
+
+/* Why the timer must not feed now, or NULL. */
+static const char *wdt_starved(uint32_t now)
+{
+	if (deadman(now)) {
+		return "function held";
+	}
+	if (atomic_get(&end_by)) { /* exit/poweroff: one deadline, nothing else */
+		return (int32_t)(now - (uint32_t)atomic_get(&end_by)) < 0 ? NULL
+									   : "exit/power-off too slow";
+	}
+	if (late(now, &live_at, LIVE_MS)) {
+		return "system workqueue or input thread stuck";
+	}
+	if (atomic_get(&gestures) && !late(now, &g_since, GESTURE_FEED_MAX_MS)) {
+		return NULL; /* a kit gesture finishes before a reset can catch Track1+4 held */
+	}
+	for (atomic_val_t i = 0; i < MIN(atomic_get(&nch), WDT_CHANNELS); i++) {
+		uint32_t d = (uint32_t)atomic_get(&ch[i].deadline);
+
+		if (d && late(now, &ch[i].fed, d)) {
+			return ch[i].name;
+		}
+	}
+	return NULL;
+}
 
 static void wdt_timer_fn(struct k_timer *t)
 {
-	ARG_UNUSED(t);
-	if (!atomic_get(&hook_on) ||
-	    (int32_t)(k_uptime_get_32() - (uint32_t)atomic_get(&hook_end)) < 0) {
-		sprl_wdt_feed();
-	}
-}
+	static const char *was;
+	const char *why = wdt_starved(k_uptime_get_32());
 
+	ARG_UNUSED(t);
+	if (!why) {
+		z_sprl_hw_wdt_feed();
+	} else if (why != was) {
+		LOG_ERR("wdt not fed: %s", why);
+	}
+	was = why;
+}
 static K_TIMER_DEFINE(wdt_timer, wdt_timer_fn, NULL);
 
-/* Thread-fed builds (SPRL_WDT_TIMER_FEED=n): a stuck app stops feeding, and a WDT reset
- * with Track1+4 held puts the TE bootloader into DFU. So the timer feeds
- * while a kit gesture is in progress, and only then: exit combo held (armed after
- * SPRL_EXIT_HOLD_MS) or armed (canceled after EXIT_RELEASE_MAX_MS), Function held (POWER
- * after 3 s, then sprl_poweroff() feeds its own bounded wait). Gesture over = feeding stops.
+/* Heartbeat: a system workqueue item reports an input event; the kit's input callback
+ * (input thread, or this item under INPUT_MODE_SYNCHRONOUS) notes it in live_at.
  */
-#define G_EXIT BIT(0)
-#define G_FN   BIT(1)
-static atomic_t gestures;
+#define HEARTBEAT_EV INPUT_EV_VENDOR_START
+static void heartbeat_fn(struct k_work *w);
+static K_WORK_DELAYABLE_DEFINE(heartbeat, heartbeat_fn);
 
+static void heartbeat_fn(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	(void)input_report(NULL, HEARTBEAT_EV, 0, 0, true, K_NO_WAIT);
+	k_work_schedule(&heartbeat, K_MSEC(WDT_TICK_MS));
+}
+
+/* Exit combo held or armed, Function held: feed past late app channels (a WDT reset with
+ * Track1+4 held enters DFU), for at most GESTURE_FEED_MAX_MS per gesture.
+ */
 static __maybe_unused void gesture_feed(atomic_val_t g, bool on)
 {
-	atomic_val_t old;
+	atomic_val_t old = on ? atomic_or(&gestures, g) : atomic_and(&gestures, ~g);
 
-	if (IS_ENABLED(CONFIG_SPRL_WDT_TIMER_FEED)) {
-		return; /* the timer feeds anyway */
-	}
-	old = on ? atomic_or(&gestures, g) : atomic_and(&gestures, ~g);
 	if (on && !old) {
-		sprl_wdt_feed();
-		k_timer_start(&wdt_timer, K_MSEC(WDT_FEED_MS), K_MSEC(WDT_FEED_MS));
-	} else if (!on && old == g) {
-		k_timer_stop(&wdt_timer);
+		atomic_set(&g_since, (atomic_val_t)k_uptime_get_32());
 	}
 }
 
@@ -108,29 +208,28 @@ __weak void sprl_on_poweroff(void)
 {
 }
 
-/* Run an app hook with a bounded WDT window (CONFIG_SPRL_HOOK_MAX_MS). Only ever on the
- * kit's end thread (z_sprl_end_thread() below); a nested sprl_exit()/sprl_poweroff()
+/* Run an app hook. Only ever on the kit's end thread (z_sprl_end_thread() below), inside
+ * the end sequence's one WDT deadline (end_main()); a nested sprl_exit()/sprl_poweroff()
  * from inside a hook skips the hook instead of recursing.
  */
 void z_sprl_run_hook(void (*hook)(void))
 {
-	if (atomic_get(&hook_on)) {
+	static bool in_hook;
+
+	if (in_hook) {
 		return;
 	}
 	/* Never the system workqueue, so a sleeping hook can't stall what it needs. */
 	__ASSERT_NO_MSG(k_current_get() != k_work_queue_thread_get(&k_sys_work_q));
-	sprl_wdt_feed();
-	atomic_set(&hook_end, (atomic_val_t)(k_uptime_get_32() + CONFIG_SPRL_HOOK_MAX_MS));
-	atomic_set(&hook_on, 1);
+	in_hook = true;
 	hook();
-	atomic_set(&hook_on, 0);
-	sprl_wdt_feed();
+	in_hook = false;
 }
 
 static int safety_early_init(void)
 {
 	reset_reason = z_sprl_hw_resetreas_take();
-	sprl_wdt_feed();
+	z_sprl_hw_wdt_feed();
 	return 0;
 }
 SYS_INIT(safety_early_init, PRE_KERNEL_1, 0);
@@ -145,15 +244,20 @@ static int false_usb_wake_init(void)
 }
 SYS_INIT(false_usb_wake_init, EARLY, 0);
 
-#ifdef CONFIG_SPRL_WDT_TIMER_FEED
+/* The system workqueue is up (K_KERNEL_INIT_POST); boot has LIVE_MS until its first beat. */
 static int safety_timer_init(void)
 {
-	sprl_wdt_feed();
-	k_timer_start(&wdt_timer, K_MSEC(WDT_FEED_MS), K_MSEC(WDT_FEED_MS));
+	atomic_val_t now = (atomic_val_t)k_uptime_get_32();
+
+	atomic_set(&live_at, now);
+	atomic_set(&ch[0].fed, now);
+	atomic_set(&ch[0].deadline, IS_ENABLED(CONFIG_SPRL_WDT_APP_FEED) ? APP_FEED_MS : 0);
+	z_sprl_hw_wdt_feed();
+	k_work_schedule(&heartbeat, K_NO_WAIT);
+	k_timer_start(&wdt_timer, K_MSEC(WDT_TICK_MS), K_MSEC(WDT_TICK_MS));
 	return 0;
 }
 SYS_INIT(safety_timer_init, POST_KERNEL, 0);
-#endif
 
 /* ---- fatal error -> reboot ---- */
 
@@ -181,6 +285,20 @@ static const struct gpio_dt_spec fn_btn = GPIO_DT_SPEC_GET(DT_NODELABEL(button_f
 #define LED_SPEC(n) PWM_DT_SPEC_GET(n),
 static const struct pwm_dt_spec leds[] = {DT_FOREACH_CHILD(DT_PATH(leds), LED_SPEC)};
 
+/* PWM drivers aren't safe against two concurrent setters (the kit's exit ack vs an app's
+ * LED loop). A spinlock, not a mutex: works from ISRs, and pwm_nrfx's only wait is a
+ * one-period stop.
+ */
+int sprl_led_set(const struct pwm_dt_spec *led, uint32_t pulse_ns)
+{
+	static struct k_spinlock lock;
+	k_spinlock_key_t key = k_spin_lock(&lock);
+	int ret = pwm_set_pulse_dt(led, pulse_ns);
+
+	k_spin_unlock(&lock, key);
+	return ret;
+}
+
 /* Order: ref references/05-power-and-battery.md "Power-down in custom firmware" =
  * [guide: power.html § The clean power-down sequence]. Steps 1-6 are best effort.
  */
@@ -206,7 +324,7 @@ FUNC_NORETURN void sprl_poweroff(void)
 
 	/* 3. LEDs off */
 	for (size_t i = 0; i < ARRAY_SIZE(leds); i++) {
-		(void)pwm_set_pulse_dt(&leds[i], 0);
+		(void)sprl_led_set(&leds[i], 0);
 	}
 
 	/* 4. eMMC supply off (P0.14), reset asserted (P1.08) */
@@ -222,17 +340,25 @@ FUNC_NORETURN void sprl_poweroff(void)
 	(void)gpio_pin_configure(DEVICE_DT_GET(DT_PARENT(OSC_HOG)),
 				 DT_GPIO_HOG_PIN_BY_IDX(OSC_HOG, 0),
 				 GPIO_OUTPUT_INACTIVE | DT_GPIO_HOG_FLAGS_BY_IDX(OSC_HOG, 0));
+#if DT_NODE_EXISTS(DT_NODELABEL(charge_en_hog))
+	/* Charging back on (the boot state): an app that turned it off (thermal) must not
+	 * leave a plugged-in device uncharged through SYSTEM_OFF, where GPIO levels hold.
+	 */
+#define CHG_HOG DT_NODELABEL(charge_en_hog)
+	(void)gpio_pin_configure(DEVICE_DT_GET(DT_PARENT(CHG_HOG)),
+				 DT_GPIO_HOG_PIN_BY_IDX(CHG_HOG, 0),
+				 GPIO_OUTPUT_LOW | DT_GPIO_HOG_FLAGS_BY_IDX(CHG_HOG, 0));
+#endif
 
 	/* Wait for Function release, or the wake-on-press fires at once
-	 * (sp1-midi AppStateMachine.cpp deep_sleep_run). Bounded, fed here (thread-fed
-	 * builds have no timer).
+	 * (sp1-midi AppStateMachine.cpp deep_sleep_run). Bounded; the timer feeds it inside
+	 * the end deadline (end_main()).
 	 */
 	(void)gpio_pin_configure_dt(&fn_btn, GPIO_INPUT);
 	int64_t end = k_uptime_get() + FN_RELEASE_MAX_MS;
 
 	for (int stable = 0; stable < FN_RELEASE_STABLE_MS && k_uptime_get() < end;
 	     stable += 10) {
-		sprl_wdt_feed();
 		if (gpio_pin_get_dt(&fn_btn) > 0) {
 			stable = -10;
 		}
@@ -265,6 +391,11 @@ static void end_main(void *p1, void *p2, void *p3)
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
 	k_sem_take(&end_sem, K_FOREVER);
+	/* One WDT deadline for the whole sequence (hook, drivers, Function-release wait). */
+	atomic_set(&end_by, (atomic_val_t)(k_uptime_get_32() + CONFIG_SPRL_HOOK_MAX_MS +
+					   END_REST_MS +
+					   (atomic_get(&end_req) == Z_SPRL_END_POWEROFF
+						    ? FN_RELEASE_MAX_MS : 0)) | 1);
 	if (atomic_get(&end_req) == Z_SPRL_END_POWEROFF) {
 		sprl_poweroff();
 	}
@@ -313,7 +444,7 @@ static atomic_t exit_armed;
 static void exit_ack(bool on)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(leds); i++) {
-		(void)pwm_set_pulse_dt(&leds[i], on ? leds[i].period / 2 : 0);
+		(void)sprl_led_set(&leds[i], on ? leds[i].period / 2 : 0);
 	}
 }
 
@@ -371,6 +502,10 @@ static void on_track(uint16_t code, int32_t value)
 static void on_input(struct input_event *evt, void *user_data)
 {
 	ARG_UNUSED(user_data);
+	if (evt->type == HEARTBEAT_EV && evt->dev == NULL) {
+		atomic_set(&live_at, (atomic_val_t)k_uptime_get_32());
+		return;
+	}
 	if (evt->type != INPUT_EV_KEY) {
 		return;
 	}

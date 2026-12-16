@@ -98,34 +98,81 @@ class SimTest(unittest.TestCase):
         self.assertTrue(len(feeds) >= 2 and 1000 < feeds[-1] <= 2000, feeds)  # 1 s cadence
         self.assertTrue(5000 <= t - feeds[-1] <= 5000 + TICK, (feeds, t))
 
+    def exit_t(self, s):
+        return [e["t"] for e in s.events if "exit" in e][0]
+
     def test_gesture_feeds_wdt(self):
-        """Thread-fed app (test app) stops feeding at 2000 ms: alone -> WDT exit 12. A
-        Track1+4 hold or a Function hold started before the WDT fires completes (exit 10 /
-        11) because the kit feeds during the gesture. A combo held forever
-        is fed only until the release timeout, then the WDT fires."""
+        """App channel 0 (test app) last fed at 1000 ms: late at 5000 (4 s deadline) -> WDT
+        exit 12 5 s after the kit's last feed. A Track1+4 hold or a Function hold started
+        after that, before the WDT fires, completes (exit 10 / 11): a kit gesture overrides
+        late app channels."""
         hold = kconfig(TESTAPP, "CONFIG_SPRL_EXIT_HOLD_MS")
         both = lambda at, down: [{"at": at, "key": k, "down": down} for k in ("track_1", "track_4")]
-        s = self.sim(TESTAPP, ["-testargs", "hang=2000"])
+        s = self.sim(TESTAPP, ["-testargs", "hang=2000"], seed=bytes(256) + b"\x5a")
         self.assertEqual(s.exit_code(), EXIT_WDT)
         feeds = [e["t"] for e in s.events if "wdt" in e]
-        t = [e["t"] for e in s.events if "exit" in e][0]
-        self.assertTrue(feeds[-1] <= 2000 and 5000 <= t - feeds[-1] <= 5000 + TICK, (feeds, t))
+        t = self.exit_t(s)
+        self.assertTrue(feeds[-1] <= 1000 + 4000 and 5000 <= t - feeds[-1] <= 5000 + TICK,
+                        (feeds, t))
+        self.assertEqual(handoff(s)[256], 0)  # GPREGRET2 lost on a WDT reset, as on hardware
 
         s = self.sim(TESTAPP, ["-testargs", "hang=2000"],
-                     script=both(5000, True) + both(5000 + hold + 800, False))
+                     script=both(6000, True) + both(6000 + hold + 800, False))
         self.assertEqual(s.exit_code(), EXIT_EXIT)
-        self.assertGreaterEqual([e["t"] for e in s.events if "exit" in e][0], 5000 + hold + 800)
+        self.assertGreaterEqual(self.exit_t(s), 6000 + hold + 800)
 
         s = self.sim(TESTAPP, ["-testargs", "hang=2000"],
-                     script=[{"at": 5000, "key": "fn", "down": True},
-                             {"at": 8500, "key": "fn", "down": False}])
+                     script=[{"at": 6000, "key": "fn", "down": True},
+                             {"at": 9500, "key": "fn", "down": False}])
         self.assertEqual(s.exit_code(), EXIT_POWEROFF)
 
-        s = self.sim(TESTAPP, ["-testargs", "hang=2000"], script=both(5000, True))
+    def test_stuck_combo_capped(self):
+        """(e) Track1+4 held forever on an app whose channel is late: the gesture feeds
+        for at most 10 s, then the WDT fires (it used to last until the 10 s release
+        cancel, 1.2 s later; an ungated feed: never)."""
+        both = [{"at": 6000, "key": k, "down": True} for k in ("track_1", "track_4")]
+        s = self.sim(TESTAPP, ["-testargs", "hang=2000"], script=both)
         self.assertEqual(s.exit_code(), EXIT_WDT)
-        t = [e["t"] for e in s.events if "exit" in e][0]
-        cancel = 5000 + hold + 10000  # EXIT_RELEASE_MAX_MS (safety.c)
-        self.assertTrue(cancel <= t <= cancel + 5000 + 200, t)
+        t = self.exit_t(s)
+        self.assertTrue(6000 + 10000 + 5000 - 500 <= t <= 6000 + 10000 + 5000 + 500 + 2 * TICK, t)
+
+    def test_wq_blocked_resets(self):
+        """(a) A system workqueue item that never returns (from boot), main still
+        feeding its channel: the kit's heartbeat goes late, WDT exit 12 within 8 s."""
+        s = self.sim(TESTAPP, ["-testargs", "wqblock"])
+        self.assertEqual(s.exit_code(), EXIT_WDT)
+        self.assertLessEqual(self.exit_t(s), 8000)
+
+    def test_coop_spin_resets(self):
+        """(b) A cooperative thread spinning forever (from 1000 ms): WDT exit 12 within 8 s."""
+        s = self.sim(TESTAPP, ["-testargs", "spin"])
+        self.assertEqual(s.exit_code(), EXIT_WDT)
+        self.assertLessEqual(self.exit_t(s), 1000 + 8000)
+
+    def test_function_deadman(self):
+        """(c) The kit's end thread is stuck (suspended), so the 3 s power-off can't run,
+        while every heartbeat stays fresh. Function held 7 s: nothing. Held for good from
+        1000 ms: the timer stops feeding at 8 s held, WDT exit 12 about 5 s later."""
+        s = self.sim(TESTAPP, ["-testargs", "noend"],
+                     script=[{"at": 1000, "key": "fn", "down": True},
+                             {"at": 8000, "key": "fn", "down": False}])
+        self.assertIsNone(s.wait(lambda e: "exit" in e, 20000))
+        s = self.sim(TESTAPP, ["-testargs", "noend"],
+                     script=[{"at": 1000, "key": "fn", "down": True}])
+        self.assertEqual(s.exit_code(), EXIT_WDT)
+        t = self.exit_t(s)
+        self.assertTrue(1000 + 8000 + 4500 <= t <= 1000 + 8500 + 5000 + TICK, t)
+
+    def test_healthy_not_reset(self):
+        """(d) A healthy app is fed for 30 s: the template (input thread, no channel) and
+        the test app (channel 0 fed every 1 s), with a short Function press and Track1+4 tap."""
+        script = [{"at": 2000, "key": "fn", "down": True}, {"at": 2500, "key": "fn", "down": False},
+                  {"at": 4000, "key": "track_1", "down": True}, {"at": 4000, "key": "track_4", "down": True},
+                  {"at": 4300, "key": "track_1", "down": False}, {"at": 4300, "key": "track_4", "down": False}]
+        for exe in (TEMPLATE, TESTAPP):
+            s = self.sim(exe, script=script)
+            self.assertIsNotNone(s.wait(lambda e: e.get("t", 0) > 30000, 31000), exe)
+            self.assertFalse([e for e in s.events if "exit" in e], exe)
 
     def test_poweroff(self):
         """A 1 s Function press does nothing; held 3 s -> INPUT_KEY_POWER, and exit 11 only

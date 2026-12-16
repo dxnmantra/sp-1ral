@@ -30,30 +30,52 @@ config SPRL_SAFETY
 	select POWEROFF if HAS_POWEROFF
 	select INPUT
 	imply PM_DEVICE
+	# The ladders, faders and Function read through the button rail P1.10
+	# (btn_com_reg, regulator-fixed, regulator-boot-on): every SDK app drives it.
+	imply REGULATOR
+	imply REGULATOR_FIXED
+	# A stack overflow faults (-> reboot, launcher safe menu) instead of
+	# silently corrupting a neighbor such as the system workqueue.
+	imply ARM_MPU
+	imply HW_STACK_PROTECTION
 	help
 	  Clears RESETREAS at boot (value kept, see sprl_reset_reason()),
-	  feeds the TE bootloader's watchdog, reboots on fatal errors (and tells
+	  feeds the TE bootloader's watchdog only while the device is
+	  recoverable (sprl/sprl.h), reboots on fatal errors (and tells
 	  the launcher via GPREGRET2 = FAULT), powers off on a 3 s Function
-	  press and exits to the launcher on a Track1+Track4 hold.
+	  press, exits to the launcher on a Track1+Track4 hold, and stops
+	  feeding when Function is held 8 s (dead-man: WDT reset to the
+	  launcher's safe menu, even with every thread stuck).
 
 if SPRL_SAFETY
 
+# The kit's gestures and heartbeat run on the input thread: above every
+# preemptible app thread, so a busy app can't starve them.
+configdefault INPUT_THREAD_PRIORITY_OVERRIDE
+	default y
+
+configdefault INPUT_THREAD_PRIORITY
+	default -1
+
+config SPRL_WDT_APP_FEED
+	bool "The app's sprl_wdt_feed() calls are a watchdog channel (4 s)"
+	default y if !SPRL_WDT_TIMER_FEED
+	help
+	  y: from boot, the app must call sprl_wdt_feed() at least every ~4 s
+	  from the thread(s) whose hang should reset the device; late = the
+	  kit stops feeding and the WDT resets (~5 s later). The launcher,
+	  installer and engine use it. More channels with other deadlines:
+	  sprl_wdt_channel_add().
+	  n: sprl_wdt_feed() does nothing; the kit still checks its own
+	  heartbeat (system workqueue + input path) and app channels.
+
 config SPRL_WDT_TIMER_FEED
-	bool "Feed the watchdog from a 1 s kernel timer"
+	bool "Deprecated: =n is the old spelling of SPRL_WDT_APP_FEED=y"
 	default y
 	help
-	  y (default): a k_timer feeds the WDT every 1 s in ISR context. Nothing
-	  for the app to do, but it only catches IRQ-level hangs: a deadlocked
-	  or spinning thread is fed forever.
-	  n: the app calls sprl_wdt_feed() from its own thread(s), at least
-	  every ~4 s (the TE bootloader's WDT is ~5 s). A thread that hangs then
-	  resets the device, which is the point; a missed feed in a long
-	  blocking call (flash erase, big I/O) does too. The launcher uses n.
-	  With n the kit still feeds while its own gestures run (Track1+Track4
-	  hold/release, Function hold), and only then, so the gesture finishes
-	  before a WDT reset can catch Track1+4 held (DFU).
-	  The kit never starts the WDT; if the bootloader didn't, feeding is a
-	  no-op either way.
+	  Kept so older prj.conf files build. There is no ungated feed any
+	  more: the kit's timer always runs and feeds only while the device
+	  is recoverable (sprl/sprl.h). n turns SPRL_WDT_APP_FEED on.
 
 config SPRL_POWER_KEY
 	bool "3 s Function press (INPUT_KEY_POWER) -> sprl_poweroff()"
@@ -81,13 +103,14 @@ config SPRL_EXIT_HOLD_MS
 	depends on SPRL_EXIT_GESTURE
 
 config SPRL_HOOK_MAX_MS
-	int "Time the timer keeps feeding the WDT while an exit/poweroff hook runs (ms)"
+	int "Hook share of the exit/poweroff WDT deadline (ms)"
 	default 2000
 	help
-	  sprl_on_exit()/sprl_on_poweroff() run with the WDT fed for
-	  at most this long; after that the timer stops feeding and a hook that
-	  hangs ends in a WDT reset (~5 s later). Thread-fed apps
-	  (SPRL_WDT_TIMER_FEED=n) get one feed before the hook.
+	  Once exit or power-off starts, the timer feeds the WDT for this
+	  long + 1 s (+ 5 s for power-off's Function-release wait), for the
+	  whole sequence, sprl_on_exit()/sprl_on_poweroff() included. After
+	  that it stops feeding, and a hook or driver call that hangs ends in
+	  a WDT reset (~5 s later).
 
 config SPRL_HOOK_STACK_SIZE
 	int "Stack of the kit's end thread (exit/poweroff sequence + hooks), bytes"

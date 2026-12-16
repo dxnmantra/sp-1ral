@@ -4,7 +4,9 @@
  *   emmc  eMMC window checks as the installer sets it (CONTRACTS §4/§6):
  *         all pass -> sprl_exit() (exit 10), any fails -> k_oops() (exit 13)
  *   rr=X  sprl_reset_reason() == X (hex) -> exit 10, else k_oops() -> 13
- *   hang=T the main loop (the only WDT feeder, SPRL_WDT_TIMER_FEED=n) stops at T
+ *   hang=T the main loop (channel 0, SPRL_WDT_APP_FEED) stops feeding at T
+ *   wqblock / spin / noend: the system workqueue blocks / a cooperative thread spins /
+ *         the kit's end thread is suspended (main keeps feeding)
  *   none  feeds forever; the bridge reports every decoded key (transport ladder enabled here)
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -57,6 +59,31 @@ static bool emmc_checks(void)
 	       b[SPRL_EMMC_BLOCK - 1] == 0xA5;
 }
 
+/* wqblock: a system workqueue item that never returns */
+static void block_fn(struct k_work *w)
+{
+	static K_SEM_DEFINE(never, 0, 1);
+
+	ARG_UNUSED(w);
+	k_sem_take(&never, K_FOREVER);
+}
+static K_WORK_DEFINE(block_work, block_fn);
+
+/* spin: a cooperative thread busy forever from 1 s on (k_busy_wait advances sim time) */
+static K_THREAD_STACK_DEFINE(spin_stack, 1024);
+static struct k_thread spin_thread;
+static void spin_fn(void *a, void *b, void *c)
+{
+	ARG_UNUSED(a);
+	ARG_UNUSED(b);
+	ARG_UNUSED(c);
+	for (;;) {
+		k_busy_wait(1000);
+	}
+}
+
+extern const k_tid_t sprl_end_tid; /* noend: the kit's end thread, suspended */
+
 int main(void)
 {
 	const char *rr = arg("rr=");
@@ -77,7 +104,18 @@ int main(void)
 		sprl_exit();
 	}
 
-	/* Thread-fed like apps/engine: feed every 1 s; hang=T stops feeding at sim time T. */
+	if (arg("wqblock")) {
+		k_work_submit(&block_work);
+	}
+	if (arg("spin")) {
+		k_thread_create(&spin_thread, spin_stack, K_THREAD_STACK_SIZEOF(spin_stack),
+				spin_fn, NULL, NULL, NULL, K_PRIO_COOP(2), 0, K_MSEC(1000));
+	}
+	if (arg("noend")) {
+		k_thread_suspend(sprl_end_tid);
+	}
+
+	/* Channel 0 like apps/engine: feed every 1 s; hang=T stops feeding at sim time T. */
 	const char *hang = arg("hang=");
 	int64_t stop = hang ? strtoll(hang, NULL, 10) : INT64_MAX;
 

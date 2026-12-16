@@ -18,12 +18,35 @@ extern "C" {
 /* RESETREAS as it was at boot, before the safety kit cleared it. */
 uint32_t sprl_reset_reason(void);
 
-/* Feed every enabled WDT reload register now. The kit also feeds every 1 s from a timer
- * unless CONFIG_SPRL_WDT_TIMER_FEED=n; then the app must call this from its own
- * thread(s) at least every ~4 s. Does nothing if the WDT isn't running (the kit never
- * starts it; the TE bootloader does, ~5 s).
+/* Watchdog (CONFIG_SPRL_SAFETY). The TE bootloader starts a ~5 s WDT; the kit never
+ * starts one. Only the kit's 500 ms timer ISR feeds it, and only while all of these hold:
+ *  - the kit's heartbeat went round the system workqueue and the input path within 2 s
+ *    (proves the key drivers, the 3 s power-off and the Track1+4 exit can still run);
+ *  - every app channel is within its deadline. A kit gesture in progress (Track1+4 held
+ *    or armed, Function held) overrides late channels for at most 10 s;
+ *  - Function has not been held 8 s (dead-man, for good: WDT reset ~5 s later, launcher
+ *    safe menu, even with every thread frozen);
+ *  - once exit/power-off has started: only its deadline counts (CONFIG_SPRL_HOOK_MAX_MS).
+ * A blocked system workqueue or a spinning cooperative thread therefore resets in ~7 s.
+ */
+
+/* Channel 0. With CONFIG_SPRL_WDT_APP_FEED=y (formerly SPRL_WDT_TIMER_FEED=n) the app
+ * must call this at least every ~4 s from boot; else it does nothing. ISR-safe.
  */
 void sprl_wdt_feed(void);
+
+/* Another liveness channel: sprl_wdt_channel_feed(id) at least every deadline_ms, from
+ * the thread it watches, or the device resets. 3 channels; returns the id, -ENOMEM when
+ * none is left, -EINVAL for 0 ms. A channel can't be removed.
+ */
+int sprl_wdt_channel_add(const char *name, uint32_t deadline_ms);
+void sprl_wdt_channel_feed(int id);
+
+/* pwm_set_pulse_dt() under the kit's LED lock, so app LED writes don't race the kit's
+ * exit ack and power-off. Any context, ISRs included.
+ */
+struct pwm_dt_spec;
+int sprl_led_set(const struct pwm_dt_spec *led, uint32_t pulse_ns);
 
 /* Back to the launcher menu: GPREGRET2 = 0x5A, RAM block request = OPEN_MENU, clear RESETREAS,
  * cold reboot (CONTRACTS §2). Standalone builds just reboot into themselves.
@@ -54,9 +77,10 @@ FUNC_NORETURN void sprl_poweroff(void);
  * more stack than CONFIG_SPRL_HOOK_STACK_SIZE leaves (keep big buffers static), or
  * depend on the thread that requested the exit (it is parked: e.g. the system
  * workqueue when the app itself called sprl_exit() from a work item; the kit's own
- * gestures never park it). Bound: the WDT is fed for at most CONFIG_SPRL_HOOK_MAX_MS,
- * then the timer stops feeding and a hook that never returns ends in a WDT reset (the
- * launcher then opens its menu). Cooperative: a hook that busy-waits without sleeping
+ * gestures never park it). Bound: the whole exit/power-off sequence is fed for
+ * CONFIG_SPRL_HOOK_MAX_MS + 1 s (+ 5 s Function-release wait on power-off), then the
+ * timer stops feeding and a hook that never returns ends in a WDT reset (the launcher
+ * then opens its menu). Cooperative: a hook that busy-waits without sleeping
  * keeps every lower-priority thread (system workqueue included) from running.
  * Without CONFIG_SPRL_SAFETY, sprl_exit() calls sprl_on_exit() in the caller's context.
  */

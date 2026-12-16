@@ -305,6 +305,13 @@ static int write_once(uint32_t lba, const uint8_t *buf, int64_t end)
 
 void sprl_emmc_off(void)
 {
+	/* Release the bus first (input, disconnected, no pull): a driven CMD or a pulled-up
+	 * DAT0 would back-power the card's I/O through its ESD diodes once VCCQ is gone,
+	 * and GPIO state is kept through SYSTEM_OFF.
+	 */
+	nrf_gpio_cfg_default(PIN_CLK);
+	nrf_gpio_cfg_default(PIN_CMD);
+	nrf_gpio_cfg_default(PIN_DAT0);
 	(void)gpio_pin_configure_dt(&supply, GPIO_OUTPUT_INACTIVE);
 	(void)gpio_pin_configure_dt(&rst, GPIO_OUTPUT_ACTIVE);
 }

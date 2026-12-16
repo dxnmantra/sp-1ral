@@ -23,7 +23,7 @@ extern "C" {
 #define SPRL_APP_ADDR      0x00030000u
 #define SPRL_APP_SIZE      0x000CD000u /* 0x30000-0xFD000 */
 #define SPRL_SETTINGS_ADDR 0x000FD000u /* app settings page */
-#define SPRL_LSTATE_ADDR   0x000FE000u
+#define SPRL_LSTATE_ADDR   0x0002F000u /* last page of the launcher region */
 /* 0xFF000-0x100000: reserved for the TE bootloader, written by nobody. */
 
 /* §2 handoff block: last 256 B of RAM */
@@ -36,12 +36,13 @@ extern "C" {
 
 #define SPRL_SLOT_UNKNOWN  0xFFFFFFFFu
 
-/* §2 primary channel: GPREGRET2 carries the request code. Honoured by the
+/* §2 primary channel: GPREGRET2 carries the request code. Honored by the
  * launcher only after a plain soft reset (RESETREAS = SREQ, nothing else but DIF). The
  * launcher clears its own codes after reading and leaves other values alone. GPREGRET
  * (index 0) is never written. Codes in use elsewhere, avoided here
  * [grep of the looper and chattock sources]: 0x3F 0x41 0x49 0x4D 0x53 0x6D
- * (looper WDT culprit), 0xA4-0xAA (chattock), 0xB0-0xB5 (chattock startup stamps).
+ * (looper WDT culprit), 0xA4-0xAA (chattock), 0xB0-0xB5 (chattock startup stamps),
+ * 0x7E 0x1A (CircuitPython SP-1 port; 0x7E = high byte of its DFU magic 0x7EB3).
  */
 #define SPRL_GPREGRET2_NONE      0x00u
 #define SPRL_GPREGRET2_OPEN_MENU 0x5Au

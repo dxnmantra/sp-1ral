@@ -279,7 +279,7 @@
 	osc_en_hog: osc-en-hog {
 		gpio-hog;
 		gpios = <13 GPIO_ACTIVE_HIGH>;
-		output-high;
+		output-low; /* = sp1.dts: the codec driver turns the oscillator on */
 		line-name = "osc-en";
 	};
 };

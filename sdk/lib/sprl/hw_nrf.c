@@ -41,6 +41,21 @@ void z_sprl_hw_wdt_feed(void)
 	}
 }
 
+/* Raw registers, so it works with every thread and driver stuck. Function reads "pressed"
+ * whenever the button rail P1.10 is down (U1, 2026-12-16), so only a driven-high rail and
+ * a connected P0.27 input count.
+ */
+bool z_sprl_hw_fn_down(void)
+{
+	const uint32_t rail = NRF_DT_GPIOS_TO_PSEL(DT_NODELABEL(btn_com_reg), enable_gpios);
+	const uint32_t fn = NRF_DT_GPIOS_TO_PSEL(DT_NODELABEL(button_fnc), gpios);
+
+	return nrf_gpio_pin_dir_get(rail) == NRF_GPIO_PIN_DIR_OUTPUT &&
+	       nrf_gpio_pin_out_read(rail) &&
+	       nrf_gpio_pin_input_get(fn) == NRF_GPIO_PIN_INPUT_CONNECT &&
+	       !nrf_gpio_pin_read(fn); /* active low */
+}
+
 uint8_t z_sprl_hw_gpregret2_get(void)
 {
 	return (uint8_t)nrf_power_gpregret_get(NRF_POWER, 1);

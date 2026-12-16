@@ -45,12 +45,39 @@ See `apps/template/` for a full app.
 - `CONFIG_SPRL` (default y on `sp1`): handoff + `sprl_exit()`.
 - `CONFIG_SPRL_SAFETY` (default y):
   - RESETREAS captured then cleared in `PRE_KERNEL_1`.
-  - Every enabled WDT reload register fed in `PRE_KERNEL_1`. The kit never starts the WDT
-    (the TE bootloader does, ~5 s).
-  - `CONFIG_SPRL_WDT_TIMER_FEED` (default y): feed every 1 s from a `k_timer`. That runs
-    in ISR context, so a hung thread is fed forever. Set it to n to feed from your own
-    thread(s) with `sprl_wdt_feed()` at least every ~4 s: a hung thread then resets the
-    device, and so does a missed feed in a long blocking call. The launcher uses n.
+  - Watchdog. The kit never starts the WDT (the TE bootloader does, ~5 s). It feeds once in
+    `PRE_KERNEL_1`, then only from a 500 ms timer ISR, and only while all of these hold
+    (`sprl/sprl.h` has the details):
+    - the kit's heartbeat (a system workqueue item that reports an input event every
+      500 ms) reached the kit's input callback within 2 s. That proves the key drivers,
+      the 3 s power-off and the Track1+4 exit can still run. A blocked system workqueue,
+      a stuck input thread or a spinning cooperative thread resets the device in ~7 s;
+    - every app channel is within its deadline. `CONFIG_SPRL_WDT_APP_FEED=y` makes
+      `sprl_wdt_feed()` channel 0 (call it at least every ~4 s from boot; the launcher,
+      installer and engine use it). `sprl_wdt_channel_add(name, deadline_ms)` +
+      `sprl_wdt_channel_feed(id)` add up to 3 more. While a kit gesture runs (Track1+4
+      held or armed, Function held), late channels are ignored for at most 10 s, so the
+      gesture finishes before a reset can catch Track1+4 held;
+    - Function has not been held 8 s (dead-man, below);
+    - once exit/power-off has started, only its deadline counts
+      (`CONFIG_SPRL_HOOK_MAX_MS` + 1 s, + 5 s for power-off's Function-release wait).
+
+    There is no ungated feed any more. `CONFIG_SPRL_WDT_TIMER_FEED` is deprecated and only
+    kept so old `prj.conf` files build: `=n` means `CONFIG_SPRL_WDT_APP_FEED=y`.
+  - Dead-man: holding Function until the device restarts (up to ~13 s) restarts an app, even
+    a frozen one, into the launcher. The timer ISR reads Function (P0.27) from the registers,
+    and only while the button rail P1.10 is driven high (an undriven rail reads as pressed);
+    held 8 s, it stops feeding for good, the WDT resets within ~5 s, and the launcher opens
+    its safe menu on a WDT reset. On a healthy app the 3 s power-off comes first. Tell users: "no response to
+    any key: hold Function until the device restarts (up to ~13 s)".
+  - Implies `CONFIG_REGULATOR` + `CONFIG_REGULATOR_FIXED`, so every app drives the button
+    rail P1.10 (ladders, faders, Function), and `CONFIG_ARM_MPU` +
+    `CONFIG_HW_STACK_PROTECTION`, so a stack overflow faults (reboot) instead of silently
+    corrupting another thread. Under `INPUT_MODE_THREAD` the input thread runs at -1
+    (cooperative, `CONFIG_INPUT_THREAD_PRIORITY`), above every preemptible app thread.
+  - `sprl_led_set(led, pulse_ns)`: `pwm_set_pulse_dt()` under the kit's LED lock, any
+    context. The kit's exit ack and power-off use it; use it for your own LED writes so
+    they don't race the kit's.
   - `k_sys_fatal_error_handler`: GPREGRET2 = FAULT (0x5D), cold reboot. The launcher then
     opens its menu instead of relaunching the app.
   - `CONFIG_SPRL_POWER_KEY` (default y): `INPUT_KEY_POWER` (Function held 3 s,
@@ -67,11 +94,11 @@ See `apps/template/` for a full app.
       library (CONTRACTS §4).
 - `sprl_exit()` always writes 0x5A (OPEN_MENU) to GPREGRET2, the primary handoff
   channel; the RAM block is best effort. GPREGRET itself is never written.
-- `sprl_wdt_feed()`: feed every enabled WDT reload register now.
+- `sprl_wdt_feed()`: feeds channel 0 (with `CONFIG_SPRL_WDT_APP_FEED`), not the WDT itself.
 - Weak hooks `sprl_on_exit()` / `sprl_on_poweroff()`: define them to run code just
-  before the reboot / SYSTEM_OFF (e.g. MIDI note-offs). The timer keeps feeding the WDT for
-  at most `CONFIG_SPRL_HOOK_MAX_MS` (default 2000); a hook that hangs ends in a WDT
-  reset, so exit/poweroff can't be blocked for good. Keep them short. They run on the
+  before the reboot / SYSTEM_OFF (e.g. MIDI note-offs). Once the end thread has started,
+  the whole sequence is fed for `CONFIG_SPRL_HOOK_MAX_MS` (default 2000) + 1 s (+ 5 s on
+  power-off); a hook or driver call that hangs ends in a WDT reset. Keep them short. They run on the
   kit's own end thread (stack `CONFIG_SPRL_HOOK_STACK_SIZE`, default 1024), never on the
   system workqueue or in an ISR, so they may sleep and use drivers that finish on the
   system workqueue (USB MIDI TX); `sprl/sprl.h` has the full contract.
@@ -85,8 +112,9 @@ The kit uses the input subsystem, so your app gets the same key events
 keys as an instrument may lengthen `CONFIG_SPRL_EXIT_HOLD_MS` or set
 `CONFIG_SPRL_EXIT_GESTURE=n`, and apps may set `CONFIG_SPRL_POWER_KEY=n`. Such an app
 must then call `sprl_exit()` / `sprl_poweroff()` from its own control and document
-that control in its README. The launcher's power-on combo (Function + Play) and the TE
-bootloader's Track1+4 recovery still work either way.
+that control in its README. The Function dead-man, the launcher's power-on combo
+(Function + Play) and the TE bootloader's Track1+4 recovery (from off or a reset) still
+work either way.
 
 ## Standalone vs launcher
 

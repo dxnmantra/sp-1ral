@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
@@ -96,7 +97,7 @@ static void sim_open(void)
 }
 NATIVE_TASK(sim_open, PRE_BOOT_2, 20);
 
-/* GPREGRET2 always carries over (retained register). The RAM block carries over only a
+/* GPREGRET2 carries over everything but a WDT reset (sim_exit()). The RAM block carries over only a
  * soft reset (sprl_exit, fault reboot); power-off, WDT and a clean exit clear it
  * (CONTRACTS §2b: best effort; §7).
  */
@@ -126,6 +127,9 @@ static void sim_line(const char *fmt, int v)
 static FUNC_NORETURN void sim_exit(int code)
 {
 	keep_ram = code == Z_SPRL_HW_EXIT || code == Z_SPRL_HW_FAULT;
+	if (code == Z_SPRL_HW_WDT) {
+		gpregret2 = 0; /* hardware loses GPREGRET2 on a DOG reset (HARDWARE-LOG) */
+	}
 	sim_line("\"exit\":%d}\n", code);
 	posix_exit(code);
 }
@@ -162,6 +166,14 @@ static int wdt_init(void)
 	return 0;
 }
 SYS_INIT(wdt_init, POST_KERNEL, 0);
+
+/* The bridge drives Function on gpio-emul (active low). */
+bool z_sprl_hw_fn_down(void)
+{
+	static const struct gpio_dt_spec fn = GPIO_DT_SPEC_GET(DT_NODELABEL(button_fnc), gpios);
+
+	return gpio_pin_get_raw(fn.port, fn.pin) == 0;
+}
 
 uint8_t z_sprl_hw_gpregret2_get(void)
 {

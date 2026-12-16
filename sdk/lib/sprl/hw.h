@@ -6,6 +6,7 @@
  */
 #ifndef SPRL_HW_H_
 #define SPRL_HW_H_
+#include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/toolchain.h>
 #include <sprl/handoff.h>
@@ -21,6 +22,8 @@ uint32_t z_sprl_hw_resetreas_take(void);
 /* Unplug-caused VBUS wake (no USB power): straight back to SYSTEM_OFF. Else returns. */
 void z_sprl_hw_false_usb_wake(void);
 void z_sprl_hw_wdt_feed(void);
+/* Function (P0.27) pressed, read raw; ISR-safe. False unless the pin can be trusted. */
+bool z_sprl_hw_fn_down(void);
 uint8_t z_sprl_hw_gpregret2_get(void);
 void z_sprl_hw_gpregret2_set(uint8_t val);
 volatile struct sprl_handoff *z_sprl_hw_handoff(void);

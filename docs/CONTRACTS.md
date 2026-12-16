@@ -400,7 +400,7 @@ one `long` error and is discarded up to its `\n`.
 |---|---|
 | `{"key":K,"down":true\|false}` | K = `track_1`..`track_4`, `play`, `rwd`, `fwd`, `vol_down`, `vol_up`, `fn` |
 | `{"fader":1..4,"v":0..1}` | raw `round(v*4080)` on ADC ch 3, 6, 2, 7 (`zephyr,user` fader1..4) |
-| `{"batt_mv":mV}` | ch 4 at that pin voltage, 0..3300 (the divider is not modelled) |
+| `{"batt_mv":mV}` | ch 4 at that pin voltage, 0..3300 (the divider is not modeled) |
 | `{}` | no-op (e.g. the first line after `--sprl-wait`) |
 
 Ladder keys: ch 0 (`adc_keys_track`: tracks + play) and ch 1 (`adc_keys_transport`). For the
@@ -595,7 +595,7 @@ entries. Each entry has exactly these keys:
 | `icon` | 0-255, the 8-LED bitmask of the manifest (§9) |
 | `size` | bytes of the `.sprlmod`, 97-32,768 |
 | `sha256` | 64 lowercase hex digits: sha256 of the **whole** `.sprlmod` file (what `sha256sum` prints; not the header's body hash) |
-| `licence` | SPDX identifier or a flat `AND`/`OR`/`WITH` expression, at most 64 chars |
+| `license` | SPDX identifier or a flat `AND`/`OR`/`WITH` expression, at most 64 chars |
 | `source` | where the mod comes from: an `https://` URL, or a path inside the sp-1ral repository (`[A-Za-z0-9._-]` segments joined by `/`, none starting with `.`), at most 200 chars |
 
 `check --root DIR` packs every relative `source` directory with `sprl_mod.py` (the packer is

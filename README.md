@@ -14,22 +14,24 @@ Open-source multi-firmware launcher + SDK for the Teenage Engineering SP-1 stem 
 
 > [!IMPORTANT]
 > **Every borrowed line of code, every pin number and every byte offset in this repo came from
-> someone else first.** They are listed here, by name, with exactly what was taken. Every licence
+> someone else first.** They are listed here, by name, with exactly what was taken. Every license
 > is honoured to the letter; the full notices are in [sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md).
 >
 > **Think your work is in here and you're not on this list?** Open a
 > [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). You'll be added the same day.
 > No argument. No debate. ***Credited.***
 
-| 🏆 who | 📦 what sp-1ral uses | 📜 licence / form |
+| 🏆 who | 📦 what sp-1ral uses | 📜 license / form |
 |---|---|---|
 | **ericlewis** — [sp1-midi](https://github.com/ericlewis/sp1-midi) | board files, audio codec + charger drivers, bindings, `apps/midi` port, sim pin values | **MIT**, copied with notice ([sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md)) |
 | **TimK** (tkt1000) — SP-1-dev wiki | pin map, hardware notes | cited in comments |
-| **chattock** — tape looper and firmware sources | startup/dispatch behaviour, eMMC layout facts | cited in comments |
+| **chattock** — tape looper and firmware sources | startup/dispatch behavior, eMMC layout facts | cited in comments |
 | **the solderless.engineering authors** | bootloader entry, firmware upload flow | cited in comments |
 | **marcabisamra** — [SP-1 knowledge base](https://github.com/marcabisamra/SP-1-knowledgebase-skill) | the reference library cited as `[ref: ...]` | cited in comments |
 | **Lua.org, PUC-Rio** — [Lua 5.4](https://github.com/lua/lua) | the mod engine's interpreter | **MIT**, fetched at build time, notice in [sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md) |
 | **the Zephyr Project** | the RTOS everything runs on | **Apache-2.0**, fetched at build time |
+| **The Inter Project Authors** — [Inter](https://github.com/rsms/inter) | the studio's UI font (Latin subset, 400 + 500) | **SIL OFL 1.1**, bundled with its license ([tools/web/assets/fonts](tools/web/assets/fonts/README.md)) |
+| **IBM Corp.** — [IBM Plex Mono](https://github.com/IBM/plex) | the studio's monospace font (Latin1, 400) | **SIL OFL 1.1**, bundled with its license ([tools/web/assets/fonts](tools/web/assets/fonts/README.md)) |
 | **the Lines/Discord SP-1 community** | years of reverse engineering everyone builds on | 🙇 |
 
 **▲ ▲ ▲  ALL CREDIT ABOVE. ALL OF IT. CHECK AGAIN IF YOU NEED TO.  ▲ ▲ ▲**
@@ -74,7 +76,8 @@ sp-1ral/
 │   ├── SAFETY.md         hard device-safety rules   ← read before flashing
 │   ├── CONTRACTS.md      flash/eMMC maps, handoff, formats (the ABI)
 │   ├── MOD-API.md        Lua mod API
-│   └── tutorials/        first app, first mod
+│   ├── CLI.md            every sprl command (generated)
+│   └── tutorials/        first app, first mod, driving it from an agent
 ├── scripts/setup.sh      one-time toolchain setup (no sudo)
 ├── scripts/sprl          workspace + build front end (sprl build, sprl update)
 └── .github/workflows/    CI: builds every app
@@ -131,7 +134,7 @@ sprl build -b native_sim/native/64 -S sp1-sim -d build/template-sim sp-1ral/apps
 build/template-sim/zephyr/zephyr.exe --no-rt     # LEDs/keys over the bridge, CONTRACTS §7
 ```
 
-A model, not the hardware: no timing, power, codec or real eMMC behaviour. The test harness is
+A model, not the hardware: no timing, power, codec or real eMMC behavior. The test harness is
 `tests/sim/simlib.py` (`sh tests/sim/run.sh`). Full-chip emulation of the launcher (Renode):
 `scripts/setup.sh --emu`, then `emu/gate.sh` (see `emu/README.md`).
 
@@ -143,7 +146,18 @@ on http://127.0.0.1:8766/device/: flash through the TE bootloader, spike day-1 t
 opens a browser) · `sprl install
 <app|.sprl>` (dry run unless `--yes`) · `sprl log|dump|doctor|stats` (debug kit, CONTRACTS §8;
 the template has `CONFIG_SPRL_DEBUG=y`, set it to n for a release: +22 KB flash) ·
-`sprl test record|run` (traces, `tests/sim/traces/README.md`) · `sprl mod pack|check`.
+`sprl test record|run` (traces, `tests/sim/traces/README.md`) · `sprl mod pack|check` ·
+`sprl te-flash <bin>` (dry run unless `--confirm ERASE`). Every command, its flags, effect and
+exit codes: [docs/CLI.md](docs/CLI.md) (generated; `sprl help <cmd>` prints the same).
+
+### Studio, palette, agents
+
+`sprl studio` opens the device page, editors, catalog, preview and agent window in one desktop
+window (`--page` picks one). Every page has a command palette (Ctrl+Shift+P or F1) over the same
+command registry as the CLI: [tools/web/assets/palette/README.md](tools/web/assets/palette/README.md).
+`sprl agent mcp` serves that registry to agent hosts over MCP: dry runs by default, device writes
+only when you approve them, flashing only when a human types ERASE. Start with
+[docs/tutorials/agent.md](docs/tutorials/agent.md).
 
 ### Mods
 
@@ -165,3 +179,12 @@ only to identify the device.
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE). Third-party notices (sp1-midi, MIT): [sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md).
+Exception: `tools/web/assets/render/` (the device images and clips) is all rights reserved, under its own
+[LICENSE](tools/web/assets/render/LICENSE), not Apache-2.0.
+
+The renders come from a 3D shader kept separately under a noncommercial license, only so nobody
+else makes money off it. Open to moving it to Apache-2.0 like the rest.
+
+idgaf about being attributed to this codebase use it as you will
+
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).

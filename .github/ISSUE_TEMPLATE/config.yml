@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Getting started
+    url: https://github.com/dxnmantra/sp-1ral/blob/main/docs/GETTING-STARTED.md
+    about: Setup, first build and first flash. Ideas are welcome as issues too; use the bug form.

@@ -1,0 +1,63 @@
+name: Hardware report
+description: Something was flashed to a real SP-1. Report what ran and what happened.
+title: "[hw] "
+labels: ["hardware"]
+body:
+  - type: markdown
+    attributes:
+      value: "Flashing wipes the stock TE firmware for good. Never write flash below `0x20000`; see docs/SAFETY.md."
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware or app, and version
+      placeholder: launcher 0.1.0 + template 0.1.0, or commit hash
+    validations:
+      required: true
+  - type: textarea
+    id: flashed
+    attributes:
+      label: What was flashed
+      description: Image file names, load address, the tool used, and the sha256 of each image.
+      placeholder: "zephyr.bin @ 0x20000, sha256 ..."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      placeholder: "1. ...\n2. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened
+      description: What you expected, and what you saw (LEDs, sound, USB enumeration).
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Serial log
+      render: text
+  - type: dropdown
+    id: stock
+    attributes:
+      label: Stock TE firmware state
+      options:
+        - Never flashed before this (stock TE firmware was on the device)
+        - Already replaced by an earlier flash
+        - Unknown
+    validations:
+      required: true
+  - type: dropdown
+    id: recovery
+    attributes:
+      label: Track1+4 recovery
+      description: After this flash, does the Track1+4 recovery still reach the TE bootloader?
+      options:
+        - Works
+        - Does not work
+        - Not tried
+    validations:
+      required: true

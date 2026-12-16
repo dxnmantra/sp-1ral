@@ -1,0 +1,34 @@
+name: Bug report
+description: Something in the tools, SDK, sim or docs is wrong. Ideas go here too.
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: Commands run, from the repo root.
+      placeholder: "sprl build ..."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened
+      description: What you expected, and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Output
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: OS, Python and node versions

@@ -35,6 +35,9 @@ sp-1ral/scripts/setup.sh        # venv + sprl update + Zephyr SDK; checks prereq
 source .venv/bin/activate
 ```
 
+Optional: `ln -s "$PWD/sp-1ral/scripts/sprl" ~/.local/bin/sprl` runs `sprl` from any directory
+without activating the venv (outside the workspace, relative paths are taken from `sp-1/`).
+
 ## 2. Build the launcher and an app
 
 From the workspace root (`sp-1/`):
@@ -82,8 +85,9 @@ against it), tick "linked at 0x20000", click **Flash…**, confirm the erase, pi
 one: a browser can't read `zephyr/.config`, so you confirm the link address (the page says
 when the vector table proves it). The **Console + spike tests** tab runs the spike's day-1
 procedure (`apps/spike/README.md`).
-Without a Chromium browser: `sprl studio` opens the same page in a desktop window
-(`tools/desktop/`, one-time `npm install` there; on Linux it offers to install the udev rule).
+Without a Chromium browser: `sprl studio --page=flash` opens the same Flash tab in a desktop
+window (`tools/desktop/`, one-time `npm install` there; on Linux it offers to install the udev
+rule). Its command palette (Ctrl+Shift+P or F1) reaches the same commands as the CLI.
 
 **Option B: solderless.engineering firmware utility.** Connect, open the firmware
 utility, drop in `bundle.bin`, flash. This is the path other SP-1 firmwares use.
@@ -91,10 +95,12 @@ utility, drop in `bundle.bin`, flash. This is the path other SP-1 firmwares use.
 **Option C (also untested): `te_flash.py`.** Needs `pyserial` (`uv pip install pyserial`).
 
 ```sh
-sp-1ral/tools/te_flash.py bundle.bin --link-addr 0x20000 --yes
+sprl te-flash bundle.bin --link-addr 0x20000                  # all checks, dry run, no device
+sprl te-flash bundle.bin --link-addr 0x20000 --confirm ERASE  # flash for real
 ```
 
-`--link-addr 0x20000` is required because `bundle.bin` has no `zephyr/.config` beside it. If
+`sprl te-flash` wraps `sp-1ral/tools/te_flash.py` (same checks) and flashes only when you type
+the word ERASE (`--confirm` alone asks for it). `--link-addr 0x20000` is required because `bundle.bin` has no `zephyr/.config` beside it. If
 `bundle.bin.json` is next to it, `te_flash.py` also checks the bundle against it and refuses a
 bundle that was changed after it was built.
 

@@ -70,6 +70,8 @@ talked to a real SP-1. Use it only as a fallback when solderless.engineering is 
 ```sh
 tools/te_flash.py build/launcher/zephyr/zephyr.bin --dry-run   # fake device, packets as hex
 tools/te_flash.py build/launcher/zephyr/zephyr.bin --yes       # real flash
+sprl te-flash build/launcher/zephyr/zephyr.bin                  # same checks, dry run (no packet dump)
+sprl te-flash build/launcher/zephyr/zephyr.bin --confirm ERASE   # real flash; --confirm alone asks for the word
 ```
 
 - Input: a raw `zephyr.bin` **linked at 0x20000** (the launcher, or an app built with
@@ -115,6 +117,21 @@ tools/sprl_install.py --dry-run --sim-state /tmp/card.img push midi.sprl --slot 
 tools/sprl_install.py --dry-run --sim-state /tmp/card.img ls
 tools/sprl_install.py --dry-run --sim-state /tmp/card.img boot --slot 3
 ```
+
+## The command registry, the agent server and the spike runner
+
+The `sprl` commands are thin wrappers over these; [docs/CLI.md](../docs/CLI.md) lists every
+command, flag, effect tier and exit code.
+
+- `sprl_commands.py` (`sprl commands list|show|docs`): reads and checks the command registry,
+  `web/assets/commands.json`, the one list the CLI, the studio palette and the agent server share.
+  `docs` prints docs/CLI.md; `tests/test_cli_doc.py` fails when the checked-in file is stale.
+- `sprl_agent.py` (`sprl agent mcp|call|approve|status`): the registry as MCP tools behind a
+  fixed policy (dry run by default, device writes only when approved, flashing only after a
+  human types ERASE), with an audit log and a 127.0.0.1 control channel for the studio's Agent
+  window and the TTY approver. Walkthrough: [docs/tutorials/agent.md](../docs/tutorials/agent.md).
+- `sprl_spike.py` (`sprl spike step|selfwrite|log`): the device page's spike day-1 tests over
+  the spike's USB serial, for a terminal.
 
 ## Tests
 

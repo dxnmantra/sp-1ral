@@ -318,10 +318,13 @@ async function runDoom(opts) {
   };
   addEventListener("keydown", onKey, true);
   addEventListener("keyup", onKey, true);
+  const onBlur = () => doom && doom.releaseAll();
+  addEventListener("blur", onBlur);
   const end = (msg) => {
     doom = null;
     removeEventListener("keydown", onKey, true);
     removeEventListener("keyup", onKey, true);
+    removeEventListener("blur", onBlur);
     con.classList.remove("doom");
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     el.replaceChildren(msg + "\n");

@@ -61,6 +61,7 @@ export async function startDoom(el, onExit, { pixels = false } = {}) {
   if (!wad) throw new Error("no game data: put freedoom1.wad in tools/web/device/doom/ (freedoom.github.io)");
   const { default: createDoom } = await import(new URL("doom.mjs", base).href);
   let raf = 0, done = false, M, ctx, img;
+  const held = new Set();
   const stop = (msg = "doom: bye.") => {
     if (done) return;
     done = true;
@@ -96,9 +97,16 @@ export async function startDoom(el, onExit, { pixels = false } = {}) {
   return {
     key(e, down) {
       if (down && e.ctrlKey && e.key.toLowerCase() === "c") return stop();
+      // held keys: doom needs the press and the release; auto-repeat presses would flood its
+      // 64-event queue and lose the release
+      if (down && e.repeat) return;
       const k = doomKey(e.key);
-      if (k) M._sprl_key(down ? 1 : 0, k);
+      if (!k) return;
+      if (down) held.add(k); else held.delete(k);
+      M._sprl_key(down ? 1 : 0, k);
     },
+    /** The window lost focus: let go of everything held, or it keeps walking/turning. */
+    releaseAll() { for (const k of held) M._sprl_key(0, k); held.clear(); },
     stop,
   };
 }

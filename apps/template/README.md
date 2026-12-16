@@ -1,8 +1,10 @@
 # template
 
-Smallest sp-1ral app: blinks Play 1, logs hello + the handoff block over USB CDC-ACM.
-The safety kit is on by default (WDT feeding, fatal error -> reboot, Function held 3 s ->
-power off, Track1+Track4 held ~1.2 s -> back to the launcher).
+> **Status: never run on hardware.** Built and run on the host (`native_sim`) only.
+
+Smallest sp-1ral app: blinks Play 1 (the top Play LED), logs hello + the handoff block over
+USB CDC-ACM. The safety kit is on by default (WDT feeding, fatal error -> reboot, Function held
+3 s -> power off, Track1+Track4 held -> back to the launcher, ~1.2 s by default).
 
 Copy this folder to start a new app. No `BOARD_ROOT` lines are needed: board `sp1` and the
 SDK come from the sp-1ral Zephyr module.
@@ -30,11 +32,11 @@ Output: `build/<dir>/zephyr/zephyr.bin`. Check the link address with
 > Teenage Engineering firmware for good.** There is no official image to restore it.
 
 - Launcher build: pack it with `tools/sprl_pack.py pack build/template/zephyr/zephyr.bin ...`.
-  Nothing installs a `.sprl` into the library yet. Do not flash a 0x30000
+  Push it into the library with the installer (`docs/GETTING-STARTED.md` 5b). Do not flash a 0x30000
   image through the TE bootloader: the bootloader jumps to 0x20000. `tools/te_flash.py`
   refuses it (it reads the link address from `build/template/zephyr/.config`).
-- Standalone build: flash `zephyr.bin` with the TE bootloader (hold Track 1 + Track 4 while
-  plugging in USB-C). The TE bootloader region (0x00000-0x20000) is never touched.
+- Standalone build: flash `zephyr.bin` with the TE bootloader (from power-off, hold Track 1 +
+  Track 4 while plugging in USB-C, until the Track 1 LED lights). The TE bootloader region (0x00000-0x20000) is never touched.
 
 ## Console
 

@@ -21,16 +21,16 @@ const hex = b => Buffer.from(b).toString('hex');
 const unhex = h => new Uint8Array(Buffer.from(h, 'hex'));
 
 vm.runInContext(`
-  var __writes = [], __sleeps = [], __rx = [], __state = null, __chunks = 0;
+  var __writes = [], __sleeps = [], __rx = [], __state = null;
   serialWrite = async d => {
     __writes.push(new Uint8Array(d));
     const r = parseResponse(d);
     if (!r) return;
-    if (r.cmd === 0x45) __chunks++;
     if (r.cmd === 0x51) __state = new Uint8Array([0, 0, 1, 0, 0]);
     if (r.cmd === 0x52) __rx.push(buildPacket(0x53, __state, r.seq));
     if (r.cmd === 0x46) __rx.push(buildPacket(0x47, new Uint8Array(), r.seq));
-    if (r.cmd === 0x48) __rx.push(buildPacket(0x49, le32(__chunks), r.seq));
+    // the real bootloader answers H with 0 here (Adafruit measurement), not a chunk count
+    if (r.cmd === 0x48) __rx.push(buildPacket(0x49, le32(0), r.seq));
   };
   readUntilZero = async () => __rx.shift() || null;
   sleep = async ms => { __sleeps.push(ms); deviceEnumerated = true; };
@@ -45,7 +45,7 @@ vm.runInContext(`
     flashes: [],
   };
   for (const f of req.flashes) {
-    vm.runInContext('__writes = []; __sleeps = []; __rx = []; __chunks = 0;', ctx);
+    vm.runInContext('__writes = []; __sleeps = []; __rx = [];', ctx);
     ctx.__state = new Uint8Array(f.state);
     const ok = await ctx.flashFirmware(new Uint8Array(fs.readFileSync(f.fw)));
     out.flashes.push({ ok, writes: ctx.__writes.map(hex), sleeps: ctx.__sleeps });

@@ -16,9 +16,10 @@
 <p class="strip mono" id="usb-strip" role="status" title="USB devices this page may use, by USB id">usb <b id="usb-state" data-lamp="off">none</b>
   · mode: <b id="usb-mode">--</b> · hardware: <b>sp-1</b><span id="midi-live" hidden> · <b data-lamp="on">live: sp-1 midi</b></span></p>
 
-<p class="banner lasting" role="note"><strong>Tested on one unit so far:</strong> flashing, the spike, power-off and
-wake, a firmware rewriting itself. The launcher and apps have not run on hardware yet. Flashing replaces the stock TE
-firmware for good; there is no TE image to restore.</p>
+<p class="banner lasting" role="note"><strong>tested on one unit so far:</strong> flashing from this page, the spike,
+power-off and wake, a firmware rewriting itself, the launcher + installer bundle, slot installs from this page and
+the menu. not yet on hardware: the template, mods, the speaker app; midi does not work yet. flashing replaces the
+stock te firmware for good; there is no te image to restore.</p>
 <p class="banner" id="unsupported" hidden role="alert"><strong>Web Serial is not available.</strong>
 Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
 <code>http://127.0.0.1</code> (<code>sprl web</code>).</p>
@@ -76,11 +77,14 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
   <section>
     <h2>2. Enter the TE bootloader</h2>
     <ol>
-      <li>Turn the SP-1 off and unplug it.</li>
-      <li>Hold <strong>Track 1 + Track 4</strong> and plug in USB-C.</li>
-      <li>The <strong>Track 1 LED</strong> lights. The bootloader's serial port exists for 60 s only; then the
-        stock firmware starts (same USB id, no serial port). Past that, unplug and enter it again.</li>
+      <li>unplug the sp-1 and turn it off (hold function 3 s). plugging usb in does not reset a running device.</li>
+      <li>hold <strong>track 1 + track 4</strong>, plug in usb-c, and keep holding until the <strong>track 1 led</strong>
+        lights (steady = bootloader, blinking = writing).</li>
+      <li>the bootloader's serial port exists for about 60 s; then the firmware starts. past that, unplug and enter
+        it again. function leaves the bootloader without flashing.</li>
     </ol>
+    <p class="hint">app frozen, function does nothing? hold function ~13 s (apps with the sdk dead-man only) to
+      restart into the launcher's safe menu; otherwise open the back and unplug the battery.</p>
     <p>Spike running and connected? No unplugging: hold <strong>Track 1 + Track 4</strong> and click
       <button id="f-boot" type="button">Enter bootloader</button> (it sends <code>spike reboot</code>).</p>
   </section>

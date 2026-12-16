@@ -15,7 +15,7 @@ Open-source multi-firmware launcher + SDK for the Teenage Engineering SP-1 stem 
 > [!IMPORTANT]
 > **Every borrowed line of code, every pin number and every byte offset in this repo came from
 > someone else first.** They are listed here, by name, with exactly what was taken. Every license
-> is honoured to the letter; the full notices are in [sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md).
+> is honored to the letter; the full notices are in [sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md).
 >
 > **Think your work is in here and you're not on this list?** Open a
 > [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). You'll be added the same day.
@@ -39,11 +39,13 @@ Open-source multi-firmware launcher + SDK for the Teenage Engineering SP-1 stem 
 **Every hardware fact here is sourced and cited. Nothing is called working until it has run on a real SP-1.**
 
 Keep several custom firmwares on the device and switch between them with the buttons, without a
-PC. Firmware authors build against one SDK that hands them the hardware ready to use and keeps the
-device recoverable.
+PC. Firmware authors build against one SDK that hands them the hardware ready to use and aims to
+keep the device recoverable ([recovery and its limits](docs/GETTING-STARTED.md#7-recovery-back-to-the-te-bootloader)).
 
-> **Status: pre-hardware.** Launcher, SDK, tools and spike are built; host tests pass. Nothing has run on a
-> device yet.
+> **Status: early hardware.** Run on a real SP-1: the spike, the launcher + installer bundle
+> (flashed from the studio), eMMC library pushes and installs from the menu. Never run on
+> hardware: the template, the mod engine and mods, the speaker app; `apps/midi` does not work yet.
+> The Python clients `te_flash.py` and `sprl_install.py` have not been used against a device.
 
 > **Warning:** flashing any custom firmware permanently replaces the stock TE firmware. No public
 > stock binary exists to put it back. Don't experiment on an SP-1 you can't afford to lose.
@@ -51,7 +53,7 @@ device recoverable.
 ## How it works (target design)
 
 ```
-TE bootloader 0x00000  (untouched; Track1+Track4+USB-C recovery)
+TE bootloader 0x00000  (untouched; entered from power-off: Track1+Track4+USB-C)
 sp-1ral      0x20000  launcher: LED menu, image library, copy + verify + handoff
 your app      0x30000  built with the sp-1ral SDK
 image library          top of the 4 GB eMMC
@@ -122,9 +124,9 @@ sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike 
 
 0x20000 images (launcher, standalone apps, spike) are flashed through the TE bootloader with the
 firmware utility at solderless.engineering, or `tools/te_flash.py` as an untested fallback
-(enter the bootloader first: hold Track1+Track4, plug in USB-C, wait for the Track 1 LED).
-0x30000 apps are packed with `tools/sprl_pack.py` for the launcher; there is no way to install
-them into the library yet. See [tools/README.md](tools/README.md) and each
+(enter the bootloader first: device unplugged and off, hold Track1+Track4, plug in USB-C, keep
+holding until the Track 1 LED lights). 0x30000 apps are packed with `tools/sprl_pack.py` and
+pushed into the library by the installer (`apps/installer`, GETTING-STARTED 5b). See [tools/README.md](tools/README.md) and each
 `apps/*/README.md`.
 
 ### Run on the host (virtual SP-1)
@@ -162,10 +164,10 @@ only when you approve them, flashing only when a human types ERASE. Start with
 ### Mods
 
 `apps/engine` runs Lua mods (`.sprlmod`, CONTRACTS §9) with per-tick budgets; examples in
-`mods/examples/`, tools in `tools/sprl_mod.py`. Mods are trusted content until memory
+`mods/examples/`, tools in `tools/sprl_mod.py`. Never run on hardware. Mods are trusted content until memory
 isolation is proven on hardware.
 
-New device? [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md): launcher + first app as one bundle, flashed in one go (untested on hardware).
+New device? [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md): launcher + first app as one bundle, flashed in one go.
 
 Tests: `bash launcher/tests/run.sh` and `../.venv/bin/python -m unittest discover tools/tests`.
 

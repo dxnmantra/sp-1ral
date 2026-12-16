@@ -11,7 +11,8 @@
  *   spike reboot      soft reset (SREQ)          } each stamps GPREGRET2 with its reset type
  *   spike wdtreset    stop feeding -> WDT reset  } (0xC1/0xC2/0xC3) for ramcheck
  *   spike off         SYSTEM_OFF                 }
- *   spike ff000 [full] T4: page 0xFF000 (+0xFE000) summary; full = hex of non-FF lines
+ *   spike ff000 [full] T4: page 0xFF000 (+0xFE000, +0x2F000 lstate) summary; full = hex of
+ *                      0xFF000's non-FF lines
  *   spike uicr        T5: NFCPINS, APPROTECT, ACL, FICR variant
  *   spike boottiming  T6: ladder + Function settle times from this boot
  *   spike emmc        T7: eMMC init, SEC_COUNT, block 0 (read only)
@@ -41,7 +42,7 @@
 BUILD_ASSERT(DT_REG_ADDR(DT_CHOSEN(zephyr_code_partition)) == 0x20000,
 	     "build with -S sp1-standalone: the TE bootloader only starts 0x20000");
 BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_EMMC_WRITE), "the spike never writes the eMMC");
-BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_WDT_TIMER_FEED), "wdtreset must own the feeding");
+BUILD_ASSERT(IS_ENABLED(CONFIG_SPRL_WDT_APP_FEED), "wdtreset must own the feeding");
 /* Else reset.S zeroes CONTROL before the T0 hook sees it. */
 BUILD_ASSERT(!IS_ENABLED(CONFIG_INIT_ARCH_HW_AT_BOOT));
 
@@ -531,7 +532,8 @@ static int cmd_wdtreset(const struct shell *sh, size_t argc, char **argv)
 	}
 	stamp(GPR2_WDT);
 	k_timer_stop(&wdt_timer);
-	shell_print(sh, "GPREGRET2=%02x, feeding stopped: WDT reset in <= %u ms", GPR2_WDT,
+	/* The kit stops feeding once channel 0 is ~4 s late, then the WDT runs out. */
+	shell_print(sh, "GPREGRET2=%02x, feeding stopped: WDT reset in <= 4000 + %u ms", GPR2_WDT,
 		    (uint32_t)((uint64_t)NRF_WDT->CRV * 1000 / 32768));
 	k_msleep(100);
 	for (;;) {
@@ -607,7 +609,11 @@ static int cmd_ff000(const struct shell *sh, size_t argc, char **argv)
 	bool full = argc > 1 && !strcmp(argv[1], "full");
 
 	page_summary(sh, 0xFF000, full); /* bootloader settings? read only */
-	page_summary(sh, 0xFE000, false); /* launcher lstate page on an sp-1ral unit */
+	page_summary(sh, 0xFE000, false); /* bootloader-adjacent, not ours: watch for foreign writes */
+	/* Launcher lstate page. The standalone spike (> 60 KB at 0x20000) covers it with its
+	 * own code, so this only means something if the spike ever runs at 0x30000.
+	 */
+	page_summary(sh, 0x2F000, false);
 	return 0;
 }
 
@@ -874,7 +880,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(spike_cmds,
 	SHELL_CMD(reboot, NULL, "soft reset (stamps GPREGRET2)", cmd_reboot),
 	SHELL_CMD(wdtreset, NULL, "stop feeding -> WDT reset (stamps GPREGRET2)", cmd_wdtreset),
 	SHELL_CMD(off, NULL, "SYSTEM_OFF (stamps GPREGRET2)", cmd_off),
-	SHELL_CMD_ARG(ff000, NULL, "T4: page 0xFF000/0xFE000 summary [full]", cmd_ff000, 1, 1),
+	SHELL_CMD_ARG(ff000, NULL, "T4: page 0xFF000/0xFE000/0x2F000 summary [full]", cmd_ff000,
+		      1, 1),
 	SHELL_CMD(uicr, NULL, "T5: NFCPINS, APPROTECT, ACL", cmd_uicr),
 	SHELL_CMD(boottiming, NULL, "T6: ladder settle times at boot", cmd_boottiming),
 	SHELL_CMD(emmc, NULL, "T7: eMMC init + block 0 (read only)", cmd_emmc),

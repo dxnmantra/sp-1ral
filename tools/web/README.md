@@ -5,7 +5,8 @@ CONTRACTS §6): INFO, LIST of the 64 library slots, push a `.sprl` (body first, 
 header last), erase, boot a slot, exit to the launcher menu. Same protocol and checks as
 `tools/sprl_install.py` / `sprl_pack.py inspect`, no Python needed.
 
-**Untested on hardware**, like the installer's eMMC write path.
+The protocol client (`sprl.js`) and the installer's eMMC push/COMMIT path have run on hardware
+through the studio's device page; this standalone page itself has not been used on a device yet.
 
 ## Open it
 

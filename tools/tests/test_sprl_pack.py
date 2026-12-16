@@ -296,6 +296,35 @@ def run_cli(*args):
                           capture_output=True, text=True)
 
 
+class TestSafetyGate(unittest.TestCase):
+    """pack refuses an app built without CONFIG_SPRL_SAFETY (or with no .config) unless --unsafe."""
+
+    def pack(self, cfg, *extra):
+        with tempfile.TemporaryDirectory() as d:
+            b = os.path.join(d, "zephyr.bin")
+            with open(b, "wb") as f:
+                f.write(fake_img())
+            if cfg is not None:
+                with open(os.path.join(d, ".config"), "w") as f:
+                    f.write("CONFIG_FLASH_BASE_ADDRESS=0x0\nCONFIG_FLASH_LOAD_OFFSET=0x30000\n" + cfg)
+            link = [] if cfg is not None else ["--link-addr", "0x30000"]
+            out = os.path.join(d, "o.sprl")
+            r = run_cli("pack", b, "-o", out, "--name", "x", "--version", "1", "--icon", "0", *link, *extra)
+            return r, os.path.exists(out)
+
+    def test_gate(self):
+        r, made = self.pack("CONFIG_SPRL_SAFETY=y\n")
+        self.assertEqual((r.returncode, made), (0, True), r.stderr)
+        for cfg, why in (("# CONFIG_SPRL_SAFETY is not set\n", "without the SDK safety kit"),
+                         (None, "can't be confirmed")):
+            r, made = self.pack(cfg)
+            self.assertEqual((r.returncode, made), (1, False))
+            self.assertIn(why, r.stderr)
+            self.assertIn("--unsafe", r.stderr)
+            r, made = self.pack(cfg, "--unsafe")
+            self.assertEqual((r.returncode, made), (0, True), r.stderr)
+
+
 class TestCLI(unittest.TestCase):
     def test_non_utf8_name_clean_error(self):
         with tempfile.TemporaryDirectory() as d:

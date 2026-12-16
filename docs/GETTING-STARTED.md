@@ -1,12 +1,14 @@
 # Getting started: launcher + first app on a stock SP-1
 
-> **Status: UNTESTED ON HARDWARE.** Every step below is checked on the host only (build, bundle
-> layout, `te_flash.py --dry-run`). Nobody has flashed a bundle to a real SP-1 yet. If you try it,
-> please report what happened in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
+> **Status: early hardware.** On one real SP-1 so far: the launcher + installer bundle was flashed
+> from the studio's device page and booted, slots were pushed to the eMMC library and installed
+> from the menu. Not yet run on a device: `te_flash.py`, `sprl_install.py`, `apps/template`, the
+> Track 1 + Track 4 exit gesture. If you try it, please report what happened in a
+> [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
 
 > **WARNING: flashing replaces the stock Teenage Engineering firmware for good.** There is no TE
-> firmware image to put back. The TE bootloader (0x00000-0x20000) is never written, so the
-> Track 1 + Track 4 recovery keeps working, but the stem-player firmware is gone.
+> firmware image to put back. The TE bootloader (0x00000-0x20000) is never written, so it can
+> still be entered from power-off (section 7), but the stem-player firmware is gone.
 
 ## Why a bundle
 
@@ -15,13 +17,13 @@ The TE bootloader (and solderless.engineering's firmware utility) writes **one**
 0x30000 (`docs/CONTRACTS.md` §1). `tools/sprl_bundle.py` joins them:
 
 ```
-0x20000  launcher zephyr.bin
-         0xFF padding up to 0x30000
+0x20000  launcher zephyr.bin      (at most 0xF000 bytes)
+         0xFF padding up to 0x30000 (covers the launcher state page at 0x2F000)
 0x30000  app zephyr.bin            (bundle must end at or before 0xFD000)
 ```
 
-The launcher's state page (0xFE000) is **not** written. With no state page the launcher boots
-any app at 0x30000 whose vector table looks sane (`CONTRACTS.md` §5).
+The padding leaves the launcher's state page (0x2F000) erased. With no state page the launcher
+boots an app at 0x30000 with a valid app tag and a sane vector table (`CONTRACTS.md` §5).
 
 ## 1. Prerequisites and setup
 
@@ -60,7 +62,7 @@ sp-1ral/tools/sprl_bundle.py bundle --launcher build/launcher --app build/instal
 ```
 
 This writes `bundle.bin` and `bundle.bin.json` (sizes, sha256s, link addresses). It refuses a
-launcher not linked at 0x20000 or larger than 64 KB, an app not linked at 0x30000 or larger than
+launcher not linked at 0x20000 or larger than 0xF000 bytes, an app not linked at 0x30000 or larger than
 0xCD000, and images whose vector tables look wrong. The link addresses come from each build's
 `zephyr/.config`, so pass build dirs (or the `zephyr.bin` inside them), not copied files.
 
@@ -73,10 +75,10 @@ sp-1ral/tools/te_flash.py bundle.bin --dry-run --link-addr 0x20000 > /dev/null
 
 ## 4. Flash
 
-Enter the TE bootloader: device **off**, hold **Track 1 + Track 4**, plug in **USB-C**, wait for
-the **Track 1 LED**.
+Enter the TE bootloader: device **unplugged and off**, hold **Track 1 + Track 4**, plug in
+**USB-C**, and keep holding until the **Track 1 LED** lights (section 7 has the details).
 
-**Option A (preferred, untested on hardware): the device page.** No terminal after setup, once
+**Option A (preferred, used on hardware): the device page.** No terminal after setup, once
 the udev rule in `tools/udev/` is installed (Linux). Run `sprl web` (it prints
 `http://127.0.0.1:8766/device/` and opens nothing), open that URL in a Chromium-family browser,
 **Flash** tab: pick `bundle.bin` (and, optionally, `bundle.bin.json` so the bundle is checked
@@ -92,7 +94,7 @@ rule). Its command palette (Ctrl+Shift+P or F1) reaches the same commands as the
 **Option B: solderless.engineering firmware utility.** Connect, open the firmware
 utility, drop in `bundle.bin`, flash. This is the path other SP-1 firmwares use.
 
-**Option C (also untested): `te_flash.py`.** Needs `pyserial` (`uv pip install pyserial`).
+**Option C (untested on hardware): `te_flash.py`.** Needs `pyserial` (`uv pip install pyserial`).
 
 ```sh
 sprl te-flash bundle.bin --link-addr 0x20000                  # all checks, dry run, no device
@@ -110,13 +112,17 @@ After the flash the device reboots: TE bootloader → launcher at 0x20000 → no
 the app at 0x30000 has a valid app tag (its crc32 checks out, CONTRACTS §3a) and sane vectors →
 the launcher starts it. With `apps/installer` that means
 **Play 1 on** and a USB device `1209:5370 sp-1ral installer` (Play 1 blinking fast = it found
-no usable eMMC). With `apps/template`: Play 1 blinks and a CDC-ACM console prints hello.
+no usable eMMC). With `apps/template` (never run on hardware): Play 1 blinks and a CDC-ACM
+console prints hello.
 
-If the device opens the **menu** instead (a launcher state page left from an earlier install
-refers to a different image), use "boot app slot as-is": inside the menu, **hold Play, then
+LED names: Track 1-4 run left to right; **Play 1 is the top Play LED** (P1.13) and Play 4 the
+bottom one (P0.01), the same numbering as the Adafruit guide and the community wiki.
+
+If the device opens the **menu** instead (the launcher judged the app bad, e.g. after a fault or
+watchdog reset), use "boot app slot as-is": inside the menu, **hold Play, then
 hold Function for 3 s**. The launcher records the current app slot as adopted and
 boots it. It refuses if the app at 0x30000 has no valid app tag or bad vectors (then it stays in
-the menu).
+the menu). This adopt gesture has not been tried on hardware yet.
 
 ## 5b. Fill the library with the installer
 
@@ -135,11 +141,12 @@ sp-1ral/tools/sprl_install.py ls
 sp-1ral/tools/sprl_install.py boot --slot 1    # launcher installs slot 1 and runs it
 ```
 
-Put the installer in **slot 0** first: from any app, Track 1 + Track 4 → launcher menu → slot 0
-gets you back to the installer. Every command works without hardware too:
+Put the installer in **slot 0** first: launcher menu (section 6) → slot 0 gets you back to the
+installer. Every command works without hardware too:
 `sprl_install.py --dry-run --sim-state card.img ...` runs the installer's real C core on a
-fake eMMC. The eMMC write path is **untested on hardware**; please report how
-the first real push goes in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
+fake eMMC. The eMMC push path has run on hardware from the studio; `sprl_install.py` itself has
+not been used against a device yet. Please report how it goes in a
+[GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
 
 ### Browser installer
 
@@ -147,7 +154,8 @@ No Python: open `sp-1ral/tools/web/index.html` in a Chromium-family browser (Chr
 Brave; Web Serial), click **Connect**, pick "sp-1ral installer" (1209:5370). It does the same
 as `sprl_install.py`: info, list, push a `.sprl` (validated locally first), erase, boot a slot,
 exit to the menu. Erase and boot ask first. On Linux, if the port won't open, see the
-ModemManager note in `tools/web/README.md` (udev rule in `tools/udev/`). Also untested on hardware.
+ModemManager note in `tools/web/README.md` (udev rule in `tools/udev/`). The hardware pushes so far
+went through the studio's device page, which uses the same client (`tools/web/sprl.js`).
 
 ## 6. Open the launcher menu
 
@@ -157,27 +165,46 @@ installer (5b). The 64 slots are shown 8 at a time, in 8 pages:
 
 - **Rocker FF / RW:** next / previous page. It wraps around (page 8 → 1, 1 → 8). The selected
   LED position is kept, so FF then RW returns to the same slot.
-- **Page indicator:** each page has its own LED: Track 1-4 = pages 1-4, Play 1-4 = pages 5-8.
+- **Page indicator:** each page has its own LED: Track 1-4 (left to right) = pages 1-4,
+  Play 1-4 (top to bottom) = pages 5-8.
   When the menu opens and after each rocker press, only that LED lights, at full brightness,
   for 0.4 s. Then the slot view comes back: valid slots steady and dim, the selected slot
   blinking fast at full brightness. In the slot view the page LED keeps breathing: a slow fade
   up to full brightness and back, about 2.4 s per breath. When the page LED is also the
   selected slot, it blinks and the blink itself fades up and down, so both still show.
 - **Track n** picks a column, **Play** switches rows (Track LEDs = first 4 slots of the page,
-  Play LEDs = last 4), a short **Function** press installs and boots the selected slot.
+  Play LEDs top to bottom = last 4), a short **Function** press installs and boots the selected slot.
   An empty page can still be browsed; Function does nothing on an empty slot.
 - The menu opens on the page of the last installed slot.
 
-From a running app, holding Track 1 + Track 4 for ~1.2 s returns to the launcher (SDK safety kit):
-all LEDs light, and it leaves when you let go. Changed your mind? Press any other key while the
-LEDs are lit and the app carries on.
+From a running app, holding Track 1 + Track 4 returns to the launcher (SDK safety kit; the hold
+is ~1.2 s by default and an app may set a longer one): all LEDs light, and it leaves when you let
+go. Changed your mind? Press any other key while the LEDs are lit and the app carries on. Not yet
+seen working on hardware.
+
+Holding **Function for 3 s** powers the device off (SDK safety kit). The Adafruit guide says 5 s:
+that is CircuitPython's own timing, not this firmware's. Plugging USB in powers the device on, so
+unplug first if you want it to stay off.
 
 ## 7. Recovery: back to the TE bootloader
 
-The TE bootloader below 0x20000 is never written, so this always works: device off, hold
-**Track 1 + Track 4**, plug in USB-C, wait for the Track 1 LED. From there you can flash a new
-bundle, the launcher alone, or any other 0x20000 firmware (sp1-midi, a standalone app, ...).
-The stock TE firmware cannot be restored.
+The TE bootloader below 0x20000 is never written, but it only starts from **power-off**.
+Plugging USB in does not reset a running device.
+
+1. Unplug USB-C and power the device off (hold Function 3 s).
+2. Hold **Track 1 + Track 4**, plug in USB-C, and keep holding until the **Track 1 LED** lights:
+   steady = in the bootloader, blinking = writing. You have about 60 s to start a flash.
+3. Changed your mind? Press **Function** in the bootloader to leave it and start the firmware.
+
+From there you can flash a new bundle, the launcher alone, or any other 0x20000 firmware
+(sp1-midi, a standalone app, ...). The stock TE firmware cannot be restored.
+
+**If the app is frozen** and Function does not power it off: apps built with an SDK that has the
+Function dead-man (added 2026-12-16, not yet tried on hardware) restart when you **hold
+Function until the device restarts (up to ~13 s)**: held 8 s, the app stops feeding the
+watchdog, the watchdog resets the device within ~5 s, and the launcher opens its menu in safe
+mode. Apps built before that, or a standalone image, may stay frozen. Last resort: open the back
+(2 Torx screws and a little glue) and unplug the battery connector, then start again from step 1.
 
 ## Troubleshooting
 
@@ -186,11 +213,12 @@ The stock TE firmware cannot be restored.
 | `sprl_bundle.py`: "can't tell where ... is linked" | You passed a copied `zephyr.bin`. Pass the build dir. |
 | "app is linked at 0x20000" | App built with `-S sp1-standalone`. Rebuild without it. |
 | "launcher is linked at 0x30000" | `--launcher` and `--app` swapped. |
-| "image is 0x... bytes; max is 0x10000" (launcher) | Launcher outgrew its 64 KB slot; that's a launcher bug, not a bundle one. |
+| "image is 0x... bytes; max is 0xf000" (launcher) | Launcher outgrew its 60 KB space (the last page of its 64 KB region is its state page); that's a launcher bug, not a bundle one. |
 | `te_flash.py`: "does not match its sidecar" | `bundle.bin` changed after bundling, or a stale `.json`. Re-run `sprl_bundle.py`. |
-| `te_flash.py`: "no SP-1 bootloader (2367:1701)" | Not in bootloader mode: off, Track 1 + Track 4, then USB-C. Or pass `--port`. |
-| Flash completes, nothing lights up | Unknown territory (untested). Re-enter the bootloader (Track 1 + Track 4 + USB-C); if that works, try flashing only the launcher, or a known firmware, and report it in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). |
-| Device opens the menu instead of the app | The launcher judged the app bad: a launcher state page from an earlier install (it records a size and may be PENDING; the bundle doesn't clear it), or no valid app tag / bad vectors (an app not built with the SDK, or corrupted flash). In the menu: hold Play, then hold Function 3 s ("boot app slot as-is"). |
+| `te_flash.py`: "no SP-1 bootloader (2367:1701)" | Not in bootloader mode: unplug, power off, hold Track 1 + Track 4, plug in USB-C, release when Track 1 lights (section 7). Or pass `--port`. |
+| Flash completes, nothing lights up | The image may be corrupt (the bootloader does not confirm each chunk) or faulting. Re-enter the bootloader (section 7) and flash again; if that does not help, try flashing only the launcher, or a known firmware, and report it in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). |
+| Device opens the menu instead of the app | The launcher judged the app bad: a fault or watchdog reset (safe menu), or no valid app tag / bad vectors (an app not built with the SDK, or corrupted flash). In the menu: hold Play, then hold Function 3 s ("boot app slot as-is"). |
 | `sprl_install.py`: "no installer found (1209:5370)" | The installer isn't running: launcher menu → slot 0, or flash the launcher + installer bundle. Or pass `--port`. |
 | `sprl_install.py`: "no usable eMMC" | eMMC init failed (Play 1 blinks fast). Untested driver path; please report it in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). |
-| Device reboots every ~5 s | Firmware not feeding the TE bootloader's watchdog. Recover via Track 1 + Track 4. |
+| Device reboots every ~5 s | Standalone (0x20000) firmware not feeding the TE bootloader's watchdog. Re-enter the bootloader (section 7) and flash something else. Under the launcher a watchdog reset opens the menu in safe mode instead. |
+| No key responds, app frozen (Function 3 s does nothing) | The app hung in a way its watchdog checks don't catch. Hold Function until it restarts (up to ~13 s: 8 s dead-man + up to ~5 s watchdog; SDK apps from 2026-12-16 on) into the launcher's safe menu. If that fails, open the back and unplug the battery (section 7). |

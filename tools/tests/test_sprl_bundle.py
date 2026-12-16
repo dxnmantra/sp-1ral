@@ -53,13 +53,14 @@ class Synthetic(unittest.TestCase):
     def test_oversize_refused(self):
         a = fake(0x30000, 0x1000)
         with self.assertRaisesRegex(SprlError, "launcher"):
-            b.build(fake(0x20000, 0x10001), 0x20000, a, 0x30000)
+            b.build(fake(0x20000, 0xF001), 0x20000, a, 0x30000)   # would reach lstate 0x2F000
         with self.assertRaisesRegex(SprlError, "app"):
             b.build(fake(0x20000, 0x1000), 0x20000, fake(0x30000, 0xCD001), 0x30000)
 
     def test_max_sizes_end_at_settings_page(self):
-        blob, _ = b.build(fake(0x20000, 0x10000), 0x20000, fake(0x30000, 0xCD000), 0x30000)
+        blob, _ = b.build(fake(0x20000, 0xF000), 0x20000, fake(0x30000, 0xCD000), 0x30000)
         self.assertEqual(0x20000 + len(blob), 0xFD000)
+        self.assertEqual(blob[0xF000:0x10000], b"\xff" * 0x1000)   # lstate page 0x2F000 left erased
         t.check_image(blob, 0x20000)            # te_flash's own size limit agrees
 
     def test_bad_vectors_refused(self):

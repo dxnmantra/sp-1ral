@@ -168,7 +168,7 @@ $("lib-boot").addEventListener("click", () => run(async () => {
   if (!(await confirmDialog(`start slot ${s}?`,
     `The SP-1 restarts into the launcher, which copies "${cur.name}" ${cur.version} into the app flash, checks it and ` +
     "runs it. That replaces the installer in flash (its copy in slot 0 stays). The connection drops; to come back: " +
-    "Track 1 + Track 4 → launcher menu → slot 0.", `start slot ${s}`))) return;
+    "launcher menu (power off, then function + play while powering on) → slot 0.", `start slot ${s}`))) return;
   await S.boot(link, s);
   await drop();
   say(`Slot ${s}: restarting into ${cur.name}. Disconnected.`);

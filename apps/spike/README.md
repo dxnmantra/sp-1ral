@@ -38,7 +38,7 @@ code is linked). It also gets the same RAM layout as the launcher and apps (sram
 | `spike pinlog` | Function (P0.27) and VBUS: every change since boot (kept across an unplug), plus every pin that can wake SYSTEM_OFF | no |
 | `spike offx <drop\|keep> <fn\|usb>` | SYSTEM_OFF variants: button rail P1.10 off (the old sequence) or kept high (normal); wake on Function + USB (normal) or USB plug-in only | GPREGRET2, resets |
 | `spike ramcheck` | T2+T3: RAM ranges that survived (`+` intact, `-` changed) + whether GPREGRET2 survived | no |
-| `spike ff000 [full]` | T4: 0xFF000 (+0xFE000) crc32, first/last 64 B, non-FF count; `full` = hex of the non-FF lines | no |
+| `spike ff000 [full]` | T4: 0xFF000 crc32, first/last 64 B, non-FF count; `full` = hex of the non-FF lines. Also summarizes 0xFE000 (next to the bootloader's page, not ours: watch for foreign writes) and 0x2F000 (the launcher's lstate page; the standalone spike's own code covers it) | no |
 | `spike uicr` | T5: NFCPINS, APPROTECT + FICR variant, ACL regions | no |
 | `spike boottiming` | T6: ladder/Function samples from the first 500 ms of **this** boot | no |
 | `spike emmc` | T7: init, SEC_COUNT, block 0 crc32 + first 32 B | no (read only) |
@@ -59,7 +59,7 @@ log entry with every output under its section (Copy log entry / Download).
 
 1. **Flash** (stock firmware is lost from here): solderless.engineering → firmware utility →
    bootloader (hold Track1+Track4, plug USB-C, Track 1 LED) → drop `zephyr.bin`.
-   Alive = **Play 1 LED blinks, Track 1 LED lit**, `lsusb` shows `1209:0005 sp-1ral spike`.
+   Alive = **Play 1 LED (top of the play row) blinks, Track 1 LED lit**, `lsusb` shows `1209:0005 sp-1ral spike`.
 2. **First boot:** `spike all`. Paste as `first boot`. This is the only boot straight after
    the bootloader's post-flash reset: T0 = what the bootloader leaves, T4 = 0xFF000
    right after a web flash, T7 = the stock eMMC (`ALBUM_PRESENT` expected).

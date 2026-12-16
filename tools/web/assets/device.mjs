@@ -3,7 +3,8 @@
 //   {version, size: [w, h], fps, home, home_boxes: {<id>: [x, y, w, h]},
 //    controls: {<id>: {label, clip, fallback, poster, box: [x, y, w, h], frames}}}
 // Control ids are the sim's names: keys track_1..4, play, fn, rwd, fwd, vol_down, vol_up; faders
-// fader_1..4; LEDs led_track_1..4, led_play_1..4. box is in `size` pixels of that control's poster,
+// fader_1..4; LEDs led_track_1..4 (left to right), led_play_1..4 (top to bottom: led_play_1 =
+// P1.13, the top one, as on the board and in the Adafruit guide; the render places them so). box is in `size` pixels of that control's poster,
 // home_boxes in pixels of home. Fader boxes are the knob center's travel (v = 1 at the top).
 // select(id) plays the control's clip, then holds its poster with live overlays (LED glow, fader
 // readout, press state) placed by box; back() plays the reverse clip (`back`) to home, cutting if

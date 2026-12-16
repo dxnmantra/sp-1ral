@@ -9,22 +9,29 @@ integers are little-endian.
 | Name | Start | End (excl) | Size | Owner |
 |---|---|---|---|---|
 | TE bootloader | 0x00000 | 0x20000 | 128 KB | TE. **Never written.** |
-| launcher | 0x20000 | 0x30000 | 64 KB | `launcher/` |
+| launcher | 0x20000 | 0x2F000 | 60 KB | `launcher/` (code; the linker caps it here) |
+| launcher state | 0x2F000 | 0x30000 | 4 KB | `launcher/` (last page of the 64 KB launcher region) |
 | app slot | 0x30000 | 0xFD000 | 820 KB (0xCD000) | the running image |
 | app settings | 0xFD000 | 0xFE000 | 4 KB | the app (Zephyr settings) |
-| launcher state | 0xFE000 | 0xFF000 | 4 KB | `launcher/` |
+| unowned | 0xFE000 | 0xFF000 | 4 KB | **Nobody writes it.** Held `f0070000` then 0xFF on a unit no sp-1ral launcher had run on; owner unknown (possibly the TE bootloader). Earlier launchers kept their state here. |
 | reserved | 0xFF000 | 0x100000 | 4 KB | **Nobody writes it** (bootloader settings page per feldd; outside the TKT max app size). |
 
 C constants (`sdk/include/sprl/abi.h`): `SPRL_LAUNCHER_ADDR`, `SPRL_APP_ADDR`,
-`SPRL_APP_SIZE`, `SPRL_SETTINGS_ADDR`, `SPRL_LSTATE_ADDR`.
+`SPRL_APP_SIZE`, `SPRL_SETTINGS_ADDR`, `SPRL_LSTATE_ADDR` (= 0x2F000, the launcher's
+`LK_LSTATE_ADDR` in `launcher/src/core.h`). The launcher image links into 0x20000-0x2F000
+(`launcher/boards/sp1.overlay`), so its code can never grow into its state page.
 
 Note: reflashing through the TE bootloader (`0x46` erase) may erase the launcher and its state page. Reinstall the launcher afterwards.
+A bundle (`tools/sprl_bundle.py`) pads the launcher with 0xFF to 0x30000, so it leaves no lstate
+(the launcher then trusts the app tag, §5).
 
 ## 2. Handoff
 
 ### 2a. Primary channel: GPREGRET2
 
-A retained register, shown in the field to survive the TE bootloader [chattock:tools/startup612/dispatch.S].
+A retained register. Measured on hardware through the TE bootloader: it survives a soft
+reset and SYSTEM_OFF, and is **lost on a WDT reset** (reads 0x00). A WDT reset is therefore
+recognized by RESETREAS.DOG alone (§2c), never by a GPREGRET2 code.
 
 | GPREGRET2 | Meaning | Written by |
 |---|---|---|
@@ -38,9 +45,10 @@ A retained register, shown in the field to survive the TE bootloader [chattock:t
 
 Writer: set GPREGRET2, clear RESETREAS, `sys_reboot(SYS_REBOOT_COLD)`.
 
-Reader (launcher): OPEN_MENU, BOOT_SLOT and FAULT count **only after a plain soft reset**:
+Reader (launcher): OPEN_MENU and BOOT_SLOT count **only after a plain soft reset**:
 RESETREAS has SREQ and no other bit except DIF (debugger). RESETREAS accumulates, so SREQ plus
-DOG/LOCKUP/OFF/VBUS/RESETPIN is not a request. LAUNCH/REFUSED are honoured whatever RESETREAS
+DOG/LOCKUP/OFF/VBUS/RESETPIN is not a request. FAULT counts with SREQ set, whatever else is
+(a crash always ends in the safe menu). LAUNCH/REFUSED are honored whatever RESETREAS
 says (the launcher wrote them itself). The launcher clears its own codes (the table) after
 reading and leaves any other value for the firmware that wrote it.
 
@@ -54,6 +62,12 @@ those firmwares' sources for `GPREGRET2 =`], 0xC0-0xC3 (ours, **apps/spike only*
 never sent to the launcher, and clears only these after a validated T0 read). **Never touch
 GPREGRET**.
 
+Also avoided: 0x7E and 0x1A. CircuitPython's nRF bootloader DFU magic is 16-bit,
+`GPREGRET | GPREGRET2 << 8 == 0x7EB3`, and a reported TE value 0x1A96 has the same shape, so a
+bootloader may read GPREGRET2 as a high byte. Unverified for the TE bootloader; "the bootloader
+leaves GPREGRET2 alone" is not established. `launcher/src/core.c` BUILD_ASSERTs that no launcher
+code (OPEN_MENU, LAUNCH, REFUSED, FAULT, either BOOT_SLOT range) equals either value.
+
 ### 2c. RESETREAS at launcher start
 
 Bits [nRF52840 MDK `nrf52840_bitfields.h` POWER_RESETREAS]: 0 RESETPIN, 1 DOG, 2 SREQ, 3 LOCKUP,
@@ -61,10 +75,12 @@ Bits [nRF52840 MDK `nrf52840_bitfields.h` POWER_RESETREAS]: 0 RESETPIN, 1 DOG, 2
 plug-in). In order:
 
 1. GPREGRET2 = REFUSED (or LAUNCH) → menu, "safe".
-2. Soft-reset request (2a) → FAULT: menu, "safe"; OPEN_MENU: menu; BOOT_SLOT n: install n.
-3. VBUS set and OFF clear → charge standby: no app, back to SYSTEM_OFF (wake: Function, or USB
+2. DOG or LOCKUP, or GPREGRET2 = FAULT with SREQ → menu, "safe". Before VBUS, so a crash during
+   a charge wake is not forgotten. Covers the SDK dead-man (Function held 8 s forces a WDT
+   reset): DOG alone decides, since GPREGRET2 reads 0 after a WDT reset.
+3. Soft-reset request (2a) → OPEN_MENU: menu; BOOT_SLOT n: install n.
+4. VBUS set and OFF clear → charge standby: no app, back to SYSTEM_OFF (wake: Function, or USB
    re-plugged).
-4. DOG or LOCKUP → menu, "safe".
 5. RAM block request (2b), same soft-reset gate.
 6. Function + Play held → menu. App slot bootable → app. Else menu.
 
@@ -118,7 +134,7 @@ only behind the same soft-reset gate as 2a.
 | 24 | 32 | sha256 of the image bytes |
 | 56 | 32 | name, UTF-8, NUL-padded |
 | 88 | 16 | version string, NUL-padded |
-| 104 | 1 | led_icon: bitmask, bit0..3 = Track1..4, bit4..7 = Play1..4 |
+| 104 | 1 | led_icon: bitmask, bit0..3 = Track1..4 (left to right), bit4..7 = Play1..4 (top to bottom: Play 1 = P1.13, Play 4 = P0.01) |
 | 105 | 147 | reserved, every byte 0 |
 | 252 | 4 | crc32 of bytes [0, 252) |
 
@@ -173,7 +189,11 @@ the nRF52840's 64-entry vector table (`struct sprl_app_tag`, `sdk/include/sprl/a
   (Track 1 in the menu's first row). `sprl_install.py push --slot 0` prints a note for an
   image whose name doesn't contain "installer"; nothing enforces it.
 
-## 5. Launcher state page (0xFE000)
+## 5. Launcher state page (0x2F000)
+
+The last 4 KB page of the launcher region; only the launcher writes it. Older launchers kept it
+at 0xFE000; that page is never read or written now (no migration: with no lstate the app tag
+decides, as after a bundle flash).
 
 ```c
 struct sprl_lstate {             /* first 64 bytes of the page */
@@ -344,7 +364,7 @@ a WDT reset (launcher menu), not a hung device.
 How often a host reads is informative, not normative: both hosts wait at most 0.2 s per read
 (`sprl_install.py` serial timeout, and its simulator's `select`; `sprl.js` `POLL_MS`). Any interval works as
 long as the host keeps reading while a response is pending (a gap near the ~5 s WDT can reset
-the device mid-response) and honours the per-command timeouts above.
+the device mid-response) and honors the per-command timeouts above.
 
 ## 7. Sim bridge (native_sim, snippet `sp1-sim`)
 
@@ -371,7 +391,8 @@ Tests and CI run with `--no-rt` (the default is real-time pacing) and time every
 **Sim dir files:**
 - `handoff.bin`, 257 B: bytes 0-255 = the §2b RAM block (struct at offset 0), byte 256 =
   GPREGRET2. Read at start; written at exit only if it was read (a refused start leaves it
-  alone). GPREGRET2 always carries over (retained register). The RAM block carries over only
+  alone). GPREGRET2 carries over every exit but 12, which writes it as 0x00 (hardware loses it
+  on a WDT reset, §2a). The RAM block carries over only
   the soft resets, exit 10 (`sprl_exit()`) and 13 (fault reboot); exits 0, 11 and 12 write
   bytes 0-255 as zeros (power-off loses RAM; after a WDT reset it is not counted on, §2b).
 - `emmc.img`: sparse, 7,733,248 × 512 B (§4 SEC_COUNT, so lib_start = 7,602,176), resized to
@@ -479,6 +500,8 @@ log stops until the app runs again.
 
 ## 9. Mod file (`.sprlmod`)
 
+**Never run on hardware:** the engine and mods are checked on `native_sim` only.
+
 A mod is content for `apps/engine`: Lua 5.4 text plus data files. Mods are **trusted
 content**: the engine bounds CPU per tick, memory and the library surface, but the VM runs in
 the same address space as the safety kit (no MPU/userspace isolation yet, a device item), so a
@@ -494,7 +517,7 @@ mod is not "safe by construction". Packer/checker: `tools/sprl_mod.py` (`pack`, 
 | 8 | 2 | api (=1) |
 | 10 | 2 | header size (=96) |
 | 12 | 2 | permissions: bit0 `led`, bit1 `input`, bit2 `fader`, bit3 `store`; other bits 0 |
-| 14 | 1 | icon: 8-LED bitmask, bit0..3 = Track1..4, bit4..7 = Play1..4 (as §3) |
+| 14 | 1 | icon: 8-LED bitmask, bit0..3 = Track1..4, bit4..7 = Play1..4 top to bottom (as §3) |
 | 15 | 1 | reserved, 0 |
 | 16 | 4 | manifest length M (`M < body length`) |
 | 20 | 4 | body length B |
@@ -537,7 +560,7 @@ build of the engine carries one built-in mod (`mods/examples/button-piano`) in s
   hooks) clears that. A running mark found at boot (WDT reset, fault reboot, power loss, a sim
   killed or stopped by `--stop_at`) becomes the faulted mark. A Lua error or budget overrun
   marks it faulted at once. No storage (sp1): no autostart.
-- Menu: Track k LED at 1/4 = a mod in slot k-1; Play 4 at 1/4 = a mod faulted. Press and
+- Menu: Track k LED at 1/4 = a mod in slot k-1; Play 4 (bottom Play LED) at 1/4 = a mod faulted. Press and
   release Track k alone to start slot k-1 (this clears its faulted mark). A mod error returns
   here with a log line `mod '<name>' (slot <n>) stopped: <reason>`; never a reboot.
 - Budget per 10 ms tick: 5,000 units. A VM instruction costs 1; a pattern-match step
@@ -555,7 +578,7 @@ build of the engine carries one built-in mod (`mods/examples/button-piano`) in s
   `setmetatable` refuses a metatable with a `__gc` key (finalizers would run outside the
   budget). Loops inside C library code that run no VM
   instruction (e.g. `table.insert` on a table whose `__len` claims 2^31) end in a WDT reset
-  on the device (the engine feeds only from its loop; `CONFIG_SPRL_WDT_TIMER_FEED=n`); on
+  on the device (the engine feeds only from its loop; `CONFIG_SPRL_WDT_APP_FEED`); on
   `native_sim` such a loop stops sim time instead (§7 limits).
 
 **Mod API (api 1).** Globals: `assert error getmetatable ipairs next pairs rawequal rawlen
@@ -568,7 +591,7 @@ Numbers are 32-bit (`LUA_32BITS`: int32 integers, float).
 
 | Call | Effect |
 |---|---|
-| `led.set(i, duty)` | LED i = 1..8 (Track1..4, Play1..4), duty 0..1 (clamped) |
+| `led.set(i, duty)` | LED i = 1..8 (Track1..4 left to right, Play1..4 top to bottom), duty 0..1 (clamped) |
 | `led.fade(i, duty, ms)` | linear fade to duty over ms (0..60000), in 10 ms steps |
 | `input.on(key, fn \| nil)` | key = `track_1`..`track_4`, `play`, `fn`; `fn(down)` on press/release |
 | `timer.every(ms, fn)` / `timer.after(ms, fn)` | ms 1..86,400,000; returns an id; fires on the first tick at or after the due time |
@@ -577,8 +600,10 @@ Numbers are 32-bit (`LUA_32BITS`: int32 integers, float).
 | `store.get(key)` / `store.put(key, v)` | key 1-11 bytes; v integer, string ≤ 18 B, or nil (delete); 15 keys; written at most once a second; sim only |
 | `log(...)` | one log line `mod: ...` (≤ 120 chars) |
 
-The safety kit's gestures stay active under every mod: Track1+Track4 hold = back to the
-launcher (any other key pressed while its LEDs are lit cancels it), 3 s Function = power off.
+The safety kit's gestures stay active under every mod while the kit's input and work threads
+run: Track1+Track4 hold = back to the launcher (any other key pressed while its LEDs are lit
+cancels it), 3 s Function = power off. Neither has been seen working on hardware under the
+engine.
 
 ## 10. Catalog (`catalog.json`)
 

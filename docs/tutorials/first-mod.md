@@ -21,8 +21,8 @@ python3 -m http.server --bind 127.0.0.1 --directory sp-1ral/tools/web 8000
 
 ## 2. Design the animation
 
-In the **LED designer**, click LEDs to set their duty in the selected frame (top row Track
-1..4, bottom row Play 1..4), set each frame's ms, add frames with **+ frame** and press
+In the **LED designer**, click LEDs to set their duty in the selected frame (LEDs 1..4 = Track
+1..4, 5..8 = Play 1..4 top to bottom), set each frame's ms, add frames with **+ frame** and press
 **Play** to preview. For this tutorial: a light running along Play 1..3, then Track 1 and
 Play 4 dimmed, looping. **Save design** downloads the design as JSON; save it as
 `my-mods/glow-design.json`:
@@ -49,7 +49,9 @@ node sp-1ral/tools/web/editors/export.mjs led my-mods/glow-design.json > my-mods
 `leds.lua` is a Lua chunk that returns the frames (10 bytes each: ms in 10 ms steps, then the
 8 duties) and a small player (the engine has no JSON parser). The **input mapper** works the
 same way for keys, combos, long presses and fader ranges (`inputs.lua`). The safety kit acts
-on Track 1 + Track 4 (exit) and Function held 3 s (power off) whatever a mod does; the mapper
+on Track 1 + Track 4 (exit) and Function held 3 s (power off) whatever a mod's Lua does, as
+long as the engine itself still runs (if no key responds, hold Function until the device
+restarts, up to ~13 s; `MOD-API.md` § Safety kit); the mapper
 refuses those gestures, Function long presses over 2.5 s and Play combined with a Track key,
 and notes that a mapping on Track 1 or Track 4 alone also fires when the user leaves.
 Limits (128 frames, 16 mappings) are checked against the engine's 64 KiB heap.

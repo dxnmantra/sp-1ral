@@ -28,7 +28,7 @@ Kept from Lua (the rest of the base library is removed):
 | `load(text [, name [, mode [, env]]])` | - | compiles Lua text only (a string; binary chunks refused, `mode` ignored); costs bytes/16 budget units |
 | `collectgarbage("count")` | - | heap in use, KiB; any other option is an error |
 | `log(...)` | - | one log line `mod: ...`, arguments `tostring`ed and joined by spaces, cut at 120 chars |
-| `led.set(i, duty)` | `led` | LED i = 1..8 (Track 1..4, Play 1..4) to duty 0..1 (clamped) |
+| `led.set(i, duty)` | `led` | LED i = 1..8 (Track 1..4, then Play 1..4 top to bottom) to duty 0..1 (clamped) |
 | `led.fade(i, duty, ms)` | `led` | linear fade to duty over ms = 0..60000, in 10 ms steps |
 | `input.on(key, fn)` | `input` | key = `track_1`..`track_4`, `play`, `fn`; `fn(down)` on press (true) and release (false); `nil` removes it |
 | `fader.get(i)` | `fader` | fader i = 1..4 as 0..1 |
@@ -69,8 +69,10 @@ in `assert`: the mod then stops with that message instead of `attempt to call a 
 ## Safety kit
 
 Under every mod: Track 1 + Track 4 held = back to the launcher; Function held 3 s = power off.
-The kit acts on them through its own input callback, whatever the mod does; a mod's handlers
-still see the keys (a handler on Track 1 or Track 4 alone also runs when the user leaves). The
+The kit acts on them through its own input callback, whatever the mod's Lua does, as long as
+the engine and the kit's input path still run. A mod stuck in a loop is stopped by the
+engine's budget; if the device ever stops responding to any key, hold Function until it
+restarts (up to ~13 s) into the launcher's safe menu. A mod's handlers still see the keys (a handler on Track 1 or Track 4 alone also runs when the user leaves). The
 input mapper refuses mappings on these gestures, Function long presses over 2.5 s, and Play
 with a Track key; that is a usability guard (actions that race a gesture, or can never
 fire), not a safety boundary.

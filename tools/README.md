@@ -5,8 +5,8 @@ real port (`uv pip install pyserial`); `--dry-run` does not (`sprl_install.py --
 `cc`).
 
 > **WARNING: flashing replaces the stock TE firmware for good.** There is no TE firmware
-> image to put back. The TE bootloader below 0x20000 survives (Track 1 + Track 4 + USB-C
-> still works), but the stem-player firmware is gone.
+> image to put back. The TE bootloader below 0x20000 survives (Track 1 + Track 4 + USB-C from
+> power-off still enters it; `docs/GETTING-STARTED.md` §7), but the stem-player firmware is gone.
 
 ## `sprl_pack.py`: build and check `.sprl` images
 
@@ -37,6 +37,11 @@ checks size 0x111..0xCD000 bytes (launcher: `image_size > 8`, and the tag must e
 `(0x20000000, 0x2003FF00]`, reset vector Thumb and inside the image. The SP check only rejects
 non-images; it can't tell whether `sram0` was shrunk to 0x3FF00.
 
+**Safety kit gate.** `pack` refuses an app whose `zephyr/.config` lacks `CONFIG_SPRL_SAFETY=y`
+(the SDK safety kit: watchdog feed, fault reboot, Function power-off, exit gesture), and a
+`zephyr.bin` with no `.config` beside it, since the kit can't be confirmed. An app without the
+kit can hang the device with no way out but the battery. `--unsafe` packs it anyway.
+
 `inspect` validates the way the launcher does: magic, crc32, abi, header size,
 `load_addr == 0x30000`, `flags == 0` and all reserved bytes zero (strict, same rule as the
 launcher; new fields need an abi bump), size, sha256, vectors.
@@ -51,12 +56,12 @@ tools/sprl_bundle.py bundle --launcher build/launcher --app build/installer -o b
 tools/te_flash.py bundle.bin --link-addr 0x20000 --dry-run
 ```
 
-- Layout: launcher (linked 0x20000, ≤ 0x10000 bytes), 0xFF padding to offset 0x10000, app
+- Layout: launcher (linked 0x20000, ≤ 0xF000 bytes), 0xFF padding to offset 0x10000, app
   (linked 0x30000, ≤ 0xCD000). Ends at or before 0xFD000. Both vector tables are checked.
 - Link addresses come from each build's `zephyr/.config` (`link_addr()`); no override flag.
 - Writes `bundle.bin.json`: components, offsets, sizes, sha256s, link addresses.
-- The launcher state page is not written: with no lstate the launcher boots an app with sane
-  vectors (CONTRACTS §5).
+- The 0xFF padding covers the launcher state page (0x2F000), so a flashed bundle leaves it
+  erased: with no lstate the launcher boots an app with a valid tag and sane vectors (CONTRACTS §5).
 - `te_flash.py`: if `<bin>.json` sits beside the image, the image must also match it (sha256s,
   layout, 0xFF padding, app vectors at 0x30000). All the normal checks still run first.
 
@@ -77,22 +82,29 @@ sprl te-flash build/launcher/zephyr/zephyr.bin --confirm ERASE   # real flash; -
 - Input: a raw `zephyr.bin` **linked at 0x20000** (the launcher, or an app built with
   `-S sp1-standalone`), checked via `zephyr/.config` (see above). The TE bootloader always
   writes from 0x20000. 0x30000 app builds and `.sprl` files are refused.
-- Enter the bootloader: power off, hold Track 1 + Track 4, plug in USB-C. The port is found by
+- Enter the bootloader: unplug, power off, hold Track 1 + Track 4, plug in USB-C, keep holding
+  until the Track 1 LED lights. The port is found by
   USB VID:PID `2367:1701`, or pass `--port /dev/ttyACM0`.
 - Hard guards: no write below 0x20000; the image must end at or before 0xFD000 (app settings
   page); the vector table must pass the same checks as `sprl_pack.py`; `--yes` is required.
 - Sequence: `0x52` state query → (`0x51` + re-enumerate if in upload mode) → `0x46` erase →
   `0x45` 240-byte chunks per 4 KB page (5 ms apart, 100 ms at each new page) → `0x48`
   last page → `0x48` counter → `0x50` reboot.
+- The bootloader never acknowledges a `0x45` chunk, and the `0x48` reply carries no usable
+  chunk count (it reads 0 on hardware), so a dropped chunk can't be detected on the wire. If
+  the device doesn't come up after a flash, assume a corrupt image and flash again.
+- After `0x51` the tool waits for the port to come back and requires a `0x53` state reply
+  before it erases.
 - One deliberate divergence from the JS: upload mode is detected only when the `0x53` payload
   is exactly the raw bytes `[1,0,5,1,0]`. The JS compares `payload.join("") == "10510"`,
   which also matches `[1,0,5,10]`, `[10,5,1,0]` or `[1,0,51,0]`. Those are string-joining
-  artefacts, not documented states, so we don't treat them as upload mode.
+  artifacts, not documented states, so we don't treat them as upload mode.
 
 ## `sprl_install.py`: fill the eMMC image library
 
 Talks to the installer app (`apps/installer`, USB CDC ACM `1209:5370`) with the CONTRACTS §6
-protocol. **Status: UNTESTED ON HARDWARE** (the eMMC write path has never run on a device).
+protocol. **Status: this Python client is untested on hardware.** The installer's eMMC
+push/COMMIT path has run on a device through the studio (same protocol, `tools/web/sprl.js`).
 
 ```sh
 tools/sprl_install.py info                       # installer version, eMMC size, lib_start

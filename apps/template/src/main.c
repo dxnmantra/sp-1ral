@@ -25,7 +25,8 @@ int main(void)
 		valid ? "valid" : "empty", h.request, h.image_slot, h.boot_reason, h.boot_count);
 
 	for (bool on = true;; on = !on) {
-		(void)pwm_set_pulse_dt(&led, on ? led.period / 8 : 0);
+		/* sprl_led_set: the kit's LED lock (its exit ack writes the LEDs too) */
+		(void)sprl_led_set(&led, on ? led.period / 8 : 0);
 		k_msleep(on ? 100 : 900);
 	}
 	return 0;

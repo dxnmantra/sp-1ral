@@ -6,7 +6,7 @@
  * Classic script, not an ES module: module scripts don't load from file:// in Chromium.
  * Browser: window.SPRL. Node: require("./sprl.js").
  *
- * *** UNTESTED ON HARDWARE. ***
+ * Used on hardware through the studio's device page (slot push/COMMIT, install from the menu).
  * SPDX-License-Identifier: Apache-2.0
  */
 (function (root) {

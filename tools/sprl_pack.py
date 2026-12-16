@@ -186,6 +186,17 @@ def link_addr(bin_path: str, override=None) -> int:
     return found if found is not None else override
 
 
+def safety_kit(bin_path: str):
+    """CONFIG_SPRL_SAFETY from the zephyr/.config beside the bin: True/False, None with no .config.
+    An app without the kit (WDT feed, fault reboot, Function power-off, exit gesture) can hang
+    the device with no way out but the battery, so pack refuses it unless --unsafe."""
+    cfg = os.path.join(os.path.dirname(os.path.abspath(bin_path)), ".config")
+    if not os.path.isfile(cfg):
+        return None
+    with open(cfg, encoding="utf-8", errors="replace") as f:
+        return any(line.strip() == "CONFIG_SPRL_SAFETY=y" for line in f)
+
+
 def build_header(img: bytes, name: str, version: str, icon: int, load_addr: int) -> bytes:
     try:
         nb, vb = name.encode(), version.encode()
@@ -260,6 +271,8 @@ def main(argv=None) -> int:
                    help="LED bitmask, bit0..3 = Track1..4, bit4..7 = Play1..4 (e.g. 0b00010001)")
     p.add_argument("--link-addr", type=lambda s: int(s, 0),
                    help="link address; needed only when no zephyr/.config sits beside the .bin")
+    p.add_argument("--unsafe", action="store_true",
+                   help="pack even without the SDK safety kit (CONFIG_SPRL_SAFETY) or a .config to prove it")
     i = sub.add_parser("inspect", help="print and validate a .sprl header")
     i.add_argument("sprl")
     s = sub.add_parser("seal", help="fill the app tag in zephyr.bin (+ .hex/.elf beside it)")
@@ -272,6 +285,12 @@ def main(argv=None) -> int:
             with open(a.bin, "rb") as f:
                 img = f.read()
             out = pack(img, a.name, a.version, a.icon, link_addr(a.bin, a.link_addr))
+            kit = safety_kit(a.bin)
+            if kit is not True and not a.unsafe:
+                raise SprlError(("no zephyr/.config beside the bin, so the SDK safety kit can't be "
+                                 "confirmed" if kit is None else "built without the SDK safety kit "
+                                 "(CONFIG_SPRL_SAFETY=y)") + ": an app without it can hang the device "
+                                "with no way out. pack from the build dir, or pass --unsafe")
             with open(a.output, "wb") as f:
                 f.write(out)
             print(f"wrote {a.output}: {len(img)} image bytes @ {APP_ADDR:#x}")

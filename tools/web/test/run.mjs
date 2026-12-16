@@ -507,6 +507,31 @@ t.flash(t.Link(fake, log=lambda *_: None), fw, sleep=lambda s: None, reconnect=l
 print(json.dumps([w.hex() for w in fake.writes]))`, (fs.writeFileSync(path.join(TMP, "u.bin"), fw), path.join(TMP, "u.bin"))));
   assert.deepEqual(await jsFlash(fw, [1, 0, 5, 1, 0]), want);
   assert.equal(parseInt(want[1].slice(6, 8), 16), FL.CMD.RESET_BL); // really took the 0x51 path
+  assert.equal(want[2], want[0]); // R again after reconnect, before F
+  // H's reply is 0 on hardware: finalize echoes 0, never the chunk count
+  assert.equal(want.at(-2).slice(6, 8), "48");
+  assert.deepEqual([...FL.cobsDecode(Buffer.from(want.at(-2), "hex").subarray(0, -1)).subarray(4, 8)], [0, 0, 0, 0]);
+  // reconnect lands on something still in upload mode: refused before any erase
+  const fake = new FL.FakeBootloader([1, 0, 5, 1, 0]);
+  const w = fake.write.bind(fake);
+  fake.write = async (b) => { await w(b); fake.state = [1, 0, 5, 1, 0]; };
+  await assert.rejects(FL.flash(new FL.Link(fake), fw, { sleep: async () => {}, reconnect: async () => new FL.Link(fake) }), /still in upload mode/);
+  assert.ok(!fake.writes.some((p) => FL.parseResponse(p)?.cmd === FL.CMD.FORMAT));
+});
+test("device: a 0x30000 app can't be flashed at 0x20000, tick box or not", () => {
+  // synthetic 0x30000 app over 64 KB: reset vector above 0x30000, pointers into its last 64 KB
+  const n = 0x14000, b = Buffer.alloc(n);
+  b.writeUInt32LE(0x20003A08, 0); b.writeUInt32LE(0x30201, 4);
+  for (let o = 0x200; o < n; o += 64) b.writeUInt32LE(0x30000 + n - 0x100 - (o % 0x8000), o);
+  const app = new Uint8Array(b);
+  assert.ok(FL.looksLinkedAt0x30000(app));
+  assert.equal(FL.linkHint(app).refused, true);
+  assert.throws(() => FL.checkImage(app, FL.FLASH_START), /looks linked at 0x30000/);
+  assert.ok(!FL.looksLinkedAt0x30000(synth(3 * 4096 + 1000)));
+  for (const [dir, at0x30000] of [["template", true], ["installer", true], ["launcher", false], ["spike", false]]) {
+    const f = path.join(WS, "build", dir, "zephyr", "zephyr.bin");
+    if (fs.existsSync(f)) assert.equal(FL.looksLinkedAt0x30000(new Uint8Array(fs.readFileSync(f))), at0x30000, dir);
+  }
 });
 test("device: framing vectors, crc8 table, guards and image checks (as test_te_flash.py)", async () => {
   assert.equal(hexOf(FL.buildPacket(0x52, new Uint8Array(0), 1)), "0451015202c000");

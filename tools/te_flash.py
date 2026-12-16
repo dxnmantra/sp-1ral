@@ -16,7 +16,8 @@ can't tell 0x20000 from 0x30000 for images > 64 KB). No .config -> pass --link-a
 A sprl_bundle.py bundle (launcher + app) is a 0x20000 image too; if its `<bin>.json` sidecar
 sits beside it, the bundle must also match that sidecar (see check_bundle()).
 
-Enter the bootloader: device off, hold Track 1 + Track 4, plug in USB-C.
+Enter the bootloader: device unplugged and off, hold Track 1 + Track 4, plug in USB-C, keep
+holding until the Track 1 LED lights.
 
   te_flash.py zephyr.bin --dry-run     # full sequence against a fake port, packets as hex
   te_flash.py zephyr.bin --yes         # real flash (needs pyserial)
@@ -57,7 +58,7 @@ CMD_REBOOT = 0x50          # F:199 'P'
 # 0x53 payload [1,0,5,1,0] = upload mode. JS compares payload.join("") == "10510" (F:102-103);
 # the bytes are raw integers, never ASCII (W:121-125, R15:140-142).
 # Deliberately STRICTER than the JS: join("") also matches [1,0,5,10], [10,5,1,0], [1,0,51,0].
-# Those are artefacts of string-joining, not documented states; we match only the exact
+# Those are artifacts of string-joining, not documented states; we match only the exact
 # 5 raw bytes. If the device ever reports one of them, the JS would send 0x51 and we go
 # straight to format. Known divergence from the line-by-line port.
 STATE_UPLOAD_MODE = bytes([1, 0, 5, 1, 0])
@@ -230,7 +231,13 @@ def await_reboot(comports, secs=10.0, step=0.25, sleep=time.sleep, now=time.mono
                 return True, f"rebooted: the new firmware is up (usb {p.vid:04x}:{p.pid:04x}, {p.device})."
         sleep(step)
     return False, (f"no sp-1ral usb device within {secs:g} s. firmware without usb looks like this too: "
-                   "check the leds. stuck: track 1 + track 4 + usb-c gets back to the te bootloader.")
+                   "check the leds. " + REFLASH_HINT)
+
+
+# Same text as flash.mjs REFLASH_HINT. 0x45 chunks are never acked, so a dropped one is invisible.
+REFLASH_HINT = ("if nothing lights, the image may be corrupt (the bootloader confirms no chunk): "
+                "unplug, power off, hold track 1 + track 4, plug in usb-c and keep holding until track 1 "
+                "lights, then flash again.")
 
 
 def find_port():
@@ -245,10 +252,12 @@ def find_port():
 
 
 class FakePort:
-    """Fake bootloader for --dry-run and tests. Replies like F expects; records every write."""
+    """Fake bootloader for --dry-run and tests. Replies like F expects; records every write.
+    H (0x48) answers le32(0) like the real bootloader (Adafruit measured 0 on two good flashes):
+    the field is no chunk count, so nothing may compare it with the chunks sent."""
 
     def __init__(self, state=bytes([0, 0, 1, 0, 0])):
-        self.state, self.writes, self.pending, self.chunks = state, [], b"", 0
+        self.state, self.writes, self.pending = state, [], b""
 
     def write(self, b):
         self.writes.append(bytes(b))
@@ -257,13 +266,14 @@ class FakePort:
             return
         cmd, seq = r[0], r[1]
         reply = {CMD_STATE: (RSP_STATE, self.state), CMD_FORMAT: (RSP_FORMAT, b""),
-                 CMD_COMMIT: (RSP_COMMIT, le32(self.chunks))}.get(cmd)
-        if cmd == CMD_WRITE:
-            self.chunks += 1
+                 CMD_COMMIT: (RSP_COMMIT, le32(0))}.get(cmd)
         if cmd == CMD_RESET_BL:
             self.state = bytes([0, 0, 1, 0, 0])
         if reply:
             self.pending += build_packet(reply[0], reply[1], seq)
+
+    def close(self):
+        pass
 
     def read_some(self, timeout_s):
         if not self.pending:
@@ -294,6 +304,13 @@ def flash(link, fw: bytes, sleep=time.sleep, reconnect=None):
             if reconnect is None:
                 raise FlashError("device is in upload mode and needs a reconnect")
             link = reconnect()                    # F:109-112 waits for the serial 'connect' event
+            # An open port is no proof of the bootloader: R again before erasing (Adafruit does).
+            # seq 1 like 0x51, so every later packet still matches the solderless sequence.
+            rr = link.send_cmd(CMD_STATE, b"", 1, 3000)
+            if not rr or not rr[3] or rr[0] != RSP_STATE:
+                raise FlashError("no bootloader status (R) after reconnect; nothing erased")
+            if rr[2] == STATE_UPLOAD_MODE:
+                raise FlashError("still in upload mode after reconnect; nothing erased")
 
     link.log("phase 1: format (F)")
     r1 = link.send_cmd(CMD_FORMAT, b"", seq, 5000); seq += 1
@@ -318,7 +335,8 @@ def flash(link, fw: bytes, sleep=time.sleep, reconnect=None):
     r3 = link.send_cmd(CMD_COMMIT, le32(FIRST_PAGE + num_pages - 1), seq, 5000); seq += 1
     if not r3 or not r3[3] or r3[0] != RSP_COMMIT:
         raise FlashError("commit (0x48 last_page) failed")
-    counter = read_le32(r3[2]) if len(r3[2]) >= 4 else e_seq      # F:171-175
+    # F:171-175. Echo into finalize, never check: it reads 0 on hardware (no chunk count).
+    counter = read_le32(r3[2]) if len(r3[2]) >= 4 else e_seq
     link.log(f"  counter: {counter}")
 
     link.log("phase 4: finalize (H)")
@@ -393,7 +411,8 @@ def main(argv=None):
                              "HARDWARE. Re-run with --yes if you accept that.")
         dev = a.port or find_port()
         if not dev:
-            raise FlashError("no SP-1 bootloader (2367:1701). Hold Track 1 + Track 4 and plug in USB-C.")
+            raise FlashError("no sp-1 bootloader (2367:1701). unplug, power off, hold track 1 + track 4, "
+                             "plug in usb-c and keep holding until track 1 lights.")
         port = SerialPort(dev)
 
         def reconnect():

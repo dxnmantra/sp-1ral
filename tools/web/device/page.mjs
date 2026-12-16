@@ -72,6 +72,7 @@ $("f-bin").addEventListener("change", async () => {
   const hint = F.linkHint(fw);
   $("f-hint").textContent = hint.text;
   $("f-link").checked = hint.proven;
+  $("f-link").disabled = !!hint.refused; // a 0x30000 app: no tick box can make it a 0x20000 image
   status(fst, `${$("f-bin").files[0].name}: ${fw.length} bytes.`);
   flashReady();
 });
@@ -98,9 +99,9 @@ $("f-go").addEventListener("click", async () => {
       await F.checkBundle(fw, sidecar);
       say(`bundle: launcher @ 0x20000 + app @ 0x30000, end 0x${(F.FLASH_START + fw.length).toString(16)}; sidecar verified`);
     }
-    if (!await confirmDialog("Erase the stock TE firmware for good?",
-      "Flashing REPLACES THE STOCK TE FIRMWARE FOR GOOD; there is no TE image to restore. This flasher " +
-      "is UNTESTED ON HARDWARE. Recovery afterwards: Track 1 + Track 4 + USB-C, then flash again.", "Erase and flash")) {
+    if (!await confirmDialog("replace the firmware at 0x20000?",
+      "the stock te firmware, if it is still there, is lost for good: there is no te image to restore. " +
+      F.REFLASH_HINT, "erase and flash")) {
       return status(fst, "Canceled. Nothing was sent.");
     }
     status(fst, "Pick the SP-1 bootloader (2367:1701)…");

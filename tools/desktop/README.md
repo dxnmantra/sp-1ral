@@ -3,7 +3,8 @@
 The `tools/web` pages (device: flash + spike tests, editors, catalog, preview, the agent window)
 in a desktop window with Web Serial, so no Chromium browser is needed.
 
-**Untested on hardware**, like the device page itself.
+Used on hardware (one unit): flashing the spike and the launcher + installer bundle, and slot
+installs from the device page.
 
 ## Run it
 

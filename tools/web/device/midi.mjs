@@ -38,7 +38,7 @@ export async function listenSp1(fn, onInputs = () => {}) {
 }
 
 export const TRACK_LED = 200 / 255; // apps/midi: g_leds.set_track(i, pressed ? 200 : 0)
-export const PLAY_LED = 128 / 255; // apps/midi: play LED 1 at 128 while USB is up
+export const PLAY_LED = 128 / 255; // apps/midi: play LED 1 (top) at 128 while USB is up
 
 /**
  * MIDI bytes from apps/midi -> a live-view patch in device.mjs set() form

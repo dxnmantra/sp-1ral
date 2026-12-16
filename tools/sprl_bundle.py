@@ -4,7 +4,8 @@
 
 The TE bootloader (and solderless.engineering's firmware utility) write one contiguous image
 from 0x20000. A bundle is the launcher padded with 0xFF to 0x10000, then the app, so the app
-lands at 0x30000 (docs/CONTRACTS.md §1). No lstate page is written: with no lstate the launcher
+lands at 0x30000 (docs/CONTRACTS.md §1). The launcher image is capped at 0xF000: the padding
+covers the launcher state page (0x2F000), so a flashed bundle leaves it erased, and with no lstate the launcher
 boots an app with a valid app tag + sane vectors (CONTRACTS.md §3a/§5, launcher lk_app_ok). The app
 is sealed here (sprl_pack.seal), so an unsealed or tagless zephyr.bin is sealed or refused.
 
@@ -25,7 +26,8 @@ from sprl_pack import (APP_ADDR, APP_SIZE_MAX, SprlError, check_tag, check_vecto
                        link_addr, seal)
 
 LAUNCHER_ADDR = 0x20000          # CONTRACTS.md §1
-LAUNCHER_SIZE = APP_ADDR - LAUNCHER_ADDR   # 0x10000
+LAUNCHER_SIZE = APP_ADDR - LAUNCHER_ADDR   # 0x10000: app offset in the bundle
+LAUNCHER_MAX = 0xF000            # launcher image cap; its state page is 0x2F000 (CONTRACTS.md §1)
 BUNDLE_END = APP_ADDR + APP_SIZE_MAX       # 0xFD000, app settings page starts here
 KIND = "sprl-bundle"
 FORMAT = 1
@@ -58,7 +60,7 @@ def build(launcher: bytes, launcher_link: int, app: bytes, app_link: int,
         raise SprlError(f"app is linked at {app_link:#x}; must be {APP_ADDR:#x} "
                         "(build with -b sp1, without -S sp1-standalone)")
     try:
-        check_vectors(launcher, LAUNCHER_ADDR, LAUNCHER_SIZE)
+        check_vectors(launcher, LAUNCHER_ADDR, LAUNCHER_MAX)
     except SprlError as e:
         raise SprlError(f"launcher: {e}") from None
     try:
@@ -88,7 +90,7 @@ def verify(blob: bytes, meta: dict) -> None:
         if (lc["offset"], lc["link_addr"], ac["offset"], ac["link_addr"]) != \
                 (0, LAUNCHER_ADDR, LAUNCHER_SIZE, APP_ADDR) or len(meta["components"]) != 2:
             raise SprlError("sidecar layout is not launcher@0x20000 + app@0x30000")
-        if not 8 < lc["size"] <= LAUNCHER_SIZE:
+        if not 8 < lc["size"] <= LAUNCHER_MAX:
             raise SprlError(f"sidecar launcher size {lc['size']!r} out of range")
         launcher, pad, app = blob[:lc["size"]], blob[lc["size"]:LAUNCHER_SIZE], blob[LAUNCHER_SIZE:]
         if pad.strip(b"\xff") or ac["size"] != len(app):
@@ -98,7 +100,7 @@ def verify(blob: bytes, meta: dict) -> None:
                 raise SprlError(f"{c['role']} sha256 does not match the sidecar")
     except (KeyError, TypeError, AttributeError) as e:
         raise SprlError(f"malformed sidecar: {e!r}") from None
-    check_vectors(launcher, LAUNCHER_ADDR, LAUNCHER_SIZE)
+    check_vectors(launcher, LAUNCHER_ADDR, LAUNCHER_MAX)
     check_vectors(app, APP_ADDR, APP_SIZE_MAX)
     check_tag(app)
 

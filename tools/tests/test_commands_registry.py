@@ -161,7 +161,7 @@ class Argv(unittest.TestCase):
                          ["run", "x", "--headless", "--http-port=1"])
         self.assertEqual(sc.to_argv(DOC, "sprl.test.run", {"trace": ["a", "b"]}), ["test", "run", "a", "b"])
         with self.assertRaises(ValueError):
-            sc.to_argv(DOC, "sprl.install", {"target": "a", "slot": 32})
+            sc.to_argv(DOC, "sprl.install", {"target": "a", "slot": 64})
 
     def test_vectors(self):
         with open(os.path.join(TOOLS, "web", "assets", "palette", "arg-vectors.json"), encoding="utf-8") as f:

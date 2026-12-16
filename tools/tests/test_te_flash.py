@@ -317,8 +317,24 @@ class TestAgainstJS(unittest.TestCase):
         with open(self.small, "rb") as fh:
             writes, _ = run_py_flash(fh.read(), UPLOAD)
         self.assertTrue(js["ok"])
-        self.assertEqual(writes, js["writes"])
+        # One addition over the JS: R (seq 1, same packet as the first) after reconnect, before F.
+        self.assertEqual(writes, js["writes"][:2] + [js["writes"][0]] + js["writes"][2:])
         self.assertEqual(t.parse_response(bytes.fromhex(writes[1]))[0], 0x51)
+
+    def test_finalize_echoes_zero_counter(self):
+        # The real H reply reads 0; finalize must echo it, not the chunks sent (would abort good flashes).
+        with open(self.small, "rb") as fh:
+            writes, _ = run_py_flash(fh.read(), BOOT)
+        fin = t.parse_response(bytes.fromhex(writes[-2]))
+        self.assertEqual((fin[0], fin[2]), (t.CMD_COMMIT, t.le32(0)))
+
+    def test_reconnect_still_upload_mode_refused(self):
+        fake = t.FakePort(bytes(UPLOAD))
+        fake.write = (lambda orig: lambda b: (orig(b), setattr(fake, "state", bytes(UPLOAD))))(fake.write)
+        with self.assertRaisesRegex(t.FlashError, "still in upload mode"):
+            t.flash(t.Link(fake, log=lambda *_: None), b"\0" * 300, sleep=lambda s: None,
+                    reconnect=lambda: t.Link(fake, log=lambda *_: None))
+        self.assertNotIn(t.CMD_FORMAT, [t.parse_response(w)[0] for w in fake.writes if t.parse_response(w)])
 
 
 if __name__ == "__main__":

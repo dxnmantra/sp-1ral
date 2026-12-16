@@ -1,7 +1,7 @@
 /*
  * sp-1ral browser installer UI. Protocol and checks live in sprl.js (window.SPRL).
  * Web Serial only; one request at a time (CONTRACTS §6), so every action holds `busy`.
- * *** UNTESTED ON HARDWARE. ***
+ * This page: not yet used on hardware (sprl.js has been, through the studio's device page).
  * SPDX-License-Identifier: Apache-2.0
  */
 (function () {
@@ -218,7 +218,7 @@
       `The installer reboots the SP-1 (GPREGRET2 = 0x${S.bootSlotCode(s).toString(16)}). The launcher then ` +
       `copies "${cur.name}" ${cur.version} from the eMMC into the app flash, checks its sha256 and runs it. ` +
       "This replaces the app in flash, the installer included (its copy in the library, slot 0 by convention, stays). " +
-      "The USB connection drops. To come back: Track 1 + Track 4 → launcher menu → slot 0.", `Boot slot ${s}`))) return;
+      "The USB connection drops. To come back: launcher menu (power off, then function + play while powering on) → slot 0.", `Boot slot ${s}`))) return;
     await S.boot(link, s);
     await drop();
     say(`Slot ${s}: rebooting into the launcher, which installs and runs it. Disconnected.`);

@@ -4,8 +4,9 @@
  * engine finds no mods and shows an empty menu.
  *
  * Loop, every 10 ms: input events, due timers, LED fades, store flush, WDT feed. The kit's
- * timer feed is off (CONFIG_SPRL_WDT_TIMER_FEED=n), so only this loop feeds: a VM stuck in
- * C ends in a WDT reset. A mod that errors or overruns a budget is stopped and the engine
+ * timer feeds the WDT only while the system workqueue/input heartbeat and this loop's
+ * channel (sprl_wdt_feed(), CONFIG_SPRL_WDT_APP_FEED) are alive: a VM stuck in C ends in a
+ * WDT reset. A mod that errors or overruns a budget is stopped and the engine
  * shows its menu; it never reboots for a mod error. The slot of a running mod is recorded
  * before it starts, so after a reset (WDT, fault, power loss) that mod is not autostarted.
  *
@@ -79,7 +80,7 @@ static void leds_tick(void)
 		pulse = (uint32_t)(leds[i].period * led_st[i].duty + 0.5f);
 		if (pulse != led_st[i].pulse) {
 			led_st[i].pulse = pulse;
-			(void)pwm_set_pulse_dt(&leds[i], pulse);
+			(void)sprl_led_set(&leds[i], pulse);
 		}
 	}
 }

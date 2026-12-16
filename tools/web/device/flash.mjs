@@ -3,11 +3,16 @@
 // guards), for the device page. No DOM. Tested byte for byte against `te_flash.py --dry-run`
 // by tools/web/test/run.mjs.
 //
-// *** UNTESTED ON HARDWARE. *** Flashing REPLACES THE STOCK TE FIRMWARE FOR GOOD.
+// Used on hardware (U1, 2026-12-16: spike and launcher + installer bundles). Flashing REPLACES
+// THE STOCK TE FIRMWARE FOR GOOD.
 //
 // Gap vs te_flash.py: a browser can't read the build's zephyr/.config, so the link address is
 // what the user confirms (linkHint() tells what the vector table can prove; it can't tell
 // 0x20000 from 0x30000 for images > 64 KB whose reset vector sits at or above 0x30000).
+// confirmLink() refuses the one case the image itself gives away: a launcher-slot app.
+//
+// The bootloader acks no 0x45 chunk and H's reply is no chunk count, so a dropped chunk can't
+// be seen here: when the device doesn't come back, the hint says to flash again.
 // Self-contained (no ../sprl.js): the page is served from device/ alone and is meant to run
 // from a packaged app too. The image checks below are ports of tools/sprl_pack.py.
 const RAM_START = 0x20000000, SP_MAX = 0x2003FF00, APP_SIZE_MAX = 0xCD000; // sprl_pack.py
@@ -101,6 +106,7 @@ const BOOT_STATE = [0, 0, 1, 0, 0];
 const SPRL_MAGIC = "SPRLIMG1";
 // sprl_bundle.py layout
 const LAUNCHER_ADDR = 0x20000, APP_ADDR = 0x30000, LAUNCHER_SIZE = APP_ADDR - LAUNCHER_ADDR;
+const LAUNCHER_MAX = 0xF000; // sprl_bundle.py: launcher image cap, its state page is 0x2F000
 
 export class FlashError extends Error {}
 const h = (v) => "0x" + (v >>> 0).toString(16);
@@ -179,13 +185,36 @@ export function writePacket(eSeq, addr, data, seq) {
 }
 
 // ---- image checks ---------------------------------------------------------------------------
-/** What the vector table proves about the link address (no .config in a browser). */
+/** Shown after a flash that didn't come back, and before every flash (te_flash.py REFLASH_HINT). */
+export const REFLASH_HINT = "if nothing lights, the image may be corrupt (the bootloader confirms no chunk): " +
+  "unplug, power off, hold track 1 + track 4, plug in usb-c and keep holding until track 1 lights, then flash again.";
+
+/** Pointer census: a 0x30000 app is full of pointers into its last 64 KB, [0x20000+size,
+ *  0x30000+size), which point past the end of a 0x20000 image; a 0x20000 image points into
+ *  [0x20000, 0x30000) instead. Every local build separates by >= 30x; 4x is the cut. */
+export function looksLinkedAt0x30000(fw) {
+  const v = dv(fw), end = FLASH_START + fw.length;
+  let lo = 0, hi = 0;
+  for (let o = 0; o + 4 <= fw.length; o += 4) {
+    const w = v.getUint32(o, true);
+    if (w >= FLASH_START && w < Math.min(APP_ADDR, end)) lo++;
+    else if (w >= end && w < APP_ADDR + fw.length) hi++;
+  }
+  return hi > 4 * lo;
+}
+
+const APP_REFUSED = "this image looks linked at 0x30000 (a launcher-slot app). the te bootloader would run it " +
+  "at 0x20000 and it would fault. pack it as a .sprl and install it with the installer, or rebuild with -S sp1-standalone.";
+
+/** What the vector table proves about the link address (no .config in a browser).
+ *  refused: the image gives away a 0x30000 link; no confirmation can flash it. */
 export function linkHint(fw) {
   if (fw.length < 8) return { proven: false, text: "too short to be a firmware image" };
   const reset = (readLe32(fw, 4) & ~1) >>> 0;
   if (reset >= FLASH_START && reset < APP_ADDR) {
     return { proven: true, text: `reset vector ${h(reset)} is below 0x30000: linked at 0x20000` };
   }
+  if (looksLinkedAt0x30000(fw)) return { proven: false, refused: true, text: APP_REFUSED };
   return { proven: false, text: `reset vector ${h(reset)}: the vector table can't prove 0x20000 ` +
     "(a 0x30000 app looks the same). Confirm only if you built it for 0x20000: the launcher, " +
     "an app with -S sp1-standalone, or a sprl_bundle.py bundle." };
@@ -201,6 +230,7 @@ export function checkImage(fw, link) {
       `${h(FLASH_START)}. Flash the launcher, or rebuild the app with -S sp1-standalone. ` +
       "(0x30000 images go through the launcher.)");
   }
+  if (linkHint(fw).refused) throw new FlashError(APP_REFUSED); // the tick box is the user's word, not proof
   try {
     checkVectors(fw, FLASH_START, MAX_IMAGE);
   } catch (e) {
@@ -222,7 +252,7 @@ export async function checkBundle(blob, meta) {
         ac.link_addr !== APP_ADDR || meta.components.length !== 2) {
       throw new FlashError("sidecar layout is not launcher@0x20000 + app@0x30000");
     }
-    if (!(Number.isInteger(lc.size) && lc.size > 8 && lc.size <= LAUNCHER_SIZE)) {
+    if (!(Number.isInteger(lc.size) && lc.size > 8 && lc.size <= LAUNCHER_MAX)) {
       throw new FlashError(`sidecar launcher size ${lc.size} out of range`);
     }
     launcher = blob.subarray(0, lc.size);
@@ -237,7 +267,7 @@ export async function checkBundle(blob, meta) {
     throw new FlashError(`malformed sidecar: ${e.message}`);
   }
   try {
-    checkVectors(launcher, LAUNCHER_ADDR, LAUNCHER_SIZE);
+    checkVectors(launcher, LAUNCHER_ADDR, LAUNCHER_MAX);
     checkVectors(app, APP_ADDR, APP_SIZE_MAX);
     checkTag(app);
   } catch (e) {
@@ -277,16 +307,17 @@ export class Link {
   sendRaw(pkt) { return this.t.write(pkt); }
 }
 
-/** Fake bootloader (te_flash.py FakePort): replies like the device; records every write. */
+/** Fake bootloader (te_flash.py FakePort): replies like the device; records every write.
+ *  H (0x48) answers le32(0), as the real bootloader does (Adafruit measured it on two good
+ *  flashes): that field is no chunk count, so nothing may compare it with the chunks sent. */
 export class FakeBootloader {
-  constructor(state = BOOT_STATE) { this.state = state; this.writes = []; this.pending = empty(); this.chunks = 0; }
+  constructor(state = BOOT_STATE) { this.state = state; this.writes = []; this.pending = empty(); }
   async write(b) {
     this.writes.push(Uint8Array.from(b));
     const r = parseResponse(b);
     if (!r) return;
     const reply = { [CMD.STATE]: [CMD.RSP_STATE, Uint8Array.from(this.state)], [CMD.FORMAT]: [CMD.RSP_FORMAT, empty()],
-      [CMD.COMMIT]: [CMD.RSP_COMMIT, le32(this.chunks)] }[r.cmd];
-    if (r.cmd === CMD.WRITE) this.chunks++;
+      [CMD.COMMIT]: [CMD.RSP_COMMIT, le32(0)] }[r.cmd];
     if (r.cmd === CMD.RESET_BL) this.state = BOOT_STATE;
     if (reply) this.pending = concat(this.pending, buildPacket(reply[0], reply[1], r.seq));
   }
@@ -320,6 +351,11 @@ export async function flash(link, fw, { sleep = realSleep, reconnect = null, pro
       await link.sendCmd(CMD.RESET_BL);
       if (!reconnect) throw new FlashError("device is in upload mode and needs a reconnect");
       link = await reconnect();
+      // A port that opens is not yet proof of the bootloader: ask R again before erasing.
+      // Same seq as 0x51 (fixed 1), so every later packet matches the solderless sequence.
+      const rr = await link.sendCmd(CMD.STATE, empty(), 1, 3000);
+      if (!rr || !rr.ok || rr.cmd !== CMD.RSP_STATE) throw new FlashError("no bootloader status (R) after reconnect; nothing erased");
+      if (same(rr.payload, STATE_UPLOAD_MODE)) throw new FlashError("still in upload mode after reconnect; nothing erased");
     }
   }
 
@@ -346,6 +382,7 @@ export async function flash(link, fw, { sleep = realSleep, reconnect = null, pro
   await sleep(150);
   const r3 = await link.sendCmd(CMD.COMMIT, le32(FIRST_PAGE + numPages - 1), seq++, 5000);
   if (!r3 || !r3.ok || r3.cmd !== CMD.RSP_COMMIT) throw new FlashError("commit (0x48 last_page) failed");
+  // Echo this field into finalize, never check it: it reads 0 on hardware (no chunk count).
   const counter = r3.payload.length >= 4 ? readLe32(r3.payload) : eSeq;
   link.log(`  counter: ${counter}`);
 
@@ -373,5 +410,5 @@ export async function awaitReboot(getPorts, { ms = 10000, step = 250, sleep = re
     }
   }
   return { ok: false, msg: `no sp-1ral usb device within ${ms / 1000} s. firmware without usb looks like this too: check the leds. `
-    + "stuck: track 1 + track 4 + usb-c gets back to the te bootloader." };
+    + REFLASH_HINT };
 }

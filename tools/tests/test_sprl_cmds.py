@@ -463,7 +463,8 @@ class Flash(unittest.TestCase):
         self.opened = []
         p1 = mock.patch.object(te_flash, "SerialPort", lambda dev: (self.opened.append(dev), self.fake)[1])
         p2 = mock.patch.object(te_flash, "find_port", lambda: "/dev/fake-bootloader")
-        for p in (p1, p2):
+        p3 = mock.patch.object(te_flash, "await_reboot", lambda comports: (True, "rebooted"))
+        for p in (p1, p2, p3):
             p.start()
             self.addCleanup(p.stop)
 

@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 630" width="600" height="630" font-family="Inter, Helvetica Neue, Arial, sans-serif">
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SP-1 front view with the edges folded in: top buttons, rocker (left), play/function + play LEDs (right),
+     USB-C and jacks (bottom, hidden lines). Positions from caliper and photo measurements, some estimated. -->
+<defs><marker id="dimarrow" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L8 4 L0 7" fill="none" stroke="#6f604f" stroke-width="1.2"/></marker></defs>
+<g fill="none" stroke="#6f604f" stroke-width="0.8">
+<path d="M130.0 92.7 V36 M430.0 92.7 V36"/>
+<line x1="130.0" y1="44" x2="430.0" y2="44" marker-start="url(#dimarrow)" marker-end="url(#dimarrow)"/>
+<path d="M120.0 100.7 H50 M120.0 517.3 H50"/>
+<line x1="58" y1="100.7" x2="58" y2="517.3" marker-start="url(#dimarrow)" marker-end="url(#dimarrow)"/>
+</g>
+<g fill="#6f604f" font-size="11" font-family="IBM Plex Mono, ui-monospace, monospace">
+<text x="280.0" y="38" text-anchor="middle" fill="#ede5d3" stroke="#ede5d3" stroke-width="6">45 mm</text><text x="280.0" y="38" text-anchor="middle">45 mm</text>
+<text x="50" y="309.0" text-anchor="middle" transform="rotate(-90 50 309.0)">62.5 mm</text>
+</g>
+<g fill="none" stroke="#43382c" stroke-width="1.2">
+<path d="M157.3 100.7 v-4.8 h34.7 v4.8"/>
+<path d="M210.7 100.7 v-4.8 h34.7 v4.8"/>
+<path d="M130.0 158.7 h-6.7 v33.3 h6.7"/>
+<path d="M430.0 133.7 h10.0 a4 4 0 0 1 4 4 v63.3 a4 4 0 0 1 -4 4 h-10.0"/>
+<path d="M430.0 412.3 h10.0 a4 4 0 0 1 4 4 v63.3 a4 4 0 0 1 -4 4 h-10.0"/>
+<rect x="130.0" y="100.7" width="300.0" height="416.7" rx="10.0" fill="#ede5d3"/>
+<line x1="382.0" y1="100.7" x2="382.0" y2="517.3"/>
+<rect x="156.9" y="278.7" width="17.3" height="84.0" rx="8.7"/>
+<rect x="158.2" y="423.3" width="14.7" height="39.3" rx="4.0"/>
+<rect x="216.5" y="278.7" width="17.3" height="84.0" rx="8.7"/>
+<rect x="217.8" y="423.3" width="14.7" height="39.3" rx="4.0"/>
+<rect x="276.1" y="278.7" width="17.3" height="84.0" rx="8.7"/>
+<rect x="277.4" y="423.3" width="14.7" height="39.3" rx="4.0"/>
+<rect x="335.7" y="278.7" width="17.3" height="84.0" rx="8.7"/>
+<rect x="337.0" y="423.3" width="14.7" height="39.3" rx="4.0"/>
+</g>
+<g stroke="#43382c" stroke-width="1">
+<rect x="158.5" y="304.0" width="14.0" height="29.7" rx="2" fill="#a9824a" stroke-width="0.8"/>
+<circle cx="165.5" cy="320.7" r="7.3" fill="#ede5d3" stroke-width="1.2"/>
+<rect x="218.1" y="304.0" width="14.0" height="29.7" rx="2" fill="#a9824a" stroke-width="0.8"/>
+<circle cx="225.1" cy="320.7" r="7.3" fill="#ede5d3" stroke-width="1.2"/>
+<rect x="277.7" y="304.0" width="14.0" height="29.7" rx="2" fill="#a9824a" stroke-width="0.8"/>
+<circle cx="284.7" cy="320.7" r="7.3" fill="#ede5d3" stroke-width="1.2"/>
+<rect x="337.3" y="304.0" width="14.0" height="29.7" rx="2" fill="#a9824a" stroke-width="0.8"/>
+<circle cx="344.3" cy="320.7" r="7.3" fill="#ede5d3" stroke-width="1.2"/>
+</g>
+<g fill="none" stroke="#6f604f" stroke-width="0.9" stroke-dasharray="3 2">
+<rect x="166.0" y="494.0" width="56.0" height="23.3" rx="3"/>
+<rect x="332.7" y="490.7" width="24.0" height="26.7"/>
+<rect x="274.7" y="490.7" width="24.0" height="26.7"/>
+</g>
+<g fill="#ede5d3" stroke="#c0712a" stroke-width="1.3">
+<circle cx="165.5" cy="397.3" r="2.6"/>
+<circle cx="225.1" cy="397.3" r="2.6"/>
+<circle cx="284.7" cy="397.3" r="2.6"/>
+<circle cx="344.3" cy="397.3" r="2.6"/>
+<circle cx="430.0" cy="285.7" r="2.6"/>
+<circle cx="430.0" cy="292.3" r="2.6"/>
+<circle cx="430.0" cy="299.0" r="2.6"/>
+<circle cx="430.0" cy="305.7" r="2.6"/>
+</g>
+<polygon points="410.0,163.3 415.2,172.3 404.8,172.3" fill="none" stroke="#b33d27" stroke-width="1.3"/>
+<g fill="#43382c">
+<circle cx="410.0" cy="451.7" r="2.0"/>
+<circle cx="410.0" cy="444.3" r="2.0"/>
+<circle cx="430.0" cy="271.7" r="2.2"/>
+<circle cx="130.0" cy="258.7" r="2.2"/>
+</g>
+<g fill="none" stroke="#43382c" stroke-width="0.9">
+<path d="M165.5 270.7 v-6 H344.3 v6"/>
+<path d="M158.2 443.0 L104 469.0"/>
+<path d="M486 397.3 H348.3"/>
+<path d="M436.0 283.7 h4 V307.7 h-4"/>
+<path d="M486 295.7 H440.0"/>
+<path d="M486 114.7 H410.0 V160.3"/>
+<path d="M486 249.3 L394.0 229.3"/>
+<path d="M410.0 468.0 V551.3"/>
+<path d="M123.3 175.3 L104 145.3"/>
+<path d="M174.7 95.4 V78.7"/>
+<path d="M228.0 95.4 V78.7"/>
+<path d="M174.7 78.7 H228.0"/>
+<path d="M194.0 517.3 V539.3"/>
+<path d="M344.7 517.3 V531.3 M286.7 517.3 V531.3 M286.7 531.3 H344.7 M315.7 531.3 V539.3"/>
+</g>
+<g fill="#43382c"><circle cx="158.2" cy="443.0" r="2"/><circle cx="348.3" cy="397.3" r="2"/><circle cx="440.0" cy="295.7" r="2"/><circle cx="410.0" cy="160.3" r="2"/><circle cx="394.0" cy="229.3" r="2"/><circle cx="410.0" cy="468.0" r="2"/><circle cx="123.3" cy="175.3" r="2"/><circle cx="174.7" cy="95.4" r="2"/><circle cx="228.0" cy="95.4" r="2"/><circle cx="194.0" cy="517.3" r="2"/><circle cx="344.7" cy="517.3" r="2"/><circle cx="286.7" cy="517.3" r="2"/></g>
+<g fill="#3a3027" font-size="13">
+<text x="254.9" y="258.7" text-anchor="middle">faders 1-4</text>
+<text x="104" y="483.0" text-anchor="end">track 1-4</text>
+<text x="492" y="401.3">track leds</text>
+<text x="492" y="299.7">play leds</text>
+<text x="492" y="118.7">play &#9650;</text>
+<text x="492" y="253.3">side panel</text>
+<text x="410.0" y="565.3" text-anchor="middle">function &#8226;&#8226;</text>
+<text x="104" y="139.3" text-anchor="end">rocker</text>
+<text x="201.3" y="73.7" text-anchor="middle">top buttons</text>
+<text x="194.0" y="553.3" text-anchor="middle">usb-c</text>
+<text x="315.7" y="553.3" text-anchor="middle">jacks</text>
+</g>
+<text x="24" y="616" fill="#6b5b49" font-size="11" font-family="IBM Plex Mono, ui-monospace, monospace">sp-1</text>
+</svg>

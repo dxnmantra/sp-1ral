@@ -9,7 +9,7 @@
       "icon": 16,
       "size": 470,
       "sha256": "5b06e3a37efa77c8ac819a5d8c3da65522be856b5772a9ec7a184cae139d666b",
-      "licence": "Apache-2.0",
+      "license": "Apache-2.0",
       "source": "mods/examples/blink"
     },
     {
@@ -20,7 +20,7 @@
       "icon": 240,
       "size": 510,
       "sha256": "7dba0f9609c948a77afa0444373a10d0082a36125867ac90155c9861339acae1",
-      "licence": "Apache-2.0",
+      "license": "Apache-2.0",
       "source": "mods/examples/fader-meter"
     },
     {
@@ -31,7 +31,7 @@
       "icon": 15,
       "size": 1273,
       "sha256": "05112f79d731573bcdeeb6448dc68a3a64a9a9c4ce6c52c7a09c098d2c7cf351",
-      "licence": "Apache-2.0",
+      "license": "Apache-2.0",
       "source": "mods/examples/button-piano"
     }
   ]

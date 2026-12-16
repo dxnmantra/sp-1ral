@@ -41,7 +41,13 @@
     return duty > 0 ? Math.min(1, 0.35 + 0.65 * Math.sqrt(duty)) : 0.12;
   }
 
-  const PREVIEW = { LEDS, KEYS, KEYMAP, keyInput, faderInput, applyLine, ledOpacity };
+  /** Telemetry: a 0..1 history (oldest first, at most TELE_N) -> polyline points in a 235x32 box. */
+  const TELE_N = 48;
+  function telePoints(hist) {
+    return hist.slice(-TELE_N).map((v, i) => `${i * 5},${(30 - Math.min(1, Math.max(0, v)) * 27).toFixed(1)}`).join(" ");
+  }
+
+  const PREVIEW = { LEDS, KEYS, KEYMAP, keyInput, faderInput, applyLine, ledOpacity, TELE_N, telePoints };
   if (typeof module === "object" && module.exports) module.exports = PREVIEW;
   else root.PREVIEW = PREVIEW;
 })(typeof globalThis !== "undefined" ? globalThis : this);

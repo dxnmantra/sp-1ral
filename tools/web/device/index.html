@@ -1,79 +1,88 @@
 <!DOCTYPE html>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- Device page: flash through the TE bootloader, and run the spike's day-1 tests. Static files
-     only; serve tools/web with `sprl web` (127.0.0.1) and open /device/. -->
+<!-- Device page: flash through the TE bootloader, run the spike's day-1 tests, and read the
+     installer's INFO + launcher slots (LIST, read-only, through ../sprl.js). Static files only; serve tools/web with `sprl web` (127.0.0.1) and open /device/. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sp-1ral device: flash and test</title>
-<style>
-  :root { color-scheme: light dark; --accent: #c2410c; --muted: #6b7280; }
-  body { font: 15px/1.45 system-ui, sans-serif; max-width: 60rem; margin: 0 auto; padding: 1rem; }
-  h1 { font-size: 1.4rem; margin: .2rem 0 1rem; }
-  h2 { font-size: 1.1rem; margin: 0 0 .6rem; }
-  h3 { font-size: 1rem; margin: .2rem 0 .4rem; }
-  section { border: 1px solid #8884; border-radius: 6px; padding: .8rem 1rem; margin: 0 0 1rem; }
-  .banner { border: 2px solid var(--accent); border-radius: 6px; padding: .6rem 1rem; margin-bottom: 1rem; }
-  .banner strong { color: var(--accent); }
-  #unsupported { border-color: #b91c1c; }
-  button, select, input, textarea { font: inherit; }
-  button { padding: .35rem .8rem; margin: .15rem .3rem .15rem 0; }
-  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-  [role=tablist] { display: flex; gap: .3rem; margin-bottom: 1rem; }
-  [role=tab][aria-selected=true] { border-color: var(--accent); font-weight: 600; }
-  .status { min-height: 1.5em; padding: .4rem .6rem; background: #8881; border-radius: 4px; white-space: pre-wrap; margin-bottom: 1rem; }
-  .status.error { background: #b91c1c22; }
-  pre, textarea { font-family: ui-monospace, monospace; font-size: 13px; }
-  pre { max-height: 20rem; overflow: auto; background: #8881; padding: .5rem; border-radius: 4px; white-space: pre-wrap; }
-  textarea { width: 100%; min-height: 16rem; box-sizing: border-box; }
-  progress { width: 100%; height: 1.2rem; }
-  .row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: .4rem 0; }
-  .hint { color: var(--muted); }
-  .done { color: var(--muted); font-size: .9em; }
-  ol li p { margin: .2rem 0; }
-  dialog { max-width: 32rem; border-radius: 6px; }
-  dialog::backdrop { background: #0008; }
-</style>
+<link rel="stylesheet" href="../assets/theme.css">
 </head>
-<body>
-<h1>sp-1ral device: flash and test</h1>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <span aria-current="page">[01 device]</span><a href="../editors/">02 mods</a><a href="../preview/">03 preview</a>
+</nav>
+<p class="strip mono" id="usb-strip" role="status" title="USB devices this page may use, by USB id">usb <b id="usb-state" data-lamp="off">none</b>
+  · mode: <b id="usb-mode">--</b> · hardware: <b>sp-1</b></p>
 
-<p class="banner" role="note"><strong>Untested on hardware.</strong> Flashing replaces the stock TE
+<p class="banner lasting" role="note"><strong>Tested on one unit so far:</strong> flashing, the spike, power-off and
+wake, a firmware rewriting itself. The launcher and apps have not run on hardware yet. Flashing replaces the stock TE
 firmware for good; there is no TE image to restore.</p>
 <p class="banner" id="unsupported" hidden role="alert"><strong>Web Serial is not available.</strong>
 Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
 <code>http://127.0.0.1</code> (<code>sprl web</code>).</p>
 
+<div class="main">
+<div class="col">
+  <section class="panel">
+    <h2>device information</h2>
+    <dl class="kv" id="dev-info">
+      <dt>product</dt><dd>sp-1</dd>
+      <dt>chip</dt><dd>nrf52840 (cortex-m4f @ 64 mhz)</dd>
+      <dt>internal flash</dt><dd>1 mb</dd>
+      <dt>storage</dt><dd id="dev-storage">-- (connect the installer or the spike)</dd>
+    </dl>
+  </section>
+  <section class="panel stack">
+    <h2>launcher slots <span class="muted">(32 · 8 per page)</span></h2>
+    <ul class="list" id="lib-list" aria-label="launcher slots"></ul>
+    <div class="row pager mono"><button id="lib-prev" type="button" aria-label="previous page">&lsaquo;</button>
+      <span class="muted" id="lib-page">page 1/4</span>
+      <button id="lib-next" type="button" aria-label="next page">&rsaquo;</button></div>
+    <div class="row"><button id="lib-connect" type="button">connect installer…</button>
+      <button id="lib-refresh" type="button" disabled>refresh</button></div>
+    <div id="lib-status" class="status" role="status" aria-live="polite">Run the installer (launcher menu → slot 0), then connect (1209:5370).</div>
+  </section>
+</div>
+<div class="col wide">
+<h1>sp-1ral device: flash and test</h1>
 <div role="tablist">
   <button role="tab" type="button" aria-selected="true" aria-controls="tab-flash">Flash</button>
   <button role="tab" type="button" aria-selected="false" aria-controls="tab-spike">Console + spike tests</button>
 </div>
 
 <div id="tab-flash" role="tabpanel">
+  <p class="banner" data-agent-port hidden role="note"><strong>The agent server holds the serial port.</strong>
+    Flashing from this page may fail or conflict with it; stop the agent first.</p>
   <section>
-    <h2>1. Enter the TE bootloader</h2>
+    <h2>1. Pick the firmware file</h2>
+    <p>The build writes it to <code>build/&lt;name&gt;/zephyr/zephyr.bin</code> in the workspace
+      (Zephyr is the OS it is built on). First flash, the spike:
+      <code>sp-1/build/spike/zephyr/zephyr.bin</code>. Not a <code>.sprl</code> file: those go through the launcher.</p>
+    <div class="row"><label for="f-bin">Firmware file (<code>.bin</code>)</label>
+      <input id="f-bin" type="file" accept=".bin,application/octet-stream"></div>
+    <div class="row"><label for="f-side">Only for a bundle: its <code>bundle.bin.json</code> (skip for the spike)</label>
+      <input id="f-side" type="file" accept=".json,application/json"></div>
+    <p class="hint" id="f-hint">The page can't see how the file was built, so you confirm where it runs from.</p>
+    <div class="row"><input id="f-link" type="checkbox">
+      <label for="f-link">This firmware starts at <strong>0x20000</strong>: true for the spike, the launcher, an app built with
+        <code>-S sp1-standalone</code>, or a bundle</label></div>
+  </section>
+  <section>
+    <h2>2. Enter the TE bootloader</h2>
     <ol>
       <li>Turn the SP-1 off and unplug it.</li>
       <li>Hold <strong>Track 1 + Track 4</strong> and plug in USB-C.</li>
-      <li>The <strong>Track 1 LED</strong> lights: the bootloader waits about 60 s. Flash within that window
-        (unplug and repeat if it runs out).</li>
+      <li>The <strong>Track 1 LED</strong> lights. The bootloader's serial port exists for 60 s only; then the
+        stock firmware starts (same USB id, no serial port). Past that, unplug and enter it again.</li>
     </ol>
+    <p>Spike running and connected? No unplugging: hold <strong>Track 1 + Track 4</strong> and click
+      <button id="f-boot" type="button">Enter bootloader</button> (it sends <code>spike reboot</code>).</p>
   </section>
   <section>
-    <h2>2. Pick the image</h2>
-    <div class="row"><label for="f-bin">Raw <code>zephyr.bin</code> or <code>bundle.bin</code> (not .sprl)</label>
-      <input id="f-bin" type="file" accept=".bin,application/octet-stream"></div>
-    <div class="row"><label for="f-side">Optional: the bundle's <code>bundle.bin.json</code> sidecar</label>
-      <input id="f-side" type="file" accept=".json,application/json"></div>
-    <p class="hint" id="f-hint">The page can't read the build's <code>zephyr/.config</code>, so you confirm the link address.</p>
-    <div class="row"><input id="f-link" type="checkbox">
-      <label for="f-link">This image is linked at <strong>0x20000</strong> (launcher, app built with
-        <code>-S sp1-standalone</code>, or a <code>sprl_bundle.py</code> bundle)</label></div>
-  </section>
-  <section>
-    <h2>3. Flash</h2>
-    <p>You will confirm the erase, then pick <strong>the SP-1 bootloader (2367:1701)</strong> in the browser's list.</p>
+    <h2>3. Flash, straight away</h2>
+    <p>You will confirm the erase, then pick <strong>the SP-1 bootloader (2367:1701)</strong> in the port list.</p>
     <button id="f-go" type="button" disabled>Flash…</button>
     <label for="f-progress">Progress</label>
     <progress id="f-progress" max="1" value="0"></progress>
@@ -83,19 +92,24 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
 </div>
 
 <div id="tab-spike" role="tabpanel" hidden>
+  <p class="banner" data-agent-port hidden role="note"><strong>The agent server holds the serial port.</strong>
+    A Web Serial connect here may fail or conflict with it; stop the agent first.</p>
   <section>
     <h2>Spike console (1209:0005)</h2>
     <p class="hint">Flash <code>build/spike/zephyr/zephyr.bin</code> first (Flash tab). After every reset or
-      power-off the device re-enumerates: click <strong>Reconnect</strong> (re-uses the permitted port, else asks).</p>
+      power-off the device re-enumerates and the console reconnects by itself; <strong>reconnect</strong> does it by hand.</p>
     <div class="row">
       <button id="k-connect" type="button">Connect…</button>
       <button id="k-reconnect" type="button">Reconnect</button>
       <button id="k-disconnect" type="button" disabled>Disconnect</button>
+      <button id="k-boot" type="button">Enter bootloader</button>
     </div>
-    <pre id="k-out" aria-label="Console output" aria-live="off"></pre>
+    <!-- a terminal: the command line sits inside the output, after the device's own prompt -->
+    <pre id="k-out" class="term" aria-label="Console" aria-live="off"><input id="k-line" aria-label="Command"
+      autocomplete="off" spellcheck="false" disabled></pre>
     <div class="row">
-      <label for="k-line">Command</label><input id="k-line" size="40" disabled>
-      <button id="k-send" type="button" disabled>Send</button>
+      <button id="k-out-copy" type="button" title="ctrl+shift+c with nothing selected">Copy console</button>
+      <button id="k-out-clear" type="button" title="ctrl+l">Clear console</button>
     </div>
   </section>
   <div id="k-status" class="status" role="status" aria-live="polite">Not connected.</div>
@@ -120,6 +134,32 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
     </div>
   </section>
 </div>
+</div>
+<div class="stage" id="stage">
+  <div class="devwrap" aria-hidden="true">
+    <div class="tab" style="top: 37px"></div>
+    <div class="tab" style="top: 306px"></div>
+    <div class="shell alu">
+      <div class="slot" style="left: calc(var(--fader-x1) - 5px)"></div>
+      <div class="slot" style="left: calc(var(--fader-x2) - 5px)"></div>
+      <div class="slot" style="left: calc(var(--fader-x3) - 5px)"></div>
+      <div class="slot" style="left: calc(var(--fader-x4) - 5px)"></div>
+      <div class="key" style="left: calc(var(--fader-x1) - 9.5px)"></div>
+      <div class="key" style="left: calc(var(--fader-x2) - 9.5px)"></div>
+      <div class="key" style="left: calc(var(--fader-x3) - 9.5px)"></div>
+      <div class="key" style="left: calc(var(--fader-x4) - 9.5px)"></div>
+      <div class="side">
+        <svg width="14" height="12" viewBox="0 0 14 12" style="position: absolute; left: 18px; top: 66px"><polygon points="7,0 14,12 0,12" fill="#cc3f27"/></svg>
+        <svg width="6" height="18" viewBox="0 0 6 18" style="position: absolute; left: 22px; top: 330px"><circle cx="3" cy="3" r="2.6" fill="#3a332c"/><circle cx="3" cy="15" r="2.6" fill="#3a332c"/></svg>
+      </div>
+    </div>
+    <div class="knob" style="left: calc(var(--fader-x1) - 10px); top: calc(var(--slot-top) - 4px + .5 * var(--slot-travel))"></div>
+    <div class="knob" style="left: calc(var(--fader-x2) - 10px); top: calc(var(--slot-top) - 4px + .5 * var(--slot-travel))"></div>
+    <div class="knob" style="left: calc(var(--fader-x3) - 10px); top: calc(var(--slot-top) - 4px + .5 * var(--slot-travel))"></div>
+    <div class="knob" style="left: calc(var(--fader-x4) - 10px); top: calc(var(--slot-top) - 4px + .5 * var(--slot-travel))"></div>
+  </div>
+</div>
+</div>
 
 <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
   <form method="dialog">
@@ -132,6 +172,13 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
   </form>
 </dialog>
 
+<script src="../sprl.js"></script>
 <script type="module" src="page.mjs"></script>
+<script type="module" src="panels.mjs"></script>
+<script type="module">
+import { mount } from "../assets/device.mjs";
+const pic = await mount("SP-1, aluminium, rendered");
+if (pic) document.getElementById("stage").replaceChildren(pic.el);
+</script>
 </body>
 </html>

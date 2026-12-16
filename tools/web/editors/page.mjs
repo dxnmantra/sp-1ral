@@ -68,6 +68,15 @@ export function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+/**
+ * sprl.editors.export's handler on an editor page: this page's kind runs `own` (the Export
+ * button's function); another kind opens that editor with the command preselected.
+ */
+export const exportFile = (mine, own) => ({ kind }) => {
+  if (kind === mine) return own();
+  location.assign(`${kind}.html#palette=sprl.editors.export`);
+};
+
 /** Read a user-picked file as JSON. */
 export const openJson = (input) => input.files[0].text().then(JSON.parse);
 

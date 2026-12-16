@@ -92,7 +92,7 @@ $("f-go").addEventListener("click", async () => {
     if (!await confirmDialog("Erase the stock TE firmware for good?",
       "Flashing REPLACES THE STOCK TE FIRMWARE FOR GOOD; there is no TE image to restore. This flasher " +
       "is UNTESTED ON HARDWARE. Recovery afterwards: Track 1 + Track 4 + USB-C, then flash again.", "Erase and flash")) {
-      return status(fst, "Cancelled. Nothing was sent.");
+      return status(fst, "Canceled. Nothing was sent.");
     }
     status(fst, "Pick the SP-1 bootloader (2367:1701)…");
     const port = await openPort(F.USB, F.BAUD, false);
@@ -115,9 +115,17 @@ $("f-go").addEventListener("click", async () => {
     };
     status(fst, "Flashing… keep the cable in.");
     await F.flash(new F.Link(t, say), fw, { reconnect, progress: (n, total) => { $("f-progress").value = n / total; } });
-    status(fst, "Done. The device reboots into the new firmware.");
+    status(fst, "Flashed. Waiting for the device to restart…");
+    try { await t.close(); } catch { /* the bootloader's port is gone after the reboot */ }
+    t = { close: async () => {} };
+    const back = await F.awaitReboot(() => navigator.serial.getPorts());
+    say(back.msg);
+    status(fst, back.ok ? "Done: flashed, and the device restarted into the new firmware." : `Flashed. ${back.msg}`, !back.ok);
   } catch (e) {
-    status(fst, `Error: ${e.message}`, true);
+    // the TE bootloader's serial port lives 60 s, then the stock firmware boots (same USB id, no port)
+    const gone = !t && /Failed to open serial port/.test(e.message); // !t: the first open, before any packet
+    status(fst, gone ? "Couldn't open the bootloader's serial port. Nothing was written. Its port exists for 60 s "
+      + "after entering the bootloader; if that passed, enter it again and click Flash." : `Error: ${e.message}`, true);
   } finally {
     if (t) await t.close();
   }
@@ -125,12 +133,44 @@ $("f-go").addEventListener("click", async () => {
 
 // ---- Console + spike tests tab ------------------------------------------------------------------
 const kst = $("k-status"), con = $("k-out");
-let kt = null, kport = null, rx = "", closed = true;
+let kt = null, kport = null, rx = "", closed = true, busy = false, watch = 0;
 const captures = {};
+let reg = null; // the command palette's registry, once commands.json is loaded
+const ctx = (patch) => reg?.setContext(patch);
 
+/** Select a tab by its panel id (the tab's own click handler does the work). */
+function showTab(id) {
+  document.querySelector(`[role=tab][aria-controls=${id}]`).click();
+}
+const TAB_HASH = { "#flash": "tab-flash", "#spike": "tab-spike" };
+const tabFromHash = () => { if (TAB_HASH[location.hash]) showTab(TAB_HASH[location.hash]); };
+addEventListener("hashchange", tabFromHash);
+tabFromHash();
+
+/**
+ * sprl.device.flash is a hand-off: open the Flash tab and focus the image picker. Flashing only
+ * ever starts from the #f-go button above (its checks and its erase dialog).
+ */
+function flashHandoff() {
+  showTab("tab-flash");
+  const pal = document.querySelector("dialog.pal[open]"); // focus once the palette has closed
+  if (pal) pal.addEventListener("close", () => $("f-bin").focus(), { once: true });
+  else $("f-bin").focus();
+}
+
+let escTail = "", ansiSt; // an ANSI code split across two reads waits for its end; ansiSt: the color in effect
 function show(text) {
-  con.textContent += K.clean(text);
+  text = escTail + text;
+  const cut = text.search(/\x1b[^A-Za-z]*$/);
+  escTail = cut < 0 ? "" : text.slice(cut);
+  const out = K.ansi(cut < 0 ? text : text.slice(0, cut), ansiSt);
+  ansiSt = out.st;
+  for (const r of out.runs)
+    $("k-line").before(r.cls ? Object.assign(document.createElement("span"), { className: r.cls, textContent: r.text }) : r.text);
   con.scrollTop = con.scrollHeight;
+  // the spike's eMMC probe (T7) fills the device information panel
+  const m = /T7 init=0 SEC_COUNT=(\d+) \((\d+) MiB\)/.exec(rx);
+  if (m) $("dev-storage").textContent = `emmc ${(m[2] / 1024).toFixed(1)} gib (${m[1]} sectors, read by the spike)`;
 }
 
 async function pump(t) { // one reader loop per connection; feeds the console and `rx`
@@ -144,18 +184,32 @@ async function pump(t) { // one reader loop per connection; feeds the console an
   if (t === kt) {
     closed = true;
     setConnected(false);
-    status(kst, "Device gone (reset, off or unplugged). Reconnect when it is back.");
+    status(kst, "Device gone (reset, off or unplugged). Reconnects by itself when it is back.");
+    autoReconnect(t);
   }
 }
 
-function setConnected(on) {
-  for (const id of ["k-send", "k-line", "k-disconnect"]) $(id).disabled = !on;
-  for (const b of document.querySelectorAll(".act")) b.disabled = !on && !b.dataset.note;
+/** After the spike drops (reset, off, unplug): watch the permitted ports and reconnect as soon as it
+ *  is back. Stops on a manual connect/disconnect or after 10 min. */
+async function autoReconnect(gone, { ms = 600000, step = 500 } = {}) {
+  const w = ++watch; // a manual connect/disconnect or a newer watch ends this one
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, step))) {
+    if (kt !== gone || w !== watch) return;
+    const back = (await navigator.serial.getPorts()).some((p) => K.isPort(p, K.USB));
+    if (back && (await connect(true, true))) return;
+  }
+  if (gone && kt === gone && w === watch) status(kst, "Not back within 10 min. Click reconnect when it is.");
 }
 
-async function connect(reuse) {
+function setConnected(on) {
+  for (const id of ["k-line", "k-disconnect"]) $(id).disabled = !on;
+  for (const b of document.querySelectorAll(".act")) b.disabled = !on && !b.dataset.note;
+  ctx({ spikeConnected: on });
+}
+
+async function connect(reuse, quiet = false) {
   try {
-    if (kt) await kt.close();
+    if (kt) try { await kt.close(); } catch { /* the old port may be gone */ }
     kport = await openPort(K.USB, 115200, reuse);
     kt = F.serialTransport(kport);
     closed = false;
@@ -163,13 +217,40 @@ async function connect(reuse) {
     setConnected(true);
     status(kst, "Connected to the spike (1209:0005).");
     pump(kt);
+    return true;
   } catch (e) {
-    status(kst, e.name === "NotFoundError" ? "No port picked." : `Error: ${e.message}`, true);
+    if (!quiet) status(kst, e.name === "NotFoundError" ? "No port picked." : `Error: ${e.message}`, true);
+    return false;
   }
 }
-$("k-connect").addEventListener("click", () => connect(false));
-$("k-reconnect").addEventListener("click", () => connect(true));
-$("k-disconnect").addEventListener("click", async () => { const t = kt; kt = null; closed = true; setConnected(false); await t?.close(); });
+// Buttons and palette commands share these.
+const spikeConnect = () => (watch++, showTab("tab-spike"), connect(false));
+const spikeReconnect = () => (watch++, showTab("tab-spike"), connect(true));
+async function spikeDisconnect() { watch++; const t = kt; kt = null; closed = true; setConnected(false); await t?.close(); }
+/** Hold Track 1 + Track 4, then a soft reset: the TE bootloader comes up (no replug; U1). */
+async function enterBootloader() {
+  if (!kt && !(await connect(true, true))) {
+    const msg = "No spike to reset (not plugged in, off, or another firmware). Use the steps above: unplug, "
+      + "hold Track 1 + Track 4, plug in.";
+    status(kst, msg, true);
+    return status($("f-status"), msg, true);
+  }
+  for (let n = 3; n > 0; n--) {
+    status(kst, `Hold Track 1 + Track 4 now. Reset in ${n}…`);
+    status($("f-status"), `Hold Track 1 + Track 4 now. Reset in ${n}…`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  await kt.write(enc.encode("spike reboot\r"));
+  showTab("tab-flash");
+  status($("f-status"), "Reset sent. Track 1 LED lit = bootloader: let go of the keys and flash within 60 s.");
+}
+$("k-boot").addEventListener("click", enterBootloader);
+$("f-boot").addEventListener("click", enterBootloader);
+// Studio opened with the spike already plugged in (a port permitted before): connect without a click.
+if ("serial" in navigator) autoReconnect(null, { ms: 5000 });
+$("k-connect").addEventListener("click", spikeConnect);
+$("k-reconnect").addEventListener("click", spikeReconnect);
+$("k-disconnect").addEventListener("click", spikeDisconnect);
 
 /** Send one line; resolve with its output once the prompt is back (or the device goes away). */
 async function run(cmd, resets) {
@@ -183,12 +264,44 @@ async function run(cmd, resets) {
   return K.clean(rx).trimEnd().replace(/spike>$/, ""); // drop the next prompt
 }
 
-$("k-send").addEventListener("click", async () => {
+// Up/Down walk the sent commands like a terminal; the half-typed line comes back past the newest.
+const hist = [];
+let hi = 0, draft = "";
+async function sendLine() {
   const line = $("k-line").value;
   $("k-line").value = "";
+  if (line.trim() && hist[hist.length - 1] !== line) hist.push(line);
+  hi = hist.length;
+  draft = "";
   await kt.write(enc.encode(line + "\r"));
+}
+// click anywhere in the terminal types into it (a drag still selects text)
+con.addEventListener("click", () => { if (!getSelection().toString()) $("k-line").focus(); });
+$("k-line").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") return sendLine();
+  if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "l") { e.preventDefault(); return $("k-out-clear").click(); }
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c" && !getSelection().toString()) {
+    e.preventDefault(); return copyConsole(); // nothing selected: the whole console
+  }
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  if (hi === hist.length) draft = $("k-line").value;
+  hi = Math.max(0, Math.min(hist.length, hi + (e.key === "ArrowUp" ? -1 : 1)));
+  const v = hi === hist.length ? draft : hist[hi];
+  $("k-line").value = v;
+  $("k-line").setSelectionRange(v.length, v.length);
 });
-$("k-line").addEventListener("keydown", (e) => { if (e.key === "Enter") $("k-send").click(); });
+async function copyConsole() {
+  try {
+    await navigator.clipboard.writeText(con.textContent);
+    status(kst, "Console copied.");
+  } catch {
+    getSelection().selectAllChildren(con);
+    status(kst, "Clipboard refused; the console is selected, copy it with Ctrl+C.", true);
+  }
+}
+$("k-out-copy").addEventListener("click", copyConsole);
+$("k-out-clear").addEventListener("click", () => { con.replaceChildren($("k-line")); $("k-line").focus(); });
 
 function refreshLog() {
   $("k-log").value = K.logEntry({ date: $("m-date").value, unit: $("m-unit").value, sha: $("m-sha").value,
@@ -196,28 +309,55 @@ function refreshLog() {
 }
 const capture = (part, text) => { captures[part] = (captures[part] ? captures[part] + "\n" : "") + text.trim(); refreshLog(); };
 
+/** Day-1 actions by "step.action" (the palette's sprl.spike.step enum) -> { a, b, done }. */
+const acts = {};
+
+/** Send one action's commands in order, output captured under its part. Button and palette. */
+async function sendAction(key) {
+  const { a, b, done } = acts[key];
+  b.disabled = true;
+  busy = true;
+  ctx({ busy });
+  try {
+    for (const [i, cmd] of a.cmds.entries()) {
+      if (closed) break;
+      capture(a.part, K.PROMPT + await run(cmd, a.resets && i === a.cmds.length - 1)); // output starts with the echo
+    }
+    done.textContent = `captured under "${a.part}"` + (a.resets ? "; device resets now, Reconnect when it is back" : "");
+  } finally {
+    busy = false;
+    ctx({ busy });
+    b.disabled = closed;
+  }
+}
+async function spikeStep({ step }) { showTab("tab-spike"); await sendAction(step); }
+const SELFWRITE = () => Object.keys(acts).find((k) => acts[k].a.confirm);
+async function spikeSelfwrite() { showTab("tab-spike"); await sendAction(SELFWRITE()); }
+
 for (const step of K.STEPS) {
   const sec = document.createElement("section");
   sec.innerHTML = `<h3>Step ${step.n}: ${step.title}</h3><ol></ol>`;
-  for (const a of step.actions) {
+  for (const [ai, a] of step.actions.entries()) {
     const li = document.createElement("li");
     if (a.say) li.append(Object.assign(document.createElement("p"), { textContent: a.say }));
     const b = Object.assign(document.createElement("button"), { type: "button", className: "act",
       textContent: a.note ? `Record: "${a.note}"` : `Send: ${a.cmds.join(", then ")}`, disabled: !a.note });
     if (a.note) b.dataset.note = "1";
     const done = Object.assign(document.createElement("span"), { className: "done" });
+    // `then`: what to do after the command, in order (a reset, a replug, keys to hold)
+    const then = a.then && Object.assign(document.createElement("ol"), { className: "then" });
+    for (const t of a.then || []) then.append(Object.assign(document.createElement("li"), { textContent: t }));
+    const key = `${step.n}.${ai + 1}`;
+    acts[key] = { a, b, done };
     b.addEventListener("click", async () => {
       if (a.note) return capture(a.part, a.note), (done.textContent = `recorded under "${a.part}"`);
-      if (a.confirm && !await confirmDialog("Write the spike's own flash?", a.confirm, "Run selfwrite")) return;
-      b.disabled = true;
-      for (const [i, cmd] of a.cmds.entries()) {
-        if (closed) break;
-        capture(a.part, K.PROMPT + await run(cmd, a.resets && i === a.cmds.length - 1)); // output starts with the echo
-      }
-      done.textContent = `captured under "${a.part}"` + (a.resets ? "; device resets now, Reconnect when it is back" : "");
-      b.disabled = closed;
+      if (!a.confirm) return sendAction(key);
+      // selfwrite: the palette's command, so the button shows the same confirm dialog
+      if (reg) return reg.execute("sprl.spike.selfwrite").catch((e) => status(kst, `Error: ${e.message}`, true));
+      if (await confirmDialog("Write the spike's own flash?", a.confirm, "Run selfwrite")) await sendAction(key); // no palette loaded
     });
     li.append(b, done);
+    if (then) li.append(then);
     sec.querySelector("ol").append(li);
   }
   $("k-steps").append(sec);
@@ -226,7 +366,8 @@ for (const step of K.STEPS) {
 $("m-date").value = new Date().toISOString().slice(0, 10);
 for (const id of ["m-date", "m-unit", "m-sha", "m-via", "m-stock", "m-result"]) $(id).addEventListener("input", refreshLog);
 refreshLog();
-$("k-copy").addEventListener("click", async () => {
+async function copyLog() {
+  showTab("tab-spike");
   refreshLog();
   try {
     await navigator.clipboard.writeText($("k-log").value);
@@ -235,12 +376,29 @@ $("k-copy").addEventListener("click", async () => {
     $("k-log").select();
     status(kst, "Clipboard refused; the entry is selected, copy it with Ctrl+C.", true);
   }
-});
-$("k-download").addEventListener("click", () => {
+}
+function downloadLog() {
+  showTab("tab-spike");
   refreshLog();
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([$("k-log").value], { type: "text/markdown" }));
   a.download = `hardware-log-spike-${$("m-date").value || "entry"}.md`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-});
+}
+$("k-copy").addEventListener("click", copyLog);
+$("k-download").addEventListener("click", downloadLog);
+
+// ---- command palette (Ctrl/Cmd+Shift+P, F1) -----------------------------------------------------
+// (a dynamic import keeps the lines above, the flash flow included, exactly as they were)
+import("../assets/commands.mjs").then(({ studioPalette }) =>
+studioPalette("device", { spikeStep, spikeSelfwrite, "handoff:flash": flashHandoff, spikeConnect, spikeReconnect,
+  spikeDisconnect, copyLog, downloadLog })).then((r) => { reg = r; r.setContext({ spikeConnected: !closed, busy }); },(e) => console.warn(`command palette: ${e.message}`));
+
+// ---- usb strip lamp: lit while a device is connected, dark otherwise (panels.mjs writes the word) --
+{
+  const usb = $("usb-state");
+  const lamp = () => { usb.dataset.lamp = usb.textContent.trim() === "connected" ? "on" : "off"; };
+  new MutationObserver(lamp).observe(usb, { childList: true, characterData: true, subtree: true });
+  lamp();
+}

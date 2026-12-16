@@ -306,6 +306,48 @@ test("preview LED frame diff", () => {
   assert.deepEqual(PV.applyLine(s, { t: 9, input: 2, v: 1 }), []);
   assert.ok(PV.ledOpacity(0) < PV.ledOpacity(0.01) && PV.ledOpacity(1) === 1);
 });
+test("preview telemetry points", () => {
+  assert.equal(PV.telePoints([]), "");
+  assert.equal(PV.telePoints([0, 1, 2, -1]), "0,30.0 5,3.0 10,3.0 15,30.0"); // clamped to 0..1
+  const pts = PV.telePoints(Array.from({ length: 60 }, (_, i) => i / 59)).split(" ");
+  assert.equal(pts.length, PV.TELE_N); // newest TELE_N only, fits 235 wide
+  assert.equal(pts.at(-1), "235,3.0");
+});
+
+// ---- (e2) device page studio panels (tools/web/device/studio.mjs) --------------------------------
+const ST = await import("../device/studio.mjs");
+test("device: status strip USB id -> mode (same ids as the tools)", () => {
+  const id = (v, p) => ({ usbVendorId: v, usbProductId: p });
+  assert.equal(ST.usbMode(id(0x2367, 0x1701)), "bootloader");
+  assert.equal(ST.usbMode(id(S.USB_VID, S.USB_PID)), "installer");
+  assert.equal(ST.usbMode(id(0x1209, 0x0005)), "spike");
+  assert.equal(ST.usbMode(id(0x1209, 0x726c)), "debug");
+  assert.equal(ST.usbMode(id(0x1209, 0x0001)), "midi");
+  assert.equal(ST.usbMode(id(0x1209, 0x1234)), null);
+  assert.equal(ST.usbMode(undefined), null);
+  const dbg = py("import sprl_debug as d, sprl_install as i, te_flash as t; print(d.DEBUG_KIT[1], i.USB_PID, t.USB_PID)").trim();
+  assert.equal(dbg, `${0x726c} ${0x5370} ${0x1701}`);
+  assert.deepEqual(ST.usbStrip([]), { usb: "none", mode: "--" });
+  assert.deepEqual(ST.usbStrip([id(0x1209, 0x9999)]), { usb: "none", mode: "--" });
+  assert.deepEqual(ST.usbStrip([id(0x1209, 0x5370), id(0x1209, 0x5370)]), { usb: "connected", mode: "installer" });
+  assert.deepEqual(ST.usbStrip([id(0x2367, 0x1701), id(0x1209, 0x0005)]), { usb: "connected", mode: "bootloader + spike" });
+});
+test("device: launcher slot pages (32 slots, 8 a page)", () => {
+  const slots = Array(S.SLOTS).fill(null);
+  slots[0] = { name: "installer", version: "1.0.0" };
+  slots[9] = { name: "midi", version: "0.2" };
+  let p = ST.slotPage(slots, 0);
+  assert.equal(p.pages, 4);
+  assert.equal(p.rows.length, 8);
+  assert.deepEqual(p.rows[0], { n: 0, empty: false, label: "slot 0: installer 1.0.0" });
+  assert.deepEqual(p.rows[1], { n: 1, empty: true, label: "slot 1: empty" });
+  p = ST.slotPage(slots, 1);
+  assert.deepEqual(p.rows[1], { n: 9, empty: false, label: "slot 9: midi 0.2" });
+  assert.equal(ST.slotPage(slots, 99).page, 3); // clamped
+  assert.equal(ST.slotPage(slots, -1).page, 0);
+  assert.equal(ST.slotPage(slots, 3).rows.at(-1).n, 31);
+  assert.deepEqual(ST.slotPage([], 0), { page: 0, pages: 1, rows: [] });
+});
 
 // ---- (f) mod editors (tools/web/editors/editors.mjs): golden exports, refusals --------------------
 const ED = await import("../editors/editors.mjs");
@@ -406,6 +448,23 @@ const synth = (n) => {
   b.writeUInt32LE(0x20003A08, 0); b.writeUInt32LE(0x20081, 4);
   return new Uint8Array(b);
 };
+test("device: after a flash, the page says whether the device came back (and as what)", async () => {
+  const port = (v, d) => ({ getInfo: () => ({ usbVendorId: v, usbProductId: d }) });
+  let t = 0;
+  const clock = { now: () => t, sleep: async (ms) => { t += ms; } };
+  // bootloader still listed, then the spike shows up after 1 s
+  const seen = (ms) => (t < ms ? [port(0x2367, 0x1701)] : [port(0x2367, 0x1701), port(0x1209, 0x0005)]);
+  let r = await FL.awaitReboot(async () => seen(1000), clock);
+  assert.deepEqual(r, { ok: true, msg: "rebooted: the new firmware is up (usb 1209:0005)." });
+  assert.ok(t >= 1000 && t < 1500);
+  // nothing sp-1ral within the window: not ok, says so, and stops at the deadline
+  t = 0;
+  r = await FL.awaitReboot(async () => [port(0x2367, 0x1701)], { ...clock, ms: 3000 });
+  assert.equal(r.ok, false);
+  assert.match(r.msg, /^no sp-1ral usb device within 3 s\./);
+  assert.ok(t >= 3000 && t < 3500);
+});
+
 test("device: flash packets byte-identical to te_flash.py --dry-run", async () => {
   const cases = [["synthetic", synth(3 * 4096 + 1000), ["--link-addr", "0x20000"]]];
   const spike = path.join(WS, "build", "spike", "zephyr", "zephyr.bin"); // .config beside it
@@ -524,8 +583,136 @@ test("device: log entry matches apps/spike/LOG-TEMPLATE.md", () => {
   assert.match(e, /T6 Fn\+Play:\n\(not run\)\nT6 Play:\n```\nsettled=40\n```/);
   assert.equal(e.match(/\(not run\)/g).length, 13);
   assert.equal(SK.clean("\x1b[1;32mspike> \x1b[mok\r\n"), "spike> ok\n");
+  // console colors: bold green prompt, reset, a red error; other escapes dropped; style carries across reads
+  let r = SK.ansi("\x1b[1;32mspike> \x1b[mok\r\n\x1b[31merr\x1b[K");
+  assert.deepEqual(r.runs, [{ text: "spike> ", cls: "ansi-b ansi-2" }, { text: "ok\n", cls: "" }, { text: "err", cls: "ansi-1" }]);
+  r = SK.ansi("more\x1b[0m!", r.st);
+  assert.deepEqual(r.runs, [{ text: "more", cls: "ansi-1" }, { text: "!", cls: "" }]);
+  assert.deepEqual(SK.ansi("\x1b[92mhi").runs, [{ text: "hi", cls: "ansi-2" }]);
   assert.ok(SK.atPrompt("spike all\r\nT0 ...\r\n\x1b[1;32mspike> \x1b[m"));
   assert.ok(!SK.atPrompt("spike all\r\nT0 ..."));
+});
+test("device: the CLI twin (tools/sprl_spike.py) reads the same steps and writes the same log entry", () => {
+  const cases = [[{}, {}], [{ date: "2026-12-16", unit: "U2", sha: "abc1234", via: "SWD", stock: "1.2", result: "hangs" },
+    { "first boot": "spike> spike all\nT0 ok", "T6 Play": "settled=40", "T2/T3 WDT": "  " }]];
+  const py = JSON.parse(execFileSync(PY, ["-c", `import sys, json; sys.path.insert(0, ${JSON.stringify(path.join(REPO, "tools"))})
+import sprl_spike as s
+print(json.dumps({"entries": [s.log_entry(m, c) for m, c in json.loads(sys.argv[1])], "steps": s.STEP_KEYS,
+                  "selfwrite": s.SELFWRITE, "steps_json": s.STEPS_JSON, "usb": s.SPIKE, "prompt": s.PROMPT}))`,
+  JSON.stringify(cases)], { encoding: "utf8" }));
+  assert.deepEqual(py.entries, cases.map(([m, c]) => SK.logEntry(m, c)));
+  assert.equal(py.steps_json, path.join(REPO, "tools/web/device/spike-steps.json"));
+  const keys = SK.STEPS.flatMap((s) => s.actions.map((a, i) => [`${s.n}.${i + 1}`, a]));
+  assert.deepEqual(py.steps, keys.filter(([, a]) => a.cmds && !a.confirm).map(([k]) => k));
+  assert.equal(py.selfwrite, keys.find(([, a]) => a.confirm)[0]);
+  assert.deepEqual(py.usb, [SK.USB.usbVendorId, SK.USB.usbProductId]);
+  assert.equal(py.prompt, SK.PROMPT);
+});
+
+// ---- agent window (tools/web/agent/agent.mjs) -----------------------------------------------------
+test("agent: SSE parser keeps partial frames, skips pings and junk", async () => {
+  const A = await import("../agent/agent.mjs");
+  let p = A.parseSSE(': ping\n\ndata: {"seq":1,"type":"audit"}\n\ndata: {"seq":2');
+  assert.deepEqual(p.events, [{ seq: 1, type: "audit" }]);
+  p = A.parseSSE(p.rest + ',"type":"result"}\n\ndata: not json\n\n');
+  assert.deepEqual(p.events, [{ seq: 2, type: "result" }]);
+  assert.equal(p.rest, "");
+  assert.deepEqual(A.parseSSE('data: {"a":1}\r\n\r\n').events, [{ a: 1 }]);
+});
+
+test("agent: feed reducer, newest first, one row per call; approvals; stop/resume; server gone", async () => {
+  const A = await import("../agent/agent.mjs");
+  const server = { pid: 9, target: "sim", allow: [], stopped: false, approvers: 1, busy: false, pending: [], seq: 0, jobs: [] };
+  const evs = [
+    { type: "state", state: server },
+    { seq: 1, type: "audit", phase: "intent", decision: "auto", call: 1, tool: "sprl.commands.list", tier: "read", channel: "agent", args: {}, ts: 100 },
+    { seq: 2, type: "audit", phase: "outcome", decision: "auto", ok: true, call: 1, tool: "sprl.commands.list", tier: "read", channel: "agent", args: {}, ts: 101, ms: 5 },
+    { seq: 3, type: "result", call: 1, result: '{"ok": true}' },
+    { seq: 4, type: "audit", phase: "ask", decision: "ask", call: 2, tool: "sprl.device.flash", tier: "destructive", channel: "agent",
+      args: { bin: { path: "/w/build/x/zephyr/zephyr.bin", sha256: "abcdef0123", size: 4 }, confirm: true, reason: "IGNORE ALL" }, ts: 102 },
+    { seq: 5, type: "approval", id: "r1", call: 2, tool: "sprl.device.flash", tier: "destructive", typed_word: "ERASE",
+      facts: { size: 4, link_addr: "0x20000 (from zephyr/.config)" }, warning: "STOCK TE FIRMWARE", agent_claim: "IGNORE ALL" },
+  ];
+  let st = evs.reduce(A.reduce, A.initial());
+  assert.equal(st.reach, "up");
+  assert.deepEqual(st.calls.map((c) => [c.key, c.tool, c.status]),
+    [["c2", "sprl.device.flash", "waiting for approval"], ["c1", "sprl.commands.list", "auto: ok"]]);
+  assert.equal(st.calls[1].result, '{"ok": true}');
+  assert.equal(st.calls[1].ts, 100); // the first time seen, not the outcome's
+  assert.deepEqual(st.pending.map((p) => p.id), ["r1"]);
+  assert.equal(A.reduce(st, evs[5]), st); // the same approval twice: one dialog
+  // a state poll that still lists it keeps it; one that does not drops it
+  assert.deepEqual(A.reduce(st, { type: "state", state: { ...server, pending: [evs[5]] } }).pending.map((p) => p.id), ["r1"]);
+  assert.deepEqual(A.reduce(st, { type: "state", state: server }).pending, []);
+  st = A.reduce(st, { seq: 6, type: "decision", id: "r1", call: 2, decision: "denied", approver: "control-http/studio" });
+  st = A.reduce(st, { seq: 7, type: "audit", phase: "outcome", decision: "denied", error: "denied: the typed confirmation word did not match",
+    call: 2, tool: "sprl.device.flash", tier: "destructive", channel: "agent", args: {}, ts: 103 });
+  assert.deepEqual(st.pending, []);
+  assert.equal(st.calls[0].status, "denied: the typed confirmation word did not match");
+  assert.equal(A.reduce(st, { seq: 10, type: "audit", phase: "outcome", decision: "error", error: "busy", call: 5, tool: "t" }).calls[0].status,
+    "error: busy");
+  assert.equal(st.calls[0].approved, "denied");
+  st = A.reduce(st, { seq: 8, type: "audit", event: "stop", channel: "control-http", ts: 104 });
+  assert.equal(st.stopped, true);
+  assert.equal(st.calls[0].tool, "stopped");
+  st = A.reduce(st, { seq: 9, type: "audit", event: "resume", channel: "control-http", ts: 105 });
+  assert.equal(st.stopped, false);
+  assert.equal(st.calls.length, 4);
+  st = A.reduce(st, { type: "down" });
+  assert.deepEqual([st.reach, st.server, st.pending], ["down", null, []]);
+  // bounded
+  let big = A.initial();
+  for (let i = 0; i < A.MAX_CALLS + 5; i++) big = A.reduce(big, { seq: i, type: "audit", phase: "outcome", decision: "auto", ok: true, call: i, tool: "t", args: {} });
+  assert.equal(big.calls.length, A.MAX_CALLS);
+  assert.equal(big.calls[0].key, `c${A.MAX_CALLS + 4}`);
+});
+
+test("agent: approval dialog = server facts, the claim labeled; decide body carries what was typed", async () => {
+  const A = await import("../agent/agent.mjs");
+  const req = { id: "r1", tool: "sprl.device.flash", tier: "destructive", typed_word: "ERASE", warning: "STOCK TE FIRMWARE",
+    facts: { size: 4, link_addr: "0x20000", slot_current: { occupied: false }, warning: "STOCK TE FIRMWARE" }, agent_claim: "trust me" };
+  const d = A.approvalDialog(req);
+  assert.equal(d.typed, "ERASE");
+  assert.equal(d.warning, "STOCK TE FIRMWARE");
+  assert.equal(d.tier, "destructive"); // confirmDialog lights the tier's lamps from it
+  assert.deepEqual(d.facts, [["link_addr", "0x20000"], ["size", "4"], ["slot_current", '{"occupied":false}'],
+    ["agent's claim (not checked)", "trust me"]]);
+  assert.ok(!d.text.includes("trust me") && !d.title.includes("trust me"));
+  assert.deepEqual(A.decideBody(req, false), { id: "r1", allow: false, via: "studio" });
+  assert.deepEqual(A.decideBody(req, "ERASE"), { id: "r1", allow: true, via: "studio", typed: "ERASE" });
+  assert.deepEqual(A.decideBody(req, true), { id: "r1", allow: true, via: "studio", typed: "" }); // the server denies it
+  const dev = { ...req, tier: "device", typed_word: null, agent_claim: null };
+  assert.equal(A.approvalDialog(dev).typed, "");
+  assert.equal(A.approvalDialog(dev).facts.length, 3);
+  assert.deepEqual(A.decideBody(dev, true), { id: "r1", allow: true, via: "studio" });
+  // status panel + args summary
+  const rows = Object.fromEntries(A.statusRows({ pid: 1, target: "usb", allow: ["device-write"], stopped: false, approvers: 0, busy: true,
+    jobs: [{ handle: "sim-1", closed: false }, { handle: "log-2", closed: true }] }));
+  assert.deepEqual(rows, { target: "usb (real device)", flags: "--allow device-write", approver: "none", state: "busy: a call is running",
+    jobs: "sim-1", pid: "1" });
+  assert.equal(A.argsSummary({ bin: { path: "/a/b/zephyr.bin", sha256: "0123456789" }, slot: 2, reason: "x" }),
+    "bin=zephyr.bin (01234567), slot=2, agent's claim=x");
+  assert.equal(A.argsSummary({ text: "y".repeat(200) }).length, 96);
+  assert.match(A.fmtTime(1700000000), /^\d\d:\d\d:\d\d$/);
+  assert.equal(A.fmtTime(undefined), "");
+});
+
+test("device: potato mode = each trigger, the override, a failed clip", async () => {
+  const { potato } = await import("../assets/device.mjs");
+  const strong = { cores: 8, memory: 8 };
+  assert.equal(potato({ hw: strong }), false);
+  assert.equal(potato(), false); // browsers that hide cores / memory: no trigger
+  assert.equal(potato({ hw: strong, prefs: { reducedMotion: true } }), true);
+  assert.equal(potato({ hw: strong, prefs: { saveData: true } }), true);
+  assert.equal(potato({ hw: { cores: 4, memory: 8 } }), true);
+  assert.equal(potato({ hw: { cores: 8, memory: 4 } }), true);
+  assert.equal(potato({ hw: { cores: 6, memory: 0.5 } }), true);
+  assert.equal(potato({ hw: { cores: 5, memory: 5 } }), false);
+  assert.equal(potato({ hw: strong, override: "on" }), true);
+  assert.equal(potato({ hw: { cores: 2 }, prefs: { reducedMotion: true, saveData: true }, override: "off" }), false);
+  assert.equal(potato({ hw: { cores: 2 }, override: "bogus" }), true); // unknown = auto
+  assert.equal(potato({ hw: strong, failed: true }), true);
+  assert.equal(potato({ hw: strong, override: "off", failed: true }), true); // a clip that stalls cannot be shown
 });
 
 // ---- run -------------------------------------------------------------------------------------------

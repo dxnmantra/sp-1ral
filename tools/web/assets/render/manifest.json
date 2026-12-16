@@ -1,0 +1,709 @@
+{
+ "version": 1,
+ "size": [
+  960,
+  1344
+ ],
+ "fps": 60,
+ "home": "home.webp",
+ "home_boxes": {
+  "track_1": [
+   194,
+   893,
+   37,
+   90
+  ],
+  "fader_1": [
+   173,
+   619,
+   39,
+   149
+  ],
+  "track_2": [
+   313,
+   917,
+   36,
+   91
+  ],
+  "fader_2": [
+   296,
+   640,
+   39,
+   151
+  ],
+  "track_3": [
+   436,
+   942,
+   36,
+   93
+  ],
+  "fader_3": [
+   422,
+   662,
+   38,
+   153
+  ],
+  "track_4": [
+   561,
+   968,
+   37,
+   94
+  ],
+  "fader_4": [
+   551,
+   685,
+   40,
+   155
+  ],
+  "led_track_1": [
+   201,
+   830,
+   24,
+   24
+  ],
+  "led_play_1": [
+   797,
+   665,
+   24,
+   24
+  ],
+  "led_track_2": [
+   321,
+   854,
+   24,
+   24
+  ],
+  "led_play_2": [
+   796,
+   680,
+   24,
+   24
+  ],
+  "led_track_3": [
+   444,
+   879,
+   24,
+   24
+  ],
+  "led_play_3": [
+   796,
+   695,
+   24,
+   24
+  ],
+  "led_track_4": [
+   572,
+   904,
+   24,
+   24
+  ],
+  "led_play_4": [
+   795,
+   710,
+   24,
+   24
+  ],
+  "play": [
+   803,
+   316,
+   61,
+   192
+  ],
+  "fn": [
+   784,
+   941,
+   57,
+   180
+  ],
+  "vol_down": [
+   197,
+   152,
+   112,
+   36
+  ],
+  "vol_up": [
+   311,
+   166,
+   112,
+   37
+  ]
+ },
+ "controls": {
+  "track_1": {
+   "label": "Track 1",
+   "clip": "clips/track_1.webm",
+   "back": "clips/track_1.back.webm",
+   "fallback": null,
+   "poster": "posters/track_1.webp",
+   "box": [
+    426,
+    537,
+    107,
+    269
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 14,
+    "pitch": 26,
+    "zoom": 2.954,
+    "target": [
+     -17.17,
+     -20.1,
+     5.55
+    ]
+   }
+  },
+  "fader_1": {
+   "label": "Fader 1",
+   "clip": "clips/fader_1.webm",
+   "back": "clips/fader_1.back.webm",
+   "fallback": null,
+   "poster": "posters/fader_1.webp",
+   "box": [
+    414,
+    525,
+    98,
+    340
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 22,
+    "pitch": 38,
+    "zoom": 2.585,
+    "target": [
+     -17.17,
+     -1.75,
+     6.25
+    ]
+   }
+  },
+  "track_2": {
+   "label": "Track 2",
+   "clip": "clips/track_2.webm",
+   "back": "clips/track_2.back.webm",
+   "fallback": null,
+   "poster": "posters/track_2.webp",
+   "box": [
+    426,
+    537,
+    107,
+    269
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 10,
+    "pitch": 26,
+    "zoom": 2.987,
+    "target": [
+     -8.23,
+     -20.1,
+     5.55
+    ]
+   }
+  },
+  "fader_2": {
+   "label": "Fader 2",
+   "clip": "clips/fader_2.webm",
+   "back": "clips/fader_2.back.webm",
+   "fallback": null,
+   "poster": "posters/fader_2.webp",
+   "box": [
+    416,
+    527,
+    101,
+    338
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 18,
+    "pitch": 38,
+    "zoom": 2.599,
+    "target": [
+     -8.23,
+     -1.75,
+     6.25
+    ]
+   }
+  },
+  "track_3": {
+   "label": "Track 3",
+   "clip": "clips/track_3.webm",
+   "back": "clips/track_3.back.webm",
+   "fallback": null,
+   "poster": "posters/track_3.webp",
+   "box": [
+    427,
+    537,
+    107,
+    269
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 6,
+    "pitch": 26,
+    "zoom": 3.02,
+    "target": [
+     0.71,
+     -20.1,
+     5.55
+    ]
+   }
+  },
+  "fader_3": {
+   "label": "Fader 3",
+   "clip": "clips/fader_3.webm",
+   "back": "clips/fader_3.back.webm",
+   "fallback": null,
+   "poster": "posters/fader_3.webp",
+   "box": [
+    417,
+    529,
+    104,
+    335
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 14,
+    "pitch": 38,
+    "zoom": 2.613,
+    "target": [
+     0.71,
+     -1.75,
+     6.25
+    ]
+   }
+  },
+  "track_4": {
+   "label": "Track 4",
+   "clip": "clips/track_4.webm",
+   "back": "clips/track_4.back.webm",
+   "fallback": null,
+   "poster": "posters/track_4.webp",
+   "box": [
+    427,
+    537,
+    106,
+    269
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 2,
+    "pitch": 26,
+    "zoom": 3.055,
+    "target": [
+     9.65,
+     -20.1,
+     5.55
+    ]
+   }
+  },
+  "fader_4": {
+   "label": "Fader 4",
+   "clip": "clips/fader_4.webm",
+   "back": "clips/fader_4.back.webm",
+   "fallback": null,
+   "poster": "posters/fader_4.webp",
+   "box": [
+    419,
+    531,
+    106,
+    332
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 10,
+    "pitch": 38,
+    "zoom": 2.628,
+    "target": [
+     9.65,
+     -1.75,
+     6.25
+    ]
+   }
+  },
+  "led_track_1": {
+   "label": "Track 1 LED",
+   "clip": "clips/led_track_1.webm",
+   "back": "clips/led_track_1.back.webm",
+   "fallback": null,
+   "poster": "posters/led_track_1.webp",
+   "box": [
+    469,
+    660,
+    23,
+    23
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 12,
+    "pitch": 20,
+    "zoom": 2.5,
+    "target": [
+     -17.17,
+     -13.25,
+     5.15
+    ]
+   }
+  },
+  "led_play_1": {
+   "label": "Play LED 1",
+   "clip": "clips/led_play_1.webm",
+   "back": "clips/led_play_1.back.webm",
+   "fallback": null,
+   "poster": "posters/led_play_1.webp",
+   "box": [
+    465,
+    657,
+    29,
+    30
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 80,
+    "pitch": 10,
+    "zoom": 3.2,
+    "target": [
+     22.5,
+     3.5,
+     0
+    ]
+   }
+  },
+  "led_track_2": {
+   "label": "Track 2 LED",
+   "clip": "clips/led_track_2.webm",
+   "back": "clips/led_track_2.back.webm",
+   "fallback": null,
+   "poster": "posters/led_track_2.webp",
+   "box": [
+    469,
+    660,
+    23,
+    23
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 9,
+    "pitch": 20,
+    "zoom": 2.5,
+    "target": [
+     -8.23,
+     -13.25,
+     5.15
+    ]
+   }
+  },
+  "led_play_2": {
+   "label": "Play LED 2",
+   "clip": "clips/led_play_2.webm",
+   "back": "clips/led_play_2.back.webm",
+   "fallback": null,
+   "poster": "posters/led_play_2.webp",
+   "box": [
+    465,
+    657,
+    29,
+    30
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 80,
+    "pitch": 10,
+    "zoom": 3.2,
+    "target": [
+     22.5,
+     2.5,
+     0
+    ]
+   }
+  },
+  "led_track_3": {
+   "label": "Track 3 LED",
+   "clip": "clips/led_track_3.webm",
+   "back": "clips/led_track_3.back.webm",
+   "fallback": null,
+   "poster": "posters/led_track_3.webp",
+   "box": [
+    468,
+    661,
+    23,
+    23
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 6,
+    "pitch": 20,
+    "zoom": 2.5,
+    "target": [
+     0.71,
+     -13.25,
+     5.15
+    ]
+   }
+  },
+  "led_play_3": {
+   "label": "Play LED 3",
+   "clip": "clips/led_play_3.webm",
+   "back": "clips/led_play_3.back.webm",
+   "fallback": null,
+   "poster": "posters/led_play_3.webp",
+   "box": [
+    465,
+    657,
+    29,
+    30
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 80,
+    "pitch": 10,
+    "zoom": 3.2,
+    "target": [
+     22.5,
+     1.5,
+     0
+    ]
+   }
+  },
+  "led_track_4": {
+   "label": "Track 4 LED",
+   "clip": "clips/led_track_4.webm",
+   "back": "clips/led_track_4.back.webm",
+   "fallback": null,
+   "poster": "posters/led_track_4.webp",
+   "box": [
+    468,
+    661,
+    23,
+    22
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 3,
+    "pitch": 20,
+    "zoom": 2.5,
+    "target": [
+     9.65,
+     -13.25,
+     5.15
+    ]
+   }
+  },
+  "led_play_4": {
+   "label": "Play LED 4",
+   "clip": "clips/led_play_4.webm",
+   "back": "clips/led_play_4.back.webm",
+   "fallback": null,
+   "poster": "posters/led_play_4.webp",
+   "box": [
+    465,
+    657,
+    29,
+    30
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 80,
+    "pitch": 10,
+    "zoom": 3.2,
+    "target": [
+     22.5,
+     0.5,
+     0
+    ]
+   }
+  },
+  "play": {
+   "label": "Play (▲)",
+   "clip": "clips/play.webm",
+   "back": "clips/play.back.webm",
+   "fallback": null,
+   "poster": "posters/play.webp",
+   "box": [
+    374,
+    404,
+    212,
+    537
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 68,
+    "pitch": 16,
+    "zoom": 3.09,
+    "target": [
+     23.55,
+     20.95,
+     0
+    ]
+   }
+  },
+  "fn": {
+   "label": "Function (••)",
+   "clip": "clips/fn.webm",
+   "back": "clips/fn.back.webm",
+   "fallback": null,
+   "poster": "posters/fn.webp",
+   "box": [
+    373,
+    404,
+    215,
+    539
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 68,
+    "pitch": 8,
+    "zoom": 3.144,
+    "target": [
+     23.55,
+     -20.85,
+     0
+    ]
+   }
+  },
+  "fwd": {
+   "label": "Forward (rocker F)",
+   "clip": "clips/fwd.webm",
+   "back": "clips/fwd.back.webm",
+   "fallback": null,
+   "poster": "posters/fwd.webp",
+   "box": [
+    326,
+    563,
+    309,
+    358
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": -66,
+    "pitch": 26,
+    "zoom": 4,
+    "target": [
+     -23,
+     21.3,
+     0
+    ]
+   }
+  },
+  "rwd": {
+   "label": "Rewind (rocker R)",
+   "clip": "clips/rwd.webm",
+   "back": "clips/rwd.back.webm",
+   "fallback": null,
+   "poster": "posters/rwd.webp",
+   "box": [
+    326,
+    438,
+    308,
+    315
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": -66,
+    "pitch": 2,
+    "zoom": 4,
+    "target": [
+     -23,
+     18.8,
+     0
+    ]
+   }
+  },
+  "vol_down": {
+   "label": "Volume − (top button 1)",
+   "clip": "clips/vol_down.webm",
+   "back": "clips/vol_down.back.webm",
+   "fallback": null,
+   "poster": "posters/vol_down.webp",
+   "box": [
+    288,
+    497,
+    382,
+    352
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 12,
+    "pitch": 62,
+    "zoom": 4,
+    "target": [
+     -15.8,
+     31.5,
+     0
+    ]
+   }
+  },
+  "vol_up": {
+   "label": "Volume + (top button 2)",
+   "clip": "clips/vol_up.webm",
+   "back": "clips/vol_up.back.webm",
+   "fallback": null,
+   "poster": "posters/vol_up.webp",
+   "box": [
+    288,
+    497,
+    382,
+    352
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 12,
+    "pitch": 62,
+    "zoom": 4,
+    "target": [
+     -7.8,
+     31.5,
+     0
+    ]
+   }
+  },
+  "ports": {
+   "label": "USB-C and jacks",
+   "clip": "clips/ports.webm",
+   "back": "clips/ports.back.webm",
+   "fallback": null,
+   "poster": "posters/ports.webp",
+   "box": [
+    97,
+    578,
+    768,
+    186
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 10,
+    "pitch": -55,
+    "zoom": 1.722,
+    "target": [
+     -2.8,
+     -31.25,
+     0
+    ]
+   }
+  },
+  "back": {
+   "label": "Back",
+   "clip": "clips/back.webm",
+   "back": "clips/back.back.webm",
+   "fallback": null,
+   "poster": "posters/back.webp",
+   "box": [
+    123,
+    130,
+    736,
+    1075
+   ],
+   "frames": 60,
+   "view": {
+    "yaw": 200,
+    "pitch": 18,
+    "zoom": 1.082,
+    "target": [
+     0,
+     0,
+     -5.15
+    ]
+   }
+  }
+ }
+}

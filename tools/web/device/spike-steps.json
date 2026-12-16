@@ -1,0 +1,373 @@
+{
+  "SECTIONS": [
+    [
+      "first boot (`spike all`)",
+      [
+        "first boot"
+      ]
+    ],
+    [
+      "T4 after flash 1 (`spike ff000 full`)",
+      [
+        "T4 after flash 1"
+      ]
+    ],
+    [
+      "T8 VBUS wake (`spike t0`)",
+      [
+        "T8 VBUS wake"
+      ]
+    ],
+    [
+      "T8 Function wake (`spike t0`)",
+      [
+        "T8 Function wake"
+      ]
+    ],
+    [
+      "T6 no key / Fn+Play / Play / Fn+Track1 (`spike boottiming` each)",
+      [
+        "T6 no key",
+        "T6 Fn+Play",
+        "T6 Play",
+        "T6 Fn+Track1"
+      ]
+    ],
+    [
+      "T2/T3 soft / WDT / SYSTEM_OFF (`spike ramcheck` each)",
+      [
+        "T2/T3 soft",
+        "T2/T3 WDT",
+        "T2/T3 SYSTEM_OFF"
+      ]
+    ],
+    [
+      "idle 5 min (optional: `kernel uptime`, `spike t0`)",
+      [
+        "idle 5 min"
+      ]
+    ],
+    [
+      "T1 selfwrite + reboot (`spike selfwrite`, then `spike all` or \"stuck in bootloader\")",
+      [
+        "T1 selfwrite + reboot"
+      ]
+    ],
+    [
+      "T1 via SYSTEM_OFF + Function (`spike all`)",
+      [
+        "T1 via SYSTEM_OFF + Function"
+      ]
+    ],
+    [
+      "T4 after flash 2 (`spike ff000 full`)",
+      [
+        "T4 after flash 2"
+      ]
+    ]
+  ],
+  "CONCLUSIONS": "Conclusions:\nLF source left running = ?        (first boot, `LFCLK` line)\nVBUS wake shows VBUS, not OFF = ? (T8)\nS1 bootloader runs a changed image = ?  S2 self-write works = ?\nS3 GPREGRET2 survives soft/WDT/OFF = ?/?/?   RAM survives = ?/?/? (handoff block ?/?/?)\nS4 ladder settle ms = ?   Fn+Play readable within 150 ms = ?\nT4 0xFF000 changes on a web flash = ?   T5 APPROTECT/NFCPINS = ?   T7 SEC_COUNT / block 0 = ?",
+  "STEPS": [
+    {
+      "n": 2,
+      "title": "First boot",
+      "actions": [
+        {
+          "part": "first boot",
+          "cmds": [
+            "spike all"
+          ],
+          "say": "Straight after the flash: Play 1 LED blinks, Track 1 LED lit. Connect, then run this before anything else (it is the only boot right after the bootloader's post-flash reset)."
+        },
+        {
+          "part": "T4 after flash 1",
+          "cmds": [
+            "spike ff000 full"
+          ]
+        }
+      ]
+    },
+    {
+      "n": 3,
+      "title": "T8: wake source",
+      "actions": [
+        {
+          "part": "T8 VBUS wake",
+          "cmds": [
+            "spike off"
+          ],
+          "resets": true,
+          "then": [
+            "It switches off.",
+            "Unplug USB. It stays off.",
+            "Wait 5 s, then plug USB back in. It switches on.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T8 VBUS wake",
+          "cmds": [
+            "spike t0"
+          ],
+          "say": "Expect VBUS (it woke because USB was plugged in)."
+        },
+        {
+          "part": "T8 Function wake",
+          "cmds": [
+            "spike off"
+          ],
+          "resets": true,
+          "then": [
+            "It switches off.",
+            "Unplug USB. It stays off.",
+            "Press Function. It switches on.",
+            "Plug USB back in.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T8 Function wake",
+          "cmds": [
+            "spike t0"
+          ],
+          "say": "Expect OFF (it woke because of Function)."
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "title": "T6 / S4: boot timing per key combo",
+      "actions": [
+        {
+          "part": "T6 no key",
+          "cmds": [
+            "spike off"
+          ],
+          "resets": true,
+          "say": "No extra key.",
+          "then": [
+            "It switches off.",
+            "Unplug USB. It stays off.",
+            "Press and hold Function for about 1 s, then let go.",
+            "Plug USB back in.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T6 no key",
+          "cmds": [
+            "spike boottiming"
+          ]
+        },
+        {
+          "part": "T6 Fn+Play",
+          "cmds": [
+            "spike off"
+          ],
+          "resets": true,
+          "say": "Function + Play.",
+          "then": [
+            "It switches off.",
+            "Unplug USB. It stays off.",
+            "Press and hold Play.",
+            "While still holding Play, press and hold Function.",
+            "Keep both held about 1 s, then let go of both.",
+            "Plug USB back in.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T6 Fn+Play",
+          "cmds": [
+            "spike boottiming"
+          ]
+        },
+        {
+          "part": "T6 Play",
+          "cmds": [
+            "spike off"
+          ],
+          "resets": true,
+          "say": "Play alone.",
+          "then": [
+            "It switches off.",
+            "Unplug USB. It stays off.",
+            "Press and hold Play.",
+            "While still holding Play, tap Function once (let go of it straight away).",
+            "Keep holding Play about 1 s, then let go.",
+            "Plug USB back in.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T6 Play",
+          "cmds": [
+            "spike boottiming"
+          ]
+        },
+        {
+          "part": "T6 Fn+Track1",
+          "cmds": [
+            "spike off"
+          ],
+          "resets": true,
+          "say": "Function + Track 1.",
+          "then": [
+            "It switches off.",
+            "Unplug USB. It stays off.",
+            "Press and hold Track 1.",
+            "While still holding Track 1, press and hold Function.",
+            "Keep both held about 1 s, then let go of both.",
+            "Plug USB back in.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T6 Fn+Track1",
+          "cmds": [
+            "spike boottiming"
+          ]
+        }
+      ]
+    },
+    {
+      "n": 5,
+      "title": "T2/T3: RAM and GPREGRET2 across three reset types",
+      "actions": [
+        {
+          "part": "T2/T3 soft",
+          "cmds": [
+            "spike ramfill",
+            "spike reboot"
+          ],
+          "resets": true,
+          "then": [
+            "It resets by itself in about a second.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T2/T3 soft",
+          "cmds": [
+            "spike ramcheck"
+          ]
+        },
+        {
+          "part": "T2/T3 WDT",
+          "cmds": [
+            "spike ramfill",
+            "spike wdtreset"
+          ],
+          "resets": true,
+          "then": [
+            "It resets by itself after about 5 s.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T2/T3 WDT",
+          "cmds": [
+            "spike ramcheck"
+          ]
+        },
+        {
+          "part": "T2/T3 SYSTEM_OFF",
+          "cmds": [
+            "spike ramfill",
+            "spike off"
+          ],
+          "resets": true,
+          "then": [
+            "It switches off (USB still plugged in).",
+            "Press Function. It switches on.",
+            "It reconnects by itself (the status says connected); then send the next action."
+          ]
+        },
+        {
+          "part": "T2/T3 SYSTEM_OFF",
+          "cmds": [
+            "spike ramcheck"
+          ],
+          "say": "Here a `-` map is expected: RAM is lost when it switches off."
+        }
+      ]
+    },
+    {
+      "n": 6,
+      "title": "Optional: idle 5 min on battery",
+      "actions": [
+        {
+          "part": "idle 5 min",
+          "cmds": [
+            "kernel uptime",
+            "spike t0"
+          ],
+          "say": "Optional, before sending: unplug USB, leave it on battery for 5 min, plug USB back in, wait for it to reconnect. Then send. An uptime under 5 min means something reset it."
+        }
+      ]
+    },
+    {
+      "n": 7,
+      "title": "T1 / S1+S2: self-write (writes its own flash)",
+      "actions": [
+        {
+          "part": "T1 selfwrite + reboot",
+          "cmds": [
+            "spike selfwrite"
+          ],
+          "say": "All three PASS = S2 PASS.",
+          "confirm": "spike selfwrite writes the MOD1 marker into three of the spike's OWN flash pages (it refuses any other page). Nothing else is written. Continue?"
+        },
+        {
+          "part": "T1 selfwrite + reboot",
+          "cmds": [
+            "spike reboot"
+          ],
+          "resets": true,
+          "then": [
+            "Expected: it comes back with the Track 1 and Track 2 LEDs lit. It reconnects by itself (the status says connected); then send the next action.",
+            "If instead only the Track 1 LED is lit and it shows up as 2367:1701, it is stuck in the bootloader: that is the S1 FAIL result. Record it below, then flash zephyr.bin again in the flash tab."
+          ]
+        },
+        {
+          "part": "T1 selfwrite + reboot",
+          "cmds": [
+            "spike all"
+          ],
+          "say": "Look for `T1 ... MOD1 ... S1 PASS`."
+        },
+        {
+          "part": "T1 selfwrite + reboot",
+          "note": "stuck in bootloader (S1 FAIL); reflashed zephyr.bin"
+        },
+        {
+          "part": "T1 via SYSTEM_OFF + Function",
+          "cmds": [
+            "spike off"
+          ],
+          "resets": true,
+          "say": "Only if it passed. After `spike off`: press Function, then Reconnect."
+        },
+        {
+          "part": "T1 via SYSTEM_OFF + Function",
+          "cmds": [
+            "spike all"
+          ]
+        }
+      ]
+    },
+    {
+      "n": 8,
+      "title": "T4 after a second flash",
+      "actions": [
+        {
+          "part": "T4 after flash 2",
+          "cmds": [
+            "spike ff000 full"
+          ],
+          "say": "Reflash the same zephyr.bin in the Flash tab first, then Reconnect here. Same crc32 as step 2 = the web flash doesn't rewrite 0xFF000; the T1 markers are back to ORIG."
+        }
+      ]
+    }
+  ]
+}

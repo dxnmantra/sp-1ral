@@ -6,27 +6,33 @@
 <head>
 <meta charset="utf-8">
 <title>sp-1ral mod library</title>
-<link rel="stylesheet" href="../editors/editors.css">
+<link rel="stylesheet" href="../assets/theme.css">
 <style>
-  .dots span { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin: 1px; background: #444; }
-  .dots span.on { background: #ff4a2e; }
   code.sha { font-size: 11px; word-break: break-all; }
-  td { vertical-align: top; border-top: 1px solid #333; }
+  .dots { white-space: nowrap; }
+  td { vertical-align: top; }
 </style>
 </head>
-<body>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><span aria-current="page">[02 mods]</span><a href="../preview/">03 preview</a>
+</nav>
+<header class="tabs sub"><a href="../editors/index.html">editors</a><a href="../editors/led.html">LED designer</a><a href="../editors/input.html">input mapper</a><a href="../editors/manifest.html">manifest</a><a href="./" aria-current="page">mod library</a></header>
 <p class="notice" role="note"><strong>Mods are trusted content.</strong> The engine bounds a mod's CPU,
   memory and API, but does not isolate it yet. The sha256 proves a file is the one listed, not that
   it is harmless. No device install yet; for now: <code>sprl mod check</code>, then
   <code>sprl mod sim-put</code> to try a mod on the sim.</p>
-<main><section>
+<main class="main"><section class="panel grow">
   <h1>Mod library</h1>
   <p id="status">loading catalog.json...</p>
-  <table><thead><tr><th>icon</th><th>mod</th><th>api</th><th>size</th><th>licence</th><th>source</th><th>sha256 (whole .sprlmod)</th></tr></thead>
+  <table><thead><tr><th>icon</th><th>mod</th><th>api</th><th>size</th><th>license</th><th>source</th><th>sha256 (whole .sprlmod)</th></tr></thead>
     <tbody id="mods"></tbody></table>
 </section></main>
 <script type="module">
 import { iconBits } from "../editors/editors.mjs";
+import { studioPalette } from "../assets/commands.mjs";
+
+studioPalette("catalog", {}); // navigation + host commands; no catalog commands yet
 
 const $ = (id) => document.getElementById(id);
 const cell = (tr, text, cls) => Object.assign(tr.insertCell(), { textContent: text, className: cls || "" });
@@ -43,7 +49,7 @@ fetch("catalog.json").then((r) => r.json()).then((cat) => {
     cell(tr, `${m.name} ${m.version}`);
     cell(tr, m.api);
     cell(tr, `${m.size} B`);
-    cell(tr, m.licence);
+    cell(tr, m.license);
     const src = tr.insertCell();
     if (/^https:\/\//.test(m.source)) Object.assign(src.appendChild(document.createElement("a")), { href: m.source, textContent: m.source, rel: "noopener" });
     else src.textContent = m.source + " (in the sp-1ral repo)";

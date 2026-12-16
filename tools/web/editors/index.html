@@ -5,11 +5,15 @@
 <head>
 <meta charset="utf-8">
 <title>sp-1ral mod editors</title>
+<link rel="stylesheet" href="../assets/theme.css">
 <link rel="stylesheet" href="editors.css">
 </head>
-<body>
-<header><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a></header>
-<main><section>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><span aria-current="page">[02 mods]</span><a href="../preview/">03 preview</a>
+</nav>
+<header class="tabs sub"><a href="index.html" aria-current="page">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a><a href="../catalog/">mod library</a></header>
+<main class="main"><div class="col"><section>
   <h1>Mod editors</h1>
   <p>Each page exports one file of a mod directory (<code>manifest.json</code>, <code>main.lua</code>,
     data files); <code>sprl mod pack DIR -o NAME.sprlmod</code> packs it (docs/CONTRACTS.md §9).</p>
@@ -21,6 +25,36 @@
   <p>Opened through <code>sprl run</code> (<code>/editors/</code>), the pages also show the running sim's LEDs
     and the input mapper can press keys on it. Without a sim they work the same, minus that.
     A walkthrough: docs/tutorials/first-mod.md.</p>
-</section></main>
+</section>
+<section class="panel">
+  <h2>guides</h2>
+  <ul class="list" id="guides">
+    <li><a href="https://github.com/dxnmantra/sp-1ral/blob/main/docs/MOD-API.md" target="_blank" rel="noopener">mod api<small>docs/MOD-API.md</small></a></li>
+    <li><a href="https://github.com/dxnmantra/sp-1ral/blob/main/docs/tutorials/first-mod.md" target="_blank" rel="noopener">first mod<small>docs/tutorials/first-mod.md</small></a></li>
+    <li><a href="https://github.com/dxnmantra/sp-1ral/blob/main/docs/GETTING-STARTED.md" target="_blank" rel="noopener">getting started<small>docs/GETTING-STARTED.md</small></a></li>
+    <li><a href="https://github.com/dxnmantra/sp-1ral/blob/main/docs/tutorials/first-app.md" target="_blank" rel="noopener">first app<small>docs/tutorials/first-app.md</small></a></li>
+  </ul>
+</section>
+</div>
+<div class="stage paper">
+  <div class="sheet" id="sheet"><img src="../assets/sp1-front.svg" alt="SP-1 front view, line drawing with callouts: faders 1-4, track 1-4 with their LEDs, top buttons, rocker, play and function with the play LEDs between them, USB-C and jacks"></div>
+</div>
+<div class="col r">
+<section class="panel stack">
+  <h2>check &amp; pack</h2>
+  <p class="mono muted">Packing and the size, memory and timer checks run on the host:</p>
+  <pre id="cmd-pack">sprl mod pack mymod -o mymod.sprlmod
+sprl mod check mymod.sprlmod</pre>
+  <button type="button" data-copy="cmd-pack">copy command</button>
+  <button type="button" disabled>install to engine</button>
+  <p class="later">runs from the studio once the host server lands</p>
+</section>
+</div></main>
+<script type="module" src="../assets/copy.mjs"></script>
+<script type="module">
+import { exportFile } from "./page.mjs";
+import { studioPalette } from "../assets/commands.mjs";
+studioPalette("editors", { exportFile: exportFile("", null) }); // export: opens the chosen editor
+</script>
 </body>
 </html>

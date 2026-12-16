@@ -1,0 +1,695 @@
+{
+  "schema_version": 1,
+  "contexts": {
+    "serial": "Web Serial is available on this page",
+    "spikeConnected": "the device page holds an open spike serial link",
+    "busy": "a device action is in progress",
+    "simLive": "the preview page receives the sim's event stream",
+    "page.device": "current page is device/",
+    "page.editors": "current page is one of editors/",
+    "page.catalog": "current page is catalog/",
+    "page.preview": "current page is preview/"
+  },
+  "agent_defaults": {
+    "read": "allow",
+    "local": "allow",
+    "device": "approve",
+    "destructive": "typed-approval"
+  },
+  "parity_exempt": {
+    "sprl.spike.connect": "connection is implicit on the CLI (each sprl spike command opens and closes the port)",
+    "sprl.spike.reconnect": "connection is implicit on the CLI (each sprl spike command opens and closes the port)",
+    "sprl.spike.disconnect": "connection is implicit on the CLI (each sprl spike command opens and closes the port)",
+    "sprl.studio": "opens the studio itself; no studio route needed",
+    "sprl.agent.call": "the agent server's one-shot client; the studio gets its own agent window"
+  },
+  "commands": [
+    {
+      "id": "sprl.new",
+      "title": "New app from template",
+      "category": "App",
+      "summary": "Create an app directory from apps/template.",
+      "description": "Copies `apps/template` to `<dir>/<name>` (default `apps/<name>`) and renames the project. Refuses an existing directory.",
+      "effect": "local",
+      "args": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,30}$", "description": "app name: a-z, 0-9, _ (max 31)" },
+          "dir": { "type": "string", "format": "path", "x-sprl-path": { "kind": "app_dir", "must_exist": true }, "description": "parent directory (default apps/)" }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "targets": ["sim"],
+      "run": { "cli": { "cmd": ["new"], "positional": ["name"] }, "host": true },
+      "examples": [{ "args": { "name": "my_app" } }, { "args": { "name": "blink", "dir": "/tmp" }, "note": "outside apps/" }]
+    },
+    {
+      "id": "sprl.run",
+      "title": "Run app on the virtual SP-1",
+      "category": "App",
+      "summary": "Build an app for the sim and serve its browser preview.",
+      "description": "Builds the app for the virtual SP-1 and runs it until stopped. Serves the preview on 127.0.0.1 and prints the URL; never opens a browser. A model, not hardware.",
+      "effect": "local",
+      "long_running": true,
+      "cancel": "immediate",
+      "args": {
+        "type": "object",
+        "properties": {
+          "app": { "type": "string", "format": "path", "x-sprl-path": { "kind": "app_dir", "must_exist": true }, "description": "app dir (default .)" },
+          "headless": { "type": "boolean", "default": false, "description": "also print bridge lines to stdout" },
+          "http_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8765, "description": "preview port" },
+          "exe": { "type": "string", "format": "path", "x-sprl-path": { "kind": "exe", "must_exist": true }, "description": "skip the build, run this zephyr.exe" }
+        },
+        "additionalProperties": false
+      },
+      "targets": ["sim"],
+      "run": { "cli": { "cmd": ["run"], "positional": ["app"] }, "host": true },
+      "examples": [{ "args": { "app": "apps/template" } }, { "args": { "app": "apps/template", "headless": true, "http_port": 8800 } }]
+    },
+    {
+      "id": "sprl.web",
+      "title": "Serve the device page",
+      "category": "App",
+      "summary": "Serve tools/web on 127.0.0.1 until stopped.",
+      "description": "Serves the device page (flash + spike tests) on 127.0.0.1 and prints the URL; never opens a browser.",
+      "effect": "local",
+      "long_running": true,
+      "cancel": "immediate",
+      "args": {
+        "type": "object",
+        "properties": {
+          "http_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8766, "description": "port" }
+        },
+        "additionalProperties": false
+      },
+      "run": { "cli": { "cmd": ["web"] }, "host": true },
+      "examples": [{ "args": {} }, { "args": { "http_port": 9000 } }]
+    },
+    {
+      "id": "sprl.studio",
+      "title": "Open the studio",
+      "category": "App",
+      "summary": "Open the desktop shell.",
+      "description": "Opens tools/web in the desktop shell (Web Serial without a browser). Needs a one-time `npm install` in tools/desktop.",
+      "effect": "local",
+      "agent": "deny",
+      "agent_why": "opens a desktop window",
+      "long_running": true,
+      "cancel": "immediate",
+      "args": {
+        "type": "object",
+        "properties": {
+          "page": { "type": "string", "enum": ["device",  "flash",  "spike",  "editors",  "led",  "input",  "manifest",  "catalog",  "preview",  "agent"], "description": "page to open (default device)" }
+        },
+        "additionalProperties": false
+      },
+      "run": { "cli": { "cmd": ["studio"] } },
+      "examples": [{ "args": {} }, { "args": { "page": "editors" } }]
+    },
+    {
+      "id": "sprl.install",
+      "title": "Install app into library slot",
+      "category": "Device",
+      "summary": "Write an app into one of the 32 library slots over USB.",
+      "description": "Packs the app (or takes a .sprl) and writes it into a library slot over USB, replacing what the slot holds. Only launcher images (0x30000) are accepted. Dry run unless confirmed.",
+      "effect": "device",
+      "dry_run": "default",
+      "confirm": {
+        "text": "Write {target} into library slot {slot}? This replaces what the slot holds.",
+        "facts": ["sha256", "size", "link_addr", "slot_current", "port_vidpid"]
+      },
+      "args": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string", "format": "path", "x-sprl-path": { "kind": "sprl", "must_exist": true }, "description": "app dir or .sprl file" },
+          "slot": { "type": "integer", "minimum": 0, "maximum": 31, "default": 1, "description": "library slot" },
+          "port": { "type": "string", "format": "port", "description": "serial device; default finds the installer by USB id" },
+          "version": { "type": "string", "maxLength": 15, "default": "0.1", "description": "version written into the .sprl" },
+          "icon": { "type": "string", "pattern": "^(0b[01]{1,8}|0x[0-9a-fA-F]{1,2}|[0-9]{1,3})$", "default": "0b00010001", "description": "LED icon bitmask" }
+        },
+        "required": ["target"],
+        "additionalProperties": false
+      },
+      "targets": ["usb", "dry-run"],
+      "run": { "cli": { "cmd": ["install"], "positional": ["target"], "yes": "--yes" }, "host": true },
+      "examples": [{ "args": { "target": "apps/template", "slot": 3 } }, { "args": { "target": "build/midi/midi.sprl" }, "note": "dry run into slot 1" }]
+    },
+    {
+      "id": "sprl.log",
+      "title": "Device log",
+      "category": "Debug",
+      "summary": "Print an app's log until stopped.",
+      "description": "Prints the log over USB CDC, or from the running sim's pty when `$SPRL_SIM_DIR` points at a live sim.",
+      "effect": "read",
+      "long_running": true,
+      "cancel": "immediate",
+      "args": {
+        "type": "object",
+        "properties": {
+          "port": { "type": "string", "format": "port", "description": "serial device" },
+          "pty": { "type": "string", "format": "path", "description": "sim pty (no reconnect)" }
+        },
+        "additionalProperties": false
+      },
+      "result": { "type": "object", "properties": { "ok": { "type": "boolean" }, "text": { "type": "string", "x-sprl-untrusted": true } } },
+      "targets": ["usb", "sim"],
+      "run": { "cli": { "cmd": ["log"] }, "host": true },
+      "exit_codes": { "0": "ok", "1": "error", "2": "no device" },
+      "examples": [{ "args": {} }, { "args": { "port": "/dev/ttyACM0" } }]
+    },
+    {
+      "id": "sprl.dump",
+      "title": "Decode crash dump",
+      "category": "Debug",
+      "summary": "Read a crash dump and open it in GDB.",
+      "description": "Reads a crash dump from the device (or a file), checks it against the build and opens GDB, or prints the GDB command.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "starts an interactive debugger session against a real device",
+      "args": {
+        "type": "object",
+        "properties": {
+          "port": { "type": "string", "format": "port", "description": "serial device" },
+          "from_file": { "type": "string", "format": "path", "description": "binary dump, or a log with the text form" },
+          "elf_dir": { "type": "string", "format": "path", "description": "where to search zephyr.elf + zephyr.bin (default workspace build/)" },
+          "no_gdb": { "type": "boolean", "default": false, "description": "print the GDB command instead" }
+        },
+        "additionalProperties": false
+      },
+      "result": { "type": "object", "properties": { "ok": { "type": "boolean" }, "text": { "type": "string", "x-sprl-untrusted": true } } },
+      "targets": ["usb"],
+      "run": { "cli": { "cmd": ["dump"] }, "host": true },
+      "exit_codes": { "0": "ok", "1": "error", "2": "no device", "3": "no dump", "4": "no matching elf" },
+      "examples": [{ "args": { "from_file": "dump.bin", "no_gdb": true } }]
+    },
+    {
+      "id": "sprl.doctor",
+      "title": "Device doctor",
+      "category": "Debug",
+      "summary": "Check the device, port and permissions.",
+      "description": "Shows what the device says about itself and whether the port is usable.",
+      "effect": "read",
+      "args": {
+        "type": "object",
+        "properties": { "port": { "type": "string", "format": "port", "description": "serial device" } },
+        "additionalProperties": false
+      },
+      "result": { "type": "object", "properties": { "ok": { "type": "boolean" }, "text": { "type": "string", "x-sprl-untrusted": true } } },
+      "targets": ["usb"],
+      "run": { "cli": { "cmd": ["doctor"] }, "host": true },
+      "exit_codes": { "0": "ok", "1": "error", "2": "no device" },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.stats",
+      "title": "Runtime stats",
+      "category": "Debug",
+      "summary": "Show thread stack usage from the debug kit.",
+      "description": "Prints thread stack usage once, or every `watch` seconds until stopped.",
+      "effect": "read",
+      "args": {
+        "type": "object",
+        "properties": {
+          "port": { "type": "string", "format": "port", "description": "serial device" },
+          "watch": { "type": "number", "minimum": 0.1, "maximum": 3600, "description": "repeat every N seconds" }
+        },
+        "additionalProperties": false
+      },
+      "result": { "type": "object", "properties": { "ok": { "type": "boolean" }, "text": { "type": "string", "x-sprl-untrusted": true } } },
+      "targets": ["usb"],
+      "run": { "cli": { "cmd": ["stats"] }, "host": true },
+      "exit_codes": { "0": "ok", "1": "error", "2": "no device" },
+      "examples": [{ "args": {} }, { "args": { "watch": 2 } }]
+    },
+    {
+      "id": "sprl.test.record",
+      "title": "Record a sim trace",
+      "category": "Test",
+      "summary": "Record a .sprltrace of an app on the sim.",
+      "description": "Builds the app for the sim (unless `exe` is given), feeds optional inputs and records LED output into a .sprltrace.",
+      "effect": "local",
+      "args": {
+        "type": "object",
+        "properties": {
+          "app": { "type": "string", "format": "path", "x-sprl-path": { "kind": "app_dir", "must_exist": true }, "description": "app dir" },
+          "output": { "type": "string", "format": "path", "x-sprl-path": { "kind": "trace", "must_exist": false }, "description": "trace file to write" },
+          "inputs": { "type": "string", "format": "path", "description": "input script (.jsonl)" },
+          "ms": { "type": "integer", "minimum": 1, "maximum": 600000, "default": 3000, "description": "run time in ms" },
+          "exe": { "type": "string", "format": "path", "x-sprl-path": { "kind": "exe", "must_exist": true }, "description": "skip the build, use this zephyr.exe" }
+        },
+        "required": ["app", "output"],
+        "additionalProperties": false
+      },
+      "targets": ["sim"],
+      "run": { "cli": { "cmd": ["test", "record"], "positional": ["app"] }, "host": true },
+      "examples": [{ "args": { "app": "apps/template", "output": "t.sprltrace", "ms": 2000 } }]
+    },
+    {
+      "id": "sprl.test.run",
+      "title": "Replay sim traces",
+      "category": "Test",
+      "summary": "Replay .sprltrace files on the sim and compare.",
+      "description": "Replays each trace on the sim build of its app and compares the LED output. Exit 1 on a mismatch.",
+      "effect": "read",
+      "args": {
+        "type": "object",
+        "properties": {
+          "trace": { "type": "array", "items": { "type": "string", "format": "path" }, "description": "trace files" },
+          "exe": { "type": "string", "format": "path", "x-sprl-path": { "kind": "exe", "must_exist": true }, "description": "default: build/<app>-sim/zephyr/zephyr.exe" }
+        },
+        "required": ["trace"],
+        "additionalProperties": false
+      },
+      "targets": ["sim"],
+      "run": { "cli": { "cmd": ["test", "run"], "positional": ["trace"] }, "host": true },
+      "exit_codes": { "0": "all match", "1": "mismatch", "2": "trace or sim build missing" },
+      "examples": [{ "args": { "trace": ["tests/sim/traces/template.sprltrace"] } }]
+    },
+    {
+      "id": "sprl.mod.pack",
+      "title": "Pack a mod",
+      "category": "Mods",
+      "summary": "Pack a mod directory into a .sprlmod.",
+      "description": "Packs a mod directory (manifest.json + Lua) into a .sprlmod file.",
+      "effect": "local",
+      "args": {
+        "type": "object",
+        "properties": {
+          "dir": { "type": "string", "format": "path", "x-sprl-path": { "kind": "app_dir", "must_exist": true }, "description": "mod directory" },
+          "output": { "type": "string", "format": "path", "x-sprl-path": { "kind": "sprlmod", "must_exist": false }, "description": ".sprlmod to write" }
+        },
+        "required": ["dir", "output"],
+        "additionalProperties": false
+      },
+      "run": { "cli": { "cmd": ["mod", "pack"], "positional": ["dir"] }, "host": true },
+      "examples": [{ "args": { "dir": "mymod", "output": "mymod.sprlmod" } }]
+    },
+    {
+      "id": "sprl.mod.check",
+      "title": "Check a mod",
+      "category": "Mods",
+      "summary": "Validate a .sprlmod and print its manifest.",
+      "description": "Validates a .sprlmod and prints its manifest, files and sha256.",
+      "effect": "read",
+      "args": {
+        "type": "object",
+        "properties": {
+          "mod": { "type": "string", "format": "path", "x-sprl-path": { "kind": "sprlmod", "must_exist": true }, "description": ".sprlmod file" }
+        },
+        "required": ["mod"],
+        "additionalProperties": false
+      },
+      "result": { "type": "object", "properties": { "ok": { "type": "boolean" }, "text": { "type": "string", "x-sprl-untrusted": true } } },
+      "run": { "cli": { "cmd": ["mod", "check"], "positional": ["mod"] }, "host": true },
+      "examples": [{ "args": { "mod": "mymod.sprlmod" } }]
+    },
+    {
+      "id": "sprl.mod.sim-put",
+      "title": "Put a mod into the sim",
+      "category": "Mods",
+      "summary": "Write a .sprlmod into a sim dir's eMMC image.",
+      "description": "Writes a .sprlmod into one of the mod slots of a sim dir's `emmc.img`. Never touches a device.",
+      "effect": "local",
+      "args": {
+        "type": "object",
+        "properties": {
+          "mod": { "type": "string", "format": "path", "x-sprl-path": { "kind": "sprlmod", "must_exist": true }, "description": ".sprlmod file" },
+          "sim_dir": { "type": "string", "format": "path", "description": "sim dir (holds emmc.img)" },
+          "slot": { "type": "integer", "minimum": 0, "maximum": 14, "default": 0, "description": "mod slot" }
+        },
+        "required": ["mod", "sim_dir"],
+        "additionalProperties": false
+      },
+      "targets": ["sim"],
+      "run": { "cli": { "cmd": ["mod", "sim-put"], "positional": ["mod"] }, "host": true },
+      "examples": [{ "args": { "mod": "mymod.sprlmod", "sim_dir": "build/template-sim/sprl-sim", "slot": 2 } }]
+    },
+    {
+      "id": "sprl.commands.list",
+      "title": "List commands (JSON)",
+      "category": "Meta",
+      "summary": "Print this command registry after validation.",
+      "description": "Prints the validated command registry as JSON.",
+      "effect": "read",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "cli": { "cmd": ["commands", "list", "--json"] }, "host": true },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.agent.call",
+      "title": "Call an agent tool",
+      "category": "Meta",
+      "summary": "Run agent (MCP) tools through the agent server's policy and print each result.",
+      "description": "Starts the agent server in-process (sim target by default), runs one tool with JSON arguments under the same policy, audit log and dry-run rules an agent gets, and prints the structured result. More `TOOL JSON` pairs run in order in the same server (one sim, one job list); the first failing call ends the run. Device writes need --allow device-write; flashing is always refused, since no human approver can attach to a one-shot call.",
+      "effect": "local",
+      "agent": "deny",
+      "agent_why": "the agent server's own client; agents call the tools directly",
+      "args": {
+        "type": "object",
+        "properties": {
+          "tool": { "type": "string", "pattern": "^[a-z][a-z0-9.-]{0,127}$", "description": "tool name, e.g. sprl.commands.list" },
+          "args": { "type": "string", "maxLength": 4096, "default": "{}", "description": "tool arguments as a JSON object" }
+        },
+        "required": ["tool"],
+        "additionalProperties": false
+      },
+      "run": { "cli": { "cmd": ["agent", "call"], "positional": ["tool", "args"] } },
+      "exit_codes": { "0": "ok", "1": "tool error or denied", "2": "unknown tool or bad arguments" },
+      "examples": [{ "args": { "tool": "sprl.commands.list" } }, { "args": { "tool": "sprl.install", "args": "{\"target\": \"build/app/app.sprl\"}" } }]
+    },
+    {
+      "id": "sprl.spike.step",
+      "title": "Run spike test step",
+      "category": "Spike",
+      "summary": "Send one action of the spike's day-1 test sequence.",
+      "description": "Sends one action (`<step>.<action>`, numbered as on the device page) to the spike and captures its output into the log entry. Some actions reset or power off the spike; none writes flash. The selfwrite action is a separate command. On the CLI each run opens the spike's port, sends, prints the output, adds it to the run file and closes the port.",
+      "effect": "read",
+      "when": ["spikeConnected", "!busy"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "port": { "type": "string", "format": "port", "description": "serial device; default finds the spike by USB id (CLI only)" },
+          "step": { "type": "string", "enum": ["2.1", "2.2", "3.1", "3.2", "3.3", "3.4", "4.1", "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "5.1", "5.2", "5.3", "5.4", "5.5", "5.6", "6.1", "7.2", "7.3", "7.5", "7.6", "8.1"], "description": "step.action" }
+        },
+        "required": ["step"],
+        "additionalProperties": false
+      },
+      "result": { "type": "object", "properties": { "ok": { "type": "boolean" }, "text": { "type": "string", "x-sprl-untrusted": true } } },
+      "targets": ["usb"],
+      "run": { "browser": { "page": "device", "handler": "spikeStep" }, "cli": { "cmd": ["spike", "step"], "positional": ["step"] } },
+      "examples": [{ "args": { "step": "2.1" } }, { "args": { "step": "5.2", "port": "/dev/ttyACM0" } }]
+    },
+    {
+      "id": "sprl.spike.selfwrite",
+      "title": "Spike selfwrite",
+      "category": "Spike",
+      "summary": "Let the spike write the MOD1 marker into its own flash pages.",
+      "description": "Sends `spike selfwrite`: the spike writes the MOD1 marker into three of its own flash pages and refuses any other page.",
+      "effect": "device",
+      "dry_run": "default",
+      "confirm": {
+        "text": "spike selfwrite writes the MOD1 marker into three of the spike's OWN flash pages (it refuses any other page). Nothing else is written. Continue?",
+        "facts": ["port_vidpid"]
+      },
+      "when": ["spikeConnected", "!busy"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "port": { "type": "string", "format": "port", "description": "serial device; default finds the spike by USB id (CLI only)" }
+        },
+        "additionalProperties": false
+      },
+      "result": { "type": "object", "properties": { "ok": { "type": "boolean" }, "text": { "type": "string", "x-sprl-untrusted": true } } },
+      "targets": ["usb", "dry-run"],
+      "run": { "browser": { "page": "device", "handler": "spikeSelfwrite" }, "cli": { "cmd": ["spike", "selfwrite"], "yes": "--yes" } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.device.flash",
+      "title": "Flash firmware…",
+      "category": "Device",
+      "summary": "Open the Flash tab; flashing replaces the stock TE firmware.",
+      "description": "In the browser this only opens the Flash tab and focuses the file picker; the flash itself stays behind the page's own checks and dialog. On the CLI it is a dry run (all of te_flash.py's checks, no device) unless you type the word yourself: `--confirm ERASE`, or `--confirm` alone to be asked. Flashing replaces the stock TE firmware for good.",
+      "effect": "destructive",
+      "dry_run": "default",
+      "confirm": {
+        "text": "Erase the stock TE firmware for good and flash {bin}?",
+        "facts": ["sha256", "size", "link_addr", "port_vidpid"],
+        "typed": "ERASE",
+        "warning": "Flashing REPLACES THE STOCK TE FIRMWARE FOR GOOD; there is no TE image to restore. Recovery afterwards: Track 1 + Track 4 + USB-C, then flash again."
+      },
+      "args": {
+        "type": "object",
+        "properties": {
+          "bin": { "type": "string", "format": "path", "x-sprl-path": { "kind": "bin", "must_exist": true }, "description": "zephyr.bin linked at 0x20000, inside its build dir" },
+          "port": { "type": "string", "format": "port", "description": "serial device; default finds the bootloader by USB id" }
+        },
+        "additionalProperties": false
+      },
+      "targets": ["usb", "dry-run"],
+      "run": { "browser": { "page": "device", "handler": "handoff:flash" }, "cli": { "cmd": ["te-flash"], "positional": ["bin"] } },
+      "examples": [{ "args": { "bin": "build/launcher/zephyr/zephyr.bin" } }]
+    },
+    {
+      "id": "sprl.editors.export",
+      "title": "Export file",
+      "category": "Editors",
+      "summary": "Export the editor's design as a mod file.",
+      "description": "Exports leds.lua, inputs.lua or manifest.json from an editor. On the page it exports the open design; on the CLI it reads the JSON the editor's Save button writes (file, else stdin) and prints the mod file.",
+      "effect": "read",
+      "args": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string", "enum": ["led", "input", "manifest"], "description": "which editor" },
+          "file": { "type": "string", "format": "path", "x-sprl-path": { "kind": "design", "must_exist": true }, "description": "saved editor JSON (CLI only)" }
+        },
+        "required": ["kind"],
+        "additionalProperties": false
+      },
+      "run": { "browser": { "page": "editors", "handler": "exportFile" }, "cli": { "cmd": ["export"], "positional": ["kind", "file"] } },
+      "examples": [{ "args": { "kind": "led", "file": "design.json" } }]
+    },
+    {
+      "id": "sprl.preview.press",
+      "title": "Press a key on the virtual SP-1",
+      "category": "Preview",
+      "summary": "Send a key press or release to the running sim.",
+      "description": "Sends one key event to the running sim. Never touches a device.",
+      "effect": "local",
+      "when": ["simLive"],
+      "args": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "enum": ["track_1", "track_2", "track_3", "track_4", "play", "rwd", "fwd", "vol_down", "vol_up", "fn"], "description": "key" },
+          "up": { "type": "boolean", "default": false, "description": "release instead of press" }
+        },
+        "required": ["key"],
+        "additionalProperties": false
+      },
+      "targets": ["sim"],
+      "run": { "browser": { "page": "preview", "handler": "pressKey" }, "cli": { "cmd": ["sim", "press"], "positional": ["key"] } },
+      "examples": [{ "args": { "key": "play" } }, { "args": { "key": "play", "up": true } }]
+    },
+    {
+      "id": "sprl.go.device",
+      "title": "Go to Device",
+      "category": "Navigate",
+      "summary": "Show the device page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.device" }, "cli": { "cmd": ["studio", "--page=device"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.flash",
+      "title": "Go to Device: Flash",
+      "category": "Navigate",
+      "summary": "Show the flash page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.flash" }, "cli": { "cmd": ["studio", "--page=flash"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.spike",
+      "title": "Go to Device: Spike tests",
+      "category": "Navigate",
+      "summary": "Show the spike page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.spike" }, "cli": { "cmd": ["studio", "--page=spike"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.editors",
+      "title": "Go to Mod editors",
+      "category": "Navigate",
+      "summary": "Show the editors page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.editors" }, "cli": { "cmd": ["studio", "--page=editors"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.led",
+      "title": "Go to LED designer",
+      "category": "Navigate",
+      "summary": "Show the led page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.led" }, "cli": { "cmd": ["studio", "--page=led"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.input",
+      "title": "Go to Input mapper",
+      "category": "Navigate",
+      "summary": "Show the input page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.input" }, "cli": { "cmd": ["studio", "--page=input"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.manifest",
+      "title": "Go to Manifest editor",
+      "category": "Navigate",
+      "summary": "Show the manifest page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.manifest" }, "cli": { "cmd": ["studio", "--page=manifest"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.catalog",
+      "title": "Go to Mod library (catalog)",
+      "category": "Navigate",
+      "summary": "Show the catalog page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.catalog" }, "cli": { "cmd": ["studio", "--page=catalog"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.preview",
+      "title": "Go to Preview",
+      "category": "Navigate",
+      "summary": "Show the preview page in the studio.",
+      "description": "In the studio, goes to that page. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.preview" }, "cli": { "cmd": ["studio", "--page=preview"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.go.agent",
+      "title": "Go to Agent",
+      "category": "Navigate",
+      "summary": "Show the agent window in the studio.",
+      "description": "In the studio, goes to the agent window: the agent server's calls, approvals and its Stop button. On the CLI, opens the studio on it.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "studio navigation; nothing for an agent to do",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "go.agent" }, "cli": { "cmd": ["studio", "--page=agent"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.studio.potato",
+      "title": "Potato mode (posters, no clips)",
+      "category": "App",
+      "summary": "Show posters instead of the fly-to clips on weak machines.",
+      "description": "The rendered SP-1 plays a short clip when you pick a control. Potato mode shows its poster straight away and never fetches a clip. auto (default) turns it on for reduced motion, save-data, 4 or fewer CPU cores or 4 GB or less memory, and for the rest of a session once a clip fails to decode or stalls. Stored in this studio (localStorage sprl.potato). On the CLI, opens the studio with that mode.",
+      "effect": "local",
+      "agent": "deny",
+      "agent_why": "a display preference of the studio window; nothing for an agent to do",
+      "args": { "type": "object", "properties": { "mode": { "type": "string", "enum": ["auto", "on", "off"], "description": "auto (default), on or off" } }, "required": ["mode"], "additionalProperties": false },
+      "run": { "browser": { "page": "*", "handler": "studio.potato" }, "cli": { "cmd": ["studio", "--potato"], "positional": ["mode"] } },
+      "examples": [{ "args": { "mode": "on" } }, { "args": { "mode": "auto" } }]
+    },
+    {
+      "id": "sprl.spike.connect",
+      "title": "Connect to the spike…",
+      "category": "Spike",
+      "summary": "Connect to the spike over Web Serial.",
+      "description": "Device page only: opens or closes the page's serial link to the spike (1209:0005). Sends nothing. The CLI has no separate connect.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "the studio page's Web Serial link; sprl.spike.step opens the port itself",
+      "when": ["serial"],
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "device", "handler": "spikeConnect" } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.spike.reconnect",
+      "title": "Reconnect to the spike",
+      "category": "Spike",
+      "summary": "Reconnect to the spike over Web Serial.",
+      "description": "Device page only: opens or closes the page's serial link to the spike (1209:0005). Sends nothing. The CLI has no separate connect.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "the studio page's Web Serial link; sprl.spike.step opens the port itself",
+      "when": ["serial"],
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "device", "handler": "spikeReconnect" } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.spike.disconnect",
+      "title": "Disconnect the spike",
+      "category": "Spike",
+      "summary": "Disconnect the spike over Web Serial.",
+      "description": "Device page only: opens or closes the page's serial link to the spike (1209:0005). Sends nothing. The CLI has no separate connect.",
+      "effect": "read",
+      "agent": "deny",
+      "agent_why": "the studio page's Web Serial link; sprl.spike.step opens the port itself",
+      "when": ["spikeConnected"],
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "device", "handler": "spikeDisconnect" } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.spike.copy-log",
+      "title": "Copy the hardware log entry",
+      "category": "Spike",
+      "summary": "The spike day-1 hardware log entry, from the captured outputs.",
+      "description": "On the page: copies the log entry (apps/spike/LOG-TEMPLATE.md) built from this session's captures. CLI: `sprl spike log` prints the entry built from the run file the spike commands fill (`-o FILE` writes it).",
+      "effect": "read",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "device", "handler": "copyLog" }, "cli": { "cmd": ["spike", "log"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.spike.download-log",
+      "title": "Download the hardware log entry",
+      "category": "Spike",
+      "summary": "The spike day-1 hardware log entry, from the captured outputs.",
+      "description": "On the page: downloads the log entry (apps/spike/LOG-TEMPLATE.md) as a Markdown file. CLI: `sprl spike log -o FILE` writes the entry built from the run file the spike commands fill.",
+      "effect": "read",
+      "args": { "type": "object", "properties": {}, "additionalProperties": false },
+      "run": { "browser": { "page": "device", "handler": "downloadLog" }, "cli": { "cmd": ["spike", "log"] } },
+      "examples": [{ "args": {} }]
+    },
+    {
+      "id": "sprl.preview.fader",
+      "title": "Move a fader on the virtual SP-1",
+      "category": "Preview",
+      "summary": "Set one fader of the running sim.",
+      "description": "Sends one fader position to the running sim. Never touches a device.",
+      "effect": "local",
+      "when": ["simLive"],
+      "args": { "type": "object", "properties": { "fader": { "type": "integer", "minimum": 1, "maximum": 4, "description": "fader 1-4" }, "value": { "type": "number", "minimum": 0, "maximum": 1, "description": "position 0 (bottom) to 1 (top)" } }, "required": ["fader", "value"], "additionalProperties": false },
+      "targets": ["sim"],
+      "run": { "browser": { "page": "preview", "handler": "moveFader" }, "cli": { "cmd": ["sim", "fader"], "positional": ["fader", "value"] } },
+      "examples": [{ "args": { "fader": 1, "value": 0.5 } }]
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Agent window: the agent server's calls, approvals and kill switch (tools/sprl_agent.py
+     control channel). In the studio it talks to app://sprl/agent-api/ (main adds the token);
+     in a plain browser, open the URL `sprl agent mcp --open-url` prints.
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sp-1ral agent</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><a href="../editors/">02 mods</a><a href="../preview/">03 preview</a><span aria-current="page">[04 agent]</span>
+</nav>
+<p class="banner" id="stopped" role="status" hidden><strong>Agent stopped.</strong> New calls fail with "stopped by user" until you resume it.</p>
+<main class="main">
+  <div class="col">
+    <section class="panel stack" id="server" aria-labelledby="server-h">
+      <h2 id="server-h">agent server</h2>
+      <dl class="kv" id="facts"></dl>
+      <button type="button" class="big" id="kill" disabled>stop agent</button>
+      <p class="hint" id="kill-hint">Stop: every new call fails, a pending approval ends, an install or flash aborts at its next chunk or packet.</p>
+    </section>
+    <section class="panel stack" id="start" hidden aria-labelledby="start-h">
+      <h2 id="start-h">no agent server running</h2>
+      <p>Start one in a terminal, or register it with your agent host. It targets the virtual SP-1 unless you say <code>--target usb</code>:</p>
+      <pre id="cmd-start">sprl agent mcp</pre>
+      <div class="row"><button type="button" data-copy="cmd-start">copy command</button></div>
+      <p class="hint">This window attaches by itself once the server is up. In a plain browser, start it with
+        <code>sprl agent mcp --open-url</code> and open the URL it prints (the token rides in the #fragment).</p>
+    </section>
+  </div>
+  <section class="panel grow col wide" aria-labelledby="feed-h">
+    <h2 id="feed-h">calls <span class="muted" id="feed-n"></span></h2>
+    <table>
+      <thead><tr><th>time</th><th>tool</th><th>tier</th><th>args</th><th>status</th><th>channel</th></tr></thead>
+      <tbody id="feed"><tr class="empty"><td colspan="6">no calls yet</td></tr></tbody>
+    </table>
+  </section>
+</main>
+<script type="module" src="../assets/copy.mjs"></script>
+<script type="module" src="page.mjs"></script>
+</body>
+</html>

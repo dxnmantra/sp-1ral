@@ -6,46 +6,57 @@
 <head>
 <meta charset="utf-8">
 <title>sp-1ral preview (sim)</title>
-<style>
-  body { font: 14px/1.4 system-ui, sans-serif; margin: 0; background: #1b1b1d; color: #ddd; }
-  main { display: flex; flex-wrap: wrap; gap: 24px; padding: 16px; }
-  .notice { background: #5a3e00; color: #ffe1a6; padding: 8px 16px; margin: 0; }
-  svg { width: 420px; max-width: 100%; }
-  .btn { cursor: pointer; }
-  .btn rect, .btn circle { fill: #3a3a3e; stroke: #777; }
-  .btn.down rect, .btn.down circle { fill: #6a6a70; }
-  .btn:focus { outline: none; } .btn:focus rect, .btn:focus circle { stroke: #fff; }
-  .btn text, .lbl { fill: #bbb; font-size: 11px; text-anchor: middle; pointer-events: none; }
-  .led { fill: #ff4a2e; }
-  .slot { fill: #111; stroke: #444; }
-  .knob { fill: #999; }
-  #side { flex: 1; min-width: 320px; }
-  #faders label { display: inline-block; margin-right: 12px; }
-  #faders input { width: 90px; vertical-align: middle; }
-  #log { background: #0e0e10; height: 340px; overflow: auto; padding: 8px; font: 12px monospace; white-space: pre-wrap; }
-  kbd { background: #333; border-radius: 3px; padding: 0 4px; }
-</style>
+<link rel="stylesheet" href="../assets/theme.css">
 </head>
-<body>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><a href="../editors/">02 mods</a><span aria-current="page">[03 preview]</span>
+</nav>
 <p class="notice" role="note"><strong>A model, not hardware.</strong> The sim does not model timing,
-power, audio, eMMC speed or LED colour, and the layout is schematic. Check budgets on a real unit.</p>
-<main>
-<svg id="face" viewBox="0 0 400 420" role="img" aria-label="SP-1 face (schematic)">
-  <rect x="5" y="5" width="390" height="410" rx="40" fill="#2a2a2e" stroke="#555"/>
-</svg>
-<div id="side">
-  <p id="status">connecting...</p>
-  <div id="faders"></div>
-  <p>Keys: <kbd>1</kbd>-<kbd>4</kbd> tracks, <kbd>Space</kbd>/<kbd>P</kbd> play, <kbd>F</kbd> Function,
-    <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> rwd/fwd, <kbd>-</kbd>/<kbd>=</kbd> volume. Hold Track 1 + Track 4 to exit
-    to the launcher; hold Function 3 s to power off (both end the sim).</p>
-  <pre id="log" aria-live="off"></pre>
+power, audio, eMMC speed or LED color, and the layout is schematic. Check budgets on a real unit.</p>
+<main class="main">
+<div class="col">
+  <section id="controls">
+    <h2>simulation controls</h2>
+    <p id="status">connecting...</p>
+    <div id="faders"></div>
+    <p class="muted">Keys: <kbd>1</kbd>-<kbd>4</kbd> tracks, <kbd>Space</kbd>/<kbd>P</kbd> play, <kbd>F</kbd> Function,
+      <kbd>&larr;</kbd>/<kbd>&rarr;</kbd> rwd/fwd, <kbd>-</kbd>/<kbd>=</kbd> volume. Hold Track 1 + Track 4 to exit
+      to the launcher; hold Function 3 s to power off (both end the sim).
+      <kbd>Shift</kbd>+click a control on the render to fly to its close-up.</p>
+  </section>
+  <section class="panel stack">
+    <h2>trace record &amp; replay</h2>
+    <p class="mono muted">Traces record and replay on the host (tests/sim/traces/README.md):</p>
+    <pre id="cmd-trace">sprl test record apps/template -o my.sprltrace --inputs in.jsonl --ms 5000
+sprl test run my.sprltrace</pre>
+    <button type="button" data-copy="cmd-trace">copy command</button>
+    <p class="later">runs from the studio once the host server lands</p>
+  </section>
+</div>
+<div class="stage" id="stage">
+  <div class="pill mono">virtual unit · model · not hardware</div>
+  <svg id="face" viewBox="0 0 400 420" role="img" aria-label="SP-1 face (schematic)">
+    <rect x="5" y="5" width="390" height="410" rx="40" fill="#2a2a2e" stroke="#555"/>
+  </svg>
+</div>
+<div class="col r" id="side">
+  <section class="panel grow">
+    <h2>trace &amp; event log</h2>
+    <pre id="log" aria-live="off"></pre>
+  </section>
+  <section class="panel">
+    <h2>telemetry monitor</h2>
+    <div class="tele mono" id="tele" aria-label="fader values sent, mean LED duty and firmware key events, last 4.8 s"></div>
+  </section>
 </div>
 </main>
+<script type="module" src="../assets/copy.mjs"></script>
 <script src="/preview/preview.js"></script>
 <script>
 "use strict";
 const P = window.PREVIEW, NS = "http://www.w3.org/2000/svg";
+let pic = null; // the rendered device (assets/device.mjs), if assets/render exists
 const svg = document.getElementById("face"), logEl = document.getElementById("log");
 const el = (tag, attrs, parent) => {
   const e = document.createElementNS(NS, tag);
@@ -64,12 +75,18 @@ const send = (o) => fetch("/input", { method: "POST", headers: { "Content-Type":
 
 // Face: 4 fader columns (Track LED + Track button), Play LEDs between Play and Function,
 // transport row. Schematic placement from the sp1 devicetree, not measured.
-const leds = {}, knobs = [], btns = {};
+const leds = {}, knobs = [], btns = {}, ranges = [];
+/** Key down/up: the one path for the schematic, the keyboard and the render's hit areas. */
+function press(key, down) {
+  btns[key].classList.toggle("down", down);
+  send({ key, down });
+  if (pic) pic.set({ down: { [key]: down } });
+}
 function button(key, x, y, w, h, label) {
   const g = el("g", { class: "btn", tabindex: 0, role: "button", "aria-label": label });
   el("rect", { x, y, width: w, height: h, rx: 8 }, g);
   el("text", { x: x + w / 2, y: y + h / 2 + 4 }, g).textContent = label;
-  const set = (down) => { g.classList.toggle("down", down); send({ key, down }); };
+  const set = (down) => press(key, down);
   g.addEventListener("pointerdown", (e) => { g.setPointerCapture(e.pointerId); set(true); });
   g.addEventListener("pointerup", () => set(false));
   g.addEventListener("pointercancel", () => set(false));
@@ -91,44 +108,100 @@ button("fn", 314, 272, 64, 40, "Function");
 const state = {};
 for (const n of P.LEDS) leds[n].setAttribute("fill-opacity", P.ledOpacity(0));
 
+/** Fader i to v: the one path for the panel sliders and the render's faders. */
+function setFader(i, v) {
+  const o = P.faderInput(i, v);
+  faderV[i - 1] = o.v;
+  ranges[i - 1].value = o.v;
+  knobs[i - 1].setAttribute("y", 66 + 118 * (1 - o.v));
+  send(o);
+  if (pic) pic.set({ fader: { ["fader_" + i]: o.v } });
+}
 const faders = document.getElementById("faders");
 for (let i = 1; i <= 4; i++) {
   const lab = document.createElement("label");
   lab.textContent = "Fader " + i + " ";
   const r = Object.assign(document.createElement("input"), { type: "range", min: 0, max: 1, step: 0.01, value: 0 });
   r.addEventListener("input", () => {
-    const o = P.faderInput(i, r.value);
-    knobs[i - 1].setAttribute("y", 66 + 118 * (1 - o.v));
-    send(o);
+    setFader(i, r.value);
+    if (pic) pic.select("fader_" + i); // the panel slider flies to the fader's close-up
   });
+  ranges.push(r);
   lab.appendChild(r);
   faders.appendChild(lab);
 }
 
+// Not while typing in the command palette (or any dialog), and not for its Ctrl/Cmd+Shift+P.
+const ownKey = (e) => !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]");
 addEventListener("keydown", (e) => {
-  const o = P.keyInput(e.key, true, e.repeat);
+  const o = ownKey(e) && P.keyInput(e.key, true, e.repeat);
   if (!o) return;
   e.preventDefault();
-  btns[o.key].classList.add("down");
-  send(o);
+  press(o.key, true);
 });
 addEventListener("keyup", (e) => {
-  const o = P.keyInput(e.key, false, false);
+  const o = ownKey(e) && P.keyInput(e.key, false, false);
   if (!o) return;
-  btns[o.key].classList.remove("down");
-  send(o);
+  press(o.key, false);
 });
+
+// Telemetry monitor: fader values this page sent, the mean duty of the 8 LEDs, and keys the
+// firmware reports held (bridge "input" lines). Sampled every 100 ms, last TELE_N samples.
+const faderV = [0, 0, 0, 0], held = new Set();
+const teleRows = [1, 2, 3, 4].map((i) => ["fader " + i, () => faderV[i - 1], (v) => v.toFixed(2)])
+  .concat([["led", () => P.LEDS.reduce((a, n) => a + (state[n] || 0), 0) / P.LEDS.length, (v) => v.toFixed(2)],
+    ["keys", () => (held.size ? 1 : 0), () => String(held.size)]])
+  .map(([label, get, txt]) => {
+    const host = document.getElementById("tele");
+    const lab = Object.assign(document.createElement("span"), { className: "muted", textContent: label });
+    const s = el("svg", { viewBox: "0 0 235 32", preserveAspectRatio: "none", "aria-hidden": "true" }, host);
+    host.insertBefore(lab, s);
+    el("line", { x1: 0, y1: 31, x2: 235, y2: 31 }, s);
+    const line = el("polyline", { "vector-effect": "non-scaling-stroke" }, s);
+    const out = host.appendChild(document.createElement("output"));
+    return { get, txt, line, out, hist: [] };
+  });
+setInterval(() => {
+  for (const r of teleRows) {
+    const v = r.get();
+    r.hist.push(v);
+    if (r.hist.length > P.TELE_N) r.hist.shift();
+    r.line.setAttribute("points", P.telePoints(r.hist));
+    r.out.textContent = r.txt(v);
+  }
+}, 100);
 
 const es = new EventSource("/events");
 const status = document.getElementById("status");
-es.onopen = () => { status.textContent = "connected to the sim (sim time in ms)"; };
+let reg = null, simLive = false; // the command palette's registry; `simLive` gates sim commands
+const live = (on) => { simLive = on; if (reg) reg.setContext({ simLive }); };
+es.onopen = () => { status.textContent = "connected to the sim (sim time in ms)"; live(true); };
 es.onmessage = (m) => {
   const line = JSON.parse(m.data);
-  for (const n of P.applyLine(state, line)) leds[n].setAttribute("fill-opacity", P.ledOpacity(state[n]));
+  if ("input" in line) line.v ? held.add(line.input) : held.delete(line.input);
+  for (const n of P.applyLine(state, line)) {
+    leds[n].setAttribute("fill-opacity", P.ledOpacity(state[n]));
+    if (pic) pic.set({ led: { ["led_" + n]: state[n] } });
+  }
   log(m.data);
 };
-es.addEventListener("end", () => { es.close(); status.textContent = "sim ended (see the terminal)"; });
-es.onerror = () => { status.textContent = "disconnected"; };
+es.addEventListener("end", () => { es.close(); status.textContent = "sim ended (see the terminal)"; live(false); });
+es.onerror = () => { status.textContent = "disconnected"; live(false); };
+
+// Command palette (Ctrl/Cmd+Shift+P, F1): the same press() and setFader() as the face and sliders.
+const pressKey = ({ key, up }) => press(key, !up);
+const moveFader = ({ fader, value }) => setFader(fader, value);
+import("../assets/commands.mjs").then(({ studioPalette }) => studioPalette("preview", { pressKey, moveFader })).then((r) => { reg = r; r.setContext({ simLive }); },(e) => console.warn("command palette: " + e.message));
+
+// Rendered device: replaces the schematic and is the control surface (press, hold, drag faders;
+// Shift+click flies to a control's close-up). No render: the schematic stays.
+import("../assets/device.mjs").then((D) => D.mount("SP-1, matte plastic, rendered")).then((p) => {
+  if (!p) return;
+  pic = p;
+  svg.remove();
+  document.getElementById("stage").append(p.el);
+  p.surface({ press, fader: setFader });
+}, () => {});
 </script>
 </body>
 </html>

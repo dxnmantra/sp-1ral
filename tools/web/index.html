@@ -5,39 +5,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sp-1ral installer</title>
+<link rel="stylesheet" href="assets/theme.css">
 <style>
-  :root { color-scheme: light dark; --accent: #c2410c; --muted: #6b7280; }
-  body { font: 15px/1.45 system-ui, sans-serif; max-width: 60rem; margin: 0 auto; padding: 1rem; }
-  h1 { font-size: 1.4rem; margin: .2rem 0 1rem; }
-  h2 { font-size: 1.1rem; margin: 0 0 .6rem; }
-  section { border: 1px solid #8884; border-radius: 6px; padding: .8rem 1rem; margin: 0 0 1rem; }
-  .banner { border: 2px solid var(--accent); border-radius: 6px; padding: .6rem 1rem; margin-bottom: 1rem; }
-  .banner strong { color: var(--accent); }
-  #unsupported { border-color: #b91c1c; }
-  button, select, input { font: inherit; }
-  button { padding: .35rem .8rem; margin: .15rem .3rem .15rem 0; }
-  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-  #status { min-height: 1.5em; padding: .4rem .6rem; background: #8881; border-radius: 4px; white-space: pre-wrap; }
-  #status.error { background: #b91c1c22; }
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem 1rem; margin: 0; }
-  dt { color: var(--muted); }
-  dd { margin: 0; font-family: ui-monospace, monospace; }
-  table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: .15rem .5rem; border-bottom: 1px solid #8883; }
-  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  tr.empty td { color: var(--muted); }
-  .leds { font-family: ui-monospace, monospace; letter-spacing: .1em; white-space: nowrap; }
-  progress { width: 100%; height: 1.2rem; }
-  .row { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin: .4rem 0; }
-  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  dialog { max-width: 32rem; border-radius: 6px; }
-  dialog::backdrop { background: #0008; }
+  .leds { font-family: var(--mono); letter-spacing: .1em; white-space: nowrap; color: rgb(var(--led-rgb)); }
+  #status { margin-bottom: 12px; }
 </style>
 </head>
-<body>
-<h1>sp-1ral installer</h1>
+<body class="studio">
 
-<p class="banner" role="note"><strong>Untested on hardware.</strong> The installer's eMMC write path
+<p class="banner lasting" role="note"><strong>Untested on hardware.</strong> The installer's eMMC write path
 has only run against a simulator. Keep a way back (Track 1 + Track 4 → launcher menu; TE bootloader
 recovery, docs/GETTING-STARTED.md §7).</p>
 
@@ -46,6 +22,9 @@ Open this page in a Chromium-family desktop browser (Chrome, Edge, Brave, Opera,
 local file, <code>http://localhost</code> or an <code>https://</code> host.
 Without a browser: <code>tools/sprl_install.py</code>.</p>
 
+<main class="main">
+<div class="col wide">
+<h1>sp-1ral installer</h1>
 <p>Flashing through the TE bootloader and the spike's hardware tests: the
 <a href="device/">device page</a> (served by <code>sprl web</code>, http://127.0.0.1:8766/device/).</p>
 
@@ -89,6 +68,8 @@ Without a browser: <code>tools/sprl_install.py</code>.</p>
     <tbody id="list"></tbody>
   </table>
 </section>
+</div>
+</main>
 
 <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text">
   <form method="dialog">

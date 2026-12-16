@@ -5,11 +5,15 @@
 <head>
 <meta charset="utf-8">
 <title>sp-1ral LED designer</title>
+<link rel="stylesheet" href="../assets/theme.css">
 <link rel="stylesheet" href="editors.css">
 </head>
-<body>
-<header><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a></header>
-<main>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><span aria-current="page">[02 mods]</span><a href="../preview/">03 preview</a>
+</nav>
+<header class="tabs sub"><a href="index.html">editors</a><a href="led.html" aria-current="page">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a><a href="../catalog/">mod library</a></header>
+<main class="main">
 <section>
   <h1>LED designer</h1>
   <p class="muted">Click an LED to step its duty (0, ¼, ½, 1) in the selected frame, or type it below.
@@ -22,6 +26,9 @@
     <button id="play">Play</button><button id="stop">Stop</button></p>
   <table><thead><tr><th>#</th><th>ms</th><th>duties</th></tr></thead><tbody id="frames"></tbody></table>
 </section>
+<div class="stage paper">
+  <div class="sheet" id="sheet"><img src="../assets/sp1-front.svg" alt="SP-1 front view, line drawing with callouts: faders 1-4, track 1-4 with their LEDs, top buttons, rocker, play and function with the play LEDs between them, USB-C and jacks"></div>
+</div>
 <section>
   <h2>Files</h2>
   <p><button id="export">Export leds.lua</button><button id="save">Save design</button>
@@ -37,7 +44,11 @@
 <script src="../preview/preview.js"></script>
 <script type="module">
 import { ledCheck, ledExport, ledFrameAt } from "./editors.mjs";
-import { face, connectSim, download, openJson, report } from "./page.mjs";
+import { face, connectSim, download, openJson, report, exportFile } from "./page.mjs";
+import { studioPalette } from "../assets/commands.mjs";
+import { mount } from "../assets/device.mjs";
+let pic = null; // the rendered device (assets/render), if there is one: selected controls play their clip
+const ledPatch = (duty) => ({ led: Object.fromEntries(PREVIEW.LEDS.map((n, i) => ["led_" + n, +duty[i] || 0])) });
 
 const $ = (id) => document.getElementById(id);
 const KEY = "sprl-led-design";
@@ -51,6 +62,7 @@ const setFace = face($("face"), (i) => {
   const f = d.frames[sel];
   f.duty[i] = STEPS[(STEPS.indexOf(f.duty[i]) + 1) % STEPS.length] ?? 0;
   render();
+  pic?.select("led_" + PREVIEW.LEDS[i]);
 });
 connectSim(face($("simface")), $("simstatus"));
 
@@ -65,6 +77,7 @@ for (let i = 0; i < 8; i++) {
 function render() {
   const f = d.frames[sel];
   setFace(f.duty);
+  pic?.set(ledPatch(f.duty));
   duties.forEach((inp, i) => { inp.value = f.duty[i]; });
   $("ms").value = f.ms;
   $("loop").checked = d.loop;
@@ -104,9 +117,11 @@ $("play").addEventListener("click", () => {
   tick();
 });
 $("stop").addEventListener("click", () => { cancelAnimationFrame(timer); timer = null; render(); });
-$("export").addEventListener("click", () => {
+function exportLed() {
   if (report($("errs"), ledCheck(d))) download("leds.lua", ledExport(d));
-});
+}
+$("export").addEventListener("click", exportLed);
+studioPalette("editors", { exportFile: exportFile("led", exportLed) });
 $("save").addEventListener("click", () => download("led-design.json", JSON.stringify(d, null, 2) + "\n"));
 $("open").addEventListener("change", () => openJson($("open")).then((x) => {
   if (!report($("errs"), ledCheck(x))) return;
@@ -115,6 +130,12 @@ $("open").addEventListener("change", () => openJson($("open")).then((x) => {
   render();
 }, (e) => report($("errs"), [String(e)])));
 render();
+mount("SP-1, rendered").then((p) => {
+  if (!p) return;
+  pic = p;
+  $("sheet").replaceChildren(p.el);
+  render();
+});
 </script>
 </body>
 </html>

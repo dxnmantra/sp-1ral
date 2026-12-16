@@ -1,7 +1,7 @@
 # Desktop shell (`tools/desktop/`, `sprl studio`)
 
-The `tools/web` pages (device: flash + spike tests, editors, catalog, preview) in a desktop
-window with Web Serial, so no Chromium browser is needed.
+The `tools/web` pages (device: flash + spike tests, editors, catalog, preview, the agent window)
+in a desktop window with Web Serial, so no Chromium browser is needed.
 
 **Untested on hardware**, like the device page itself.
 
@@ -10,23 +10,39 @@ window with Web Serial, so no Chromium browser is needed.
 ```sh
 cd sp-1ral/tools/desktop && npm install   # once: electron, a dev dependency, nothing else
 sprl studio                               # = npx electron tools/desktop
+sprl studio --page=agent                  # open on one page (device, flash, spike, editors, led,
+                                          # input, manifest, catalog, preview, agent)
+sprl studio --potato on                   # posters, no fly-to clips (off | auto, the default); remembered
 ```
 
-The **sprl** menu switches pages. Preview only shows something while `sprl run` serves a sim;
+The **sprl** menu and the command palette (Ctrl+Shift+P or F1; "Go to ...") switch pages. The
+**Agent** page watches and approves a running agent server's calls (docs/tutorials/agent.md).
+Preview only shows something while `sprl run` serves a sim;
 the window has no sim of its own, so its live parts stay idle here.
 
 ## What it allows
 
 - Pages load from `app://sprl/`, a read-only map of `tools/web`: only the dirs in
-  `tools/sprl_sim.py` `SERVED` (`/` = `preview/index.html`, a dir = its `index.html`, no
-  listings). Everything else, `..` and symlinks out of a served dir included, is a 404.
-- Nothing remote: requests other than `app:`, `blob:`, `data:` are cancelled; navigation off
+  `tools/sprl_sim.py` `SERVED`, plus the files in `SERVED_FILES` (`sprl.js`, for the device
+  page) (`/` = `preview/index.html`, a dir = its `index.html`, no listings). Everything else, `..` and symlinks out of a served dir included, is a 404.
+- Nothing remote: requests other than `app:`, `blob:`, `data:` are canceled; navigation off
   `app://sprl` and new windows are refused. `contextIsolation` on, `nodeIntegration` off,
   `sandbox` on, no preload.
 - Web Serial only for `app://sprl` and only for USB vendors 1209 (pid.codes, our apps) and
   2367 (TE bootloader). The port picker is a plain dialog listing those ports. No other
   permission is granted.
 - Downloads (editor exports, the spike log) ask where to save.
+- One local route out, in main only: `app://sprl/agent-api/<state|events|decide|stop|resume|run>`
+  goes to a running agent server's control HTTP (`sprl agent mcp`, `tools/sprl_agent.py`). Main
+  reads `agent.json` from the agent dir, checks that its pid runs `sprl_agent.py` and that its
+  address is `http://127.0.0.1:<port>/`, and adds the bearer token. The token never reaches the
+  renderer; responses carry only status, body and content type. The events stream (SSE) passes
+  through as a stream. No server: 503, and the Agent page shows how to start one.
+- Palette commands that run on the host (`run.host`) execute through that route
+  (`/agent-api/run`, the server's "studio" channel: device commands after the palette's
+  confirm, destructive only with the exact typed word). The palette asks `/agent-api/state` each
+  time it opens: while a server answers their hint is "Run"; with none it is "Copy CLI command"
+  and they fall back to copying it.
 
 ## Linux: device access
 
@@ -48,8 +64,8 @@ Then unplug and replug the SP-1. Manual steps: `tools/udev/README.md`. Not on ma
 ## Files
 
 - `main.js`: the window, protocol, session handlers and menu (electron only).
-- `lib.js`: the decisions (path mapping, permission/device filters, udev check and command),
-  no electron import.
+- `lib.js`: the decisions (path mapping, permission/device filters, udev check and command,
+  the agent-api mapping and proxy), no electron import.
 - `test/run.mjs`: `node tools/desktop/test/run.mjs` (node built-ins only, no electron, no
   window, pkexec never run: `spawn` is mocked). CI runs it.
 

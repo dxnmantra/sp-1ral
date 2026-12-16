@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Standalone palette demo: three commands (read, enum argument, device with a typed confirm).
+     Serve the repo root (python3 -m http.server) and open /tools/web/assets/palette/example.html. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command palette example</title>
+<link rel="stylesheet" href="palette.css">
+<style>
+  body { margin: 0; min-height: 100vh; padding: 2rem; box-sizing: border-box; font: 14px/1.5 system-ui, sans-serif;
+    color: var(--ink, #ece4d9); background: #16110d; --accent-rgb: 255 166 66; }
+  kbd { font: 12px ui-monospace, monospace; padding: 1px 5px; border-radius: 4px; background: #2c241e; }
+  button { font: inherit; color: inherit; background: #2c241e; border: 0; border-radius: 5px; padding: 6px 12px; cursor: pointer; }
+  output { display: block; margin-top: 1rem; color: rgb(var(--accent-rgb)); }
+</style>
+</head>
+<body>
+<h1>Command palette</h1>
+<p>Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> (<kbd>Cmd</kbd> on macOS) or <kbd>F1</kbd>.
+  <button id="open" type="button">Open the palette</button></p>
+<p>Counter: <span id="count">3</span></p>
+<output id="out" aria-live="polite"></output>
+<script type="module">
+import { createRegistry } from "./registry.mjs";
+import { mountPalette, confirmCommand } from "./palette.mjs";
+
+const none = { type: "object", properties: {}, additionalProperties: false };
+const commands = [
+  { id: "example.clock.show", title: "Show the time", category: "Example", effect: "read", args: none,
+    run: { browser: { page: "example", handler: "time" } } },
+  { id: "example.theme.accent", title: "Set the accent color", category: "Example", effect: "local", keybinding: "mod+k",
+    args: { type: "object", additionalProperties: false, required: ["color"],
+      properties: { color: { type: "string", enum: ["amber", "blue", "green"], description: "accent color" } } },
+    run: { browser: { page: "example", handler: "accent" } } },
+  { id: "example.counter.reset", title: "Reset the counter", category: "Example", effect: "device", args: none,
+    confirm: { text: "Reset the counter to 0?", typed: "RESET", warning: "The old count is gone for good." },
+    run: { browser: { page: "example", handler: "reset" } } },
+];
+const accents = { amber: "255 166 66", blue: "110 170 255", green: "120 210 140" };
+const out = document.getElementById("out");
+const handlers = {
+  time: () => ({ ok: true, text: `It is ${new Date().toLocaleTimeString()}.` }),
+  accent: ({ color }) => { document.body.style.setProperty("--accent-rgb", accents[color]); out.textContent = `Accent: ${color}`; },
+  reset: () => { document.getElementById("count").textContent = "0"; out.textContent = "Counter reset."; },
+};
+
+const reg = createRegistry({ confirm: confirmCommand });
+await reg.load({ schema_version: 1, contexts: {}, agent_defaults: {}, commands }, { page: "example", handlers });
+reg.seal();
+const pal = mountPalette(reg, { page: "example" });
+document.getElementById("open").addEventListener("click", () => pal.open());
+</script>
+</body>
+</html>

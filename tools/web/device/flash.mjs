@@ -357,3 +357,21 @@ export async function flash(link, fw, { sleep = realSleep, reconnect = null, pro
   await link.sendCmd(CMD.REBOOT, empty(), seq, 3000);
   return true;
 }
+
+/**
+ * After flash(): wait for the device to come back and say what it came back as. getPorts() ->
+ * [{ getInfo() -> { usbVendorId, usbProductId } }] (navigator.serial.getPorts in the studio, which
+ * lists every allowed SP-1 port). -> { ok, msg }: ok when an sp-1ral USB device (VID 0x1209) shows up
+ * within ms; not ok on timeout, which is also what firmware without USB looks like.
+ */
+export async function awaitReboot(getPorts, { ms = 10000, step = 250, sleep = realSleep, now = Date.now } = {}) {
+  const hex4 = (v) => (v >>> 0).toString(16).padStart(4, "0");
+  for (const end = now() + ms; now() < end; await sleep(step)) {
+    for (const p of await getPorts()) {
+      const { usbVendorId: v, usbProductId: d } = p.getInfo();
+      if (v === 0x1209) return { ok: true, msg: `rebooted: the new firmware is up (usb ${hex4(v)}:${hex4(d)}).` };
+    }
+  }
+  return { ok: false, msg: `no sp-1ral usb device within ${ms / 1000} s. firmware without usb looks like this too: check the leds. `
+    + "stuck: track 1 + track 4 + usb-c gets back to the te bootloader." };
+}

@@ -1,0 +1,88 @@
+/* SPDX-License-Identifier: Apache-2.0
+   Command palette + confirm dialog. Every color comes from a theme variable with a fallback, so
+   the folder works without theme.css; restyle by setting the variables on an ancestor. The tier
+   lamps (.t-*, .pal-device, .pal-destructive) are drawn by theme.css; standalone they stay dark. */
+.pal, .pal-confirm {
+  color: var(--ink, #ece4d9); background-color: var(--surface, #221b16); background-image: var(--sheen, none);
+  border: 0; border-radius: 7px; padding: 0; font: 13px/1.45 Inter, "Helvetica Neue", Arial, sans-serif;
+  box-shadow: 0 24px 48px rgb(var(--shade-rgb, 10 6 3) / .7), inset 0 1px 0 rgb(var(--light-rgb, 255 238 214) / .09);
+}
+.pal::backdrop, .pal-confirm::backdrop { background: rgb(var(--shade-rgb, 10 6 3) / .6); }
+.pal[open], .pal-confirm[open] { animation: pal-in .12s ease-out; }
+@keyframes pal-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .pal[open], .pal-confirm[open] { animation: none; } }
+
+.pal { width: min(38rem, calc(100vw - 2rem)); margin: 12vh auto auto; }
+.pal-box { padding: 10px; }
+.pal-step { font-size: 11.5px; opacity: .75; padding: 0 4px 6px; }
+.pal-input, .pal-typed input {
+  box-sizing: border-box; width: 100%; font: 13px var(--mono, ui-monospace, Menlo, monospace); color: inherit;
+  border: 0; border-radius: 5px; padding: 8px 10px; }
+/* a pit, like every input of the theme (beats `.studio input:not(...)` by coming later) */
+.pal input.pal-input, .pal-confirm .pal-typed input { background: #15100c;
+  box-shadow: var(--pit, inset 1px 1.6px 3px rgb(10 6 3 / .85)); }
+.pal-input:focus-visible, .pal-typed input:focus-visible, .pal-confirm button:focus-visible {
+  outline: 2px solid rgb(var(--accent-rgb, 255 166 66)); outline-offset: 1px; }
+.pal-err:empty, .pal-copy[hidden], .pal-step[hidden], .pal-typed[hidden], .pal-facts[hidden], .pal-warn[hidden] { display: none; }
+.pal-err { margin: 6px 4px 0; color: #f0a08c; font-size: 12px; }
+.pal-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: min(22rem, 50vh); overflow-y: auto; }
+.pal-opt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 6px 8px; border-radius: 5px; cursor: pointer; }
+.pal-opt[aria-selected=true] { background: #17120e; box-shadow: var(--pit, inset 1px 1.6px 3px rgb(10 6 3 / .85)); } /* the pressed key */
+.pal-opt[aria-disabled=true] { opacity: .55; cursor: default; }
+.pal-label { flex: 1; }
+.pal-label mark { background: none; color: #fff6ea; font-weight: 500;
+  text-decoration: underline 1px rgb(var(--light-rgb, 255 238 214) / .45); text-underline-offset: 3px; }
+.pal-hint { font: 11px var(--mono, ui-monospace, Menlo, monospace); opacity: .7; }
+.pal-why { flex-basis: 100%; font-size: 11.5px; opacity: .8; }
+/* tier: a lamp row (theme.css) and the word, no fill */
+.pal-device .pal-label::after, .pal-destructive .pal-label::after {
+  content: "device"; margin-left: 10px; padding: 0 0 0 48px; border-radius: 0; font: 10.5px var(--mono, ui-monospace, Menlo, monospace);
+  color: #ab9f91; background-color: transparent; }
+.pal-destructive .pal-label::after { content: "destructive"; color: #ece4d9; }
+.pal-copy { display: block; margin: 8px 4px 0; padding: 6px 8px; font: 12px var(--mono, ui-monospace, Menlo, monospace);
+  background: rgb(var(--shade-rgb, 10 6 3) / .45); border-radius: 5px; user-select: all; overflow-x: auto; white-space: pre; }
+.pal-status { margin: 8px 4px 0; font-size: 11.5px; opacity: .75; }
+
+/* ---- confirm / approval dialog ---------------------------------------------------------------- */
+.pal-confirm { max-width: min(32rem, calc(100vw - 2rem)); }
+/* :root outranks `.studio dialog`, whose padding would stack on the form's */
+:root .pal-confirm { padding: 0;
+  box-shadow: var(--hi, inset 0 1px 0 rgb(255 238 214 / .09)), var(--lo, 0 0 transparent), var(--drop-3, 0 24px 48px rgb(10 6 3 / .7)); }
+.pal-confirm form { padding: 18px 20px 16px; }
+.pal-confirm h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; font-size: 15px; font-weight: 500; }
+.pal-confirm[class*=" t-"] h2::before { content: ""; flex: none; width: 40px; height: 10px; } /* the tier's lamps, see theme.css */
+/* destructive: the device's printed play triangle, its one hue */
+.pal-confirm.t-destructive h2::after { content: ""; flex: none; order: -1; width: 9px; height: 8px;
+  background: rgb(var(--mark-rgb, 204 73 72)); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.pal-confirm p { margin: 0 0 10px; color: #d8cdbf; }
+/* warning: a recessed plate, an engraved head, the text itself; no tint, no edge */
+.pal-confirm .pal-warn { margin: 12px 0 14px; padding: 11px 14px 12px; border-radius: 6px; font-weight: 500; color: #f3ebe0; line-height: 1.5;
+  background: #15100c; box-shadow: var(--recess, inset 1.2px 2.4px 5px rgb(10 6 3 / .8)); }
+.pal-warn::before { content: "cannot be undone"; display: block; margin: 0 0 5px; font: 500 10.5px/1.2 Inter, sans-serif; letter-spacing: .07em;
+  color: #ab9f91; text-shadow: var(--engrave, 0 -1px 0 rgb(10 6 3 / .9)); }
+/* facts: a spec plate; the label column is capped so values never collapse (outranks `.studio dl`) */
+.pal-confirm dl.pal-facts { display: grid; grid-template-columns: fit-content(9.5rem) minmax(0, 1fr); gap: 0 16px; margin: 0 0 14px;
+  font: 11.5px var(--mono, ui-monospace, Menlo, monospace); }
+.pal-facts dt, .pal-facts dd { padding: 5px 0 4px; border-top: 1px solid rgb(var(--shade-rgb, 10 6 3) / .7);
+  box-shadow: inset 0 1px 0 rgb(var(--light-rgb, 255 238 214) / .045); }
+.pal-facts dt { color: #ab9f91; overflow-wrap: anywhere; }
+.pal-facts dd { margin: 0; color: #ece4d9; overflow-wrap: anywhere; }
+/* the typed word is a key you press: a cream cap like the device's */
+.pal-typed { display: block; margin: 0 0 12px; color: #d8cdbf; }
+.pal-typed b { display: inline-block; margin: 0 3px; padding: 1px 7px; border-radius: 3px; font: 400 11px var(--mono, ui-monospace, Menlo, monospace);
+  letter-spacing: .08em; color: #2b231c; background: var(--keycap, linear-gradient(143deg, #ebe8e3, #c7c3bd 60%, #aeaaa4));
+  box-shadow: var(--bevel-hi, inset 0 1px 0 rgb(255 238 214 / .6)), var(--bevel-lo, 0 0 transparent), 0 0 0 1.5px #110d0a; }
+.pal-confirm .pal-typed input { margin-top: 8px; font-size: 14px; letter-spacing: .12em; }
+.pal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+/* actions: raised keys; Approve carries a lamp that lights when it is armed.
+   Load after a page stylesheet with `.x button` rules: equal specificity, so order decides. */
+.pal-confirm button { font: inherit; color: #ece4d9; background-color: #2c241e;
+  background-image: linear-gradient(var(--light-angle, 143deg), rgb(var(--light-rgb, 255 238 214) / .07), rgb(var(--shade-rgb, 10 6 3) / .15));
+  border: 0; border-radius: 5px; min-height: 34px; padding: 6px 14px; margin: 0; cursor: pointer;
+  box-shadow: var(--hi, inset 0 1px 0 rgb(255 238 214 / .09)), var(--lo, 0 0 transparent), var(--drop-1, 0 1px 2px rgb(10 6 3 / .55)); }
+.pal-confirm button:hover:not([disabled]) { background-color: #3a3027; color: #fff6ea; }
+.pal-confirm button:active:not([disabled]) { box-shadow: var(--pit, inset 1px 1.6px 3px rgb(10 6 3 / .85)), 0 0 0 1px rgb(var(--accent-rgb, 255 166 66) / .35); }
+.pal-confirm .pal-ok { display: inline-flex; align-items: center; gap: 9px; }
+.pal-confirm .pal-ok:not([disabled]) { color: #fff6ea; }
+.pal-confirm button[disabled] { color: #8d8276; background-color: #1d1814; background-image: none; cursor: not-allowed;
+  box-shadow: var(--pit, inset 1px 1.6px 3px rgb(10 6 3 / .85)); }

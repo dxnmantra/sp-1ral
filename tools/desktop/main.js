@@ -12,18 +12,20 @@ protocol.registerSchemesAsPrivileged([
 ]);
 app.setName("sprl studio");
 
-const PAGES = [["Device", "device/"], ["Editors", "editors/"], ["Catalog", "catalog/"], ["Preview (needs sprl run)", "preview/"]];
+const PAGES = [["Device", "device/"], ["Editors", "editors/"], ["Catalog", "catalog/"], ["Preview (needs sprl run)", "preview/"], ["Agent", "agent/"]];
 const hex = (v) => Number(v).toString(16).padStart(4, "0");
 let win;
 
 function lockSession(ses) {
   protocol.handle("app", async (req) => {
+    // the agent window and the palette's host route: proxied in main, which adds the bearer (lib.js)
+    if (new URL(req.url).pathname.startsWith("/agent-api/")) return L.agentProxy(req, L.agentInfo(L.agentDir()));
     const r = req.method === "GET" || req.method === "HEAD" ? await L.load(req.url) : null;
-    return r ? new Response(r.body, { headers: { "Content-Type": r.type } }) : new Response("not found", { status: 404 });
+    return r ? new Response(r.body, { headers: { "Content-Type": r.type, "Cache-Control": "no-store" } }) : new Response("not found", { status: 404 });
   });
   // No remote content: only our own scheme, blob:/data: the pages make, and devtools.
   ses.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(app|blob|data|devtools):/.test(d.url) }));
-  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+  ses.setPermissionRequestHandler((_wc, perm, cb, d) => cb(L.permissionOk(perm, d && d.requestingUrl)));
   ses.setPermissionCheckHandler((_wc, perm, origin) => L.permissionOk(perm, origin));
   ses.setDevicePermissionHandler((d) => L.deviceOk(d));
   ses.on("select-serial-port", async (e, list, wc, cb) => {
@@ -109,6 +111,6 @@ app.whenReady().then(() => {
     win.show();
     if (process.platform === "linux") udevCheck();
   });
-  win.loadURL(`${L.ORIGIN}/device/`);
+  win.loadURL(L.startUrl(process.argv)); // `sprl studio --page <name>`
 });
 app.on("window-all-closed", () => app.quit());

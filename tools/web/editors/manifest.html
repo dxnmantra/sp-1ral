@@ -5,11 +5,15 @@
 <head>
 <meta charset="utf-8">
 <title>sp-1ral mod manifest</title>
+<link rel="stylesheet" href="../assets/theme.css">
 <link rel="stylesheet" href="editors.css">
 </head>
-<body>
-<header><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a></header>
-<main>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><span aria-current="page">[02 mods]</span><a href="../preview/">03 preview</a>
+</nav>
+<header class="tabs sub"><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html" aria-current="page">manifest</a><a href="../catalog/">mod library</a></header>
+<main class="main">
 <section>
   <h1>Mod manifest</h1>
   <p><label>name (1..31 bytes) <input id="name" type="text"></label></p>
@@ -23,6 +27,9 @@
     The engine menu marks slots on the Track LEDs; the icon is for the library page and tools.</p>
   <div id="face"></div>
 </section>
+<div class="stage paper">
+  <div class="sheet" id="sheet"><img src="../assets/sp1-front.svg" alt="SP-1 front view, line drawing with callouts: faders 1-4, track 1-4 with their LEDs, top buttons, rocker, play and function with the play LEDs between them, USB-C and jacks"></div>
+</div>
 <section>
   <h2>Files</h2>
   <p><button id="export">Export manifest.json</button>
@@ -33,7 +40,11 @@
 <script src="../preview/preview.js"></script>
 <script type="module">
 import { PERMS, manifestCheck, manifestExport, iconBits, iconValue } from "./editors.mjs";
-import { face, download, openJson, report } from "./page.mjs";
+import { face, download, openJson, report, exportFile } from "./page.mjs";
+import { studioPalette } from "../assets/commands.mjs";
+import { mount } from "../assets/device.mjs";
+let pic = null; // the rendered device (assets/render), if there is one: selected controls play their clip
+const ledPatch = (duty) => ({ led: Object.fromEntries(PREVIEW.LEDS.map((n, i) => ["led_" + n, +duty[i] || 0])) });
 
 const $ = (id) => document.getElementById(id);
 const KEY = "sprl-manifest";
@@ -45,6 +56,7 @@ const setFace = face($("face"), (i) => {
   b[i] = !b[i];
   m.icon = iconValue(b);
   render();
+  pic?.select("led_" + PREVIEW.LEDS[i]);
 });
 for (const k of ["name", "version", "author"]) $(k).addEventListener("input", () => { m[k] = $(k).value; render(); });
 const boxes = PERMS.map((p) => {
@@ -61,17 +73,26 @@ function render() {
   PERMS.forEach((p, j) => { boxes[j].checked = m.permissions.includes(p); });
   $("icon").textContent = `${m.icon} (0b${(m.icon | 0).toString(2).padStart(8, "0")})`;
   setFace(iconBits(m.icon).map(Number));
+  pic?.set(ledPatch(iconBits(m.icon).map(Number)));
   localStorage.setItem(KEY, JSON.stringify(m));
   report($("errs"), manifestCheck(m));
 }
 
-$("export").addEventListener("click", () => { if (report($("errs"), manifestCheck(m))) download("manifest.json", manifestExport(m)); });
+function exportManifest() { if (report($("errs"), manifestCheck(m))) download("manifest.json", manifestExport(m)); }
+$("export").addEventListener("click", exportManifest);
+studioPalette("editors", { exportFile: exportFile("manifest", exportManifest) });
 $("open").addEventListener("change", () => openJson($("open")).then((x) => {
   if (!report($("errs"), manifestCheck(x))) return;
   m = x;
   render();
 }, (e) => report($("errs"), [String(e)])));
 render();
+mount("SP-1, rendered").then((p) => {
+  if (!p) return;
+  pic = p;
+  $("sheet").replaceChildren(p.el);
+  render();
+});
 </script>
 </body>
 </html>

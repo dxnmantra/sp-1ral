@@ -5,11 +5,15 @@
 <head>
 <meta charset="utf-8">
 <title>sp-1ral input mapper</title>
+<link rel="stylesheet" href="../assets/theme.css">
 <link rel="stylesheet" href="editors.css">
 </head>
-<body>
-<header><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html">input mapper</a><a href="manifest.html">manifest</a></header>
-<main>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><span aria-current="page">[02 mods]</span><a href="../preview/">03 preview</a>
+</nav>
+<header class="tabs sub"><a href="index.html">editors</a><a href="led.html">LED designer</a><a href="input.html" aria-current="page">input mapper</a><a href="manifest.html">manifest</a><a href="../catalog/">mod library</a></header>
+<main class="main">
 <section>
   <h1>Input mapper</h1>
   <p class="muted">Each mapping calls a named action of your main.lua. The safety kit acts on Track 1 + Track 4
@@ -17,12 +21,15 @@
     presses over 2.5 s) to avoid actions that race those gestures. Play cannot be combined with a Track key
     (they share one resistor ladder).</p>
   <h2>Keys</h2>
-  <table><thead><tr><th>keys</th><th>on</th><th>ms</th><th>action</th><th></th></tr></thead><tbody id="keys"></tbody></table>
+  <table class="map"><thead><tr><th>keys</th><th>on</th><th>ms</th><th>action</th><th></th></tr></thead><tbody id="keys"></tbody></table>
   <button id="addkey">+ key mapping</button>
   <h2>Faders</h2>
   <table><thead><tr><th>fader</th><th>lo</th><th>hi</th><th>action</th><th></th></tr></thead><tbody id="faders"></tbody></table>
   <button id="addfader">+ fader mapping</button>
 </section>
+<div class="stage paper">
+  <div class="sheet" id="sheet"><img src="../assets/sp1-front.svg" alt="SP-1 front view, line drawing with callouts: faders 1-4, track 1-4 with their LEDs, top buttons, rocker, play and function with the play LEDs between them, USB-C and jacks"></div>
+</div>
 <section>
   <h2>Files</h2>
   <p><button id="export">Export inputs.lua</button><button id="save">Save map</button>
@@ -41,7 +48,10 @@
 <script src="../preview/preview.js"></script>
 <script type="module">
 import { KEYS, inputCheck, inputExport, inputPerms, inputWarnings } from "./editors.mjs";
-import { face, connectSim, send, download, openJson, report } from "./page.mjs";
+import { face, connectSim, send, download, openJson, report, exportFile } from "./page.mjs";
+import { studioPalette } from "../assets/commands.mjs";
+import { mount } from "../assets/device.mjs";
+let pic = null; // the rendered device (assets/render), if there is one: selected controls play their clip
 
 const $ = (id) => document.getElementById(id);
 const KEY = "sprl-input-map";
@@ -85,7 +95,11 @@ function render() {
       const lab = el("label", {}, c);
       const cb = el("input", { type: "checkbox", checked: k.keys.includes(key) }, lab);
       lab.append(key.replace("track_", "T") + " ");
-      cb.addEventListener("change", () => { k.keys = KEYS.filter((x) => x === key ? cb.checked : k.keys.includes(x)); save(); });
+      cb.addEventListener("change", () => {
+        k.keys = KEYS.filter((x) => x === key ? cb.checked : k.keys.includes(x));
+        save();
+        if (cb.checked) pic?.select(key);
+      });
     }
     const sel = el("select", {}, tr.insertCell());
     for (const o of ["press", "release", "long"]) el("option", { value: o, textContent: o, selected: k.on === o }, sel);
@@ -115,7 +129,9 @@ function save(rerender) {
 
 $("addkey").addEventListener("click", () => { m.keys.push({ keys: ["track_2"], on: "press", ms: 600, action: "on_track_2" }); save(true); });
 $("addfader").addEventListener("click", () => { m.faders.push({ fader: 1, lo: 0.5, hi: 1, action: "fader_high" }); save(true); });
-$("export").addEventListener("click", () => { if (report($("errs"), inputCheck(m))) download("inputs.lua", inputExport(m)); });
+function exportInput() { if (report($("errs"), inputCheck(m))) download("inputs.lua", inputExport(m)); }
+$("export").addEventListener("click", exportInput);
+studioPalette("editors", { exportFile: exportFile("input", exportInput) });
 $("save").addEventListener("click", () => download("input-map.json", JSON.stringify(m, null, 2) + "\n"));
 $("open").addEventListener("change", () => openJson($("open")).then((x) => {
   if (!report($("errs"), inputCheck(x))) return;
@@ -123,6 +139,11 @@ $("open").addEventListener("change", () => openJson($("open")).then((x) => {
   save(true);
 }, (e) => report($("errs"), [String(e)])));
 save(true);
+mount("SP-1, rendered").then((p) => {
+  if (!p) return;
+  pic = p;
+  $("sheet").replaceChildren(p.el);
+});
 </script>
 </body>
 </html>

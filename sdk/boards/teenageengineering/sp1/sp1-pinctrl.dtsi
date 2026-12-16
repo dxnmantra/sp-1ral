@@ -37,18 +37,21 @@
         };
     };
 
-    /* I2S0: Audio Streaming (master mode — nRF52840 drives BCLK/LRCK) */
+    /* I2S0: audio out, nRF52840 as SLAVE. BCLK comes from the 3.072 MHz oscillator (enable
+     * P0.13, osc_en_hog) and LRCK from the CS42L42 [ref: assets/SP-1-dev-2026-05-13/wiki/I2S.md].
+     * The _M (master) functions would make P0.12/P0.11 outputs driven against those clocks.
+     */
     i2s0_default: i2s0_default {
         group1 {
-            psels = <NRF_PSEL(I2S_SCK_M, 0, 12)>,    /* P0.12 BCLK output */
-                    <NRF_PSEL(I2S_LRCK_M, 0, 11)>,   /* P0.11 LRCK output */
+            psels = <NRF_PSEL(I2S_SCK_S, 0, 12)>,    /* P0.12 BCLK in */
+                    <NRF_PSEL(I2S_LRCK_S, 0, 11)>,   /* P0.11 LRCK in */
                     <NRF_PSEL(I2S_SDOUT, 1, 9)>;     /* P1.09 data output */
         };
     };
     i2s0_sleep: i2s0_sleep {
         group1 {
-            psels = <NRF_PSEL(I2S_SCK_M, 0, 12)>,
-                    <NRF_PSEL(I2S_LRCK_M, 0, 11)>,
+            psels = <NRF_PSEL(I2S_SCK_S, 0, 12)>,
+                    <NRF_PSEL(I2S_LRCK_S, 0, 11)>,
                     <NRF_PSEL(I2S_SDOUT, 1, 9)>;
             low-power-enable;
         };

@@ -9,7 +9,7 @@
 
 /* ---- CRC-32 (IEEE 802.3, reflected 0xEDB88320, init/xorout 0xFFFFFFFF) ----
  * Same result as Zephyr crc32_ieee() and zlib.crc32(). Byte table in RAM (1 KB, built on
- * first use): the boot check runs it over the whole app image (D-025).
+ * first use): the boot check runs it over the whole app image.
  */
 static uint32_t crc_tab[256];
 
@@ -29,7 +29,7 @@ uint32_t lk_crc32_update(uint32_t crc, const void *data, size_t len)
 	}
 	crc = ~crc;
 	/* A word at a time (little-endian): one flash load per 4 bytes, ~6 cycles/byte on the
-	 * M4 instead of ~14 (D-025 cost estimate).
+	 * M4 instead of ~14 (estimate).
 	 */
 	for (; len >= 4; len -= 4, p += 4) {
 		uint32_t w;
@@ -175,7 +175,7 @@ static bool all_zero(const uint8_t *p, size_t n)
 
 bool lk_header_ok(const struct sprl_image_header *h)
 {
-	/* flags/reserved must be 0 (CONTRACTS §3, review TC-10): a future flag must not be
+	/* flags/reserved must be 0 (CONTRACTS §3): a future flag must not be
 	 * accepted silently by this launcher.
 	 */
 	return memcmp(h->magic, SPRL_IMG_MAGIC, sizeof(h->magic)) == 0 && h->abi == SPRL_ABI &&
@@ -231,7 +231,7 @@ uint32_t lk_tag_size(const uint8_t *app, void (*feed)(void))
 		uint32_t n = t.image_size - off < LK_PAGE ? t.image_size - off : LK_PAGE;
 
 		crc = lk_crc32_update(crc, app + off, n);
-		feed_cb(feed); /* D-014: ~4 KB per feed */
+		feed_cb(feed); /* ~4 KB per feed */
 	}
 	return crc == t.crc32 ? t.image_size : 0;
 }
@@ -275,7 +275,7 @@ bool lk_app_ok(const struct sprl_lstate *s, const uint8_t *app, void (*feed)(voi
 	size = lk_tag_size(app, feed);
 	memcpy(vec, app, sizeof(vec));
 	if (size == 0 || !lk_vectors_ok(vec, SPRL_APP_ADDR, size)) {
-		return false; /* FW-15: no tag (stock TE, garbage), bad crc, bad vectors */
+		return false; /* no tag (stock TE, garbage), bad crc, bad vectors */
 	}
 	return !rec || LK_LSTATE_SIZE(s) == size;
 }
@@ -293,7 +293,7 @@ bool lk_flash_range_ok(uint32_t addr, uint32_t len)
 
 /* ---- install ---- */
 
-/* Static, not on the main stack (review FW-01). The launcher runs one install at a time. */
+/* Static, not on the main stack. The launcher runs one install at a time. */
 static struct sprl_image_header hdr;
 static struct lk_sha256 sha;
 
@@ -378,7 +378,7 @@ int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t
 	pages = (hdr.image_size + LK_PAGE - 1) / LK_PAGE;
 
 	/* Already in the app slot? Needs a complete lstate for exactly this image AND the
-	 * flash hashing to it (review FW-10); then only the slot number changes.
+	 * flash hashing to it; then only the slot number changes.
 	 */
 	if (had && LK_LSTATE_SIZE(cur) == hdr.image_size &&
 	    memcmp(cur->app_sha256, hdr.sha256, 32) == 0 &&
@@ -391,8 +391,8 @@ int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t
 		return lstate_put(io, &s);
 	}
 
-	/* 1. Prove the library image before anything is erased (review FW-05/TC-11), and
-	 *    that it carries a valid app tag for exactly its size (D-025): an image the boot
+	/* 1. Prove the library image before anything is erased, and
+	 *    that it carries a valid app tag for exactly its size: an image the boot
 	 *    check would refuse must not cost the working app.
 	 */
 	struct lk_tag_chk tc = {0};
@@ -431,7 +431,7 @@ int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t
 	/* 3. Erase page 0 (the vector table) first and write it last, its two vector words
 	 *    after the rest of it (CONTRACTS §5). Belt and braces under PENDING: even with
 	 *    the lstate lost mid-copy, the no-lstate fallback never sees sane vectors in
-	 *    front of a half image (and its tag crc would fail anyway, D-025).
+	 *    front of a half image (and its tag crc would fail anyway).
 	 */
 	err = io->erase(SPRL_APP_ADDR);
 	for (uint32_t p = 1; !err && p < pages; p++) {
@@ -476,7 +476,7 @@ int lk_adopt(const struct lk_io *io)
 	memset(&s, 0, sizeof(s));
 	s.selected_slot = SPRL_SLOT_UNKNOWN;
 	s.swap_count = lk_lstate_ok(cur) ? cur->swap_count : 0; /* read before the erase */
-	/* D-025: trust the tag (just checked), record its size */
+	/* Trust the tag (just checked), record its size */
 	memcpy(&size, app + SPRL_TAG_OFF + offsetof(struct sprl_app_tag, image_size), sizeof(size));
 	LK_LSTATE_SIZE(&s) = size;
 	return lstate_put(io, &s);
@@ -517,18 +517,18 @@ enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot)
 	uint8_t g = in->gpregret2;
 	/* A request is real only after a plain soft reset: SREQ and nothing else (DIF =
 	 * debugger attached is allowed). RESETREAS accumulates, so SREQ|DOG means a
-	 * watchdog reset in an app that didn't clear it: not a request (D-010).
+	 * watchdog reset in an app that didn't clear it: not a request.
 	 */
 	bool req = (r & LK_RR_SREQ) && !(r & ~(LK_RR_SREQ | LK_RR_DIF));
 
-	/* 0. Our own fast path refused LAUNCH this boot (review FW-07). Main never sees
+	/* 0. Our own fast path refused LAUNCH this boot. Main never sees
 	 *    LAUNCH itself unless the fast path is compiled out. Relaunching would loop.
 	 */
 	if (g == SPRL_GPREGRET2_REFUSED || g == SPRL_GPREGRET2_LAUNCH) {
 		return LK_MENU_SAFE;
 	}
 
-	/* 1. GPREGRET2, primary channel (D-006). */
+	/* 1. GPREGRET2, primary channel. */
 	if (req) {
 		if (g == SPRL_GPREGRET2_FAULT) {
 			return LK_MENU_SAFE; /* SDK fatal handler: the app crashed */
@@ -542,12 +542,12 @@ enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot)
 		}
 	}
 
-	/* 2. Woken from SYSTEM_OFF by USB, not by Function: charge, don't boot (D-012). */
+	/* 2. Woken from SYSTEM_OFF by USB, not by Function: charge, don't boot. */
 	if ((r & LK_RR_VBUS) && !(r & LK_RR_OFF)) {
 		return LK_CHARGE;
 	}
 
-	/* 3. Watchdog or lock-up: the app (or we) crashed. Don't relaunch it (D-011). */
+	/* 3. Watchdog or lock-up: the app (or we) crashed. Don't relaunch it. */
 	if (r & (LK_RR_DOG | LK_RR_LOCKUP)) {
 		return LK_MENU_SAFE;
 	}

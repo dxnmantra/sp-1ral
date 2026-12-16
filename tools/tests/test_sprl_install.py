@@ -79,7 +79,7 @@ class Cobs(unittest.TestCase):
         self.assertEqual(link.seq, 1)
 
     def test_status_table_matches_contracts(self):
-        # CONTRACTS §6 "**Status:**" paragraph == STATUS (R3-02 added 10)
+        # CONTRACTS §6 "**Status:**" paragraph == STATUS (incl. 10 = no valid app tag)
         text = open(os.path.join(si.REPO, "docs", "CONTRACTS.md"), encoding="utf-8").read()
         para = text.split("**Status:**", 1)[1].split("\n\n", 1)[0]
         codes = {int(m) for m in re.findall(r"(?:^|[,(] ?)\s*(\d+) [a-z]", para)}
@@ -112,7 +112,7 @@ class Simulated(unittest.TestCase):
         return run("--dry-run", "--sim-state", self.state, *args)
 
     def test_resync_after_stray_bytes(self):
-        """R2-02: a half WRITE frame (an earlier run died) and a ModemManager AT probe are
+        """A half WRITE frame (an earlier run died) and a ModemManager AT probe are
         in the device's receive buffer before the session; every call still succeeds."""
         link, close = si.open_sim(self.state)
         try:

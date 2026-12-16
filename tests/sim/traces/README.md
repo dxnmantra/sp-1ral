@@ -3,7 +3,7 @@
 A trace is a recorded run of an app on the virtual SP-1 (`native_sim/native/64 -S sp1-sim`,
 docs/CONTRACTS.md §7): the inputs sent and the LED changes and exit that came back, all in sim
 time. Replaying it runs the sim with `--no-rt`, sends the same inputs with `"at"`, and compares.
-Code: `tools/sprl_sim.py` (D-039, IP-24).
+Code: `tools/sprl_sim.py`.
 
 ```sh
 sprl test record apps/template -o tests/sim/traces/template.sprltrace --inputs in.jsonl --ms 5000

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """docs/MOD-API.md vs apps/engine/src/lmod.c (and engine.h): every documented function exists
 and every registered one is documented, with the same permission; the kept-globals list, the
-capped library functions and the numeric argument limits are the same (D-041)."""
+capped library functions and the numeric argument limits are the same."""
 import os
 import re
 import unittest

@@ -6,14 +6,14 @@ project(sprl_engine)
 
 target_sources(app PRIVATE src/main.c src/lmod.c)
 
-# Lua 5.4 (sprl.yaml project "lua", sdk/THIRD_PARTY.md, D-040). The checkout has no
+# Lua 5.4 (sprl.yaml project "lua", sdk/THIRD_PARTY.md). The checkout has no
 # zephyr/module.yml; it is compiled from a configure-time copy in the build dir, because
 # lua.h includes "luaconf.h" from its own directory and two small patches are applied:
-#  - luaconf.h: LUA_32BITS 1 (single-precision FPU, DP-12), a lower C-call limit, no
+#  - luaconf.h: LUA_32BITS 1 (single-precision FPU), a lower C-call limit, no
 #    stdio/locale; the string-hash seed and sort pivot come from k_cycle_get_32() (lmathlib's
 #    default math.randomseed still calls time(NULL));
 #  - lstrlib.c: match() calls sprl_lua_match_step() with the remaining subject and pattern
-#    lengths (pattern budget, DP-04, W2-03).
+#    lengths (pattern budget).
 # A patch whose anchor is missing stops the build: re-check them when the pin moves.
 set(SPRL_LUA_DIR ${ZEPHYR_BASE}/../modules/lib/lua CACHE PATH "Lua 5.4 source checkout")
 file(STRINGS ${SPRL_LUA_DIR}/lua.h lua_minor REGEX "define LUA_VERSION_MINOR[ \t]+\"4\"")
@@ -22,7 +22,7 @@ if(NOT lua_minor)
 endif()
 
 set(lua ${CMAKE_CURRENT_BINARY_DIR}/lua)
-# Core + base/string/table/math/utf8 only: no io, os, package, debug, coroutine (DP-03).
+# Core + base/string/table/math/utf8 only: no io, os, package, debug, coroutine.
 set(lua_names lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes
   lparser lstate lstring ltable ltm lundump lvm lzio lauxlib lbaselib lstrlib ltablib
   lmathlib lutf8lib)
@@ -49,7 +49,7 @@ endfunction()
 
 lua_patch(luaconf.h "#define LUA_32BITS\t0" "#define LUA_32BITS\t1
 /* sp-1ral engine (apps/engine/CMakeLists.txt) */
-#define LUAI_MAXCCALLS\t\t24  /* C stack: nested C calls + parser depth (DP-04, D-040) */
+#define LUAI_MAXCCALLS\t\t24  /* C stack: nested C calls + parser depth */
 #define MAXCCALLS\t\t64  /* lstrlib match() recursion depth */
 #define lua_getlocaledecpoint()\t('.')
 unsigned int sprl_lua_seed (void);  /* apps/engine/src/lmod.c */
@@ -73,8 +73,8 @@ target_sources(app PRIVATE ${lua_srcs})
 target_include_directories(app PRIVATE ${lua})
 
 if(NOT CONFIG_SPRL_EMMC_WRITE)
-  # No mod storage on the device yet (IP-20): sp1 carries one built-in mod, started from the
-  # menu (Track 1), so the image measures the whole engine (D-040) and M1 has a mod to run.
+  # No mod storage on the device yet: sp1 carries one built-in mod, started from the
+  # menu (Track 1), so the image measures the whole engine and has a mod to run on hardware.
   set(mod_dir ${CMAKE_CURRENT_LIST_DIR}/../../mods/examples/button-piano)
   set(mod_tool ${CMAKE_CURRENT_LIST_DIR}/../../tools/sprl_mod.py)
   set(builtin ${CMAKE_CURRENT_BINARY_DIR}/builtin.sprlmod)

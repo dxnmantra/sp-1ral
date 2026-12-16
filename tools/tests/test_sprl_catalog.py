@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """tools/sprl_catalog.py (CONTRACTS §10) and the preview server's allowlist for the library
-page (tools/sprl_sim.py SERVED, D-041). No device, no sim, no browser."""
+page (tools/sprl_sim.py SERVED). No device, no sim, no browser."""
 import copy
 import http.client
 import io
@@ -55,7 +55,7 @@ class Catalog(unittest.TestCase):
     def test_refusals(self):
         good = shipped()["mods"][0]
         bad = [
-            ({"kind": "app"}, "kind must be"),                 # DP-08: mods only
+            ({"kind": "app"}, "kind must be"),                 # mods only
             ({"name": ""}, "name"), ({"name": "x" * 32}, "name"), ({"version": "1" * 16}, "version"),
             ({"api": 2}, "api"), ({"icon": 256}, "icon"), ({"icon": True}, "icon"),
             ({"size": 96}, "size"), ({"size": 32769}, "size"), ({"size": "470"}, "size"),
@@ -92,7 +92,7 @@ class Catalog(unittest.TestCase):
 
 
 class LoneSurrogate(unittest.TestCase):
-    def test_pack_refuses_cleanly(self):   # W3-09: an error message, not a traceback
+    def test_pack_refuses_cleanly(self):   # an error message, not a traceback
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "manifest.json"), "w") as f:
@@ -132,7 +132,7 @@ class Served(unittest.TestCase):
         status, ctype, body = self.get("/editors/editors.mjs")   # module scripts need a JS type
         self.assertEqual((status, ctype), (200, "text/javascript"))
         self.assertEqual(json.loads(self.get("/catalog/catalog.json")[2]), shipped())
-        self.assertIn(b"Mod library", self.get("/catalog/")[2])   # dir -> its index.html (W3-04)
+        self.assertIn(b"Mod library", self.get("/catalog/")[2])   # dir -> its index.html
         self.assertIn(b"Mod editors", self.get("/editors/")[2])
         for path in ("/catalog", "/test/", "/test/editors/", "/catalog/../", "/editors/../../", "/test/editors/leds.lua", "/test/run.mjs", "/sprl.js",
                      "/app.js", "/README.md", "/catalog/../sprl.js", "/%2e%2e/sprl_catalog.py",

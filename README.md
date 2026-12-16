@@ -7,7 +7,7 @@ PC. Firmware authors build against one SDK that hands them the hardware ready to
 device recoverable.
 
 > **Status: pre-hardware.** Launcher, SDK, tools and spike are built; host tests pass. Nothing has run on a
-> device yet. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> device yet.
 
 > **Warning:** flashing any custom firmware permanently replaces the stock TE firmware. No public
 > stock binary exists to put it back. Don't experiment on an SP-1 you can't afford to lose.
@@ -21,7 +21,7 @@ your app      0x30000  built with the sp-1ral SDK
 image library          top of the 4 GB eMMC
 ```
 
-Full design: [docs/DESIGN.md](docs/DESIGN.md). Decisions and why: [docs/DECISIONS.md](docs/DECISIONS.md).
+Flash map, handoff, boot rules and on-device formats: [docs/CONTRACTS.md](docs/CONTRACTS.md).
 
 ## Repo layout
 
@@ -29,19 +29,18 @@ Full design: [docs/DESIGN.md](docs/DESIGN.md). Decisions and why: [docs/DECISION
 sp-1ral/
 ├── sprl.yaml             workspace manifest (Zephyr pinned)
 ├── apps/
-│   ├── spike/            hardware spike: answers design questions S1-S4
+│   ├── spike/            hardware spike: day-1 read-only probes for a real unit
 │   └── template/         minimal SDK app (copy this to start)
 ├── launcher/             the launcher firmware (0x20000)
 ├── sdk/                  Zephyr module: board sp1, drivers, handoff + safety kit
 ├── tools/                host: sprl_pack.py (image packer), te_flash.py (fallback flasher)
 ├── zephyr/module.yml     makes this repo a Zephyr module
 ├── docs/
-│   ├── ROADMAP.md        milestones, status, next actions   ← start here
-│   ├── DESIGN.md         architecture, flash/eMMC maps, open spikes
-│   ├── DECISIONS.md      decision log (append-only)
+│   ├── GETTING-STARTED.md  first flash, menu, recovery   ← start here
 │   ├── SAFETY.md         hard device-safety rules   ← read before flashing
-│   ├── HARDWARE-LOG.md   what ran on which unit, raw results
-│   └── reference/        snapshots of external material
+│   ├── CONTRACTS.md      flash/eMMC maps, handoff, formats (the ABI)
+│   ├── MOD-API.md        Lua mod API
+│   └── tutorials/        first app, first mod
 ├── scripts/setup.sh      one-time toolchain setup (no sudo)
 ├── scripts/sprl          workspace + build front end (sprl build, sprl update)
 └── .github/workflows/    CI: builds every app
@@ -88,7 +87,7 @@ sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike 
 firmware utility at solderless.engineering, or `tools/te_flash.py` as an untested fallback
 (enter the bootloader first: hold Track1+Track4, plug in USB-C, wait for the Track 1 LED).
 0x30000 apps are packed with `tools/sprl_pack.py` for the launcher; there is no way to install
-them into the library yet (ROADMAP M3/M5). See [tools/README.md](tools/README.md) and each
+them into the library yet. See [tools/README.md](tools/README.md) and each
 `apps/*/README.md`.
 
 ### Run on the host (virtual SP-1)
@@ -116,7 +115,7 @@ the template has `CONFIG_SPRL_DEBUG=y`, set it to n for a release: +22 KB flash)
 
 `apps/engine` runs Lua mods (`.sprlmod`, CONTRACTS §9) with per-tick budgets; examples in
 `mods/examples/`, tools in `tools/sprl_mod.py`. Mods are trusted content until memory
-isolation is proven on hardware (docs/SDK-PLAN.md P6).
+isolation is proven on hardware.
 
 New device? [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md): launcher + first app as one bundle, flashed in one go (untested on hardware).
 

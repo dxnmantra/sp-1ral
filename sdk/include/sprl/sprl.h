@@ -42,7 +42,7 @@ FUNC_NORETURN void sprl_poweroff(void);
 /* Optional app hooks (weak, default empty). The kit calls them right before
  * sprl_exit() reboots / sprl_poweroff() shuts down, e.g. to send MIDI note-offs.
  *
- * Context (CONFIG_SPRL_SAFETY=y, R3-01): always the kit's own "end" thread, a
+ * Context (CONFIG_SPRL_SAFETY=y): always the kit's own "end" thread, a
  * cooperative thread just above the system workqueue's priority, with a
  * CONFIG_SPRL_HOOK_STACK_SIZE stack. Never an ISR, never the system workqueue, never
  * the input thread. So a hook may:

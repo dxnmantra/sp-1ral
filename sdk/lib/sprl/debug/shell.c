@@ -51,7 +51,7 @@ static void thread_row(const struct k_thread *cthread, void *user_data)
 }
 
 /* Read-only replacement for Zephyr's `kernel thread` shell, whose suspend/kill (and the
- * kernel shell's reboot) could stop the kit's input or end thread (D-037).
+ * kernel shell's reboot) could stop the kit's input or end thread.
  */
 static int cmd_threads(const struct shell *sh, size_t argc, char **argv)
 {

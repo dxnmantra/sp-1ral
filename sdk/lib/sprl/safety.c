@@ -34,7 +34,7 @@ LOG_MODULE_REGISTER(sprl, CONFIG_SPRL_LOG_LEVEL);
 #define EXIT_RELEASE_MAX_MS  10000
 /* sp1-midi app/AppStateMachine.cpp kFnReleaseStableMs */
 #define FN_RELEASE_STABLE_MS 30
-/* Stuck/misread Function line: SYSTEM_OFF anyway after this (review FW-09). The level
+/* Stuck/misread Function line: SYSTEM_OFF anyway after this. The level
  * wake then fires at once and the device reboots, which beats a WDT-fed hang.
  */
 #define FN_RELEASE_MAX_MS    5000
@@ -75,7 +75,7 @@ static void wdt_timer_fn(struct k_timer *t)
 static K_TIMER_DEFINE(wdt_timer, wdt_timer_fn, NULL);
 
 /* Thread-fed builds (SPRL_WDT_TIMER_FEED=n): a stuck app stops feeding, and a WDT reset
- * with Track1+4 held puts the TE bootloader into DFU (review W2-04). So the timer feeds
+ * with Track1+4 held puts the TE bootloader into DFU. So the timer feeds
  * while a kit gesture is in progress, and only then: exit combo held (armed after
  * SPRL_EXIT_HOLD_MS) or armed (cancelled after EXIT_RELEASE_MAX_MS), Function held (POWER
  * after 3 s, then sprl_poweroff() feeds its own bounded wait). Gesture over = feeding stops.
@@ -117,7 +117,7 @@ void z_sprl_run_hook(void (*hook)(void))
 	if (atomic_get(&hook_on)) {
 		return;
 	}
-	/* R3-01: never the system workqueue, so a sleeping hook can't stall what it needs. */
+	/* Never the system workqueue, so a sleeping hook can't stall what it needs. */
 	__ASSERT_NO_MSG(k_current_get() != k_work_queue_thread_get(&k_sys_work_q));
 	sprl_wdt_feed();
 	atomic_set(&hook_end, (atomic_val_t)(k_uptime_get_32() + CONFIG_SPRL_HOOK_MAX_MS));
@@ -152,7 +152,7 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
 	ARG_UNUSED(esf);
 	LOG_PANIC();
 	LOG_ERR("fatal error %u -> reboot", reason);
-	/* Tell the launcher: menu, not a relaunch (D-011). A standalone build ignores it. */
+	/* Tell the launcher: menu, not a relaunch. A standalone build ignores it. */
 	sprl_gpregret2_set(SPRL_GPREGRET2_FAULT);
 	z_sprl_hw_reboot(Z_SPRL_HW_FAULT);
 }
@@ -229,7 +229,7 @@ FUNC_NORETURN void sprl_poweroff(void)
 	z_sprl_hw_poweroff();
 }
 
-/* ---- end thread (R3-01/R3-10) ----
+/* ---- end thread ----
  * sprl_exit() and sprl_poweroff() (hooks included) run only here: a dedicated cooperative
  * thread, never the system workqueue or an ISR, so a hook may sleep while the system
  * workqueue (USB class TX work, input drivers) keeps running. Cooperative, so app
@@ -285,7 +285,7 @@ void z_sprl_end_thread(int what)
  * under both track_1 and track_4 in sp1-midi stem_player.dts, and Zephyr's adc-keys
  * driver presses every key sharing the closest threshold (input_adc_keys.c).
  * Hold -> LEDs on (ack) -> all Track keys up -> sprl_exit(). Never reboots with 1+4
- * held (review FW-02): the TE bootloader's own scan would enter DFU.
+ * held: the TE bootloader's own scan would enter DFU.
  */
 #define EXIT_COMBO (BIT(0) | BIT(3))
 static atomic_t tracks;

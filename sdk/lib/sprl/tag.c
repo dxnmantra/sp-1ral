@@ -1,5 +1,5 @@
 /*
- * SDK app tag (CONTRACTS §3a, D-025). tag.ld places it at image offset 0x100; the
+ * SDK app tag (CONTRACTS §3a). tag.ld places it at image offset 0x100; the
  * post-build step (sdk/lib/sprl/CMakeLists.txt -> tools/sprl_pack.py seal) fills in
  * image_size and crc32 in zephyr.bin/.hex/.elf.
  *

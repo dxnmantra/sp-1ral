@@ -9,5 +9,5 @@ project(sprl_spike)
 target_sources(app PRIVATE src/main.c src/t0.S)
 # T1: marker page right after the vector table.
 zephyr_linker_sources(ROM_START src/first_page.ld)
-# T1: marker page at the image end, after the .data load image (R3-03).
+# T1: marker page at the image end, after the .data load image.
 zephyr_linker_sources(SECTIONS SORT_KEY zzz_last src/last_page.ld)

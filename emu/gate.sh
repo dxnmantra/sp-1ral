@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# WP3 gate (D-038): stub + Renode (headless) + batch GDB. Exit = GDB's exit status.
+# Renode gate: stub + Renode (headless) + batch GDB. Exit = GDB's exit status.
 # Usage: emu/gate.sh [build dir with zephyr/zephyr.{bin,elf}]   (default $WS/build/wp3-launcher)
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)

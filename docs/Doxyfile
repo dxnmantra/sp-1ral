@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # API reference for the SDK headers (sdk/include/sprl). Optional: doxygen is not installed
-# in CI and nothing checks this output (IP-29). Run from the repository root:
+# in CI and nothing checks this output. Run from the repository root:
 #   doxygen docs/Doxyfile        -> ../build/sdk-docs/html/index.html (workspace build dir)
 # Mod (Lua) API: docs/MOD-API.md. Contracts: docs/CONTRACTS.md.
 PROJECT_NAME           = "sp-1ral SDK"

@@ -139,7 +139,7 @@ class TestGuards(unittest.TestCase):
 
     def test_wrong_link_refused(self):
         # A 0x30000 image > 64 KB has its reset vector inside [0x20000, 0x20000+len):
-        # the vectors pass, only the link address catches it (review TC-01).
+        # the vectors pass, only the link address catches it.
         fw = struct.pack("<II", 0x20003A08, 0x32081) + bytes(76960)
         t.check_vectors(fw, 0x20000, t.MAX_IMAGE)              # the trap: vectors look fine
         with self.assertRaisesRegex(t.FlashError, "linked at 0x30000"):
@@ -206,7 +206,7 @@ class TestDryRun(unittest.TestCase):
 @unittest.skipUnless(all(os.path.exists(bin_of(a)) for a in ("template", "template-sa", "spike")),
                      "build/{template,template-sa,spike} not built")
 class TestRealBuildLinkAddr(unittest.TestCase):
-    """review TC-01: build/template (0x30000, 75 KB) passed the old vector heuristic."""
+    """Build/template (0x30000, 75 KB) passed the old vector heuristic."""
 
     def test_template_0x30000_refused(self):
         out = cli(bin_of("template"), "--dry-run")
@@ -230,7 +230,7 @@ def _js_or_fail():
 
 class TestAgainstJS(unittest.TestCase):
     """Runs the unmodified solderless protocol.js + firmware.js under node (js_harness.js).
-    Skips locally if missing; FAILS when env CI is set (review TC-06)."""
+    Skips locally if missing; FAILS when env CI is set."""
 
     @classmethod
     def setUpClass(cls):

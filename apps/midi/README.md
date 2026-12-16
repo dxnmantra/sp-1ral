@@ -30,7 +30,7 @@ USB 1209:0001, "Teenage Engineering" / "SP-1 MIDI Controller", MIDI 2.0 + CDC-AC
 
 | here | upstream | changes |
 |---|---|---|
-| `src/main.cpp` | `app/main.cpp` | `core::watchdog` calls dropped; logs handoff + `sprl_reset_reason()`; `<hal/nrf_power.h>` dropped (unused); `sprl_on_exit()`/`sprl_on_poweroff()` send All Notes Off (D-028) |
+| `src/main.cpp` | `app/main.cpp` | `core::watchdog` calls dropped; logs handoff + `sprl_reset_reason()`; `<hal/nrf_power.h>` dropped (unused); `sprl_on_exit()`/`sprl_on_poweroff()` send All Notes Off |
 | `src/AppStateMachine.[ch]pp` | `app/AppStateMachine.[ch]pp` | WDT feeds, Function-hold timer, ShuttingDown + DeepSleep states removed |
 | `src/PowerManager.[ch]pp` | `subsys/power/PowerManager.[ch]pp` | reset-cause read/clear, `prepare_for_system_off()`, `function_button_pressed()` removed; unused `battery_level_from_mv()` removed (-Wunused-function) |
 | `src/MidiController.cpp` | `app/MidiController.cpp` | `midi1_voice()` builds the UMP word unsigned instead of `UMP_MIDI1_CHANNEL_VOICE()` (-Wnarrowing in C++) |
@@ -74,7 +74,7 @@ failures on 4.5), the board, the drivers (the SDK has its own copies).
   `main.cpp`) send CC 123 (All Notes Off) on channel 1, the only channel this app plays, then
   wait 20 ms for USB to send it, well inside the hook bound (`CONFIG_SPRL_HOOK_MAX_MS`, 2 s).
   The hooks run on the SDK's end thread, not the system workqueue that does the USB send
-  (D-029; before that fix the sleep blocked the send, review R3-01).
+  (before that fix the sleep blocked the send).
   Nothing is sent if the host never opened the MIDI interface.
 - **Function long-press.** Press still toggles MMC record. At 3 s the device powers off right away,
   with no LED fade (upstream had a fade).

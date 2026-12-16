@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# sprl extension commands (D-039). Help strings match the classes in sprl_cmds/commands.py.
+# sprl extension commands. Help strings match the classes in sprl_cmds/commands.py.
 west-commands:
   - file: scripts/sprl_cmds/commands.py
     commands:

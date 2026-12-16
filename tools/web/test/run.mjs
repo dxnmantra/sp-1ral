@@ -124,7 +124,7 @@ test("a: parseSprl rejects what sprl_pack.parse rejects", async () => {
   const sp = m((b, d) => d.setUint32(256, 0x10000000, true));
   sp.set(new Uint8Array(await crypto.subtle.digest("SHA-256", sp.subarray(256))), 24);
   cases.push([recrc(sp), /initial SP/]);
-  // D-025: image byte changed after sealing, sha256 + header crc consistent: only the app tag catches it
+  // Image byte changed after sealing, sha256 + header crc consistent: only the app tag catches it
   const tg = m((b) => { b[256 + 2000] ^= 1; });
   tg.set(new Uint8Array(await crypto.subtle.digest("SHA-256", tg.subarray(256))), 24);
   cases.push([recrc(tg), /not sealed/]);
@@ -204,7 +204,7 @@ test("b: bad .sprl refused before any byte is sent", async () => {
 });
 
 // ---- (c) stray frames ----------------------------------------------------------------------------
-test("c: half WRITE frame + AT probe before the session, junk frames mid-session (R2-02)", async () => {
+test("c: half WRITE frame + AT probe before the session, junk frames mid-session", async () => {
   const h = harness(path.join(TMP, "card-stray.img"));
   const link = new S.Link(h.transport);
   const half = S.encodeRequest(S.WRITE, 77, S.concat(S.slotArg(3, 512), new Uint8Array(4096))).slice(0, 2000);
@@ -239,7 +239,7 @@ test("c: Link drops corrupt / stale / seq-0 / wrong-cmd / junk frames (test_link
 });
 
 // ---- (d) byte-for-byte vs sprl_install.py --------------------------------------------------------
-test("d: STATUS table == sprl_install.py STATUS (R3-02: 10 no valid app tag)", () => {
+test("d: STATUS table == sprl_install.py STATUS (10 = no valid app tag)", () => {
   const want = JSON.parse(py("import json, sprl_install as si; print(json.dumps(si.STATUS))"));
   assert.deepEqual(Object.fromEntries(Object.entries(S.STATUS).map(([k, v]) => [String(k), v])), want);
   assert.equal(S.STATUS[10], "no valid app tag");
@@ -443,7 +443,7 @@ test("device: framing vectors, crc8 table, guards and image checks (as test_te_f
   assert.throws(() => FL.checkImage(synth(5000), NaN), /linked at/); // link not confirmed
   assert.throws(() => FL.checkImage(new Uint8Array(1024), 0x20000), /sanity check/);
   await assert.rejects(FL.flash(new FL.Link(new FL.FakeBootloader()), new Uint8Array(0xDD001).fill(1), { sleep: async () => {} }), /must be 1\.\./);
-  // link hint: reset < 0x30000 proves 0x20000; a > 64 KB 0x30000 image (review TC-01) proves nothing
+  // link hint: reset < 0x30000 proves 0x20000; a > 64 KB 0x30000 image proves nothing
   assert.equal(FL.linkHint(synth(5000)).proven, true);
   const big = new Uint8Array(76968); new DataView(big.buffer).setUint32(0, 0x20003A08, true); new DataView(big.buffer).setUint32(4, 0x32081, true);
   FL.checkVectors(big, 0x20000, FL.MAX_IMAGE); // the vectors pass...
@@ -511,9 +511,9 @@ test("device: every spike step command is registered in apps/spike/src", () => {
   assert.match(prj, /CONFIG_CDC_ACM_SERIAL_VID=0x1209/i);
   assert.match(prj, /CONFIG_CDC_ACM_SERIAL_PID=0x0005/i);
 });
-test("device: log entry matches the HARDWARE-LOG.md template", () => {
-  const doc = fs.readFileSync(path.join(REPO, "docs/HARDWARE-LOG.md"), "utf8");
-  const tpl = doc.slice(doc.indexOf("## Entry template")).split("```")[1];
+test("device: log entry matches apps/spike/LOG-TEMPLATE.md", () => {
+  const doc = fs.readFileSync(path.join(REPO, "apps/spike/LOG-TEMPLATE.md"), "utf8");
+  const tpl = doc.split("```")[1];
   const lines = tpl.split("\n");
   const from = lines.findIndex((l) => l.startsWith("For the spike")) + 1, to = lines.indexOf("Conclusions:");
   assert.deepEqual(SK.SECTIONS.map(([label]) => `${label}:`), lines.slice(from, to).filter(Boolean));

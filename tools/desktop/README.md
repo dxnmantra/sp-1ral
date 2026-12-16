@@ -1,7 +1,7 @@
 # Desktop shell (`tools/desktop/`, `sprl studio`)
 
 The `tools/web` pages (device: flash + spike tests, editors, catalog, preview) in a desktop
-window with Web Serial, so no Chromium browser is needed. D-045.
+window with Web Serial, so no Chromium browser is needed.
 
 **Untested on hardware**, like the device page itself.
 

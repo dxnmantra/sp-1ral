@@ -1,6 +1,6 @@
 /*
  * sp-1ral ABI v1: the numbers in docs/CONTRACTS.md. Change nothing here without a
- * new SPRL_ABI value and a DECISIONS.md entry. All integers little-endian.
+ * new SPRL_ABI value. All integers little-endian.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -21,10 +21,10 @@ extern "C" {
 #define SPRL_LAUNCHER_ADDR 0x00020000u
 #define SPRL_LAUNCHER_SIZE 0x00010000u
 #define SPRL_APP_ADDR      0x00030000u
-#define SPRL_APP_SIZE      0x000CD000u /* 0x30000-0xFD000 (D-007) */
-#define SPRL_SETTINGS_ADDR 0x000FD000u /* app settings page (D-007) */
+#define SPRL_APP_SIZE      0x000CD000u /* 0x30000-0xFD000 */
+#define SPRL_SETTINGS_ADDR 0x000FD000u /* app settings page */
 #define SPRL_LSTATE_ADDR   0x000FE000u
-/* 0xFF000-0x100000: reserved for the TE bootloader, written by nobody (D-007). */
+/* 0xFF000-0x100000: reserved for the TE bootloader, written by nobody. */
 
 /* §2 handoff block: last 256 B of RAM */
 #define SPRL_HANDOFF_ADDR  0x2003FF00u
@@ -36,11 +36,11 @@ extern "C" {
 
 #define SPRL_SLOT_UNKNOWN  0xFFFFFFFFu
 
-/* §2 primary channel (D-006, D-010): GPREGRET2 carries the request code. Honoured by the
+/* §2 primary channel: GPREGRET2 carries the request code. Honoured by the
  * launcher only after a plain soft reset (RESETREAS = SREQ, nothing else but DIF). The
  * launcher clears its own codes after reading and leaves other values alone. GPREGRET
- * (index 0) is never written (D-003). Codes in use elsewhere, avoided here
- * [docs/research S3 + grep of the research clones]: 0x3F 0x41 0x49 0x4D 0x53 0x6D
+ * (index 0) is never written. Codes in use elsewhere, avoided here
+ * [grep of the looper and chattock sources]: 0x3F 0x41 0x49 0x4D 0x53 0x6D
  * (looper WDT culprit), 0xA4-0xAA (chattock), 0xB0-0xB5 (chattock startup stamps).
  */
 #define SPRL_GPREGRET2_NONE      0x00u
@@ -53,7 +53,7 @@ extern "C" {
 #define SPRL_GPREGRET2_LAUNCH    0x5Bu
 #define SPRL_GPREGRET2_REFUSED   0x5Cu
 /* Written by the SDK fatal error handler before its reboot: the launcher opens the menu
- * instead of relaunching a crashing app (D-011).
+ * instead of relaunching a crashing app.
  */
 #define SPRL_GPREGRET2_FAULT     0x5Du
 
@@ -109,7 +109,7 @@ BUILD_ASSERT(offsetof(struct sprl_image_header, version) == 88);
 BUILD_ASSERT(offsetof(struct sprl_image_header, led_icon) == 104);
 BUILD_ASSERT(offsetof(struct sprl_image_header, crc32) == 252);
 
-/* §3a app tag (D-025): 16 bytes at image offset 0x100, right after the 64-entry vector
+/* §3a app tag: 16 bytes at image offset 0x100, right after the 64-entry vector
  * table. Every SDK build links it (sdk/lib/sprl/tag.c) with image_size = crc32 = 0; the
  * post-build step (tools/sprl_pack.py seal) fills both. crc32 = crc32_ieee over image bytes
  * [0, image_size) with the crc32 field itself read as 0. The launcher boots nothing
@@ -133,7 +133,7 @@ BUILD_ASSERT(offsetof(struct sprl_app_tag, crc32) == 12);
 /* §5 launcher state page, first 64 bytes */
 #define SPRL_LSTATE_MAGIC 0x4C525053u /* "SPRL", same as SPRL_HANDOFF_MAGIC */
 /* Both structs are 64 B with the same magic/abi/size header and crc over [0, 60), so the
- * lstate crc is XORed with this to keep one struct from ever validating as the other (D-024).
+ * lstate crc is XORed with this to keep one struct from ever validating as the other.
  */
 #define SPRL_LSTATE_CRC_XOR 0x5A5A5A5Au
 

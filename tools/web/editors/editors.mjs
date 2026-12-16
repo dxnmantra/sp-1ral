@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Mod editors: pure logic (no DOM). Each export* returns the text of one file for a mod
-// directory, which `sprl mod pack` packs as is (docs/CONTRACTS.md §9, D-041):
+// directory, which `sprl mod pack` packs as is (docs/CONTRACTS.md §9):
 //   ledExport(design)   -> leds.lua      main.lua: assert(load(files["leds.lua"]))().play()
 //   inputExport(map)    -> inputs.lua    main.lua: assert(load(files["inputs.lua"]))()({name = fn, ...})
 //   manifestExport(m)   -> manifest.json
@@ -14,7 +14,7 @@ export const API = 1;
 export const PERMS = ["led", "input", "fader", "store"];
 export const KEYS = ["track_1", "track_2", "track_3", "track_4", "play", "fn"]; // input.on keys
 export const FRAMES_MAX = 128; // 10 bytes a frame in one string; heap-tested with MAPS_MAX
-export const MAPS_MAX = 16; // both maxima together: about 48 KiB of the 64 KiB heap on the sim (D-041)
+export const MAPS_MAX = 16; // both maxima together: about 48 KiB of the 64 KiB heap on the sim
 // Function held long-delay-ms (sdk/boards/teenageengineering/sp1/sp1.dts function_longpress,
 // 3000) powers off. A Function long press must end MARGIN before it, so its action runs well
 // clear of the power-off (50 ticks; a store.put may still be lost: store writes once a second).

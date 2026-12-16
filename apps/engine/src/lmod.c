@@ -1,5 +1,5 @@
 /*
- * sp-1ral engine, Lua side: the sandbox (SDK-PLAN P6, review DP-03/DP-04) and the mod API
+ * sp-1ral engine, Lua side: the sandbox and the mod API
  * (docs/CONTRACTS.md §9). Mods are trusted content: these limits bound CPU per tick,
  * memory and the library surface, but the VM shares the address space with the safety kit
  * (no MPU/userspace isolation yet), so a VM bug can still reach anything.
@@ -32,8 +32,8 @@
 LOG_MODULE_DECLARE(engine);
 
 #define HEAP_BYTES   (64 * 1024) /* hard cap: the Lua allocator has nothing else */
-#define TICK_BUDGET  5000        /* units per tick: 1 = one VM instruction (estimate, D-040) */
-#define TICK_DEADLINE_MS 50      /* wall clock per tick, device backstop (W2-03) */
+#define TICK_BUDGET  5000        /* units per tick: 1 = one VM instruction (estimate) */
+#define TICK_DEADLINE_MS 50      /* wall clock per tick, device backstop */
 #define HOOK_STEP    250
 #define MATCH_COST_DIV 64        /* match step: 1 + remaining subject x pattern / 64 units */
 #define FIND_COST_DIV  64        /* find/match/gmatch/gsub call: subject x pattern / 64 */
@@ -158,7 +158,7 @@ static int l_pcall(lua_State *l)
 
 /* xpcall's handler: the mod's handler (upvalue 1), unless the VM was stopped. A budget
  * error is raised inside the hook, where hooks are off, so the mod's handler would run
- * unbudgeted (W2-01): skip it and pass the message on.
+ * unbudgeted: skip it and pass the message on.
  */
 static int xpcall_msgh(lua_State *l)
 {
@@ -218,7 +218,7 @@ static int l_load(lua_State *l)
 	return 1;
 }
 
-/* setmetatable without finalizers: a __gc runs with hooks off, i.e. unbudgeted (W2-02).
+/* setmetatable without finalizers: a __gc runs with hooks off, i.e. unbudgeted.
  * Lua marks an object for finalization only if its metatable has a __gc field (any value)
  * at setmetatable time, so refusing the key here is enough.
  */
@@ -561,7 +561,7 @@ static int setup(lua_State *l)
 	lua_settop(l, 1);
 	lua_pushglobaltable(l); /* 2 */
 
-	/* Whitelist (DP-03): everything not listed goes (print, warn, dofile, loadfile, ...). */
+	/* Whitelist: everything not listed goes (print, warn, dofile, loadfile, ...). */
 	lua_pushnil(l);
 	while (lua_next(l, 2)) {
 		lua_pop(l, 1);

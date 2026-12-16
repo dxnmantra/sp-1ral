@@ -9,17 +9,16 @@
  * Why here and not in a PRE_KERNEL_1 SYS_INIT: by PRE_KERNEL_1 Zephyr has already run
  * SystemInit (errata writes), soc_early_init_hook, the NVIC priority setup and the
  * data/bss init. Jumping from this hook gives the app the peripheral state the TE
- * bootloader left (LFCLK/HFCLK, PWM2/3, SAADC started [TKT wiki Bootloader.md:5]), as
- * DESIGN "Boot flow" step 2 asks.
+ * bootloader left (LFCLK/HFCLK, PWM2/3, SAADC started [TKT wiki Bootloader.md:5]).
  *
  * Reference pattern: chattock Tape Looper 4.0 dispatch.S, which routes on GPREGRET2 at
  * the reset vector and does VTOR = base; MSP = [base]; bx [base+4] into Zephyr images,
- * in production [docs/research/2026-12-14-prior-evidence.md S3, S6, citing
- * chattock:tools/startup612/dispatch.S:25-30,71-80,94-103].
+ * in production
+ * [chattock:tools/startup612/dispatch.S:25-30,71-80,94-103].
  *
  * The decision (lstate sha, combo, requests) is made by the launcher's main() on the
  * previous boot. It arms this path with GPREGRET2 = SPRL_GPREGRET2_LAUNCH and a soft
- * reset (D-006: GPREGRET2 survives the TE bootloader, RAM does not). Verdict: jump and
+ * reset (GPREGRET2 survives the TE bootloader, RAM does not). Verdict: jump and
  * clear GPREGRET2, or write SPRL_GPREGRET2_REFUSED and return to the normal boot.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -55,7 +54,7 @@ _ASM_FILE_PROLOGUE
 GTEXT(soc_early_reset_hook)
 SECTION_FUNC(TEXT, soc_early_reset_hook)
 	/* Armed by the launcher's previous boot? Anything else (other firmwares' codes,
-	 * requests for main) is left alone. GPREGRET (0x4000051C) is never touched (D-003).
+	 * requests for main) is left alone. GPREGRET (0x4000051C) is never touched.
 	 * r0 = &GPREGRET2 until the verdict.
 	 */
 	ldr	r0, =POWER_GPREGRET2
@@ -63,14 +62,14 @@ SECTION_FUNC(TEXT, soc_early_reset_hook)
 	cmp	r1, #LAUNCH_CODE
 	bne	.Lnormal
 
-	/* Only after a soft reset (D-006). */
+	/* Only after a soft reset. */
 	ldr	r3, =POWER_RESETREAS
 	ldr	r1, [r3]
 	tst	r1, #RESETREAS_SREQ
 	beq	.Lrefused
 
-	/* Vector check (CONTRACTS §3). main() checked lstate + app tag (full-image crc,
-	 * D-025) + vectors one reset ago; this guards against anything that changed in
+	/* Vector check (CONTRACTS §3). main() checked lstate + app tag (full-image
+	 * crc) + vectors one reset ago; this guards against anything that changed in
 	 * between.
 	 * r1 = initial SP, r2 = reset handler.
 	 */
@@ -144,7 +143,7 @@ SECTION_FUNC(TEXT, soc_early_reset_hook)
 	cpsie	i
 	bx	r2
 
-	/* Refused: say so instead of clearing (review FW-07). main() reads REFUSED and
+	/* Refused: say so instead of clearing. main() reads REFUSED and
 	 * opens the menu rather than relaunching into the same refusal.
 	 */
 .Lrefused:

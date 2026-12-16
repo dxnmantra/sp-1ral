@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Debug kit (docs/SDK-PLAN.md P1, CONTRACTS.md §8, D-037).
+# Debug kit (CONTRACTS.md §8).
 
 config SPRL_DEBUG
 	bool "Debug kit: shell + log on the console UART, sprl info, crash dumps"
@@ -18,7 +18,7 @@ config SPRL_DEBUG
 	  state, stack use) and `sprl emmc peek <lba>` (with SPRL_EMMC), all
 	  read-only, plus the shell's own built-ins (help, history, clear,
 	  shell ...) and the log commands. Off, and the build fails if an app
-	  turns them on (docs/SAFETY.md, D-035, D-037): the devmem and flash
+	  turns them on (docs/SAFETY.md): the devmem and flash
 	  shells, Zephyr's kernel shell (thread suspend/resume/kill, reboot),
 	  the device shell (init, pm) and the date shell. Not with
 	  SPRL_EMMC_WRITE: the installer uses that UART as a raw binary
@@ -35,7 +35,7 @@ config SPRL_DEBUG_COREDUMP
 	  Zephyr coredump (minimal: faulting thread) through the SDK backend:
 	  a RAM buffer with a struct sprl_dump_hdr, handed to the weak
 	  sprl_dump_store() hook. The SDK hook stores nothing yet: on sp1
-	  there is no dump storage until S2 (M1). No posix port: off on
+	  there is no dump storage yet. No posix port: off on
 	  sp1-sim.
 
 config SPRL_DEBUG_DUMP_SIZE

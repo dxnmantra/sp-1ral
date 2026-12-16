@@ -2,7 +2,7 @@
 /*
  * sp1-standalone: the app owns 0x20000-0xFD000 and is started directly by the TE
  * bootloader (which always jumps to 0x20000). No launcher. The TE bootloader
- * region 0x00000-0x20000 and the reserved page 0xFF000 (D-007) are never touched;
+ * region 0x00000-0x20000 and the reserved page 0xFF000 are never touched;
  * app settings stay at 0xFD000.
  */
 

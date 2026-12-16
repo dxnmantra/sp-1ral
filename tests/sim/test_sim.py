@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""WP1 sim checks (docs/SDK-IMPL-PLAN.md WP1). Run via tests/sim/run.sh, which builds
+"""Sim checks. Run via tests/sim/run.sh, which builds
 the executables first. All timing asserts use the bridge's sim time "t" (ms)."""
 import os
 import shutil
@@ -90,7 +90,7 @@ class SimTest(unittest.TestCase):
     def test_gesture_feeds_wdt(self):
         """Thread-fed app (test app) stops feeding at 2000 ms: alone -> WDT exit 12. A
         Track1+4 hold or a Function hold started before the WDT fires completes (exit 10 /
-        11) because the kit feeds during the gesture (review W2-04). A combo held forever
+        11) because the kit feeds during the gesture. A combo held forever
         is fed only until the release timeout, then the WDT fires."""
         hold = kconfig(TESTAPP, "CONFIG_SPRL_EXIT_HOLD_MS")
         both = lambda at, down: [{"at": at, "key": k, "down": down} for k in ("track_1", "track_4")]
@@ -135,7 +135,7 @@ class SimTest(unittest.TestCase):
         self.assertEqual(b[256], 0x77)
 
     def test_oops(self):
-        """k_oops() -> exit 13 and GPREGRET2 = FAULT (0x5D) for the launcher (D-011)."""
+        """k_oops() -> exit 13 and GPREGRET2 = FAULT (0x5D) for the launcher."""
         s = self.sim(TESTAPP, ["-testargs", "oops"])
         self.assertEqual(s.exit_code(), EXIT_FAULT)
         self.assertEqual(handoff(s)[256], 0x5D)

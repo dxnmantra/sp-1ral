@@ -132,7 +132,7 @@ static void test_header(void)
 	GOOD(b.image_size = 9);
 	BAD(b.image_size = SPRL_APP_SIZE + 1);
 	GOOD(b.image_size = SPRL_APP_SIZE);
-	/* TC-10: flags and every reserved byte must be 0 */
+	/* Flags and every reserved byte must be 0 */
 	BAD(b.flags = 1);
 	BAD(b.flags = 0x80000000u);
 	BAD(b.reserved[0] = 1);
@@ -207,7 +207,7 @@ static void test_tag(void)
 	seal_img(app, sizeof(app));
 	nfeed = 0;
 	CHECK(lk_tag_size(app, count_feed) == sizeof(app));
-	CHECK(nfeed >= (int)(sizeof(app) / LK_PAGE)); /* D-014: fed per 4 KB of crc */
+	CHECK(nfeed >= (int)(sizeof(app) / LK_PAGE)); /* fed per 4 KB of crc */
 	CHECK(lk_tag_size(app, NULL) == sizeof(app));
 	/* every field checked */
 	set_tag(app, SPRL_TAG_MAGIC ^ 1, SPRL_ABI, 16, sizeof(app));
@@ -311,7 +311,7 @@ static void test_app_ok(void)
 	LK_LSTATE_SIZE(&s) = sizeof(app) - 124;
 	lk_lstate_seal(&s);
 	CHECK(!lk_app_ok(&s, app, NULL));
-	LK_LSTATE_SIZE(&s) = 0; /* the old D-017 ADOPTED record */
+	LK_LSTATE_SIZE(&s) = 0; /* an old size-0 ADOPTED record */
 	lk_lstate_seal(&s);
 	CHECK(!lk_app_ok(&s, app, NULL));
 	LK_LSTATE_SIZE(&s) = sizeof(app) - 123;
@@ -325,7 +325,7 @@ static void test_app_ok(void)
 	LK_LSTATE_SIZE(&s) = 0x202;
 	lk_lstate_seal(&s);
 	CHECK(lk_app_ok(&s, app, NULL));
-	/* D-013 ceiling closed: corruption after a verified install -> no boot */
+	/* corruption after a verified install -> no boot */
 	seal_img(app, sizeof(app));
 	LK_LSTATE_SIZE(&s) = sizeof(app);
 	lk_lstate_seal(&s);
@@ -354,7 +354,7 @@ static void test_app_ok(void)
 	seal_img(app, sizeof(app));
 	CHECK(lk_app_ok(&erased, app, NULL));
 	CHECK(lk_app_ok(NULL, app, NULL));
-	/* FW-15: no lstate + sane vectors but no tag -> no boot */
+	/* No lstate + sane vectors but no tag -> no boot */
 	memset(app + SPRL_TAG_OFF, 0x5A, sizeof(struct sprl_app_tag));
 	CHECK(lk_vectors_ok(vec, SPRL_APP_ADDR, SPRL_APP_SIZE)); /* the old rule said yes */
 	CHECK(!lk_app_ok(NULL, app, NULL) && !lk_app_ok(&erased, app, NULL));
@@ -376,7 +376,7 @@ static void test_app_ok(void)
 	b = s;
 	b.swap_count ^= 1; /* corrupted byte, stale crc */
 	CHECK(!lk_lstate_ok(&b));
-	/* D-024: a block sealed the handoff way (plain crc, same magic) is never an lstate */
+	/* A block sealed the handoff way (plain crc, same magic) is never an lstate */
 	b = s;
 	b.crc32 = lk_crc32(&b, 60);
 	CHECK(!lk_lstate_ok(&b));
@@ -384,7 +384,7 @@ static void test_app_ok(void)
 	CHECK(lk_lstate_ok(&b));
 }
 
-/* FW-15: stock TE firmware is linked at 0x20000 and runs past 0x30000 (~264 KB). Flash the
+/* Stock TE firmware is linked at 0x20000 and runs past 0x30000 (~264 KB). Flash the
  * launcher alone over it and 0x30000 is the middle of TE code: a literal pool there can
  * look like a vector table. No tag -> menu, whatever the vectors say.
  */
@@ -420,7 +420,7 @@ static void test_flash_guard(void)
 	CHECK(!lk_flash_range_ok(0xFD000, 0x1000)); /* app settings */
 	CHECK(lk_flash_range_ok(0xFE000, 0x1000));  /* lstate */
 	CHECK(!lk_flash_range_ok(0xFE000, 0x1001)); /* into the reserved page */
-	CHECK(!lk_flash_range_ok(0xFF000, 0x1000)); /* reserved, D-007 */
+	CHECK(!lk_flash_range_ok(0xFF000, 0x1000)); /* reserved */
 	CHECK(!lk_flash_range_ok(0xFFFFF000, 0x2000)); /* wraps */
 	CHECK(!lk_flash_range_ok(0x30000, 0));
 }
@@ -454,7 +454,7 @@ static void test_decide(void)
 	CHECK(slot == 0);
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = SLOT0 + 32, .app_ok = true); /* range */
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = SLOT0 - 1, .app_ok = true);
-	/* old v1 BOOT_SLOT base 0x60+n and the looper's 'm' (0x6D): not ours (FW-06) */
+	/* old v1 BOOT_SLOT base 0x60+n and the looper's 'm' (0x6D): not ours */
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0x6D, .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0x60, .app_ok = true);
 	/* GPREGRET2 ignored without SREQ (power-on / pin reset) */
@@ -468,7 +468,7 @@ static void test_decide(void)
 	/* other firmwares' codes are ignored */
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xA6, .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0xB3, .app_ok = true);
-	/* FW-03: watchdog / lock-up / SDK fatal -> menu, idle powers off */
+	/* Watchdog / lock-up / SDK fatal -> menu, idle powers off */
 	D(LK_MENU_SAFE, .resetreas = DOG, .app_ok = true);
 	D(LK_MENU_SAFE, .resetreas = LOCKUP, .app_ok = true);
 	D(LK_MENU_SAFE, .resetreas = DOG | LOCKUP, .app_ok = false);
@@ -476,11 +476,11 @@ static void test_decide(void)
 	D(LK_MENU_SAFE, .resetreas = DOG, .menu_combo = true, .app_ok = true);
 	D(LK_MENU_SAFE, .resetreas = DOG, .ram_valid = true, .ram_request = SPRL_REQ_BOOT_SLOT,
 	  .ram_arg = 1, .app_ok = true);
-	/* FW-07: the fast path refused LAUNCH (any RESETREAS) -> menu, never relaunch */
+	/* The fast path refused LAUNCH (any RESETREAS) -> menu, never relaunch */
 	D(LK_MENU_SAFE, .resetreas = SREQ, .gpregret2 = SPRL_GPREGRET2_REFUSED, .app_ok = true);
 	D(LK_MENU_SAFE, .resetreas = 0, .gpregret2 = SPRL_GPREGRET2_REFUSED, .app_ok = true);
 	D(LK_MENU_SAFE, .resetreas = SREQ, .gpregret2 = SPRL_GPREGRET2_LAUNCH, .app_ok = true);
-	/* FW-04: USB plug-in from SYSTEM_OFF -> charge standby; Function wake boots */
+	/* USB plug-in from SYSTEM_OFF -> charge standby; Function wake boots */
 	D(LK_CHARGE, .resetreas = VBUS, .app_ok = true);
 	D(LK_CHARGE, .resetreas = VBUS, .app_ok = true, .menu_combo = true);
 	D(LK_CHARGE, .resetreas = VBUS | DOG, .app_ok = true);
@@ -515,8 +515,8 @@ static void test_decide(void)
 	CHECK(lk_gpregret2_ours(SPRL_GPREGRET2_LAUNCH) && lk_gpregret2_ours(SPRL_GPREGRET2_REFUSED) &&
 	      lk_gpregret2_ours(SPRL_GPREGRET2_FAULT));
 	CHECK(!lk_gpregret2_ours(0) && !lk_gpregret2_ours(SLOT0 + 32) && !lk_gpregret2_ours(0x6D));
-	/* D-010: none of ours collides with a code another firmware writes (CONTRACTS §2a,
-	 * incl. the spike's own 0xC0-0xC3, R3-07)
+	/* None of ours collides with a code another firmware writes (CONTRACTS §2a,
+	 * incl. the spike's own 0xC0-0xC3)
 	 */
 	static const uint8_t foreign[] = {0x3F, 0x41, 0x49, 0x4D, 0x53, 0x6D, 0xA4, 0xA5, 0xA6,
 					  0xA7, 0xA8, 0xA9, 0xAA, 0xB0, 0xB1, 0xB2, 0xB3, 0xB4,
@@ -712,8 +712,8 @@ static void test_install(void)
 			saw_new += r == B_NEW;
 			/* defence in depth: same flash with the lstate page lost -> the
 			 * no-lstate fallback must not find a half image either. Includes the
-			 * D-013 double fault (a page-0 erase cut that kept the vectors + a
-			 * lost lstate): the tag crc catches it (D-025).
+			 * double fault (a page-0 erase cut that kept the vectors + a
+			 * lost lstate): the tag crc catches it.
 			 */
 			memcpy(snap_fl, fl, sizeof(fl));
 			memset(fl + SPRL_LSTATE_ADDR, 0xFF, LK_PAGE);
@@ -744,7 +744,7 @@ static void test_install(void)
 		}
 	}
 
-	/* FW-05: corrupt slot body (header fine) -> refused, the app survives untouched */
+	/* Corrupt slot body (header fine) -> refused, the app survives untouched */
 	put_old(OLD, true);
 	memcpy(snap_fl, fl, sizeof(fl));
 	mmc[SPRL_IMG_HDR_SIZE + NEW - 1] ^= 1;
@@ -763,7 +763,7 @@ static void test_install(void)
 	CHECK(lk_install(&fio, 3, 0, iobuf) == -ENOENT && ops == 0);
 	put_slot(img_new, NEW);
 
-	/* FW-10: lstate write silently dropped -> -EIO, old app not erased */
+	/* Lstate write silently dropped -> -EIO, old app not erased */
 	put_old(OLD, true);
 	reset_faults();
 	lstate_write_ignored = true;
@@ -785,7 +785,7 @@ static void test_install(void)
 	reset_faults();
 	CHECK(lk_install(&fio, 9, 0, iobuf) == 0 && ops == 2);
 	CHECK(LSTATE_FL->selected_slot == 9 && boot_result(OLD, NEW) == B_NEW);
-	/* "already installed" needs the flash to really hold it (FW-10) */
+	/* "already installed" needs the flash to really hold it */
 	fl[SPRL_APP_ADDR + 3 * LK_PAGE] ^= 1;
 	reset_faults();
 	CHECK(lk_install(&fio, 9, 0, iobuf) == 0 && ops == 2 * (2 + 18) + 1);
@@ -818,7 +818,7 @@ static void set_vec(int i, uint32_t v)
 	memcpy(APP_FL + 4 * i, &v, 4);
 }
 
-/* D-017 + D-025: stale lstate after a bundle flash -> "boot app slot as-is" = trust the tag */
+/* Stale lstate after a bundle flash -> "boot app slot as-is" = trust the tag */
 static void test_adopt(void)
 {
 	const uint32_t OLD = 40000, NEW = 300000; /* new app far bigger than the old record */
@@ -910,7 +910,7 @@ static void test_adopt(void)
 	      boot_result(OLD, NEW) == B_NEW);
 }
 
-/* D-025: a library image without a valid tag is refused before anything is erased */
+/* A library image without a valid tag is refused before anything is erased */
 static void test_install_untagged(void)
 {
 	const uint32_t OLD = 40000, NEW = 70001;
@@ -957,7 +957,7 @@ static void test_install_untagged(void)
 	CHECK(lk_install(&fio, 3, 0, iobuf) == -ENOEXEC && ops == 0);
 }
 
-/* D-022 menu paging */
+/* menu paging */
 static void test_menu(void)
 {
 	/* wrap at both ends, in-page position kept */
@@ -989,7 +989,7 @@ static void test_menu(void)
 		}
 	}
 	/* Track n = column, row kept; Play flips the row (also when Play is the held key
-	 * of the D-017 adopt gesture: it never leaves the page)
+	 * of the adopt gesture: it never leaves the page)
 	 */
 	CHECK(lk_menu_key(20, LK_MK_TRACK3) == 22 &&lk_menu_key(17, LK_MK_TRACK4) == 19);
 	CHECK(lk_menu_key(18, LK_MK_PLAY) == 22 && lk_menu_key(22, LK_MK_PLAY) == 18);
@@ -1000,8 +1000,8 @@ static void test_menu(void)
 	/* out-of-range sel is folded, never returned */
 	CHECK(lk_menu_key(SPRL_SLOT_UNKNOWN, LK_MK_NEXT) < LK_SLOTS);
 
-	/* entry cursor: D-011 safe menu after a crash opens on the crashed app's slot
-	 * (any page); ADOPTED (D-017) / no lstate / bad crc -> 0
+	/* entry cursor: safe menu after a crash opens on the crashed app's slot
+	 * (any page); ADOPTED / no lstate / bad crc -> 0
 	 */
 	struct sprl_lstate ls;
 

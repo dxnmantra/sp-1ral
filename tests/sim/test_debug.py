@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""WP2 debug kit on the sim: the template (CONFIG_SPRL_DEBUG=y) answers its shell over the
+"""Debug kit on the sim: the template (CONFIG_SPRL_DEBUG=y) answers its shell over the
 native pty UART, driven by tools/sprl_debug.py. Run via tests/sim/run.sh, which builds the
 template; the eMMC variant and an sp1 template (build-only) are built here
 (incremental)."""
@@ -75,7 +75,7 @@ class DebugSimTest(unittest.TestCase):
             self.assertIn(want, out.getvalue(), argv)
 
     def test_forbidden_shells_off(self):
-        """D-035/D-037: no memory/flash shell and nothing that stops threads or reboots,
+        """No memory/flash shell and nothing that stops threads or reboots,
         on the sim (commands answered) and on sp1 (build-only, .config + map)."""
         sp1 = BUILD + "-debug-sp1"
         r = subprocess.run(["sprl", "build", "-b", "sp1", "-d", sp1,

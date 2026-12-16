@@ -6,7 +6,7 @@
  * LEDs: Play 1 on = ready; Play 1 blinking fast = no usable eMMC (INFO still answers).
  * Gestures as usual (Function 3 s = off, Track1+4 = launcher), but run here, on the main
  * thread and only between commands: one pressed while a command runs is dropped, never
- * queued (D-021). The WDT is fed by this thread only, so a hang (a host that stops
+ * queued. The WDT is fed by this thread only, so a hang (a host that stops
  * reading mid-response) ends in a WDT reset, not a device stuck until unplugged.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -76,7 +76,7 @@ static void ack(bool on)
 
 static int64_t combo_at = -1, armed_at = -1;
 
-/* Called only while no command runs. Never resets with Track keys held (D-015). */
+/* Called only while no command runs. Never resets with Track keys held. */
 static void gestures(void)
 {
 	atomic_val_t t = atomic_get(&tracks);
@@ -131,7 +131,7 @@ static FUNC_NORETURN void boot_slot(uint8_t code)
 	struct sprl_handoff h;
 
 	sprl_emmc_off();
-	(void)sprl_handoff_read(&h); /* RAM block too, best effort (D-006) */
+	(void)sprl_handoff_read(&h); /* RAM block too, best effort */
 	h.request = SPRL_REQ_BOOT_SLOT;
 	h.request_arg = code - SPRL_GPREGRET2_BOOT_SLOT;
 	sprl_handoff_write(&h);
@@ -143,7 +143,7 @@ static FUNC_NORETURN void boot_slot(uint8_t code)
 int main(void)
 {
 	uint32_t blocks = 0;
-	/* The driver refuses every write outside the 32 slots, behind inst.c's guard (D-020). */
+	/* The driver refuses every write outside the 32 slots, behind inst.c's guard. */
 	bool card = sprl_emmc_init(&blocks) == 0 && blocks > 2u * LK_LIB_BLOCKS &&
 		    sprl_emmc_set_write_window(inst_slot_lba(blocks, 0),
 					       LK_SLOTS * LK_SLOT_BLOCKS) == 0;
@@ -177,7 +177,7 @@ int main(void)
 			continue;
 		}
 		/* uart_poll_out blocks while the TX FIFO is full (hw-flow-control, overlay). A
-		 * host that stops reading stops this loop, so the WDT resets the device (R2-09).
+		 * host that stops reading stops this loop, so the WDT resets the device.
 		 */
 		for (size_t i = 0; i < n; i++) {
 			sprl_wdt_feed();

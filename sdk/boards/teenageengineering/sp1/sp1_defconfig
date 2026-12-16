@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # From sp1-midi stem_player_defconfig. CONFIG_CLOCK_CONTROL_NRF_K32SRC_SYNTH dropped:
-# Zephyr 4.5 takes the LF clock source from the devicetree (&lfclk in sp1.dts, D-004).
+# Zephyr 4.5 takes the LF clock source from the devicetree (&lfclk in sp1.dts).
 
 CONFIG_GPIO=y
 CONFIG_SERIAL=y

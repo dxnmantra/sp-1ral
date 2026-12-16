@@ -94,7 +94,7 @@ class TestAbiH(unittest.TestCase):
         self.assertEqual(blob[252:256].hex(), GOLDEN_CRC)
 
 
-GOLDEN_CRC = "0e04c42f"   # crc32 of the 252 header bytes above (magic SPRLIMG1, D-023; 0x200-byte tagged fixture, D-025); any layout change moves it
+GOLDEN_CRC = "0e04c42f"   # crc32 of the 252 header bytes above (magic SPRLIMG1; 0x200-byte tagged fixture); any layout change moves it
 
 
 class TestPack(unittest.TestCase):
@@ -163,7 +163,7 @@ class TestPack(unittest.TestCase):
             s.parse(bytes(blob))
 
     def test_flags_reserved_must_be_zero(self):
-        # Strict rule, same as the launcher (TC-10). Checks first and last reserved byte too.
+        # Strict rule, same as the launcher. Checks first and last reserved byte too.
         for off in (12, 15, 105, 200, 251):
             blob = bytearray(s.pack(fake_img(), "x", "1", 0))
             blob[off] = 1
@@ -264,7 +264,7 @@ class TestLinkAddr(unittest.TestCase):
             s.link_addr(self.bin, 0x20000)
 
     def test_seal_refuses_unsealable_outputs(self):
-        # R3-06: an enabled output seal_build can't patch fails the build, nothing written
+        # An enabled output seal_build can't patch fails the build, nothing written
         img = bytearray(0x200)
         struct.pack_into("<II", img, 0, 0x20010000, 0x30101)
         struct.pack_into("<IHH", img, 0x100, 0x4C525053, 1, 16)

@@ -44,11 +44,11 @@
  *   Any failed try (no response, rejected or missing token, busy timeout) polls CMD13
  *   until the card is back in TRAN (CMD12 if it still waits for data, keep polling while
  *   it programs) and only then retries the block (3 tries). One deadline per block,
- *   SPRL_EMMC_WRITE_BLOCK_MAX_MS, covers it all (D-019). The installer's COMMIT re-reads
+ *   SPRL_EMMC_WRITE_BLOCK_MAX_MS, covers it all. The installer's COMMIT re-reads
  *   the whole body and checks its sha256 before writing the header, so a silent bad
  *   write is caught there.
  *   Built only with CONFIG_SPRL_EMMC_WRITE, and refuses any block outside the window
- *   set by sprl_emmc_set_write_window() (D-020).
+ *   set by sprl_emmc_set_write_window().
  *
  * Timeouts are wall-clock (k_uptime), not clock counts: slow mode makes a clock ~2 us.
  *
@@ -388,7 +388,7 @@ int sprl_emmc_set_write_window(uint32_t first_lba, uint32_t count)
 
 /* Per block: tries until SPRL_EMMC_WRITE_BLOCK_MAX_MS - SETTLE_MS, the rest kept for
  * wait_tran() to see the card leave RCV/PRG. A retry is sent only from TRAN (a CMD24
- * to a programming card is ignored, review R2-03). The last CMD13 can overrun `end` by
+ * to a programming card is ignored). The last CMD13 can overrun `end` by
  * one response wait (RESP_MS), so `end` is that much short of the bound.
  */
 #define SETTLE_MS 300

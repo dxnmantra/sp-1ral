@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Recorded traces of the example mods on the engine sim build, plus the editors' exports run
-in the engine (WP6, D-041). Each trace is replayed with tools/sprl_sim.py replay on a fresh sim
+in the engine. Each trace is replayed with tools/sprl_sim.py replay on a fresh sim
 dir whose emmc.img holds the packed example in slot 0 (the engine autostarts it).
 
   python3 -m unittest discover -s sp-1ral/tests/sim/traces/mods        # replay
@@ -152,7 +152,7 @@ def limits():
 
 @unittest.skipUnless(os.path.exists(EXE), "engine sim not built (tests/sim/run_engine.sh)")   # needs node
 class EditorLimits(unittest.TestCase):
-    """W3-01/02/15: the editors' maximum exports, restarts and many long presses in the engine."""
+    """The editors' maximum exports, restarts and many long presses in the engine."""
 
     def run_mod(self, main, files=(), perms=("led",), script=(), stop_s=3):
         m = {"name": "limits", "version": "1", "author": "tests", "api": 1, "icon": 1, "permissions": list(perms)}

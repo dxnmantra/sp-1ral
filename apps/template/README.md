@@ -30,7 +30,7 @@ Output: `build/<dir>/zephyr/zephyr.bin`. Check the link address with
 > Teenage Engineering firmware for good.** There is no official image to restore it.
 
 - Launcher build: pack it with `tools/sprl_pack.py pack build/template/zephyr/zephyr.bin ...`.
-  Nothing installs a `.sprl` into the library yet (ROADMAP M3/M5). Do not flash a 0x30000
+  Nothing installs a `.sprl` into the library yet. Do not flash a 0x30000
   image through the TE bootloader: the bootloader jumps to 0x20000. `tools/te_flash.py`
   refuses it (it reads the link address from `build/template/zephyr/.config`).
 - Standalone build: flash `zephyr.bin` with the TE bootloader (hold Track 1 + Track 4 while

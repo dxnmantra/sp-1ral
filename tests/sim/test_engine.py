@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""WP5 engine checks on sp1-sim (docs/SDK-IMPL-PLAN.md WP5, CONTRACTS §9). Run via
+"""Engine checks on sp1-sim (CONTRACTS §9). Run via
 tests/sim/run_engine.sh, which builds the engine first; skipped when it isn't built.
 Mods go into the sim's emmc.img with tools/sprl_mod.py; timing uses the bridge's "t"."""
 import hashlib
@@ -187,7 +187,7 @@ class EngineTest(unittest.TestCase):
         self.assert_stopped(s, log, r"attempt to call a nil value \(field 'dump'\)")
 
     def test_xpcall_handler_after_overrun(self):
-        """W2-01: the budget error is raised in the hook (hooks off): the handler is skipped."""
+        """The budget error is raised in the hook (hooks off): the handler is skipped."""
         s, log = self.run_sim(mod(
             "timer.after(10, function() xpcall(function() while true do end end,\n"
             "  function(m) while true do end end) end)"))
@@ -200,7 +200,7 @@ class EngineTest(unittest.TestCase):
         self.assert_stopped(s, log, "false h:x")
 
     def test_gc_refused(self):
-        """W2-02: finalizers run with hooks off, so no metatable with a __gc key is accepted."""
+        """Finalizers run with hooks off, so no metatable with a __gc key is accepted."""
         for src in ("setmetatable({}, {__gc = function() while true do end end})",
                     "local mt = {__gc = false}\nsetmetatable({}, mt)\n"
                     "mt.__gc = function() while true do end end"):
@@ -219,7 +219,7 @@ class EngineTest(unittest.TestCase):
         self.assertTrue([e for e in s.events if e.get("wdt") and e["t"] >= 2000])
 
     def test_char_class_find(self):
-        """W2-03: one find over 4096 B x a 252 B class costs more than a tick's budget."""
+        """One find over 4096 B x a 252 B class costs more than a tick's budget."""
         t0 = time.monotonic()
         s, log = self.run_sim(mod(
             'local s, p = ("z"):rep(4096), "[" .. ("a"):rep(250) .. "z]*$"\n'
@@ -236,7 +236,7 @@ class EngineTest(unittest.TestCase):
         self.assert_stopped(s, log, "pattern budget exceeded")
 
     def test_full_size_mod(self):
-        """W2-08: a mod of exactly MOD_MAX bytes starts (its file is not in the Lua heap)."""
+        """A mod of exactly MOD_MAX bytes starts (its file is not in the Lua heap)."""
         m = {"name": "test", "version": "1", "author": "tests", "api": 1, "icon": 1,
              "permissions": ["led"]}
         main = ("main.lua", b'log("data", #files["d.bin"])')
@@ -248,7 +248,7 @@ class EngineTest(unittest.TestCase):
         self.assertNotIn("stopped", log)
 
     def test_timer_stale_id(self):
-        """W2-09: a cancelled id does not cancel the timer that reuses its slot."""
+        """A cancelled id does not cancel the timer that reuses its slot."""
         s, log = self.run_sim(mod(
             "local a = timer.after(50, function() end)\ntimer.cancel(a)\n"
             'local b = timer.after(100, function() log("B fired") end)\n'
@@ -257,7 +257,7 @@ class EngineTest(unittest.TestCase):
         self.assertNotIn("stopped", log)
 
     def test_led_resync_after_cancelled_exit(self):
-        """W2-15: the kit darkens every LED when the exit times out (10 s held); the engine
+        """The kit darkens every LED when the exit times out (10 s held); the engine
         rewrites its LEDs once the Track keys are up."""
         both = lambda at, down: [{"at": at, "key": k, "down": down} for k in ("track_1", "track_4")]
         s, _ = self.run_sim(mod("led.set(1, 1)"), both(500, True) + both(12500, False), stop_s=14)

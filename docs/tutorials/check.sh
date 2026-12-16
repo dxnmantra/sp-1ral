@@ -4,7 +4,7 @@
 # in order (from the workspace root), and writes every file block (```lang PATH). Long-running
 # commands (sprl run, the static server) run in the background until their expected output
 # shows, then are stopped by process group. `sprl install` runs with a Python audit hook that
-# refuses and records any open of a serial device (IP-29): it must stay a dry run.
+# refuses and records any open of a serial device: it must stay a dry run.
 # Headless; touches no device; opens no browser. Removes what it created.
 #   bash sp-1ral/docs/tutorials/check.sh
 set -euo pipefail

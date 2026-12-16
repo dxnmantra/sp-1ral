@@ -1,6 +1,6 @@
 /*
- * sp-1ral launcher v0 (ROADMAP M2 + M3 copy core). Lives at 0x20000, never erases
- * itself (D-001).
+ * sp-1ral launcher v0. Lives at 0x20000, never erases
+ * itself.
  *
  * Boot = two passes through the TE bootloader:
  *   1. Normal Zephyr boot into main(): read the requests (GPREGRET2, RAM block), the
@@ -11,7 +11,7 @@
  *      touches any peripheral (or writes REFUSED and lets this main open the menu).
  * Cost: one extra pass through the TE bootloader per app boot.
  *
- * WDT: fed from this thread only (CONFIG_SPRL_WDT_TIMER_FEED=n, D-014): menu loop,
+ * WDT: fed from this thread only (CONFIG_SPRL_WDT_TIMER_FEED=n): menu loop,
  * every eMMC command, every flash page. A hang here resets the device.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -43,15 +43,15 @@ BUILD_ASSERT(POWER_RESETREAS_RESETPIN_Msk == LK_RR_RESETPIN &&
 	     POWER_RESETREAS_DIF_Msk == LK_RR_DIF && POWER_RESETREAS_VBUS_Msk == LK_RR_VBUS);
 /* The launcher itself must sit at 0x20000 inside 64 KB. */
 BUILD_ASSERT(DT_REG_ADDR(DT_CHOSEN(zephyr_code_partition)) == SPRL_LAUNCHER_ADDR);
-/* The launcher owns power-off and has no exit gesture (sdk Kconfig, D-015). */
+/* The launcher owns power-off and has no exit gesture (sdk Kconfig). */
 BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
 	     !IS_ENABLED(CONFIG_SPRL_EXIT_GESTURE) &&
 	     !IS_ENABLED(CONFIG_SPRL_WDT_TIMER_FEED));
 
 #define LSTATE        ((const struct sprl_lstate *)SPRL_LSTATE_ADDR)
 #define APP           ((const uint8_t *)SPRL_APP_ADDR)
-/* No source gives a BTN_COM settle time or an adc-keys latency at boot
- * (docs/research S4 "When readable: no timing data"). 150 ms = settle + a few 20 ms
+/* No source gives a BTN_COM settle time or an adc-keys latency at boot.
+ * 150 ms = settle + a few 20 ms
  * adc-keys samples. Tune on hardware.
  */
 #define COMBO_WAIT_MS 150
@@ -66,7 +66,7 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
  */
 #define RELEASE_MS    10000
 #define CHARGE_BLIP_MS 300
-/* Page indicator (D-022): on menu entry and after each rocker FF/RW, for this long only
+/* Page indicator: on menu entry and after each rocker FF/RW, for this long only
  * Track LED page+1 is lit, at full brightness, nothing blinks. The slot view uses 1/8
  * brightness and always blinks the cursor, so the two can't be mistaken for each other.
  */
@@ -85,7 +85,7 @@ static const struct pwm_dt_spec leds[8] = {
 static uint32_t boot_reason;
 static uint32_t emmc_blocks;
 static uint8_t buf[LK_IO_BUF];
-static struct sprl_image_header hdr; /* static: off the main stack (review FW-01) */
+static struct sprl_image_header hdr; /* static: off the main stack */
 
 /* ---- input ---- */
 
@@ -126,7 +126,7 @@ static int io_erase(uint32_t addr)
 	if (!lk_flash_range_ok(addr, LK_PAGE) || addr % LK_PAGE) {
 		return -EPERM;
 	}
-	sprl_wdt_feed(); /* a page erase stalls the CPU ~85 ms (DESIGN "Watchdog") */
+	sprl_wdt_feed(); /* a page erase stalls the CPU ~85 ms */
 	int err = flash_erase(flash, addr, LK_PAGE);
 
 	sprl_wdt_feed();
@@ -192,7 +192,7 @@ static int install(uint32_t slot)
 
 /* ---- leave ---- */
 
-/* Never reset with ladder keys held (review FW-02): bounded wait, WDT fed. */
+/* Never reset with ladder keys held: bounded wait, WDT fed. */
 static void wait_keys_up(void)
 {
 	int64_t end = k_uptime_get() + RELEASE_MS;
@@ -208,7 +208,7 @@ static FUNC_NORETURN void launch(void)
 	struct sprl_handoff h;
 
 	wait_keys_up();
-	sprl_emmc_off(); /* review FW-12: don't hand the app a powered card on driven pins */
+	sprl_emmc_off(); /* don't hand the app a powered card on driven pins */
 
 	(void)sprl_handoff_read(&h);
 	h.request = SPRL_REQ_NONE;
@@ -218,7 +218,7 @@ static FUNC_NORETURN void launch(void)
 	h.volume_off = 0;
 	h.volume_len = 0;
 	h.boot_count++;
-	sprl_handoff_write(&h); /* best effort: the TE bootloader may scrub RAM (D-006) */
+	sprl_handoff_write(&h); /* best effort: the TE bootloader may scrub RAM */
 
 	sprl_gpregret2_set(SPRL_GPREGRET2_LAUNCH);
 	nrf_power_resetreas_clear(NRF_POWER, UINT32_MAX); /* next boot sees SREQ only */
@@ -233,7 +233,7 @@ static FUNC_NORETURN void power_off(void)
 	sprl_poweroff();
 }
 
-/* D-012: woken from SYSTEM_OFF by USB plug-in alone. One short Play1 blip ("USB seen,
+/* Woken from SYSTEM_OFF by USB plug-in alone. One short Play1 blip ("USB seen,
  * not booting"), then SYSTEM_OFF again. The BQ24232 charges on its own. Function wakes
  * the device normally.
  */
@@ -263,17 +263,17 @@ static void leds_page(uint32_t page) /* Track LED page+1, full brightness */
 }
 
 /* safe = entered after a crash or a refused launch: the idle timeout powers off
- * instead of relaunching the same app (D-011).
+ * instead of relaunching the same app.
  */
 static FUNC_NORETURN void menu(bool app_ok, bool safe)
 {
 	uint32_t valid = 0; /* bit i = library slot i has a good header */
-	/* All 32 slots, 8 per page; rocker FF/RW pages (core.c lk_menu_key, D-022). */
+	/* All 32 slots, 8 per page; rocker FF/RW pages (core.c lk_menu_key). */
 	uint32_t sel = lk_menu_start(LSTATE);
 	int64_t last, fn_down = -1, page_until;
 	struct key k;
 
-	leds_show(0xFF, 0xFF, false); /* all on = reading the library (review FW-08) */
+	leds_show(0xFF, 0xFF, false); /* all on = reading the library */
 	for (uint32_t i = 0; i < LK_SLOTS; i++) {
 		if (slot_valid(i)) {
 			valid |= BIT(i);
@@ -296,9 +296,9 @@ static FUNC_NORETURN void menu(bool app_ok, bool safe)
 		if (k_msgq_get(&keys, &k, K_MSEC(50)) == 0) {
 			last = k_uptime_get();
 			if (k.code == INPUT_KEY_POWER && k.value && atomic_test_bit(&held, 4)) {
-				/* D-017: Play held through the 3 s Function press = boot the
+				/* Play held through the 3 s Function press = boot the
 				 * app slot as-is (stale lstate after a bundle flash). Only with
-				 * a valid app tag (D-025); refused -> stay in the menu.
+				 * a valid app tag; refused -> stay in the menu.
 				 */
 				if (lk_adopt(&io) == 0) {
 					launch();
@@ -306,7 +306,7 @@ static FUNC_NORETURN void menu(bool app_ok, bool safe)
 				app_ok = lk_app_ok(LSTATE, APP, sprl_wdt_feed);
 				fn_down = -1;
 			} else if (k.code == INPUT_KEY_POWER && k.value) {
-				power_off(); /* 3 s Function; never during an install (FW-16) */
+				power_off(); /* 3 s Function; never during an install */
 			} else if (k.value && k.code >= INPUT_KEY_1 && k.code <= INPUT_KEY_4) {
 				sel = lk_menu_key(sel, LK_MK_TRACK1 + (k.code - INPUT_KEY_1));
 			} else if (k.value && k.code == INPUT_KEY_PLAY) {
@@ -359,7 +359,7 @@ int main(void)
 	uint32_t slot = 0;
 
 	sprl_wdt_feed();
-	/* Consume our codes (D-006); other firmwares' codes are left for them (D-010). */
+	/* Consume our codes; other firmwares' codes are left for them. */
 	if (lk_gpregret2_ours(in.gpregret2)) {
 		sprl_gpregret2_set(SPRL_GPREGRET2_NONE);
 	}
@@ -367,7 +367,7 @@ int main(void)
 	in.ram_request = ram.request;
 	in.ram_arg = ram.request_arg;
 
-	/* D-008: Function + Play held at power-on. BTN_COM (P1.10) is driven high by the
+	/* Function + Play held at power-on. BTN_COM (P1.10) is driven high by the
 	 * btn_com_reg fixed regulator (regulator-boot-on, CONFIG_REGULATOR_FIXED).
 	 */
 	k_msleep(COMBO_WAIT_MS);

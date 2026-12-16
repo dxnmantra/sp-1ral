@@ -7,15 +7,15 @@
 - License: the repo says MIT (`LICENSE`, "Copyright (c) 2026 Eric Lewis"; text below). Some
   copied files also carry an upstream `SPDX-License-Identifier: Apache-2.0` line, kept as is
   (the driver `.c` files, the bindings, `Kconfig.sp1`, `Kconfig.defconfig`, `sp1_defconfig`,
-  `sp1.yaml`). Both are compatible with distributing sp-1ral under Apache-2.0 (D-026); the MIT
+  `sp1.yaml`). Both are compatible with distributing sp-1ral under Apache-2.0; the MIT
   notice below must stay with the copies. The `apps/midi` files had no SPDX upstream and carry
   `MIT` (the repo licence) plus this attribution.
-- **No SPDX line** (none upstream, none invented here; D-030): `boards/teenageengineering/sp1/sp1.dts`,
+- **No SPDX line** (none upstream, none invented here): `boards/teenageengineering/sp1/sp1.dts`,
   `sp1-pinctrl.dtsi`, `board.cmake`, `board.yml`, `drivers/audio/cs42l42_codec.h`,
   `drivers/audio/tas2505_codec.h`, `drivers/charger/charger_bq24232.h` and `drivers/Kconfig`.
   These come from the MIT-licensed sp1-midi repo at the commit above and are under its MIT
   licence (notice below), with the sp-1ral changes listed in the table.
-- No longer fetched by `sprl.yaml` (D-027); this commit is the provenance pin.
+- No longer fetched by `sprl.yaml`; this commit is the provenance pin.
 
 | sp-1ral file | upstream file | changes |
 |---|---|---|
@@ -63,13 +63,13 @@ SOFTWARE.
   `312b9efaa1061c2c4cad08554dbc1351c3270eef`. Fetched by `sprl.yaml` (project `lua`,
   `modules/lib/lua` in the workspace) with `sprl update lua`; nothing is copied into this repo.
 - License: MIT (notice below, from the end of `lua.h`).
-- Use (D-040): `apps/engine/CMakeLists.txt` compiles the core plus `lbaselib`, `lstrlib`,
+- Use: `apps/engine/CMakeLists.txt` compiles the core plus `lbaselib`, `lstrlib`,
   `ltablib`, `lmathlib`, `lutf8lib` from a copy in the build dir, with two configure-time
   patches: `luaconf.h` (`LUA_32BITS 1`, `LUAI_MAXCCALLS 24`, `MAXCCALLS 64`, no stdio/locale, string-hash
   seed and sort pivot from `k_cycle_get_32()`; `math.randomseed()`'s default still calls
   `time()`) and `lstrlib.c` (`match()` calls `sprl_lua_match_step()`). Not built: `lua.c`,
   `liolib`, `loslib`, `loadlib`, `ldblib`, `lcorolib`, `linit`, `ltests`.
-- CVEs named in review DP-03 (CVE-2022-28805, CVE-2022-33099, CVE-2021-43519): UNVERIFIED
+- Known Lua 5.4 CVEs (CVE-2022-28805, CVE-2022-33099, CVE-2021-43519): UNVERIFIED
   whether 5.4.9 fixes each; they were reported against older 5.4 releases (5.4.4 or earlier),
   but no fix commit was checked here. 5.4.9 is the newest 5.4 tag on 2026-12-15.
 

@@ -45,7 +45,7 @@ static int h_read(uint32_t lba, uint8_t *b, uint32_t n)
 	return 0;
 }
 
-/* The 32 slots = library MiB 1..32, computed here, not by inst.c (review R2-07d). */
+/* The 32 slots = library MiB 1..32, computed here, not by inst.c. */
 static bool in_slots(uint32_t lba)
 {
 	uint32_t lo = cap - LK_LIB_BLOCKS + LK_SLOT_BLOCKS;

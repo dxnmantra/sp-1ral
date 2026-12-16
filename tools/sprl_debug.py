@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""sp-1ral debug kit, host side (docs/SDK-PLAN.md P1, CONTRACTS.md §8). It never flashes and
+"""sp-1ral debug kit, host side (CONTRACTS.md §8). It never flashes and
 never talks to the TE bootloader. The only bytes it sends are the debug kit's read-only shell
 commands (`sprl info`, `sprl threads`), and only to a debug-kit device (1209:726C) or the port
 you name.

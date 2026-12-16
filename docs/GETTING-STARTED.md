@@ -2,7 +2,7 @@
 
 > **Status: UNTESTED ON HARDWARE.** Every step below is checked on the host only (build, bundle
 > layout, `te_flash.py --dry-run`). Nobody has flashed a bundle to a real SP-1 yet. If you try it,
-> please record what happened in `docs/HARDWARE-LOG.md`.
+> please report what happened.
 
 > **WARNING: flashing replaces the stock Teenage Engineering firmware for good.** There is no TE
 > firmware image to put back. The TE bootloader (0x00000-0x20000) is never written, so the
@@ -108,9 +108,9 @@ no usable eMMC). With `apps/template`: Play 1 blinks and a CDC-ACM console print
 
 If the device opens the **menu** instead (a launcher state page left from an earlier install
 refers to a different image), use "boot app slot as-is": inside the menu, **hold Play, then
-hold Function for 3 s** (D-017). The launcher records the current app slot as adopted and
+hold Function for 3 s**. The launcher records the current app slot as adopted and
 boots it. It refuses if the app at 0x30000 has no valid app tag or bad vectors (then it stays in
-the menu, D-025).
+the menu).
 
 ## 5b. Fill the library with the installer
 
@@ -130,8 +130,8 @@ sp-1ral/tools/sprl_install.py boot --slot 1    # launcher installs slot 1 and ru
 Put the installer in **slot 0** first: from any app, Track 1 + Track 4 → launcher menu → slot 0
 gets you back to the installer. Every command works without hardware too:
 `sprl_install.py --dry-run --sim-state card.img ...` runs the installer's real C core on a
-fake eMMC. The eMMC write path is **untested on hardware**; log the first real push in
-`docs/HARDWARE-LOG.md`.
+fake eMMC. The eMMC write path is **untested on hardware**; please report how
+the first real push goes.
 
 ### Browser installer
 
@@ -143,9 +143,9 @@ ModemManager note in `tools/web/README.md` (udev rule in `tools/udev/`). Also un
 
 ## 6. Open the launcher menu
 
-Hold **Function + Play** while powering on (D-008). The menu shows library slots on the LEDs.
+Hold **Function + Play** while powering on. The menu shows library slots on the LEDs.
 The library is on the eMMC and is **empty** on a fresh device until you push images with the
-installer (5b). The 32 slots are shown 8 at a time, in 4 pages (D-022):
+installer (5b). The 32 slots are shown 8 at a time, in 4 pages:
 
 - **Rocker FF / RW:** next / previous page. It wraps around (page 4 → 1, 1 → 4). The selected
   LED position is kept, so FF then RW returns to the same slot.
@@ -177,8 +177,8 @@ The stock TE firmware cannot be restored.
 | "image is 0x... bytes; max is 0x10000" (launcher) | Launcher outgrew its 64 KB slot; that's a launcher bug, not a bundle one. |
 | `te_flash.py`: "does not match its sidecar" | `bundle.bin` changed after bundling, or a stale `.json`. Re-run `sprl_bundle.py`. |
 | `te_flash.py`: "no SP-1 bootloader (2367:1701)" | Not in bootloader mode: off, Track 1 + Track 4, then USB-C. Or pass `--port`. |
-| Flash completes, nothing lights up | Unknown territory (untested). Re-enter the bootloader (Track 1 + Track 4 + USB-C); if that works, try flashing only the launcher, or a known firmware, and log it in `docs/HARDWARE-LOG.md`. |
-| Device opens the menu instead of the app | The launcher judged the app bad: a launcher state page from an earlier install (it records a size and may be PENDING; the bundle doesn't clear it), or no valid app tag / bad vectors (an app not built with the SDK, or corrupted flash). In the menu: hold Play, then hold Function 3 s ("boot app slot as-is", D-017). |
+| Flash completes, nothing lights up | Unknown territory (untested). Re-enter the bootloader (Track 1 + Track 4 + USB-C); if that works, try flashing only the launcher, or a known firmware, and report it. |
+| Device opens the menu instead of the app | The launcher judged the app bad: a launcher state page from an earlier install (it records a size and may be PENDING; the bundle doesn't clear it), or no valid app tag / bad vectors (an app not built with the SDK, or corrupted flash). In the menu: hold Play, then hold Function 3 s ("boot app slot as-is"). |
 | `sprl_install.py`: "no installer found (1209:5370)" | The installer isn't running: launcher menu → slot 0, or flash the launcher + installer bundle. Or pass `--port`. |
-| `sprl_install.py`: "no usable eMMC" | eMMC init failed (Play 1 blinks fast). Untested driver path; log it in `docs/HARDWARE-LOG.md`. |
+| `sprl_install.py`: "no usable eMMC" | eMMC init failed (Play 1 blinks fast). Untested driver path; please report it. |
 | Device reboots every ~5 s | Firmware not feeding the TE bootloader's watchdog. Recover via Track 1 + Track 4. |

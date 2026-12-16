@@ -12,7 +12,7 @@
  * comes from the MDK/CMSIS types, none is typed here.
  *
  * Storage: the 23 words cannot ride in registers through z_prep_c, and the only retained
- * registers are GPREGRET (never written, D-003) and GPREGRET2 (1 byte, used by T2/T3). So
+ * registers are GPREGRET (never written) and GPREGRET2 (1 byte, used by T2/T3). So
  * the words go to t0_raw, a .noinit variable: Zephyr's RAM init (bss zero, data copy) never
  * covers .noinit, and nRF52840 SRAM needs no init of its own. The magic is written last, so
  * a half-written capture never reads as valid. main.c's EARLY init checks and clears it.

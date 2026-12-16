@@ -75,7 +75,7 @@ bool lk_header_ok(const struct sprl_image_header *h);
 bool lk_lstate_ok(const struct sprl_lstate *s);
 void lk_lstate_seal(struct sprl_lstate *s); /* set magic/abi/size, fix crc */
 
-/* App tag (CONTRACTS §3a, D-025) at app + SPRL_TAG_OFF: magic/abi/size right, image_size
+/* App tag (CONTRACTS §3a) at app + SPRL_TAG_OFF: magic/abi/size right, image_size
  * in (SPRL_TAG_OFF + 16, SPRL_APP_SIZE], and the crc32 of the image bytes (crc field read
  * as 0) matches. Returns image_size, or 0 if any of that fails. feed (may be NULL) runs
  * per LK_PAGE of crc.
@@ -93,18 +93,18 @@ struct lk_tag_chk {
 void lk_tag_chk_update(struct lk_tag_chk *c, const uint8_t *p, uint32_t n);
 bool lk_tag_chk_ok(const struct lk_tag_chk *c, uint32_t image_size);
 
-/* Boot check (D-025, replaces D-013's vectors-only rule):
+/* Boot check:
  *  - always: a valid app tag (full-image crc32, so flash corruption after an install and
  *    a half-erased page 0 are caught) and sane vectors inside its image_size.
  *  - lstate valid: also not PENDING (an unfinished install never jumps) and lstate size ==
- *    the tag's image_size (a stale record after a bundle flash -> menu, D-017 adopts).
- *  - lstate missing/invalid: the tag is enough (FW-15: stock TE leftovers and garbage
+ *    the tag's image_size (a stale record after a bundle flash -> menu until adopted).
+ *  - lstate missing/invalid: the tag is enough (stock TE leftovers and garbage
  *    have none).
  * app = the 0x30000.. bytes (memory-mapped flash on target, a buffer in tests).
  */
 bool lk_app_ok(const struct sprl_lstate *s, const uint8_t *app, void (*feed)(void));
 
-/* D-017 "boot app slot as-is" (menu: Play held through the 3 s Function press), D-025:
+/* "boot app slot as-is" (menu: Play held through the 3 s Function press):
  * adopt = trust the app tag. The app slot holds an image the launcher did not install
  * (bundle flash, debugger) and has no sha for: lstate size = the tag's image_size,
  * app_sha256 = 0, selected_slot = SPRL_SLOT_UNKNOWN, swap_count kept. Only if the slot
@@ -115,11 +115,11 @@ struct lk_io;
 int lk_adopt(const struct lk_io *io);
 
 /* Only the app slot and the lstate page may be erased/written. Everything below
- * 0x30000 (TE bootloader, launcher) and 0xFF000 (reserved, D-007) is refused.
+ * 0x30000 (TE bootloader, launcher) and 0xFF000 (reserved) is refused.
  */
 bool lk_flash_range_ok(uint32_t addr, uint32_t len);
 
-/* Install = copy library slot -> app slot (CONTRACTS §5, D-013). Hardware behind io:
+/* Install = copy library slot -> app slot (CONTRACTS §5). Hardware behind io:
  * memory-mapped flash on target, RAM fakes in launcher/tests.
  */
 struct lk_io {
@@ -146,7 +146,7 @@ struct lk_io {
  */
 int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t *buf);
 
-/* Boot decision (DESIGN "Boot flow", CONTRACTS §2/§5, D-010..D-012). */
+/* Boot decision (CONTRACTS §2/§5). */
 enum lk_action {
 	LK_BOOT_APP,     /* boot what is in the app slot */
 	LK_INSTALL_SLOT, /* copy library slot *slot into the app slot, then boot it */
@@ -157,17 +157,17 @@ enum lk_action {
 
 struct lk_inputs {
 	uint32_t resetreas;    /* RESETREAS as seen at launcher start */
-	uint8_t gpregret2;     /* GPREGRET2 as seen at launcher start (D-006) */
+	uint8_t gpregret2;     /* GPREGRET2 as seen at launcher start */
 	bool ram_valid;        /* best-effort RAM handoff block passed its checks */
 	uint32_t ram_request;  /* SPRL_REQ_* from the RAM block */
 	uint32_t ram_arg;
-	bool menu_combo;       /* Function + Play held at power-on (D-008) */
+	bool menu_combo;       /* Function + Play held at power-on */
 	bool app_ok;           /* lk_app_ok() */
 };
 
 enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot);
 
-/* Menu cursor, paged (D-022). sel = absolute library slot 0..31; page = sel / 8 shows on
+/* Menu cursor, paged. sel = absolute library slot 0..31; page = sel / 8 shows on
  * the 8 LEDs: in-page index 0-3 = Track1-4, 4-7 = Play1-4. Track n picks the column, Play
  * flips the row, NEXT/PREV (rocker FF/RW) move one page and keep the in-page position, so
  * NEXT then PREV comes back to the same slot. Pages wrap (31 -> NEXT -> 7, 0 -> PREV -> 24).
@@ -180,7 +180,7 @@ enum lk_mkey { LK_MK_TRACK1, LK_MK_TRACK2, LK_MK_TRACK3, LK_MK_TRACK4, LK_MK_PLA
 	       LK_MK_NEXT, LK_MK_PREV };
 uint32_t lk_menu_key(uint32_t sel, enum lk_mkey k);
 /* Cursor at menu entry: lstate's selected_slot if the lstate is valid and the slot is in
- * the library, else 0 (no lstate, ADOPTED = SPRL_SLOT_UNKNOWN, D-017).
+ * the library, else 0 (no lstate, ADOPTED = SPRL_SLOT_UNKNOWN).
  */
 uint32_t lk_menu_start(const struct sprl_lstate *s);
 

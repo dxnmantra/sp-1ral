@@ -42,7 +42,7 @@ enum {
 	INST_E_HEADER = 7,  /* COMMIT: header fails the launcher's check */
 	INST_E_SHA = 8,     /* COMMIT: body on the eMMC doesn't hash to the header sha256 */
 	INST_E_EMPTY = 9,   /* BOOT: slot has no valid header */
-	INST_E_TAG = 10,    /* COMMIT: image has no valid app tag (CONTRACTS §3a, D-025) */
+	INST_E_TAG = 10,    /* COMMIT: image has no valid app tag (CONTRACTS §3a) */
 };
 
 /* Packet = 4-byte head + payload + crc32. Largest: LIST response, 32 x (1 + 256). */
@@ -61,7 +61,7 @@ struct inst {
 	uint32_t blocks;   /* card capacity in blocks; 0 = no usable card */
 	int open_slot;     /* slot whose header was invalidated + read back since the last
 			    * COMMIT/ERASE (any slot), -1 none. Cleared before COMMIT's
-			    * header write, so a failed COMMIT never leaves it set (R2-01).
+			    * header write, so a failed COMMIT never leaves it set.
 			    */
 	uint8_t reboot;    /* set by BOOT: GPREGRET2 code to write before the reset */
 	bool exit;         /* set by EXIT: sprl_exit() after the response */

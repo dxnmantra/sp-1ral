@@ -107,7 +107,7 @@ static power::PowerManager g_power;
 // be sounding on the host: All Notes Off (CC 123) on the one channel this app plays
 // (kMidiChannel). usbd_midi_send() only queues it and submits tx_work to the system
 // workqueue; the sprl.h contract runs hooks on the kit's end thread (never the system
-// workqueue, R3-01), so the 20 ms sleep lets tx_work put it on the bus. Bounded well inside
+// workqueue), so the 20 ms sleep lets tx_work put it on the bus. Bounded well inside
 // CONFIG_SPRL_HOOK_MAX_MS (2 s).
 static void all_notes_off() {
     g_midi.send_cc(123, 0);

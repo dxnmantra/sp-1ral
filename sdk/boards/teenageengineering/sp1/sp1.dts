@@ -16,7 +16,7 @@
 	 * from &uicr/&nfct (modules/hal_nordic/nrfx/mdk_config.h), so here it did nothing.
 	 * Not moved to &uicr either: SystemInit would then write UICR.NFCPINS and reset,
 	 * and our firmware writes no UICR. P0.09/P0.10 as GPIO relies on the stock
-	 * UICR.NFCPINS; `spike report` prints it (review FW-14/15).
+	 * UICR.NFCPINS; `spike report` prints it.
 	 */
 
 	chosen {
@@ -443,7 +443,7 @@ zephyr_udc0: &usbd {
 	pinctrl-names = "default", "sleep";
 };
 
-/* sp-1ral: no 32 kHz crystal on the SP-1 [TKT wiki: Hardware-overview, via D-004].
+/* sp-1ral: no 32 kHz crystal on the SP-1 [TKT wiki: Hardware-overview].
  * Zephyr 4.5 reads the LF source from here, not from Kconfig.
  */
 &lfclk {
@@ -482,7 +482,7 @@ zephyr_udc0: &usbd {
 			reg = <0x00030000 0x000cd000>;
 		};
 
-		/* App settings (D-007: moved off 0xFF000). */
+		/* App settings (moved off 0xFF000, which is reserved). */
 		storage_partition: partition@fd000 {
 			label = "storage";
 			reg = <0x000fd000 0x00001000>;
@@ -493,6 +493,6 @@ zephyr_udc0: &usbd {
 			reg = <0x000fe000 0x00001000>;
 		};
 
-		/* 0xFF000-0x100000: reserved for the TE bootloader, no partition (D-007). */
+		/* 0xFF000-0x100000: reserved for the TE bootloader, no partition. */
 	};
 };

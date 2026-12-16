@@ -7,7 +7,7 @@
 
 check: the schema; with --root, every relative `source` (a mod directory) is packed with
 sprl_mod.py and its size, sha256, name, version, icon and api must match the entry. https
-sources are not fetched. entry: prints the catalog entry of a .sprlmod. Mods only (DP-08):
+sources are not fetched. entry: prints the catalog entry of a .sprlmod. Mods only:
 native .sprl images are not listed until signing exists. Stdlib only; no network.
 """
 import argparse
@@ -34,7 +34,7 @@ def entry_errors(e):
         return ["keys must be exactly %s" % sorted(KEYS)]
     errs = []
     if e["kind"] != "mod":
-        errs.append("kind must be \"mod\" (native apps are not listed until signing exists, DP-08)")
+        errs.append("kind must be \"mod\" (native apps are not listed until signing exists)")
     try:
         sprl_mod._check_manifest({"name": e["name"], "version": e["version"], "author": "-",
                                   "api": e["api"], "icon": e["icon"], "permissions": []})

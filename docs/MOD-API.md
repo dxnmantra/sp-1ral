@@ -45,7 +45,7 @@ overrun stops the mod.
 ## Data files and the editors
 
 `files[name]` is a string. The engine has no JSON parser, so the browser editors
-(`tools/web/editors/`, D-041) export data as Lua chunks that return a table:
+(`tools/web/editors/`) export data as Lua chunks that return a table:
 
 ```lua
 local anim = assert(load(files["leds.lua"]))()   -- LED designer: anim.play(), anim.stop()

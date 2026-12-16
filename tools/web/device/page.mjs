@@ -230,7 +230,7 @@ $("k-copy").addEventListener("click", async () => {
   refreshLog();
   try {
     await navigator.clipboard.writeText($("k-log").value);
-    status(kst, "Log entry copied. Paste it at the bottom of docs/HARDWARE-LOG.md.");
+    status(kst, "Log entry copied. Paste it into your hardware log.");
   } catch {
     $("k-log").select();
     status(kst, "Clipboard refused; the entry is selected, copy it with Ctrl+C.", true);

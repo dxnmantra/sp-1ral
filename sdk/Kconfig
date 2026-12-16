@@ -93,8 +93,8 @@ config SPRL_HOOK_STACK_SIZE
 	default 1024
 	help
 	  sprl_exit()/sprl_poweroff() and the sprl_on_exit()/sprl_on_poweroff()
-	  hooks run on this thread (sprl/sprl.h has the context rules). Static
-	  worst case incl. apps/midi's USB MIDI hook: docs/DECISIONS.md D-029.
+	  hooks run on this thread (sprl/sprl.h has the context rules). The
+	  default covers the static worst case, incl. apps/midi's USB MIDI hook.
 	  Raise it if your hook needs more.
 
 config SPRL_EMMC
@@ -112,7 +112,7 @@ config SPRL_EMMC_WRITE
 	help
 	  Builds sprl_emmc_write() and sprl_emmc_set_write_window(). Without
 	  it, a call is a link error. Writes are refused outside the window
-	  set once at init (D-020). Only the installer sets this: it sets the
+	  set once at init. Only the installer sets this: it sets the
 	  window to the 32 library slots. Apps must not write the image
 	  library (CONTRACTS.md §4).
 

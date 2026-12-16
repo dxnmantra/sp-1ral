@@ -92,7 +92,7 @@ export function serialTransport(port) {
 export const USB = { usbVendorId: 0x2367, usbProductId: 0x1701 }; // te_flash.py USB_VID/USB_PID
 export const BAUD = 115200;
 export const FW_PAGE_SIZE = 4096, FW_CHUNK_SIZE = 240, FLASH_START = 0x20000, FIRST_PAGE = 0x20;
-export const MAX_IMAGE = 0xFD000 - FLASH_START; // stop at the app-settings page (D-007)
+export const MAX_IMAGE = 0xFD000 - FLASH_START; // stop at the app-settings page
 const PKT_MAGIC = 0x51;
 export const CMD = { STATE: 0x52, RSP_STATE: 0x53, RESET_BL: 0x51, FORMAT: 0x46, RSP_FORMAT: 0x47,
   WRITE: 0x45, COMMIT: 0x48, RSP_COMMIT: 0x49, REBOOT: 0x50 };

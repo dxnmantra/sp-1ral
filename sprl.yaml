@@ -15,14 +15,14 @@ manifest:
           - cmsis
           - cmsis_6
           - hal_nordic
-    # Lua 5.4 for apps/engine (mods, D-040). Plain sources, no zephyr/module.yml: the engine's
+    # Lua 5.4 for apps/engine (mods). Plain sources, no zephyr/module.yml: the engine's
     # CMakeLists.txt compiles the files it needs. MIT, sdk/THIRD_PARTY.md.
     - name: lua
       url: https://github.com/lua/lua
       revision: v5.4.9
       path: modules/lib/lua
     # ericlewis/sp1-midi is no longer fetched: board, drivers and apps/midi are copies in this
-    # repo, pinned to 43f5eae90d999a7defd9a20d06cd1bf4612fa235 (sdk/THIRD_PARTY.md, D-027).
+    # repo, pinned to 43f5eae90d999a7defd9a20d06cd1bf4612fa235 (sdk/THIRD_PARTY.md).
   self:
     path: sp-1ral
     west-commands: scripts/sprl-commands.yml

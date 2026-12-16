@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""sprl commands (scripts/sprl_cmds), preview server and traces (tools/sprl_sim.py), D-039.
+"""sprl commands (scripts/sprl_cmds), preview server and traces (tools/sprl_sim.py).
 
 Sim tests need the template built for the sim (tests/sim/run.sh does it):
   SPRL_SIM_BUILD=<prefix>  -> <prefix>-template/zephyr/zephyr.exe (default <ws>/build/sim)
@@ -280,7 +280,7 @@ class Serve(unittest.TestCase):
                      "/", "/preview/../sprl.js", "/%2e%2e/README.md", "/editors/"):
             r = self.req("GET", path)
             r.read()
-            self.assertEqual(r.status, 200 if path in ("/", "/preview/", "/editors/") else 404, path)   # dir -> index.html (W3-04)
+            self.assertEqual(r.status, 200 if path in ("/", "/preview/", "/editors/") else 404, path)   # dir -> index.html
 
     def test_refusals(self):
         self.assertEqual(self.post({"key": "fn", "down": True}, Origin="http://evil.example").status, 403)

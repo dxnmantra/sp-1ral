@@ -58,7 +58,7 @@ FUNC_NORETURN void sprl_exit(void)
 	h.request = SPRL_REQ_OPEN_MENU;
 	h.request_arg = 0;
 	sprl_handoff_write(&h);
-	/* D-006: GPREGRET2 is the primary channel (the RAM block is best effort). */
+	/* GPREGRET2 is the primary channel (the RAM block is best effort). */
 	sprl_gpregret2_set(SPRL_GPREGRET2_OPEN_MENU);
 	z_sprl_hw_reboot(Z_SPRL_HW_EXIT);
 }

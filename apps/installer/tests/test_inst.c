@@ -251,7 +251,7 @@ static void test_guard(void)
 	CHECK(!inst_write_ok(2 * LK_LIB_BLOCKS, LK_LIB_BLOCKS + 2048, 1)); /* too small */
 	CHECK(inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS + 1 + 2048, 1));
 
-	/* the driver's write window (sprl/emmc.h, D-020), set by the installer to the 32
+	/* the driver's write window (sprl/emmc.h), set by the installer to the 32
 	 * slots, agrees with inst_write_ok() everywhere near the edges
 	 */
 	const uint32_t cnt = hi - lo, pts[] = {0, 1, LIB - 1, LIB, lo - 2, lo - 1, lo, lo + 1,
@@ -282,7 +282,7 @@ static void test_protocol(void)
 	/* no card: INFO answers, the rest says NOCARD */
 	inst_init(&st, &fio, 0);
 	CHECK(call(INST_INFO, NULL, 0, &b, &n) == INST_OK && n == 32);
-	/* u16 fields written in full (R2-11) */
+	/* u16 fields written in full */
 	CHECK(b[0] == (SPRL_ABI & 0xFF) && b[1] == SPRL_ABI >> 8 && b[2] == (INST_PROTO & 0xFF) &&
 	      b[3] == INST_PROTO >> 8 && !memcmp(b + 4, "\0\0\0\0", 4));
 	CHECK(call(INST_LIST, NULL, 0, NULL, NULL) == INST_E_NOCARD);
@@ -427,7 +427,7 @@ static void test_push(void)
 	writes = 0;
 	CHECK(commit(3, b0) == INST_E_HEADER && writes == 0 && listed_valid(3));
 
-	/* R3-02: sha right but no valid app tag (none, stale crc, bad magic, tiny image) ->
+	/* Sha right but no valid app tag (none, stale crc, bad magic, tiny image) ->
 	 * TAG; block 0 (the header) never written, slot stays invalid
 	 */
 	for (int k = 0; k < 4; k++) {
@@ -486,7 +486,7 @@ static void test_push(void)
 	CHECK(push(6, total) == INST_E_IO && !listed_valid(6));
 	read_fail_at = -1;
 	/* tiny image (< 256 bytes): all of it lives in block 0, sha fine, but it can't hold
-	 * the app tag at 0x100 -> TAG (R3-02), header not written
+	 * the app tag at 0x100 -> TAG, header not written
 	 */
 	total = make_sprl(100, 5);
 	CHECK(push(7, total) == INST_E_TAG && !listed_valid(7));
@@ -496,7 +496,7 @@ static void test_push(void)
 	CHECK(slot_cmd(INST_BOOT, 31) == INST_OK && st.reboot == 0x9F);
 }
 
-/* R2-01/R2-05: faults in every mode at every write; the slot never shows a valid header
+/* Faults in every mode at every write; the slot never shows a valid header
  * over a body that header doesn't describe, and the next push in the same session works.
  */
 static void test_faults(void)

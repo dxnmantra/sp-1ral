@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// sprl studio: the tools/web pages in a desktop window, with Web Serial (D-045).
+// sprl studio: the tools/web pages in a desktop window, with Web Serial.
 // Pages load from app://sprl/ (read-only tools/web, SERVED dirs only); nothing remote loads.
 "use strict";
 const { app, BrowserWindow, Menu, dialog, protocol, session } = require("electron");

@@ -35,7 +35,7 @@ def fake(addr, size):
 
 class Synthetic(unittest.TestCase):
     def test_app_sealed_or_refused(self):
-        # D-025: the launcher boots a no-lstate app only with a sealed tag
+        # The launcher boots a no-lstate app only with a sealed tag
         l, a = fake(0x20000, 0x1000), fake(0x30000, 0x1000)
         blob, meta = b.build(l, 0x20000, a, 0x30000)
         check_tag(blob[0x10000:])

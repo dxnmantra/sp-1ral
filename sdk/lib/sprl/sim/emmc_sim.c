@@ -1,7 +1,7 @@
 /*
  * sp1-sim eMMC (sprl/emmc.h) on the sim dir's emmc.img: the SP-1's capacity
  * (SEC_COUNT 7,733,248, so lib_start = 7,602,176 as on hardware) and the same write
- * window rule as emmc.c (D-020).
+ * window rule as emmc.c.
  *
  * SPDX-License-Identifier: Apache-2.0
  */

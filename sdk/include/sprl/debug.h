@@ -42,7 +42,7 @@ void sprl_dump_seal(uint8_t *buf, uint32_t tag_crc32, uint32_t tag_size);
 
 /* Storage hook (weak): called in fatal-error context with the sealed dump, right before
  * the safety kit reboots. Must not block or allocate. The SDK default stores nothing:
- * on sp1 there is no dump storage until S2 (M1), it only logs the dump's size and tag.
+ * on sp1 there is no dump storage until self-write is verified on hardware; it only logs the dump's size and tag.
  */
 void sprl_dump_store(const uint8_t *dump, size_t len);
 

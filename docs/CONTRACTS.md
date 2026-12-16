@@ -1,7 +1,7 @@
 # Contracts (ABI v1)
 
 The interfaces shared by the launcher, the SDK, apps and host tools. Every component implements
-exactly these numbers. Changing one needs a new `abi` value plus a DECISIONS.md entry. All
+exactly these numbers. Changing one needs a new `abi` value. All
 integers are little-endian.
 
 ## 1. Internal flash map (nRF52840, 1 MB, 4 KB pages)
@@ -13,7 +13,7 @@ integers are little-endian.
 | app slot | 0x30000 | 0xFD000 | 820 KB (0xCD000) | the running image |
 | app settings | 0xFD000 | 0xFE000 | 4 KB | the app (Zephyr settings) |
 | launcher state | 0xFE000 | 0xFF000 | 4 KB | `launcher/` |
-| reserved | 0xFF000 | 0x100000 | 4 KB | **Nobody writes it** (bootloader settings page per feldd; outside the TKT max app size). D-007 |
+| reserved | 0xFF000 | 0x100000 | 4 KB | **Nobody writes it** (bootloader settings page per feldd; outside the TKT max app size). |
 
 C constants (`sdk/include/sprl/abi.h`): `SPRL_LAUNCHER_ADDR`, `SPRL_APP_ADDR`,
 `SPRL_APP_SIZE`, `SPRL_SETTINGS_ADDR`, `SPRL_LSTATE_ADDR`.
@@ -22,9 +22,9 @@ Note: reflashing through the TE bootloader (`0x46` erase) may erase the launcher
 
 ## 2. Handoff
 
-### 2a. Primary channel: GPREGRET2 (D-006, D-010)
+### 2a. Primary channel: GPREGRET2
 
-A retained register, shown in the field to survive the TE bootloader [research doc, S3].
+A retained register, shown in the field to survive the TE bootloader [chattock:tools/startup612/dispatch.S].
 
 | GPREGRET2 | Meaning | Written by |
 |---|---|---|
@@ -44,13 +44,13 @@ says (the launcher wrote them itself). The launcher clears its own codes (the ta
 reading and leaves any other value for the firmware that wrote it.
 
 Codes other firmwares write, all avoided: 0x3F 0x41 0x49 0x4D 0x53 0x6D (looper WDT culprit),
-0xA4-0xAA (chattock), 0xB0-0xB5 (chattock startup stamps) [research doc S3, plus a grep of
-the research clones for `GPREGRET2 =`], 0xC0-0xC3 (ours, **apps/spike only**: T2/T3 reset stamps
+0xA4-0xAA (chattock), 0xB0-0xB5 (chattock startup stamps) [a grep of
+those firmwares' sources for `GPREGRET2 =`], 0xC0-0xC3 (ours, **apps/spike only**: T2/T3 reset stamps
 `GPR2_FILLED/SREQ/WDT/OFF`, `apps/spike/src/main.c`; the spike is a standalone 0x20000 build,
 never sent to the launcher, and clears only these after a validated T0 read). **Never touch
-GPREGRET** (D-003).
+GPREGRET**.
 
-### 2c. RESETREAS at launcher start (D-011, D-012)
+### 2c. RESETREAS at launcher start
 
 Bits [nRF52840 MDK `nrf52840_bitfields.h` POWER_RESETREAS]: 0 RESETPIN, 1 DOG, 2 SREQ, 3 LOCKUP,
 16 OFF (wake by GPIO = Function), 17 LPCOMP, 18 DIF, 19 NFC, 20 VBUS (wake by VBUS rising = USB
@@ -118,14 +118,13 @@ only behind the same soft-reset gate as 2a.
 | 105 | 147 | reserved, every byte 0 |
 | 252 | 4 | crc32 of bytes [0, 252) |
 
-Both the host tools and the launcher reject a header whose flags or reserved bytes aren't 0
-(TC-10), so a future flag is never accepted silently by an old reader.
+Both the host tools and the launcher reject a header whose flags or reserved bytes aren't 0, so a future flag is never accepted silently by an old reader.
 
 Sanity checks on the image: word 0 = initial SP inside RAM (`0x20000000 < sp ≤ 0x2003FF00`);
 word 1 = reset handler, Thumb bit set, inside `[load_addr, load_addr+size)`. The image must also
 carry a sealed app tag (§3a) for exactly `image size` bytes.
 
-### 3a. App tag (D-025)
+### 3a. App tag
 
 Every image the launcher boots carries this 16-byte struct at **image offset 0x100**, right after
 the nRF52840's 64-entry vector table (`struct sprl_app_tag`, `sdk/include/sprl/abi.h`):
@@ -134,7 +133,7 @@ the nRF52840's 64-entry vector table (`struct sprl_app_tag`, `sdk/include/sprl/a
 |---|---|---|---|
 | 0 | 0x100 | 4 | magic `"SPRL"` 0x4C525053 |
 | 4 | 0x104 | 2 | abi (=1) |
-| 6 | 0x106 | 2 | size (=16; tells it from the 64-byte handoff/lstate, D-024) |
+| 6 | 0x106 | 2 | size (=16; tells it from the 64-byte handoff/lstate) |
 | 8 | 0x108 | 4 | image_size: bytes of the image (`zephyr.bin`), `0x110 < image_size ≤ 0xCD000` |
 | 12 | 0x10C | 4 | crc32 (IEEE, = `zlib.crc32`/`crc32_ieee`) of image bytes `[0, image_size)` with this field read as 0 |
 
@@ -154,7 +153,7 @@ the nRF52840's 64-entry vector table (`struct sprl_app_tag`, `sdk/include/sprl/a
 
 - The library is the last **64 MiB** of the eMMC user area:
   `lib_start = capacity_bytes - 64 MiB` (capacity comes from EXT_CSD SEC_COUNT × 512).
-  Measured SEC_COUNT is 7,733,248 blocks (3,959,422,976 B), so lib_start = block 7,602,176 [research doc, S5].
+  Measured SEC_COUNT is 7,733,248 blocks (3,959,422,976 B), so lib_start = block 7,602,176 [chattock maintenance425 main.c:134-140].
   Safe from stock albums, sp1-midi, marc-looper, usb-audio and feldd. **Not** safe from chattock
   Tape Looper 4.x (FAT32 to the end of the card); that firmware is unsupported.
 - 32 slots of 1 MiB each. Slot `i` starts at `lib_start + (i+1) MiB`; MiB 0 is reserved.
@@ -186,9 +185,9 @@ struct sprl_lstate {             /* first 64 bytes of the page */
 
 The lstate shares its magic with the §2b handoff block, and the layouts match (64 B, crc at 60),
 so the lstate crc is XORed with `SPRL_LSTATE_CRC_XOR` 0x5A5A5A5A. A block sealed as one type
-never validates as the other (D-024).
+never validates as the other.
 
-Install order (crash-safe, D-013):
+Install order (crash-safe):
 
 1. Read the slot image from the eMMC (every block CRC16-checked) and hash it. It must equal the
    header sha256, and its app tag (§3a) must be valid for exactly the header's image size
@@ -202,27 +201,27 @@ Install order (crash-safe, D-013):
 Already installed (valid lstate, not PENDING, same size and sha, and the flash hashes to it):
 only `selected_slot` is rewritten.
 
-At boot (D-025, replaces D-013's vectors-only rule), on every launcher pass 1:
+At boot, on every launcher pass 1:
 
 - always: a valid app tag at 0x30100 (§3a), i.e. the crc32 of the whole image, and sane vectors
-  inside the tag's image_size. The crc is fed to the WDT every 4 KB (D-014). Cost ≈ 8 cycles/byte
-  at 64 MHz: ~25 ms for 200 KB, ~105 ms for a full 820 KB slot (estimate, D-025).
+  inside the tag's image_size. The crc is fed to the WDT every 4 KB. Cost ≈ 8 cycles/byte
+  at 64 MHz: ~25 ms for 200 KB, ~105 ms for a full 820 KB slot (estimate).
 - valid lstate: also PENDING clear and lstate size == the tag's image_size.
 - no or invalid lstate: the tag is enough (an app flashed another way: bundle, debugger).
-  Leftover stock TE code or garbage at 0x30000 has no tag → menu (FW-15).
+  Leftover stock TE code or garbage at 0x30000 has no tag → menu.
 
 Anything else → menu; a crash-safe install never boots a half image. A power cut before step 2
 leaves the old app; between 2 and 5 the device opens the menu; during 5 it leaves no lstate and
 a verified, tagged image. Flash corrupted later, or a partial page-0 erase that kept the vectors
-plus a lost lstate, fails the crc → menu (the D-013 ceiling, closed).
+plus a lost lstate, fails the crc → menu.
 
-**Adopted** (D-017, D-025): "the app slot holds an image the launcher did not install; trust its
+**Adopted**: "the app slot holds an image the launcher did not install; trust its
 app tag". lstate size = the tag's image_size, `app_sha256` = 0, `selected_slot` = 0xFFFFFFFF,
 `swap_count` kept; then checked like any lstate. Written only by the menu gesture "boot app slot
 as-is" (hold Play, then hold Function 3 s, inside the menu), and only if the slot passes the
 no-lstate boot check (tag + vectors). It fixes a stale lstate (an old record, or PENDING) after a
 bundle flash. An install over an adopted lstate always does the full copy (sha 0 never matches).
-(Before D-025, adopted was size = 0; such a record now fails the size match and needs the
+(Older launchers wrote adopted as size = 0; such a record now fails the size match and needs the
 gesture again.)
 
 ## 6. Installer protocol (USB CDC ACM)
@@ -237,7 +236,7 @@ need not assert DTR. Request/response, one at a time; the device never sends uns
 **Frame:** COBS(packet) followed by one 0x00. Standard COBS (254-byte blocks). An empty
 frame (0x00 alone) is ignored, so a host can send 0x00 to resync.
 
-**Host rules** (D-019): at session start send 0x00 (it ends any partial frame the device
+**Host rules**: at session start send 0x00 (it ends any partial frame the device
 holds: an earlier run that died mid-WRITE, a ModemManager `AT` probe), then **must** read and
 drop input for at least 0.3 s before the first command (`sprl_install.py` `Link.resync` and
 `tools/web/sprl.js` `RESYNC_DRAIN_MS` both use exactly 0.3 s; the device polls its input every
@@ -296,7 +295,7 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   reserved 0, load_addr 0x30000, 8 < size ≤ 0xCD000). The device reads the body back from the
   eMMC, hashes image bytes 0..size-1 (the first 256 from the COMMIT payload) and compares the
   header sha256, and checks the §3a app tag over the same bytes (status 10 if it fails, the
-  launcher's install rule, R3-02); only then it writes block 0 and reads it back. **The header is written last**,
+  launcher's install rule); only then it writes block 0 and reads it back. **The header is written last**,
   so a half-written slot is never valid. A COMMIT that fails after the hash check may still
   have left its (correct) header on the card; the next WRITE invalidates it again.
 - **ERASE**: block 0 ← zeros, read back; fails (status 5) unless the header no longer passes.
@@ -307,14 +306,13 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
 argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed or ≤ 128 MiB),
 7 bad header, 8 sha256 mismatch, 9 slot is empty, 10 no valid app tag (COMMIT: the body has
-no valid §3a app tag for exactly `image_size`, the launcher's install rule; header not written;
-R3-02).
+no valid §3a app tag for exactly `image_size`, the launcher's install rule; header not written).
 
 **Write guard** (`inst_write_ok`, every eMMC write goes through it): only blocks in
 `[lib_start + 1 MiB, lib_start + 33 MiB)` (the 32 slots), so never below `lib_start`, never
 library MiB 0, never past the card capacity; card > 128 MiB. Behind it, the driver refuses
 any write outside the window the installer sets once at init to the same 32 slots
-(`sprl_emmc_set_write_window`, D-020).
+(`sprl_emmc_set_write_window`).
 
 **eMMC writes** (`sdk/lib/sprl/emmc.c`, `CONFIG_SPRL_EMMC_WRITE`, default n): CMD24
 single block, CRC16 sent, CRC status token checked ("010"), busy + CMD13 until TRAN. After a
@@ -336,7 +334,7 @@ Untested on hardware.
 
 A healthy card is far faster; the bounds are for a card that times out every try. The
 installer's main thread feeds the WDT (~5 s): a host that stops reading mid-response ends in
-a WDT reset (launcher menu, D-011), not a hung device.
+a WDT reset (launcher menu), not a hung device.
 
 How often a host reads is informative, not normative: both hosts wait at most 0.2 s per read
 (`sprl_install.py` serial timeout, and its simulator's `select`; `sprl.js` `POLL_MS`). Any interval works as
@@ -348,7 +346,7 @@ the device mid-response) and honours the per-command timeouts above.
 Build any SDK app with `-b native_sim/native/64 -S sp1-sim`. The snippet gives the sp1
 devicetree labels on Zephyr emulators (gpio-emul, adc-emul) plus the `sprl,pwm-sim` LED model,
 and adds the node `sprl,sim-bridge`, which sets `CONFIG_SPRL_SIM`. Code:
-`sdk/lib/sprl/sim/` (host side in `sprl_sim_bottom.c`). Proto version 1 (D-036).
+`sdk/lib/sprl/sim/` (host side in `sprl_sim_bottom.c`). Proto version 1.
 
 **Options** (of `zephyr.exe`, next to native_sim's own `--no-rt`, `--stop_at=<s>`, `-testargs`):
 
@@ -372,8 +370,8 @@ Tests and CI run with `--no-rt` (the default is real-time pacing) and time every
   the soft resets, exit 10 (`sprl_exit()`) and 13 (fault reboot); exits 0, 11 and 12 write
   bytes 0-255 as zeros (power-off loses RAM; after a WDT reset it is not counted on, §2b).
 - `emmc.img`: sparse, 7,733,248 × 512 B (§4 SEC_COUNT, so lib_start = 7,602,176), resized to
-  that if it differs. `sprl/emmc.h` works on it; the write window is enforced as in `emmc.c`
-  (D-020): no window = every write refused, outside it = `-EPERM`, nothing written.
+  that if it differs. `sprl/emmc.h` works on it; the write window is enforced as in `emmc.c`:
+  no window = every write refused, outside it = `-EPERM`, nothing written.
 - `bridge.sock`: the bridge, a Unix stream socket. Path over 100 bytes: the sim refuses to
   start. Removed at exit.
 
@@ -430,14 +428,14 @@ Host harness: `tests/sim/simlib.py` (stdlib); checks: `tests/sim/run.sh`.
 
 ## 8. Crash dump
 
-Debug builds (`CONFIG_SPRL_DEBUG`, D-037) on an arch with coredump support (sp1; not the
+Debug builds (`CONFIG_SPRL_DEBUG`) on an arch with coredump support (sp1; not the
 sim) run Zephyr's coredump on a fatal error (`MEMORY_DUMP_MIN`: registers, the faulting
 thread's struct and stack) through the SDK backend (`DEBUG_COREDUMP_BACKEND_OTHER`,
 `sdk/lib/sprl/debug/dump.c`). It writes a RAM buffer, then calls the weak hook
 `sprl_dump_store(dump, len)` in fatal context, before the safety kit's reboot (§2a FAULT).
 **Storage on sp1: none yet.** The SDK hook only logs the size and tag; the dump storage
-(a flash partition at the top of the app slot, DP-01) needs S2 and is an M1 decision. The
-logging-over-CDC backend is not used: it loses the bytes in fault context (IP-05).
+(a flash partition at the top of the app slot) waits until self-write is verified on hardware. The
+logging-over-CDC backend is not used: it loses the bytes in fault context.
 
 **Dump = header + payload.** Integers little-endian (`struct sprl_dump_hdr`,
 `sdk/include/sprl/debug.h`):
@@ -476,7 +474,7 @@ log stops until the app runs again.
 
 ## 9. Mod file (`.sprlmod`)
 
-A mod is content for `apps/engine`: Lua 5.4 text plus data files (D-040). Mods are **trusted
+A mod is content for `apps/engine`: Lua 5.4 text plus data files. Mods are **trusted
 content**: the engine bounds CPU per tick, memory and the library surface, but the VM runs in
 the same address space as the safety kit (no MPU/userspace isolation yet, a device item), so a
 mod is not "safe by construction". Packer/checker: `tools/sprl_mod.py` (`pack`, `check`,
@@ -513,7 +511,7 @@ mod is not "safe by construction". Packer/checker: `tools/sprl_mod.py` (`pack`, 
   data, visible to the mod as `files[name]` (strings). A mod directory for `pack` is
   `manifest.json` + `main.lua` + data files, flat.
 
-**Storage: sim only** (IP-20). In the sim's `emmc.img` (§7), below the image library (§4):
+**Storage: sim only**. In the sim's `emmc.img` (§7), below the image library (§4):
 `area = lib_start - 16 MiB` (block 7,569,408 with the SP-1 capacity).
 
 | Block | Content |
@@ -525,7 +523,7 @@ mod is not "safe by construction". Packer/checker: `tools/sprl_mod.py` (`pack`, 
 The engine's eMMC write window is `[area, area + 16)`: state and store blocks only. Slots are
 written by host tools (`sprl_mod.py sim-put`). The `.sprl` library (§4) and the installer
 (§6) are unchanged. On the device there is no mod storage yet: an install path (library
-entry kind, installer command, write window, D-entry) is designed with M5. Until then a `sp1`
+entry kind, installer command, write window) is not designed yet. Until then a `sp1`
 build of the engine carries one built-in mod (`mods/examples/button-piano`) in slot 0.
 
 **Engine rules:**
@@ -553,7 +551,7 @@ build of the engine carries one built-in mod (`mods/examples/button-piano`) in s
   budget). Loops inside C library code that run no VM
   instruction (e.g. `table.insert` on a table whose `__len` claims 2^31) end in a WDT reset
   on the device (the engine feeds only from its loop; `CONFIG_SPRL_WDT_TIMER_FEED=n`); on
-  `native_sim` such a loop stops sim time instead (§7 limits, DP-06).
+  `native_sim` such a loop stops sim time instead (§7 limits).
 
 **Mod API (api 1).** Globals: `assert error getmetatable ipairs next pairs rawequal rawlen
 rawget rawset select setmetatable tonumber tostring type _G _VERSION string table math utf8`
@@ -579,9 +577,9 @@ launcher, 3 s Function = power off.
 
 ## 10. Catalog (`catalog.json`)
 
-A list of mods for the library page (`tools/web/catalog/`, D-041). **Mods only** (DP-08): a
+A list of mods for the library page (`tools/web/catalog/`). **Mods only**: a
 native `.sprl` image is full-privilege code, and a hash proves integrity, not intent, so native
-apps are "build from source" until signing exists. There is no install button until M5 (§9,
+apps are "build from source" until signing exists. There is no install button yet (§9,
 storage); the page shows each sha256 so a download can be checked by hand. Checker:
 `tools/sprl_catalog.py` (`check [--root DIR]`, `entry`; `main(argv) -> int`).
 

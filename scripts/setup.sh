@@ -10,7 +10,7 @@ SDK_URL="https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v$SDK_VE
 # Reference library pinned so the JS cross-check (tools/tests) doesn't move with upstream.
 REF_URL=https://github.com/marcabisamra/SP-1-knowledgebase-skill
 REF_REV=a32d36f026ec590c7505d9d889e197e4994495e4
-# --emu: Renode for the full-chip emulator (emu/, D-038). Linux x86_64 portable build.
+# --emu: Renode for the full-chip emulator (emu/). Linux x86_64 portable build.
 RENODE_VERSION=1.17.1
 RENODE_URL=https://github.com/renode/renode/releases/download/v${RENODE_VERSION}/renode-${RENODE_VERSION}.linux-portable.tar.gz
 RENODE_SHA256=ac94177678f0ad8f76f0a95bb1b8ad666b448d9a71545b1a06c80b3a847f8d9c
@@ -52,7 +52,7 @@ if [ "$manifest" != "$(basename "$REPO")" ]; then
   echo "  Use a fresh workspace dir, or remove $TOP/.west if it's stale." >&2
   exit 1
 fi
-sprl config manifest.file sprl.yaml   # also migrates a workspace made before D-034
+sprl config manifest.file sprl.yaml   # also migrates a workspace made with the old manifest name
 sprl update --narrow -o=--depth=1
 uv pip install -q -r zephyr/scripts/requirements-base.txt
 sprl zephyr-export

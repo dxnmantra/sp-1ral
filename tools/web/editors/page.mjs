@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Browser glue shared by the editor pages: an 8-LED face, the optional live link to a
-// running sim (`sprl run`: GET /events, POST /input, docs/CONTRACTS.md §7, D-039) and file
+// running sim (`sprl run`: GET /events, POST /input, docs/CONTRACTS.md §7) and file
 // download/open. LED logic comes from ../preview/preview.js (window.PREVIEW), loaded first.
 const P = globalThis.PREVIEW;
 const NS = "http://www.w3.org/2000/svg";

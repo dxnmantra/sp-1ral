@@ -1,6 +1,6 @@
 /*
  * sp-1ral engine: runs a mod (Lua 5.4 text + data, docs/CONTRACTS.md §9) inside the safety
- * kit. Mods are trusted content (lmod.c says why). Storage is sim-only (IP-20): on sp1 the
+ * kit. Mods are trusted content (lmod.c says why). Storage is sim-only: on sp1 the
  * engine finds no mods and shows an empty menu.
  *
  * Loop, every 10 ms: input events, due timers, LED fades, store flush, WDT feed. The kit's
@@ -33,7 +33,7 @@ LOG_MODULE_REGISTER(engine, LOG_LEVEL_INF);
 
 #define TICK_MS        10
 #define FEED_MS        1000 /* TE bootloader WDT ~5 s (docs/SAFETY.md) */
-#define STORE_FLUSH_MS 1000 /* store write-rate cap (DP-13) */
+#define STORE_FLUSH_MS 1000 /* store write-rate cap */
 #define MOD_SLOTS      15
 #define NONE           0xFF
 #define MENU_DUTY      0.25f
@@ -86,7 +86,7 @@ static void leds_tick(void)
 
 /* The kit's Track1+Track4 exit gesture writes every LED itself (the ack, and all off when
  * the exit is cancelled), behind this cache. Once every Track key is up after that combo,
- * rewrite them all (W2-15).
+ * rewrite them all.
  */
 static void leds_resync_after_combo(uint8_t key, bool down)
 {
@@ -387,7 +387,7 @@ static void clean_end(void)
 	IO_UNLOCK();
 }
 
-#else  /* no storage (sp1, IP-20): one built-in mod in slot 0, no store, no autostart */
+#else  /* no storage (sp1): one built-in mod in slot 0, no store, no autostart */
 static const uint8_t builtin[] = {
 #include "builtin_mod.inc"
 };

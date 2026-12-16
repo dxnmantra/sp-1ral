@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Virtual SP-1 host side: preview server and recorded traces (docs/CONTRACTS.md §7, D-039).
+"""Virtual SP-1 host side: preview server and recorded traces (docs/CONTRACTS.md §7).
 
   sprl_sim.py serve EXE [--sim-dir D] [--http-port N] [--headless] [--no-rt]
   sprl_sim.py record EXE -o T.sprltrace [--inputs IN.jsonl] [--ms N] [--app NAME]
@@ -33,8 +33,8 @@ WEB = os.path.join(HERE, "web")
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tests", "sim"))
 from simlib import Sim  # noqa: E402
 
-TICK_MS = 10        # native_sim kernel tick; replay time tolerance (IP-24)
-DUTY_TOL = 0.02     # replay duty tolerance (IP-24)
+TICK_MS = 10        # native_sim kernel tick; replay time tolerance
+DUTY_TOL = 0.02     # replay duty tolerance
 MAX_INPUTS = 32     # the bridge holds at most 32 waiting lines (§7)
 SERVED = ("preview", "editors", "catalog", "device")   # the only tools/web dirs served; nothing else, no listings
 KEYS = ("track_1", "track_2", "track_3", "track_4", "play", "rwd", "fwd", "vol_down", "vol_up", "fn")

@@ -3,7 +3,7 @@
 A mod is Lua text plus data files that run inside `apps/engine` (docs/CONTRACTS.md §9,
 docs/MOD-API.md). This tutorial designs an LED animation in the browser editor, packs it into
 a `.sprlmod` and runs it in the engine on the virtual SP-1. Mods run on the sim only for now;
-device install comes with M5. `docs/tutorials/check.sh` runs every `sh` block below verbatim
+device install comes later. `docs/tutorials/check.sh` runs every `sh` block below verbatim
 and writes every file block, in CI.
 
 Work in the workspace root (see docs/tutorials/first-app.md).

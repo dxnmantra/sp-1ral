@@ -41,7 +41,7 @@ FW_CHUNK_SIZE = 240        # P:9
 FLASH_START = 0x20000      # P:10  (also C §1: TE bootloader ends here; never write below)
 FLASH_END = 0xFF000        # P:11  (JS size limit = FLASH_END - FLASH_START, F:23)
 FIRST_PAGE = 0x20          # P:12
-# Stricter than the JS: stop at the app-settings page (C §1, 0xFD000; 0xFF000 is reserved, D-007).
+# Stricter than the JS: stop at the app-settings page (C §1, 0xFD000; 0xFF000 is reserved).
 MAX_IMAGE = 0xFD000 - FLASH_START
 
 PKT_MAGIC = 0x51           # P:124 body = [0x51, seq, cmd, plen, ...payload], then crc8 (P:125-126)
@@ -59,7 +59,7 @@ CMD_REBOOT = 0x50          # F:199 'P'
 # Deliberately STRICTER than the JS: join("") also matches [1,0,5,10], [10,5,1,0], [1,0,51,0].
 # Those are artefacts of string-joining, not documented states; we match only the exact
 # 5 raw bytes. If the device ever reports one of them, the JS would send 0x51 and we go
-# straight to format. Known divergence from the line-by-line port (review TC-12).
+# straight to format. Known divergence from the line-by-line port.
 STATE_UPLOAD_MODE = bytes([1, 0, 5, 1, 0])
 
 USB_VID, USB_PID = 0x2367, 0x1701   # R15:13-14 (empirical; the JS uses requestPort() unfiltered)

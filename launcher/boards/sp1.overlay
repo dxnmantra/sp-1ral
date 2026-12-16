@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * Launcher: link into launcher_partition (0x20000-0x30000, CONTRACTS §1, D-001).
+ * Launcher: link into launcher_partition (0x20000-0x30000, CONTRACTS §1).
  * Unused peripherals off to keep the image small; the app re-inits what it needs.
  */
 / {
@@ -9,7 +9,7 @@
 	};
 };
 
-/* Menu paging (D-022): rocker FF/RW = INPUT_KEY_FASTFORWARD / INPUT_KEY_BACK on the AIN1
+/* Menu paging: rocker FF/RW = INPUT_KEY_FASTFORWARD / INPUT_KEY_BACK on the AIN1
  * ladder, 1064-1321 / 355-441 mV [sdk/boards/teenageengineering/sp1/sp1.dts
  * adc_keys_transport, from sp1-midi stem_player.dts; sp1-midi enables it the same way in
  * its app.overlay]. Board default stays disabled; only the launcher needs it.

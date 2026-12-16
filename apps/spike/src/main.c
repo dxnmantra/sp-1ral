@@ -1,6 +1,6 @@
 /*
- * sp-1ral spike: day-1 probes for a real SP-1 (docs/research/2026-12-14-prior-evidence.md
- * "Sharpened on-device tests"; DESIGN S1-S4, D-004, D-012). Shell over USB CDC ACM
+ * sp-1ral spike: day-1 probes for a real SP-1 (the questions in
+ * apps/spike/LOG-TEMPLATE.md "Conclusions"). Shell over USB CDC ACM
  * (1209:0005). Board sp1 + -S sp1-standalone: linked at 0x20000, started by the TE bootloader.
  *
  *   spike all         every read-only probe in one block (alias: report)
@@ -18,7 +18,7 @@
  *   spike adc         live ladders for 10 s
  *
  * Never writes: flash outside this image (so never below 0x20000, never 0xFF000), GPREGRET,
- * UICR, the eMMC (CONFIG_SPRL_EMMC_WRITE=n: no write path is linked, D-020).
+ * UICR, the eMMC (CONFIG_SPRL_EMMC_WRITE=n: no write path is linked).
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -47,7 +47,7 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_INIT_ARCH_HW_AT_BOOT));
 
 /* GPREGRET2 codes, spike only: 0xC0-0xC3 collide with nothing in CONTRACTS §2a (0x00,
  * 0x5A-0x5D, 0x80-0x9F) nor the other firmwares' 0x3F 0x41 0x49 0x4D 0x53 0x6D 0xA4-0xAA
- * 0xB0-0xB5 [research doc S3 + Addendum]. Cleared at boot (only these) after T0 read them.
+ * 0xB0-0xB5 (CONTRACTS §2a). Cleared at boot (only these) after T0 read them.
  */
 #define GPR2_FILLED 0xC0 /* ramfill done, no spike reset command yet */
 #define GPR2_SREQ   0xC1 /* spike reboot */
@@ -114,7 +114,7 @@ static bool t0_ok;
 /* ---------------- T6: boot timing (runs at EARLY init) ---------------- */
 
 #define T6_MS  500
-#define T6_TOL 15 /* raw counts: research doc T3 "stable code (±15 raw)" */
+#define T6_TOL 15 /* raw counts: a stable code stays within ±15 raw */
 static int16_t t6_tr[T6_MS], t6_vo[T6_MS];
 static uint8_t t6_fn[T6_MS];
 
@@ -199,7 +199,7 @@ static int early(void)
 {
 	t0_ok = t0_raw.magic == T0_MAGIC;
 	t0_raw.magic = 0; /* a later boot without the hook can't pass off stale values */
-	/* R3-04: only a validated T0 copy; without it t0_raw is stale/random SRAM */
+	/* Only a validated T0 copy; without it t0_raw is stale/random SRAM */
 	if (t0_ok && T0(R_GPREGRET2) >= GPR2_FILLED && T0(R_GPREGRET2) <= GPR2_OFF) {
 		NRF_POWER->GPREGRET2 = 0; /* only our own codes */
 	}
@@ -259,8 +259,8 @@ static int cmd_t0(const struct shell *sh, size_t argc, char **argv)
 		}
 		shell_print(sh, "T0%s", line);
 	}
-	/* D-004 [MDK CLOCK_LFCLKSTAT_*, CLOCK_LFCLKSRC_SRC_*, CLOCK_HFCLKSTAT_*] */
-	shell_print(sh, "D-004 LFCLK %s src=%s (LFCLKSRC=%s, SRCCOPY=%s) | HFCLK %s src=%s",
+	/* LF clock [MDK CLOCK_LFCLKSTAT_*, CLOCK_LFCLKSRC_SRC_*, CLOCK_HFCLKSTAT_*] */
+	shell_print(sh, "LFCLK %s src=%s (LFCLKSRC=%s, SRCCOPY=%s) | HFCLK %s src=%s",
 		    (T0(R_LFCLKSTAT) & CLOCK_LFCLKSTAT_STATE_Msk) ? "RUNNING" : "stopped",
 		    lfsrc[T0(R_LFCLKSTAT) & CLOCK_LFCLKSTAT_SRC_Msk],
 		    lfsrc[T0(R_LFCLKSRC) & CLOCK_LFCLKSRC_SRC_Msk],
@@ -273,13 +273,13 @@ static int cmd_t0(const struct shell *sh, size_t argc, char **argv)
 		    (uint32_t)((uint64_t)T0(R_WDT_CRV) * 1000 / 32768), T0(R_WDT_RREN),
 		    T0(R_WDT_CONFIG), (T0(R_P1_DIR) >> 10) & 1, (T0(R_P1_OUT) >> 10) & 1);
 	print_rr(sh, "T8 ", rr);
-	/* D-012 [MDK POWER_RESETREAS_*: OFF = GPIO wake, VBUS = VBUS rising, DIF = debug] */
+	/* VBUS wake [MDK POWER_RESETREAS_*: OFF = GPIO wake, VBUS = VBUS rising, DIF = debug] */
 	shell_print(sh, "T8 VBUS=%u OFF=%u DIF=%u SREQ=%u DOG=%u -> %s",
 		    !!(rr & POWER_RESETREAS_VBUS_Msk), !!(rr & POWER_RESETREAS_OFF_Msk),
 		    !!(rr & POWER_RESETREAS_DIF_Msk), !!(rr & POWER_RESETREAS_SREQ_Msk),
 		    !!(rr & POWER_RESETREAS_DOG_Msk),
 		    (rr & POWER_RESETREAS_VBUS_Msk) && !(rr & POWER_RESETREAS_OFF_Msk)
-			    ? "USB-plug wake: D-012 charge-standby gate WOULD fire"
+			    ? "USB-plug wake: launcher charge-standby gate WOULD fire"
 		    : (rr & POWER_RESETREAS_OFF_Msk) ? "GPIO (Function) wake from SYSTEM_OFF"
 		    : rr ? "reset, not a SYSTEM_OFF wake"
 			 : "0: power-on reset, or something cleared it (bootloader?)");
@@ -303,7 +303,7 @@ static const volatile struct mark_page first_page
 	__aligned(PAGE) __used __attribute__((section(".spike_first_page"))) = {.magic = MAGIC_ORIG};
 /* Middle of the image: .rodata. */
 static const volatile struct mark_page mid_page __aligned(PAGE) = {.magic = MAGIC_ORIG};
-/* Image tail (R3-03): a whole marker page placed after the .data load image, the last
+/* Image tail: a whole marker page placed after the .data load image, the last
  * thing in ROM before Zephyr's 4-byte .last_section (src/last_page.ld, SECTIONS). No code,
  * no .data initializers, no tables share it, so a cut erase only loses the marker.
  */
@@ -356,7 +356,7 @@ static int patch_word(uintptr_t addr, uint32_t val)
 		return -EPERM;
 	}
 	/* Only the three marker pages: each is a whole page-aligned struct, so nothing else
-	 * (code, .data initializers, tables) lives on a page we erase (R3-03).
+	 * (code, .data initializers, tables) lives on a page we erase.
 	 */
 	if (page != (uintptr_t)&first_page && page != (uintptr_t)&mid_page &&
 	    page != (uintptr_t)&last_page) {
@@ -414,7 +414,7 @@ static int cmd_selfwrite(const struct shell *sh, size_t argc, char **argv)
  * block, outside sram0 on board sp1, so it is filled too.
  */
 #define RAM_TOP 0x20040000U
-#define RAM_PAT 0xA5A5A5A5U /* word at a = a ^ RAM_PAT [research doc T2] */
+#define RAM_PAT 0xA5A5A5A5U /* word at a = a ^ RAM_PAT */
 #define HANDOFF 0x2003FF00U
 
 /* Everything Zephyr uses (data, bss, noinit: every thread stack, the ISR stack, the
@@ -605,7 +605,7 @@ static int cmd_ff000(const struct shell *sh, size_t argc, char **argv)
 {
 	bool full = argc > 1 && !strcmp(argv[1], "full");
 
-	page_summary(sh, 0xFF000, full); /* bootloader settings? (D-007) read only */
+	page_summary(sh, 0xFF000, full); /* bootloader settings? read only */
 	page_summary(sh, 0xFE000, false); /* launcher lstate page on an sp-1ral unit */
 	return 0;
 }
@@ -695,7 +695,7 @@ static int cmd_boottiming(const struct shell *sh, size_t argc, char **argv)
 
 /* ---------------- T7: eMMC (read only) ---------------- */
 
-#define EMMC_SEC_COUNT 7733248U /* research doc S5 (chattock maintenance425 main.c:134-140) */
+#define EMMC_SEC_COUNT 7733248U /* chattock maintenance425 main.c:134-140 */
 
 static int cmd_emmc(const struct shell *sh, size_t argc, char **argv)
 {
@@ -773,7 +773,7 @@ static int cmd_all(const struct shell *sh, size_t argc, char **argv)
 }
 
 SHELL_STATIC_SUBCMD_SET_CREATE(spike_cmds,
-	SHELL_CMD(all, NULL, "every read-only probe (paste into HARDWARE-LOG)", cmd_all),
+	SHELL_CMD(all, NULL, "every read-only probe (paste into your log)", cmd_all),
 	SHELL_CMD(report, NULL, "= all", cmd_all),
 	SHELL_CMD(t0, NULL, "T0/T8: reset-vector registers", cmd_t0),
 	SHELL_CMD(selfwrite, NULL, "T1: marker into 3 own-image pages (writes own flash)",

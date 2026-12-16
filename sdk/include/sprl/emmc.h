@@ -3,7 +3,7 @@
  * single-block CMD17 read / CMD24 write. Used by the launcher (read) and the installer
  * (read + write). Apps must never write the image library (CONTRACTS §4).
  *
- * Every wait is wall-clock bounded and feeds the WDT (D-014). Not thread-safe: one caller.
+ * Every wait is wall-clock bounded and feeds the WDT. Not thread-safe: one caller.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -19,8 +19,8 @@ extern "C" {
 
 #define SPRL_EMMC_BLOCK 512u
 
-/* Worst case of sprl_emmc_write per block, all tries and the CMD13 recovery included
- * (D-019). A bound, not a spec number. Host timeouts derive from it (CONTRACTS §6).
+/* Worst case of sprl_emmc_write per block, all tries and the CMD13 recovery included.
+ * A bound, not a spec number. Host timeouts derive from it (CONTRACTS §6).
  */
 #define SPRL_EMMC_WRITE_BLOCK_MAX_MS 1500u
 /* Worst case of sprl_emmc_read per block: 3 tries x (10 ms response + 250 ms data start). */
@@ -31,7 +31,7 @@ int sprl_emmc_init(uint32_t *blocks);
 /* Read n blocks starting at block lba. Every block CRC16-checked, 3 tries. 0 or -errno. */
 int sprl_emmc_read(uint32_t lba, uint8_t *buf, uint32_t n);
 
-/* Write path: only with CONFIG_SPRL_EMMC_WRITE (default n, D-020). Without it these
+/* Write path: only with CONFIG_SPRL_EMMC_WRITE (default n). Without it these
  * are not built, so a call is a link error.
  *
  * sprl_emmc_set_write_window: the only blocks sprl_emmc_write will ever touch,

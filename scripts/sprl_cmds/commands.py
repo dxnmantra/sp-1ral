@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""sprl extension commands (docs/SDK-PLAN.md P3, D-039). Declared in scripts/sprl-commands.yml.
+"""sprl extension commands. Declared in scripts/sprl-commands.yml.
 
 Thin wrappers: the host logic lives in tools/ (sprl_sim.py, sprl_pack.py, sprl_install.py,
 sprl_debug.py, sprl_mod.py) so it is testable without the workspace tool. Nothing here
@@ -179,8 +179,8 @@ DESKTOP = os.path.join(TOOLS, "desktop")
 
 
 class Studio(_Cmd):
-    """Open tools/web (device, editors, catalog, preview) in the desktop shell, tools/desktop
-    (D-045): Web Serial without a browser. Needs node and a one-time
+    """Open tools/web (device, editors, catalog, preview) in the desktop shell, tools/desktop:
+    Web Serial without a browser. Needs node and a one-time
     `npm install` in tools/desktop; prints how if it is missing.
     """
     NAME, HELP = "studio", "open the desktop shell (device page, editors, catalog)"

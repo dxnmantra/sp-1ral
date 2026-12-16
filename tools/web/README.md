@@ -37,7 +37,7 @@ Not Firefox, not Safari, not mobile browsers; the page says so. Use `tools/sprl_
 - `sprl.js`: protocol (COBS, crc32, seq matching, resync, per-command timeouts) and `.sprl`
   checks. No DOM; `require("./sprl.js")` from node.
 - `app.js`: the UI. `index.html`: the page.
-- `device/`: the device page (`sprl web` → http://127.0.0.1:8766/device/, D-044): flash through
+- `device/`: the device page (`sprl web` → http://127.0.0.1:8766/device/): flash through
   the TE bootloader (`flash.mjs`, a port of `tools/te_flash.py`) and the spike's day-1 runner
   (`spike.mjs`); `page.mjs` is the glue. ES modules, so it needs a server, not `file://`.
 - `test/run.mjs`: `node tools/web/test/run.mjs` (node built-ins only; needs `cc`, the workspace

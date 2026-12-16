@@ -155,7 +155,7 @@ class Link:
 
 def open_sim(state=None):
     """The installer core on the host (tests/host.c). Returns (Link, close)."""
-    priv = tempfile.mkdtemp(prefix="sprl_sim_")   # 0700, unpredictable (review R2-12)
+    priv = tempfile.mkdtemp(prefix="sprl_sim_")   # 0700, unpredictable
     try:
         exe = subprocess.run(["sh", HARNESS_BUILD, "--host", priv], check=True,
                              capture_output=True, text=True).stdout.strip()

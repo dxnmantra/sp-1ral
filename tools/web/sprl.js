@@ -283,7 +283,7 @@
     if (f.abi !== ABI) throw new SprlError(`abi ${f.abi}; this tool knows abi ${ABI}`);
     if (f.header_size !== HEADER_SIZE) throw new SprlError(`header size ${f.header_size}; expected ${HEADER_SIZE}`);
     if (f.load_addr !== APP_ADDR) throw new SprlError(`load_addr ${h32(f.load_addr)}; the launcher only loads ${h32(APP_ADDR)}`);
-    // Strict (CONTRACTS §3, TC-10): flags 0 and reserved [105, 252) all zero.
+    // Strict (CONTRACTS §3): flags 0 and reserved [105, 252) all zero.
     if (f.flags !== 0 || blob.subarray(FIXED_END, CRC_OFF).some((x) => x)) throw new SprlError("flags/reserved bytes are not zero");
     const img = blob.subarray(HEADER_SIZE);
     if (img.length !== f.size) throw new SprlError(`header says ${f.size} image bytes, file has ${img.length}`);

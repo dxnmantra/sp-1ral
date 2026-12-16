@@ -1,7 +1,7 @@
-# emu: Renode gate spike (WP3, D-038)
+# emu: Renode gate spike
 
 Runs the real launcher image (linked at 0x20000) on Renode's stock nRF52840 model, behind a
-2-word vector stub at 0x0, with GDB. Headless only. Results: `docs/research/2026-12-15-renode-spike.md`.
+2-word vector stub at 0x0, with GDB. Headless only.
 
 | File | What |
 |---|---|

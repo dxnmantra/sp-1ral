@@ -108,7 +108,7 @@ def _patch_elf(elf: bytes, addr: int, data: bytes) -> bytes:
     raise SprlError(f"no PT_LOAD segment holds {addr:#x}")
 
 
-# Zephyr outputs that carry the image but that seal_build doesn't patch (R3-06): built
+# Zephyr outputs that carry the image but that seal_build doesn't patch: built
 # before the seal, they'd stay unsealed (the launcher refuses an untagged app).
 UNSEALED_OUTPUTS = ("EFI", "EXE", "MOT", "S19", "STRIPPED", "UF2", "VERILOG")
 
@@ -167,7 +167,7 @@ def check_vectors(img: bytes, load_addr: int, max_size: int = APP_SIZE_MAX) -> N
 def link_addr(bin_path: str, override=None) -> int:
     """Link address of a Zephyr zephyr.bin: CONFIG_FLASH_BASE_ADDRESS + CONFIG_FLASH_LOAD_OFFSET
     from the zephyr/.config beside it. The vectors can't tell 0x20000 from 0x30000 once an
-    image is > 64 KB (review TC-01), so no guessing: no .config and no override -> refuse."""
+    image is > 64 KB, so no guessing: no .config and no override -> refuse."""
     cfg, found = os.path.join(os.path.dirname(os.path.abspath(bin_path)), ".config"), None
     if os.path.isfile(cfg):
         kv = {}
@@ -232,7 +232,7 @@ def parse(blob: bytes) -> dict:
         raise SprlError(f"header size {hsize}; expected {HEADER_SIZE}")
     if load_addr != APP_ADDR:   # launcher lk_header_ok rejects anything else
         raise SprlError(f"load_addr {load_addr:#x}; the launcher only loads {APP_ADDR:#x}")
-    # Strict rule (manager decision on review TC-10; the launcher enforces the same):
+    # Strict rule (the launcher enforces the same):
     # flags == 0 and reserved [105, 252) all zero, else reject. New fields need an abi bump.
     if flags != 0 or any(blob[_HDR.size:CRC_OFF]):
         raise SprlError("flags/reserved bytes are not zero")

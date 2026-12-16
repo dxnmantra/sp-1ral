@@ -19,7 +19,7 @@ tools/sprl_pack.py inspect app.sprl
 tools/sprl_pack.py seal build/app/zephyr/zephyr.bin   # sprl build already ran this
 ```
 
-**App tag (CONTRACTS §3a, D-025).** Every SDK build links a 16-byte tag at image offset 0x100;
+**App tag (CONTRACTS §3a).** Every SDK build links a 16-byte tag at image offset 0x100;
 the SDK's post-build step runs `seal`, which writes the image size + crc32 into `zephyr.bin`
 and the `zephyr.hex`/`zephyr.elf` beside it. `pack` and `sprl_bundle.py` seal again (no-op on a
 sealed image) and refuse an image without a tag (not built with the sp-1ral SDK); `inspect`

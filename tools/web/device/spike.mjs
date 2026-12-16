@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Spike day-1 runner data: the steps of apps/spike/README.md "Day-1 procedure" 2-8 and the
-// docs/HARDWARE-LOG.md entry they fill. No DOM. Tested by tools/web/test/run.mjs (every command
+// hardware log entry they fill (apps/spike/LOG-TEMPLATE.md). No DOM. Tested by tools/web/test/run.mjs (every command
 // is registered in apps/spike/src; every section matches the log template).
 
 export const USB = { usbVendorId: 0x1209, usbProductId: 0x0005 }; // apps/spike/prj.conf
@@ -12,7 +12,7 @@ export function isPort(port, usb) {
   return i.usbVendorId === usb.usbVendorId && i.usbProductId === usb.usbProductId;
 }
 
-// HARDWARE-LOG.md template lines, in order; `parts` = the captures under each line.
+// LOG-TEMPLATE.md lines, in order; `parts` = the captures under each line.
 export const SECTIONS = [
   ["first boot (`spike all`)", ["first boot"]],
   ["T4 after flash 1 (`spike ff000 full`)", ["T4 after flash 1"]],
@@ -27,8 +27,8 @@ export const SECTIONS = [
 ];
 
 export const CONCLUSIONS = `Conclusions:
-D-004 LF source left running = ?        (first boot, \`D-004 LFCLK\` line)
-D-012 VBUS wake shows VBUS, not OFF = ? (T8)
+LF source left running = ?        (first boot, \`LFCLK\` line)
+VBUS wake shows VBUS, not OFF = ? (T8)
 S1 bootloader runs a changed image = ?  S2 self-write works = ?
 S3 GPREGRET2 survives soft/WDT/OFF = ?/?/?   RAM survives = ?/?/? (handoff block ?/?/?)
 S4 ladder settle ms = ?   Fn+Play readable within 150 ms = ?
@@ -46,7 +46,7 @@ export const STEPS = [
       "Connect, then run this before anything else (it is the only boot right after the bootloader's post-flash reset)." },
     { part: "T4 after flash 1", cmds: ["spike ff000 full"] },
   ] },
-  { n: 3, title: "T8 / D-012: wake source", actions: [
+  { n: 3, title: "T8: wake source", actions: [
     off("T8 VBUS wake", "After `spike off`: unplug USB, wait 5 s, plug USB back in, then Reconnect."),
     { part: "T8 VBUS wake", cmds: ["spike t0"], say: "Expect VBUS." },
     off("T8 Function wake", "After `spike off`: unplug USB, press Function, plug USB in, then Reconnect."),
@@ -95,7 +95,7 @@ export const atPrompt = (text) => clean(text).trimEnd().endsWith(PROMPT.trimEnd(
 
 const fence = (s) => "```\n" + (s.trim() || "(empty)") + "\n```";
 
-/** The HARDWARE-LOG.md entry. meta: {date, unit, sha, via, stock, result}; captures: {part: text}. */
+/** The hardware log entry (apps/spike/LOG-TEMPLATE.md). meta: {date, unit, sha, via, stock, result}; captures: {part: text}. */
 export function logEntry(meta, captures) {
   const out = [
     `### ${meta.date || "YYYY-MM-DD"} · ${meta.unit || "U1"} · spike @ ${meta.sha || "?"}`,

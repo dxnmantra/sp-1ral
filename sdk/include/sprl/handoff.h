@@ -28,7 +28,7 @@ bool sprl_handoff_read(struct sprl_handoff *out);
 /* Set magic/abi/size, fix the crc, copy into RAM. */
 void sprl_handoff_write(struct sprl_handoff *in);
 
-/* GPREGRET2: primary request channel (D-006). GPREGRET is never touched (D-003). */
+/* GPREGRET2: primary request channel. GPREGRET is never touched. */
 uint8_t sprl_gpregret2_get(void);
 void sprl_gpregret2_set(uint8_t val);
 

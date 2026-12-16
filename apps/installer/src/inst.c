@@ -128,7 +128,7 @@ static int slot_header(struct inst *st, uint32_t slot)
 }
 
 /* Block 0 <- zeros, then read back: the command fails unless the header no longer
- * passes, so a dropped write never leaves the old header valid (review R2-05).
+ * passes, so a dropped write never leaves the old header valid.
  */
 static int invalidate(struct inst *st, uint32_t slot)
 {
@@ -198,7 +198,7 @@ static int cmd_write(struct inst *st, uint32_t slot, const uint8_t *a, size_t n)
 }
 
 /* a + 4 = the slot's block 0: the 256-byte header + image bytes 0..255. Header checked,
- * the body read back from the eMMC, hashed and its app tag checked (D-025, the same
+ * the body read back from the eMMC, hashed and its app tag checked (the same
  * lk_tag_chk the launcher's install uses), and only then block 0 written (and read
  * back): the header goes LAST.
  */
@@ -233,11 +233,11 @@ static int cmd_commit(struct inst *st, uint32_t slot, const uint8_t *a)
 	if (memcmp(got, hdr.sha256, sizeof(got)) != 0) {
 		return INST_E_SHA;
 	}
-	if (!lk_tag_chk_ok(&tc, size)) { /* R3-02: the launcher's install/boot rule (D-025) */
+	if (!lk_tag_chk_ok(&tc, size)) { /* the launcher's install/boot rule */
 		return INST_E_TAG;
 	}
 	/* From here on the header may be on the card whatever the result (a write that
-	 * lands but reports an error), so the next WRITE must invalidate again (R2-01).
+	 * lands but reports an error), so the next WRITE must invalidate again.
 	 */
 	st->open_slot = -1;
 	err = put(st, lba, b0, 1);

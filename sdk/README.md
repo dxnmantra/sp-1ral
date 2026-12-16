@@ -2,20 +2,20 @@
 
 A Zephyr module (`zephyr/module.yml` at the repo root) that every sp-1ral app builds
 against. sprl finds it because sp-1ral is the manifest repo, so apps need no
-`BOARD_ROOT`/`DTS_ROOT` lines. Compile-time only (D-002): the only run-time interface is
+`BOARD_ROOT`/`DTS_ROOT` lines. Compile-time only: the only run-time interface is
 the handoff block and `sprl_exit()`.
 
 ## What's in it
 
 | Path | What |
 |---|---|
-| `boards/teenageengineering/sp1/` | Board `sp1` (HWMv2), from sp1-midi `stem_player`. Changes: `&lfclk { k32src = "synth"; }` (D-004), CONTRACTS §1 partitions (app at 0x30000), `sram0` = 0x3FF00 (handoff block kept free), USB CDC-ACM console, `buttons` + `function_longpress` + `adc_keys_track` enabled for the safety kit. |
+| `boards/teenageengineering/sp1/` | Board `sp1` (HWMv2), from sp1-midi `stem_player`. Changes: `&lfclk { k32src = "synth"; }`, CONTRACTS §1 partitions (app at 0x30000), `sram0` = 0x3FF00 (handoff block kept free), USB CDC-ACM console, `buttons` + `function_longpress` + `adc_keys_track` enabled for the safety kit. |
 | `boards/.../sp1/dts/bindings/` | cs42l42, tas2505, bq24232, stem-emmc bindings. They live in the board dir so they load only for `-b sp1` (see below). |
 | `dts/bindings/vendor-prefixes.txt` | `teenageengineering` |
 | `snippets/sp1-standalone/` | Relinks any app at 0x20000 using 0x20000-0xFD000. **Bypasses the launcher.** |
 | `drivers/` | CS42L42, TAS2505 codecs and BQ24232 charger from sp1-midi, ported to Zephyr 4.5. Built when `CONFIG_AUDIO_CODEC` / `CONFIG_CHARGER` are on. |
 | `include/sprl/abi.h` | CONTRACTS §1 constants, §3 image header, §3a app tag, §5 lstate, with `BUILD_ASSERT`s. |
-| `lib/sprl/tag.c`, `tag.ld` | CONTRACTS §3a app tag at image offset 0x100, linked into every `CONFIG_SPRL` build and sealed post-build by `tools/sprl_pack.py seal` (D-025). The launcher boots only tagged, sealed images. |
+| `lib/sprl/tag.c`, `tag.ld` | CONTRACTS §3a app tag at image offset 0x100, linked into every `CONFIG_SPRL` build and sealed post-build by `tools/sprl_pack.py seal`. The launcher boots only tagged, sealed images. |
 | `include/sprl/handoff.h`, `lib/sprl/handoff.c` | CONTRACTS §2 handoff block at 0x2003FF00 + `sprl_exit()`. |
 | `include/sprl/sprl.h`, `lib/sprl/safety.c` | Safety kit. |
 
@@ -50,9 +50,9 @@ See `apps/template/` for a full app.
   - `CONFIG_SPRL_WDT_TIMER_FEED` (default y): feed every 1 s from a `k_timer`. That runs
     in ISR context, so a hung thread is fed forever. Set it to n to feed from your own
     thread(s) with `sprl_wdt_feed()` at least every ~4 s: a hung thread then resets the
-    device, and so does a missed feed in a long blocking call. The launcher uses n (D-014).
+    device, and so does a missed feed in a long blocking call. The launcher uses n.
   - `k_sys_fatal_error_handler`: GPREGRET2 = FAULT (0x5D), cold reboot. The launcher then
-    opens its menu instead of relaunching the app (D-011).
+    opens its menu instead of relaunching the app.
   - `CONFIG_SPRL_POWER_KEY` (default y): `INPUT_KEY_POWER` (Function held 3 s,
     `function_longpress`) -> `sprl_poweroff()`.
   - `CONFIG_SPRL_EXIT_GESTURE` (default y): Track1+Track4 (exactly those two) held
@@ -64,9 +64,9 @@ See `apps/template/` for a full app.
       `sprl_emmc_set_write_window()`; without it a write call is a link error. Every write
       outside the window (set once at init; none set = all refused) returns -EPERM. Only the
       installer sets it (window = the 32 library slots). Apps must not write the image
-      library (CONTRACTS §4, D-020).
+      library (CONTRACTS §4).
 - `sprl_exit()` always writes 0x5A (OPEN_MENU) to GPREGRET2, the primary handoff
-  channel (D-006); the RAM block is best effort. GPREGRET itself is never written.
+  channel; the RAM block is best effort. GPREGRET itself is never written.
 - `sprl_wdt_feed()`: feed every enabled WDT reload register now.
 - Weak hooks `sprl_on_exit()` / `sprl_on_poweroff()`: define them to run code just
   before the reboot / SYSTEM_OFF (e.g. MIDI note-offs). The timer keeps feeding the WDT for
@@ -74,7 +74,7 @@ See `apps/template/` for a full app.
   reset, so exit/poweroff can't be blocked for good. Keep them short. They run on the
   kit's own end thread (stack `CONFIG_SPRL_HOOK_STACK_SIZE`, default 1024), never on the
   system workqueue or in an ISR, so they may sleep and use drivers that finish on the
-  system workqueue (USB MIDI TX); `sprl/sprl.h` has the full contract (D-029).
+  system workqueue (USB MIDI TX); `sprl/sprl.h` has the full contract.
   `sprl_exit()`/`sprl_poweroff()` hand over to that thread and park the caller; don't
   call them from an ISR.
 
@@ -104,4 +104,4 @@ Flashing anything through the TE bootloader **wipes the stock TE firmware for go
 Historical: `apps/spike` once built for sp1-midi's board `stem_player`, with sp1-midi as a
 module, and Zephyr refuses two bindings with the same `compatible`. Zephyr adds `BOARD_DIR` to
 `DTS_ROOT`, so bindings under the board load only for `-b sp1`. sp1-midi is out of the
-manifest now (D-027), so they could move to `sdk/dts/bindings/`; nothing requires it.
+manifest now, so they could move to `sdk/dts/bindings/`; nothing requires it.

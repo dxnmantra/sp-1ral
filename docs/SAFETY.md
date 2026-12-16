@@ -5,8 +5,8 @@ Every firmware and tool in this repo follows these. Breaking one can brick a uni
 - **Never** write flash below `0x20000`. That is the TE bootloader, and there is no reset pin.
   Overwriting it means opening the case and using SWD.
 - **Never** write `GPREGRET`. The TE bootloader uses it to choose between firmware flash and
-  album upload. Handoff uses GPREGRET2 (primary, D-006); the RAM block is best-effort.
-- Never write page 0xFF000 (D-007). The app slot ends at 0xFD000.
+  album upload. Handoff uses GPREGRET2 (primary); the RAM block is best-effort.
+- Never write page 0xFF000. The app slot ends at 0xFD000.
 - Every firmware must: feed the WDT (the bootloader starts a ~5 s one), turn faults into a
   reboot, power down to SYSTEM_OFF, clear RESETREAS, and keep the Track1+4 recovery working.
 - Don't re-initialize what the bootloader already started (LFCLK/HFCLK, PWM2/3, SAADC) unless
@@ -24,4 +24,4 @@ Every firmware and tool in this repo follows these. Breaking one can brick a uni
 - Cite as `[file:path]`, `[ref: references/NN-*.md]`, or `[Discord #ch, author, date]`. No
   source found: say so instead of guessing.
 - TimK (tkt1000) ≠ ericlewis. Name which firmware you mean (stock TE / sp1-midi / looper / ...).
-- Hardware results go in `docs/HARDWARE-LOG.md`, decisions in `docs/DECISIONS.md` (append-only).
+- Write down every hardware result (entry format: `apps/spike/LOG-TEMPLATE.md`).

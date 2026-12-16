@@ -54,8 +54,10 @@ static void running_entry(void*) {
 static smf_state_result running_run(void* o) {
     auto& m = smf::ctx<AppMachine>(o);
 
-    if (m.midi != nullptr) {
-        m.midi->poll_faders();
+    // sp-1ral: upstream called m.midi->poll_faders() here, on main. The SAADC reads now
+    // run on the system workqueue next to adc-keys (MidiController.cpp poll_faders()).
+    if (m.fader_work != nullptr) {
+        (void)k_work_submit(m.fader_work);
     }
 
     if (m.leds != nullptr) {

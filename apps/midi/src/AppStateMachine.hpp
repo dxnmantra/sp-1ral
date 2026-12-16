@@ -28,6 +28,9 @@ struct AppMachine {
     smf_ctx ctx;
     midi::MidiController* midi = nullptr;
     leds::Leds* leds = nullptr;
+    // sp-1ral: Running submits this each tick; it runs midi->poll_faders() on the
+    // system workqueue (main.cpp).
+    struct k_work* fader_work = nullptr;
 };
 
 extern const smf_state app_states[STATE_COUNT];

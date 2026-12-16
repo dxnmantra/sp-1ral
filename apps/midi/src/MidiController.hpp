@@ -66,6 +66,9 @@ struct MidiController {
 
     // ADC specs for the 4 faders
     std::array<adc_dt_spec, kNumFaders> fader_adc{};
+    // sp-1ral: set up on the first poll_faders(); bit i = fader i usable.
+    bool faders_set_up_ = false;
+    uint8_t fader_ok_ = 0;
 
     void send_cc(uint8_t cc, uint8_t value);
     void send_note(uint8_t note, bool on, uint8_t velocity = 127);
@@ -74,5 +77,8 @@ struct MidiController {
     void set_track_led(int index, uint8_t brightness);
     void on_rx(const struct midi_ump& ump);
 };
+
+// sp-1ral: usbd_midi_send() behind one mutex; the only way this app sends MIDI.
+int send_ump(const struct device* dev, const struct midi_ump ump);
 
 }  // namespace midi

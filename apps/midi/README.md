@@ -12,6 +12,22 @@ sprl build -p always -b sp1 -d build/midi sp-1ral/apps/midi                     
 sprl build -p always -b sp1 -S sp1-standalone -d build/midi-sa sp-1ral/apps/midi # 0x20000, no launcher
 ```
 
+## Status
+
+**Hung on hardware 2026-12-16** (unit U1, first two runs). USB stayed enumerated and Play 1
+lit, but Track keys, faders, the Track1+4 exit, the Function 3 s power-off and the CDC shell
+all went dead: the system workqueue had stopped, and the timer-fed WDT kept the device alive.
+Cause not proven. Ruled out by reading the drivers: a deadlock inside the SAADC driver from
+two concurrent `adc_read()` callers (they serialize on the ADC context lock). Found and fixed:
+upstream used the SAADC, the USB MIDI TX queue and the LED PWM from several threads at once
+(below), and had no stack-overflow guard. **The fixed version has not run on hardware yet.**
+
+If it hangs again: once the SDK feeds the WDT only while the system workqueue is alive
+(in progress), the WDT reset brings the launcher menu back; with the SDK's timer feed it
+still traps until the battery is pulled. Start the app again and type `diag` on the CDC shell: it
+prints the thread and PC/LR that were running 2 s into the stall (`idle` = the workqueue
+was blocked; any other name = that thread was spinning).
+
 ## Controls (same as upstream)
 
 | Input | MIDI (channel 1, group 0) |
@@ -30,13 +46,13 @@ USB 1209:0001, "Teenage Engineering" / "SP-1 MIDI Controller", MIDI 2.0 + CDC-AC
 
 | here | upstream | changes |
 |---|---|---|
-| `src/main.cpp` | `app/main.cpp` | `core::watchdog` calls dropped; logs handoff + `sprl_reset_reason()`; `<hal/nrf_power.h>` dropped (unused); `sprl_on_exit()`/`sprl_on_poweroff()` send All Notes Off |
-| `src/AppStateMachine.[ch]pp` | `app/AppStateMachine.[ch]pp` | WDT feeds, Function-hold timer, ShuttingDown + DeepSleep states removed |
+| `src/main.cpp` | `app/main.cpp` | `core::watchdog` calls dropped; logs handoff + `sprl_reset_reason()`; `<hal/nrf_power.h>` dropped (unused); `sprl_on_exit()`/`sprl_on_poweroff()` send All Notes Off; fader setup moved off main (`fader_work`); hang record + `diag` shell command |
+| `src/AppStateMachine.[ch]pp` | `app/AppStateMachine.[ch]pp` | WDT feeds, Function-hold timer, ShuttingDown + DeepSleep states removed; Running submits `fader_work` instead of reading the faders itself |
 | `src/PowerManager.[ch]pp` | `subsys/power/PowerManager.[ch]pp` | reset-cause read/clear, `prepare_for_system_off()`, `function_button_pressed()` removed; unused `battery_level_from_mv()` removed (-Wunused-function) |
-| `src/MidiController.cpp` | `app/MidiController.cpp` | `midi1_voice()` builds the UMP word unsigned instead of `UMP_MIDI1_CHANNEL_VOICE()` (-Wnarrowing in C++) |
-| `src/MidiController.hpp`, `src/Leds.[ch]pp` | `app/` | none |
+| `src/MidiController.[ch]pp` | `app/MidiController.[ch]pp` | `midi1_voice()` builds the UMP word unsigned instead of `UMP_MIDI1_CHANNEL_VOICE()` (-Wnarrowing in C++); `send_ump()` (locked send); fader channel setup with checked returns |
+| `src/Leds.[ch]pp` | `app/` | `leds::pwm_set()` (locked PWM write) |
 | `include/stem_player/Smf.hpp` | same | none |
-| `prj.conf` | `prj.conf` | `CONFIG_PM=y` dropped (not selectable on nRF52840 in 4.5); `CONFIG_RING_BUFFER` (deprecated, unused) and `CONFIG_DISK_ACCESS` (unused) dropped; `CONFIG_SPRL_EXIT_HOLD_MS=3000` |
+| `prj.conf` | `prj.conf` | `CONFIG_PM=y` dropped (not selectable on nRF52840 in 4.5); `CONFIG_RING_BUFFER` (deprecated, unused) and `CONFIG_DISK_ACCESS` (unused) dropped; `CONFIG_SPRL_EXIT_HOLD_MS=3000`; MPU stack guard; usbd stack 768 -> 1024 |
 | `app.overlay` | `app.overlay` | only `usb_midi` + `adc_keys_transport` kept (see below) |
 
 Not copied: `subsys/system/Watchdog.*`, `ResetBreadcrumbs.*` (they were the `nrf.h`
@@ -51,7 +67,7 @@ failures on 4.5), the board, the drivers (the SDK has its own copies).
   `MDK_DIR`). For new code use `<hal/nrf_*.h>` or `<nrfx.h>`.
 - **WDT.** Upstream `Watchdog.cpp` configured and started WDT channels itself, and on expiry
   wrote `NRF_POWER->GPREGRET` (forbidden: the TE bootloader reads it). The SDK kit feeds every
-  enabled reload register from PRE_KERNEL_1 and then every 1 s. Now there is one feeder.
+  enabled reload register (see `sdk/Kconfig` for when). Now there is one feeder.
 - **ResetBreadcrumbs.** Dropped. It read RESETREAS/GPREGRET in a SYS_INIT, but the kit has
   already cleared RESETREAS by then. The kit keeps the value in `sprl_reset_reason()`.
 - **Power-off.** Upstream polled Function, and after 3 s ran an LED fade then `sys_poweroff()`.
@@ -78,7 +94,22 @@ failures on 4.5), the board, the drivers (the SDK has its own copies).
   Nothing is sent if the host never opened the MIDI interface.
 - **Function long-press.** Press still toggles MMC record. At 3 s the device powers off right away,
   with no LED fade (upstream had a fade).
-- **WDT.** It is fed from a timer ISR, so a stuck main thread no longer resets the device.
-  Upstream fed a 5 s software channel from the HSM.
+- **WDT.** The SDK kit feeds it; the app never does. Upstream fed a 5 s software channel
+  from main's HSM. Here main only sleeps and submits `fader_work`; the work itself (keys,
+  faders, USB TX, Function long-press) runs on the system workqueue.
+- **One user per shared resource** (upstream shared each one between threads):
+  - SAADC: the faders are set up and read on the system workqueue, the thread that runs
+    the two adc-keys drivers, so only one conversion is ever in flight. Upstream called
+    `adc_channel_setup()` from main without checking the result; it takes no ADC lock and
+    returns -EBUSY if adc-keys is mid-conversion, which leaves that fader dead for good.
+  - USB MIDI: `usbd_midi_send()` writes an unlocked ring buffer and is called from the
+    system workqueue, the usbd thread and the kit's end thread. All sends go through
+    `midi::send_ump()` (one mutex).
+  - LEDs: `pwm_set_pulse_dt()` busy-waits for a PWM stop another caller asked for, so all
+    app LED writes go through `leds::pwm_set()` (one mutex). The kit's own LED writes
+    (exit acknowledgment, power-off) do not use it.
+- **Stack guard.** `CONFIG_ARM_MPU` + `CONFIG_HW_STACK_PROTECTION` as in the launcher: an
+  overflow faults and the kit reboots to the menu. Upstream had no guard and a 768 B usbd
+  thread stack; it is 1024 B here.
 - Same as upstream: `PowerManager::service_tick()` is never called, so battery / thermal polling
   doesn't run. The charger is enabled once at boot.

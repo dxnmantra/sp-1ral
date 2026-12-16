@@ -117,11 +117,12 @@ void PowerManager::run_poll() {
     const int32_t temp_x1000 = sample_die_temperature_milli_c();
     die_temperature_milli_c_.store(temp_x1000, std::memory_order_relaxed);
 
-    // Charger thermal management: disable above 45C, normal below 15C.
+    // Charger thermal management on the nRF die temperature (milli-degC): off above 45 C,
+    // back on at or below 40 C (5 C hysteresis).
     bool charger_enabled = charger_enabled_state_.load(std::memory_order_relaxed);
     if (temp_x1000 > 45000 && charger_enabled) {
         charger_enabled = !charger_set_enabled(false);
-    } else if (temp_x1000 <= 14999 && !charger_enabled) {
+    } else if (temp_x1000 <= 40000 && !charger_enabled) {
         charger_enabled = charger_set_enabled(true);
     }
     charger_enabled_state_.store(charger_enabled, std::memory_order_relaxed);

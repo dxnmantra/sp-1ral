@@ -6,7 +6,9 @@
  * SPDX-License-Identifier: MIT
  */
 #include "MidiController.hpp"
+#include "Leds.hpp"
 
+#include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <algorithm>
 #include <cmath>
@@ -26,11 +28,24 @@ static struct midi_ump midi1_voice(uint8_t command, uint8_t p1, uint8_t p2) {
     return ump;
 }
 
+// sp-1ral: usbd_midi_send() fills an unlocked ring buffer (zephyr/subsys/usb/device_next/
+// class/usbd_midi2.c:483-492). Its producers here are the system workqueue (keys, faders),
+// the usbd thread (UMP stream replies) and the kit's end thread (All Notes Off), so every
+// send goes through one mutex. Nothing blocks while it is held.
+K_MUTEX_DEFINE(send_lock);
+
+int send_ump(const struct device* dev, const struct midi_ump ump) {
+    k_mutex_lock(&send_lock, K_FOREVER);
+    const int ret = usbd_midi_send(dev, ump);
+    k_mutex_unlock(&send_lock);
+    return ret;
+}
+
 void MidiController::send_cc(uint8_t cc, uint8_t value) {
     if (!ready.load(std::memory_order_relaxed) || midi_dev == nullptr) {
         return;
     }
-    usbd_midi_send(midi_dev, midi1_voice(UMP_MIDI_CONTROL_CHANGE, cc, value));
+    send_ump(midi_dev, midi1_voice(UMP_MIDI_CONTROL_CHANGE, cc, value));
 }
 
 void MidiController::send_note(uint8_t note, bool on, uint8_t velocity) {
@@ -38,7 +53,7 @@ void MidiController::send_note(uint8_t note, bool on, uint8_t velocity) {
         return;
     }
     const uint8_t cmd = on ? UMP_MIDI_NOTE_ON : UMP_MIDI_NOTE_OFF;
-    usbd_midi_send(midi_dev, midi1_voice(cmd, note, on ? velocity : 0));
+    send_ump(midi_dev, midi1_voice(cmd, note, on ? velocity : 0));
 }
 
 void MidiController::send_mmc(uint8_t command) {
@@ -60,11 +75,31 @@ void MidiController::send_mmc(uint8_t command) {
         (0x06U << 24)            // byte 2: MMC command
         | (static_cast<uint32_t>(command) << 16) // byte 3: sub-command
     }};
-    usbd_midi_send(midi_dev, ump);
+    send_ump(midi_dev, ump);
 }
 
+// sp-1ral: runs only on the system workqueue (main.cpp fader_work), the thread that also
+// runs the adc-keys drivers, so the SAADC never has two users at once. Channel setup is
+// here too: adc_channel_setup() takes no ADC lock (adc_nrfx_saadc.c:220-291) and
+// nrfx_saadc_channel_config() returns -EBUSY mid-conversion (nrfx_saadc.c:465-471), which
+// upstream's unchecked setup in main could hit while adc-keys was sampling.
 void MidiController::poll_faders() {
+    if (!faders_set_up_) {
+        faders_set_up_ = true;
+        for (int i = 0; i < kNumFaders; ++i) {
+            const int ret = adc_is_ready_dt(&fader_adc[i])
+                ? adc_channel_setup_dt(&fader_adc[i]) : -ENODEV;
+            if (ret < 0) {
+                LOG_ERR("Fader %d ADC setup failed: %d", i, ret);
+            } else {
+                fader_ok_ |= BIT(i);
+            }
+        }
+    }
     for (int i = 0; i < kNumFaders; ++i) {
+        if (!(fader_ok_ & BIT(i))) {
+            continue;
+        }
         int16_t sample = 0;
         struct adc_sequence seq = {};
         (void)adc_sequence_init_dt(&fader_adc[i], &seq);
@@ -108,7 +143,7 @@ void MidiController::set_track_led(int index, uint8_t brightness) {
     }
     const struct pwm_dt_spec* spec = &track_led_pwm[index];
     const uint32_t pulse = (spec->period * brightness) / 127U;
-    pwm_set_pulse_dt(spec, pulse);
+    leds::pwm_set(spec, pulse);
 }
 
 void MidiController::on_rx(const struct midi_ump& ump) {

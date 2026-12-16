@@ -6,10 +6,16 @@
  * SPDX-License-Identifier: MIT
  */
 #include "Leds.hpp"
+#include <sprl/sprl.h>
 #include <algorithm>
 #include <cmath>
 
 namespace leds {
+
+// sp-1ral: the SDK's LED lock, shared with the kit's exit ack and power-off.
+void pwm_set(const pwm_dt_spec* spec, uint32_t pulse) {
+    (void)sprl_led_set(spec, pulse);
+}
 
 void Leds::apply(int index, uint8_t brightness) {
     const pwm_dt_spec* spec = nullptr;
@@ -21,7 +27,7 @@ void Leds::apply(int index, uint8_t brightness) {
         return;
     }
     const uint32_t pulse = (spec->period * brightness) / 255U;
-    pwm_set_pulse_dt(spec, pulse);
+    pwm_set(spec, pulse);
 }
 
 void Leds::set_track(int index, uint8_t brightness) {

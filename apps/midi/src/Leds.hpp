@@ -24,6 +24,13 @@ constexpr int kNumTrack = 4;
 constexpr int kNumPlay = 4;
 constexpr int kNumTotal = kNumTrack + kNumPlay;
 
+// sp-1ral: every app LED write goes through here (sprl_led_set(), the SDK's LED lock, also
+// taken by the kit's exit ack and power-off). Writers run on the system
+// workqueue (Track keys), the usbd thread (USB ready, MIDI in) and main, and
+// pwm_nrfx_set_cycles() busy-waits for a stop another caller requested
+// (zephyr/drivers/pwm/pwm_nrfx.c:273-282) if two calls interleave.
+void pwm_set(const pwm_dt_spec* spec, uint32_t pulse);
+
 struct Leds {
     // PWM specs — set by main from DT macros.
     std::array<pwm_dt_spec, kNumTrack> track{};

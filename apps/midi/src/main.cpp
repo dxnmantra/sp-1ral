@@ -15,6 +15,9 @@
 #include <zephyr/usb/usbd.h>
 #include <zephyr/usb/class/usbd_midi2.h>
 #include <zephyr/usb/bos.h>
+#include <zephyr/shell/shell.h>
+#include <cmsis_core.h>
+#include <string.h>
 
 extern "C" {
 #include <ump_stream_responder.h>
@@ -117,13 +120,77 @@ static void all_notes_off() {
 extern "C" void sprl_on_exit(void) { all_notes_off(); }
 extern "C" void sprl_on_poweroff(void) { all_notes_off(); }
 
+// ── Hang probe ──────────────────────────────────────────────────
+// sp-1ral: on U1 (2026-12-16) the app went silent (keys, shell, Function power-off) while
+// USB stayed enumerated: the system workqueue had stopped. A heartbeat work item on the
+// system workqueue stamps beat_ms every 500 ms; it does NOT feed the WDT (the SDK kit owns
+// feeding). Once the heartbeat is 2 s stale, a 250 ms timer ISR notes the thread it
+// interrupted plus that thread's stacked PC/LR: "idle" means the workqueue is blocked, any
+// other thread is likely the one spinning. After the reset, relaunch the app and run `diag`
+// on the CDC ACM shell; addr2line the PC/LR against build/midi/zephyr/zephyr.elf.
+// Limit: RAM survival across the reset is best effort (the TE bootloader and the
+// launcher run in between); a bad magic just means "no record".
+#define HANG_MAGIC 0x48414E47u /* "HANG" */
+struct hang_rec {
+    uint32_t magic, pc, lr, at_ms;
+    char thread[16];
+};
+static __noinit struct hang_rec hang_now;
+static struct hang_rec hang_prev;
+static struct k_work_delayable beat_work;
+static struct k_timer probe_timer;
+static atomic_t beat_ms;
+
+static void beat_fn(struct k_work*) {
+    atomic_set(&beat_ms, (atomic_val_t)k_uptime_get_32());
+    k_work_schedule(&beat_work, K_MSEC(500));
+}
+
+static void probe_fn(struct k_timer*) {
+    if (hang_now.magic == HANG_MAGIC ||
+        k_uptime_get_32() - (uint32_t)atomic_get(&beat_ms) < 2000U) {
+        return;
+    }
+    // Interrupted thread's basic exception frame: r0-r3, r12, lr, pc, xpsr.
+    const uint32_t *frame = (const uint32_t *)__get_PSP();
+    const char *name = k_thread_name_get(k_current_get());
+    hang_now.pc = frame[6];
+    hang_now.lr = frame[5];
+    hang_now.at_ms = k_uptime_get_32();
+    strncpy(hang_now.thread, name ? name : "?", sizeof(hang_now.thread) - 1);
+    hang_now.thread[sizeof(hang_now.thread) - 1] = '\0';
+    hang_now.magic = HANG_MAGIC;
+}
+
+static void hang_probe_start() {
+    hang_prev = hang_now;
+    hang_now.magic = 0;
+    atomic_set(&beat_ms, (atomic_val_t)k_uptime_get_32());
+    k_work_init_delayable(&beat_work, beat_fn);
+    k_work_schedule(&beat_work, K_NO_WAIT);
+    k_timer_init(&probe_timer, probe_fn, nullptr);
+    k_timer_start(&probe_timer, K_MSEC(250), K_MSEC(250));
+}
+
+static int cmd_diag(const struct shell *sh, size_t, char **) {
+    if (hang_prev.magic != HANG_MAGIC) {
+        shell_print(sh, "no hang record (RESETREAS 0x%08x)", sprl_reset_reason());
+        return 0;
+    }
+    shell_print(sh, "hang at %u ms: thread \"%s\" pc 0x%08x lr 0x%08x (RESETREAS 0x%08x)",
+                hang_prev.at_ms, hang_prev.thread, hang_prev.pc, hang_prev.lr,
+                sprl_reset_reason());
+    return 0;
+}
+SHELL_CMD_REGISTER(diag, NULL, "Hang record from the previous run", cmd_diag);
+
 // ── UMP Stream Responder ────────────────────────────────────────
 
 static const struct ump_endpoint_dt_spec ump_ep_dt =
     UMP_ENDPOINT_DT_SPEC_GET(USB_MIDI_DT_NODE);
 
 static const struct ump_stream_responder_cfg responder_cfg =
-    UMP_STREAM_RESPONDER(midi_dev, usbd_midi_send, &ump_ep_dt);
+    UMP_STREAM_RESPONDER(midi_dev, midi::send_ump, &ump_ep_dt);  // sp-1ral: locked send
 
 // ── USB MIDI callbacks ──────────────────────────────────────────
 
@@ -239,11 +306,17 @@ static void on_input_event(struct input_event *evt, void*) {
 }
 INPUT_CALLBACK_DEFINE(NULL, on_input_event, NULL);
 
+// sp-1ral: fader channel setup + reads run here, on the system workqueue (see
+// MidiController::poll_faders()); upstream did both on main.
+static void fader_fn(struct k_work*) { g_midi.poll_faders(); }
+K_WORK_DEFINE(fader_work, fader_fn);
+
 // ── main ────────────────────────────────────────────────────────
 
 int main(void) {
-    // sp-1ral: upstream started its own WDT channel here (core::watchdog). The SDK
-    // safety kit feeds the bootloader's WDT instead; nothing to do.
+    // sp-1ral: upstream started its own WDT channel here (core::watchdog, fed by main's
+    // HSM). The SDK kit feeds the bootloader's WDT now.
+    hang_probe_start();
     struct sprl_handoff ho;
     LOG_INF("sp-1ral: handoff %s, RESETREAS 0x%08x",
             sprl_handoff_read(&ho) ? "valid" : "empty", sprl_reset_reason());
@@ -271,13 +344,6 @@ int main(void) {
     // ── Power monitor ───────────────────────────────────────────
     g_power.init();
 
-    // ── Fader ADC ───────────────────────────────────────────────
-    for (const auto* spec : {&fader1_adc, &fader2_adc, &fader3_adc, &fader4_adc}) {
-        if (adc_is_ready_dt(spec)) {
-            adc_channel_setup_dt(spec);
-        }
-    }
-
     // ── MIDI controller ─────────────────────────────────────────
     g_midi.midi_dev = midi_dev;
     g_midi.track_led_pwm = g_leds.track.data();
@@ -294,6 +360,7 @@ int main(void) {
     app::AppMachine machine{};
     machine.midi = &g_midi;
     machine.leds = &g_leds;
+    machine.fader_work = &fader_work;
 
     LOG_INF("Boot complete, entering HSM");
     app::run(machine);

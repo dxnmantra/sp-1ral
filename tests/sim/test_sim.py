@@ -77,6 +77,17 @@ class SimTest(unittest.TestCase):
         self.assertEqual((magic, abi, size, request), (0x4C525053, 1, 64, 1))
         self.assertEqual(struct.unpack_from("<I", b, 60)[0], zlib.crc32(b[:60]))
 
+    def test_exit_gesture_cancel(self):
+        """Track1+Track4 held past the hold (LEDs lit), then another key pressed: no exit on
+        release; the app keeps running."""
+        hold = kconfig(TEMPLATE, "CONFIG_SPRL_EXIT_HOLD_MS")
+        both = lambda at, down: [{"at": at, "key": k, "down": down} for k in ("track_1", "track_4")]
+        s = self.sim(TEMPLATE, script=both(1000, True) + [
+            {"at": 1000 + hold + 300, "key": "track_2", "down": True},
+            {"at": 1000 + hold + 400, "key": "track_2", "down": False}] + both(1000 + hold + 600, False))
+        self.assertIsNotNone(s.wait(lambda e: e.get("t", 0) > 1000 + hold + 3000, 8000))  # well past release
+        self.assertFalse([e for e in s.events if "exit" in e], "exited despite the cancel")
+
     def test_wdt(self):
         """Feeds after 2000 ms ignored -> exit 12 one WDT period after the kit's last
         real feed (bridge "wdt" lines), +-1 tick."""

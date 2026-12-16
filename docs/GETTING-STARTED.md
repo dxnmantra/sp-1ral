@@ -164,7 +164,9 @@ installer (5b). The 32 slots are shown 8 at a time, in 4 pages:
   An empty page can still be browsed; Function does nothing on an empty slot.
 - The menu opens on the page of the last installed slot.
 
-From a running app, holding Track 1 + Track 4 for ~1.2 s returns to the launcher (SDK safety kit).
+From a running app, holding Track 1 + Track 4 for ~1.2 s returns to the launcher (SDK safety kit):
+all LEDs light, and it leaves when you let go. Changed your mind? Press any other key while the
+LEDs are lit and the app carries on.
 
 ## 7. Recovery: back to the TE bootloader
 

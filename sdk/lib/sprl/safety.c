@@ -303,7 +303,8 @@ void z_sprl_end_thread(int what)
  * under both track_1 and track_4 in sp1-midi stem_player.dts, and Zephyr's adc-keys
  * driver presses every key sharing the closest threshold (input_adc_keys.c).
  * Hold -> LEDs on (ack) -> all Track keys up -> sprl_exit(). Never reboots with 1+4
- * held: the TE bootloader's own scan would enter DFU.
+ * held: the TE bootloader's own scan would enter DFU. During the ack, pressing any other
+ * key cancels (an instrument app's player holding 1+4 by accident keeps playing).
  */
 #define EXIT_COMBO (BIT(0) | BIT(3))
 static atomic_t tracks;
@@ -316,14 +317,19 @@ static void exit_ack(bool on)
 	}
 }
 
-static void exit_timeout_fn(struct k_work *w)
+static void exit_cancel(const char *why)
 {
-	ARG_UNUSED(w);
 	if (atomic_cas(&exit_armed, 1, 0)) {
-		LOG_INF("Track1+Track4 not released -> exit canceled");
+		LOG_INF("exit canceled: %s", why);
 		exit_ack(false);
 		gesture_feed(G_EXIT, false);
 	}
+}
+
+static void exit_timeout_fn(struct k_work *w)
+{
+	ARG_UNUSED(w);
+	exit_cancel("Track1+Track4 not released");
 }
 static K_WORK_DELAYABLE_DEFINE(exit_timeout, exit_timeout_fn);
 
@@ -377,6 +383,11 @@ static void on_input(struct input_event *evt, void *user_data)
 	}
 #endif
 #if defined(CONFIG_SPRL_EXIT_GESTURE)
+	if (evt->value && evt->code != INPUT_KEY_1 && evt->code != INPUT_KEY_4 &&
+	    atomic_get(&exit_armed)) {
+		(void)k_work_cancel_delayable(&exit_timeout);
+		exit_cancel("another key pressed");
+	}
 	if (evt->code >= INPUT_KEY_1 && evt->code <= INPUT_KEY_4) {
 		on_track(evt->code, evt->value);
 	}

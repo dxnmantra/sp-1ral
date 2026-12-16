@@ -573,7 +573,7 @@ Numbers are 32-bit (`LUA_32BITS`: int32 integers, float).
 | `log(...)` | one log line `mod: ...` (≤ 120 chars) |
 
 The safety kit's gestures stay active under every mod: Track1+Track4 hold = back to the
-launcher, 3 s Function = power off.
+launcher (any other key pressed while its LEDs are lit cancels it), 3 s Function = power off.
 
 ## 10. Catalog (`catalog.json`)
 

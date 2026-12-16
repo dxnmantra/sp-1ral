@@ -221,7 +221,7 @@ app tag". lstate size = the tag's image_size, `app_sha256` = 0, `selected_slot` 
 as-is" (hold Play, then hold Function 3 s, inside the menu), and only if the slot passes the
 no-lstate boot check (tag + vectors). It fixes a stale lstate (an old record, or PENDING) after a
 bundle flash. An install over an adopted lstate always does the full copy (sha 0 never matches).
-(Older launchers wrote adopted as size = 0; such a record now fails the size match and needs the
+(Older launchers wrote an adopted record with size = 0; such a record now fails the size match and needs the
 gesture again.)
 
 ## 6. Installer protocol (USB CDC ACM)

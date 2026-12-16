@@ -286,7 +286,7 @@ test("8b: the device page's flash handler is the hand-off; selfwrite button == p
   assert.match(page, /"handoff:flash": flashHandoff/);
   const body = fnBody(page, "flashHandoff");
   assert.match(body, /showTab\("tab-flash"\)/);
-  assert.match(body, /\$\("f-bin"\)\.focus\(\)/);
+  assert.match(body, /focusAfterPalette\(\$\("f-bin"\)\)/);
   assert.ok(!/F\.|flash\(|confirm|f-go|serial|write/i.test(body.replace(/flashHandoff|tab-flash/g, "")), body);
   // the flash flow still starts from #f-go and asks the erase dialog before it opens any port
   const go = page.indexOf('$("f-go").addEventListener("click", async () => {');

@@ -433,6 +433,7 @@ test("editors: manifest checks match CONTRACTS §9", () => {
 const FL = await import("../device/flash.mjs");
 const { createHash } = await import("node:crypto");
 const SK = await import("../device/spike.mjs");
+const { createMoo } = await import("../device/moo.mjs");
 const hexOf = (b) => Buffer.from(b).toString("hex");
 const pyDryRun = (file, ...extra) => execFileSync(PY, [path.join(TOOLS, "te_flash.py"), file, "--dry-run", ...extra],
   { encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }).trim().split("\n").map((l) => l.trim().split(/\s+/)[1]);
@@ -589,6 +590,18 @@ test("device: log entry matches apps/spike/LOG-TEMPLATE.md", () => {
   r = SK.ansi("more\x1b[0m!", r.st);
   assert.deepEqual(r.runs, [{ text: "more", cls: "ansi-1" }, { text: "!", cls: "" }]);
   assert.deepEqual(SK.ansi("\x1b[92mhi").runs, [{ text: "hi", cls: "ansi-2" }]);
+  // moo: a cow under the beam goes up and counts; let go and it falls back
+  const g = createMoo({ rand: () => 0.5 });
+  g.cows = [{ x: g.ufoX + 2, lift: 0, dir: 0 }];
+  for (let i = 0; i < 6; i++) g.step(new Set([" "]));
+  assert.ok(g.cows[0].lift > 0 && g.score === 0);
+  g.step(new Set());
+  const lifted = g.cows[0].lift;
+  g.step(new Set());
+  assert.equal(g.cows[0].lift, lifted - 1);
+  for (let i = 0; i < 60 && !g.score; i++) g.step(new Set([" "]));
+  assert.equal(g.score, 1);
+  assert.equal(g.frame().length, 14);
   assert.ok(SK.atPrompt("spike all\r\nT0 ...\r\n\x1b[1;32mspike> \x1b[m"));
   assert.ok(!SK.atPrompt("spike all\r\nT0 ..."));
 });

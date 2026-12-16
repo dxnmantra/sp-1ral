@@ -4,6 +4,7 @@
 // are ever opened; the pickers are filtered to them and isPort() checks again.
 import * as F from "./flash.mjs";
 import * as K from "./spike.mjs";
+import { createMoo } from "./moo.mjs";
 
 const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
@@ -141,6 +142,13 @@ const ctx = (patch) => reg?.setContext(patch);
 /** Select a tab by its panel id (the tab's own click handler does the work). */
 function showTab(id) {
   document.querySelector(`[role=tab][aria-controls=${id}]`).click();
+  if (id === "tab-spike") focusAfterPalette($("k-line")); // the console tab: ready to type
+}
+/** Focus `el` now, or once the command palette (if it ran this) has closed. */
+function focusAfterPalette(el) {
+  const pal = document.querySelector("dialog.pal[open]");
+  if (pal) pal.addEventListener("close", () => el.focus(), { once: true });
+  else el.focus();
 }
 const TAB_HASH = { "#flash": "tab-flash", "#spike": "tab-spike" };
 const tabFromHash = () => { if (TAB_HASH[location.hash]) showTab(TAB_HASH[location.hash]); };
@@ -153,9 +161,7 @@ tabFromHash();
  */
 function flashHandoff() {
   showTab("tab-flash");
-  const pal = document.querySelector("dialog.pal[open]"); // focus once the palette has closed
-  if (pal) pal.addEventListener("close", () => $("f-bin").focus(), { once: true });
-  else $("f-bin").focus();
+  focusAfterPalette($("f-bin"));
 }
 
 let escTail = "", ansiSt; // an ANSI code split across two reads waits for its end; ansiSt: the color in effect
@@ -202,7 +208,7 @@ async function autoReconnect(gone, { ms = 600000, step = 500 } = {}) {
 }
 
 function setConnected(on) {
-  for (const id of ["k-line", "k-disconnect"]) $(id).disabled = !on;
+  $("k-disconnect").disabled = !on; // the command line stays live: it says so when nothing is connected
   for (const b of document.querySelectorAll(".act")) b.disabled = !on && !b.dataset.note;
   ctx({ spikeConnected: on });
 }
@@ -267,8 +273,36 @@ async function run(cmd, resets) {
 // Up/Down walk the sent commands like a terminal; the half-typed line comes back past the newest.
 const hist = [];
 let hi = 0, draft = "";
+/** The console's easter egg (moo.mjs): runs in the console itself; esc ends it early. */
+let moo = null;
+function startMoo() {
+  const g = createMoo(), held = new Set(), el = document.createElement("span");
+  $("k-line").before(el);
+  const draw = () => el.replaceChildren(...g.frame().map((row) => {
+    const line = document.createElement("span");
+    for (const [ch, cls] of row) {
+      const last = line.lastChild;
+      if (last && (last.className || "") === cls) last.textContent += ch;
+      else line.append(Object.assign(document.createElement("span"), { className: cls, textContent: ch }));
+    }
+    line.append("\n");
+    return line;
+  }));
+  const stop = () => {
+    clearInterval(tick);
+    moo = null;
+    el.replaceChildren(`moo: ${g.score} cow${g.score === 1 ? "" : "s"} abducted.\n`);
+    con.scrollTop = con.scrollHeight;
+  };
+  const tick = setInterval(() => { g.step(held); draw(); if (g.over) stop(); }, 1000 / 15);
+  draw();
+  con.scrollTop = con.scrollHeight;
+  moo = { held, stop };
+}
 async function sendLine() {
   const line = $("k-line").value;
+  if (line.trim().toLowerCase() === "moo") { $("k-line").value = ""; hist.push(line); hi = hist.length; return startMoo(); }
+  if (!kt) return status(kst, "Not connected.", true);
   $("k-line").value = "";
   if (line.trim() && hist[hist.length - 1] !== line) hist.push(line);
   hi = hist.length;
@@ -277,7 +311,13 @@ async function sendLine() {
 }
 // click anywhere in the terminal types into it (a drag still selects text)
 con.addEventListener("click", () => { if (!getSelection().toString()) $("k-line").focus(); });
+$("k-line").addEventListener("keyup", (e) => moo && moo.held.delete(e.key));
 $("k-line").addEventListener("keydown", (e) => {
+  if (moo) {
+    e.preventDefault();
+    if (e.key === "Escape") return moo.stop();
+    return moo.held.add(e.key);
+  }
   if (e.key === "Enter") return sendLine();
   if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "l") { e.preventDefault(); return $("k-out-clear").click(); }
   if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c" && !getSelection().toString()) {

@@ -135,16 +135,16 @@ def run_main(*argv):
 class Ports(unittest.TestCase):
     def test_debug_kit_id_in_udev_rules(self):
         with open(os.path.join(os.path.dirname(HERE), "udev", "60-sprl.rules")) as f:
-            self.assertIn('ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0007"', f.read())
-        self.assertEqual(sd.DEBUG_KIT, (0x1209, 0x0007))
+            self.assertIn('ATTRS{idVendor}=="1209", ATTRS{idProduct}=="726c"', f.read())
+        self.assertEqual(sd.DEBUG_KIT, (0x1209, 0x726C))
 
     def test_autodetect_only_the_debug_kit(self):
         """Never the installer (raw protocol), TE bootloader, spike (has `spike selfwrite`)
-        or midi: only 1209:0007 gets shell commands."""
-        others = [("/dev/ttyACM0", 0x1209, 0x0006), ("/dev/ttyACM1", 0x2367, 0x1701),
+        or midi: only 1209:726C gets shell commands."""
+        others = [("/dev/ttyACM0", 0x1209, 0x5370), ("/dev/ttyACM1", 0x2367, 0x1701),
                   ("/dev/ttyACM3", 0x1209, 0x0005), ("/dev/ttyACM4", 0x1209, 0x0001),
                   ("/dev/ttyUSB0", 0x0403, 0x6001)]
-        with mock.patch.object(sd, "usb_ports", return_value=others + [("/dev/ttyACM2", 0x1209, 7)]):
+        with mock.patch.object(sd, "usb_ports", return_value=others + [("/dev/ttyACM2", 0x1209, 0x726C)]):
             self.assertEqual(sd.pick_port(None), "/dev/ttyACM2")
         with mock.patch.object(sd, "usb_ports", return_value=others):
             self.assertIsNone(sd.pick_port(None))
@@ -210,7 +210,7 @@ class Shell(unittest.TestCase):
 
     def test_doctor(self):
         sh, path = self.fake({"sprl info": INFO})
-        ports = [(path, 0x1209, 0x0007), ("/dev/ttyACM9", 0x1209, 0x0006)]
+        ports = [(path, 0x1209, 0x726C), ("/dev/ttyACM9", 0x1209, 0x5370)]
         with mock.patch.object(sd, "usb_ports", return_value=ports), \
                 mock.patch("sprl_install.main", return_value=0) as inst:
             rc, out, _ = run_main("doctor")
@@ -222,8 +222,8 @@ class Shell(unittest.TestCase):
         self.assertEqual(sh.seen, ["\x15sprl info"])   # nothing else; no bare Enter
 
     def test_doctor_two_debug_kits_still_lists_installer(self):
-        ports = [("/dev/ttyACM1", 0x1209, 0x0007), ("/dev/ttyACM2", 0x1209, 0x0007),
-                 ("/dev/ttyACM9", 0x1209, 0x0006)]
+        ports = [("/dev/ttyACM1", 0x1209, 0x726C), ("/dev/ttyACM2", 0x1209, 0x726C),
+                 ("/dev/ttyACM9", 0x1209, 0x5370)]
         with mock.patch.object(sd, "usb_ports", return_value=ports), \
                 mock.patch.object(sd, "open_tty", side_effect=AssertionError("opened")), \
                 mock.patch("sprl_install.main", return_value=0) as inst:

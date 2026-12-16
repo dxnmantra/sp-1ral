@@ -13,7 +13,7 @@
   "use strict";
 
   // ---- CONTRACTS §6 / sprl_install.py constants ------------------------------------------
-  const USB_VID = 0x1209, USB_PID = 0x0006; // CONTRACTS §6 "1209:0006"; apps/installer/prj.conf; sprl_install.py:33
+  const USB_VID = 0x1209, USB_PID = 0x5370; // CONTRACTS §6 "1209:5370"; apps/installer/prj.conf; sprl_install.py:33
   // CONTRACTS §6 command table; sprl_install.py:34
   const INFO = 1, LIST = 2, WRITE = 3, COMMIT = 4, ERASE = 5, BOOT = 6, EXIT = 7;
   const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35

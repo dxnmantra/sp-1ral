@@ -89,7 +89,7 @@ tools/te_flash.py build/launcher/zephyr/zephyr.bin --yes       # real flash
 
 ## `sprl_install.py`: fill the eMMC image library
 
-Talks to the installer app (`apps/installer`, USB CDC ACM `1209:0006`) with the CONTRACTS §6
+Talks to the installer app (`apps/installer`, USB CDC ACM `1209:5370`) with the CONTRACTS §6
 protocol. **Status: UNTESTED ON HARDWARE** (the eMMC write path has never run on a device).
 
 ```sh
@@ -100,7 +100,7 @@ tools/sprl_install.py rm --slot 3                # invalidate the header
 tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher installs slot 3
 ```
 
-- The port is found by VID:PID `1209:0006`, or pass `--port`.
+- The port is found by VID:PID `1209:5370`, or pass `--port`.
 - `push` validates the `.sprl` like `sprl_pack.py inspect` before sending anything, writes the
   body from slot byte 512 on, then COMMITs block 0 (header + image bytes 0..255). The device
   hashes the body it reads back and writes the header last, so a cut push leaves an invalid

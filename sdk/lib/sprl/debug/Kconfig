@@ -13,7 +13,7 @@ config SPRL_DEBUG
 	select INIT_STACKS
 	help
 	  Shell and log on the chosen zephyr,shell-uart: the board's CDC ACM
-	  UART on sp1 (USB 1209:0007, no second interface), the native pty
+	  UART on sp1 (USB 1209:726C, no second interface), the native pty
 	  UART on sp1-sim. Commands: `sprl info`, `sprl threads` (priority,
 	  state, stack use) and `sprl emmc peek <lba>` (with SPRL_EMMC), all
 	  read-only, plus the shell's own built-ins (help, history, clear,
@@ -54,12 +54,12 @@ choice DEBUG_COREDUMP_MEMORY_DUMP
 	default DEBUG_COREDUMP_MEMORY_DUMP_MIN if SPRL_DEBUG_COREDUMP
 endchoice
 
-# Debug-kit USB identity (pid.codes test range, tools/udev/60-sprl.rules).
+# Debug-kit USB identity (pid.codes 1209:726C, requested in pidcodes#1462; tools/udev/60-sprl.rules).
 config CDC_ACM_SERIAL_VID
 	default 0x1209
 
 config CDC_ACM_SERIAL_PID
-	default 0x0007
+	default 0x726C
 
 # docs/SAFETY.md: no shell command that writes memory/flash or stops threads (a killed
 # input or end thread disables the Track1+4 exit and power-off while the timer still feeds

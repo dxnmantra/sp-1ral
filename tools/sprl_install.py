@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Talk to the sp-1ral installer app (USB CDC ACM 1209:0006) to manage the eMMC image library.
+"""Talk to the sp-1ral installer app (USB CDC ACM 1209:5370) to manage the eMMC image library.
 
   sprl_install.py info
   sprl_install.py ls
@@ -31,7 +31,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sprl_pack import SprlError, parse  # noqa: E402
 
-USB_VID, USB_PID = 0x1209, 0x0006   # apps/installer/prj.conf (pid.codes test range)
+USB_VID, USB_PID = 0x1209, 0x5370   # apps/installer/prj.conf (pid.codes, pidcodes#1462)
 INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT = range(1, 8)   # CONTRACTS §6
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",

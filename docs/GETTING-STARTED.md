@@ -82,6 +82,8 @@ against it), tick "linked at 0x20000", click **Flash…**, confirm the erase, pi
 one: a browser can't read `zephyr/.config`, so you confirm the link address (the page says
 when the vector table proves it). The **Console + spike tests** tab runs the spike's day-1
 procedure (`apps/spike/README.md`).
+Without a Chromium browser: `sprl studio` opens the same page in a desktop window
+(`tools/desktop/`, one-time `npm install` there; on Linux it offers to install the udev rule).
 
 **Option B: solderless.engineering firmware utility.** Connect, open the firmware
 utility, drop in `bundle.bin`, flash. This is the path other SP-1 firmwares use.
@@ -101,7 +103,7 @@ bundle that was changed after it was built.
 After the flash the device reboots: TE bootloader → launcher at 0x20000 → no launcher state →
 the app at 0x30000 has a valid app tag (its crc32 checks out, CONTRACTS §3a) and sane vectors →
 the launcher starts it. With `apps/installer` that means
-**Play 1 on** and a USB device `1209:0006 sp-1ral installer` (Play 1 blinking fast = it found
+**Play 1 on** and a USB device `1209:5370 sp-1ral installer` (Play 1 blinking fast = it found
 no usable eMMC). With `apps/template`: Play 1 blinks and a CDC-ACM console prints hello.
 
 If the device opens the **menu** instead (a launcher state page left from an earlier install
@@ -134,7 +136,7 @@ fake eMMC. The eMMC write path is **untested on hardware**; log the first real p
 ### Browser installer
 
 No Python: open `sp-1ral/tools/web/index.html` in a Chromium-family browser (Chrome, Edge,
-Brave; Web Serial), click **Connect**, pick "sp-1ral installer" (1209:0006). It does the same
+Brave; Web Serial), click **Connect**, pick "sp-1ral installer" (1209:5370). It does the same
 as `sprl_install.py`: info, list, push a `.sprl` (validated locally first), erase, boot a slot,
 exit to the menu. Erase and boot ask first. On Linux, if the port won't open, see the
 ModemManager note in `tools/web/README.md` (udev rule in `tools/udev/`). Also untested on hardware.
@@ -177,6 +179,6 @@ The stock TE firmware cannot be restored.
 | `te_flash.py`: "no SP-1 bootloader (2367:1701)" | Not in bootloader mode: off, Track 1 + Track 4, then USB-C. Or pass `--port`. |
 | Flash completes, nothing lights up | Unknown territory (untested). Re-enter the bootloader (Track 1 + Track 4 + USB-C); if that works, try flashing only the launcher, or a known firmware, and log it in `docs/HARDWARE-LOG.md`. |
 | Device opens the menu instead of the app | The launcher judged the app bad: a launcher state page from an earlier install (it records a size and may be PENDING; the bundle doesn't clear it), or no valid app tag / bad vectors (an app not built with the SDK, or corrupted flash). In the menu: hold Play, then hold Function 3 s ("boot app slot as-is", D-017). |
-| `sprl_install.py`: "no installer found (1209:0006)" | The installer isn't running: launcher menu → slot 0, or flash the launcher + installer bundle. Or pass `--port`. |
+| `sprl_install.py`: "no installer found (1209:5370)" | The installer isn't running: launcher menu → slot 0, or flash the launcher + installer bundle. Or pass `--port`. |
 | `sprl_install.py`: "no usable eMMC" | eMMC init failed (Play 1 blinks fast). Untested driver path; log it in `docs/HARDWARE-LOG.md`. |
 | Device reboots every ~5 s | Firmware not feeding the TE bootloader's watchdog. Recover via Track 1 + Track 4. |

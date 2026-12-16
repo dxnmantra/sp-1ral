@@ -1,6 +1,6 @@
 /*
  * sp-1ral installer: writes .sprl images into the eMMC image library over USB CDC ACM
- * (1209:0006). Protocol: docs/CONTRACTS.md §6, logic in inst.c (host-tested). Host side:
+ * (1209:5370). Protocol: docs/CONTRACTS.md §6, logic in inst.c (host-tested). Host side:
  * tools/sprl_install.py. Lives in library slot 0 by convention (CONTRACTS §4).
  *
  * LEDs: Play 1 on = ready; Play 1 blinking fast = no usable eMMC (INFO still answers).

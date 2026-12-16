@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """sp-1ral debug kit, host side (docs/SDK-PLAN.md P1, CONTRACTS.md §8). It never flashes and
 never talks to the TE bootloader. The only bytes it sends are the debug kit's read-only shell
-commands (`sprl info`, `sprl threads`), and only to a debug-kit device (1209:0007) or the port
+commands (`sprl info`, `sprl threads`), and only to a debug-kit device (1209:726C) or the port
 you name.
 
   sprl_debug.py log    [--port P | --pty PATH]   print the device log (reconnects on --port)
@@ -11,7 +11,7 @@ you name.
   sprl_debug.py doctor [--port P]                `sprl info`, and the installer's slots
   sprl_debug.py stats  [--port P] [--watch SEC]  `sprl threads` (stack use)
 
-Without --port the device is found by its USB ID, 1209:0007 (CONFIG_SPRL_DEBUG; listed in
+Without --port the device is found by its USB ID, 1209:726C (CONFIG_SPRL_DEBUG; listed in
 tools/udev/60-sprl.rules). Other sp-1ral IDs (installer, spike, midi, TE bootloader) are
 never sent anything; `doctor` hands the installer to sprl_install.py ls.
 --pty is a native_sim UART (sp1-sim): "uart connected to pseudotty: /dev/pts/N".
@@ -40,8 +40,8 @@ from sprl_pack import TAG_CRC_OFF, SprlError, seal  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WS = os.path.dirname(REPO)
 ZEPHYR = os.environ.get("ZEPHYR_BASE") or os.path.join(WS, "zephyr")
-DEBUG_KIT = (0x1209, 0x0007)   # sdk/lib/sprl/debug/Kconfig CDC_ACM_SERIAL_VID/PID
-INSTALLER = (0x1209, 0x0006)   # tools/sprl_install.py USB_VID/USB_PID
+DEBUG_KIT = (0x1209, 0x726C)   # sdk/lib/sprl/debug/Kconfig CDC_ACM_SERIAL_VID/PID
+INSTALLER = (0x1209, 0x5370)   # tools/sprl_install.py USB_VID/USB_PID
 EXIT_OK, EXIT_ERR, EXIT_NO_DEVICE, EXIT_NO_DUMP, EXIT_NO_ELF = 0, 1, 2, 3, 4
 
 DUMP_HDR = struct.Struct("<8sHHIIII")   # CONTRACTS §8 struct sprl_dump_hdr

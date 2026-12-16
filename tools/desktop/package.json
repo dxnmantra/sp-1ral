@@ -1,0 +1,15 @@
+{
+  "name": "sprl-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "sp-1ral desktop shell: the tools/web pages in a window, with Web Serial",
+  "license": "Apache-2.0",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/run.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}

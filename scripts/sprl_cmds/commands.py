@@ -175,6 +175,28 @@ def web(http_port, out=print):
     return 0
 
 
+DESKTOP = os.path.join(TOOLS, "desktop")
+
+
+class Studio(_Cmd):
+    """Open tools/web (device, editors, catalog, preview) in the desktop shell, tools/desktop
+    (D-045): Web Serial without a browser. Needs node and a one-time
+    `npm install` in tools/desktop; prints how if it is missing.
+    """
+    NAME, HELP = "studio", "open the desktop shell (device page, editors, catalog)"
+
+    def do_run(self, args, unknown):
+        _done(studio())
+
+
+def studio(desktop=DESKTOP, run=subprocess.call, out=print):
+    if not os.path.isdir(os.path.join(desktop, "node_modules", "electron")):
+        out("tools/desktop has no node_modules. Install once (needs node + npm):\n"
+            "  cd %s && npm install" % desktop)
+        return 1
+    return run(["npx", "--no-install", "electron", desktop], cwd=desktop)
+
+
 class Install(_Cmd):
     """Pack an app (or take a .sprl) and install it into a library slot over USB.
 

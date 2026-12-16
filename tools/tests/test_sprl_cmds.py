@@ -333,6 +333,23 @@ class Traces(unittest.TestCase):
 
 
 @need_cmds
+@need_cmds
+class Studio(unittest.TestCase):
+    """`sprl studio`: npx electron tools/desktop; install hint without node_modules. Nothing is launched."""
+
+    def test_install_hint_then_npx(self):
+        d = tmpdir(self)
+        calls, out = [], []
+        run = lambda argv, cwd: calls.append((argv, cwd)) or 0  # noqa: E731
+        self.assertEqual(commands.studio(d, run, out.append), 1)
+        self.assertEqual(calls, [])
+        self.assertIn("npm install", out[0])
+        os.makedirs(os.path.join(d, "node_modules", "electron"))
+        self.assertEqual(commands.studio(d, run, out.append), 0)
+        self.assertEqual(calls, [(["npx", "--no-install", "electron", d], d)])
+        self.assertEqual(commands.DESKTOP, os.path.join(REPO, "tools", "desktop"))
+
+
 class Web(unittest.TestCase):
     """`sprl web`: tools/web on 127.0.0.1 without a sim; prints the URL, never opens a browser."""
 

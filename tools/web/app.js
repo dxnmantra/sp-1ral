@@ -115,7 +115,7 @@
 
   ui.connect.addEventListener("click", () => run(async () => {
     try {
-      // CONTRACTS §6: installer = USB CDC ACM 1209:0006
+      // CONTRACTS §6: installer = USB CDC ACM 1209:5370
       port = await navigator.serial.requestPort({ filters: [{ usbVendorId: S.USB_VID, usbProductId: S.USB_PID }] });
     } catch {
       say("No device chosen. Is the installer running (launcher menu → slot 0)?");

@@ -1,22 +1,24 @@
 # udev rule (Linux)
 
-`60-sp-1ral.rules` stops ModemManager from probing the SP-1's serial ports (its AT commands
+`60-sprl.rules` stops ModemManager from probing the SP-1's serial ports (its AT commands
 break `sprl_install.py` and `te_flash.py`) and lets the logged-in user open them without root.
 
 | VID:PID | Device | Defined in |
 |---|---|---|
-| 1209:0006 | installer app | `apps/installer/prj.conf` |
+| 1209:5370 | installer app | `apps/installer/prj.conf` |
+| 1209:726C | debug kit (template and any app with `SPRL_DEBUG`) | `sdk/lib/sprl/debug/Kconfig` |
 | 1209:0005 | spike | `apps/spike/prj.conf` |
 | 1209:0001 | midi app | `apps/midi/src/main.cpp` |
 | 2367:1701 | TE bootloader | `tools/te_flash.py` |
 
-The 1209:xxxx IDs are from the pid.codes test range, so other hobby devices may share them.
+5370 and 726C are sp-1ral's own pid.codes IDs (pidcodes#1462). 0005 and 0001 are from the pid.codes test
+range, so other hobby devices may share them.
 For those devices the rule only means ModemManager ignores them too.
 
 ## Install
 
 ```sh
-sudo cp tools/udev/60-sp-1ral.rules /etc/udev/rules.d/
+sudo cp tools/udev/60-sprl.rules /etc/udev/rules.d/
 sudo udevadm control --reload
 sudo udevadm trigger
 ```

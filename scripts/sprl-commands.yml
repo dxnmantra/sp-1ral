@@ -12,6 +12,9 @@ west-commands:
       - name: web
         class: Web
         help: serve the device page (flash + spike tests) on 127.0.0.1
+      - name: studio
+        class: Studio
+        help: open the desktop shell (device page, editors, catalog)
       - name: install
         class: Install
         help: install an app into the library (dry run unless --yes)

@@ -50,6 +50,8 @@ jobs:
           bash sp-1ral/docs/tutorials/check.sh
       - name: Web installer tests
         run: node sp-1ral/tools/web/test/run.mjs
+      - name: Desktop shell tests (no electron, no window)
+        run: node sp-1ral/tools/desktop/test/run.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: firmware

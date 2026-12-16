@@ -228,7 +228,7 @@ gesture again.)
 ## 6. Installer protocol (USB CDC ACM)
 
 The installer app (`apps/installer`, linked at 0x30000, kept in library slot 0) enumerates as
-USB CDC ACM **1209:0006** (pid.codes test range; 1209:0001 = apps/midi, 1209:0005 = spike),
+USB CDC ACM **1209:5370** (pid.codes, requested in pidcodes#1462; 1209:0001 = apps/midi and 1209:0005 = spike are pid.codes test PIDs),
 product "sp-1ral installer". Host side: `tools/sprl_install.py` (later a WebSerial page).
 Baud and line settings are ignored, and so are the control lines: the device never reads DTR
 or RTS (`apps/installer/src/main.c`; Zephyr's `usbd_cdc_acm.c` doesn't gate TX on DTR), so a host
@@ -467,8 +467,8 @@ wrong, and only warns on the truncated flag.
 `zephyr.elf` whose sibling `zephyr.bin` seals (§3a) to the same crc32 and size. No match:
 exit 4, never a guess. Unsealed images (native_sim, tag 0/0) match nothing.
 
-**Debug-kit USB identity:** `SPRL_DEBUG` sets the CDC ACM console to 1209:0007 (pid.codes
-test range; `tools/udev/60-sprl.rules`). `sprl_debug.py` auto-detects only that ID and sends
+**Debug-kit USB identity:** `SPRL_DEBUG` sets the CDC ACM console to 1209:726C (pid.codes,
+requested in pidcodes#1462; `tools/udev/60-sprl.rules`). `sprl_debug.py` auto-detects only that ID and sends
 shell lines only to it (or to `--port`): each starts with Ctrl-U (0x15, clears a half-typed
 line without running it) and ends with CR. It never writes to the installer, spike, midi or
 the TE bootloader. After a fault the device reboots into the launcher, which has no USB: the

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Device page studio panels: the USB status strip, device information (INFO) and the launcher
-// slot list (LIST), and install / start / erase on the selected slot. The installer protocol is
+// slot list (LIST), and install / start / erase on the selected slot; the mod slots (MOD_LIST,
+// erase; installer 0.4.0+). Mods are sent from the mod library page (../catalog/). The installer protocol is
 // ../sprl.js (window.SPRL, loaded first), as the installer page (tools/web/index.html, app.js) uses
 // it. Opens only the installer's USB id, 1209:5370.
 import { usbMode, usbStrip, slotPage, healthRows, MARKS_KEY, UNTESTED_WORD, trustSet, trustLabel, addMark, removeMark,
-  parseMarks, untestedText } from "./studio.mjs";
+  parseMarks, untestedText, modRows } from "./studio.mjs";
 import { confirmDialog } from "./page.mjs";
 import { confirmDialog as typedConfirm } from "../assets/palette/palette.mjs";
 
@@ -48,6 +49,7 @@ strip();
 
 // ---- installer: INFO + LIST ---------------------------------------------------------------------
 let port = null, link = null, busy = false, slots = Array(S.SLOTS).fill(null), page = 0, sel = null;
+let mods = null, modSel = null; // MOD_LIST (null = not read: no installer, or one before 0.4.0)
 
 function say(msg, error = false) {
   $("lib-status").textContent = msg;
@@ -74,6 +76,39 @@ function controls() {
   const p = slotPage(slots, page, trusted);
   $("lib-prev").disabled = p.page === 0;
   $("lib-next").disabled = p.page === p.pages - 1;
+  $("mod-erase").hidden = !link || !mods;
+  $("mod-erase").disabled = busy || modSel === null || !mods?.[modSel];
+}
+
+function renderMods() {
+  $("mod-list").replaceChildren(...(mods ? modRows(mods) : []).map((r) => {
+    const li = document.createElement("li"), b = document.createElement("button");
+    b.type = "button";
+    b.className = "mono" + (r.n === modSel ? " sel" : "") + (r.empty ? " muted" : "");
+    if (r.n === modSel) b.setAttribute("aria-current", "true");
+    b.textContent = r.label;
+    b.addEventListener("click", () => { modSel = r.n; renderMods(); });
+    li.append(b);
+    return li;
+  }));
+  controls();
+}
+
+function modSay(msg, error = false) {
+  $("mod-status").textContent = msg;
+  $("mod-status").classList.toggle("error", error);
+}
+
+async function loadMods(inf) {
+  try {
+    S.needMods(inf);
+  } catch (e) {
+    mods = null; renderMods();
+    return modSay(e.message);
+  }
+  mods = await S.modListing(link);
+  renderMods();
+  modSay(`${mods.filter(Boolean).length} of ${S.MOD_SLOTS} mod slots in use. the engine reads them when it starts.`);
 }
 
 function renderSlots() {
@@ -168,6 +203,18 @@ $("lib-connect").addEventListener("click", () => run(async () => {
   strip();
   if (!i.capacity_blocks) return say("Connected, but the installer has no usable eMMC.", true);
   await loadList();
+  await loadMods(i);
+}));
+$("mod-erase").addEventListener("click", () => run(async () => {
+  const s = modSel, cur = mods?.[s];
+  if (!cur) return;
+  if (!(await confirmDialog(`erase mod slot ${s}?`,
+    `"${cur.name}" is removed from mod slot ${s}. its saved values stay on the card and come back if the same mod is ` +
+    "sent to this slot again (from the mod library) before another mod saves values there.", `erase mod slot ${s}`))) return;
+  await S.modErase(link, s);
+  mods = await S.modListing(link);
+  renderMods();
+  modSay(`mod slot ${s} erased.`);
 }));
 $("lib-refresh").addEventListener("click", () => run(loadList));
 

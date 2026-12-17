@@ -16,6 +16,10 @@
   const USB_VID = 0x1209, USB_PID = 0x5370; // CONTRACTS §6 "1209:5370"; apps/installer/prj.conf; sprl_install.py:33
   // CONTRACTS §6 command table; sprl_install.py:34
   const INFO = 1, LIST = 2, WRITE = 3, COMMIT = 4, ERASE = 5, BOOT = 6, EXIT = 7, STAT = 8; // STAT = 0x08 STATUS
+  // proto 3 (installer 0.4.0+): the §9 mod slots; sprl_install.py MOD_*
+  const MOD_LIST = 9, MOD_WRITE = 10, MOD_COMMIT = 11, MOD_ERASE = 12;
+  const MOD_SLOTS = 15, MOD_HDR = 96, MOD_MAX = 32768, MOD_MAGIC = "SPRLMOD1"; // CONTRACTS §9; sprl_mod.py
+  const MOD_PERMS = ["led", "input", "fader", "store"];                         // header perms bit 0..3
   const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35
     1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
     5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
@@ -104,10 +108,11 @@
    *  sprl_install.py:86 timeout_for. */
   function timeoutFor(cmd, imageSize = 0) {
     let bound;
-    if (cmd === WRITE) bound = (1 + MAX_DATA / BLOCK) * WRITE_BLOCK_MS + READ_BLOCK_MS; // invalidate + 8 blocks + read-back = 14.3 s
-    else if (cmd === ERASE) bound = WRITE_BLOCK_MS + READ_BLOCK_MS;                     // 2.3 s
-    else if (cmd === COMMIT) bound = Math.ceil(imageSize / BLOCK) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
+    if (cmd === WRITE || cmd === MOD_WRITE) bound = (1 + MAX_DATA / BLOCK) * WRITE_BLOCK_MS + READ_BLOCK_MS; // 14.3 s
+    else if (cmd === ERASE || cmd === MOD_ERASE) bound = WRITE_BLOCK_MS + READ_BLOCK_MS;                     // 2.3 s
+    else if (cmd === COMMIT || cmd === MOD_COMMIT) bound = Math.ceil(imageSize / BLOCK) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
     else if (cmd === LIST) bound = SLOTS * READ_BLOCK_MS;                                // 51.2 s
+    else if (cmd === MOD_LIST) bound = MOD_SLOTS * READ_BLOCK_MS;                        // 12 s
     else bound = READ_BLOCK_MS;                                                          // INFO, STATUS, BOOT, EXIT ≤ 0.8 s
     return bound + MARGIN_MS;
   }
@@ -210,7 +215,7 @@
     const d = dv(r);
     return {
       abi: d.getUint16(0, true), proto: d.getUint16(2, true), capacity_blocks: d.getUint32(4, true),
-      lib_start: d.getUint32(8, true), slots: r[12], max_data: d.getUint16(14, true), version: text(r.subarray(16, 32)),
+      lib_start: d.getUint32(8, true), slots: r[12], mod_slots: r[13], max_data: d.getUint16(14, true), version: text(r.subarray(16, 32)),
     };
   }
 
@@ -329,6 +334,90 @@
     if (progress) progress(total, total);
   }
 
+  // ---- mod slots (proto 3; CONTRACTS §6 MOD_*, §9; sprl_install.py mod_*) ---------------------
+
+  /** An INFO result without proto 3 can't take mods: the error says to update the installer. */
+  function needMods(inf) {
+    if (inf.proto < 3) throw new InstallError(`installer ${inf.version} has no mod slots; update the installer (0.4.0 or later)`);
+  }
+
+  /** Header fields of a .sprlmod (no validation). */
+  function modFields(h) {
+    const d = dv(h), perms = d.getUint16(12, true);
+    return {
+      api: d.getUint16(8, true), header_size: d.getUint16(10, true), perms, icon: h[14], reserved: h[15],
+      manifest_len: d.getUint32(16, true), body_len: d.getUint32(20, true), sha256: hex(h.subarray(24, 56)),
+      name: text(h.subarray(56, 88)), body_crc: d.getUint32(88, true), crc32: d.getUint32(92, true),
+      permissions: MOD_PERMS.filter((_, i) => (perms >> i) & 1),
+    };
+  }
+
+  /** Validate a .sprlmod like `sprl_mod.py check` (header, hashes, manifest; same order). Returns
+   *  the header fields + manifest + size. Async: sha256 via crypto.subtle. */
+  async function parseMod(blob) {
+    if (blob.length < MOD_HDR) throw new SprlError(`file is ${blob.length} bytes; shorter than the header`);
+    if (blob.length > MOD_MAX) throw new SprlError(`file is ${blob.length} bytes; the limit is ${MOD_MAX}`);
+    if (new TextDecoder("latin1").decode(blob.subarray(0, 8)) !== MOD_MAGIC) throw new SprlError("bad magic; not a .sprlmod");
+    const f = modFields(blob.subarray(0, MOD_HDR));
+    if (crc32(blob.subarray(0, 92)) !== f.crc32) throw new SprlError("header crc32 mismatch");
+    if (f.api !== 1) throw new SprlError(`api ${f.api}; this tool knows api 1`);
+    if (f.header_size !== MOD_HDR || f.reserved || f.perms >> MOD_PERMS.length) throw new SprlError("bad header size, reserved byte or permission bits");
+    if (blob[87]) throw new SprlError("header name is not NUL-terminated");
+    const body = blob.subarray(MOD_HDR);
+    if (body.length !== f.body_len || !(f.manifest_len < f.body_len)) {
+      throw new SprlError(`header says ${f.body_len} body bytes (${f.manifest_len} manifest), file has ${body.length}`);
+    }
+    if (crc32(body) !== f.body_crc) throw new SprlError("body crc32 mismatch");
+    if (hex(await sha256(body)) !== f.sha256) throw new SprlError("body sha256 mismatch");
+    let m;
+    try { m = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body.subarray(0, f.manifest_len))); } catch (e) { throw new SprlError(`manifest: ${e.message}`); }
+    if (!m || typeof m !== "object" || m.name !== f.name || m.icon !== f.icon || m.api !== f.api ||
+        !Array.isArray(m.permissions) || m.permissions.slice().sort().join() !== f.permissions.slice().sort().join()) {
+      throw new SprlError("header name/icon/permissions/api do not match the manifest");
+    }
+    return Object.assign(f, { version: String(m.version), size: blob.length, manifest: m });
+  }
+
+  /** MOD_LIST: 15 entries, null = empty/invalid. */
+  async function modListing(link) {
+    const r = await link.call(MOD_LIST), rec = 1 + MOD_HDR;
+    if (r.length !== MOD_SLOTS * rec) throw new InstallError(`MOD_LIST payload is ${r.length} bytes, expected ${MOD_SLOTS * rec}`);
+    const out = [];
+    for (let s = 0; s < MOD_SLOTS; s++) {
+      const e = r.subarray(s * rec, (s + 1) * rec);
+      out.push(e[0] ? Object.assign({ slot: s }, modFields(e.subarray(1)), { size: MOD_HDR + dv(e).getUint32(21, true) }) : null);
+    }
+    return out;
+  }
+
+  const modArg = (slot, offset) => {
+    if (!(Number.isInteger(slot) && slot >= 0 && slot < MOD_SLOTS)) throw new InstallError(`mod slot must be 0..${MOD_SLOTS - 1}`);
+    return slotArg(slot, offset);
+  };
+
+  /** As push(), for a mod slot: MOD_WRITE chunks from byte 512, then MOD_COMMIT with block 0. */
+  async function modPush(link, blob, slot, progress) {
+    await parseMod(blob);
+    modArg(slot);
+    if (blob.length < BLOCK) blob = concat(blob, new Uint8Array(BLOCK - blob.length).fill(0xFF));
+    const total = blob.length;
+    let wrote = false;
+    try {
+      for (let off = BLOCK; off < total; off += MAX_DATA) {
+        wrote = true;
+        await link.call(MOD_WRITE, concat(modArg(slot, off), blob.subarray(off, off + MAX_DATA)));
+        if (progress) progress(Math.min(off + MAX_DATA, total), total);
+      }
+      wrote = true;
+      await link.call(MOD_COMMIT, concat(modArg(slot), blob.subarray(0, BLOCK)), timeoutFor(MOD_COMMIT, total));
+    } catch (e) {
+      e.wrote = wrote;
+      throw e;
+    }
+    if (progress) progress(total, total);
+  }
+
+  const modErase = async (link, slot) => link.call(MOD_ERASE, modArg(slot));
   const erase = (link, slot) => link.call(ERASE, slotArg(slot));
   const boot = (link, slot) => link.call(BOOT, slotArg(slot));
   const exit = (link) => link.call(EXIT);
@@ -365,6 +454,7 @@
     bootSlotCode, APP_ADDR, APP_SIZE_MAX, SprlError, InstallError, crc32, cobsEncode, cobsDecode,
     timeoutFor, encodeRequest, slotArg, Link, info, status, listing, headerFields, parseSprl, push, erase,
     boot, exit, serialTransport, concat, hex,
+    MOD_LIST, MOD_WRITE, MOD_COMMIT, MOD_ERASE, MOD_SLOTS, needMods, parseMod, modListing, modPush, modErase,
   };
   if (typeof module === "object" && module.exports) module.exports = SPRL;
   else root.SPRL = SPRL;

@@ -40,6 +40,19 @@ export function slotPage(slots, page, trusted) {
   return { page: p, pages, rows };
 }
 
+// ---- mod slots (installer MOD_LIST, CONTRACTS §6/§9) ---------------------------------------------
+/** MOD_LIST result (15, null = empty) -> rows {n, label, empty}. */
+export const modRows = (mods) => mods.map((e, n) => ({
+  n, empty: !e, label: `mod ${n}: ${e ? `${e.name} · ${e.size.toLocaleString("en-US")} b · ${e.permissions.join(", ") || "no permissions"}` : "empty"}`,
+}));
+
+/** Where "send to device" puts a mod: the slot already holding a mod of the same name (a new
+ *  version replaces it, and keeps its store), else the lowest empty one; -1 = all 15 in use. */
+export function modSlotFor(mods, name) {
+  const same = mods.findIndex((e) => e && e.name === name);
+  return same >= 0 ? same : mods.findIndex((e) => !e);
+}
+
 // ---- device health (installer STATUS, CONTRACTS §6) ------------------------------------------------
 // CONTRACTS §2c RESETREAS bits; none set = power-on. Same table as sprl_install.py RESET_BITS (lowercase here).
 export const RESET_BITS = [[0, "pin reset"], [1, "watchdog (dog)"], [2, "soft reset (sreq)"], [3, "lockup"],

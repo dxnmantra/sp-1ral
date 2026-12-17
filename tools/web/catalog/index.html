@@ -1,6 +1,7 @@
 <!doctype html>
-<!-- Mod library page: renders catalog.json (docs/CONTRACTS.md §10). Mods only, no install
-     button yet. Served by `sprl run` at /catalog/ or any static server on tools/web/.
+<!-- Mod library page: renders catalog.json (docs/CONTRACTS.md §10). Mods only. "send to device"
+     writes a picked .sprlmod whose sha256 matches its row into a mod slot through the installer
+     (CONTRACTS §6 MOD_*, ../sprl.js). Served by `sprl run` at /catalog/ or any static server on tools/web/.
      SPDX-License-Identifier: Apache-2.0 -->
 <html lang="en">
 <head>
@@ -20,22 +21,117 @@
 <header class="tabs sub"><a href="../editors/index.html">editors</a><a href="../editors/led.html">LED designer</a><a href="../editors/input.html">input mapper</a><a href="../editors/manifest.html">manifest</a><a href="./" aria-current="page">mod library</a></header>
 <p class="notice" role="note"><strong>Mods are trusted content.</strong> The engine bounds a mod's CPU,
   memory and API, but does not isolate it yet. The sha256 proves a file is the one listed, not that
-  it is harmless. No device install yet; for now: <code>sprl mod check</code>, then
-  <code>sprl mod sim-put</code> to try a mod on the sim.</p>
+  it is harmless. Try a mod on the sim first: <code>sprl mod check</code>, then
+  <code>sprl mod sim-put</code>. Sending to a device has not run on hardware yet.</p>
 <main class="main"><section class="panel grow">
   <h1>Mod library</h1>
   <p id="status">loading catalog.json...</p>
-  <table><thead><tr><th>icon</th><th>mod</th><th>api</th><th>size</th><th>license</th><th>source</th><th>sha256 (whole .sprlmod)</th></tr></thead>
+  <div class="row"><button id="dev-connect" type="button">connect installer…</button></div>
+  <progress id="dev-progress" max="1" value="0" hidden aria-label="send progress"></progress>
+  <div id="dev-status" class="status" role="status" aria-live="polite">to send a mod to the sp-1: run the installer (launcher menu → slot 0, 0.4.0 or later), connect, then pick the packed .sprlmod of a row.</div>
+  <table><thead><tr><th>icon</th><th>mod</th><th>api</th><th>size</th><th>license</th><th>source</th><th>sha256 (whole .sprlmod)</th><th>device</th></tr></thead>
     <tbody id="mods"></tbody></table>
 </section></main>
+<script src="../sprl.js"></script>
 <script type="module">
 import { iconBits } from "../editors/editors.mjs";
 import { studioPalette } from "../assets/commands.mjs";
+import { confirmDialog } from "../assets/palette/palette.mjs";
+import { modSlotFor } from "../device/studio.mjs";
 
 studioPalette("catalog", {}); // navigation + host commands; no catalog commands yet
+if (!document.querySelector('link[href$="palette/palette.css"]')) { // the confirm dialog's sheet
+  document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: "../assets/palette/palette.css" }));
+}
 
 const $ = (id) => document.getElementById(id);
 const cell = (tr, text, cls) => Object.assign(tr.insertCell(), { textContent: text, className: cls || "" });
+
+// ---- send to device: the installer's mod slots (CONTRACTS §6 MOD_*; same rules as sprl_install.py mod push)
+const S = globalThis.SPRL;
+let port = null, link = null, busy = false, want = null;
+const sends = [];
+const say = (msg, error = false) => { $("dev-status").textContent = msg; $("dev-status").classList.toggle("error", error); };
+function controls() {
+  $("dev-connect").disabled = busy || !!link || !("serial" in navigator);
+  for (const b of sends) b.disabled = busy || !link;
+}
+async function drop() {
+  const p = port;
+  port = link = null;
+  if (p) try { await p.close(); } catch { /* unplugged */ }
+}
+async function run(fn) {
+  if (busy) return;
+  busy = true; controls();
+  try {
+    await fn();
+  } catch (e) {
+    say(`error: ${e.message}`, true);
+    if (/closed the connection|device has been lost|NetworkError/i.test(e.message)) await drop();
+  } finally {
+    busy = false; controls();
+  }
+}
+$("dev-connect").addEventListener("click", () => run(async () => {
+  try {
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: S.USB_VID, usbProductId: S.USB_PID }] });
+  } catch {
+    return say("no device chosen. is the installer running (launcher menu → slot 0)?");
+  }
+  await port.open({ baudRate: 115200 });
+  link = new S.Link(S.serialTransport(port));
+  try {
+    await link.resync();
+    const i = await S.info(link);
+    if (!i.capacity_blocks) throw new Error("the installer has no usable eMMC");
+    S.needMods(i);
+    const used = (await S.modListing(link)).filter(Boolean).length;
+    say(`connected: installer ${i.version}, ${used} of ${S.MOD_SLOTS} mod slots in use.`);
+  } catch (e) {
+    await drop();
+    throw e;
+  }
+}));
+const picker = Object.assign(document.createElement("input"), { type: "file", accept: ".sprlmod" }); // never in the page
+picker.addEventListener("change", () => run(async () => {
+  const f = picker.files[0], m = want;
+  picker.value = "";
+  if (!f || !m || !link) return;
+  const blob = new Uint8Array(await f.arrayBuffer());
+  const sha = S.hex(new Uint8Array(await crypto.subtle.digest("SHA-256", blob)));
+  if (sha !== m.sha256) return say(`${f.name} is not the file listed for ${m.name} ${m.version} (sha256 differs). nothing was sent.`, true);
+  const h = await S.parseMod(blob); // same checks as sprl_mod.py check, before anything is sent
+  const mods = await S.modListing(link), s = modSlotFor(mods, h.name);
+  if (s < 0) return say("all 15 mod slots are in use: erase one on the device page first. nothing was sent.", true);
+  const cur = mods[s];
+  if (!(await confirmDialog({
+    title: `send ${h.name} to mod slot ${s}?`, ok: `send to mod slot ${s}`,
+    text: (cur ? `mod slot ${s} holds "${cur.name}"; this version replaces it and keeps its saved values. ` : "") +
+      "this writes the sp-1's eMMC mod area (below the image library). an interrupted send leaves the slot empty, never " +
+      "half-written. the engine runs the mod at its next start; a mod that faults is not started again on its own.",
+    facts: [["file", f.name], ["size", `${blob.length} b`], ["permissions", h.permissions.join(", ") || "none"], ["sha256", sha]],
+  }))) return say("canceled. nothing was sent.");
+  const bar = $("dev-progress");
+  bar.hidden = false; bar.value = 0;
+  say(`sending ${h.name} to mod slot ${s}…`);
+  try {
+    await S.modPush(link, blob, s, (done, total) => { bar.max = total; bar.value = done; });
+  } catch (e) {
+    throw new Error(e.wrote ? `${e.message}. send interrupted: mod slot ${s} is empty until it is sent again.` : e.message);
+  } finally {
+    bar.hidden = true;
+  }
+  say(`mod slot ${s}: ${h.name} ${h.version} sent. start the engine from the launcher menu to run it.`);
+}));
+if ("serial" in navigator) {
+  navigator.serial.addEventListener("disconnect", (ev) => {
+    if (ev.target !== port || busy) return;
+    drop().then(controls);
+    say("the installer disconnected.", true);
+  });
+}
+
 fetch("catalog.json").then((r) => r.json()).then((cat) => {
   const mods = (cat.mods || []).filter((m) => m.kind === "mod"); // mods only: nothing else is shown
   $("status").textContent = `${mods.length} mods. The sha256 is of the packed .sprlmod. Repo source: ` +
@@ -55,8 +151,14 @@ fetch("catalog.json").then((r) => r.json()).then((cat) => {
     else src.textContent = m.source + " (in the sp-1ral repo)";
     const sha = src.parentNode.insertCell().appendChild(document.createElement("code"));
     Object.assign(sha, { className: "sha", textContent: m.sha256 });
+    const send = tr.insertCell().appendChild(Object.assign(document.createElement("button"),
+      { type: "button", textContent: "send to device…", title: `pick the packed .sprlmod of ${m.name} ${m.version}` }));
+    send.addEventListener("click", () => { want = m; picker.click(); });
+    sends.push(send);
   }
+  controls();
 }, (e) => { $("status").textContent = "cannot load catalog.json: " + e; });
+controls();
 </script>
 </body>
 </html>

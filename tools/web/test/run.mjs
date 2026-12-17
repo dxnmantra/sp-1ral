@@ -149,7 +149,7 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   const state = path.join(TMP, "card-e2e.img");
   let h = await session(state);
   const inf = await S.info(h.link);
-  assert.deepEqual(inf, { abi: 1, proto: 3, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, max_data: 4096, version: "0.4.0" });
+  assert.deepEqual(inf, { abi: 1, proto: 3, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.4.0" });
   // STATUS: host.c's fixed device (slot 0 after a soft reset, lstate with 7 swaps)
   assert.deepEqual(await S.status(h.link), { boot_reason: 4, image_slot: 0, selected_slot: 0, swap_count: 7, lstate_valid: true, handoff_valid: true });
   const seen = [];
@@ -205,6 +205,84 @@ test("b: bad .sprl refused before any byte is sent", async () => {
   const bad = Uint8Array.from(midi); bad[bad.length - 1] ^= 1;
   await assert.rejects(S.push(link, bad, 3), /sha256/);
   assert.equal(sent.length, 0);
+});
+
+// ---- (b) mod slots (proto 3) vs the real C core ---------------------------------------------------
+const MODS = Object.fromEntries(["blink", "button-piano"].map((n) => {
+  const out = path.join(TMP, `${n}.sprlmod`);
+  execFileSync(PY, [path.join(TOOLS, "sprl_mod.py"), "pack", path.join(REPO, "mods", "examples", n), "-o", out]);
+  return [n, new Uint8Array(fs.readFileSync(out))];
+}));
+
+test("b: mods: parseMod == sprl_mod.py check; MOD_LIST -> push -> list -> erase (real installer core)", async () => {
+  const want = JSON.parse(py("import json, sprl_mod; i = sprl_mod.check(open(sys.argv[1],'rb').read()); print(json.dumps([i['manifest'], i['sha256']]))",
+    path.join(TMP, "blink.sprlmod")));
+  const h0 = await S.parseMod(MODS.blink);
+  assert.deepEqual(h0.manifest, want[0]);
+  assert.equal(h0.sha256, want[1]);
+  assert.deepEqual(h0.permissions, ["led"]);
+  const state = path.join(TMP, "card-mods.img");
+  const h = await session(state);
+  S.needMods(await S.info(h.link));
+  assert.deepEqual(await S.modListing(h.link), Array(15).fill(null));
+  const seen = [];
+  await S.modPush(h.link, MODS["button-piano"], 14, (d, t) => seen.push([d, t]));
+  assert.deepEqual(seen.at(-1), [MODS["button-piano"].length, MODS["button-piano"].length]);
+  await S.modPush(h.link, MODS.blink, 0);
+  let ls = await S.modListing(h.link);
+  assert.equal(ls[0].name, "blink");
+  assert.equal(ls[0].size, MODS.blink.length);
+  assert.equal(ls[0].sha256, want[1]);
+  assert.deepEqual(ls[0].permissions, ["led"]);
+  assert.equal(ls[14].name, "button-piano");
+  assert.deepEqual(ls.slice(1, 14), Array(13).fill(null));
+  assert.deepEqual(await S.listing(h.link), Array(64).fill(null)); // the image library is untouched
+  // the same listing as the python tool sees on the same card
+  h.proc.kill();
+  await h.exited;
+  const pyLs = JSON.parse(py(`import json, sprl_install as si
+link, close = si.open_sim(sys.argv[1]); print(json.dumps(si.mod_listing(link))); close()`, state));
+  const h2 = await session(state);
+  ls = await S.modListing(h2.link);
+  for (const s of [0, 14]) {
+    for (const k of ["name", "size", "sha256", "icon", "permissions"]) assert.deepEqual(ls[s][k], pyLs[s][k], `slot ${s} ${k}`);
+  }
+  await S.modErase(h2.link, 0);
+  assert.equal((await S.modListing(h2.link))[0], null);
+  await assert.rejects(S.modErase(h2.link, 15), /mod slot must be 0..14/);
+  h2.proc.kill();
+});
+
+test("b: mods: a bad .sprlmod is refused before any byte is sent; an old installer says update", async () => {
+  const sent = [];
+  const link = new S.Link({ write: async (b) => sent.push(b), read: async () => new Uint8Array(0) });
+  const bad = Uint8Array.from(MODS.blink); bad[bad.length - 1] ^= 1;
+  await assert.rejects(S.modPush(link, bad, 3), /body crc32 mismatch/);
+  const name = Uint8Array.from(MODS.blink); name[87] = 0x41; // name byte 31
+  new DataView(name.buffer).setUint32(92, S.crc32(name.subarray(0, 92)), true);
+  await assert.rejects(S.parseMod(name), /NUL-terminated/);
+  await assert.rejects(S.parseMod(MODS.blink.subarray(0, 50)), /shorter than the header/);
+  assert.equal(sent.length, 0);
+  assert.throws(() => S.needMods({ proto: 2, version: "0.3.0" }), /installer 0\.3\.0 has no mod slots; update the installer/);
+  assert.equal(py(`import sprl_install as si
+try:
+    si.need_mods(type("L", (), {"call": lambda self, c, p=b"": __import__("struct").pack("<HHIIBBH16s", 1, 2, 1, 1, 64, 0, 4096, b"0.3.0")})())
+except si.InstallError as e: print(e)`).trim(), "installer 0.3.0 has no mod slots; update the installer (0.4.0 or later)");
+});
+
+test("device: mod slot rows and where send to device puts a mod", async () => {
+  const ST = await import("../device/studio.mjs");
+  const e = (name) => ({ name, size: 1234, permissions: ["led", "store"] });
+  const mods = Array(15).fill(null);
+  mods[0] = e("blink"); mods[2] = e("piano");
+  const rows = ST.modRows(mods);
+  assert.equal(rows.length, 15);
+  assert.deepEqual(rows[0], { n: 0, empty: false, label: "mod 0: blink · 1,234 b · led, store" });
+  assert.deepEqual(rows[1], { n: 1, empty: true, label: "mod 1: empty" });
+  assert.ok(rows.every((r) => r.label === r.label.toLowerCase()));
+  assert.equal(ST.modSlotFor(mods, "piano"), 2); // a new version replaces the old one
+  assert.equal(ST.modSlotFor(mods, "organ"), 1); // else the lowest empty slot
+  assert.equal(ST.modSlotFor(Array(15).fill(e("x")), "organ"), -1);
 });
 
 // ---- (c) stray frames ----------------------------------------------------------------------------
@@ -287,6 +365,26 @@ print(json.dumps({"bytes": out.hex(), "t": t}))`, MIDI));
   for (let c = 1; c <= 8; c++) assert.equal(S.timeoutFor(c), ms(pyOut.t[c]), `timeout cmd ${c}`);
   assert.equal(S.STAT, Number(py("import sprl_install as si; print(si.STAT)")));
   assert.equal(S.timeoutFor(S.COMMIT, midi.length), ms(pyOut.t.commit));
+  // mod slot commands: ids, timeouts and request bytes == sprl_install.py
+  const pyMod = JSON.parse(py(`import json, struct, zlib, sprl_install as si
+out, last = bytearray(), [b""]
+def w(b): out.extend(b); last[0] = b
+def r():
+    b, last[0] = last[0], b""
+    if len(b) < 2: return b""
+    d = si.cobs_decode(b[:-1]); p = struct.pack("<BBH", d[0] | 0x80, 0, struct.unpack_from("<H", d, 2)[0])
+    return si.cobs_encode(p + struct.pack("<I", zlib.crc32(p))) + b"\\0"
+link = si.Link(w, r)
+si.mod_push(link, open(sys.argv[1], "rb").read(), 7); link.call(si.MOD_ERASE, struct.pack("<B3x", 7))
+print(json.dumps({"ids": [si.MOD_LIST, si.MOD_WRITE, si.MOD_COMMIT, si.MOD_ERASE], "bytes": out.hex(),
+  "t": [si.timeout_for(c) for c in range(9, 13)], "commit": si.timeout_for(si.MOD_COMMIT, 32768)}))`, path.join(TMP, "button-piano.sprlmod")));
+  assert.deepEqual([S.MOD_LIST, S.MOD_WRITE, S.MOD_COMMIT, S.MOD_ERASE], pyMod.ids);
+  pyMod.t.forEach((t, i) => assert.equal(S.timeoutFor(9 + i), ms(t), `timeout cmd ${9 + i}`));
+  assert.equal(S.timeoutFor(S.MOD_COMMIT, 32768), ms(pyMod.commit));
+  sent.length = 0;
+  link.seq = 0;
+  await S.modPush(link, MODS["button-piano"], 7); await S.modErase(link, 7);
+  assert.equal(S.hex(S.concat(...sent)), pyMod.bytes);
 });
 
 // ---- (e) preview page logic (tools/web/preview/preview.js) ---------------------------------------

@@ -18,6 +18,8 @@ ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ENV{ID_MM_DEVICE_IGNORE}="1",
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="726c", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 2fe3:0004 sp66 (upstream SP-66's ID) [apps/sp66/src/usb_midi.c]
 ATTRS{idVendor}=="2fe3", ATTRS{idProduct}=="0004", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+# 2fe3:5212 wakes (upstream Wakes' console + MIDI ID) [apps/wakes/Kconfig SP1_USB_VID/PID]
+ATTRS{idVendor}=="2fe3", ATTRS{idProduct}=="5212", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 2367:1701 TE bootloader      [tools/te_flash.py USB_VID, USB_PID]
 ATTRS{idVendor}=="2367", ATTRS{idProduct}=="1701", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 

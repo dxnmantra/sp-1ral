@@ -143,7 +143,11 @@ class Install(unittest.TestCase):
         fake = lambda port=None: (ports.append(port), si.open_sim(state))[1]
         with mock.patch.object(si, "open_serial", fake), redirect_stdout(io.StringIO()), \
                 mock.patch("sys.stderr", io.StringIO()):
-            self.assertEqual(commands.install(self.sprl, 3, yes=True, port="fake0", out=lambda s: None), 0)
+            # untested image (not in verified.json): refused until --yes-untested
+            self.assertEqual(commands.install(self.sprl, 3, yes=True, port="fake0", out=lambda s: None), 1)
+            self.assertEqual(ports, [])
+            self.assertEqual(commands.install(self.sprl, 3, yes=True, port="fake0", out=lambda s: None,
+                                              untested=True), 0)
             out = io.StringIO()
             with redirect_stdout(out):
                 self.assertEqual(si.main(["--dry-run", "--sim-state", state, "ls"]), 0)

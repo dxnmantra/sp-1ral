@@ -3,11 +3,33 @@
 // slot list (LIST), and install / start / erase on the selected slot. The installer protocol is
 // ../sprl.js (window.SPRL, loaded first), as the installer page (tools/web/index.html, app.js) uses
 // it. Opens only the installer's USB id, 1209:5370.
-import { usbMode, usbStrip, slotPage } from "./studio.mjs";
+import { usbMode, usbStrip, slotPage, MARKS_KEY, UNTESTED_WORD, trustSet, trustLabel, addMark, removeMark,
+  parseMarks, untestedText } from "./studio.mjs";
 import { confirmDialog } from "./page.mjs";
+import { confirmDialog as typedConfirm } from "../assets/palette/palette.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
+
+// ---- slot trust: verified.json (tracked) + the user's own marks ---------------------------------
+const stored = () => { try { return localStorage.getItem(MARKS_KEY); } catch { return null; } };
+let listed = [], marks = parseMarks(stored()), trusted = trustSet(marks);
+fetch("../assets/verified.json").then((r) => r.json()).then((v) => {
+  listed = Array.isArray(v) ? v : [];
+  setMarks(marks);
+}, () => {});
+function setMarks(m) {
+  marks = m;
+  try { localStorage.setItem(MARKS_KEY, JSON.stringify(m)); } catch { /* storage off: this session only */ }
+  trusted = trustSet(listed, marks);
+  renderSlots();
+}
+if (!document.querySelector('link[href$="palette/palette.css"]')) { // the typed confirm's sheet, if the palette hasn't loaded it
+  document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: "../assets/palette/palette.css" }));
+}
+/** Installing or starting an image that has not run on hardware: the palette's typed confirm. */
+const confirmUntested = (title, text, what, ok) =>
+  typedConfirm({ title, text, warning: untestedText(what), typed: UNTESTED_WORD, ok });
 
 // ---- USB status strip ---------------------------------------------------------------------------
 async function strip() {
@@ -36,20 +58,26 @@ function controls() {
   // one row: "connect installer…" until connected, then the slot actions in its place
   $("lib-connect").hidden = !!link;
   $("lib-connect").disabled = busy || !!port || !("serial" in navigator);
-  for (const id of ["lib-push", "lib-boot", "lib-erase", "lib-refresh"]) $(id).hidden = !link;
+  for (const id of ["lib-push", "lib-boot", "lib-erase", "lib-refresh", "lib-mark"]) $(id).hidden = !link;
   $("lib-refresh").disabled = busy;
   const none = busy || sel === null;
   $("lib-push").disabled = none;
   $("lib-boot").disabled = none || !slots[sel];
   $("lib-erase").disabled = none || !slots[sel];
   $("lib-push").title = sel === null ? "pick a slot first" : `install a .sprl into slot ${sel}`;
-  const p = slotPage(slots, page);
+  // the user's own mark toggles; an entry in verified.json can't be removed from here
+  const e = sel === null ? null : slots[sel], sha = e?.sha256;
+  const mine = !!sha && marks.some((m) => m.sha256 === sha), fixed = !!sha && !mine && trusted.has(sha);
+  $("lib-mark").textContent = mine ? "remove run-on-hardware mark" : "mark as run on hardware";
+  $("lib-mark").disabled = none || !e || fixed;
+  $("lib-mark").title = fixed ? "listed in tools/web/assets/verified.json" : "only for an image you have run on this device yourself";
+  const p = slotPage(slots, page, trusted);
   $("lib-prev").disabled = p.page === 0;
   $("lib-next").disabled = p.page === p.pages - 1;
 }
 
 function renderSlots() {
-  const p = slotPage(slots, page);
+  const p = slotPage(slots, page, trusted);
   page = p.page;
   $("lib-list").replaceChildren(...p.rows.map((r) => {
     const li = document.createElement("li"), b = document.createElement("button");
@@ -75,8 +103,8 @@ function rows(el, kv) {
 
 function showSlot() {
   const e = slots[sel];
-  say(e ? `slot ${sel}: ${e.name} ${e.version}, ${e.size.toLocaleString()} B, led_icon 0b${e.led_icon.toString(2).padStart(8, "0")}`
-    : `slot ${sel}: empty`);
+  say(e ? `slot ${sel}: ${e.name} ${e.version}, ${e.size.toLocaleString()} B, led_icon 0b${e.led_icon.toString(2).padStart(8, "0")}, ` +
+    trustLabel(trusted, e.sha256) : `slot ${sel}: empty`);
 }
 
 async function drop() {
@@ -144,11 +172,14 @@ picker.addEventListener("change", () => run(async () => {
   if (!f || s === null) return;
   const blob = new Uint8Array(await f.arrayBuffer());
   const h = await S.parseSprl(blob); // same checks as sprl_pack.py inspect, before anything is sent
-  const cur = slots[s];
-  if (!(await confirmDialog(`install ${h.name} into slot ${s}?`,
-    (cur ? `Slot ${s} holds "${cur.name}" ${cur.version}; it is invalid from the first write until this install completes. `
-      : "") + "This writes the SP-1's eMMC library (the last 64 MiB, away from the stock albums). An interrupted " +
-      "install leaves the slot empty, never half-written.", `install into slot ${s}`))) return say("Canceled. Nothing was sent.");
+  const cur = slots[s], trust = trustLabel(trusted, h.sha256);
+  say(`${h.name} ${h.version}: ${trust}`);
+  const title = `install ${h.name} into slot ${s}?`, ok = `install into slot ${s}`;
+  const text = (cur ? `Slot ${s} holds "${cur.name}" ${cur.version}; it is invalid from the first write until this install completes. `
+    : "") + "This writes the SP-1's eMMC library (the last 64 MiB, away from the stock albums). An interrupted " +
+    "install leaves the slot empty, never half-written.";
+  if (!(await (trust === "untested" ? confirmUntested(title, text, `${h.name} ${h.version}`, ok)
+    : confirmDialog(title, `${h.name} ${h.version}: run on hardware. ${text}`, ok)))) return say("Canceled. Nothing was sent.");
   const note = s === 0 && !h.name.toLowerCase().includes("installer") ? " Note: slot 0 holds the installer by convention." : "";
   const bar = $("lib-progress");
   bar.hidden = false; bar.value = 0;
@@ -164,11 +195,12 @@ picker.addEventListener("change", () => run(async () => {
   say(`Slot ${s}: ${h.name} ${h.version} installed.${note}`);
 }));
 $("lib-boot").addEventListener("click", () => run(async () => {
-  const s = sel, cur = slots[s];
-  if (!(await confirmDialog(`start slot ${s}?`,
-    `The SP-1 restarts into the launcher, which copies "${cur.name}" ${cur.version} into the app flash, checks it and ` +
+  const s = sel, cur = slots[s], title = `start slot ${s}?`, ok = `start slot ${s}`;
+  const text = `The SP-1 restarts into the launcher, which copies "${cur.name}" ${cur.version} into the app flash, checks it and ` +
     "runs it. That replaces the installer in flash (its copy in slot 0 stays). The connection drops; to come back: " +
-    "launcher menu (power off, then function + play while powering on) → slot 0.", `start slot ${s}`))) return;
+    "launcher menu (power off, then function + play while powering on) → slot 0.";
+  if (!(await (trustLabel(trusted, cur.sha256) === "untested" ? confirmUntested(title, text, `${cur.name} ${cur.version}`, ok)
+    : confirmDialog(title, text, ok)))) return;
   await S.boot(link, s);
   await drop();
   say(`Slot ${s}: restarting into ${cur.name}. Disconnected.`);
@@ -181,6 +213,13 @@ $("lib-erase").addEventListener("click", () => run(async () => {
   await loadList();
   say(`Slot ${s} erased.`);
 }));
+$("lib-mark").addEventListener("click", () => {
+  const e = slots[sel];
+  if (!e) return;
+  const mine = marks.some((m) => m.sha256 === e.sha256);
+  setMarks(mine ? removeMark(marks, e.sha256) : addMark(marks, e, new Date().toISOString().slice(0, 10)));
+  say(`${e.name} ${e.version}: ${mine ? "your mark removed" : "marked as run on hardware (this browser only)"}, now ${trustLabel(trusted, e.sha256)}.`);
+});
 $("lib-prev").addEventListener("click", () => { page--; renderSlots(); });
 $("lib-next").addEventListener("click", () => { page++; renderSlots(); });
 if ("serial" in navigator) {

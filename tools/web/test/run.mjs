@@ -352,6 +352,36 @@ test("device: launcher slot pages (64 slots, 8 a page)", () => {
   assert.equal(ST.slotPage(slots, 7).rows.at(-1).n, 63);
   assert.deepEqual(ST.slotPage([], 0), { page: 0, pages: 1, rows: [] });
 });
+test("device: slot trust (verified.json + own marks; same file and rule as sprl_install.py)", () => {
+  const listed = JSON.parse(fs.readFileSync(path.join(TOOLS, "web/assets/verified.json"), "utf8"));
+  assert.deepEqual(listed, []); // nothing current has run on hardware
+  assert.deepEqual([...ST.trustSet(listed)], JSON.parse(py("import json, sprl_install as si; print(json.dumps(sorted(si.verified())))")));
+  const a = "ab".repeat(32), b = "cd".repeat(32);
+  const own = ST.addMark([], { sha256: a.toUpperCase(), name: "x", version: "1" }, "2026-12-16");
+  assert.deepEqual(own, [{ sha256: a, name: "x", version: "1", date: "2026-12-16", note: "marked in the studio" }]);
+  assert.equal(ST.addMark(own, { sha256: a, name: "x", version: "1" }, "2026-12-17").length, 1); // same sha: replaced
+  const t = ST.trustSet(listed, own, [{ sha256: "nope" }, null]);
+  assert.equal(ST.trustLabel(t, a), "run on hardware");
+  assert.equal(ST.trustLabel(t, b), "untested");
+  assert.equal(ST.trustLabel(ST.trustSet(ST.removeMark(own, a)), a), "untested");
+  assert.deepEqual(ST.parseMarks(JSON.stringify(own)), own);
+  for (const junk of [null, "", "{", "{}", '[{"sha256":"x"}]']) assert.equal(ST.parseMarks(junk).length, 0, String(junk));
+  const slots = Array(8).fill(null);
+  slots[0] = { name: "installer", version: "0.3.0", sha256: a };
+  slots[1] = { name: "midi", version: "0.2", sha256: b };
+  const rows = ST.slotPage(slots, 0, t).rows;
+  assert.equal(rows[0].label, "slot 0: installer 0.3.0 · run on hardware");
+  assert.equal(rows[1].label, "slot 1: midi 0.2 · untested");
+  assert.equal(rows[2].label, "slot 2: empty");
+  const txt = ST.untestedText("midi 0.2");
+  assert.match(txt, /has not run on hardware.*hold function up to ~13 s.*launcher menu.*battery must be unplugged/);
+  assert.equal(txt, txt.toLowerCase());
+  assert.equal(ST.UNTESTED_WORD, "UNTESTED");
+  // the device page uses the palette's typed confirm, never alert()/confirm()
+  const src = fs.readFileSync(path.join(TOOLS, "web/device/panels.mjs"), "utf8");
+  assert.match(src, /typed: UNTESTED_WORD/);
+  assert.doesNotMatch(src, /\b(alert|confirm|prompt)\(/);
+});
 
 // ---- (f) mod editors (tools/web/editors/editors.mjs): golden exports, refusals --------------------
 const ED = await import("../editors/editors.mjs");

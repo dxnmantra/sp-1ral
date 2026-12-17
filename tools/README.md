@@ -119,6 +119,9 @@ tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher in
   body from slot byte 512 on, then COMMITs block 0 (header + image bytes 0..255). The device
   hashes the body it reads back and writes the header last, so a cut push leaves an invalid
   slot, never a wrong one. Slot 0 is the installer's by convention (a note is printed).
+- `push` of an image whose header sha256 is not in `tools/web/assets/verified.json` (images that
+  have run on hardware; empty today) prints a warning and stops unless `--yes-untested` is given.
+  The studio's device page shows the same "run on hardware" / "untested" per slot.
 - `--dry-run` runs the installer's real C core (`apps/installer/src/inst.c` + the launcher's
   `core.c`) through `apps/installer/tests/host.c` on stdin/stdout, on a fake eMMC with the
   measured capacity (7,733,248 blocks). `--sim-state FILE` keeps the fake library between runs;

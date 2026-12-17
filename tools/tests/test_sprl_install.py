@@ -2,6 +2,7 @@
 """sprl_install.py: COBS/framing, and end to end against the installer's real C core
 (apps/installer/tests/host.c via --dry-run). The simulator needs `cc`: skipped locally
 without it, FAILS when env CI is set."""
+import json
 import os
 import re
 import shutil
@@ -136,7 +137,7 @@ class Simulated(unittest.TestCase):
         self.assertIn("version          0.1.0", r.stdout)
 
     def test_push_ls_boot_rm(self):
-        r = self.tool("push", self.sprl, "--slot", "3")
+        r = self.tool("push", "--yes-untested",self.sprl, "--slot", "3")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("100%", r.stderr)
         self.assertIn("slot 3: fake 1.2.3 committed", r.stdout)
@@ -161,27 +162,60 @@ class Simulated(unittest.TestCase):
         blob[-1] ^= 1
         with open(self.sprl, "wb") as f:
             f.write(blob)
-        r = self.tool("push", self.sprl, "--slot", "2")
+        r = self.tool("push", "--yes-untested",self.sprl, "--slot", "2")
         self.assertEqual(r.returncode, 1)
         self.assertIn("sha256", r.stderr)
         self.assertFalse(os.path.exists(self.state))   # simulator never started
         self.assertNotEqual(run("--dry-run", "rm", "--slot", "64").returncode, 0)
         self.assertNotEqual(run("--sim-state", self.state, "ls").returncode, 0)
 
+    def test_untested_needs_yes_untested(self):
+        """An image not in verified.json: warned and refused before the device without
+        --yes-untested; listed there, it installs without the flag."""
+        r = self.tool("push", self.sprl, "--slot", "2")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("has not run on hardware", r.stderr)
+        self.assertIn("~13 s", r.stderr)
+        self.assertIn("battery must be unplugged", r.stderr)
+        self.assertIn("--yes-untested", r.stderr)
+        self.assertFalse(os.path.exists(self.state))   # simulator never started
+        sha = sprl_pack.parse(fake_sprl())["sha256"]
+        listed = os.path.join(self.dir, "verified.json")
+        with open(listed, "w") as f:
+            json.dump([{"sha256": sha.upper(), "name": "fake", "version": "1.2.3",
+                        "date": "2026-12-16", "note": "test"}], f)
+        old, si.VERIFIED = si.VERIFIED, listed
+        try:
+            self.assertEqual(si.main(["--dry-run", "--sim-state", self.state, "push", self.sprl,
+                                      "--slot", "2"]), 0)
+        finally:
+            si.VERIFIED = old
+        self.assertRegex(self.tool("ls").stdout.splitlines()[2], r"^ 2  fake  1\.2\.3")
+
+    def test_verified_json_shape(self):
+        """The tracked list: an array of {sha256, name, version, date, note}."""
+        with open(si.VERIFIED, encoding="utf-8") as f:
+            entries = json.load(f)
+        self.assertIsInstance(entries, list)
+        for e in entries:
+            self.assertEqual(set(e), {"sha256", "name", "version", "date", "note"})
+            self.assertRegex(e["sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(si.verified(), {e["sha256"] for e in entries})
+
     def test_slot0_note_and_overwrite(self):
-        r = self.tool("push", self.sprl, "--slot", "0")
+        r = self.tool("push", "--yes-untested",self.sprl, "--slot", "0")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("slot 0 holds the installer", r.stderr)
         with open(self.sprl, "wb") as f:
             f.write(fake_sprl(5000, "other"))
-        self.assertEqual(self.tool("push", self.sprl, "--slot", "0").returncode, 0)
+        self.assertEqual(self.tool("push", "--yes-untested",self.sprl, "--slot", "0").returncode, 0)
         self.assertRegex(self.tool("ls").stdout.splitlines()[0], r"^ 0  other  1\.2\.3  5000 B")
 
     def test_tiny_and_full_images(self):
         for size, slot in ((0x111, 7), (sprl_pack.APP_SIZE_MAX, 63)):
             with open(self.sprl, "wb") as f:
                 f.write(fake_sprl(size))
-            r = self.tool("push", self.sprl, "--slot", str(slot))
+            r = self.tool("push", "--yes-untested",self.sprl, "--slot", str(slot))
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertRegex(self.tool("ls").stdout.splitlines()[slot], rf"  {size} B")
         # slot 63 is in the second BOOT_SLOT range (CONTRACTS §2a)
@@ -208,7 +242,7 @@ class Simulated(unittest.TestCase):
                             "-o", out, "--name", "template", "--version", "0.1", "--icon", "0x0f"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.tool("push", out, "--slot", "3").returncode, 0)
+        self.assertEqual(self.tool("push", "--yes-untested",out, "--slot", "3").returncode, 0)
         self.assertRegex(self.tool("ls").stdout.splitlines()[3], r"^ 3  template  0\.1  ")
         self.assertIn("GPREGRET2=0x83", self.tool("boot", "--slot", "3").stderr)
 

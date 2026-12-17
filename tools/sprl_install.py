@@ -5,6 +5,7 @@
   sprl_install.py info
   sprl_install.py ls
   sprl_install.py push app.sprl --slot 3      # chunked WRITE, then COMMIT (header last)
+                                              # (--yes-untested: not in tools/web/assets/verified.json)
   sprl_install.py rm --slot 3
   sprl_install.py boot --slot 3               # the launcher installs slot 3 and runs it
 
@@ -18,6 +19,7 @@ that fake card between runs (default: a temp file, gone afterwards).
 Stdlib otherwise.
 """
 import argparse
+import json
 import os
 import select
 import shutil
@@ -39,6 +41,15 @@ STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write gu
 SLOTS, BLOCK, MAX_DATA = 64, 512, 4096
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS_BUILD = os.path.join(REPO, "apps", "installer", "tests", "run.sh")
+# Images (by header sha256) that have run on real hardware; the studio reads the same file.
+VERIFIED = os.path.join(REPO, "tools", "web", "assets", "verified.json")
+
+
+def verified(path=None):
+    """sha256 set from verified.json: [{sha256, name, version, date, note}, ...]."""
+    with open(path or VERIFIED, encoding="utf-8") as f:
+        return {e["sha256"].lower() for e in json.load(f)
+                if isinstance(e, dict) and isinstance(e.get("sha256"), str)}
 
 
 def boot_slot_code(slot):
@@ -267,6 +278,8 @@ def main(argv=None) -> int:
                       metavar=f"0..{SLOTS - 1}")
     p = sub.add_parser("push", parents=[slot], help="write a .sprl into a slot")
     p.add_argument("sprl")
+    p.add_argument("--yes-untested", action="store_true",
+                   help="install an image that is not in tools/web/assets/verified.json")
     sub.add_parser("rm", parents=[slot], help="invalidate a slot's header")
     sub.add_parser("boot", parents=[slot], help="reboot; the launcher installs and runs the slot")
     a = ap.parse_args(argv)
@@ -282,6 +295,14 @@ def main(argv=None) -> int:
             if a.slot == 0 and "installer" not in h["name"].lower():
                 print("note: slot 0 holds the installer by convention (CONTRACTS §4)",
                       file=sys.stderr)
+            if h["sha256"] not in verified():
+                print(f"warning: {h['name']} {h['version']} (sha256 {h['sha256'][:16]}) has not run "
+                      "on hardware. If it freezes, hold Function up to ~13 s to restart into the "
+                      "launcher menu; if that fails, the battery must be unplugged.", file=sys.stderr)
+                if not a.yes_untested:
+                    print("error: untested image; pass --yes-untested to install it anyway",
+                          file=sys.stderr)
+                    return 1
         link, close = open_sim(a.sim_state) if a.dry_run else open_serial(a.port)
         if a.cmd == "info":
             for k, v in info(link).items():

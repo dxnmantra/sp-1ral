@@ -27,13 +27,49 @@ export function usbStrip(infos) {
 
 export const PER_PAGE = 8;
 
-/** LIST result (array, null = empty slot) -> one page of rows {n, label, empty}; page is clamped. */
-export function slotPage(slots, page) {
+/** LIST result (array, null = empty slot) -> one page of rows {n, label, empty}; page is clamped.
+ *  With `trusted` (trustSet()), a filled slot's label ends in its trustLabel(). */
+export function slotPage(slots, page, trusted) {
   const pages = Math.max(1, Math.ceil(slots.length / PER_PAGE));
   const p = Math.min(pages - 1, Math.max(0, page | 0));
   const rows = slots.slice(p * PER_PAGE, (p + 1) * PER_PAGE).map((e, i) => {
     const n = p * PER_PAGE + i;
-    return { n, empty: !e, label: `slot ${n}: ${e ? `${e.name} ${e.version}` : "empty"}` };
+    const trust = e && trusted ? ` · ${trustLabel(trusted, e.sha256)}` : "";
+    return { n, empty: !e, label: `slot ${n}: ${e ? `${e.name} ${e.version}${trust}` : "empty"}` };
   });
   return { page: p, pages, rows };
 }
+
+// ---- slot trust: has this exact image (header sha256) run on real hardware? ----------------------
+// Sources: tools/web/assets/verified.json (tracked; sprl_install.py reads the same file) and the
+// user's own marks in localStorage under MARKS_KEY. Both are arrays of {sha256, name, version, date, note}.
+export const MARKS_KEY = "sprl.verified";
+export const UNTESTED_WORD = "UNTESTED";
+
+/** Any number of entry lists -> Set of lowercase sha256. Malformed entries are skipped. */
+export function trustSet(...lists) {
+  return new Set(lists.flat().filter((e) => e && /^[0-9a-f]{64}$/i.test(e.sha256)).map((e) => e.sha256.toLowerCase()));
+}
+
+export const trustLabel = (trusted, sha) => (trusted.has(String(sha).toLowerCase()) ? "run on hardware" : "untested");
+
+/** The user's marks + one more (same sha replaced). date: YYYY-MM-DD. */
+export function addMark(marks, { sha256, name, version }, date) {
+  return [...removeMark(marks, sha256), { sha256: sha256.toLowerCase(), name, version, date, note: "marked in the studio" }];
+}
+
+export const removeMark = (marks, sha) => marks.filter((e) => e.sha256 !== String(sha).toLowerCase());
+
+/** localStorage text -> marks array ([] for nothing or junk). */
+export function parseMarks(text) {
+  try {
+    const m = JSON.parse(text ?? "[]");
+    return Array.isArray(m) ? m.filter((e) => trustSet([e]).size) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** What the typed confirm says before an untested image is installed or started. */
+export const untestedText = (what) => `${what} has not run on hardware. if it freezes, hold function up to ~13 s to ` +
+  "restart into the launcher menu; if that fails, the battery must be unplugged.";

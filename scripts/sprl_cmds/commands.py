@@ -241,6 +241,8 @@ class Install(_Cmd):
     def args(self, p):
         p.add_argument("target", help="app dir or .sprl file")
         p.add_argument("--yes", action="store_true", help="really write to the device")
+        p.add_argument("--yes-untested", action="store_true",
+                       help="also an image not in tools/web/assets/verified.json (not run on hardware)")
         p.add_argument("--slot", type=int, default=1, choices=range(64), metavar="0..63")
         p.add_argument("--port", help="serial device (default: find the installer by USB id)")
         p.add_argument("--version", default="0.1")
@@ -255,10 +257,10 @@ class Install(_Cmd):
             sprl = os.path.join(d, name + ".sprl")
             _done(_tool("sprl_pack").main(["pack", os.path.join(d, "zephyr", "zephyr.bin"), "-o", sprl,
                                            "--name", name, "--version", args.version, "--icon", args.icon]))
-        _done(install(sprl, args.slot, args.yes, args.port))
+        _done(install(sprl, args.slot, args.yes, args.port, untested=args.yes_untested))
 
 
-def install(sprl, slot, yes, port=None, out=print):
+def install(sprl, slot, yes, port=None, out=print, untested=False):
     pack = _tool("sprl_pack")
     try:   # parse() refuses anything not linked at 0x30000 (standalone images) or untagged
         with open(sprl, "rb") as f:
@@ -272,7 +274,8 @@ def install(sprl, slot, yes, port=None, out=print):
             "Nothing was sent to any device. Rerun with --yes to install." % what)
         return 0
     out("installing %s" % what)
-    return _tool("sprl_install").main((["--port", port] if port else []) + ["push", "--slot", str(slot), sprl])
+    return _tool("sprl_install").main((["--port", port] if port else []) + ["push", "--slot", str(slot), sprl]
+                                      + (["--yes-untested"] if untested else []))
 
 
 class _Forward(_Cmd):

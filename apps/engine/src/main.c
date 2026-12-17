@@ -181,13 +181,11 @@ struct state {
 } __packed;
 static struct state st = {.running = NONE, .faulted = NONE};
 
+/* The check the installer's MOD_COMMIT also applies (sprl/abi.h). */
 static __maybe_unused bool hdr_ok(const struct sprl_mod_hdr *h)
 {
-	return !memcmp(h->magic, MOD_MAGIC, 8) && h->api == MOD_API &&
-	       h->hdr_size == sizeof(*h) && !(h->perms & ~PERM_ALL) && !h->reserved &&
-	       h->manifest_len < h->body_len && h->body_len <= MOD_MAX - sizeof(*h) &&
-	       !h->name[sizeof(h->name) - 1] &&
-	       crc32_ieee((const uint8_t *)h, offsetof(struct sprl_mod_hdr, hdr_crc)) == h->hdr_crc;
+	return sprl_mod_hdr_ok(h, crc32_ieee((const uint8_t *)h,
+					     offsetof(struct sprl_mod_hdr, hdr_crc)));
 }
 
 #ifdef CONFIG_SPRL_EMMC_WRITE

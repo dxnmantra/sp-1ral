@@ -290,14 +290,14 @@ A request is at most 4 + 8 + 4096 + 4 = 4112 bytes. A **response** can be larger
 4 + 16448 + 4 = 16456 bytes decoded (`INST_RESP_MAX`), up to 16456 + 16456/254 + 2 = 16522 bytes on
 the wire with the COBS overhead and the 0x00 (`INST_OUT_MAX`). A host must accept frames of at
 least that size; don't size the receive buffer from the request limit. STATUS is 4 + 20 + 4 = 28
-bytes decoded. An undecodable or
+bytes decoded, MOD_LIST 4 + 1455 + 4 = 1463. An undecodable or
 oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
-**Commands** (slot = u8 0..63 followed by 3 pad bytes):
+**Commands** (slot = u8 0..63 followed by 3 pad bytes; mod slot = u8 0..14 followed by 3 pad bytes):
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=2; 1 = installers before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 0, u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x01 | INFO | — | u16 abi, u16 proto (=3; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
 | 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
@@ -305,8 +305,12 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 | 0x06 | BOOT | slot | — |
 | 0x07 | EXIT | — | — |
 | 0x08 | STATUS | — | u32 boot_reason, u32 image_slot, u32 selected_slot, u32 swap_count, u8 lstate_valid, u8 handoff_valid, u8 0, u8 0 = 20 B |
+| 0x09 | MOD_LIST | — | 15 × (u8 valid, 96 B mod slot header as stored) = 1455 B. valid = the engine's header check (§9) |
+| 0x0A | MOD_WRITE | mod slot, u32 offset, data (1..4096 B) | — |
+| 0x0B | MOD_COMMIT | mod slot, 512 B = the mod slot's block 0 (96 B header + body bytes 0..415, 0xFF-padded) | — |
+| 0x0C | MOD_ERASE | mod slot | — |
 
-- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.3.0"`), copied
+- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.4.0"`), copied
   into a zeroed 16-byte field, so it is NUL-padded. A host strips trailing NULs and must also
   accept 16 characters with no NUL.
 - **WRITE**: `offset` = byte offset in the slot; multiple of 512, ≥ 512 (block 0 is COMMIT's),
@@ -345,17 +349,41 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   fails its check (magic, abi, size, crc), and then `selected_slot` = 0xFFFFFFFF and
   `swap_count` = 0. An installer before 0.3.0 answers status 2 (unknown command): a host shows
   that STATUS needs a newer installer and carries on.
+- **Mod slots** (proto 3, installer 0.4.0+): the 15 slots of the §9 mod area, slot i at block
+  `area + (i + 1) × 2048` (`area = lib_start - 16 MiB`). The same rules as the library slots,
+  with the §9 header: **MOD_WRITE** like WRITE, but the whole 512-rounded write must stay in the
+  slot's first 32,768 bytes (a `.sprlmod` is at most that); offset ≥ 512, multiple of 512.
+  **MOD_COMMIT**: the header must pass the engine's check (§9: magic, api 1, header size 96,
+  permission bits 0..3 only, reserved 0, manifest length < body length ≤ 32,672, name byte 31 =
+  0, header crc32), else status 7. The device reads the body back from the eMMC (body bytes
+  0..415 from the payload), compares its sha256 with the header's (status 8) and its crc32 with
+  the header's (status 7), and only then writes block 0 and reads it back: header last.
+  **MOD_ERASE** like ERASE. The open slot is the same single one as above: a MOD_WRITE to mod
+  slot i closes any library slot and the reverse, and MOD_COMMIT/MOD_ERASE clear it as
+  COMMIT/ERASE do. The device doesn't parse the manifest or the file table (`sprl_mod.py
+  check` does, before a host sends anything). MOD_LIST, MOD_WRITE, MOD_COMMIT and MOD_ERASE need
+  a card (status 6 without one). The engine's state and store blocks are never written (a new
+  mod in a slot starts with an empty store: §9 binds a store to its mod's name). An installer
+  before 0.4.0 answers status 2 to 0x09-0x0C: a host checks INFO `proto` ≥ 3 first and says
+  that mods need a newer installer. Hosts for proto 1 and 2 work unchanged: no earlier command,
+  payload or status changed (INFO byte 13 was 0 and is now 15).
 
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
 argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed or ≤ 128 MiB),
-7 bad header, 8 sha256 mismatch, 9 slot is empty, 10 no valid app tag (COMMIT: the body has
+7 bad header (MOD_COMMIT: also a body crc32 that differs from the header's), 8 sha256
+mismatch, 9 slot is empty, 10 no valid app tag (COMMIT: the body has
 no valid §3a app tag for exactly `image_size`, the launcher's install rule; header not written).
 
-**Write guard** (`inst_write_ok`, every eMMC write goes through it): only blocks in
-`[lib_start, lib_start + 64 MiB)` (the 64 slots, the whole library), so never below
-`lib_start`, never past the card capacity; card > 128 MiB. Behind it, the driver refuses
-any write outside the window the installer sets once at init to the same 64 slots
-(`sprl_emmc_set_write_window`).
+**Write guard** (`inst_write_ok`, every eMMC write goes through it): a write must lie wholly
+inside **one** of exactly two windows: the library `[lib_start, lib_start + 64 MiB)` (the 64
+slots, up to the card capacity) or the mod slots `[area + 2048, lib_start)` (the 15 mod slots).
+So never the engine's state and store blocks `[area, area + 16)` (nor the rest of area MiB 0),
+never below `area + 2048`, never past the card, never across the two windows; card > 128 MiB.
+Behind it, the driver refuses any write outside the window the installer sets once at init
+(`sprl_emmc_set_write_window`) to `[area + 2048, capacity)`: the two windows are adjacent, so
+this one window is exactly their union. `apps/installer/tests` checks every block from
+`area - 4096` to past the card against an independent model, and that the driver window
+allows nothing the guard refuses except a write across `lib_start`.
 
 **eMMC writes** (`sdk/lib/sprl/emmc.c`, `CONFIG_SPRL_EMMC_WRITE`, default n): CMD24
 single block, CRC16 sent, CRC status token checked ("010"), busy + CMD13 until TRAN. After a
@@ -369,10 +397,12 @@ Untested on hardware.
 |---|---|
 | one block written (`SPRL_EMMC_WRITE_BLOCK_MAX_MS`, all tries + recovery) | 1.5 s |
 | one block read (`SPRL_EMMC_READ_BLOCK_MAX_MS`, 3 tries) | 0.8 s |
-| WRITE (invalidate + read-back + ≤ 8 blocks) | 9 × 1.5 + 0.8 = 14.3 s |
-| ERASE | 1.5 + 0.8 = 2.3 s |
+| WRITE, MOD_WRITE (invalidate + read-back + ≤ 8 blocks) | 9 × 1.5 + 0.8 = 14.3 s |
+| ERASE, MOD_ERASE | 1.5 + 0.8 = 2.3 s |
 | COMMIT (body read-back + header write + read-back) | ⌈size/512⌉ × 0.8 + 2.3 s |
+| MOD_COMMIT (size = the whole `.sprlmod`, ≤ 32,768) | ⌈size/512⌉ × 0.8 + 2.3 s (≤ 53.5 s) |
 | LIST | 64 × 0.8 = 51.2 s |
+| MOD_LIST | 15 × 0.8 = 12 s |
 | INFO, STATUS, BOOT, EXIT | ≤ 0.8 s |
 
 A healthy card is far faster; the bounds are for a card that times out every try. The

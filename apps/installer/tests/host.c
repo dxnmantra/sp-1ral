@@ -4,10 +4,11 @@
  *
  *   host STATE_FILE [CAPACITY_BLOCKS]
  *
- * STATE_FILE backs the 64 MiB library (sparse, created if missing), so separate tool runs
- * see the same card. Reads outside the library return zeros; a write outside the 64
- * slots (library MiB 0..63) aborts (exit 3). BOOT/EXIT print what the device would do to stderr and exit 0 after the
- * response.
+ * STATE_FILE backs the 64 MiB library at file offset 0 and the 16 MiB mod area below it
+ * (CONTRACTS §9) at offset 64 MiB (sparse, created if missing), so separate tool runs see the
+ * same card. Reads elsewhere return zeros; a write outside the 64 library slots and the 15
+ * mod slots aborts (exit 3). BOOT/EXIT print what the device would do to stderr and exit 0
+ * after the response.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -23,9 +24,12 @@
 static int fd;
 static uint32_t cap = 7733248u; /* measured SEC_COUNT (CONTRACTS §4) */
 
-static off_t at(uint32_t lba)
+/* Computed here, not by inst.c: library = last 64 MiB, mod area = the 16 MiB below it. */
+#define AREA_BLOCKS (16u * 1024u * 1024u / LK_BLOCK)
+
+static uint32_t area(void)
 {
-	return (off_t)(lba - (cap - LK_LIB_BLOCKS)) * LK_BLOCK;
+	return cap - LK_LIB_BLOCKS - AREA_BLOCKS;
 }
 
 static bool in_lib(uint32_t lba)
@@ -33,10 +37,21 @@ static bool in_lib(uint32_t lba)
 	return lba >= cap - LK_LIB_BLOCKS && lba < cap;
 }
 
+static bool in_area(uint32_t lba)
+{
+	return lba >= area() && lba < cap - LK_LIB_BLOCKS;
+}
+
+static off_t at(uint32_t lba)
+{
+	return in_lib(lba) ? (off_t)(lba - (cap - LK_LIB_BLOCKS)) * LK_BLOCK
+			   : (off_t)(LK_LIB_BLOCKS + lba - area()) * LK_BLOCK;
+}
+
 static int h_read(uint32_t lba, uint8_t *b, uint32_t n)
 {
 	for (uint32_t i = 0; i < n; i++, b += LK_BLOCK) {
-		if (!in_lib(lba + i)) {
+		if (!in_lib(lba + i) && !in_area(lba + i)) {
 			memset(b, 0, LK_BLOCK);
 		} else if (pread(fd, b, LK_BLOCK, at(lba + i)) != LK_BLOCK) {
 			return -EIO;
@@ -45,19 +60,20 @@ static int h_read(uint32_t lba, uint8_t *b, uint32_t n)
 	return 0;
 }
 
-/* The 64 slots = library MiB 0..63, computed here, not by inst.c. */
+/* The 64 library slots (library MiB 0..63) and the 15 mod slots (area MiB 1..15). Never the
+ * engine's state/store blocks (area MiB 0).
+ */
 static bool in_slots(uint32_t lba)
 {
-	uint32_t lo = cap - LK_LIB_BLOCKS;
-
-	return lba >= lo && lba - lo < LK_SLOTS * LK_SLOT_BLOCKS;
+	return in_lib(lba) || (in_area(lba) && lba - area() >= 2048);
 }
 
 static int h_write(uint32_t lba, const uint8_t *b, uint32_t n)
 {
 	for (uint32_t i = 0; i < n; i++, b += LK_BLOCK) {
 		if (!in_slots(lba + i)) {
-			fprintf(stderr, "VIOLATION: write to block %u outside the 64 slots\n",
+			fprintf(stderr, "VIOLATION: write to block %u outside the library and "
+					"mod slots\n",
 				lba + i);
 			exit(3);
 		}
@@ -83,7 +99,7 @@ int main(int argc, char **argv)
 		cap = (uint32_t)strtoul(argv[2], NULL, 0);
 	}
 	fd = open(argv[1], O_RDWR | O_CREAT, 0644);
-	if (fd < 0 || ftruncate(fd, (off_t)LK_LIB_BLOCKS * LK_BLOCK)) {
+	if (fd < 0 || ftruncate(fd, (off_t)(LK_LIB_BLOCKS + AREA_BLOCKS) * LK_BLOCK)) {
 		perror(argv[1]);
 		return 2;
 	}

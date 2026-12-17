@@ -1,6 +1,6 @@
 /*
- * sp-1ral installer: writes .sprl images into the eMMC image library over USB CDC ACM
- * (1209:5370). Protocol: docs/CONTRACTS.md §6, logic in inst.c (host-tested). Host side:
+ * sp-1ral installer: writes .sprl images into the eMMC image library and .sprlmod files into
+ * the mod slots below it, over USB CDC ACM (1209:5370). Protocol: docs/CONTRACTS.md §6, logic in inst.c (host-tested). Host side:
  * tools/sprl_install.py. Lives in library slot 0 by convention (CONTRACTS §4).
  *
  * LEDs: Play 1 on = ready; Play 1 blinking fast = no usable eMMC (INFO still answers).
@@ -143,10 +143,14 @@ static FUNC_NORETURN void boot_slot(uint8_t code)
 int main(void)
 {
 	uint32_t blocks = 0;
-	/* The driver refuses every write outside the 64 slots, behind inst.c's guard. */
+	/* Behind inst.c's guard, the driver refuses every write outside the 15 mod slots and
+	 * the 64 library slots: the guard's two windows, adjacent, so one driver window
+	 * [mod slot 0, end of card) is exactly their union (CONTRACTS §6).
+	 */
 	bool card = sprl_emmc_init(&blocks) == 0 && blocks > 2u * LK_LIB_BLOCKS &&
-		    sprl_emmc_set_write_window(inst_slot_lba(blocks, 0),
-					       LK_SLOTS * LK_SLOT_BLOCKS) == 0;
+		    sprl_emmc_set_write_window(inst_mod_lba(blocks, 0),
+					       SPRL_MOD_SLOTS * SPRL_MOD_SLOT_BLOCKS +
+						       LK_SLOTS * LK_SLOT_BLOCKS) == 0;
 	int64_t blink = 0;
 	uint8_t c;
 

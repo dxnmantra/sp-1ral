@@ -26,8 +26,18 @@ static int fails, checks;
 #define CAP 7733248u /* measured SEC_COUNT (CONTRACTS §4) */
 #define LIB (CAP - LK_LIB_BLOCKS)
 
-/* ---- fake eMMC: only the 64 MiB library is backed; reads elsewhere are 0 ---- */
-static uint8_t *lib;
+/* ---- fake eMMC: the 64 MiB library and the 16 MiB mod area below it are backed; reads
+ * elsewhere are 0
+ */
+#define AREA (LIB - 16 * 2048) /* CONTRACTS §9: engine state, 15 stores, then 15 mod slots */
+static uint8_t *lib, *mods;
+
+static uint8_t *backing(uint32_t l)
+{
+	return l >= LIB && l < CAP     ? lib + (size_t)(l - LIB) * LK_BLOCK
+	       : l >= AREA && l < LIB ? mods + (size_t)(l - AREA) * LK_BLOCK
+				      : NULL;
+}
 static int writes, write_fail_at = -1, read_fail_at = -1, reads;
 static uint32_t log_lba[100000];
 /* write #write_fail_at: FAIL = not written, -EIO; LIE = written, -EIO (the card
@@ -42,10 +52,10 @@ static int f_read(uint32_t lba, uint8_t *b, uint32_t n)
 		return -EIO;
 	}
 	for (uint32_t i = 0; i < n; i++, b += LK_BLOCK) {
-		uint32_t l = lba + i;
+		uint8_t *p = backing(lba + i);
 
-		if (l >= LIB && l < CAP) {
-			memcpy(b, lib + (size_t)(l - LIB) * LK_BLOCK, LK_BLOCK);
+		if (p) {
+			memcpy(b, p, LK_BLOCK);
 		} else {
 			memset(b, 0, LK_BLOCK);
 		}
@@ -55,8 +65,9 @@ static int f_read(uint32_t lba, uint8_t *b, uint32_t n)
 
 static int f_write(uint32_t lba, const uint8_t *b, uint32_t n)
 {
-	/* independent of inst_write_ok(): slot area = library MiB 0..63 */
-	bool in = n > 0 && lba >= LIB && lba < LIB + 64 * 2048 && n <= LIB + 64 * 2048 - lba;
+	/* independent of inst_write_ok(): library MiB 0..63, or mod area MiB 1..15 */
+	bool in = n > 0 && ((lba >= LIB && lba < LIB + 64 * 2048 && n <= LIB + 64 * 2048 - lba) ||
+			    (lba >= AREA + 2048 && lba < LIB && n <= LIB - lba));
 
 	CHECK(in);
 	if (!in) {
@@ -67,7 +78,7 @@ static int f_write(uint32_t lba, const uint8_t *b, uint32_t n)
 	if (!fault || fail_mode == LIE) {
 		for (uint32_t i = 0; i < n; i++) {
 			log_lba[writes % 100000] = lba + i;
-			memcpy(lib + (size_t)(lba + i - LIB) * LK_BLOCK, b + i * LK_BLOCK, LK_BLOCK);
+			memcpy(backing(lba + i), b + i * LK_BLOCK, LK_BLOCK);
 		}
 	}
 	writes++;
@@ -237,8 +248,6 @@ static void test_guard(void)
 	CHECK(inst_write_ok(CAP, lo, 1));               /* lib_start = slot 0 */
 	CHECK(inst_write_ok(CAP, lo, 64 * 2048));       /* all 64 slots at once */
 	CHECK(inst_write_ok(CAP, hi - 1, 1));
-	CHECK(!inst_write_ok(CAP, lo - 1, 1));          /* below the library: albums */
-	CHECK(!inst_write_ok(CAP, lo - 1, 2));          /* straddles into the library */
 	CHECK(!inst_write_ok(CAP, 0, 1));
 	CHECK(!inst_write_ok(CAP, hi - 1, 2));
 	CHECK(!inst_write_ok(CAP, CAP, 1));             /* past the card */
@@ -249,20 +258,58 @@ static void test_guard(void)
 	CHECK(!inst_write_ok(0, 2048, 1));              /* no card */
 	CHECK(!inst_write_ok(2 * LK_LIB_BLOCKS, LK_LIB_BLOCKS, 1)); /* too small */
 	CHECK(inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS + 1, 1));
-	CHECK(!inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS, 1));
+	CHECK(inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS, 1));   /* mod slot 14 */
+	CHECK(!inst_write_ok(2 * LK_LIB_BLOCKS + 1, LK_LIB_BLOCKS, 2));  /* straddles */
 
-	/* the driver's write window (sprl/emmc.h), set by the installer to the 64
-	 * slots, agrees with inst_write_ok() everywhere near the edges
+	/* the mod slots: [AREA + 2048, LIB), 15 x 1 MiB, never the engine's state/stores */
+	const uint32_t mlo = AREA + 2048;
+
+	CHECK(inst_mod_lba(CAP, 0) == mlo && inst_mod_lba(CAP, 14) == LIB - 2048);
+	CHECK(AREA == 7569408u); /* CONTRACTS §9 "block 7,569,408 with the SP-1 capacity" */
+	CHECK(inst_write_ok(CAP, mlo, 15 * 2048));      /* all 15 mod slots at once */
+	CHECK(inst_write_ok(CAP, lo - 1, 1));           /* last block of mod slot 14 */
+	CHECK(!inst_write_ok(CAP, lo - 1, 2));          /* across the two windows */
+	CHECK(!inst_write_ok(CAP, mlo, 15 * 2048 + 1));
+	CHECK(!inst_write_ok(CAP, mlo, 15 * 2048 + 64 * 2048)); /* both windows at once */
+	CHECK(!inst_write_ok(CAP, mlo - 1, 1));         /* area MiB 0: state + stores */
+	CHECK(!inst_write_ok(CAP, mlo - 1, 2));
+	CHECK(!inst_write_ok(CAP, AREA, 1));            /* engine state block */
+	CHECK(!inst_write_ok(CAP, AREA + 1, 15));       /* the 15 store blocks */
+	CHECK(!inst_write_ok(CAP, AREA - 1, 1));        /* below the area: albums */
+
+	/* Every single block from well below the area to past the card: writable iff it is
+	 * in a mod slot or the library (an independent model, not inst.c's arithmetic).
 	 */
-	const uint32_t cnt = hi - lo, pts[] = {0, 1, LIB - 1, LIB, lo - 2, lo - 1, lo, lo + 1,
-					       hi - 2, hi - 1, hi, hi + 1, CAP - 1, CAP,
-					       0x7FFFFFFFu, 0xFFFFFFFEu, 0xFFFFFFFFu};
-	const uint32_t ns[] = {0, 1, 2, 8, cnt - 1, cnt, cnt + 1, 0x80000000u, 0xFFFFFFFFu};
+	for (uint32_t l = AREA - 4096; l < CAP + 64; l++) {
+		bool want = (l >= AREA + 2048 && l < LIB) || (l >= LIB && l < CAP);
+
+		if (inst_write_ok(CAP, l, 1) != want) {
+			CHECK(0);
+			printf("  block %u\n", l);
+			break;
+		}
+	}
+	checks++;
+
+	/* The driver's write window (sprl/emmc.h) is set by the installer to
+	 * [mod slot 0, end of card) = the union of the two adjacent guard windows: every write
+	 * the guard allows, the driver allows; the driver allows more only for a write across
+	 * lib_start (which the guard refuses), and nothing outside the union.
+	 */
+	const uint32_t cnt = hi - mlo, pts[] = {0, 1, AREA - 1, AREA, AREA + 1, mlo - 2, mlo - 1,
+						mlo, mlo + 1, lo - 2, lo - 1, lo, lo + 1, hi - 2,
+						hi - 1, hi, hi + 1, CAP - 1, CAP, 0x7FFFFFFFu,
+						0xFFFFFFFEu, 0xFFFFFFFFu};
+	const uint32_t ns[] = {0, 1, 2, 8, 2048, 15 * 2048, 64 * 2048, cnt - 1, cnt, cnt + 1,
+			       0x80000000u, 0xFFFFFFFFu};
 
 	for (size_t i = 0; i < sizeof(pts) / 4; i++) {
 		for (size_t j = 0; j < sizeof(ns) / 4; j++) {
-			CHECK(sprl_emmc_window_ok(lo, cnt, pts[i], ns[j]) ==
-			      inst_write_ok(CAP, pts[i], ns[j]));
+			uint32_t l = pts[i], n = ns[j];
+			bool drv = sprl_emmc_window_ok(mlo, cnt, l, n), g = inst_write_ok(CAP, l, n);
+
+			CHECK(!g || drv);
+			CHECK(g == drv || (l < lo && n > lo - l)); /* differ only across lib_start */
 		}
 	}
 	CHECK(!sprl_emmc_window_ok(0, 0, 0, 1));                   /* no window: nothing */
@@ -296,11 +343,12 @@ static void test_protocol(void)
 
 	memcpy(&cap, b + 4, 4);
 	memcpy(&ls, b + 8, 4);
-	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[14] == 0 && b[15] == 0x10);
+	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[13] == 15 && b[14] == 0 && b[15] == 0x10);
+	CHECK(INST_PROTO == 3 && !strcmp(INST_VERSION, "0.4.0"));
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
-	CHECK(call(0x09, NULL, 0, NULL, NULL) == INST_E_CMD);
+	CHECK(call(0x0D, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past MOD_ERASE */
 	CHECK(call(0x7F, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(slot_cmd(INST_ERASE, 64) == INST_E_ARG);
 	CHECK(slot_cmd(INST_BOOT, 255) == INST_E_ARG);
@@ -698,10 +746,224 @@ static void test_status(void)
 	CHECK(writes == w && reads == r && st.open_slot == -1 && !st.reboot && !st.exit);
 }
 
+/* ---- mod slots (proto 3, CONTRACTS §6 MOD_*, §9) ---- */
+
+static uint8_t modf[SPRL_MOD_MAX + LK_BLOCK];
+
+/* A .sprlmod of 96 + body_len bytes; the installer checks the header, not the body's shape. */
+static size_t make_mod(uint32_t body_len, uint32_t seed)
+{
+	struct sprl_mod_hdr h = {.api = SPRL_MOD_API, .hdr_size = SPRL_MOD_HDR_SIZE, .perms = 0xB,
+				 .icon = 0x21, .manifest_len = body_len / 2, .body_len = body_len};
+	uint8_t *body = modf + SPRL_MOD_HDR_SIZE;
+
+	memcpy(h.magic, SPRL_MOD_MAGIC, 8);
+	strcpy(h.name, "piano");
+	for (uint32_t i = 0; i < body_len; i++) {
+		body[i] = (uint8_t)(i * seed + (i >> 8) + 1);
+	}
+	lk_sha256(body, body_len, h.sha256);
+	h.body_crc = lk_crc32(body, body_len);
+	h.hdr_crc = lk_crc32(&h, 92);
+	memcpy(modf, &h, sizeof(h));
+	memset(body + body_len, 0xFF, LK_BLOCK);
+	return SPRL_MOD_HDR_SIZE + body_len;
+}
+
+static void reseal_mod(void)
+{
+	uint32_t c = lk_crc32(modf, 92);
+
+	memcpy(modf + 92, &c, 4);
+}
+
+static int mod_wr(uint32_t slot, uint32_t off, const uint8_t *d, size_t n)
+{
+	static uint8_t a[8 + INST_MAX_DATA];
+
+	memset(a, 0, 8);
+	a[0] = (uint8_t)slot;
+	put32(a + 4, off);
+	memcpy(a + 8, d, n);
+	return call(INST_MOD_WRITE, a, 8 + n, NULL, NULL);
+}
+
+static int mod_commit(uint32_t slot, const uint8_t *b0)
+{
+	uint8_t a[4 + LK_BLOCK] = {(uint8_t)slot};
+
+	memcpy(a + 4, b0, LK_BLOCK);
+	return call(INST_MOD_COMMIT, a, sizeof(a), NULL, NULL);
+}
+
+/* the host tool's algorithm (sprl_install.py mod push) */
+static int mod_push(uint32_t slot, size_t total)
+{
+	int s = INST_OK;
+
+	for (size_t off = LK_BLOCK; s == INST_OK && off < total; off += INST_MAX_DATA) {
+		size_t n = total - off < INST_MAX_DATA ? total - off : INST_MAX_DATA;
+
+		s = mod_wr(slot, (uint32_t)off, modf + off, n);
+	}
+	return s ? s : mod_commit(slot, modf);
+}
+
+static bool mod_listed(uint32_t slot, const uint8_t *hdr96)
+{
+	uint8_t *b;
+	size_t n;
+
+	CHECK(call(INST_MOD_LIST, NULL, 0, &b, &n) == INST_OK && n == INST_MOD_LIST_LEN);
+	if (hdr96) {
+		CHECK(!memcmp(b + slot * 97 + 1, hdr96, SPRL_MOD_HDR_SIZE));
+	}
+	return b[slot * 97] == 1;
+}
+
+static const uint8_t *mod_slot(uint32_t slot)
+{
+	return mods + (size_t)(inst_mod_lba(CAP, slot) - AREA) * LK_BLOCK;
+}
+
+static bool state_blocks_zero(void)
+{
+	for (size_t i = 0; i < 2048u * LK_BLOCK; i++) {
+		if (mods[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void test_mods(void)
+{
+	uint8_t *b;
+	size_t n, len;
+	uint8_t junk[8] = {0};
+
+	write_fail_at = read_fail_at = -1;
+	memset(lib, 0, LK_LIB_BLOCKS * (size_t)LK_BLOCK);
+	memset(mods, 0, 16u * MiB);
+	inst_init(&st, &fio, 0);
+	CHECK(call(INST_MOD_LIST, NULL, 0, NULL, NULL) == INST_E_NOCARD);
+	CHECK(slot_cmd(INST_MOD_ERASE, 0) == INST_E_NOCARD);
+	inst_init(&st, &fio, CAP);
+
+	/* empty card: 15 records, none valid; argument checks */
+	CHECK(call(INST_MOD_LIST, NULL, 0, &b, &n) == INST_OK && n == 15 * 97);
+	for (int s = 0; s < 15; s++) {
+		CHECK(b[s * 97] == 0);
+	}
+	int w0 = writes;
+
+	CHECK(call(INST_MOD_LIST, junk, 1, NULL, NULL) == INST_E_ARG);
+	CHECK(slot_cmd(INST_MOD_ERASE, 15) == INST_E_ARG);
+	CHECK(slot_cmd(INST_MOD_ERASE, 255) == INST_E_ARG);
+	CHECK(call(INST_MOD_ERASE, junk, 5, NULL, NULL) == INST_E_ARG);
+	CHECK(call(INST_MOD_COMMIT, junk, 4, NULL, NULL) == INST_E_ARG);
+	CHECK(call(INST_MOD_WRITE, junk, 8, NULL, NULL) == INST_E_ARG);
+	CHECK(mod_wr(15, 512, modf, 1) == INST_E_ARG);
+	CHECK(mod_wr(0, 0, modf, 512) == INST_E_ARG);     /* block 0 is MOD_COMMIT's */
+	CHECK(mod_wr(0, 100, modf, 1) == INST_E_ARG);     /* not block aligned */
+	CHECK(mod_wr(0, SPRL_MOD_MAX, modf, 1) == INST_E_ARG);         /* past a mod file */
+	CHECK(mod_wr(0, SPRL_MOD_MAX - 512, modf, 513) == INST_E_ARG); /* runs past it */
+	CHECK(writes == w0);
+	CHECK(mod_wr(0, SPRL_MOD_MAX - 512, modf, 512) == INST_OK);    /* last block of 32 KiB */
+	CHECK(st.open_slot == 64);
+	CHECK(slot_cmd(INST_MOD_ERASE, 0) == INST_OK && st.open_slot == -1);
+
+	/* push: a 3-block mod, a sub-block mod (MOD_COMMIT only) and a full 32 KiB one */
+	const uint32_t sizes[] = {1200, 300, SPRL_MOD_MAX - SPRL_MOD_HDR_SIZE, 512 - 96, 1};
+	const uint32_t slots[] = {3, 0, 14, 7, 1};
+
+	for (int k = 0; k < 5; k++) {
+		len = make_mod(sizes[k], 3 + k);
+		CHECK(mod_push(slots[k], len) == INST_OK);
+		CHECK(mod_listed(slots[k], modf));
+		CHECK(!memcmp(mod_slot(slots[k]), modf, len));
+		CHECK(st.open_slot == -1);
+	}
+	CHECK(!mod_listed(2, NULL) && !mod_listed(13, NULL));
+	/* a mod slot is not a library slot, and the reverse */
+	CHECK(!listed_valid(0) && !listed_valid(3));
+	len = make_sprl(5000, 7);
+	CHECK(push(4, len) == INST_OK && listed_valid(4) && !mod_listed(4, NULL));
+	CHECK(mod_commit(5, sprl) == INST_E_HEADER); /* a .sprl header in a mod slot */
+	len = make_mod(1200, 9);
+	CHECK(commit(6, modf) == INST_E_HEADER);     /* a .sprlmod header in a library slot */
+
+	/* header checks (the engine's), each with a valid header crc32 */
+	struct {
+		size_t off;
+		uint8_t v;
+	} bad[] = {
+		{0, 'X'},       /* magic */
+		{8, 2},         /* api */
+		{10, 95},       /* header size */
+		{12, 0x10},     /* permission bit 4 */
+		{15, 1},        /* reserved */
+		{87, 'x'},      /* name byte 31 */
+		{19, 0x7F},     /* manifest length >= body length */
+		{23, 0x01},     /* body length > 32,672 */
+	};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		make_mod(1200, 9);
+		modf[bad[i].off] = bad[i].v;
+		reseal_mod();
+		CHECK(mod_commit(9, modf) == INST_E_HEADER);
+	}
+	make_mod(1200, 9);
+	modf[92] ^= 1; /* header crc32 */
+	CHECK(mod_commit(9, modf) == INST_E_HEADER);
+
+	/* body checks: written body differs (sha256), body crc32 in the header wrong */
+	len = make_mod(1200, 9);
+	CHECK(mod_push(9, len) == INST_OK && mod_listed(9, modf));
+	CHECK(mod_wr(9, 512, modf + 512, 100) == INST_OK && !mod_listed(9, NULL)); /* invalidated */
+	modf[600] ^= 0x40;
+	CHECK(mod_commit(9, modf) == INST_E_SHA && !mod_listed(9, NULL));
+	len = make_mod(1200, 9);
+	modf[88] ^= 1; /* body crc32 */
+	reseal_mod();
+	CHECK(mod_push(9, len) == INST_E_HEADER && !mod_listed(9, NULL));
+
+	/* a read error during the body read-back: nothing written */
+	len = make_mod(1200, 9);
+	CHECK(mod_push(9, len) == INST_OK);
+	int w = writes;
+
+	read_fail_at = reads; /* the first body block read back */
+	CHECK(mod_commit(9, modf) == INST_E_IO && writes == w);
+	read_fail_at = -1;
+
+	/* erase: block 0 <- zeros, read back; then the slot is empty */
+	CHECK(mod_listed(3, NULL));
+	CHECK(slot_cmd(INST_MOD_ERASE, 3) == INST_OK && !mod_listed(3, NULL));
+	CHECK(mod_slot(3)[0] == 0 && mod_slot(0)[0] == 'S');
+	/* a dropped erase is caught by the read-back */
+	fail_mode = DROP;
+	write_fail_at = writes;
+	CHECK(slot_cmd(INST_MOD_ERASE, 0) == INST_E_IO && mod_listed(0, NULL));
+	fail_mode = FAIL;
+	write_fail_at = -1;
+
+	/* the open slot is shared: a library WRITE closes a mod slot and the reverse */
+	len = make_mod(5000, 4);
+	CHECK(mod_wr(2, 512, modf + 512, 512) == INST_OK && st.open_slot == 64 + 2);
+	CHECK(wr(4, 512, sprl + 512, 512) == INST_OK && st.open_slot == 4 && !listed_valid(4));
+	w = writes;
+	CHECK(mod_wr(2, 1024, modf + 1024, 512) == INST_OK && writes == w + 2); /* re-invalidated */
+
+	/* nothing ever touched area MiB 0 (the engine's state + store blocks) */
+	CHECK(state_blocks_zero());
+}
+
 int main(void)
 {
 	lib = calloc(LK_LIB_BLOCKS, LK_BLOCK);
-	if (!lib) {
+	mods = calloc(16u * 2048, LK_BLOCK);
+	if (!lib || !mods) {
 		return 2;
 	}
 	test_cobs();
@@ -711,7 +973,9 @@ int main(void)
 	test_push();
 	test_faults();
 	test_launcher_installs_it();
+	test_mods();
 	printf("%s (%d checks, %d failures)\n", fails ? "FAIL" : "PASS", checks, fails);
 	free(lib);
+	free(mods);
 	return fails != 0;
 }

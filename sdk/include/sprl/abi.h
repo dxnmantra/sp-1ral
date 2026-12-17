@@ -180,6 +180,58 @@ BUILD_ASSERT(offsetof(struct sprl_lstate, app_sha256) == 12);
 BUILD_ASSERT(offsetof(struct sprl_lstate, swap_count) == 44);
 BUILD_ASSERT(offsetof(struct sprl_lstate, crc32) == 60);
 
+/* §9 mod file (.sprlmod) header, and the eMMC mod area below the image library:
+ * area = capacity - 64 MiB - 16 MiB (in blocks); block area = engine state, area + 1 + i =
+ * store of slot i, area + (i + 1) * 2048 = slot i (1 MiB). Writers: the engine (state and
+ * store blocks), the installer (the slots).
+ */
+#define SPRL_MOD_MAGIC       "SPRLMOD1"
+#define SPRL_MOD_API         1u
+#define SPRL_MOD_HDR_SIZE    96u
+#define SPRL_MOD_MAX         32768u /* whole file, header included */
+#define SPRL_MOD_PERMS       0xFu   /* led, input, fader, store */
+#define SPRL_MOD_SLOTS       15u
+#define SPRL_MOD_AREA_BLOCKS (16u * 1024u * 1024u / 512u)
+#define SPRL_MOD_SLOT_BLOCKS (1024u * 1024u / 512u)
+
+struct sprl_mod_hdr {
+	char magic[8];
+	uint16_t api;
+	uint16_t hdr_size;
+	uint16_t perms;
+	uint8_t icon;
+	uint8_t reserved;
+	uint32_t manifest_len;
+	uint32_t body_len;
+	uint8_t sha256[32];
+	char name[32];
+	uint32_t body_crc;
+	uint32_t hdr_crc; /* crc32 of [0, 92) */
+} __packed;
+
+BUILD_ASSERT(sizeof(struct sprl_mod_hdr) == SPRL_MOD_HDR_SIZE);
+BUILD_ASSERT(offsetof(struct sprl_mod_hdr, sha256) == 24);
+BUILD_ASSERT(offsetof(struct sprl_mod_hdr, name) == 56);
+BUILD_ASSERT(offsetof(struct sprl_mod_hdr, hdr_crc) == 92);
+
+/* The header checks the engine and the installer share (the host's `sprl_mod.py check` also
+ * parses the manifest and file table). crc = crc32 of the header's first 92 bytes.
+ */
+static inline int sprl_mod_hdr_ok(const struct sprl_mod_hdr *h, uint32_t crc)
+{
+	const char *magic = SPRL_MOD_MAGIC;
+
+	for (int i = 0; i < 8; i++) {
+		if (h->magic[i] != magic[i]) {
+			return 0;
+		}
+	}
+	return h->api == SPRL_MOD_API && h->hdr_size == SPRL_MOD_HDR_SIZE &&
+	       !(h->perms & ~SPRL_MOD_PERMS) && !h->reserved && h->manifest_len < h->body_len &&
+	       h->body_len <= SPRL_MOD_MAX - SPRL_MOD_HDR_SIZE && !h->name[31] &&
+	       crc == h->hdr_crc;
+}
+
 #ifdef __cplusplus
 }
 #endif

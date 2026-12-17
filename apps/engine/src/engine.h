@@ -11,31 +11,13 @@
 #include <stdint.h>
 #include <zephyr/toolchain.h>
 #include <zephyr/sys/util.h>
+#include <sprl/abi.h> /* struct sprl_mod_hdr, sprl_mod_hdr_ok() (docs/CONTRACTS.md §9) */
 
-/* .sprlmod header (docs/CONTRACTS.md §9), little-endian. */
-#define MOD_MAGIC   "SPRLMOD1"
-#define MOD_API     1
-#define MOD_MAX     32768u /* whole file, header included */
+#define MOD_MAX     SPRL_MOD_MAX
 #define PERM_LED    BIT(0)
 #define PERM_INPUT  BIT(1)
 #define PERM_FADER  BIT(2)
 #define PERM_STORE  BIT(3)
-#define PERM_ALL    0xFu
-
-struct sprl_mod_hdr {
-	char magic[8];
-	uint16_t api;
-	uint16_t hdr_size;
-	uint16_t perms;
-	uint8_t icon;
-	uint8_t reserved;
-	uint32_t manifest_len;
-	uint32_t body_len;
-	uint8_t sha256[32];
-	char name[32];
-	uint32_t body_crc;
-	uint32_t hdr_crc;
-} __packed;
 
 #define ENGINE_LEDS 8 /* index = icon bit: Track1..4, Play1..4 */
 #define ENGINE_KEYS 6

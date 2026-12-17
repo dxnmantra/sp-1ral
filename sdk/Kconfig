@@ -126,8 +126,8 @@ config SPRL_EMMC
 	select GPIO
 	help
 	  1-bit GPIO bit-bang driver for the SP-1 eMMC: init, CMD17 block read
-	  (+ CMD24 block write with SPRL_EMMC_WRITE). Used by the launcher
-	  and the installer. Apps must not write the image library
+	  (+ CMD24 block write with SPRL_EMMC_WRITE). Used by the launcher,
+	  the installer and the engine. Apps must not write the image library
 	  (CONTRACTS.md §4).
 
 config SPRL_EMMC_WRITE
@@ -136,9 +136,10 @@ config SPRL_EMMC_WRITE
 	help
 	  Builds sprl_emmc_write() and sprl_emmc_set_write_window(). Without
 	  it, a call is a link error. Writes are refused outside the window
-	  set once at init. Only the installer sets this: it sets the
-	  window to the 64 library slots. Apps must not write the image
-	  library (CONTRACTS.md §4).
+	  set once at init. The installer sets the window to the 15 mod
+	  slots + the 64 library slots (adjacent), the engine to its 16
+	  state/store blocks (CONTRACTS.md §9). Apps must not write the
+	  image library (CONTRACTS.md §4).
 
 endif # SPRL_SAFETY
 

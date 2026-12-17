@@ -14,8 +14,8 @@
 #include <stdint.h>
 #include "core.h"
 
-#define INST_VERSION  "0.3.0"
-#define INST_PROTO    2u                       /* 2: + STATUS (0x08) */
+#define INST_VERSION  "0.4.0"
+#define INST_PROTO    3u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C) */
 #define INST_MAX_DATA 4096u                    /* WRITE payload, bytes */
 #define INST_SLOT_BYTES (LK_SLOT_BLOCKS * LK_BLOCK)
 
@@ -29,9 +29,14 @@ enum {
 	INST_BOOT = 0x06,
 	INST_EXIT = 0x07,
 	INST_STATUS = 0x08,
+	INST_MOD_LIST = 0x09, /* the 15 mod slots (CONTRACTS §9), proto 3 */
+	INST_MOD_WRITE = 0x0A,
+	INST_MOD_COMMIT = 0x0B,
+	INST_MOD_ERASE = 0x0C,
 };
 
-#define INST_STATUS_LEN 20u /* STATUS response payload */
+#define INST_STATUS_LEN   20u /* STATUS response payload */
+#define INST_MOD_LIST_LEN (SPRL_MOD_SLOTS * (1u + SPRL_MOD_HDR_SIZE)) /* 1455 B */
 
 /* CONTRACTS §6 status codes */
 enum {
@@ -42,8 +47,9 @@ enum {
 	INST_E_GUARD = 4,   /* the write guard refused the range */
 	INST_E_IO = 5,      /* eMMC read/write/readback error */
 	INST_E_NOCARD = 6,  /* eMMC init failed or card too small */
-	INST_E_HEADER = 7,  /* COMMIT: header fails the launcher's check */
-	INST_E_SHA = 8,     /* COMMIT: body on the eMMC doesn't hash to the header sha256 */
+	INST_E_HEADER = 7,  /* COMMIT: header fails the launcher's check; MOD_COMMIT: header
+			     * fails the mod check, or the body crc32 isn't the header's */
+	INST_E_SHA = 8,     /* (MOD_)COMMIT: body on the eMMC doesn't hash to the header sha256 */
 	INST_E_EMPTY = 9,   /* BOOT: slot has no valid header */
 	INST_E_TAG = 10,    /* COMMIT: image has no valid app tag (CONTRACTS §3a) */
 };
@@ -63,8 +69,9 @@ struct inst {
 	const struct inst_io *io;
 	uint32_t blocks;   /* card capacity in blocks; 0 = no usable card */
 	int open_slot;     /* slot whose header was invalidated + read back since the last
-			    * COMMIT/ERASE (any slot), -1 none. Cleared before COMMIT's
-			    * header write, so a failed COMMIT never leaves it set.
+			    * (MOD_)COMMIT/(MOD_)ERASE of any slot, -1 none; 0..63 = library
+			    * slot, 64 + i = mod slot i. Cleared before a COMMIT's header write,
+			    * so a failed COMMIT never leaves it set.
 			    */
 	uint8_t reboot;    /* set by BOOT: GPREGRET2 code to write before the reset */
 	bool exit;         /* set by EXIT: sprl_exit() after the response */
@@ -85,14 +92,17 @@ struct inst {
  */
 void inst_init(struct inst *st, const struct inst_io *io, uint32_t blocks);
 
-/* The write guard (CONTRACTS §6): only [lib_start, lib_start + 64 MiB) = the 64
- * slots, never below lib_start, never past the card.
- * lib_start = cap - 64 MiB. All in 512-byte blocks.
+/* The write guard (CONTRACTS §6): n blocks at lba, all inside ONE of two windows:
+ *   library   [lib_start, cap)          the 64 image slots, lib_start = cap - 64 MiB
+ *   mod slots [area + 2048, lib_start)  the 15 mod slots, area = lib_start - 16 MiB (§9)
+ * So never the engine's state/store blocks [area, area + 16), nothing below them, nothing
+ * past the card, no write across the two. All in 512-byte blocks.
  */
 bool inst_write_ok(uint32_t cap, uint32_t lba, uint32_t n);
 
-/* First block of slot i. */
+/* First block of library slot i / of mod slot i. */
 uint32_t inst_slot_lba(uint32_t cap, uint32_t slot);
+uint32_t inst_mod_lba(uint32_t cap, uint32_t slot);
 
 /* Feed one received byte. When it ends a frame (0x00), the frame is decoded and
  * handled and the COBS-encoded response (without its 0x00 delimiter) is written to out

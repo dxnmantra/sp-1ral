@@ -162,8 +162,8 @@ class Simulated(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("capacity_blocks  7733248", r.stdout)
         self.assertIn(f"lib_start        {7733248 - 131072}", r.stdout)
-        self.assertIn("version          0.3.0", r.stdout)
-        self.assertIn("proto            2", r.stdout)
+        self.assertIn("version          0.4.0", r.stdout)
+        self.assertIn("proto            3", r.stdout)
 
     def test_push_ls_boot_rm(self):
         r = self.tool("push", "--yes-untested",self.sprl, "--slot", "3")

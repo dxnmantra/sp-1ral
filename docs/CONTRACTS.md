@@ -78,6 +78,12 @@ plug-in). In order:
 2. DOG or LOCKUP, or GPREGRET2 = FAULT with SREQ → menu, "safe". Before VBUS, so a crash during
    a charge wake is not forgotten. Covers the SDK dead-man (Function held 8 s forces a WDT
    reset): DOG alone decides, since GPREGRET2 reads 0 after a WDT reset.
+   Also power loss: no bit set (DIF aside) = power-on or brownout reset, i.e. the battery was
+   unplugged or ran flat. GPREGRET2 and RAM don't survive it, so the launcher can't tell whether
+   an app was cut off mid-run and treats it as unclean. A Function wake (OFF), a USB wake (VBUS)
+   and a soft reset (SREQ, incl. the TE bootloader's reset after a flash) all set a bit and are
+   not affected. Side effect: after the battery runs completely flat or is unplugged, the
+   launcher opens its menu instead of the last app.
 3. Soft-reset request (2a) → OPEN_MENU: menu; BOOT_SLOT n: install n.
 4. VBUS set and OFF clear → charge standby: no app, back to SYSTEM_OFF (wake: Function, or USB
    re-plugged).

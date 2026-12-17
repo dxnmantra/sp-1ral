@@ -400,6 +400,7 @@ static void test_stock_leftover(void)
 	CHECK(lk_vectors_ok(w, SPRL_APP_ADDR, SPRL_APP_SIZE)); /* passes the old check */
 	CHECK(!lk_app_ok(NULL, app, NULL));
 	in.app_ok = lk_app_ok(NULL, app, NULL);
+	in.resetreas = LK_RR_OFF; /* Function wake: 0 alone would be power loss */
 	CHECK(lk_decide(&in, &slot) == LK_MENU);
 	/* even a stray "SPRL" with the right abi/size there needs the crc too */
 	set_tag(app, SPRL_TAG_MAGIC, SPRL_ABI, 16, 0x8000);
@@ -441,12 +442,21 @@ static void test_decide(void)
 	const uint32_t OFF = LK_RR_OFF, VBUS = LK_RR_VBUS, DIF = LK_RR_DIF;
 	const uint8_t MENU = SPRL_GPREGRET2_OPEN_MENU, SLOT0 = SPRL_GPREGRET2_BOOT_SLOT;
 
-	/* power-on, nothing set */
-	D(LK_BOOT_APP, .app_ok = true);
-	D(LK_MENU, .app_ok = false);
-	D(LK_MENU, .app_ok = true, .menu_combo = true);
+	/* Power loss (power-on / brownout reset, RESETREAS 0): an app may have been cut off
+	 * mid-run -> safe menu, never the app. DIF (debugger) alone counts the same; the
+	 * combo still gets the menu (safe: idle powers off).
+	 */
+	D(LK_MENU_SAFE, .app_ok = true);
+	D(LK_MENU_SAFE, .app_ok = false);
+	D(LK_MENU_SAFE, .app_ok = true, .menu_combo = true);
+	D(LK_MENU_SAFE, .resetreas = DIF, .app_ok = true);
 	/* Function wake from SYSTEM_OFF = normal boot */
 	D(LK_BOOT_APP, .resetreas = OFF, .app_ok = true);
+	D(LK_BOOT_APP, .resetreas = OFF | DIF, .app_ok = true);
+	D(LK_MENU, .resetreas = OFF, .app_ok = false);
+	D(LK_MENU, .resetreas = OFF, .app_ok = true, .menu_combo = true);
+	/* app rebooting itself (SREQ, no code) -> the app again */
+	D(LK_BOOT_APP, .resetreas = SREQ, .app_ok = true);
 	/* GPREGRET2 after a plain soft reset */
 	D(LK_MENU, .resetreas = SREQ, .gpregret2 = MENU, .app_ok = true);
 	D(LK_INSTALL_SLOT, .resetreas = SREQ, .gpregret2 = SLOT0 + 5, .app_ok = true);
@@ -478,7 +488,8 @@ static void test_decide(void)
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0x6D, .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = SREQ, .gpregret2 = 0x60, .app_ok = true);
 	/* GPREGRET2 ignored without SREQ (power-on / pin reset) */
-	D(LK_BOOT_APP, .resetreas = 0, .gpregret2 = SLOT0 + 1, .app_ok = true);
+	D(LK_MENU_SAFE, .resetreas = 0, .gpregret2 = SLOT0 + 1, .app_ok = true);
+	D(LK_BOOT_APP, .resetreas = OFF, .gpregret2 = SLOT0 + 1, .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = LK_RR_RESETPIN, .gpregret2 = MENU, .app_ok = true);
 	/* ... and with SREQ plus anything abnormal: stale SREQ + crash -> crash menu */
 	D(LK_MENU_SAFE, .resetreas = SREQ | DOG, .gpregret2 = SLOT0 + 13, .app_ok = true);
@@ -531,8 +542,10 @@ static void test_decide(void)
 	D(LK_INSTALL_SLOT, .resetreas = SREQ, .ram_valid = true,
 	  .ram_request = SPRL_REQ_BOOT_SLOT, .ram_arg = 63);
 	CHECK(slot == 63);
-	D(LK_BOOT_APP, .resetreas = 0, .ram_valid = true, .ram_request = SPRL_REQ_OPEN_MENU,
-	  .app_ok = true); /* stale block after a power-on */
+	D(LK_MENU_SAFE, .resetreas = 0, .ram_valid = true, .ram_request = SPRL_REQ_OPEN_MENU,
+	  .app_ok = true); /* stale block after a power-on: power loss rule */
+	D(LK_BOOT_APP, .resetreas = OFF, .ram_valid = true, .ram_request = SPRL_REQ_OPEN_MENU,
+	  .app_ok = true); /* stale block after a Function wake */
 	D(LK_BOOT_APP, .resetreas = SREQ, .ram_valid = false, .ram_request = SPRL_REQ_OPEN_MENU,
 	  .app_ok = true);
 	D(LK_BOOT_APP, .resetreas = SREQ, .ram_valid = true, .ram_request = SPRL_REQ_NONE,
@@ -888,7 +901,7 @@ static void test_adopt(void)
 	CHECK(lk_app_ok(LSTATE_FL, APP_FL, NULL));
 	CHECK(!memcmp(APP_FL, img_new, NEW));
 	/* adopted + the normal boot decision -> boot */
-	struct lk_inputs in = {.app_ok = lk_app_ok(LSTATE_FL, APP_FL, NULL)};
+	struct lk_inputs in = {.resetreas = LK_RR_OFF, .app_ok = lk_app_ok(LSTATE_FL, APP_FL, NULL)};
 
 	CHECK(lk_decide(&in, &slot) == LK_BOOT_APP);
 	/* an adopted app corrupted later -> no boot (the tag crc, every boot) */

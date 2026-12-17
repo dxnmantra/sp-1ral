@@ -124,6 +124,11 @@ hold Function for 3 s**. The launcher records the current app slot as adopted an
 boots it. It refuses if the app at 0x30000 has no valid app tag or bad vectors (then it stays in
 the menu). This adopt gesture has not been tried on hardware yet.
 
+The launcher also opens its menu in safe mode after power loss: after the battery runs
+completely flat or is unplugged, the launcher opens its menu instead of the last app, since it
+can't tell whether the app was cut off mid-run. Pick the app in the menu to start it. A normal
+power-on with Function (from power-off) and a USB plug-in still behave as before.
+
 ## 5b. Fill the library with the installer
 
 In the studio (`sprl studio`), device page, **launcher slots**: with the installer running, click
@@ -223,7 +228,7 @@ an app that freezes again. The device page's Flash tab walks through these steps
 | `te_flash.py`: "does not match its sidecar" | `bundle.bin` changed after bundling, or a stale `.json`. Re-run `sprl_bundle.py`. |
 | `te_flash.py`: "no SP-1 bootloader (2367:1701)" | Not in bootloader mode: unplug, power off, hold Track 1 + Track 4, plug in USB-C, release when Track 1 lights (section 7). Or pass `--port`. |
 | Flash completes, nothing lights up | The image may be corrupt (the bootloader does not confirm each chunk) or faulting. Re-enter the bootloader (section 7) and flash again; if that does not help, try flashing only the launcher, or a known firmware, and report it in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). |
-| Device opens the menu instead of the app | The launcher judged the app bad: a fault or watchdog reset (safe menu), or no valid app tag / bad vectors (an app not built with the SDK, or corrupted flash). In the menu: hold Play, then hold Function 3 s ("boot app slot as-is"). |
+| Device opens the menu instead of the app | After the battery ran completely flat or was unplugged: expected (safe menu), pick the app. Otherwise the launcher judged the app bad: a fault or watchdog reset (safe menu), or no valid app tag / bad vectors (an app not built with the SDK, or corrupted flash). In the menu: hold Play, then hold Function 3 s ("boot app slot as-is"). |
 | `sprl_install.py`: "no installer found (1209:5370)" | The installer isn't running: launcher menu → slot 0, or flash the launcher + installer bundle. Or pass `--port`. |
 | `sprl_install.py`: "no usable eMMC" | eMMC init failed (Play 1 blinks fast). Untested driver path; please report it in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues). |
 | Device reboots every ~5 s | Standalone (0x20000) firmware not feeding the TE bootloader's watchdog. Re-enter the bootloader (section 7) and flash something else. Under the launcher a watchdog reset opens the menu in safe mode instead. |

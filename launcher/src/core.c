@@ -552,8 +552,13 @@ enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot)
 	 *    SDK fatal handler's FAULT before its soft reset. Checked before VBUS, so a
 	 *    crash during a charge wake still lands in the safe menu. A WDT reset keys on
 	 *    RESETREAS.DOG only: GPREGRET2 reads 0 after it on hardware.
+	 *    Power loss counts too: no reset bit (DIF aside) = power-on or brownout reset,
+	 *    i.e. the battery was unplugged or ran flat. GPREGRET2 and RAM are gone then, so
+	 *    an app may have been cut off mid-run: don't start it unasked. The TE bootloader
+	 *    passes RESETREAS through (OFF, VBUS, SREQ and DOG all reach us), and every path
+	 *    we or the SDK take leaves a bit (SREQ, OFF, VBUS, DOG), so 0 means no clean exit.
 	 */
-	if ((r & (LK_RR_DOG | LK_RR_LOCKUP)) ||
+	if ((r & (LK_RR_DOG | LK_RR_LOCKUP)) || (r & ~LK_RR_DIF) == 0 ||
 	    ((r & LK_RR_SREQ) && g == SPRL_GPREGRET2_FAULT)) {
 		return LK_MENU_SAFE;
 	}

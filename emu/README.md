@@ -49,10 +49,10 @@ and with `--console` to get the monitor on the terminal; then `start`, `pause`, 
 ## App gate
 
 Launcher at 0x20000 + an app at 0x30000 on the `sp1x` models, monitor only (no GDB),
-headless, cases in parallel. Build the four images first (from `$WS`):
+headless, cases in parallel. Build the five images first (from `$WS`):
 
 ```sh
-for a in launcher apps/installer apps/midi apps/template; do
+for a in launcher apps/installer apps/midi apps/template apps/engine; do
   sprl build -p always -b sp1 -d build/gate-$(basename $a) sp-1ral/$a
 done
 sp-1ral/emu/gate-apps.py                 # or: gate-apps.py <prefix> [-c CASE ...] [-j JOBS]
@@ -63,11 +63,16 @@ Times are virtual.
 
 | Case | Input / fault | Pass |
 |---|---|---|
-| `a-midi`, `a-installer`, `a-template` | `adc StartedImmediate true` (STARTED in the same bus write as START), 60 s of Track ladder and fader chatter; midi also Function taps and MIDI forced ready | no WDT reset, SAADC conversions grow every second, keys reach `input_report` in every 10 s window |
+| `a-midi`, `a-installer`, `a-template`, `a-engine` | `adc StartedImmediate true` (STARTED in the same bus write as START), 60 s of Track ladder and fader chatter; midi also Function taps and MIDI forced ready | no WDT reset, SAADC conversions grow every second, keys reach `input_report` in every 10 s window |
 | `a-launcher` | same knob from power-on, no app, Track and rocker presses in the menu | same, and the launcher stays in its menu |
-| `c-midi`, `c-template` | `adc DropEnd true`: a conversion never ends, the system workqueue stalls in adc-keys | WDT (DOG) reset <= 8 s later; the launcher sees DOG and stays in its menu (no relaunch, no second WDT reset) |
+| `c-midi`, `c-template`, `c-engine` | `adc DropEnd true`: a conversion never ends, the system workqueue stalls in adc-keys | WDT (DOG) reset <= 8 s later; the launcher sees DOG and stays in its menu (no relaunch, no second WDT reset) |
 | `cfn-midi`, `cfn-template` | same, Function held from the start of the stall | DOG reset <= 14 s later |
 | `d-midi` | healthy, 60 s of light input | no reset |
+
+There is no eMMC model: the installer runs without a card (INFO answers, the rest says no
+card), and the engine finds no mods and shows an empty menu, so the engine cases cover its
+loop, input, WDT channel and stall path, not mod loading or the store. Those are checked on
+`native_sim` (`tests/sim/run_engine.sh`) and in the installer host tests.
 
 Model knobs (Renode monitor): `adc StartedImmediate`, `adc DropEnd`, `adc SetMv <ain> <mV>`,
 `pwm2 DropStopped` (fault: a running PWM never raises STOPPED), `gpio0 OnGPIO 27 false|true`

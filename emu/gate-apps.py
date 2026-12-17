@@ -4,7 +4,9 @@
 
 usage: emu/gate-apps.py [PREFIX] [-c CASE ...] [-j JOBS]
   PREFIX  build dir prefix (default $WS/build/gate): uses PREFIX-launcher, PREFIX-midi,
-          PREFIX-template, PREFIX-installer (sp1 builds, see emu/README.md).
+          PREFIX-template, PREFIX-installer, PREFIX-engine (sp1 builds, see emu/README.md).
+The model has no eMMC: the installer answers without a card, and the engine finds no mods
+(an empty menu), so its cases cover the engine's own loop, input, WDT channel and stall path.
 Exit 0 = every case passed. Logs: $WS/build/emu-gate/<case>.{resc,log}.
 
 Cases (times are virtual):
@@ -239,12 +241,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("prefix", nargs="?", default=os.path.join(WS, "build/gate"))
     ap.add_argument("-c", "--case", action="append",
-                    help="default: a-midi a-launcher a-installer a-template c-midi c-template "
-                         "cfn-midi cfn-template d-midi")
+                    help="default: a-midi a-launcher a-installer a-template a-engine c-midi "
+                         "c-template c-engine cfn-midi cfn-template d-midi")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
-    cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "c-midi", "c-template",
-                       "cfn-midi", "cfn-template", "d-midi"]
+    cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "c-midi",
+                       "c-template", "c-engine", "cfn-midi", "cfn-template", "d-midi"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

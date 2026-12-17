@@ -23,7 +23,7 @@ Open-source multi-firmware launcher + SDK for the Teenage Engineering SP-1 stem 
 
 | 🏆 who | 📦 what sp-1ral uses | 📜 license / form |
 |---|---|---|
-| **ericlewis** — [sp1-midi](https://github.com/ericlewis/sp1-midi) | board files, audio codec + charger drivers, bindings, `apps/midi` port, sim pin values | **MIT**, copied with notice ([sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md)) |
+| **ericlewis** — [sp1-midi](https://github.com/ericlewis/sp1-midi) | board files, audio codec + charger drivers, bindings, sim pin values | **MIT**, copied with notice ([sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md)) |
 | **TimK** (tkt1000) — SP-1-dev wiki | pin map, hardware notes | cited in comments |
 | **chattock** — tape looper and firmware sources | startup/dispatch behavior, eMMC layout facts | cited in comments |
 | **the solderless.engineering authors** | bootloader entry, firmware upload flow | cited in comments |
@@ -44,7 +44,7 @@ keep the device recoverable ([recovery and its limits](docs/GETTING-STARTED.md#7
 
 > **Status: early hardware.** Run on a real SP-1: the spike, the launcher + installer bundle
 > (flashed from the studio), eMMC library pushes and installs from the menu. Never run on
-> hardware: the template, the mod engine and mods, the speaker app; `apps/midi` does not work yet.
+> hardware: the template, the mod engine and mods.
 > The Python clients `te_flash.py` and `sprl_install.py` have not been used against a device.
 
 > **Warning:** flashing any custom firmware permanently replaces the stock TE firmware. No public

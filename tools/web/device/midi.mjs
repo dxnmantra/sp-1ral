@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The SP-1 over USB MIDI (apps/midi): one Web MIDI access for the page, shared by doom's controller
+// The SP-1 over USB MIDI (sp1-midi, the community firmware by ericlewis): one Web MIDI access for the page, shared by doom's controller
 // (doompad.mjs) and the live view of the drawn / rendered device. Listeners are added with
 // addEventListener, so neither replaces the other. No sysex: Play / Function send MMC, which is
 // sysex, so they don't show (the desktop shell allows "midi" only).
@@ -37,11 +37,11 @@ export async function listenSp1(fn, onInputs = () => {}) {
   };
 }
 
-export const TRACK_LED = 200 / 255; // apps/midi: g_leds.set_track(i, pressed ? 200 : 0)
-export const PLAY_LED = 128 / 255; // apps/midi: play LED 1 (top) at 128 while USB is up
+export const TRACK_LED = 200 / 255; // sp1-midi app/main.cpp: g_leds.set_track(i, pressed ? 200 : 0)
+export const PLAY_LED = 128 / 255; // sp1-midi: play LED 1 (top) at 128 while USB is up
 
 /**
- * MIDI bytes from apps/midi -> a live-view patch in device.mjs set() form
+ * MIDI bytes from sp1-midi -> a live-view patch in device.mjs set() form
  * ({fader: {fader_1: 0..1}, down: {track_1: bool}, led: {led_track_1: duty}}), or null.
  * Channel 1 only. CC 1-4 = faders (127 = 1 = top); notes mod 12 = 0..3 = Track 1-4 (any octave),
  * the track LED lit while held.
@@ -60,7 +60,7 @@ const IDLE = { down: {}, led: { led_play_1: 0 }, active: null };
 for (let n = 1; n <= 4; n++) { IDLE.down[`track_${n}`] = false; IDLE.led[`led_track_${n}`] = 0; }
 
 /**
- * Mirror the SP-1 on the page while apps/midi runs: on the render (pic.set) or on the drawing in
+ * Mirror the SP-1 on the page while sp1-midi runs: on the render (pic.set) or on the drawing in
  * `stage`; `tag` shows while an SP-1 input is connected. Asks for MIDI only once it is granted
  * (the desktop shell grants it; a browser after doom asked), so the page never prompts on load.
  */

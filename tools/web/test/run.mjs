@@ -6,7 +6,7 @@
 // (c) stray frames / AT probe injection (as tools/tests/test_sprl_install.py)
 // (d) request bytes + timeouts == tools/sprl_install.py
 // Needs: cc (for the harness), python (the workspace .venv, else python3), and a built
-// build/midi (or build/template) zephyr.bin beside the repo. Missing any of them = FAIL.
+// build/template zephyr.bin beside the repo. Missing any of them = FAIL.
 import { createRequire } from "node:module";
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -34,9 +34,9 @@ const py = (code, ...args) =>
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- fixtures ---------------------------------------------------------------------------------
-const bin = ["midi", "template"].map((a) => path.join(WS, "build", a, "zephyr", "zephyr.bin")).find((p) => fs.existsSync(p));
-if (!bin) throw new Error(`no build/midi or build/template zephyr.bin under ${WS}/build`);
-const MIDI = path.join(TMP, "midi.sprl");
+const bin = ["template"].map((a) => path.join(WS, "build", a, "zephyr", "zephyr.bin")).find((p) => fs.existsSync(p));
+if (!bin) throw new Error(`no build/template zephyr.bin under ${WS}/build`);
+const MIDI = path.join(TMP, "app.sprl");
 execFileSync(PY, [path.join(TOOLS, "sprl_pack.py"), "pack", bin, "-o", MIDI, "--name", "midi", "--version", "0.1", "--icon", "0x0f"]);
 const midi = new Uint8Array(fs.readFileSync(MIDI));
 const HOST = execFileSync("sh", [path.join(REPO, "apps/installer/tests/run.sh"), "--host", TMP], { encoding: "utf8" }).trim();
@@ -457,7 +457,7 @@ const synth = (n) => {
   return new Uint8Array(b);
 };
 const MI = await import("../device/midi.mjs");
-test("device: live view from apps/midi MIDI (faders, track keys + LEDs, channel 1 only)", () => {
+test("device: live view from sp1-midi MIDI (faders, track keys + LEDs, channel 1 only)", () => {
   assert.deepEqual(MI.midiView([0xb0, 1, 127]), { fader: { fader_1: 1 } }); // 127 = top
   assert.deepEqual(MI.midiView([0xb0, 4, 0]), { fader: { fader_4: 0 } });
   assert.equal(MI.midiView([0xb0, 7, 50]), null); // volume: nothing to draw

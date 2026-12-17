@@ -10,7 +10,7 @@ export const USB_MODES = [
   [0x1209, 0x5370, "installer"], // sprl.js USB_VID/USB_PID (CONTRACTS §6)
   [SPIKE.usbVendorId, SPIKE.usbProductId, "spike"], // 1209:0005
   [0x1209, 0x726c, "debug"], // sprl_debug.py DEBUG_KIT (CONTRACTS §8)
-  [0x1209, 0x0001, "midi"], // apps/midi
+  [0x1209, 0x0001, "midi"], // sp1-midi (ericlewis), app/main.cpp SP_USB_PID
 ];
 
 /** A port's getInfo() -> mode name, or null for anything else. */

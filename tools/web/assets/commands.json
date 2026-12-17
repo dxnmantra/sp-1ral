@@ -133,7 +133,7 @@
       },
       "targets": ["usb", "dry-run"],
       "run": { "cli": { "cmd": ["install"], "positional": ["target"], "yes": "--yes" }, "host": true },
-      "examples": [{ "args": { "target": "apps/template", "slot": 3 } }, { "args": { "target": "build/midi/midi.sprl" }, "note": "dry run into slot 1" }]
+      "examples": [{ "args": { "target": "apps/template", "slot": 3 } }, { "args": { "target": "build/hello/hello.sprl" }, "note": "dry run into slot 1" }]
     },
     {
       "id": "sprl.log",

@@ -12,7 +12,7 @@ you name.
   sprl_debug.py stats  [--port P] [--watch SEC]  `sprl threads` (stack use)
 
 Without --port the device is found by its USB ID, 1209:726C (CONFIG_SPRL_DEBUG; listed in
-tools/udev/60-sprl.rules). Other sp-1ral IDs (installer, spike, midi, TE bootloader) are
+tools/udev/60-sprl.rules). Other sp-1ral IDs (installer, spike, sp1-midi, TE bootloader) are
 never sent anything; `doctor` hands the installer to sprl_install.py ls.
 --pty is a native_sim UART (sp1-sim): "uart connected to pseudotty: /dev/pts/N".
 Exit codes: 0 ok, 1 error, 2 no device, 3 no valid dump, 4 no ELF for the dump's tag.

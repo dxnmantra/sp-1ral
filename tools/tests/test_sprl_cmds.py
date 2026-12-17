@@ -108,10 +108,10 @@ class TraceApp(unittest.TestCase):
 @need_cmds
 class Install(unittest.TestCase):
     def setUp(self):
-        bins = [os.path.join(WS, "build", a, "zephyr", "zephyr.bin") for a in ("template", "midi")]
+        bins = [os.path.join(WS, "build", a, "zephyr", "zephyr.bin") for a in ("template",)]
         bins = [b for b in bins if os.path.exists(b)]
         if not bins:
-            self.skipTest("no build/template or build/midi zephyr.bin")
+            self.skipTest("no build/template zephyr.bin")
         self.sprl = os.path.join(tmpdir(self), "app.sprl")
         with open(bins[0], "rb") as f, open(self.sprl, "wb") as o:
             o.write(sprl_pack.pack(f.read(), "app", "1.0", 0x11, sprl_pack.link_addr(bins[0])))

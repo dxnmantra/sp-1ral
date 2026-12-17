@@ -125,7 +125,7 @@ tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher in
   `boot` then prints `sim: GPREGRET2=0x83 ...`:
 
 ```sh
-tools/sprl_install.py --dry-run --sim-state /tmp/card.img push midi.sprl --slot 3
+tools/sprl_install.py --dry-run --sim-state /tmp/card.img push template.sprl --slot 3
 tools/sprl_install.py --dry-run --sim-state /tmp/card.img ls
 tools/sprl_install.py --dry-run --sim-state /tmp/card.img boot --slot 3
 ```
@@ -155,7 +155,7 @@ If `node` is on PATH, `tests/js_harness.js` loads the unmodified mirrored solder
 the `sp-1` reference library, pinned in `scripts/setup.sh`) and the tests compare CRC-8, COBS, packets and
 a full dry-run flash against it. Without node or the reference library, those tests skip locally, but
 **fail** when the env var `CI` is set. `test_sprl_install.py` drives the C simulator (needs `cc`: skipped locally without it, fails
-under `CI`); its midi end-to-end test skips without `../build/midi`. The installer core's own C
+under `CI`); its end-to-end test with a real image skips without `../build/template`. The installer core's own C
 tests: `sh apps/installer/tests/run.sh`. Header layout and constants are checked against
 `sdk/include/sprl/abi.h`. Tests that need `../build/{launcher,spike,template,template-sa}` skip
 when those aren't built (CI builds them).

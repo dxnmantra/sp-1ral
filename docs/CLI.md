@@ -497,7 +497,7 @@ Examples:
 
 ```text
 sprl install apps/template --slot=3
-sprl install build/midi/midi.sprl   # dry run into slot 1
+sprl install build/hello/hello.sprl   # dry run into slot 1
 ```
 
 ## sprl log

@@ -198,18 +198,18 @@ class Simulated(unittest.TestCase):
         self.assertEqual(len(codes), 64)
         self.assertFalse(codes & {*range(0xA4, 0xAB), *range(0xB0, 0xB6), *range(0xC0, 0xC4)})
 
-    def test_real_midi_build(self):
-        """pack midi -> push slot 3 -> ls -> boot 3, if build/midi exists."""
-        binp = os.path.join(BUILD, "midi", "zephyr", "zephyr.bin")
+    def test_real_template_build(self):
+        """pack template -> push slot 3 -> ls -> boot 3, if build/template exists."""
+        binp = os.path.join(BUILD, "template", "zephyr", "zephyr.bin")
         if not os.path.isfile(binp):
-            self.skipTest("build/midi not built")
-        out = os.path.join(self.dir, "midi.sprl")
+            self.skipTest("build/template not built")
+        out = os.path.join(self.dir, "template.sprl")
         r = subprocess.run([sys.executable, os.path.join(TOOLS, "sprl_pack.py"), "pack", binp,
-                            "-o", out, "--name", "midi", "--version", "0.1", "--icon", "0x0f"],
+                            "-o", out, "--name", "template", "--version", "0.1", "--icon", "0x0f"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.tool("push", out, "--slot", "3").returncode, 0)
-        self.assertRegex(self.tool("ls").stdout.splitlines()[3], r"^ 3  midi  0\.1  ")
+        self.assertRegex(self.tool("ls").stdout.splitlines()[3], r"^ 3  template  0\.1  ")
         self.assertIn("GPREGRET2=0x83", self.tool("boot", "--slot", "3").stderr)
 
 

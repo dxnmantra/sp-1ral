@@ -1,4 +1,4 @@
-// The SP-1 as doom's controller, over USB MIDI (channel 1). Works with apps/midi as it is
+// The SP-1 as doom's controller, over USB MIDI (channel 1). Works with sp1-midi (ericlewis) as it is
 // (faders CC 1-4, Track keys notes 60-63, shifted by its octave rocker) and with any app that also
 // sends Play / Function / rocker / volume as notes 64-69 (note number mod 12 = 4..9).
 //

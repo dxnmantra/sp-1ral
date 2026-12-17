@@ -26,7 +26,7 @@ issues too; there is no template for them, use the bug form and say it is an ide
 ../.venv/bin/python -m unittest discover tools/tests
 bash launcher/tests/run.sh
 sh apps/installer/tests/run.sh
-node tools/web/test/run.mjs          # needs cc and build/midi or build/template
+node tools/web/test/run.mjs          # needs cc and build/template
 node tools/web/test/palette.mjs
 node tools/desktop/test/run.mjs
 bash docs/tutorials/check.sh         # runs the tutorials verbatim, no device

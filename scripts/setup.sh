@@ -42,7 +42,7 @@ cd "$TOP"
 # Zephyr's pip deps lag new Pythons; pin 3.12.
 [ -d .venv ] || uv venv --python 3.12 .venv
 source .venv/bin/activate
-uv pip install -q west
+uv pip install -q west jsonschema   # jsonschema: `sprl update` applies zephyr/patches.yml
 ln -sf "$REPO/scripts/sprl" .venv/bin/sprl
 
 [ -d .west ] || sprl init -l --mf sprl.yaml "$(basename "$REPO")"

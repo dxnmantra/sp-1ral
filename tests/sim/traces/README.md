@@ -14,6 +14,33 @@ sprl test run tests/sim/traces/template.sprltrace          # exit 0 pass, 1 mism
 `{"at":1000,"key":"track_1","down":true}`. `sprl test run` uses
 `build/<app>-sim/zephyr/zephyr.exe` (built by `sprl run <app>`) unless `--exe` is given.
 
+## Live recording
+
+A manual session can become a trace too:
+
+```sh
+sprl run apps/template --record my.sprltrace   # press keys, move faders; the trace is written when the sim stops (Ctrl-C or its exit)
+sprl test run my.sprltrace
+```
+
+The preview page's **stop & save trace** button does the same for the running session: it
+ends the recording and downloads `<app>.sprltrace` (`POST /trace` on the preview server).
+`sprl sim press|fader` inputs count as well.
+
+`sprl run` paces the sim in real time and gives every input an `"at"`: the host ms since just
+before the sim started, plus 50 ms. Real-time sim time never runs ahead of the host clock, so
+the input is still waiting when that time comes and the sim applies it exactly then, live and
+in the replay alike. Each input reacts 50 ms late; that is the price.
+
+- The trace always covers the session from sim boot; a new recording needs a new `sprl run`.
+- It ends at stop, or just before the 33rd input (the 32-input limit below): later inputs
+  still reach the sim but are not in the trace. A fader drag sends many inputs; move faders
+  in few steps.
+- The end is cut between two kernel ticks (`ms` ends in 5), so no frame sits on the edge.
+- `sprl run`'s sim dir keeps `handoff.bin` and `emmc.img` from earlier runs; the replay starts
+  from an empty one. An app that reads them may need `build/<app>-sim/sprl-sim` cleared before
+  recording.
+
 ## Format
 
 JSON lines. Line 1 is the header; the rest are sorted by `t` (inputs before outputs at equal `t`).

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Virtual SP-1 host side: preview server and recorded traces (docs/CONTRACTS.md §7).
 
-  sprl_sim.py serve EXE [--sim-dir D] [--http-port N] [--headless] [--no-rt]
+  sprl_sim.py serve EXE [--sim-dir D] [--http-port N] [--headless] [--no-rt] [--record T.sprltrace]
   sprl_sim.py record EXE -o T.sprltrace [--inputs IN.jsonl] [--ms N] [--app NAME]
   sprl_sim.py replay T.sprltrace [--exe EXE]
   sprl_sim.py press KEY [--up] [--sim-dir D]      (sprl sim press: the preview's key, from the CLI)
@@ -11,9 +11,10 @@
 serve: starts the sim (real time), writes D/run.json {"pid","pty","sock","http"} and serves
 on 127.0.0.1 only: GET / (preview page), GET /preview/*, /editors/*, /catalog/*, /device/*, /assets/*, /sprl.js (tools/web; nothing else,
 no listings), GET /events (Server-Sent Events, one bridge line per event), POST /input (one
-§7 input as JSON). Requests whose Host or Origin is not this server get 403. Never opens a
+§7 input as JSON), POST /trace (live recording: ends it, replies with the trace of the
+session from boot). Requests whose Host or Origin is not this server get 403. Never opens a
 browser. --headless also prints every bridge line to stdout. Ctrl-C, SIGTERM and SIGHUP stop
-the sim and remove run.json.
+the sim and remove run.json; with --record the live trace is written first.
 press/fader: POST /input to the running sim found by its run.json (--sim-dir, $SPRL_SIM_DIR,
 else the one live build/*-sim/sprl-sim).
 record/replay: --no-rt, inputs sent with "at", trace format in tests/sim/traces/README.md.
@@ -23,6 +24,7 @@ import argparse
 import glob
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -143,6 +145,17 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self):
         if not self._local():
             return
+        rec = getattr(self.server, "rec", None)
+        if self.path == "/trace" and rec and self.server.sim:
+            lines = live_trace(self.server)
+            body = "".join(json.dumps(l) + "\n" for l in lines).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Content-Disposition", 'attachment; filename="%s.sprltrace"' % lines[0]["app"])
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != "/input":
             return self._reply(404, "POST /input only")
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
@@ -160,6 +173,8 @@ class Handler(SimpleHTTPRequestHandler):
         err = input_error(o)
         if err:
             return self._reply(400, err)
+        if rec and self.server.sim:
+            o = rec.stamp(o)
         try:
             self.server.sim.send(o)
         except (OSError, AttributeError):   # AttributeError: no sim (`web`)
@@ -182,8 +197,10 @@ def find_pty(sim_dir, timeout_s=2.0):
     return None
 
 
-def start(exe, sim_dir, http_port=0, rt=True):
-    """Sim + preview server; writes sim_dir/run.json. Returns (sim, server, info)."""
+def start(exe, sim_dir, http_port=0, rt=True, record=False, app=None):
+    """Sim + preview server; writes sim_dir/run.json. Returns (sim, server, info).
+    record (needs rt): inputs get a live "at" and POST /trace answers (Recorder)."""
+    rec = Recorder() if record and rt else None   # before the launch: its clock bounds sim time
     sim = Sim(exe, sim_dir, ["--rt"] if rt else []).start()   # --rt overrides simlib's --no-rt
     try:
         srv = ThreadingHTTPServer(("127.0.0.1", http_port), Handler)
@@ -191,7 +208,7 @@ def start(exe, sim_dir, http_port=0, rt=True):
         sim.stop()
         raise
     srv.daemon_threads = True
-    srv.sim = sim
+    srv.sim, srv.rec, srv.exe, srv.app = sim, rec, exe, app or app_of(exe)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     info = {"pid": sim.proc.pid, "pty": find_pty(sim.sim_dir),
             "sock": os.path.join(sim.sim_dir, "bridge.sock"),
@@ -270,11 +287,14 @@ def post_input(url, line, timeout=5):
         raise ValueError("sim refused the input (%d): %s" % (r.status, body.decode(errors="replace")))
 
 
-def serve(exe, sim_dir, http_port, headless=False, rt=True):
+def serve(exe, sim_dir, http_port, headless=False, rt=True, record=None, app=None):
+    """record: write the live trace (boot to stop) there when the sim stops."""
     quit = []   # SIGTERM/SIGHUP: a flag, so one that lands during start() still cleans up
     for s in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda *_: quit.append(1))
-    sim, srv, info = start(exe, sim_dir, http_port, rt)
+    if record and not rt:
+        raise ValueError("--record needs real-time pacing (drop --no-rt)")
+    sim, srv, info = start(exe, sim_dir, http_port, rt, record=rt, app=app)
     print("preview: %s  (a model, not hardware; open it yourself)" % info["http"], file=sys.stderr)
     print("run info: %s" % os.path.join(sim.sim_dir, "run.json"), file=sys.stderr)
     i = 0
@@ -290,7 +310,15 @@ def serve(exe, sim_dir, http_port, headless=False, rt=True):
     except KeyboardInterrupt:
         rc = 0
     finally:
-        stop(sim, srv)
+        try:
+            if record:
+                lines = live_trace(srv)
+                with open(record, "w") as f:
+                    f.writelines(json.dumps(l) + "\n" for l in lines)
+                print("wrote %s: %d inputs, %d ms (replay: sprl test run %s)"
+                      % (record, sum("in" in l for l in lines), lines[0]["ms"], record), file=sys.stderr)
+        finally:
+            stop(sim, srv)
     print("sim exited %d (see %s/sim.log)" % (rc, sim.sim_dir), file=sys.stderr)
     return rc
 
@@ -348,6 +376,65 @@ def record(exe, inputs, ms, app, sim_dir=None):
     head = {"sprltrace": 1, "app": app, "tag_crc32": exe_crc(exe), "proto": 1, "ms": ms}
     body = sorted(inputs + frames(events), key=lambda l: (l["t"], "in" not in l))
     return [head] + body
+
+
+def app_of(exe):
+    """App name from build/<app>-sim/zephyr/zephyr.exe (`sprl run`'s layout)."""
+    name = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(exe))))
+    return name[:-4] if name.endswith("-sim") else name
+
+
+LIVE_LEAD_MS = 50   # a live input is applied this long after the latest sim time it can find
+
+
+def _cut(ms):
+    """Largest n < ms with n % 10 == 5: between two kernel ticks, so no bridge line sits on it."""
+    return (ms - 6) // 10 * 10 + 5
+
+
+class Recorder:
+    """A live (real-time) session -> a trace that `replay` passes. Each input gets "at" = the
+    host ms since just before the launch + LIVE_LEAD_MS. Real-time sim time never runs ahead
+    of the host clock, so the input is still waiting when that time comes and the sim applies
+    it at exactly "at", live and in the replay alike. The trace starts at boot; it ends at
+    stop(), or just before the input that would be number MAX_INPUTS + 1 (the replay sends
+    every input at boot)."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.t0 = clock, clock()
+        self.inputs, self.end = [], None
+
+    def now(self):
+        return math.ceil((self.clock() - self.t0) * 1000)   # up: an upper bound of sim time
+
+    def stamp(self, o):
+        """o with its "at"; recorded until the trace has ended."""
+        o = dict(o, at=max(o.get("at", 0), self.now() + LIVE_LEAD_MS))
+        if self.end is None:
+            if len(self.inputs) < MAX_INPUTS:
+                self.inputs.append({"t": o["at"], "in": {k: v for k, v in o.items() if k != "at"}})
+            else:
+                self.end = _cut(o["at"])
+        return o
+
+    def stop(self):
+        """Ends the recording (idempotent); returns its length in sim ms."""
+        if self.end is None:
+            self.end = _cut(self.now() + 1)
+        return self.end
+
+    def trace(self, events, app, crc):
+        ms = self.stop()
+        body = [i for i in self.inputs if i["t"] < ms] + [l for l in frames(events) if l["t"] < ms]
+        head = {"sprltrace": 1, "app": app, "tag_crc32": crc, "proto": 1, "ms": ms}
+        return [head] + sorted(body, key=lambda l: (l["t"], "in" not in l))
+
+
+def live_trace(srv):
+    """Stop srv's recording and return its trace lines."""
+    srv.rec.stop()
+    time.sleep(0.2)   # ponytail: lines up to the cut are at most a poll away; a fixed wait, not a handshake
+    return srv.rec.trace(list(srv.sim.events), srv.app, exe_crc(srv.exe))
 
 
 def _series(lines):
@@ -415,6 +502,8 @@ def main(argv=None):
     s.add_argument("--http-port", type=int, default=8765)
     s.add_argument("--headless", action="store_true", help="also print bridge lines to stdout")
     s.add_argument("--no-rt", action="store_true", help="sim time as fast as possible")
+    s.add_argument("--record", metavar="T.sprltrace", help="write the live session (boot to stop) as a trace")
+    s.add_argument("--app", help="app name for the trace header (default: from the exe's build dir)")
     r = sub.add_parser("record", help="record a trace")
     r.add_argument("exe")
     r.add_argument("-o", "--output", required=True)
@@ -441,7 +530,7 @@ def main(argv=None):
             print("sent %s" % json.dumps(line))
             return 0
         if a.cmd == "serve":
-            return serve(a.exe, a.sim_dir, a.http_port, a.headless, not a.no_rt)
+            return serve(a.exe, a.sim_dir, a.http_port, a.headless, not a.no_rt, a.record, a.app)
         if a.cmd == "record":
             inputs = []
             if a.inputs:

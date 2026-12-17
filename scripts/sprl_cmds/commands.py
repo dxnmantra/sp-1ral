@@ -151,6 +151,8 @@ class Run(_Cmd):
     Writes $SPRL_SIM_DIR/run.json {"pid","pty","sock","http"} (default sim dir:
     build/<app>-sim/sprl-sim) and serves the preview on 127.0.0.1 only. It prints the URL and
     never opens a browser. Ctrl-C stops the sim. A model, not hardware.
+    --record T.sprltrace: on stop, write the live session (boot to stop: the keys and faders
+    sent, the LEDs and exit seen) as a trace for `sprl test run`.
     """
     NAME, HELP = "run", "run an app on the virtual SP-1 with a browser preview"
 
@@ -159,11 +161,12 @@ class Run(_Cmd):
         p.add_argument("--headless", action="store_true", help="also print bridge lines to stdout")
         p.add_argument("--http-port", type=int, default=8765)
         p.add_argument("--exe", help="skip the build, run this zephyr.exe")
+        p.add_argument("--record", help="on stop, write the live session as a .sprltrace")
 
     def do_run(self, args, unknown):
         exe = args.exe or self.sim_exe(args.app)
         sim_dir = os.environ.get("SPRL_SIM_DIR") or os.path.join(os.path.dirname(os.path.dirname(exe)), "sprl-sim")
-        _done(_tool("sprl_sim").serve(exe, sim_dir, args.http_port, args.headless))
+        _done(_tool("sprl_sim").serve(exe, sim_dir, args.http_port, args.headless, record=args.record))
 
 
 class Web(_Cmd):

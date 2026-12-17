@@ -29,8 +29,11 @@ power, audio, eMMC speed or LED color, and the layout is schematic. Check budget
     <h2>trace record &amp; replay</h2>
     <p class="mono muted">Traces record and replay on the host (tests/sim/traces/README.md):</p>
     <pre id="cmd-trace">sprl test record apps/template -o my.sprltrace --inputs in.jsonl --ms 5000
+sprl run apps/template --record my.sprltrace
 sprl test run my.sprltrace</pre>
     <button type="button" data-copy="cmd-trace">copy command</button>
+    <p class="mono muted" id="rec-status">recording this session from sim boot (first 32 inputs)</p>
+    <button type="button" id="rec">stop &amp; save trace</button>
     <p class="later">runs from the studio once the host server lands</p>
   </section>
 </div>
@@ -187,6 +190,21 @@ es.onmessage = (m) => {
 };
 es.addEventListener("end", () => { es.close(); status.textContent = "sim ended (see the terminal)"; live(false); });
 es.onerror = () => { status.textContent = "disconnected"; live(false); };
+
+// Live trace: the server stamps every input with its sim time from boot; POST /trace ends the
+// recording and returns the .sprltrace, saved as a download (replay: sprl test run).
+const recStatus = document.getElementById("rec-status");
+document.getElementById("rec").addEventListener("click", () => fetch("/trace", { method: "POST" })
+  .then((r) => (r.ok ? r.text() : Promise.reject(new Error("server said " + r.status))))
+  .then((text) => {
+    const lines = text.trim().split("\n").map((l) => JSON.parse(l));
+    const a = Object.assign(document.createElement("a"), {
+      href: URL.createObjectURL(new Blob([text], { type: "application/x-ndjson" })), download: lines[0].app + ".sprltrace" });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    recStatus.textContent = `saved ${a.download}: ${lines.filter((l) => "in" in l).length} inputs, ${lines[0].ms} ms` +
+      " (recording ended; restart sprl run to record again)";
+  }, (e) => { recStatus.textContent = "save failed: " + e.message; }));
 
 // Command palette (Ctrl/Cmd+Shift+P, F1): the same press() and setFader() as the face and sliders.
 const pressKey = ({ key, up }) => press(key, !up);

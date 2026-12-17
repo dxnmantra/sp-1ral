@@ -113,7 +113,13 @@ tools/sprl_install.py status                     # last reset cause, booted slot
 tools/sprl_install.py push app.sprl --slot 3     # chunked WRITE (4 KB), then COMMIT
 tools/sprl_install.py rm --slot 3                # invalidate the header
 tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher installs slot 3
+tools/sprl_install.py mod ls                     # 15 mod slots (installer 0.4.0+)
+tools/sprl_install.py mod push blink.sprlmod --slot 0   # MOD_WRITE chunks, then MOD_COMMIT
+tools/sprl_install.py mod rm --slot 0
 ```
+
+- Mods have no `--yes-untested` gate: the engine bounds a mod's CPU, heap and library and
+  doesn't autostart one that faulted (CONTRACTS §9); the engine image itself is gated.
 
 - The port is found by VID:PID `1209:5370`, or pass `--port`.
 - `push` validates the `.sprl` like `sprl_pack.py inspect` before sending anything, writes the

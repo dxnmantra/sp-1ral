@@ -165,7 +165,8 @@ only when you approve them, flashing only when a human types ERASE. Start with
 ### Mods
 
 `apps/engine` runs Lua mods (`.sprlmod`, CONTRACTS §9) with per-tick budgets; examples in
-`mods/examples/`, tools in `tools/sprl_mod.py`. Never run on hardware. Mods are trusted content until memory
+`mods/examples/`, tools in `tools/sprl_mod.py`; `tools/sprl_install.py mod push` puts one into a
+device's mod slot. Not yet run on hardware. Mods are trusted content until memory
 isolation is proven on hardware.
 
 New device? [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md): launcher + first app as one bundle, flashed in one go.

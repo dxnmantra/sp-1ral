@@ -8,7 +8,8 @@
 
 A mod directory holds manifest.json, main.lua and optional data files (flat, no subdirs).
 A .sprlmod is a 96-byte header, the manifest (canonical JSON) and a file table; all
-integers little-endian. Mods run only on the sim for now. Stdlib only.
+integers little-endian. On a device a mod goes into a mod slot with `sprl_install.py mod push`
+(not yet run on hardware). Stdlib only.
 """
 import argparse
 import hashlib

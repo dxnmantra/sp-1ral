@@ -121,6 +121,24 @@ class Cobs(unittest.TestCase):
         self.assertGreaterEqual(si.timeout_for(si.COMMIT, 0xCD000),
                                 (0xCD000 // 512) * 0.8 + 1.5 + 0.8)
         self.assertGreaterEqual(si.timeout_for(si.LIST), 64 * 0.8)
+        # mod slots (CONTRACTS §6 "Device time bounds")
+        self.assertEqual(si.timeout_for(si.MOD_WRITE), si.timeout_for(si.WRITE))
+        self.assertEqual(si.timeout_for(si.MOD_ERASE), si.timeout_for(si.ERASE))
+        self.assertGreaterEqual(si.timeout_for(si.MOD_COMMIT, 32768), 64 * 0.8 + 2.3 + 5)
+        self.assertGreaterEqual(si.timeout_for(si.MOD_LIST), 15 * 0.8 + 5)
+
+    def test_mods_need_proto_3(self):
+        def installer(proto, version):
+            def read():
+                p = struct.pack("<HHIIBBH16s", 1, proto, 7733248, 7602176, 64, 0, 4096,
+                                version.encode())
+                r = struct.pack("<BBH", si.INFO | 0x80, 0, link.seq) + p
+                return si.cobs_encode(r + struct.pack("<I", zlib.crc32(r))) + b"\0"
+            link = si.Link(lambda b: None, read)
+            return link
+        with self.assertRaisesRegex(si.InstallError, "installer 0.3.0 has no mod slots; update"):
+            si.need_mods(installer(2, "0.3.0"))
+        si.need_mods(installer(3, "0.4.0"))
 
 
 class Simulated(unittest.TestCase):
@@ -185,6 +203,45 @@ class Simulated(unittest.TestCase):
         r = self.tool("boot", "--slot", "3")
         self.assertEqual(r.returncode, 1)
         self.assertIn("slot is empty", r.stderr)
+
+    def test_mod_push_ls_rm(self):
+        import sprl_mod
+        mods = os.path.join(si.REPO, "mods", "examples")
+        files = {}
+        for n in ("blink", "button-piano"):
+            files[n] = os.path.join(self.dir, n + ".sprlmod")
+            with open(files[n], "wb") as f:
+                f.write(sprl_mod.pack(os.path.join(mods, n)))
+        r = self.tool("mod", "ls")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [f"{i:2}  -" for i in range(15)])
+        r = self.tool("mod", "push", files["blink"], "--slot", "0")   # no trust gate for mods
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("mod slot 0: blink 1.0 committed", r.stdout)
+        r = self.tool("mod", "push", files["button-piano"], "--slot", "14")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("100%", r.stderr)
+        lines = self.tool("mod", "ls").stdout.splitlines()
+        with open(files["blink"], "rb") as f:
+            blob = bytearray(f.read())
+        sha = sprl_mod.check(bytes(blob))["sha256"]
+        self.assertRegex(lines[0], r"^ 0  blink  %d B  sha256 %s  icon 0b00010000  led$"
+                         % (os.path.getsize(files["blink"]), sha[:16]))
+        self.assertRegex(lines[14], r"^14  button-piano  \d+ B")
+        self.assertEqual(lines[1:14], [f"{i:2}  -" for i in range(1, 14)])
+        # the image library is untouched, and the reverse
+        self.assertEqual(self.tool("ls").stdout.splitlines(), [f"{i:2}  -" for i in range(64)])
+        r = self.tool("mod", "rm", "--slot", "0")
+        self.assertEqual((r.returncode, r.stdout), (0, "mod slot 0: erased\n"))
+        self.assertTrue(self.tool("mod", "ls").stdout.startswith(" 0  -\n"))
+        # a bad mod is refused before the device; slot 15 doesn't exist
+        blob[-1] ^= 1
+        with open(files["blink"], "wb") as f:
+            f.write(blob)
+        r = self.tool("mod", "push", files["blink"], "--slot", "1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("crc32", r.stderr)
+        self.assertNotEqual(self.tool("mod", "rm", "--slot", "15").returncode, 0)
 
     def test_bad_input_refused_before_the_device(self):
         blob = bytearray(fake_sprl())

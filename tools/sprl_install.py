@@ -9,8 +9,18 @@
                                               # (--yes-untested: not in tools/web/assets/verified.json)
   sprl_install.py rm --slot 3
   sprl_install.py boot --slot 3               # the launcher installs slot 3 and runs it
+  sprl_install.py mod ls                      # the 15 mod slots (installer 0.4.0+)
+  sprl_install.py mod push blink.sprlmod --slot 0
+  sprl_install.py mod rm --slot 0
 
-Protocol: docs/CONTRACTS.md §6. Slot 0 holds the installer by convention (§4).
+Protocol: docs/CONTRACTS.md §6. Slot 0 holds the installer by convention (§4). Mods (§9) go
+into the mod slots below the library; the engine (apps/engine) runs them.
+
+Untested images need --yes-untested (verified.json); mods don't. A mod is Lua text run by the
+engine under per-tick CPU, heap and library budgets: a Lua error or an overrun stops it and
+the engine shows its menu, and a hang that resets the device marks the mod faulted, so the
+engine doesn't autostart it again. The image that runs mods, the engine, still goes through
+the image gate.
 
 --dry-run runs the installer's real C core (apps/installer/src/inst.c) on the host against a
 fake eMMC (apps/installer/tests/host.c, built with `cc` on first use). --sim-state FILE keeps
@@ -33,9 +43,12 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sprl_pack import SprlError, parse  # noqa: E402
+import sprl_mod  # noqa: E402
 
 USB_VID, USB_PID = 0x1209, 0x5370   # apps/installer/prj.conf (pid.codes, pidcodes#1462)
 INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT, STAT = range(1, 9)   # CONTRACTS §6 (8 = STATUS)
+MOD_LIST, MOD_WRITE, MOD_COMMIT, MOD_ERASE = range(9, 13)          # proto 3 (installer 0.4.0)
+MOD_SLOTS, MOD_HDR = sprl_mod.SLOTS, sprl_mod.HEADER_SIZE           # 15, 96
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
           9: "slot is empty", 10: "no valid app tag"}
@@ -102,11 +115,14 @@ WRITE_BLOCK_S, READ_BLOCK_S, MARGIN_S = 1.5, 0.8, 5.0
 
 def timeout_for(cmd: int, image_size: int = 0) -> float:
     """Device bound for one request (CONTRACTS §6) + MARGIN_S."""
+    write = (1 + MAX_DATA // BLOCK) * WRITE_BLOCK_S + READ_BLOCK_S   # invalidate + read-back + 8
+    commit = -(-image_size // BLOCK) * READ_BLOCK_S + WRITE_BLOCK_S + READ_BLOCK_S
     blocks = {
-        WRITE: (1 + MAX_DATA // BLOCK) * WRITE_BLOCK_S + READ_BLOCK_S,  # invalidate + read-back + 8
-        ERASE: WRITE_BLOCK_S + READ_BLOCK_S,
-        COMMIT: -(-image_size // BLOCK) * READ_BLOCK_S + WRITE_BLOCK_S + READ_BLOCK_S,
+        WRITE: write, MOD_WRITE: write,
+        ERASE: WRITE_BLOCK_S + READ_BLOCK_S, MOD_ERASE: WRITE_BLOCK_S + READ_BLOCK_S,
+        COMMIT: commit, MOD_COMMIT: commit,
         LIST: SLOTS * READ_BLOCK_S,
+        MOD_LIST: MOD_SLOTS * READ_BLOCK_S,
     }.get(cmd, READ_BLOCK_S)
     return blocks + MARGIN_S
 
@@ -228,9 +244,9 @@ def open_serial(port=None):
 
 
 def info(link):
-    abi, proto, cap, lib, slots, _, max_data, ver = struct.unpack("<HHIIBBH16s", link.call(INFO))
+    abi, proto, cap, lib, slots, mods, max_data, ver = struct.unpack("<HHIIBBH16s", link.call(INFO))
     return dict(abi=abi, proto=proto, capacity_blocks=cap, lib_start=lib, slots=slots,
-                max_data=max_data, version=ver.rstrip(b"\0").decode(errors="replace"))
+                mod_slots=mods, max_data=max_data, version=ver.rstrip(b"\0").decode(errors="replace"))
 
 
 # CONTRACTS §2c RESETREAS bits; no bit set = power-on reset. Same table as tools/web/device/studio.mjs.
@@ -307,6 +323,49 @@ def push(link, blob: bytes, slot: int, progress=None):
         progress(total, total)
 
 
+def need_mods(link):
+    """Mod commands need proto 3 (installer 0.4.0+); an older one would answer 'unknown
+    command' only after the first request, so ask INFO first."""
+    i = info(link)
+    if i["proto"] < 3:
+        raise InstallError(f"installer {i['version']} has no mod slots; update the installer "
+                           "(0.4.0 or later)")
+
+
+def mod_listing(link):
+    """MOD_LIST: 15 entries, None = empty/invalid (CONTRACTS §6, §9)."""
+    body = link.call(MOD_LIST)
+    rec = 1 + MOD_HDR
+    if len(body) != MOD_SLOTS * rec:
+        raise InstallError(f"MOD_LIST payload is {len(body)} bytes, expected {MOD_SLOTS * rec}")
+    out = []
+    for s in range(MOD_SLOTS):
+        r = body[s * rec:(s + 1) * rec]
+        h = r[1:]
+        perms = struct.unpack_from("<H", h, 12)[0]
+        out.append(None if not r[0] else dict(
+            slot=s, name=h[56:88].rstrip(b"\0").decode(errors="replace"),
+            size=MOD_HDR + struct.unpack_from("<I", h, 20)[0], sha256=h[24:56].hex(), icon=h[14],
+            permissions=[p for i, p in enumerate(sprl_mod.PERMS) if perms >> i & 1]))
+    return out
+
+
+def mod_push(link, blob: bytes, slot: int, progress=None):
+    """Like push: body (file bytes 512..) in MAX_DATA chunks, then MOD_COMMIT with block 0
+    (96-byte header + body bytes 0..415); the device checks sha256 + crc32, header last."""
+    sprl_mod.check(blob)   # manifest, file table, hashes: the device checks only the header
+    blob = blob + b"\xff" * max(0, BLOCK - len(blob))
+    total = len(blob)
+    for off in range(BLOCK, total, MAX_DATA):
+        link.call(MOD_WRITE, struct.pack("<B3xI", slot, off) + blob[off:off + MAX_DATA])
+        if progress:
+            progress(min(off + MAX_DATA, total), total)
+    link.call(MOD_COMMIT, struct.pack("<B3x", slot) + blob[:BLOCK],
+              timeout=timeout_for(MOD_COMMIT, total))
+    if progress:
+        progress(total, total)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help=f"serial device (default: find {USB_VID:04x}:{USB_PID:04x})")
@@ -326,12 +385,25 @@ def main(argv=None) -> int:
                    help="install an image that is not in tools/web/assets/verified.json")
     sub.add_parser("rm", parents=[slot], help="invalidate a slot's header")
     sub.add_parser("boot", parents=[slot], help="reboot; the launcher installs and runs the slot")
+    m = sub.add_parser("mod", help=f"the {MOD_SLOTS} mod slots (installer 0.4.0+)")
+    msub = m.add_subparsers(dest="mod_cmd", required=True)
+    mslot = argparse.ArgumentParser(add_help=False)
+    mslot.add_argument("--slot", type=int, required=True, choices=range(MOD_SLOTS),
+                       metavar=f"0..{MOD_SLOTS - 1}")
+    msub.add_parser("ls", help=f"list the {MOD_SLOTS} mod slots")
+    mp = msub.add_parser("push", parents=[mslot], help="write a .sprlmod into a mod slot")
+    mp.add_argument("mod")
+    msub.add_parser("rm", parents=[mslot], help="invalidate a mod slot's header")
     a = ap.parse_args(argv)
     if a.sim_state and not a.dry_run:
         ap.error("--sim-state needs --dry-run")
     close = None
     try:
         blob = None
+        if a.cmd == "mod" and a.mod_cmd == "push":
+            with open(a.mod, "rb") as f:
+                blob = f.read()
+            mi = sprl_mod.check(blob)["manifest"]   # refuse a bad file before touching the device
         if a.cmd == "push":
             with open(a.sprl, "rb") as f:
                 blob = f.read()
@@ -367,11 +439,28 @@ def main(argv=None) -> int:
         elif a.cmd == "rm":
             link.call(ERASE, struct.pack("<B3x", a.slot))
             print(f"slot {a.slot}: erased")
+        elif a.cmd == "mod":
+            need_mods(link)
+            if a.mod_cmd == "ls":
+                for s, e in enumerate(mod_listing(link)):
+                    print(f"{s:2}  -" if e is None else
+                          f"{s:2}  {e['name']}  {e['size']} B  sha256 {e['sha256'][:16]}  "
+                          f"icon {e['icon']:#010b}  {','.join(e['permissions']) or '-'}")
+            elif a.mod_cmd == "push":
+                def mbar(done, total):
+                    print(f"\rmod slot {a.slot}: {100 * done // total:3d}% ({done}/{total} B)",
+                          end="" if done < total else "\n", file=sys.stderr, flush=True)
+                mod_push(link, blob, a.slot, mbar)
+                print(f"mod slot {a.slot}: {mi['name']} {mi['version']} committed "
+                      "(the engine sees it at its next start)")
+            else:
+                link.call(MOD_ERASE, struct.pack("<B3x", a.slot))
+                print(f"mod slot {a.slot}: erased")
         else:
             link.call(BOOT, struct.pack("<B3x", a.slot))
             print(f"slot {a.slot}: rebooting into the launcher (GPREGRET2 = "
                   f"{boot_slot_code(a.slot):#04x})")
-    except (InstallError, SprlError, OSError) as e:
+    except (InstallError, SprlError, sprl_mod.ModError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     finally:

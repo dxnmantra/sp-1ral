@@ -205,7 +205,7 @@ From there you can flash a new bundle, the launcher alone, or any other 0x20000 
 (sp1-midi, a standalone app, ...). The stock TE firmware cannot be restored.
 
 **If the app is frozen** and Function does not power it off: apps built with an SDK that has the
-Function dead-man (added 2026-12-16, not yet tried on hardware) restart when you **hold
+Function dead-man (added 2026-12-16; it worked on a real SP-1 running the installer) restart when you **hold
 Function until the device restarts (up to ~13 s)**: held 8 s, the app stops feeding the
 watchdog, the watchdog resets the device within ~5 s, and the launcher opens its menu in safe
 mode. Apps built before that, or a standalone image, may stay frozen. Last resort: open the back

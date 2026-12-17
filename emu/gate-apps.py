@@ -4,29 +4,30 @@
 
 usage: emu/gate-apps.py [PREFIX] [-c CASE ...] [-j JOBS]
   PREFIX  build dir prefix (default $WS/build/gate): uses PREFIX-launcher, PREFIX-midi,
-          PREFIX-template, PREFIX-installer, PREFIX-engine, PREFIX-sp66 (sp1 builds, see
-          emu/README.md).
+          PREFIX-template, PREFIX-installer, PREFIX-engine, PREFIX-sp66, PREFIX-wakes (sp1
+          builds, see emu/README.md).
 The model has no eMMC: the installer answers without a card, and the engine finds no mods
 (an empty menu), so its cases cover the engine's own loop, input, WDT channel and stall path.
 It has no codecs either: sp66's codec setup is skipped (forced ready) and its I2S runs on the
-Sp1I2s model, so its audio loop, fader scans and exit/power-off teardown run.
+Sp1I2s model, so its audio loop, fader scans and exit/power-off teardown run. Wakes runs
+unhooked: its codec setup fails on the empty bus and its audio thread streams to Sp1I2s anyway.
 Exit 0 = every case passed. Logs: $WS/build/emu-gate/<case>.{resc,log}.
 
 Cases (times are virtual):
   a-<app>     ADC START->STARTED with no delay (`adc StartedImmediate true`) + 60 s of Track
               ladder, rocker and fader chatter (midi: + Function taps, MIDI forced ready;
-              sp66: + Function taps and rocker). Pass: no WDT reset, SAADC conversions grow
-              every second, keys reach input_report in every 10 s window (sp66: and its audio
-              loop and fader scans kept running).
+              sp66, wakes: + Function taps and rocker). Pass: no WDT reset, SAADC conversions
+              grow every second, keys reach input_report in every 10 s window (sp66: and its
+              audio loop and fader scans kept running; wakes: >= 25000 Sp1I2s blocks).
   c-<app>     ADC END dropped (`adc DropEnd true`): the system workqueue stalls in adc-keys.
               Pass: WDT (DOG) reset <= 8 s later into the launcher, which then stays in its
               menu (boot_reason has DOG, no relaunch, no second WDT reset).
   cfn-<app>   same, with Function held from the start of the stall. Pass: DOG reset <= 14 s.
   d-<app>     healthy app, 60 s of light input. Pass: no reset, no WDT timeout.
-  e-sp66      Track1+Track4 held 2 s, then released. Pass: the app stops its audio, exits
-              (GPREGRET2 <- 0x5A) into the launcher menu, no WDT timeout.
-  p-sp66      Function held 2.5 s (sp66 shuts down at 1.8 s), then released. Pass:
-              SYSTEM_OFF, no WDT timeout.
+  e-<app>     sp66, wakes: Track1+Track4 held 2 s, then released. Pass: the app stops its
+              audio, exits (GPREGRET2 <- 0x5A) into the launcher menu, no WDT timeout.
+  p-<app>     sp66, wakes: Function held 2.5 s (sp66 shuts down at 1.8 s; wakes 5 s: 3 s hold
+              + 1.3 s animation), then released. Pass: SYSTEM_OFF, no WDT timeout.
 """
 import argparse
 import os
@@ -144,8 +145,8 @@ def build(case, prefix):
     if kind == "a":
         if app != "launcher":
             s.L.append("adc StartedImmediate true")  # a reset clears it: set once the app runs
-        s.chatter(60.0, rocker=app in ("launcher", "sp66"),
-                  fn_taps=0.05 if app in ("midi", "sp66") else 0.0)
+        s.chatter(60.0, rocker=app in ("launcher", "sp66", "wakes"),
+                  fn_taps=0.05 if app in ("midi", "sp66", "wakes") else 0.0)
     elif kind in ("c", "cfn"):
         s.chatter(3.0, gap=(0.1, 0.2))
         s.L.append("adc DropEnd true")
@@ -165,13 +166,15 @@ def build(case, prefix):
     elif kind == "p":
         s.run(1.0)
         s.L.append("gpio0 OnGPIO 27 false")
-        s.run(2.5)
+        s.run(5.0 if app == "wakes" else 2.5)  # wakes: 3 s hold + 1.3 s animation
         s.L.append("gpio0 OnGPIO 27 true")
         s.run(3.0)
     if app == "sp66" and kind in ("a", "d"):  # tr66_sp1_diagnostics (sp66 main.c)
         d = syms(elf)["tr66_sp1_diagnostics"]
         for tag, off in (("stage", 16), ("status", 12), ("scans", 24), ("blocks", 28)):
             s.L += [f'echo "@sp66_{tag}"', f"sysbus ReadDoubleWord {d + off:#x}"]
+    if app == "wakes" and kind in ("a", "d"):  # TXPTRUPD events of the Sp1I2s model
+        s.L += ['echo "@i2s_blocks"', "i2s Blocks"]
     s.L += ['echo "@timeouts"', "wdt Timeouts", 'echo "@boot_reason"',
             f"sysbus ReadDoubleWord {syms(lau + '/zephyr.elf')['boot_reason']:#x}",
             'echo "@pc"', "cpu PC", "quit"]
@@ -231,6 +234,11 @@ def check(case, log):
             if sc < 5000 or bl < 40000:
                 fails.append(f"sp66 {sc} scans, {bl} audio blocks (want >= 5000, 40000)")
             info.append(f"sp66 {sc} scans, {bl} audio blocks")
+        if app == "wakes":  # 2 ms blocks (96 frames at 48 kHz): ~500 a second
+            bl = after("@i2s_blocks") or 0
+            if bl < 25000:
+                fails.append(f"wakes {bl} I2S blocks (want >= 25000)")
+            info.append(f"wakes {bl} I2S blocks")
     elif kind in ("e", "p"):
         if wdt:
             fails.append(f"WDT timeout at {wdt}")
@@ -303,14 +311,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("prefix", nargs="?", default=os.path.join(WS, "build/gate"))
     ap.add_argument("-c", "--case", action="append",
-                    help="default: a-midi a-launcher a-installer a-template a-engine a-sp66 c-midi "
-                         "c-template c-engine c-sp66 cfn-midi cfn-template cfn-sp66 d-midi d-sp66 "
-                         "e-sp66 p-sp66")
+                    help="default: a-midi a-launcher a-installer a-template a-engine a-sp66 "
+                         "a-wakes c-midi c-template c-engine c-sp66 c-wakes cfn-midi cfn-template "
+                         "cfn-sp66 cfn-wakes d-midi d-sp66 d-wakes e-sp66 e-wakes p-sp66 p-wakes")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
     cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "a-sp66",
-                       "c-midi", "c-template", "c-engine", "c-sp66", "cfn-midi", "cfn-template",
-                       "cfn-sp66", "d-midi", "d-sp66", "e-sp66", "p-sp66"]
+                       "a-wakes", "c-midi", "c-template", "c-engine", "c-sp66", "c-wakes",
+                       "cfn-midi", "cfn-template", "cfn-sp66", "cfn-wakes", "d-midi", "d-sp66",
+                       "d-wakes", "e-sp66", "e-wakes", "p-sp66", "p-wakes"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

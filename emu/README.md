@@ -49,10 +49,10 @@ and with `--console` to get the monitor on the terminal; then `start`, `pause`, 
 ## App gate
 
 Launcher at 0x20000 + an app at 0x30000 on the `sp1x` models, monitor only (no GDB),
-headless, cases in parallel. Build the six images first (from `$WS`):
+headless, cases in parallel. Build the seven images first (from `$WS`):
 
 ```sh
-for a in launcher apps/installer apps/midi apps/template apps/engine apps/sp66; do
+for a in launcher apps/installer apps/midi apps/template apps/engine apps/sp66 apps/wakes; do
   sprl build -p always -b sp1 -d build/gate-$(basename $a) sp-1ral/$a
 done
 sp-1ral/emu/gate-apps.py                 # or: gate-apps.py <prefix> [-c CASE ...] [-j JOBS]
@@ -63,17 +63,19 @@ Times are virtual.
 
 | Case | Input / fault | Pass |
 |---|---|---|
-| `a-midi`, `a-installer`, `a-template`, `a-engine`, `a-sp66` | `adc StartedImmediate true` (STARTED in the same bus write as START), 60 s of Track ladder and fader chatter; midi also Function taps and MIDI forced ready; sp66 also Function taps and rocker presses | no WDT reset, SAADC conversions grow every second, keys reach `input_report` in every 10 s window; sp66: audio running (stage 5), >= 5000 fader scans, >= 40000 audio blocks |
+| `a-midi`, `a-installer`, `a-template`, `a-engine`, `a-sp66`, `a-wakes` | `adc StartedImmediate true` (STARTED in the same bus write as START), 60 s of Track ladder and fader chatter; midi also Function taps and MIDI forced ready; sp66 and wakes also Function taps and rocker presses | no WDT reset, SAADC conversions grow every second, keys reach `input_report` in every 10 s window; sp66: audio running (stage 5), >= 5000 fader scans, >= 40000 audio blocks; wakes: >= 25000 I2S blocks (`i2s Blocks`) |
 | `a-launcher` | same knob from power-on, no app, Track and rocker presses in the menu | same, and the launcher stays in its menu |
-| `c-midi`, `c-template`, `c-engine`, `c-sp66` | `adc DropEnd true`: a conversion never ends, the system workqueue stalls in adc-keys | WDT (DOG) reset <= 8 s later; the launcher sees DOG and stays in its menu (no relaunch, no second WDT reset) |
-| `cfn-midi`, `cfn-template`, `cfn-sp66` | same, Function held from the start of the stall | DOG reset <= 14 s later |
-| `d-midi`, `d-sp66` | healthy, 60 s of light input | no reset |
-| `e-sp66` | Track1+Track4 held 2 s, then released | exit (GPREGRET2 <- 0x5A) <= 0.5 s after the release (the exit hook got the audio teardown, not its 1 s timeout), launcher menu, no WDT timeout |
-| `p-sp66` | Function held 2.5 s (sp66 shuts down at 1.8 s), then released | SYSTEM_OFF, no WDT timeout |
+| `c-midi`, `c-template`, `c-engine`, `c-sp66`, `c-wakes` | `adc DropEnd true`: a conversion never ends, the system workqueue stalls in adc-keys | WDT (DOG) reset <= 8 s later; the launcher sees DOG and stays in its menu (no relaunch, no second WDT reset) |
+| `cfn-midi`, `cfn-template`, `cfn-sp66`, `cfn-wakes` | same, Function held from the start of the stall | DOG reset <= 14 s later |
+| `d-midi`, `d-sp66`, `d-wakes` | healthy, 60 s of light input | no reset (wakes: and >= 25000 I2S blocks) |
+| `e-sp66`, `e-wakes` | Track1+Track4 held 2 s, then released | exit (GPREGRET2 <- 0x5A) <= 0.5 s after the release (the exit hook got the audio teardown, not its 1 s timeout), launcher menu, no WDT timeout |
+| `p-sp66`, `p-wakes` | Function held 2.5 s (sp66 shuts down at 1.8 s; wakes: 5 s, its hold is 3 s + a 1.3 s animation), then released | SYSTEM_OFF, no WDT timeout |
 
 The model has no codecs: in the sp66 cases `sp1_codecs_start()` returns 0 at once (a CPU hook),
 and the `Sp1I2s` model takes the audio blocks, so the audio loop, the fader scans and the
-exit/power-off teardown run without sound.
+exit/power-off teardown run without sound. Wakes needs no hook: its codec setup stops at the
+first unanswered transfer on the empty I2C bus and its audio thread streams to `Sp1I2s` regardless, as
+upstream does with a codec that does not answer.
 
 There is no eMMC model: the installer runs without a card (INFO answers, the rest says no
 card), and the engine finds no mods and shows an empty menu, so the engine cases cover its

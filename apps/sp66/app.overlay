@@ -1,0 +1,47 @@
+/*
+ * From dustMason/sp-66 @ 54555f7 firmware/app.overlay and its board's &adc node
+ * (MIT, Copyright (c) 2026 Jordan Sitkin; the ADC settings follow Wakes, see NOTICE).
+ *
+ * sp-1ral: board sp1 owns the ladders (AIN0/AIN1) through adc-keys, which the safety kit
+ * uses for Track1+Track4, so their channels keep the board's settings and the app takes
+ * Track, Play, rocker and volume keys as input events. Only the four fader channels get
+ * upstream's settings (gain 1/6, internal reference, 20 us), which its fader range
+ * (FADER_MAX_RAW) was measured with. Nothing else uses them. Upstream's zephyr,user
+ * list is dropped: the board names the faders (fader1..fader4).
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
+
+&adc {
+	/* Fader 1, P0.05 / AIN3 */
+	channel@3 {
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
+	};
+	/* Fader 2, P0.30 / AIN6 */
+	channel@6 {
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
+	};
+	/* Fader 3, P0.04 / AIN2 */
+	channel@2 {
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
+	};
+	/* Fader 4, P0.31 / AIN7 */
+	channel@7 {
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
+	};
+};
+
+/* sp-1ral: rockers + volume keys (still disabled in the board), as apps/midi. */
+&adc_keys_transport {
+	status = "okay";
+};

@@ -300,7 +300,7 @@ static void test_protocol(void)
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
-	CHECK(call(0x08, NULL, 0, NULL, NULL) == INST_E_CMD);
+	CHECK(call(0x09, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(call(0x7F, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(slot_cmd(INST_ERASE, 64) == INST_E_ARG);
 	CHECK(slot_cmd(INST_BOOT, 255) == INST_E_ARG);
@@ -644,6 +644,60 @@ static void test_launcher_installs_it(void)
 			NULL));
 }
 
+static uint32_t get32(const uint8_t *p)
+{
+	uint32_t v;
+
+	memcpy(&v, p, 4);
+	return v;
+}
+
+/* STATUS (0x08): handoff fields + lstate, read only; no card needed; no eMMC access. */
+static void test_status(void)
+{
+	static struct sprl_lstate ls;
+	uint8_t *b;
+	size_t n;
+	uint8_t junk[4] = {0};
+	int w = writes, r = reads;
+
+	/* nothing known: no handoff, no lstate, no card */
+	inst_init(&st, &fio, 0);
+	CHECK(call(INST_STATUS, NULL, 0, &b, &n) == INST_OK && n == INST_STATUS_LEN);
+	CHECK(get32(b) == 0 && get32(b + 4) == SPRL_SLOT_UNKNOWN && get32(b + 8) == SPRL_SLOT_UNKNOWN &&
+	      get32(b + 12) == 0 && b[16] == 0 && b[17] == 0 && b[18] == 0 && b[19] == 0);
+	CHECK(call(INST_STATUS, junk, 4, NULL, NULL) == INST_E_ARG);
+
+	/* valid handoff + sealed lstate */
+	inst_init(&st, &fio, CAP);
+	memset(&ls, 0, sizeof(ls));
+	ls.selected_slot = 5;
+	ls.swap_count = 1234;
+	lk_lstate_seal(&ls);
+	st.lstate = &ls;
+	st.handoff_valid = true;
+	st.boot_reason = (1u << 1) | (1u << 16); /* DOG + OFF */
+	st.image_slot = 5;
+	CHECK(call(INST_STATUS, NULL, 0, &b, &n) == INST_OK && n == INST_STATUS_LEN);
+	CHECK(get32(b) == 0x10002u && get32(b + 4) == 5 && get32(b + 8) == 5 && get32(b + 12) == 1234 &&
+	      b[16] == 1 && b[17] == 1);
+
+	/* a stale handoff copy is not reported; a broken lstate (crc) is reported invalid */
+	st.handoff_valid = false;
+	ls.swap_count++;
+	CHECK(call(INST_STATUS, NULL, 0, &b, &n) == INST_OK);
+	CHECK(get32(b) == 0 && get32(b + 4) == SPRL_SLOT_UNKNOWN && get32(b + 8) == SPRL_SLOT_UNKNOWN &&
+	      get32(b + 12) == 0 && b[16] == 0 && b[17] == 0);
+	/* the handoff block's own shape (same magic, same crc spot) never passes as an lstate */
+	struct sprl_handoff h = {.magic = SPRL_HANDOFF_MAGIC, .abi = SPRL_ABI, .size = 64};
+
+	h.crc32 = lk_crc32(&h, 60);
+	st.lstate = (const struct sprl_lstate *)&h;
+	CHECK(call(INST_STATUS, NULL, 0, &b, &n) == INST_OK && b[16] == 0);
+	/* it touched neither the eMMC nor anything else, and opened no slot */
+	CHECK(writes == w && reads == r && st.open_slot == -1 && !st.reboot && !st.exit);
+}
+
 int main(void)
 {
 	lib = calloc(LK_LIB_BLOCKS, LK_BLOCK);
@@ -653,6 +707,7 @@ int main(void)
 	test_cobs();
 	test_guard();
 	test_protocol();
+	test_status();
 	test_push();
 	test_faults();
 	test_launcher_installs_it();

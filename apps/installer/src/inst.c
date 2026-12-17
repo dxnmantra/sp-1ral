@@ -116,6 +116,7 @@ void inst_init(struct inst *st, const struct inst_io *io, uint32_t blocks)
 	st->io = io;
 	st->blocks = blocks > 2u * LK_LIB_BLOCKS ? blocks : 0;
 	st->open_slot = -1;
+	st->image_slot = SPRL_SLOT_UNKNOWN;
 }
 
 static int slot_header(struct inst *st, uint32_t slot)
@@ -155,6 +156,23 @@ static int cmd_info(struct inst *st, uint8_t *out, size_t *olen)
 	put16(out + 14, INST_MAX_DATA);
 	memcpy(out + 16, INST_VERSION, sizeof(INST_VERSION));
 	*olen = 32;
+	return INST_OK;
+}
+
+/* Reads only: the handoff copy taken at boot and the lstate page (never written here). */
+static int cmd_status(struct inst *st, uint8_t *out, size_t *olen)
+{
+	const struct sprl_lstate *ls = st->lstate;
+	bool ok = ls != NULL && lk_lstate_ok(ls);
+
+	memset(out, 0, INST_STATUS_LEN);
+	put32(out, st->handoff_valid ? st->boot_reason : 0);
+	put32(out + 4, st->handoff_valid ? st->image_slot : SPRL_SLOT_UNKNOWN);
+	put32(out + 8, ok ? ls->selected_slot : SPRL_SLOT_UNKNOWN);
+	put32(out + 12, ok ? ls->swap_count : 0);
+	out[16] = ok;
+	out[17] = st->handoff_valid;
+	*olen = INST_STATUS_LEN;
 	return INST_OK;
 }
 
@@ -258,6 +276,9 @@ static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, ui
 
 	if (cmd == INST_INFO) {
 		return n ? INST_E_ARG : cmd_info(st, out, olen);
+	}
+	if (cmd == INST_STATUS) { /* no card needed, like INFO */
+		return n ? INST_E_ARG : cmd_status(st, out, olen);
 	}
 	if (cmd < INST_INFO || cmd > INST_EXIT) {
 		return INST_E_CMD;

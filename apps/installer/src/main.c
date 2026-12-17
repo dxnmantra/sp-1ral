@@ -150,7 +150,16 @@ int main(void)
 	int64_t blink = 0;
 	uint8_t c;
 
+	struct sprl_handoff h;
+
 	inst_init(&st, &io, card ? blocks : 0);
+	/* STATUS: the launcher's handoff fields (best effort, CONTRACTS §2b) and its state page,
+	 * read through the flash's memory map. The installer never writes internal flash.
+	 */
+	st.handoff_valid = sprl_handoff_read(&h);
+	st.boot_reason = h.boot_reason;
+	st.image_slot = h.image_slot;
+	st.lstate = (const struct sprl_lstate *)SPRL_LSTATE_ADDR;
 	(void)pwm_set_pulse_dt(&led, led.period / 8);
 
 	for (;;) {

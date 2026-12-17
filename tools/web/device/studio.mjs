@@ -40,6 +40,30 @@ export function slotPage(slots, page, trusted) {
   return { page: p, pages, rows };
 }
 
+// ---- device health (installer STATUS, CONTRACTS §6) ------------------------------------------------
+// CONTRACTS §2c RESETREAS bits; none set = power-on. Same table as sprl_install.py RESET_BITS (lowercase here).
+export const RESET_BITS = [[0, "pin reset"], [1, "watchdog (dog)"], [2, "soft reset (sreq)"], [3, "lockup"],
+  [16, "wake from off by gpio (function)"], [17, "wake by lpcomp"], [18, "debug interface"], [19, "wake by nfc"],
+  [20, "wake from off by vbus (usb)"]];
+const UNKNOWN_SLOT = 0xFFFFFFFF, FLASH_CYCLES = 10000;
+
+export const resetCause = (r) => RESET_BITS.filter(([b]) => (r >>> b) & 1).map(([, n]) => n).join(", ") || "power-on";
+
+/** SPRL.status() result -> [label, value] rows for the device information list; null = an installer
+ *  without STATUS (older than 0.3.0). */
+export function healthRows(s) {
+  if (!s) return [["health", "update the installer to see this"]];
+  const slot = (v) => (v === UNKNOWN_SLOT ? "unknown" : String(v));
+  const h = s.handoff_valid, ls = s.lstate_valid;
+  return [
+    ["last reset", h ? `${resetCause(s.boot_reason)} (resetreas 0x${(s.boot_reason >>> 0).toString(16).padStart(8, "0")})`
+      : "unknown (no handoff block from the launcher)"],
+    ["booted slot", h ? slot(s.image_slot) : "unknown"],
+    ["launcher slot", ls ? slot(s.selected_slot) : "unknown (no launcher state)"],
+    ["flash wear", ls ? `${s.swap_count} of ~${FLASH_CYCLES} app-area erase cycles used` : "unknown (no launcher state)"],
+  ];
+}
+
 // ---- recovery walkthrough (flash tab): a frozen device -> b off + bootloader -> c flash -> d erase untested.
 // The page sees only two things: a bootloader port it may use (2367:1701) and a finished flash.
 // Steps a and b can't be observed, so a lost port (the 60 s window passed) only sends c back to b.

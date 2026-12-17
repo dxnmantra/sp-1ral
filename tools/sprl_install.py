@@ -4,6 +4,7 @@
 
   sprl_install.py info
   sprl_install.py ls
+  sprl_install.py status                      # last reset, booted slot, flash wear (installer 0.3.0+)
   sprl_install.py push app.sprl --slot 3      # chunked WRITE, then COMMIT (header last)
                                               # (--yes-untested: not in tools/web/assets/verified.json)
   sprl_install.py rm --slot 3
@@ -34,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sprl_pack import SprlError, parse  # noqa: E402
 
 USB_VID, USB_PID = 0x1209, 0x5370   # apps/installer/prj.conf (pid.codes, pidcodes#1462)
-INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT = range(1, 8)   # CONTRACTS §6
+INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT, STAT = range(1, 9)   # CONTRACTS §6 (8 = STATUS)
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
           9: "slot is empty", 10: "no valid app tag"}
@@ -232,6 +233,48 @@ def info(link):
                 max_data=max_data, version=ver.rstrip(b"\0").decode(errors="replace"))
 
 
+# CONTRACTS §2c RESETREAS bits; no bit set = power-on reset. Same table as tools/web/device/studio.mjs.
+RESET_BITS = ((0, "pin reset"), (1, "watchdog (DOG)"), (2, "soft reset (SREQ)"), (3, "lockup"),
+              (16, "wake from off by GPIO (Function)"), (17, "wake by LPCOMP"),
+              (18, "debug interface"), (19, "wake by NFC"), (20, "wake from off by VBUS (USB)"))
+UNKNOWN_SLOT = 0xFFFFFFFF
+FLASH_CYCLES = 10000   # nRF52840 flash endurance, erase cycles per page
+
+
+def reset_cause(reason: int) -> str:
+    names = [n for b, n in RESET_BITS if reason >> b & 1]
+    return ", ".join(names) or "power-on"
+
+
+def status(link):
+    """STATUS (0x08, installer 0.3.0+): what the launcher handed over and its state page.
+    An older installer answers 'unknown command'."""
+    try:
+        body = link.call(STAT)
+    except InstallError as e:
+        if "unknown command" in str(e):
+            raise InstallError("this installer has no STATUS command; update the installer "
+                               "(0.3.0 or later) to see this") from None
+        raise
+    if len(body) != 20:
+        raise InstallError(f"STATUS payload is {len(body)} bytes, expected 20")
+    boot, image, sel, swaps, lvalid, hvalid = struct.unpack("<IIIIBB2x", body)
+    return dict(boot_reason=boot, image_slot=image, selected_slot=sel, swap_count=swaps,
+                lstate_valid=bool(lvalid), handoff_valid=bool(hvalid))
+
+
+def status_lines(s):
+    """STATUS dict -> the lines `status` prints."""
+    slot = lambda v: "unknown" if v == UNKNOWN_SLOT else str(v)
+    h, ls = s["handoff_valid"], s["lstate_valid"]
+    return [f"last reset       " + (f"{reset_cause(s['boot_reason'])} (RESETREAS {s['boot_reason']:#010x})"
+                                    if h else "unknown (no handoff block from the launcher)"),
+            f"booted slot      " + (slot(s["image_slot"]) if h else "unknown"),
+            f"launcher slot    " + (slot(s["selected_slot"]) if ls else "unknown (no launcher state)"),
+            f"flash wear       " + (f"{s['swap_count']} of ~{FLASH_CYCLES} app-area erase cycles used"
+                                    if ls else "unknown (no launcher state)")]
+
+
 def listing(link):
     body = link.call(LIST)
     if len(body) != SLOTS * 257:   # e.g. an installer built for the old 32-slot library
@@ -273,6 +316,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", help="installer version, eMMC size, library start")
     sub.add_parser("ls", help=f"list the {SLOTS} library slots")
+    sub.add_parser("status", help="last reset cause, booted slot, launcher slot, flash wear")
     slot = argparse.ArgumentParser(add_help=False)
     slot.add_argument("--slot", type=int, required=True, choices=range(SLOTS),
                       metavar=f"0..{SLOTS - 1}")
@@ -307,6 +351,8 @@ def main(argv=None) -> int:
         if a.cmd == "info":
             for k, v in info(link).items():
                 print(f"{k:16} {v}")
+        elif a.cmd == "status":
+            print("\n".join(status_lines(status(link))))
         elif a.cmd == "ls":
             for s, e in enumerate(listing(link)):
                 print(f"{s:2}  -" if e is None else

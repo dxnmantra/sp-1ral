@@ -132,7 +132,7 @@ from a terminal (`pyserial` needed: `uv pip install pyserial`):
 
 ```sh
 sp-1ral/tools/sprl_pack.py pack build/installer/zephyr/zephyr.bin -o installer.sprl \
-    --name installer --version 0.1.0 --icon 0b00000001
+    --name installer --version 0.3.0 --icon 0b00000001
 sp-1ral/tools/sprl_install.py push installer.sprl --slot 0   # slot 0 = installer (convention)
 sp-1ral/tools/sprl_pack.py pack build/template/zephyr/zephyr.bin -o template.sprl \
     --name template --version 0.1 --icon 0b00010001

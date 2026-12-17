@@ -149,7 +149,9 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   const state = path.join(TMP, "card-e2e.img");
   let h = await session(state);
   const inf = await S.info(h.link);
-  assert.deepEqual(inf, { abi: 1, proto: 1, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, max_data: 4096, version: "0.1.0" });
+  assert.deepEqual(inf, { abi: 1, proto: 2, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, max_data: 4096, version: "0.3.0" });
+  // STATUS: host.c's fixed device (slot 0 after a soft reset, lstate with 7 swaps)
+  assert.deepEqual(await S.status(h.link), { boot_reason: 4, image_slot: 0, selected_slot: 0, swap_count: 7, lstate_valid: true, handoff_valid: true });
   const seen = [];
   await S.push(h.link, midi, 3, (d, t) => seen.push([d, t]));
   assert.ok(seen.length > 2 && seen.every(([d], i) => i === 0 || d >= seen[i - 1][0]));
@@ -262,7 +264,7 @@ blob = open(sys.argv[1], "rb").read()
 link.resync(); link.call(si.INFO); link.call(si.LIST); si.push(link, blob, 3)
 link.call(si.ERASE, struct.pack("<B3x", 3)); link.call(si.BOOT, struct.pack("<B3x", 31)); link.call(si.EXIT)
 link.seq = 0xFFFE; link.call(si.INFO); link.call(si.INFO)
-t = {c: si.timeout_for(c) for c in range(1, 8)}; t["commit"] = si.timeout_for(si.COMMIT, len(blob))
+t = {c: si.timeout_for(c) for c in range(1, 9)}; t["commit"] = si.timeout_for(si.COMMIT, len(blob))
 print(json.dumps({"bytes": out.hex(), "t": t}))`, MIDI));
   const sent = [];
   let last = new Uint8Array(0);
@@ -282,7 +284,8 @@ print(json.dumps({"bytes": out.hex(), "t": t}))`, MIDI));
   link.seq = 0xFFFE; await link.call(S.INFO); await link.call(S.INFO);
   assert.equal(S.hex(S.concat(...sent)), pyOut.bytes);
   const ms = (s) => Math.round(s * 1000); // python seconds (floats) -> ms
-  for (let c = 1; c <= 7; c++) assert.equal(S.timeoutFor(c), ms(pyOut.t[c]), `timeout cmd ${c}`);
+  for (let c = 1; c <= 8; c++) assert.equal(S.timeoutFor(c), ms(pyOut.t[c]), `timeout cmd ${c}`);
+  assert.equal(S.STAT, Number(py("import sprl_install as si; print(si.STAT)")));
   assert.equal(S.timeoutFor(S.COMMIT, midi.length), ms(pyOut.t.commit));
 });
 
@@ -351,6 +354,39 @@ test("device: launcher slot pages (64 slots, 8 a page)", () => {
   assert.equal(ST.slotPage(slots, 3).rows.at(-1).n, 31);
   assert.equal(ST.slotPage(slots, 7).rows.at(-1).n, 63);
   assert.deepEqual(ST.slotPage([], 0), { page: 0, pages: 1, rows: [] });
+});
+test("device: health readout (STATUS) == sprl_install.py status; an old installer says update", async () => {
+  const answer = (status, payload = new Uint8Array(0)) => {
+    const link = new S.Link({
+      write: async () => {},
+      async read() {
+        const p = S.concat(Uint8Array.from([S.STAT | 0x80, status, link.seq & 0xFF, link.seq >> 8]), payload);
+        const c = new Uint8Array(4); new DataView(c.buffer).setUint32(0, S.crc32(p), true);
+        return S.concat(S.cobsEncode(S.concat(p, c)), [0]);
+      },
+    });
+    return link;
+  };
+  await assert.rejects(S.status(answer(2)), (e) => e.status === 2 && /unknown command/.test(e.message));
+  await assert.rejects(S.status(answer(0, new Uint8Array(17))), /expected 20/);
+  assert.deepEqual(ST.healthRows(null), [["health", "update the installer to see this"]]);
+  const cases = [[0x2, 0xFFFFFFFF, 3, 9999, 1, 1], [0x10002, 5, 0xFFFFFFFF, 0, 0, 0], [0, 2, 2, 10, 1, 1], [0x110004, 1, 1, 0, 1, 1]];
+  for (const c of cases) {
+    const b = new Uint8Array(20), d = new DataView(b.buffer);
+    c.slice(0, 4).forEach((v, i) => d.setUint32(i * 4, v, true));
+    b[16] = c[4]; b[17] = c[5];
+    const s = await S.status(answer(0, b));
+    const want = JSON.parse(py(`import json, struct, sprl_install as si
+s = dict(zip(("boot_reason", "image_slot", "selected_slot", "swap_count", "lstate_valid", "handoff_valid"), json.loads(sys.argv[1])))
+s["lstate_valid"], s["handoff_valid"] = bool(s["lstate_valid"]), bool(s["handoff_valid"])
+print(json.dumps([[ln[:17].strip(), ln[17:].lower()] for ln in si.status_lines(s)]))`, JSON.stringify(c)));
+    assert.deepEqual(ST.healthRows(s), want, JSON.stringify(c));
+  }
+  assert.equal(ST.resetCause(0), "power-on");
+  assert.deepEqual(ST.RESET_BITS, JSON.parse(py("import json, sprl_install as si; print(json.dumps([[b, n.lower()] for b, n in si.RESET_BITS]))")));
+  for (const [, v] of ST.healthRows({ boot_reason: 0x10, image_slot: 0, selected_slot: 0, swap_count: 1, lstate_valid: true, handoff_valid: true })) {
+    assert.equal(v, v.toLowerCase());
+  }
 });
 test("device: recovery walkthrough follows only what the page sees; text matches GETTING-STARTED §7", () => {
   const go = (...evs) => evs.reduce(ST.recoveryStep, "a");

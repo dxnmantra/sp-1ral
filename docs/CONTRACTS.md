@@ -283,22 +283,24 @@ out, a seq-0 answer to junk, a frame failing COBS/crc32) and keep reading until 
 A request is at most 4 + 8 + 4096 + 4 = 4112 bytes. A **response** can be larger: LIST is
 4 + 16448 + 4 = 16456 bytes decoded (`INST_RESP_MAX`), up to 16456 + 16456/254 + 2 = 16522 bytes on
 the wire with the COBS overhead and the 0x00 (`INST_OUT_MAX`). A host must accept frames of at
-least that size; don't size the receive buffer from the request limit. An undecodable or
+least that size; don't size the receive buffer from the request limit. STATUS is 4 + 20 + 4 = 28
+bytes decoded. An undecodable or
 oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
 **Commands** (slot = u8 0..63 followed by 3 pad bytes):
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=1), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 0, u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x01 | INFO | — | u16 abi, u16 proto (=2; 1 = installers before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 0, u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
 | 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
 | 0x05 | ERASE | slot | — |
 | 0x06 | BOOT | slot | — |
 | 0x07 | EXIT | — | — |
+| 0x08 | STATUS | — | u32 boot_reason, u32 image_slot, u32 selected_slot, u32 swap_count, u8 lstate_valid, u8 handoff_valid, u8 0, u8 0 = 20 B |
 
-- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.1.0"`), copied
+- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.3.0"`), copied
   into a zeroed 16-byte field, so it is NUL-padded. A host strips trailing NULs and must also
   accept 16 characters with no NUL.
 - **WRITE**: `offset` = byte offset in the slot; multiple of 512, ≥ 512 (block 0 is COMMIT's),
@@ -315,7 +317,7 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
     back, leaves the open slot unchanged.
 
   So after COMMIT or ERASE of slot A, the next WRITE to slot B (or A) invalidates again; a
-  WRITE to B in between also closes A. INFO, LIST, BOOT and EXIT don't change it.
+  WRITE to B in between also closes A. INFO, LIST, STATUS, BOOT and EXIT don't change it.
 - **COMMIT**: the header must pass the launcher's check (§3: magic, abi, size, crc32, flags and
   reserved 0, load_addr 0x30000, 8 < size ≤ 0xCD000). The device reads the body back from the
   eMMC, hashes image bytes 0..size-1 (the first 256 from the COMMIT payload) and compares the
@@ -327,6 +329,16 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 - **BOOT**: the slot must be valid. After the response: eMMC off, RAM block request BOOT_SLOT,
   GPREGRET2 = the slot's BOOT_SLOT code (§2a: 0x80 + slot, or 0xD0 + slot - 32 from slot 32), RESETREAS cleared, cold reboot; the launcher installs the slot.
 - **EXIT**: after the response, `sprl_exit()` (GPREGRET2 = 0x5A, launcher menu).
+- **STATUS** (proto 2, installer 0.3.0+): read only, no card needed (answers like INFO without
+  one), no eMMC access, changes no state. `boot_reason` and `image_slot` are the §2b handoff
+  block's launcher->app fields as the installer read them at its start (`boot_reason` = the
+  RESETREAS bits the launcher saw, §2c; no bit = power-on); `handoff_valid` = 0 when the block
+  was invalid (the RAM block is best effort), and then `boot_reason` = 0 and `image_slot` =
+  0xFFFFFFFF. `selected_slot` and `swap_count` come from the §5 lstate at 0x2F000, read through
+  the flash's memory map (the installer never writes internal flash); `lstate_valid` = 0 when it
+  fails its check (magic, abi, size, crc), and then `selected_slot` = 0xFFFFFFFF and
+  `swap_count` = 0. An installer before 0.3.0 answers status 2 (unknown command): a host shows
+  that STATUS needs a newer installer and carries on.
 
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
 argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed or ≤ 128 MiB),
@@ -355,7 +367,7 @@ Untested on hardware.
 | ERASE | 1.5 + 0.8 = 2.3 s |
 | COMMIT (body read-back + header write + read-back) | ⌈size/512⌉ × 0.8 + 2.3 s |
 | LIST | 64 × 0.8 = 51.2 s |
-| INFO, BOOT, EXIT | ≤ 0.8 s |
+| INFO, STATUS, BOOT, EXIT | ≤ 0.8 s |
 
 A healthy card is far faster; the bounds are for a card that times out every try. The
 installer's main thread feeds the WDT (~5 s): a host that stops reading mid-response ends in

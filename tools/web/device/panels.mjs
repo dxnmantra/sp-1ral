@@ -3,7 +3,7 @@
 // slot list (LIST), and install / start / erase on the selected slot. The installer protocol is
 // ../sprl.js (window.SPRL, loaded first), as the installer page (tools/web/index.html, app.js) uses
 // it. Opens only the installer's USB id, 1209:5370.
-import { usbMode, usbStrip, slotPage, MARKS_KEY, UNTESTED_WORD, trustSet, trustLabel, addMark, removeMark,
+import { usbMode, usbStrip, slotPage, healthRows, MARKS_KEY, UNTESTED_WORD, trustSet, trustLabel, addMark, removeMark,
   parseMarks, untestedText } from "./studio.mjs";
 import { confirmDialog } from "./page.mjs";
 import { confirmDialog as typedConfirm } from "../assets/palette/palette.mjs";
@@ -154,9 +154,17 @@ $("lib-connect").addEventListener("click", () => run(async () => {
     await drop();
     throw e;
   }
+  let health;
+  try {
+    health = await S.status(link);
+  } catch (e) {
+    if (e.status !== 2) throw e; // 2 = unknown command: an installer older than 0.3.0
+    health = null;
+  }
   rows($("dev-info"), [["product", "sp-1"], ["chip", "nrf52840 (cortex-m4f @ 64 mhz)"], ["internal flash", "1 mb"],
     ["storage", i.capacity_blocks ? `${(i.capacity_blocks / 2048).toFixed(0)} MiB eMMC` : "no usable eMMC"],
-    ["installer", `${i.version} · abi ${i.abi} · protocol ${i.proto}`], ["library", `block ${i.lib_start} · ${i.slots} slots`]]);
+    ["installer", `${i.version} · abi ${i.abi} · protocol ${i.proto}`], ["library", `block ${i.lib_start} · ${i.slots} slots`],
+    ...healthRows(health)]);
   strip();
   if (!i.capacity_blocks) return say("Connected, but the installer has no usable eMMC.", true);
   await loadList();

@@ -15,7 +15,7 @@
   // ---- CONTRACTS §6 / sprl_install.py constants ------------------------------------------
   const USB_VID = 0x1209, USB_PID = 0x5370; // CONTRACTS §6 "1209:5370"; apps/installer/prj.conf; sprl_install.py:33
   // CONTRACTS §6 command table; sprl_install.py:34
-  const INFO = 1, LIST = 2, WRITE = 3, COMMIT = 4, ERASE = 5, BOOT = 6, EXIT = 7;
+  const INFO = 1, LIST = 2, WRITE = 3, COMMIT = 4, ERASE = 5, BOOT = 6, EXIT = 7, STAT = 8; // STAT = 0x08 STATUS
   const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35
     1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
     5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
@@ -108,7 +108,7 @@
     else if (cmd === ERASE) bound = WRITE_BLOCK_MS + READ_BLOCK_MS;                     // 2.3 s
     else if (cmd === COMMIT) bound = Math.ceil(imageSize / BLOCK) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
     else if (cmd === LIST) bound = SLOTS * READ_BLOCK_MS;                                // 51.2 s
-    else bound = READ_BLOCK_MS;                                                          // INFO, BOOT, EXIT ≤ 0.8 s
+    else bound = READ_BLOCK_MS;                                                          // INFO, STATUS, BOOT, EXIT ≤ 0.8 s
     return bound + MARGIN_MS;
   }
 
@@ -211,6 +211,18 @@
     return {
       abi: d.getUint16(0, true), proto: d.getUint16(2, true), capacity_blocks: d.getUint32(4, true),
       lib_start: d.getUint32(8, true), slots: r[12], max_data: d.getUint16(14, true), version: text(r.subarray(16, 32)),
+    };
+  }
+
+  /** STATUS response (CONTRACTS §6, installer 0.3.0+; sprl_install.py status, struct "<IIIIBB2x").
+   *  An older installer rejects it with status 2 (unknown command): the error's .status. */
+  async function status(link) {
+    const r = await link.call(STAT);
+    if (r.length !== 20) throw new InstallError(`STATUS payload is ${r.length} bytes, expected 20`);
+    const d = dv(r);
+    return {
+      boot_reason: d.getUint32(0, true), image_slot: d.getUint32(4, true), selected_slot: d.getUint32(8, true),
+      swap_count: d.getUint32(12, true), lstate_valid: !!r[16], handoff_valid: !!r[17],
     };
   }
 
@@ -349,9 +361,9 @@
   }
 
   const SPRL = {
-    USB_VID, USB_PID, INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT, STATUS, SLOTS, BLOCK, MAX_DATA,
+    USB_VID, USB_PID, INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT, STAT, STATUS, SLOTS, BLOCK, MAX_DATA,
     bootSlotCode, APP_ADDR, APP_SIZE_MAX, SprlError, InstallError, crc32, cobsEncode, cobsDecode,
-    timeoutFor, encodeRequest, slotArg, Link, info, listing, headerFields, parseSprl, push, erase,
+    timeoutFor, encodeRequest, slotArg, Link, info, status, listing, headerFields, parseSprl, push, erase,
     boot, exit, serialTransport, concat, hex,
   };
   if (typeof module === "object" && module.exports) module.exports = SPRL;

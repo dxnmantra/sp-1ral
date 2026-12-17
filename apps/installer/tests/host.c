@@ -88,6 +88,16 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	inst_init(&st, &io, cap);
+	/* STATUS sees a fixed, plausible device: the launcher started slot 0 after a soft reset
+	 * (RESETREAS SREQ), and its state page says slot 0 with 7 app-area swaps.
+	 */
+	static struct sprl_lstate ls = {.selected_slot = 0, .swap_count = 7};
+
+	lk_lstate_seal(&ls);
+	st.lstate = &ls;
+	st.handoff_valid = true;
+	st.boot_reason = 1u << 2;
+	st.image_slot = 0;
 	while ((c = getchar()) != EOF) {
 		size_t n = inst_rx(&st, (uint8_t)c, out);
 

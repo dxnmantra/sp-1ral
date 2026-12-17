@@ -14,8 +14,8 @@
 #include <stdint.h>
 #include "core.h"
 
-#define INST_VERSION  "0.1.0"
-#define INST_PROTO    1u
+#define INST_VERSION  "0.3.0"
+#define INST_PROTO    2u                       /* 2: + STATUS (0x08) */
 #define INST_MAX_DATA 4096u                    /* WRITE payload, bytes */
 #define INST_SLOT_BYTES (LK_SLOT_BLOCKS * LK_BLOCK)
 
@@ -28,7 +28,10 @@ enum {
 	INST_ERASE = 0x05,
 	INST_BOOT = 0x06,
 	INST_EXIT = 0x07,
+	INST_STATUS = 0x08,
 };
+
+#define INST_STATUS_LEN 20u /* STATUS response payload */
 
 /* CONTRACTS §6 status codes */
 enum {
@@ -65,6 +68,13 @@ struct inst {
 			    */
 	uint8_t reboot;    /* set by BOOT: GPREGRET2 code to write before the reset */
 	bool exit;         /* set by EXIT: sprl_exit() after the response */
+	/* STATUS sources, set by the caller after inst_init(), only read here: the handoff
+	 * block's launcher->app fields (CONTRACTS §2b; meaningful only if handoff_valid) and
+	 * the launcher state page (§5), mapped read-only (NULL = none).
+	 */
+	bool handoff_valid;
+	uint32_t boot_reason, image_slot;
+	const struct sprl_lstate *lstate;
 	/* receive state */
 	size_t rx_len;
 	bool rx_overflow;

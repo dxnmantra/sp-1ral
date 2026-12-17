@@ -109,6 +109,7 @@ push/COMMIT path has run on a device through the studio (same protocol, `tools/w
 ```sh
 tools/sprl_install.py info                       # installer version, eMMC size, lib_start
 tools/sprl_install.py ls                         # 64 slots: name, version, size, sha256
+tools/sprl_install.py status                     # last reset cause, booted slot, flash wear (0.3.0+)
 tools/sprl_install.py push app.sprl --slot 3     # chunked WRITE (4 KB), then COMMIT
 tools/sprl_install.py rm --slot 3                # invalidate the header
 tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher installs slot 3

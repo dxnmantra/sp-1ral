@@ -79,6 +79,34 @@ class Cobs(unittest.TestCase):
             link.call(si.INFO, timeout=0.05)
         self.assertEqual(link.seq, 1)
 
+    def test_status_cmd_decode_and_old_installer(self):
+        def answer(status, payload=b""):
+            def read():
+                r = struct.pack("<BBH", si.STAT | 0x80, status, link.seq) + payload
+                return si.cobs_encode(r + struct.pack("<I", zlib.crc32(r))) + b"\0"
+            link = si.Link(lambda b: None, read)
+            return link
+        # installer < 0.3.0: status 2 (unknown command) -> "update the installer"
+        with self.assertRaisesRegex(si.InstallError, "update the installer"):
+            si.status(answer(2))
+        with self.assertRaisesRegex(si.InstallError, "expected 20"):
+            si.status(answer(0, bytes(17)))
+        s = si.status(answer(0, struct.pack("<IIIIBB2x", 0x2, 0xFFFFFFFF, 3, 9999, 1, 1)))
+        self.assertEqual(s, dict(boot_reason=2, image_slot=0xFFFFFFFF, selected_slot=3,
+                                 swap_count=9999, lstate_valid=True, handoff_valid=True))
+        self.assertEqual(si.status_lines(s), [
+            "last reset       watchdog (DOG) (RESETREAS 0x00000002)", "booted slot      unknown",
+            "launcher slot    3", "flash wear       9999 of ~10000 app-area erase cycles used"])
+        s = si.status(answer(0, struct.pack("<IIIIBB2x", 0x10002, 5, 0xFFFFFFFF, 0, 0, 0)))
+        self.assertEqual(si.status_lines(s), [
+            "last reset       unknown (no handoff block from the launcher)", "booted slot      unknown",
+            "launcher slot    unknown (no launcher state)", "flash wear       unknown (no launcher state)"])
+        self.assertEqual(si.reset_cause(0), "power-on")
+        self.assertEqual(si.reset_cause(0x1), "pin reset")
+        self.assertEqual(si.reset_cause(0x8), "lockup")
+        self.assertEqual(si.reset_cause(0x110004),
+                         "soft reset (SREQ), wake from off by GPIO (Function), wake from off by VBUS (USB)")
+
     def test_status_table_matches_contracts(self):
         # CONTRACTS §6 "**Status:**" paragraph == STATUS (incl. 10 = no valid app tag)
         text = open(os.path.join(si.REPO, "docs", "CONTRACTS.md"), encoding="utf-8").read()
@@ -134,7 +162,8 @@ class Simulated(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("capacity_blocks  7733248", r.stdout)
         self.assertIn(f"lib_start        {7733248 - 131072}", r.stdout)
-        self.assertIn("version          0.1.0", r.stdout)
+        self.assertIn("version          0.3.0", r.stdout)
+        self.assertIn("proto            2", r.stdout)
 
     def test_push_ls_boot_rm(self):
         r = self.tool("push", "--yes-untested",self.sprl, "--slot", "3")
@@ -168,6 +197,17 @@ class Simulated(unittest.TestCase):
         self.assertFalse(os.path.exists(self.state))   # simulator never started
         self.assertNotEqual(run("--dry-run", "rm", "--slot", "64").returncode, 0)
         self.assertNotEqual(run("--sim-state", self.state, "ls").returncode, 0)
+
+    def test_status(self):
+        """STATUS on the harness: host.c's fixed device (slot 0 after SREQ, lstate 7 swaps)."""
+        r = self.tool("status")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [
+            "last reset       soft reset (SREQ) (RESETREAS 0x00000004)",
+            "booted slot      0",
+            "launcher slot    0",
+            "flash wear       7 of ~10000 app-area erase cycles used"])
+        self.assertFalse(r.stderr)
 
     def test_untested_needs_yes_untested(self):
         """An image not in verified.json: warned and refused before the device without

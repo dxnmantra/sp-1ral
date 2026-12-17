@@ -578,9 +578,9 @@ test("editors: LED design limits and playback", () => {
 });
 test("editors: input map refuses the safety kit's gestures", () => {
   const k = (keys, on = "press", ms) => ({ keys: [{ keys, on, ms, action: "a" }], faders: [] });
-  throwsWith(() => ED.inputExport(k(["track_1", "track_4"])), /Track 1 \+ Track 4 is the safety kit's exit/);
+  throwsWith(() => ED.inputExport(k(["track_1", "track_4"])), /track 1 \+ track 4 is the safety kit's exit/);
   throwsWith(() => ED.inputExport(k(["track_4", "track_2", "track_1"], "long", 500)), /exit gesture/);
-  throwsWith(() => ED.inputExport(k(["fn"], "long", 3000)), /Function held 3 s powers off; .* at most 2500 ms/);
+  throwsWith(() => ED.inputExport(k(["fn"], "long", 3000)), /function held 3 s powers off; .* at most 2500 ms/);
   throwsWith(() => ED.inputExport(k(["fn"], "long", 2501)), /at most 2500 ms/);
   assert.equal(ED.FN_LONG_MAX, ED.FN_HOLD_MS - ED.FN_MARGIN_MS);
   assert.match(ED.inputExport(k(["fn"], "long", 2500)), /ms = 2500/);
@@ -588,8 +588,8 @@ test("editors: input map refuses the safety kit's gestures", () => {
   throwsWith(() => ED.inputExport(k(["play", "track_2"])), /one resistor ladder/);
   assert.match(ED.inputExport(k(["play", "fn"])), /"play", "fn"/); // Function is a GPIO, not on the ladder
   for (const bad of [["go"], 5, null, "end", "function", "a-b", "x".repeat(33)])
-    throwsWith(() => ED.inputExport({ keys: [{ keys: ["play"], on: "press", action: bad }], faders: [] }), /Lua name/);
-  throwsWith(() => ED.inputExport({ keys: [], faders: [{ fader: 1, lo: 0, hi: 1, action: ["x"] }] }), /Lua name/);
+    throwsWith(() => ED.inputExport({ keys: [{ keys: ["play"], on: "press", action: bad }], faders: [] }), /lua name/);
+  throwsWith(() => ED.inputExport({ keys: [], faders: [{ fader: 1, lo: 0, hi: 1, action: ["x"] }] }), /lua name/);
   const many = (n) => ({ keys: Array.from({ length: n }, () => ({ keys: ["play"], on: "press", action: "a" })), faders: [] });
   ED.inputExport(many(ED.MAPS_MAX));
   throwsWith(() => ED.inputExport(many(ED.MAPS_MAX + 1)), /at most 16 mappings/);
@@ -603,7 +603,7 @@ test("editors: input map refuses the safety kit's gestures", () => {
   assert.match(ED.inputExport(k(["track_1"])), /"track_1"/);
   throwsWith(() => ED.inputExport(k(["rwd"])), /keys must be/); // input.on has no rwd/fwd/vol
   throwsWith(() => ED.inputExport(k(["track_2", "track_3"], "release")), /single key/);
-  throwsWith(() => ED.inputExport({ keys: [{ keys: ["play"], on: "press", action: "os.exit" }], faders: [] }), /Lua name/);
+  throwsWith(() => ED.inputExport({ keys: [{ keys: ["play"], on: "press", action: "os.exit" }], faders: [] }), /lua name/);
   throwsWith(() => ED.inputExport({ keys: [], faders: [{ fader: 5, lo: 0.6, hi: 0.2, action: "x" }] }), /fader must be 1\.\.4\n.*lo <= hi/);
   assert.deepEqual(ED.inputPerms({ keys: [], faders: [] }), ["input"]);
 });

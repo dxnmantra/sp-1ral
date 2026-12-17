@@ -231,23 +231,23 @@ test("input mapper: add mappings; Track 1+4, Function > 2.5 s, Play+Track refuse
     [false, true, false, false, false, false]); // the new mapping: track_2
   await box("track_1");
   await box("track_4");
-  await refused(/key mapping 1: Track 1 \+ Track 4 is the safety kit's exit gesture and cannot be mapped/);
+  await refused(/key mapping 1: track 1 \+ track 4 is the safety kit's exit gesture and cannot be mapped/);
   await box("track_1");
   await box("track_4");
   assert.equal((await errs()).cls, "good");
   await box("play");
-  await refused(/key mapping 1: Play and the Track keys share one resistor ladder/);
+  await refused(/key mapping 1: play and the track keys share one resistor ladder/);
   await box("track_2");
   await box("play");
   await box("fn");
   await choose("#keys select", "long");
   await type("#keys input[type=number]", 3000);
-  await refused(/key mapping 1: Function held 3 s powers off; a Function long press may be at most 2500 ms/);
+  await refused(/key mapping 1: function held 3 s powers off; a function long press may be at most 2500 ms/);
   await type("#keys input[type=number]", 2500);
   assert.equal((await errs()).cls, "good");
   await type("#keys input[type=text]", "on_fn");
   await type("#keys input[type=text]", "end");
-  await refused(/action must be a Lua name/);
+  await refused(/action must be a lua name/);
   await type("#keys input[type=text]", "on_fn");
   // a Track 1 alone mapping exports, with a note; then removed with its − button
   await click("#addkey");
@@ -296,7 +296,7 @@ test("manifest editor: fields, permissions, icon LEDs -> manifest.json", async (
   assert.equal(exp.text, ED.manifestExport(want));
   out["manifest.json"] = exp.text;
   await type("#name", "x".repeat(32));
-  assert.match((await errs()).text, /name: 1\.\.31 UTF-8 bytes/);
+  assert.match((await errs()).text, /name: 1\.\.31 utf-8 bytes/);
   await click("#export");
   assert.equal((await downloads()).length, 1, "a bad manifest was exported");
   await openFile("#open", path.join(GOLD, "manifest.json"));

@@ -125,21 +125,21 @@ export function inputCheck(m) {
     if (!ks.length || ks.length > 4 || new Set(ks).size !== ks.length || !ks.every((x) => KEYS.includes(x)))
       e.push(`${n}: keys must be 1..4 different keys from ${KEYS.join(", ")}`);
     if (ks.includes("track_1") && ks.includes("track_4"))
-      e.push(`${n}: Track 1 + Track 4 is the safety kit's exit gesture and cannot be mapped`);
+      e.push(`${n}: track 1 + track 4 is the safety kit's exit gesture and cannot be mapped`);
     if (ks.includes("play") && ks.some((x) => x.startsWith("track_")))
-      e.push(`${n}: Play and the Track keys share one resistor ladder, which cannot report Play together with a Track key`);
+      e.push(`${n}: play and the track keys share one resistor ladder, which cannot report play together with a track key`);
     if (!["press", "release", "long"].includes(k?.on)) e.push(`${n}: on must be press, release or long`);
     if (k?.on === "release" && ks.length !== 1) e.push(`${n}: release works on a single key only`);
     if (k?.on === "long" && !isInt(k.ms, 100, 10000)) e.push(`${n}: long press ms must be a whole 100..10000`);
     if (k?.on === "long" && ks.includes("fn") && k.ms > FN_LONG_MAX)
-      e.push(`${n}: Function held ${FN_HOLD_MS / 1000} s powers off; a Function long press may be at most ${FN_LONG_MAX} ms`);
-    if (!isAction(k?.action)) e.push(`${n}: action must be a Lua name (letters, digits, _; not a keyword)`);
+      e.push(`${n}: function held ${FN_HOLD_MS / 1000} s powers off; a function long press may be at most ${FN_LONG_MAX} ms`);
+    if (!isAction(k?.action)) e.push(`${n}: action must be a lua name (letters, digits, _; not a keyword)`);
   });
   m.faders.forEach((f, i) => {
     const n = `fader mapping ${i + 1}`;
     if (!isInt(f?.fader, 1, 4)) e.push(`${n}: fader must be 1..4`);
     if (!isNum(f?.lo, 0, 1) || !isNum(f?.hi, 0, 1) || f.lo > f.hi) e.push(`${n}: want 0 <= lo <= hi <= 1`);
-    if (!isAction(f?.action)) e.push(`${n}: action must be a Lua name (letters, digits, _; not a keyword)`);
+    if (!isAction(f?.action)) e.push(`${n}: action must be a lua name (letters, digits, _; not a keyword)`);
   });
   return e;
 }
@@ -149,7 +149,7 @@ export function inputWarnings(m) {
   return (m?.keys || []).flatMap((k, i) => {
     const ks = Array.isArray(k?.keys) ? k.keys : [];
     return ks.length === 1 && (ks[0] === "track_1" || ks[0] === "track_4")
-      ? [`key mapping ${i + 1}: ${ks[0].replace("_", " ")} alone also fires when the user holds Track 1 + Track 4 to leave`]
+      ? [`key mapping ${i + 1}: ${ks[0].replace("_", " ")} alone also fires when the user holds track 1 + track 4 to leave`]
       : [];
   });
 }
@@ -261,10 +261,10 @@ export function manifestCheck(m) {
   for (const [k, max] of [["name", 31], ["version", 15], ["author", 63]]) {
     const v = m[k];
     if (typeof v !== "string" || !v || v.includes("\0") || loneSurrogate.test(v) || utf8(v) > max)
-      e.push(`${k}: 1..${max} UTF-8 bytes (no NUL, no broken characters)`);
+      e.push(`${k}: 1..${max} utf-8 bytes (no nul, no broken characters)`);
   }
   if (m.api !== API) e.push(`api must be ${API}`);
-  if (!isInt(m.icon, 0, 255)) e.push("icon: 0..255 (bit 0..3 = Track 1..4, bit 4..7 = Play 1..4)");
+  if (!isInt(m.icon, 0, 255)) e.push("icon: 0..255 (bit 0..3 = track 1..4, bit 4..7 = play 1..4)");
   const p = m.permissions;
   if (!Array.isArray(p) || new Set(p).size !== p.length || !p.every((x) => PERMS.includes(x)))
     e.push(`permissions: unique entries from ${PERMS.join(", ")}`);

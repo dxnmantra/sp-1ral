@@ -95,6 +95,46 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Worldwave/Wakes (used by `apps/wakes`, outside sdk/)
+
+- Upstream: https://github.com/Worldwave/Wakes
+- Commit: `4956b79cc4465cc6a5e88346c35d03ea69e3f333` (2026-10-30; release v0.9.0 plus a README
+  update).
+- License: MIT (`LICENSE`, "Copyright (c) 2026 Adara Barami | Worldwave"; text below, and copied
+  as `apps/wakes/LICENSE`). Upstream's `NOTICE` and `LICENSES/` (Mutable Instruments, feldd,
+  sp1-tape-looper, SP-1-dev, sp1-midi, FatFs, Apache-2.0) are copied unchanged. Its vendored
+  `third_party/eurorack/` (Plaits, Marbles, stmlib; MIT, Emilie Gillet) and `third_party/feldd/`
+  (MIT) are copied with their READMEs.
+- Copied into this repo: `firmware/src/` (without the eMMC, storage, STANDBY and USB audio
+  files) -> `apps/wakes/src/`, `config/`, `tools/gen_*.py`, `tools/apply_patch.py`,
+  `third_party/eurorack/`, `third_party/feldd/`, plus `firmware/CMakeLists.txt`, `Kconfig`,
+  `prj.conf`, `app.overlay` and `VERSION`. Changes are marked `sp-1ral:` and listed in
+  `apps/wakes/README.md`; the changed files carry `MIT` plus this attribution.
+
+```
+MIT License
+
+Copyright (c) 2026 Adara Barami | Worldwave
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Lua 5.4 (used by `apps/engine`, outside sdk/)
 
 - Upstream: https://github.com/lua/lua (the official mirror), tag `v5.4.9`, commit

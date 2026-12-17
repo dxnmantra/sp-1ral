@@ -7,6 +7,8 @@
 //                  reset, resets the machine with RESETREAS.DOG). Replaces Renode's NRF52840_Watchdog.
 //   Sp1Pwm         PWM0-3 (SEQSTART/STOP, SEQSTARTED/SEQEND/LOOPSDONE/STOPPED, SHORTS, INTEN).
 //   Sp1Saadc       SAADC (START/SAMPLE/STOP/CALIBRATEOFFSET, EasyDMA RESULT, per-AIN mV knobs).
+//   Sp1I2s         I2S TX in target mode (TXPTRUPD per block at 48 kHz, STOPPED). Replaces
+//                  Renode's NRF52840_I2S.
 using System;
 using System.Collections.Generic;
 using Antmicro.Renode.Core;
@@ -352,6 +354,54 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         bool generating, stopping;
         uint gen;
         uint[] duty = new uint[4];
+    }
+
+    // I2S TX as an I2S target fed by the codec's frame clock: once started (ENABLE set), it
+    // takes one TXD buffer per MAXCNT frames at 48 kHz (TXPTRUPD), as if the CS42L42 supplied
+    // LRCK. STOP gives STOPPED one block later. Replaces Renode's NRF52840_I2S, which has no
+    // target mode. No audio is produced.
+    public class Sp1I2s : Sp1EvBase
+    {
+        // Events: RXPTRUPD 1, STOPPED 2, TXPTRUPD 5 (offset 0x104.. -> index (off-0x100)/4).
+        public Sp1I2s(IMachine machine) : base(machine) { }
+        public int Blocks { get; private set; }
+
+        public override void Reset() { base.Reset(); regs.Clear(); gen++; running = false; }
+
+        public override uint ReadDoubleWord(long off)
+        {
+            uint v;
+            if (EvRead(off, out v)) return v;
+            return Reg(off);
+        }
+
+        public override void WriteDoubleWord(long off, uint v)
+        {
+            if (EvWrite(off, v)) return;
+            switch (off)
+            {
+                case 0x000: if (v != 0 && (Reg(0x500) & 1) != 0 && !running) { running = true; Tick(++gen, 1); } return;
+                case 0x004: if (v != 0 && running) { running = false; uint g = ++gen; After(BlockUs(), () => { if (g == gen) Fire(2); }); } return;
+                case 0x500: regs[off] = v; if ((v & 1) == 0) { running = false; gen++; } return;
+                default: regs[off] = v; return;
+            }
+        }
+
+        double BlockUs() { return Math.Max(1, Reg(0x550) & 0x3FFF) * 1e6 / 48000.0; }
+
+        void Tick(uint g, double us)
+        {
+            After(us, () =>
+            {
+                if (g != gen) return;
+                Blocks++;
+                Fire(5);
+                Tick(g, BlockUs());
+            });
+        }
+
+        bool running;
+        uint gen;
     }
 
     // USBD: only enough for udc_nrf's enable spin (EVENTCAUSE.READY after ENABLE). No host, no

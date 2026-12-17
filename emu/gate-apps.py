@@ -4,21 +4,29 @@
 
 usage: emu/gate-apps.py [PREFIX] [-c CASE ...] [-j JOBS]
   PREFIX  build dir prefix (default $WS/build/gate): uses PREFIX-launcher, PREFIX-midi,
-          PREFIX-template, PREFIX-installer, PREFIX-engine (sp1 builds, see emu/README.md).
+          PREFIX-template, PREFIX-installer, PREFIX-engine, PREFIX-sp66 (sp1 builds, see
+          emu/README.md).
 The model has no eMMC: the installer answers without a card, and the engine finds no mods
 (an empty menu), so its cases cover the engine's own loop, input, WDT channel and stall path.
+It has no codecs either: sp66's codec setup is skipped (forced ready) and its I2S runs on the
+Sp1I2s model, so its audio loop, fader scans and exit/power-off teardown run.
 Exit 0 = every case passed. Logs: $WS/build/emu-gate/<case>.{resc,log}.
 
 Cases (times are virtual):
   a-<app>     ADC START->STARTED with no delay (`adc StartedImmediate true`) + 60 s of Track
-              ladder, rocker and fader chatter (midi: + Function taps, MIDI forced ready).
-              Pass: no WDT reset, SAADC conversions grow every second, keys reach
-              input_report in every 10 s window.
+              ladder, rocker and fader chatter (midi: + Function taps, MIDI forced ready;
+              sp66: + Function taps and rocker). Pass: no WDT reset, SAADC conversions grow
+              every second, keys reach input_report in every 10 s window (sp66: and its audio
+              loop and fader scans kept running).
   c-<app>     ADC END dropped (`adc DropEnd true`): the system workqueue stalls in adc-keys.
               Pass: WDT (DOG) reset <= 8 s later into the launcher, which then stays in its
               menu (boot_reason has DOG, no relaunch, no second WDT reset).
   cfn-<app>   same, with Function held from the start of the stall. Pass: DOG reset <= 14 s.
-  d-midi      healthy midi, 60 s of light input. Pass: no reset, no WDT timeout.
+  d-<app>     healthy app, 60 s of light input. Pass: no reset, no WDT timeout.
+  e-sp66      Track1+Track4 held 2 s, then released. Pass: the app stops its audio, exits
+              (GPREGRET2 <- 0x5A) into the launcher menu, no WDT timeout.
+  p-sp66      Function held 2.5 s (sp66 shuts down at 1.8 s), then released. Pass:
+              SYSTEM_OFF, no WDT timeout.
 """
 import argparse
 import os
@@ -77,6 +85,15 @@ if self.GetMachine().SystemBus.ReadByte({ready:#x}) == 0:
 """''', f"sysbus WriteByte {alt:#x} 1"]
 
 
+def codecs_ready(elf):
+    """No codecs on the model's I2C bus: sp1_codecs_start() returns 0 at once (sp66), so the
+    audio loop runs on the Sp1I2s model and the app scans its faders."""
+    at = syms(elf)["sp1_codecs_start"] & ~1
+    return [f'''cpu AddHook {at:#x} """from Antmicro.Renode.Peripherals.CPU import RegisterValue
+self.SetRegisterUnsafe(0, RegisterValue.Create(0, 32))
+self.PC = RegisterValue.Create(self.GetRegisterUnsafe(14).RawValue & ~1, 32)
+"""''']
+
 class Scen:
     def __init__(self, seed):
         self.L, self.t, self.rnd = [], 0.0, random.Random(seed)
@@ -117,6 +134,8 @@ def build(case, prefix):
            key_hook(f"{lau}/zephyr.elf")]
     if app != "launcher":
         s.L.append(key_hook(elf))
+    if app == "sp66":
+        s.L += codecs_ready(elf)
     if kind == "a" and app == "launcher":
         s.L.append("adc StartedImmediate true")  # the launcher's own boot (no reset follows)
     s.run(READY)
@@ -125,7 +144,8 @@ def build(case, prefix):
     if kind == "a":
         if app != "launcher":
             s.L.append("adc StartedImmediate true")  # a reset clears it: set once the app runs
-        s.chatter(60.0, rocker=app == "launcher", fn_taps=0.05 if app == "midi" else 0.0)
+        s.chatter(60.0, rocker=app in ("launcher", "sp66"),
+                  fn_taps=0.05 if app in ("midi", "sp66") else 0.0)
     elif kind in ("c", "cfn"):
         s.chatter(3.0, gap=(0.1, 0.2))
         s.L.append("adc DropEnd true")
@@ -136,6 +156,22 @@ def build(case, prefix):
         s.run(6.0)  # launcher after the reset: must stay in its menu
     elif kind == "d":
         s.chatter(60.0, gap=(0.5, 1.0))
+    elif kind == "e":
+        s.run(1.0)
+        s.L += ["adc SetMv 0 1178", 'echo "@hold"']  # Track1+Track4 (sp1.dts adc_keys_track)
+        s.run(2.0)
+        s.L += ["adc SetMv 0 0", f'echo "@release {s.t:.3f}"']
+        s.run(4.0)
+    elif kind == "p":
+        s.run(1.0)
+        s.L.append("gpio0 OnGPIO 27 false")
+        s.run(2.5)
+        s.L.append("gpio0 OnGPIO 27 true")
+        s.run(3.0)
+    if app == "sp66" and kind in ("a", "d"):  # tr66_sp1_diagnostics (sp66 main.c)
+        d = syms(elf)["tr66_sp1_diagnostics"]
+        for tag, off in (("stage", 16), ("status", 12), ("scans", 24), ("blocks", 28)):
+            s.L += [f'echo "@sp66_{tag}"', f"sysbus ReadDoubleWord {d + off:#x}"]
     s.L += ['echo "@timeouts"', "wdt Timeouts", 'echo "@boot_reason"',
             f"sysbus ReadDoubleWord {syms(lau + '/zephyr.elf')['boot_reason']:#x}",
             'echo "@pc"', "cpu PC", "quit"]
@@ -188,6 +224,32 @@ def check(case, log):
                 fails.append(f"no key reports in 10 s windows starting {empty}")
         info.append(f"{len(keys)} key presses, conversions {conv[0][1] if conv else '?'}->"
                     f"{conv[-1][1] if conv else '?'} over {end:.0f} s")
+        if app == "sp66":  # stage 5 = audio running; 10 ms scans, 750 blocks/s at 48 kHz
+            st, sc, bl = after("@sp66_stage"), after("@sp66_scans") or 0, after("@sp66_blocks") or 0
+            if st != 5 or after("@sp66_status") != 0:
+                fails.append(f"sp66 stage={st} status={after('@sp66_status')} (want 5, 0)")
+            if sc < 5000 or bl < 40000:
+                fails.append(f"sp66 {sc} scans, {bl} audio blocks (want >= 5000, 40000)")
+            info.append(f"sp66 {sc} scans, {bl} audio blocks")
+    elif kind in ("e", "p"):
+        if wdt:
+            fails.append(f"WDT timeout at {wdt}")
+        if kind == "e":
+            rel = float(re.search(r"@release (\d+\.\d+)", text).group(1))
+            ex = [float(x) for x in re.findall(r"GPREGRET2 <- 0x5A " + VT, text)]
+            if not ex:
+                fails.append("no exit (GPREGRET2 <- 0x5A)")
+            else:
+                info.append(f"exit {ex[0] - rel:.3f} s after release")
+                if ex[0] - rel > 0.5:
+                    fails.append("exit > 0.5 s after release (hook waited out its timeout?)")
+            pc = after("@pc")
+            if pc is None or pc >= 0x30000:
+                fails.append(f"final PC {pc} not in the launcher")
+        elif not off:
+            fails.append("no SYSTEM_OFF")
+        else:
+            info.append(f"SYSTEM_OFF at {off[0]:.3f} s")
     else:
         m = re.search(r"DropEnd=True " + VT, text)
         th = float(m.group(1)) if m else None
@@ -241,12 +303,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("prefix", nargs="?", default=os.path.join(WS, "build/gate"))
     ap.add_argument("-c", "--case", action="append",
-                    help="default: a-midi a-launcher a-installer a-template a-engine c-midi "
-                         "c-template c-engine cfn-midi cfn-template d-midi")
+                    help="default: a-midi a-launcher a-installer a-template a-engine a-sp66 c-midi "
+                         "c-template c-engine c-sp66 cfn-midi cfn-template cfn-sp66 d-midi d-sp66 "
+                         "e-sp66 p-sp66")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
-    cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "c-midi",
-                       "c-template", "c-engine", "cfn-midi", "cfn-template", "d-midi"]
+    cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "a-sp66",
+                       "c-midi", "c-template", "c-engine", "c-sp66", "cfn-midi", "cfn-template",
+                       "cfn-sp66", "d-midi", "d-sp66", "e-sp66", "p-sp66"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

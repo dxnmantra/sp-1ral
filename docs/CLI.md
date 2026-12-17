@@ -106,6 +106,8 @@ Build an app for the virtual SP-1 (native_sim/native/64 -S sp1-sim) and run it.
 Writes $SPRL_SIM_DIR/run.json {"pid","pty","sock","http"} (default sim dir:
 build/<app>-sim/sprl-sim) and serves the preview on 127.0.0.1 only. It prints the URL and
 never opens a browser. Ctrl-C stops the sim. A model, not hardware.
+--record T.sprltrace: on stop, write the live session (boot to stop: the keys and faders
+sent, the LEDs and exit seen) as a trace for `sprl test run`.
 ```
 
 ### sprl.run: Run app on the virtual SP-1
@@ -115,7 +117,7 @@ Build an app for the sim and serve its browser preview.
 Builds the app for the virtual SP-1 and runs it until stopped. Serves the preview on 127.0.0.1 and prints the URL; never opens a browser. A model, not hardware.
 
 ```text
-sprl run [APP] [--headless] [--http-port=HTTP_PORT] [--exe=EXE]
+sprl run [APP] [--headless] [--http-port=HTTP_PORT] [--exe=EXE] [--record=RECORD]
 ```
 
 | Argument | Type | Values | Default | Description |
@@ -124,6 +126,7 @@ sprl run [APP] [--headless] [--http-port=HTTP_PORT] [--exe=EXE]
 | `--headless` | boolean |  | `false` | also print bridge lines to stdout |
 | `--http-port` | integer | 1..65535 | `8765` | preview port |
 | `--exe` | string, path (exe, must exist) |  |  | skip the build, run this zephyr.exe |
+| `--record` | string, path (trace, written) |  |  | on stop, write the live session (boot to stop) as a .sprltrace |
 
 - Effect: `local`, changes host files or the sim; never a device. Runs against: the virtual SP-1 (sim).
 - Dry run: none (no device write).
@@ -137,6 +140,7 @@ Examples:
 ```text
 sprl run apps/template
 sprl run apps/template --headless --http-port=8800
+sprl run apps/template --record=my.sprltrace   # then: sprl test run my.sprltrace
 ```
 
 ## sprl web
@@ -497,7 +501,7 @@ Examples:
 
 ```text
 sprl install apps/template --slot=3
-sprl install build/hello/hello.sprl   # dry run into slot 1
+sprl install build/midi/midi.sprl   # dry run into slot 1
 ```
 
 ## sprl log

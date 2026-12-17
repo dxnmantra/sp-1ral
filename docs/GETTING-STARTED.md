@@ -139,9 +139,9 @@ from a terminal (`pyserial` needed: `uv pip install pyserial`):
 sp-1ral/tools/sprl_pack.py pack build/installer/zephyr/zephyr.bin -o installer.sprl \
     --name installer --version 0.3.0 --icon 0b00000001
 sp-1ral/tools/sprl_install.py push installer.sprl --slot 0   # slot 0 = installer (convention)
-sp-1ral/tools/sprl_pack.py pack build/template/zephyr/zephyr.bin -o template.sprl \
-    --name template --version 0.1 --icon 0b00010001
-sp-1ral/tools/sprl_install.py push template.sprl --slot 1
+sp-1ral/tools/sprl_pack.py pack build/midi/zephyr/zephyr.bin -o midi.sprl \
+    --name midi --version 0.3.0 --icon 0b00010001
+sp-1ral/tools/sprl_install.py push midi.sprl --slot 1
 sp-1ral/tools/sprl_install.py ls
 sp-1ral/tools/sprl_install.py boot --slot 1    # launcher installs slot 1 and runs it
 ```

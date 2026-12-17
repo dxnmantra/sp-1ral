@@ -28,6 +28,7 @@ jobs:
           sprl build -p always -b sp1 -d build/launcher sp-1ral/launcher
           sprl build -p always -b sp1 -d build/installer sp-1ral/apps/installer
           sprl build -p always -b sp1 -d build/template sp-1ral/apps/template
+          sprl build -p always -b sp1 -d build/midi sp-1ral/apps/midi
           sprl build -p always -b sp1 -S sp1-standalone -d build/template-sa sp-1ral/apps/template
           sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike
       - name: Host tests
@@ -51,6 +52,8 @@ jobs:
         run: node sp-1ral/tools/web/test/run.mjs
       - name: Command registry + palette tests (no build output)
         run: node sp-1ral/tools/web/test/palette.mjs
+      - name: Mod editor pages in headless chrome (the runner's google-chrome)
+        run: node sp-1ral/tools/web/test/editors-browser.mjs
       - name: Close-up flight state machine tests (no DOM)
         run: node sp-1ral/tools/web/test/flight.mjs
       - name: Desktop shell tests (no electron, no window)

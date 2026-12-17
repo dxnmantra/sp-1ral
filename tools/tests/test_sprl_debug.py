@@ -140,7 +140,7 @@ class Ports(unittest.TestCase):
 
     def test_autodetect_only_the_debug_kit(self):
         """Never the installer (raw protocol), TE bootloader, spike (has `spike selfwrite`)
-        or sp1-midi: only 1209:726C gets shell commands."""
+        or midi: only 1209:726C gets shell commands."""
         others = [("/dev/ttyACM0", 0x1209, 0x5370), ("/dev/ttyACM1", 0x2367, 0x1701),
                   ("/dev/ttyACM3", 0x1209, 0x0005), ("/dev/ttyACM4", 0x1209, 0x0001),
                   ("/dev/ttyUSB0", 0x0403, 0x6001)]

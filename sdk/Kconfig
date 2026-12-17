@@ -118,7 +118,7 @@ config SPRL_HOOK_STACK_SIZE
 	help
 	  sprl_exit()/sprl_poweroff() and the sprl_on_exit()/sprl_on_poweroff()
 	  hooks run on this thread (sprl/sprl.h has the context rules). The
-	  default covers the static worst case, incl. a USB MIDI send hook.
+	  default covers the static worst case, incl. apps/midi's USB MIDI hook.
 	  Raise it if your hook needs more.
 
 config SPRL_EMMC

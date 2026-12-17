@@ -8,7 +8,8 @@
   copied files also carry an upstream `SPDX-License-Identifier: Apache-2.0` line, kept as is
   (the driver `.c` files, the bindings, `Kconfig.sp1`, `Kconfig.defconfig`, `sp1_defconfig`,
   `sp1.yaml`). Both are compatible with distributing sp-1ral under Apache-2.0; the MIT
-  notice below must stay with the copies.
+  notice below must stay with the copies. The `apps/midi` files had no SPDX upstream and carry
+  `MIT` (the repo license) plus this attribution.
 - **No SPDX line** (none upstream, none invented here): `boards/teenageengineering/sp1/sp1.dts`,
   `sp1-pinctrl.dtsi`, `board.cmake`, `board.yml`, `drivers/audio/cs42l42_codec.h`,
   `drivers/audio/tas2505_codec.h`, `drivers/charger/charger_bq24232.h` and `drivers/Kconfig`.
@@ -26,6 +27,8 @@
 | `dts/bindings/vendor-prefixes.txt` | `dts/bindings/vendor-prefixes.txt` | none |
 | `boards/teenageengineering/sp1/*` | `boards/teenageengineering/stem_player/*` | renamed to `sp1`; changes marked `sp-1ral:` in `sp1.dts`; `CONFIG_CLOCK_CONTROL_NRF_K32SRC_SYNTH` dropped |
 | `snippets/sp1-sim/sp1-sim.overlay` (values only) | `boards/teenageengineering/stem_player/stem_player.dts` | new file; pin numbers, ADC ladder thresholds and ADC channel settings taken from it, under the MIT notice below |
+
+`apps/midi/` (outside sdk/) is a port of sp1-midi's `app/` at the same commit; see `apps/midi/README.md`.
 
 The sp1-midi sources that fail on Zephyr 4.5 (`nrf.h` not found) are `subsys/` C++
 (`Watchdog.cpp` etc.), not copied. The three drivers built on 4.5 after the changes above.

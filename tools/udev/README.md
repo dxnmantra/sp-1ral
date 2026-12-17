@@ -8,7 +8,7 @@ break `sprl_install.py` and `te_flash.py`) and lets the logged-in user open them
 | 1209:5370 | installer app | `apps/installer/prj.conf` |
 | 1209:726C | debug kit (template and any app with `SPRL_DEBUG`) | `sdk/lib/sprl/debug/Kconfig` |
 | 1209:0005 | spike | `apps/spike/prj.conf` |
-| 1209:0001 | unused by sp-1ral (reserved); sp1-midi by ericlewis uses it | upstream sp1-midi `app/main.cpp` |
+| 1209:0001 | midi app (and ericlewis's sp1-midi, which it is ported from) | `apps/midi/src/main.cpp` |
 | 2367:1701 | TE bootloader | `tools/te_flash.py` |
 
 5370 and 726C are sp-1ral's own pid.codes IDs (pidcodes#1462). 0005 and 0001 are from the pid.codes test

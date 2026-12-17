@@ -67,9 +67,13 @@ Not Firefox, not Safari, not mobile browsers; the page says so. Use `tools/sprl_
   copy the CLI command. API, schema and safety rules: `assets/palette/README.md`.
   `test/palette.mjs`: `node tools/web/test/palette.mjs` (no build output needed). CI runs it.
 - `test/run.mjs`: `node tools/web/test/run.mjs` (node built-ins only; needs `cc`, the workspace
-  `.venv` python and a built `build/template`). Runs the protocol end to end
+  `.venv` python and a built `build/midi` or `build/template`). Runs the protocol end to end
   against the installer's real C core (`apps/installer/tests/host.c`, fake eMMC) and checks the
   request bytes against `sprl_install.py`. CI runs it.
+- `test/editors-browser.mjs`: `node tools/web/test/editors-browser.mjs` drives the mod editor
+  pages in headless chromium/chrome (never a window; skips if neither is installed, fails under `CI=true`): clicks,
+  typed values, refusals, saved and exported files, lowercase text, no dialogs, then packs the
+  exports with `sprl_mod.py` (and runs the Lua if `lua` is installed). CI runs it.
 
 ## If a push is interrupted
 

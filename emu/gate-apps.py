@@ -3,20 +3,20 @@
 """App gate on the Renode SP-1 model: launcher at 0x20000 + an app at 0x30000, headless.
 
 usage: emu/gate-apps.py [PREFIX] [-c CASE ...] [-j JOBS]
-  PREFIX  build dir prefix (default $WS/build/gate): uses PREFIX-launcher,
+  PREFIX  build dir prefix (default $WS/build/gate): uses PREFIX-launcher, PREFIX-midi,
           PREFIX-template, PREFIX-installer (sp1 builds, see emu/README.md).
 Exit 0 = every case passed. Logs: $WS/build/emu-gate/<case>.{resc,log}.
 
 Cases (times are virtual):
   a-<app>     ADC START->STARTED with no delay (`adc StartedImmediate true`) + 60 s of Track
-              ladder, rocker and fader chatter.
+              ladder, rocker and fader chatter (midi: + Function taps, MIDI forced ready).
               Pass: no WDT reset, SAADC conversions grow every second, keys reach
               input_report in every 10 s window.
   c-<app>     ADC END dropped (`adc DropEnd true`): the system workqueue stalls in adc-keys.
               Pass: WDT (DOG) reset <= 8 s later into the launcher, which then stays in its
               menu (boot_reason has DOG, no relaunch, no second WDT reset).
   cfn-<app>   same, with Function held from the start of the stall. Pass: DOG reset <= 14 s.
-  d-<app>     healthy app, 60 s of light input. Pass: no reset, no WDT timeout.
+  d-midi      healthy midi, 60 s of light input. Pass: no reset, no WDT timeout.
 """
 import argparse
 import os
@@ -54,6 +54,27 @@ if r(1) == 1:
 """'''
 
 
+def midi_ready(elf):
+    """No USB host in the model: call on_midi_ready(NULL, true) once from the main thread
+    (hooked after idle_run's k_sleep) and force the MIDI 2.0 alt setting, so the app sends."""
+    s = syms(elf)
+    dis = subprocess.run([BIN + "objdump", "-d", "-C", "--no-show-raw-insn", elf],
+                         capture_output=True, text=True, check=True).stdout
+    body = re.search(r"<app::idle_run\(void\*\)>:\n(.*?)\n\n", dis, re.S).group(1).splitlines()
+    i = next(i for i, l in enumerate(body) if re.search(r"\bbl\b.*k_sleep", l))
+    at = int(body[i + 1].split(":")[0], 16)
+    ready = s["g_midi"] + 24                 # MidiController::ready (idle_run: ldrb [r2, #24])
+    alt = s["usbd_midi_data_0"] + 0x70       # usbd_midi_data.altsetting
+    fn = s["on_midi_ready(device const*, bool)"]
+    return [f'''cpu AddHook {at:#x} """from Antmicro.Renode.Peripherals.CPU import RegisterValue
+if self.GetMachine().SystemBus.ReadByte({ready:#x}) == 0:
+    self.SetRegisterUnsafe(0, RegisterValue.Create(0, 32))
+    self.SetRegisterUnsafe(1, RegisterValue.Create(1, 32))
+    self.SetRegisterUnsafe(14, RegisterValue.Create({at | 1:#x}, 32))
+    self.PC = RegisterValue.Create({fn:#x}, 32)
+"""''', f"sysbus WriteByte {alt:#x} 1"]
+
+
 class Scen:
     def __init__(self, seed):
         self.L, self.t, self.rnd = [], 0.0, random.Random(seed)
@@ -66,7 +87,7 @@ class Scen:
             if int(self.t + 1e-6) > int(before + 1e-6):
                 self.L += [f'echo "@conv {self.t:.2f}"', "adc Conversions"]
 
-    def chatter(self, sec, rocker=False, gap=(0.01, 0.02, 0.03, 0.05)):
+    def chatter(self, sec, rocker=False, fn_taps=0.0, gap=(0.01, 0.02, 0.03, 0.05)):
         end = self.t + sec
         while self.t < end:
             self.L.append(f"adc SetMv 0 {self.rnd.choice(TRACK)}")
@@ -74,6 +95,10 @@ class Scen:
                 self.L.append(f"adc SetMv 1 {self.rnd.choice(ROCKER)}")
             for ain in (2, 3, 6, 7):
                 self.L.append(f"adc SetMv {ain} {self.rnd.randint(0, 3300)}")
+            if self.rnd.random() < fn_taps:
+                self.L.append("gpio0 OnGPIO 27 false")
+                self.run(0.03, 0.03)
+                self.L.append("gpio0 OnGPIO 27 true")
             g = self.rnd.choice(gap)
             self.run(g, min(g, 0.05))
         self.L += ["adc SetMv 0 0", "adc SetMv 1 0"]
@@ -93,10 +118,12 @@ def build(case, prefix):
     if kind == "a" and app == "launcher":
         s.L.append("adc StartedImmediate true")  # the launcher's own boot (no reset follows)
     s.run(READY)
+    if app == "midi":
+        s.L += midi_ready(elf)
     if kind == "a":
         if app != "launcher":
             s.L.append("adc StartedImmediate true")  # a reset clears it: set once the app runs
-        s.chatter(60.0, rocker=app == "launcher")
+        s.chatter(60.0, rocker=app == "launcher", fn_taps=0.05 if app == "midi" else 0.0)
     elif kind in ("c", "cfn"):
         s.chatter(3.0, gap=(0.1, 0.2))
         s.L.append("adc DropEnd true")
@@ -212,10 +239,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("prefix", nargs="?", default=os.path.join(WS, "build/gate"))
     ap.add_argument("-c", "--case", action="append",
-                    help="default: a-launcher a-installer a-template c-template cfn-template d-template")
+                    help="default: a-midi a-launcher a-installer a-template c-midi c-template "
+                         "cfn-midi cfn-template d-midi")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
-    cases = a.case or ["a-launcher", "a-installer", "a-template", "c-template", "cfn-template", "d-template"]
+    cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "c-midi", "c-template",
+                       "cfn-midi", "cfn-template", "d-midi"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

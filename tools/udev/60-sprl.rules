@@ -12,7 +12,7 @@ SUBSYSTEM!="usb|tty", GOTO="sprl_end"
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="5370", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 1209:0005 spike              [apps/spike/prj.conf CONFIG_CDC_ACM_SERIAL_VID/PID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0005", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
-# 1209:0001 sp1-midi (MIDI + CDC), community firmware, no sp-1ral app [ericlewis/sp1-midi app/main.cpp]
+# 1209:0001 midi (MIDI + CDC)  [apps/midi/src/main.cpp SP_USB_VID/SP_USB_PID; ericlewis/sp1-midi uses the same ID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 1209:726C debug kit (template) [sdk/lib/sprl/debug/Kconfig CDC_ACM_SERIAL_VID/PID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="726c", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"

@@ -21,7 +21,7 @@ manifest:
       url: https://github.com/lua/lua
       revision: v5.4.9
       path: modules/lib/lua
-    # ericlewis/sp1-midi is no longer fetched: board and drivers are copies in this
+    # ericlewis/sp1-midi is no longer fetched: board, drivers and apps/midi are copies in this
     # repo, pinned to 43f5eae90d999a7defd9a20d06cd1bf4612fa235 (sdk/THIRD_PARTY.md).
   self:
     path: sp-1ral

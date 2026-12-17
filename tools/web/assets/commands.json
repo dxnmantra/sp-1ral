@@ -59,13 +59,14 @@
           "app": { "type": "string", "format": "path", "x-sprl-path": { "kind": "app_dir", "must_exist": true }, "description": "app dir (default .)" },
           "headless": { "type": "boolean", "default": false, "description": "also print bridge lines to stdout" },
           "http_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8765, "description": "preview port" },
-          "exe": { "type": "string", "format": "path", "x-sprl-path": { "kind": "exe", "must_exist": true }, "description": "skip the build, run this zephyr.exe" }
+          "exe": { "type": "string", "format": "path", "x-sprl-path": { "kind": "exe", "must_exist": true }, "description": "skip the build, run this zephyr.exe" },
+          "record": { "type": "string", "format": "path", "x-sprl-path": { "kind": "trace", "must_exist": false }, "description": "on stop, write the live session (boot to stop) as a .sprltrace" }
         },
         "additionalProperties": false
       },
       "targets": ["sim"],
       "run": { "cli": { "cmd": ["run"], "positional": ["app"] }, "host": true },
-      "examples": [{ "args": { "app": "apps/template" } }, { "args": { "app": "apps/template", "headless": true, "http_port": 8800 } }]
+      "examples": [{ "args": { "app": "apps/template" } }, { "args": { "app": "apps/template", "headless": true, "http_port": 8800 } }, { "args": { "app": "apps/template", "record": "my.sprltrace" }, "note": "then: sprl test run my.sprltrace" }]
     },
     {
       "id": "sprl.web",
@@ -133,7 +134,7 @@
       },
       "targets": ["usb", "dry-run"],
       "run": { "cli": { "cmd": ["install"], "positional": ["target"], "yes": "--yes" }, "host": true },
-      "examples": [{ "args": { "target": "apps/template", "slot": 3 } }, { "args": { "target": "build/hello/hello.sprl" }, "note": "dry run into slot 1" }]
+      "examples": [{ "args": { "target": "apps/template", "slot": 3 } }, { "args": { "target": "build/midi/midi.sprl" }, "note": "dry run into slot 1" }]
     },
     {
       "id": "sprl.log",

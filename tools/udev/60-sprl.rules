@@ -16,6 +16,8 @@ ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0005", ENV{ID_MM_DEVICE_IGNORE}="1",
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 1209:726C debug kit (template) [sdk/lib/sprl/debug/Kconfig CDC_ACM_SERIAL_VID/PID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="726c", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+# 2fe3:0004 sp66 (upstream SP-66's ID) [apps/sp66/src/usb_midi.c]
+ATTRS{idVendor}=="2fe3", ATTRS{idProduct}=="0004", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 2367:1701 TE bootloader      [tools/te_flash.py USB_VID, USB_PID]
 ATTRS{idVendor}=="2367", ATTRS{idProduct}=="1701", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 

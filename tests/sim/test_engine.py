@@ -306,6 +306,12 @@ class EngineTest(unittest.TestCase):
         s, log = self.run_sim(script=script)  # unclean end before: start it by hand
         self.assertTrue([t for t, d in leds(s, "track_2") if d == 1.0 and t >= 1100], log)
         self.assertNotIn("stopped", log)
+        # Another mod put into the slot (the installer's MOD_COMMIT does the same) starts
+        # with an empty store: a store belongs to its mod's name.
+        s, log = self.run_sim(mod(src.replace("piano", "organ"), perms=("led", "store"),
+                                  name="other"))  # a new header: autostarts
+        self.assertTrue([t for t, d in leds(s, "track_1") if d == 1.0], log)
+        self.assertFalse([t for t, d in leds(s, "track_2") if d == 1.0], log)
 
 
 if __name__ == "__main__":

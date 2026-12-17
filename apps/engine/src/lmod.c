@@ -451,9 +451,6 @@ static const char *store_key(lua_State *l)
 
 static int store_rc(lua_State *l, int rc)
 {
-	if (rc == -ENOTSUP) {
-		return luaL_error(l, "store: not available on this build");
-	}
 	if (rc == -ENOSPC) {
 		return luaL_error(l, "store: full");
 	}

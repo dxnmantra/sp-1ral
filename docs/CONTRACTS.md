@@ -548,7 +548,9 @@ log stops until the app runs again.
 
 ## 9. Mod file (`.sprlmod`)
 
-**Never run on hardware:** the engine and mods are checked on `native_sim` only.
+**Not yet run on hardware:** the engine and mods are checked on `native_sim` and in the
+emulator (`emu/`, no eMMC model there); the device paths below (eMMC mod area, installer
+MOD_* commands) are host-tested but have not run on a real SP-1.
 
 A mod is content for `apps/engine`: Lua 5.4 text plus data files. Mods are **trusted
 content**: the engine bounds CPU per tick, memory and the library surface, but the VM runs in
@@ -587,27 +589,30 @@ mod is not "safe by construction". Packer/checker: `tools/sprl_mod.py` (`pack`, 
   data, visible to the mod as `files[name]` (strings). A mod directory for `pack` is
   `manifest.json` + `main.lua` + data files, flat.
 
-**Storage: sim only**. In the sim's `emmc.img` (§7), below the image library (§4):
-`area = lib_start - 16 MiB` (block 7,569,408 with the SP-1 capacity).
+**Storage**: on the eMMC (the device's card, or the sim's `emmc.img`, §7), below the image
+library (§4): `area = lib_start - 16 MiB` (block 7,569,408 with the SP-1 capacity).
 
 | Block | Content |
 |---|---|
 | `area` | engine state: magic `"SPRLENG1"`, u8 running slot, u8 faulted slot (0xFF = none), 2 pad, u32 running header crc32, u32 faulted header crc32, u32 crc32 of the 20 bytes before |
-| `area + 1 + i`, i = 0..14 | store of slot i: magic `"SPRLKV1\0"`, u32 crc32 of the entries, 4 pad, 15 × 32-byte entries (key[12] NUL-padded, u8 type 0 empty / 1 int32 / 2 string, u8 length, value[18]) |
-| `area + (i + 1) × 2048`, i = 0..14 | slot i: one `.sprlmod` file from its first byte (1 MiB per slot) |
+| `area + 1 + i`, i = 0..14 | store of slot i: magic `"SPRLKV1\0"`, u32 crc32 of the entries, u32 owner = crc32 of the owning mod's 32-byte header name field, 15 × 32-byte entries (key[12] NUL-padded, u8 type 0 empty / 1 int32 / 2 string, u8 length, value[18]) |
+| `area + (i + 1) × 2048`, i = 0..14 | slot i: one `.sprlmod` file from its first byte (1 MiB per slot; only the first 32 KiB are ever written) |
 
 The engine's eMMC write window is `[area, area + 16)`: state and store blocks only. Slots are
-written by host tools (`sprl_mod.py sim-put`). The `.sprl` library (§4) and the installer
-(§6) are unchanged. On the device there is no mod storage yet: an install path (library
-entry kind, installer command, write window) is not designed yet. Until then a `sp1`
-build of the engine carries one built-in mod (`mods/examples/button-piano`) in slot 0.
+written by the installer on the device (MOD_LIST/MOD_WRITE/MOD_COMMIT/MOD_ERASE, §6; host:
+`sprl_install.py mod ls|push|rm`, the studio) and by `sprl_mod.py sim-put` on the sim; neither
+writes the state or store blocks. A store whose owner differs from the running mod's name
+reads as empty (a store written before the owner field, owner 0, too), so a different mod put
+into a slot starts with an empty store while a new version of the same mod keeps its own. The
+`.sprl` library (§4) is unchanged. The engine reads the mod area again only at its start: a
+mod pushed while the engine runs shows up the next time the engine is started.
 
 **Engine rules:**
 - Autostart: the lowest valid slot, unless the state names it (same header crc32) as faulted.
   Before a mod starts the engine records it as running; an exit gesture or power-off (kit
   hooks) clears that. A running mark found at boot (WDT reset, fault reboot, power loss, a sim
   killed or stopped by `--stop_at`) becomes the faulted mark. A Lua error or budget overrun
-  marks it faulted at once. No storage (sp1): no autostart.
+  marks it faulted at once. No usable eMMC: no mods, an empty menu.
 - Menu: Track k LED at 1/4 = a mod in slot k-1; Play 4 (bottom Play LED) at 1/4 = a mod faulted. Press and
   release Track k alone to start slot k-1 (this clears its faulted mark). A mod error returns
   here with a log line `mod '<name>' (slot <n>) stopped: <reason>`; never a reboot.
@@ -617,7 +622,12 @@ build of the engine carries one built-in mod (`mods/examples/button-piano`) in s
   deadline per tick (native_sim time stands still while code runs, so only the units apply
   there). Heap 64 KiB (the file buffer is separate, so a full 32,768-byte mod loads);
   `string.rep`/`table.concat` results 8,192 B; `table.concat`/`table.move` 4,096 elements;
-  pattern subject 4,096 B, pattern 256 B; 16 timers.
+  pattern subject 4,096 B, pattern 256 B; 16 timers. TODO (needs a device): calibrate the
+  5,000 units and the 50 ms deadline against measured nRF52840 time per tick; both are
+  estimates, not measured on hardware.
+- Store writes: at most one store block a second (plus one on a clean end). On the device a
+  write blocks the engine loop for the write's duration (healthy card: milliseconds; a
+  failing one up to 1.5 s); the exit/power-off hooks write at most two blocks.
 - 24 nested C calls (`LUAI_MAXCCALLS`). The parser counts against the same limit, so source
   nesting (parentheses, blocks, functions, table constructors) is limited to about 20 levels
   in a main chunk, fewer inside callbacks or nested `load`; past it the error is
@@ -645,7 +655,7 @@ Numbers are 32-bit (`LUA_32BITS`: int32 integers, float).
 | `timer.every(ms, fn)` / `timer.after(ms, fn)` | ms 1..86,400,000; returns an id; fires on the first tick at or after the due time |
 | `timer.cancel(id)` | an id stays unique: a stale id never cancels a later timer |
 | `fader.get(i)` | fader i = 1..4 as 0..1 |
-| `store.get(key)` / `store.put(key, v)` | key 1-11 bytes; v integer, string ≤ 18 B, or nil (delete); 15 keys; written at most once a second; sim only |
+| `store.get(key)` / `store.put(key, v)` | key 1-11 bytes; v integer, string ≤ 18 B, or nil (delete); 15 keys; written at most once a second; empty for a mod new to its slot |
 | `log(...)` | one log line `mod: ...` (≤ 120 chars) |
 
 The safety kit's gestures stay active under every mod while the kit's input and work threads

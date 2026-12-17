@@ -35,8 +35,8 @@ Kept from Lua (the rest of the base library is removed):
 | `timer.every(ms, fn)` | - | calls `fn()` every ms (1..86,400,000); returns an id; at most 16 timers |
 | `timer.after(ms, fn)` | - | calls `fn()` once after ms; returns an id |
 | `timer.cancel(id)` | - | stops a timer; a stale id never cancels a later timer |
-| `store.get(key)` | `store` | the value for key (1..11 bytes): integer, string or nil; sim only |
-| `store.put(key, v)` | `store` | v = integer, string of at most 18 bytes, or nil (delete); 15 keys; written to eMMC at most once a second; sim only |
+| `store.get(key)` | `store` | the value for key (1..11 bytes): integer, string or nil; a store belongs to the mod's name, so a different mod put into the slot starts empty |
+| `store.put(key, v)` | `store` | v = integer, string of at most 18 bytes, or nil (delete); 15 keys; written to eMMC at most once a second |
 
 Timers fire on the first 10 ms tick at or after their due time. Everything a mod does in a
 tick shares 5,000 budget units (one per VM instruction, more for patterns and `load`); an

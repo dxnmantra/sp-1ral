@@ -1,7 +1,8 @@
 /*
  * sp-1ral engine: runs a mod (Lua 5.4 text + data, docs/CONTRACTS.md §9) inside the safety
- * kit. Mods are trusted content (lmod.c says why). Storage is sim-only: on sp1 the
- * engine finds no mods and shows an empty menu.
+ * kit. Mods are trusted content (lmod.c says why). Mods, the engine state and the per-mod
+ * stores live in the eMMC mod area below the image library: the sim's emmc.img, or the
+ * card on sp1 (written there by the installer's MOD_* commands, CONTRACTS §6).
  *
  * Loop, every 10 ms: input events, due timers, LED fades, store flush, WDT feed. The kit's
  * timer feeds the WDT only while the system workqueue/input heartbeat and this loop's
@@ -26,16 +27,14 @@
 #include <sprl/sprl.h>
 #include "engine.h"
 #include "lua.h"
-#ifdef CONFIG_SPRL_EMMC_WRITE
 #include <sprl/emmc.h>
-#endif
 
 LOG_MODULE_REGISTER(engine, LOG_LEVEL_INF);
 
 #define TICK_MS        10
 #define FEED_MS        1000 /* TE bootloader WDT ~5 s (docs/SAFETY.md) */
 #define STORE_FLUSH_MS 1000 /* store write-rate cap */
-#define MOD_SLOTS      15
+#define MOD_SLOTS      SPRL_MOD_SLOTS
 #define NONE           0xFF
 #define MENU_DUTY      0.25f
 
@@ -165,7 +164,7 @@ static void on_input(struct input_event *evt, void *user_data)
 }
 INPUT_CALLBACK_DEFINE(NULL, on_input, NULL);
 
-/* ---- storage: sim eMMC only (CONTRACTS §9) ---- */
+/* ---- storage: the eMMC mod area (CONTRACTS §9) ---- */
 
 static uint16_t valid;              /* slots with a good header */
 static uint32_t slot_crc[MOD_SLOTS]; /* their header crc32: identifies the mod */
@@ -182,16 +181,15 @@ struct state {
 static struct state st = {.running = NONE, .faulted = NONE};
 
 /* The check the installer's MOD_COMMIT also applies (sprl/abi.h). */
-static __maybe_unused bool hdr_ok(const struct sprl_mod_hdr *h)
+static bool hdr_ok(const struct sprl_mod_hdr *h)
 {
 	return sprl_mod_hdr_ok(h, crc32_ieee((const uint8_t *)h,
 					     offsetof(struct sprl_mod_hdr, hdr_crc)));
 }
 
-#ifdef CONFIG_SPRL_EMMC_WRITE
 #define LIB_BLOCKS  (64u * 1024 * 1024 / SPRL_EMMC_BLOCK) /* CONTRACTS §4 */
-#define AREA_BLOCKS (16u * 1024 * 1024 / SPRL_EMMC_BLOCK) /* CONTRACTS §9 */
-#define SLOT_BLOCKS (1024u * 1024 / SPRL_EMMC_BLOCK)
+#define AREA_BLOCKS SPRL_MOD_AREA_BLOCKS
+#define SLOT_BLOCKS SPRL_MOD_SLOT_BLOCKS
 
 struct kv {
 	char key[KV_KEY];
@@ -201,8 +199,8 @@ struct kv {
 } __packed;
 struct kv_block {
 	char magic[8];
-	uint32_t crc; /* of kv[] */
-	uint32_t pad;
+	uint32_t crc;   /* of kv[] */
+	uint32_t owner; /* crc32 of the owning mod's 32-byte header name field */
 	struct kv kv[15];
 } __packed;
 BUILD_ASSERT(sizeof(struct kv_block) <= SPRL_EMMC_BLOCK);
@@ -244,17 +242,25 @@ static void kv_flush(void)
 	kv_flushed = k_uptime_get();
 }
 
+/* The running mod's store (hdr = its header). A store written by a mod of another name
+ * (a different mod installed in this slot since) reads as empty.
+ */
 static void kv_load(int slot)
 {
+	uint32_t owner = crc32_ieee((const uint8_t *)hdr.name, sizeof(hdr.name));
+
 	kv_slot = slot;
 	kv_dirty = false;
 	if (sprl_emmc_read(area + 1 + slot, blk, 1) == 0) {
 		memcpy(&kvb, blk, sizeof(kvb));
+	} else {
+		memset(&kvb, 0, sizeof(kvb));
 	}
-	if (memcmp(kvb.magic, "SPRLKV1", 8) ||
+	if (memcmp(kvb.magic, "SPRLKV1", 8) || kvb.owner != owner ||
 	    kvb.crc != crc32_ieee((const uint8_t *)kvb.kv, sizeof(kvb.kv))) {
 		memset(&kvb, 0, sizeof(kvb));
 	}
+	kvb.owner = owner;
 }
 
 static struct kv *kv_find(const char *key)
@@ -345,6 +351,7 @@ static void storage_init(void)
 		}
 	}
 	for (int i = 0; i < MOD_SLOTS; i++) {
+		sprl_wdt_feed(); /* a failing card: 16 reads x 0.8 s would outlast the 4 s channel */
 		if (sprl_emmc_read(area + (i + 1) * SLOT_BLOCKS, blk, 1) == 0 &&
 		    hdr_ok((const struct sprl_mod_hdr *)blk)) {
 			valid |= BIT(i);
@@ -353,28 +360,38 @@ static void storage_init(void)
 	}
 }
 
-/* Read slot's file into the Lua heap; NULL on error. */
+/* Read slot's file into the Lua heap; NULL on error. Block by block, feeding the WDT. */
 static void *slot_read(int slot)
 {
+	uint32_t lba = area + (slot + 1) * SLOT_BLOCKS;
 	uint8_t *buf;
 
-	if (sprl_emmc_read(area + (slot + 1) * SLOT_BLOCKS, blk, 1) ||
-	    !hdr_ok((const struct sprl_mod_hdr *)blk)) {
+	if (sprl_emmc_read(lba, blk, 1) || !hdr_ok((const struct sprl_mod_hdr *)blk)) {
 		return NULL;
 	}
 	memcpy(&hdr, blk, sizeof(hdr));
-	size_t n = ROUND_UP(sizeof(hdr) + hdr.body_len, SPRL_EMMC_BLOCK);
+	size_t n = ROUND_UP(sizeof(hdr) + hdr.body_len, SPRL_EMMC_BLOCK) / SPRL_EMMC_BLOCK;
 
-	buf = mod_prepare(n);
-	if (!buf || sprl_emmc_read(area + (slot + 1) * SLOT_BLOCKS, buf, n / SPRL_EMMC_BLOCK) ||
-	    memcmp(buf, &hdr, sizeof(hdr)) ||
+	buf = mod_prepare(n * SPRL_EMMC_BLOCK);
+	if (!buf) {
+		return NULL;
+	}
+	for (size_t i = 0; i < n; i++) {
+		sprl_wdt_feed();
+		if (sprl_emmc_read(lba + i, buf + i * SPRL_EMMC_BLOCK, 1)) {
+			return NULL;
+		}
+	}
+	if (memcmp(buf, &hdr, sizeof(hdr)) ||
 	    crc32_ieee(buf + sizeof(hdr), hdr.body_len) != hdr.body_crc) {
 		return NULL;
 	}
 	return buf;
 }
 
-/* Mod ends with the unit (exit gesture, power-off): a clean end. */
+/* Mod ends with the unit (exit gesture, power-off): a clean end, then the card off (it
+ * would stay powered through SYSTEM_OFF otherwise).
+ */
 static void clean_end(void)
 {
 	IO_LOCK();
@@ -383,67 +400,9 @@ static void clean_end(void)
 		st.running = NONE;
 		state_write();
 	}
+	sprl_emmc_off();
 	IO_UNLOCK();
 }
-
-#else  /* no storage (sp1): one built-in mod in slot 0, no store, no autostart */
-static const uint8_t builtin[] = {
-#include "builtin_mod.inc"
-};
-
-int engine_store_get(const char *key, int32_t *i, char *s, size_t *len)
-{
-	return -ENOTSUP;
-}
-
-int engine_store_put(const char *key, int type, int32_t i, const char *s, size_t len)
-{
-	return -ENOTSUP;
-}
-
-static void storage_init(void)
-{
-	const struct sprl_mod_hdr *h = (const struct sprl_mod_hdr *)builtin;
-
-	if (hdr_ok(h) && sizeof(builtin) == sizeof(*h) + h->body_len) {
-		valid = BIT(0);
-		slot_crc[0] = h->hdr_crc;
-	}
-	LOG_INF("no mod storage on this build: built-in mod in slot 0 (Track 1 in the menu)");
-}
-
-static void *slot_read(int slot)
-{
-	void *buf = mod_prepare(sizeof(builtin));
-
-	ARG_UNUSED(slot);
-	memcpy(&hdr, builtin, sizeof(hdr));
-	if (buf) {
-		memcpy(buf, builtin, sizeof(builtin));
-	}
-	return buf;
-}
-
-static void state_write(void)
-{
-}
-
-static void kv_load(int slot)
-{
-	ARG_UNUSED(slot);
-}
-
-static void kv_flush(void)
-{
-}
-
-static void clean_end(void)
-{
-}
-
-#define IO_LOCK()
-#define IO_UNLOCK()
-#endif
 
 void sprl_on_exit(void)
 {
@@ -552,8 +511,8 @@ int main(void)
 		state_write();
 		IO_UNLOCK();
 	}
-	/* Autostart the lowest slot, only where a fault can be remembered. */
-	first = valid && IS_ENABLED(CONFIG_SPRL_EMMC_WRITE) ? __builtin_ctz(valid) : -1;
+	/* Autostart the lowest slot, unless it is the one that faulted last time. */
+	first = valid ? __builtin_ctz(valid) : -1;
 	if (first >= 0 && st.faulted == first && st.faulted_crc == slot_crc[first]) {
 		LOG_WRN("not autostarting slot %d: it faulted last time", first);
 		first = -1;
@@ -581,13 +540,11 @@ int main(void)
 			fail();
 		}
 		leds_tick();
-#ifdef CONFIG_SPRL_EMMC_WRITE
 		if (kv_dirty && now - kv_flushed >= STORE_FLUSH_MS) {
 			IO_LOCK();
 			kv_flush();
 			IO_UNLOCK();
 		}
-#endif
 		if (now - fed >= FEED_MS) {
 			sprl_wdt_feed();
 			fed = now;

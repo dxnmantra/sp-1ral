@@ -27,8 +27,8 @@ extern const char *const engine_key_name[ENGINE_KEYS + 1]; /* NULL-terminated */
 void engine_led(int i, float duty, uint32_t ms);
 float engine_fader(int i); /* 0..1, or < 0 on a read error */
 
-/* Mod key-value store (sim only, CONTRACTS §9): 15 entries, key <= 11 bytes, value an
- * integer or a string <= 18 bytes. get: 0 = int, 1 = string, -ENOENT, -ENOTSUP.
+/* Mod key-value store (CONTRACTS §9): 15 entries, key <= 11 bytes, value an
+ * integer or a string <= 18 bytes. get: 0 = int, 1 = string, -ENOENT.
  */
 #define KV_KEY 12
 #define KV_STR 18

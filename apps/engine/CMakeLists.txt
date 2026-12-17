@@ -71,16 +71,3 @@ static const char *match (MatchState *ms, const char *s, const char *p) {
 
 target_sources(app PRIVATE ${lua_srcs})
 target_include_directories(app PRIVATE ${lua})
-
-if(NOT CONFIG_SPRL_EMMC_WRITE)
-  # No mod storage on the device yet: sp1 carries one built-in mod, started from the
-  # menu (Track 1), so the image measures the whole engine and has a mod to run on hardware.
-  set(mod_dir ${CMAKE_CURRENT_LIST_DIR}/../../mods/examples/button-piano)
-  set(mod_tool ${CMAKE_CURRENT_LIST_DIR}/../../tools/sprl_mod.py)
-  set(builtin ${CMAKE_CURRENT_BINARY_DIR}/builtin.sprlmod)
-  file(GLOB mod_files ${mod_dir}/*)
-  add_custom_command(OUTPUT ${builtin}
-    COMMAND ${PYTHON_EXECUTABLE} ${mod_tool} pack ${mod_dir} -o ${builtin}
-    DEPENDS ${mod_files} ${mod_tool})
-  generate_inc_file_for_target(app ${builtin} ${ZEPHYR_BINARY_DIR}/include/generated/builtin_mod.inc)
-endif()

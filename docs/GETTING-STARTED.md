@@ -204,7 +204,13 @@ Function dead-man (added 2026-12-16, not yet tried on hardware) restart when you
 Function until the device restarts (up to ~13 s)**: held 8 s, the app stops feeding the
 watchdog, the watchdog resets the device within ~5 s, and the launcher opens its menu in safe
 mode. Apps built before that, or a standalone image, may stay frozen. Last resort: open the back
-(2 Torx screws and a little glue) and unplug the battery connector, then start again from step 1.
+(2 Torx screws and a little glue) and unplug the battery, pulling the connector by its body, not
+the wires; then start again from step 1.
+
+**After reflashing the launcher bundle**, the installer starts. Before you launch anything from
+the menu, connect the installer (section 5b) and erase every slot whose app is untested (the
+studio's device page marks each slot "run on hardware" or "untested"), so the menu can't start
+an app that freezes again. The device page's Flash tab walks through these steps.
 
 ## Troubleshooting
 

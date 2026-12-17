@@ -40,6 +40,19 @@ export function slotPage(slots, page, trusted) {
   return { page: p, pages, rows };
 }
 
+// ---- recovery walkthrough (flash tab): a frozen device -> b off + bootloader -> c flash -> d erase untested.
+// The page sees only two things: a bootloader port it may use (2367:1701) and a finished flash.
+// Steps a and b can't be observed, so a lost port (the 60 s window passed) only sends c back to b.
+export const RECOVERY_STEPS = ["a", "b", "c", "d"];
+
+/** step + event ("port" | "gone" | "flashed") -> the next step. */
+export function recoveryStep(step, event) {
+  if (event === "port") return "c";
+  if (event === "flashed") return "d";
+  if (event === "gone" && step === "c") return "b";
+  return step;
+}
+
 // ---- slot trust: has this exact image (header sha256) run on real hardware? ----------------------
 // Sources: tools/web/assets/verified.json (tracked; sprl_install.py reads the same file) and the
 // user's own marks in localStorage under MARKS_KEY. Both are arrays of {sha256, name, version, date, note}.

@@ -4,6 +4,7 @@
 // are ever opened; the pickers are filtered to them and isPort() checks again.
 import * as F from "./flash.mjs";
 import * as K from "./spike.mjs";
+import { RECOVERY_STEPS, recoveryStep } from "./studio.mjs";
 import { createMoo } from "./moo.mjs";
 import { startDoom } from "./doomterm.mjs";
 
@@ -57,6 +58,24 @@ export const confirmDialog = (title, text, ok) => new Promise((resolve) => {
 let fw = null, sidecar = null;
 const fst = $("f-status");
 
+// Recovery walkthrough (section 2): the lit step follows what the page can see (studio.mjs recoveryStep).
+let rstep = "a", flashing = false;
+function recovery(event) {
+  if (event) rstep = recoveryStep(rstep, event);
+  const at = RECOVERY_STEPS.indexOf(rstep);
+  RECOVERY_STEPS.forEach((s, i) => {
+    const li = $(`f-step-${s}`);
+    li.classList.toggle("done", i < at);
+    if (i === at) { li.dataset.lamp = "on"; li.setAttribute("aria-current", "step"); } else { delete li.dataset.lamp; li.removeAttribute("aria-current"); }
+  });
+}
+recovery();
+if ("serial" in navigator) { // only ports this page may already use show up; the first time, the flash's port pick is the sign
+  navigator.serial.addEventListener("connect", (ev) => { if (!flashing && K.isPort(ev.target, F.USB)) recovery("port"); });
+  navigator.serial.addEventListener("disconnect", (ev) => { if (!flashing && K.isPort(ev.target, F.USB)) recovery("gone"); });
+  navigator.serial.getPorts().then((ps) => { if (ps.some((p) => p.connected !== false && K.isPort(p, F.USB))) recovery("port"); });
+}
+
 async function readFile(input) {
   const f = input.files[0];
   return f ? new Uint8Array(await f.arrayBuffer()) : null;
@@ -105,7 +124,9 @@ $("f-go").addEventListener("click", async () => {
       return status(fst, "Canceled. Nothing was sent.");
     }
     status(fst, "Pick the SP-1 bootloader (2367:1701)…");
+    flashing = true;
     const port = await openPort(F.USB, F.BAUD, false);
+    recovery("port");
     t = F.serialTransport(port);
     const reconnect = async () => {
       await t.close();
@@ -125,6 +146,7 @@ $("f-go").addEventListener("click", async () => {
     };
     status(fst, "Flashing… keep the cable in.");
     await F.flash(new F.Link(t, say), fw, { reconnect, progress: (n, total) => { $("f-progress").value = n / total; } });
+    recovery("flashed");
     status(fst, "Flashed. Waiting for the device to restart…");
     try { await t.close(); } catch { /* the bootloader's port is gone after the reboot */ }
     t = { close: async () => {} };
@@ -137,6 +159,7 @@ $("f-go").addEventListener("click", async () => {
     status(fst, gone ? "Couldn't open the bootloader's serial port. Nothing was written. Its port exists for 60 s "
       + "after entering the bootloader; if that passed, enter it again and click Flash." : `Error: ${e.message}`, true);
   } finally {
+    flashing = false;
     if (t) await t.close();
   }
 });

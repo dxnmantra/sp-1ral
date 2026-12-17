@@ -77,21 +77,29 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
   </section>
   <section>
     <h2>2. Enter the TE bootloader</h2>
-    <ol>
-      <li>unplug the sp-1 and turn it off (hold function 3 s). plugging usb in does not reset a running device.</li>
-      <li>hold <strong>track 1 + track 4</strong>, plug in usb-c, and keep holding until the <strong>track 1 led</strong>
+    <p class="hint">recovery, or reflashing the launcher bundle (<code>bundle.bin</code> + <code>bundle.bin.json</code>):
+      follow the steps in order. the lit step moves when this page sees a bootloader port it may use (after the
+      first flash it is remembered) and when a flash finishes; it can't see the device itself.</p>
+    <ol id="f-steps">
+      <li id="f-step-a">frozen device? hold <strong>function</strong> until it restarts (up to ~13 s; apps with the sdk
+        dead-man). if nothing happens, the battery must be unplugged: open the back (2 torx screws, a little glue) and
+        pull the battery connector by its body, not the wires.</li>
+      <li id="f-step-b">device off and unplugged (hold function 3 s; plugging usb in does not reset a running device).
+        hold <strong>track 1 + track 4</strong>, plug in usb-c, and keep holding until the <strong>track 1 led</strong>
         lights (steady = bootloader, blinking = writing).</li>
-      <li>the bootloader's serial port exists for about 60 s; then the firmware starts. past that, unplug and enter
-        it again. function leaves the bootloader without flashing.</li>
+      <li id="f-step-c">the bootloader's serial port is only there for about 60 s, then the firmware starts: pick the
+        files (step 1) and flash (step 3) straight away. past that, unplug and enter it again. function leaves the
+        bootloader without flashing.</li>
+      <li id="f-step-d">after flashing: connect the installer (launcher slots) and erase any slot whose app is
+        untested before launching it.</li>
     </ol>
-    <p class="hint">app frozen, function does nothing? hold function ~13 s (apps with the sdk dead-man only) to
-      restart into the launcher's safe menu; otherwise open the back and unplug the battery.</p>
     <p>Spike running and connected? No unplugging: hold <strong>Track 1 + Track 4</strong> and click
       <button id="f-boot" type="button">Enter bootloader</button> (it sends <code>spike reboot</code>).</p>
   </section>
   <section>
     <h2>3. Flash, straight away</h2>
-    <p>You will confirm the erase, then pick <strong>the SP-1 bootloader (2367:1701)</strong> in the port list.</p>
+    <p>You will confirm the erase, then pick <strong>the SP-1 bootloader (2367:1701)</strong> in the port list.
+      flashing replaces the stock te firmware for good; there is no te image to restore.</p>
     <button id="f-go" type="button" disabled>Flash…</button>
     <label for="f-progress">Progress</label>
     <progress id="f-progress" max="1" value="0"></progress>

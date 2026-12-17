@@ -352,6 +352,33 @@ test("device: launcher slot pages (64 slots, 8 a page)", () => {
   assert.equal(ST.slotPage(slots, 7).rows.at(-1).n, 63);
   assert.deepEqual(ST.slotPage([], 0), { page: 0, pages: 1, rows: [] });
 });
+test("device: recovery walkthrough follows only what the page sees; text matches GETTING-STARTED §7", () => {
+  const go = (...evs) => evs.reduce(ST.recoveryStep, "a");
+  assert.equal(go(), "a");
+  assert.equal(go("gone"), "a"); // no port seen yet: nothing to infer
+  assert.equal(go("port"), "c");
+  assert.equal(go("port", "gone"), "b"); // the 60 s window passed: enter the bootloader again
+  assert.equal(go("port", "flashed"), "d");
+  assert.equal(go("port", "flashed", "gone"), "d"); // the reboot after a flash drops the port
+  assert.equal(go("port", "flashed", "port"), "c"); // a new round
+  assert.deepEqual(ST.RECOVERY_STEPS, ["a", "b", "c", "d"]);
+  const html = fs.readFileSync(path.join(TOOLS, "web/device/index.html"), "utf8").replace(/\s+/g, " ");
+  const doc = fs.readFileSync(path.join(REPO, "docs/GETTING-STARTED.md"), "utf8").split("## 7.")[1].split("\n## ")[0]
+    .replace(/\*\*/g, "").replace(/\s+/g, " ").toLowerCase();
+  const steps = Object.fromEntries(ST.RECOVERY_STEPS.map((s) => [s, html.match(new RegExp(`<li id="f-step-${s}">(.*?)</li>`))[1]
+    .replace(/<[^>]+>/g, "")]));
+  for (const s of Object.values(steps)) assert.equal(s, s.toLowerCase());
+  const both = (s, re) => { assert.match(steps[s], re, `step ${s}`); assert.match(doc, re, `doc §7 for step ${s}`); };
+  both("a", /hold function until (it|the device) restarts \(up to ~13 s/);
+  both("a", /2 torx screws/);
+  both("a", /pull(ing)? the (battery )?connector by its body, not the wires/);
+  both("b", /hold track 1 \+ track 4, plug in usb-c, and keep holding until the track 1 led lights/);
+  both("b", /steady = (in the )?bootloader, blinking = writing/);
+  both("c", /60 s/);
+  both("c", /function/);
+  both("d", /erase (any|every) slot whose app is untested/);
+  assert.match(html, /flashing replaces the stock te firmware for good/);
+});
 test("device: slot trust (verified.json + own marks; same file and rule as sprl_install.py)", () => {
   const listed = JSON.parse(fs.readFileSync(path.join(TOOLS, "web/assets/verified.json"), "utf8"));
   assert.deepEqual(listed, []); // nothing current has run on hardware

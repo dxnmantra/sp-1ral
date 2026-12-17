@@ -128,7 +128,7 @@ static FUNC_NORETURN void sim_exit(int code)
 {
 	keep_ram = code == Z_SPRL_HW_EXIT || code == Z_SPRL_HW_FAULT;
 	if (code == Z_SPRL_HW_WDT) {
-		gpregret2 = 0; /* hardware loses GPREGRET2 on a DOG reset (HARDWARE-LOG) */
+		gpregret2 = 0; /* hardware loses GPREGRET2 on a DOG reset (seen on a real unit) */
 	}
 	sim_line("\"exit\":%d}\n", code);
 	posix_exit(code);

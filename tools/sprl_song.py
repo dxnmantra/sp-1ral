@@ -358,9 +358,10 @@ def read_wav(path):
 
 
 def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0, key_hand=False,
-         roles=None, names=None, trims=None) -> bytes:
-    """stems: interleaved stereo int16 arrays (1-4). bpm 0 = no grid. Returns the song
-    image: header block + stems (each padded to the longest)."""
+         roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT) -> bytes:
+    """stems: interleaved stereo int16 arrays (1-4). bpm 0 = no grid. cue: the bar a cue
+    starts the song at (0 = bar 1). roll: the roll order byte. Returns the song image:
+    header block + stems (each padded to the longest)."""
     if not 1 <= len(stems) <= 4:
         raise SongError("want 1 to 4 stems")
     frames = max(len(s) // 2 for s in stems)
@@ -378,7 +379,7 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
     tflags = (T_GRID if bpm else 0) | (T_KEYHAND if key_hand else 0)
     hdr = song_header(frames, ext, bpm=bpm, downbeat=downbeat, beats_per_bar=beats_per_bar,
                       key=key, key_conf=255 if key_hand else 0, tflags=tflags, title=title,
-                      artist=artist)
+                      artist=artist, cue=(cue, 0, 0, 0), roll=roll)
     return hdr + bytes(data)
 
 
@@ -448,6 +449,14 @@ def sim_put(sim_dir: str, song: bytes) -> dict:
         card.close()
 
 
+def roll_byte(order: str) -> int:
+    """'vocals,other,bass,drums' -> the roll order byte (position i in bits 2i..2i+1)."""
+    names = [n.strip() for n in order.split(",")]
+    if sorted(names) != sorted(ROLES):
+        raise SongError(f"roll order: each of {', '.join(ROLES)} once")
+    return sum(ROLES.index(n) << (2 * i) for i, n in enumerate(names))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -460,10 +469,14 @@ def main(argv=None) -> int:
     p.add_argument("--downbeat", type=int, default=0, help="first downbeat, frames")
     p.add_argument("--beats-per-bar", type=int, default=4)
     p.add_argument("--key", help="e.g. C, F#m, Bbm (set by hand)")
+    p.add_argument("--cue", type=int, default=0, help="the bar a cue starts the song at (0 = bar 1)")
+    p.add_argument("--roll", help="roll order, e.g. vocals,other,bass,drums "
+                   "(default drums,bass,other,vocals)")
     c = sub.add_parser("check", help="validate a .sp1l and print its header")
     c.add_argument("song")
-    s = sub.add_parser("sim-put", help="write a .sp1l into a sim dir's emmc.img + catalog")
-    s.add_argument("song")
+    s = sub.add_parser("sim-put", help="write .sp1l songs into a sim dir's emmc.img + catalog "
+                       "(in order: the set list)")
+    s.add_argument("song", nargs="+")
     s.add_argument("--sim-dir", required=True)
     s2 = sub.add_parser("sim-ls", help="list the catalog of a sim dir's emmc.img")
     s2.add_argument("--sim-dir", required=True)
@@ -474,7 +487,8 @@ def main(argv=None) -> int:
                 raise SongError("at most 4 stems")
             song = pack([read_wav(w) for w in a.wav], title=a.title, artist=a.artist,
                         bpm=a.bpm, downbeat=a.downbeat, beats_per_bar=a.beats_per_bar,
-                        key=key_byte(a.key), key_hand=bool(a.key))
+                        key=key_byte(a.key), key_hand=bool(a.key), cue=a.cue,
+                        roll=roll_byte(a.roll) if a.roll else ROLL_DEFAULT)
             with open(a.output, "wb") as f:
                 f.write(song)
             print(f"wrote {a.output}: {len(song) // BLOCK} blocks, uid {zlib.crc32(song[:BLOCK]):08x}")
@@ -488,23 +502,24 @@ def main(argv=None) -> int:
             for i, e in enumerate(entries):
                 print(f"{i:3}  {e['title'] or '-'}  {e['bpm']:.2f} bpm  {key_name(e['key'])}  "
                       f"{e['duration']} s  block {e['start']} +{e['len']}  uid {e['uid']:08x}")
+        elif a.cmd == "sim-put":
+            for path in a.song:
+                with open(path, "rb") as f:
+                    e = sim_put(a.sim_dir, f.read())
+                print(f"{path} -> {a.sim_dir}/emmc.img block {e['start']} (+{e['len']})")
         else:
             with open(a.song, "rb") as f:
                 song = f.read()
-            if a.cmd == "sim-put":
-                e = sim_put(a.sim_dir, song)
-                print(f"{a.song} -> {a.sim_dir}/emmc.img block {e['start']} (+{e['len']})")
-            else:
-                h = check(song)
-                print(f"title        {h['title']}\nartist       {h['artist']}")
-                print(f"frames       {h['frames']} ({h['frames'] / RATE:.1f} s)")
-                print(f"bpm          {h['bpm']:.3f}" + ("" if h["tflags"] & T_GRID else " (no grid)"))
-                print(f"key          {key_name(h['key'])}")
-                for i, st in enumerate(h["stems"]):
-                    if st["len"]:
-                        print(f"stem {i + 1}       {st['name']} ({ROLES[st['role']] if st['role'] < 4 else st['role']}) "
-                              f"block {st['start']} +{st['len']}")
-                print(f"uid          {h['uid']:08x}\nOK")
+            h = check(song)
+            print(f"title        {h['title']}\nartist       {h['artist']}")
+            print(f"frames       {h['frames']} ({h['frames'] / RATE:.1f} s)")
+            print(f"bpm          {h['bpm']:.3f}" + ("" if h["tflags"] & T_GRID else " (no grid)"))
+            print(f"key          {key_name(h['key'])}")
+            for i, st in enumerate(h["stems"]):
+                if st["len"]:
+                    print(f"stem {i + 1}       {st['name']} ({ROLES[st['role']] if st['role'] < 4 else st['role']}) "
+                          f"block {st['start']} +{st['len']}")
+            print(f"uid          {h['uid']:08x}\nOK")
     except (SongError, OSError, wave.Error, EOFError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

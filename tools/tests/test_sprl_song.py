@@ -230,8 +230,21 @@ class SimImage(unittest.TestCase):
             self.assertEqual(ss.main(["pack", w, "-o", o, "--title", "x", "--bpm", "120",
                                       "--key", "Am"]), 0)
             self.assertEqual(ss.main(["check", o]), 0)
-            self.assertEqual(ss.main(["sim-put", o, "--sim-dir", d]), 0)
+            o2 = os.path.join(d, "b.sp1l")
+            self.assertEqual(ss.main(["pack", w, "-o", o2, "--bpm", "100", "--cue", "3",
+                                      "--roll", "vocals,other,bass,drums"]), 0)
+            with open(o2, "rb") as f:
+                h = ss.parse_song_header(f.read(ss.BLOCK))
+            self.assertEqual((h["cue"][0], h["roll"]), (3, 0x1B))
+            self.assertEqual(ss.main(["pack", w, "-o", o2, "--roll", "drums,bass"]), 1)
+            self.assertEqual(ss.main(["sim-put", o, o2, "--sim-dir", d]), 0)
             self.assertEqual(ss.main(["sim-ls", "--sim-dir", d]), 0)
+            card = ss.ImgCard(d)
+            try:
+                entries = ss.read_catalog(card.read, ss.SIM_BLOCKS)[2]
+            finally:
+                card.close()
+            self.assertEqual([e["bpm"] for e in entries], [120.0, 100.0])  # the set list order
 
 
 class Upload(unittest.TestCase):

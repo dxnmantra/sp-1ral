@@ -209,32 +209,33 @@
 		keyup-threshold-mv = <0>;
 
 		track_1 {
-			press-thresholds-mv = <179 517 779 996 1178 1334 1467 1584>;
+			press-thresholds-mv = <190 506 766 975 1156 1309 1437 1547>;
 			zephyr,code = <INPUT_KEY_1>;
 		};
 
 		track_2 {
-			press-thresholds-mv = <364 517 893 996 1259 1334 1528 1584>;
+			press-thresholds-mv = <357 506 876 975 1235 1309 1495 1547>;
 			zephyr,code = <INPUT_KEY_2>;
 		};
 
 		track_3 {
-			press-thresholds-mv = <655 779 893 996 1403 1467 1528 1584>;
+			press-thresholds-mv = <645 766 876 975 1374 1437 1495 1547>;
 			zephyr,code = <INPUT_KEY_3>;
 		};
 
 		track_4 {
-			press-thresholds-mv = <1091 1178 1259 1334 1403 1467 1528 1584>;
+			press-thresholds-mv = <1073 1156 1235 1309 1374 1437 1495 1547>;
 			zephyr,code = <INPUT_KEY_4>;
 		};
 
-		/* Play (alone or with tracks) sits 3-8 mV above all four tracks held (1584): adc-keys
-		 * picks the nearest level, so a few LSB of noise can read Play as T1-T4 held. U1 reads
-		 * Play at ~1592-1594 mV (measured); Adafruit's pinout guide gives ~1641 mV and a 3%
-		 * window. No source gives better levels, so they stay; app code should confirm Play.
+		/* Every Track level above and Play's are measured on one unit (2026-12-18, the spike's
+		 * adc readout with these channel settings); they replace sp1-midi stem_player.dts's,
+		 * which read all four Tracks as T2+T3+T4 there. Play's four levels are Play alone and
+		 * Play + Track 1, 2, 3 (Play + Track 4, ~1911 mV, is nearest to the last); all of them
+		 * are INPUT_KEY_PLAY. Play alone sits ~53 mV above all four Tracks.
 		 */
 		play_key {
-			press-thresholds-mv = <1587 1589 1591 1592>;
+			press-thresholds-mv = <1600 1646 1687 1771>;
 			zephyr,code = <INPUT_KEY_PLAY>;
 		};
 	};

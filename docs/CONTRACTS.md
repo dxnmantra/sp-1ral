@@ -540,7 +540,7 @@ one `long` error and is discarded up to its `\n`.
 
 Ladder keys: ch 0 (`adc_keys_track`: tracks + play) and ch 1 (`adc_keys_transport`). For the
 keys held on a channel the bridge takes the threshold listed in the `press-thresholds-mv` of
-exactly those keys (first match in key order, then list order); all up = 0 mV. T1+T4 = 1178 mV.
+exactly those keys (first match in key order, then list order); all up = 0 mV. T1+T4 = 1156 mV.
 No such threshold: reply `{"t":..,"err":"combo","keys":[...]}` and the change is not applied.
 The level is written with `adc_emul_const_raw_value_set(raw = ceil(mv*4096/3300))`, which
 `adc_raw_to_millivolts()` (gain 1/4, VDD/4 = 825 mV, 12 bit) turns back into exactly `mv`.

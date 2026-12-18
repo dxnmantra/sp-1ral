@@ -449,8 +449,8 @@ void z_sprl_end_thread(int what)
 
 /* ---- buttons ---- */
 
-/* Track keys come from adc_keys_track. The T1+T4 ladder level (1178 mV) is listed
- * under both track_1 and track_4 in sp1-midi stem_player.dts, and Zephyr's adc-keys
+/* Track keys come from adc_keys_track. The T1+T4 ladder level (1156 mV) is listed
+ * under both track_1 and track_4 in the board dts, and Zephyr's adc-keys
  * driver presses every key sharing the closest threshold (input_adc_keys.c); a vol+ &
  * vol- level listed under both volume keys works the same way.
  * Exit: hold -> LEDs half (ack) -> all Track keys up -> sprl_exit(). Never reboots with 1+4

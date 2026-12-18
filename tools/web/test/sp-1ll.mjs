@@ -342,7 +342,7 @@ test("f: load == sprl_tune.load (ok, clamped, insane, corrupt, short, long, empt
   const custom = set({ fader_full: 3500, pair_mv: 2200, led_1: 1, led_2: 0 });
   const recs = [
     T.pack(custom), T.pack(set({ budget_pct: 99, deadband: 0 })), T.pack(set({ track_mv_3: 383 })),
-    T.pack(set({ play_mv_1: 1584 })), T.pack(set({ pair_mv: 1400 })), T.pack(set({ pair_mv: 50 })),
+    T.pack(set({ play_mv_1: 1547 })), T.pack(set({ pair_mv: 1400 })), T.pack(set({ pair_mv: 50 })),
     T.pack(set({ sag_a: 2000, sag_r_rwd: 2000 })), T.pack(set({ led_8: 0 })), T.pack(set({ vup_mv_lo: 1990 })),
     raw(custom, { version: 2 }), raw(custom, { count: 0 }), raw(custom, { xor: 1 }), raw(custom.slice(0, 10)),
     raw([...custom, 5, 6]), new Uint8Array(0), new Uint8Array(3),

@@ -55,9 +55,9 @@ RENODE = os.environ.get("RENODE", os.path.join(WS, "tools/renode/renode_1.17.1-p
 OUT = os.path.join(WS, "build/emu-gate")
 
 READY = 2.0  # the app runs by then (launcher pass + soft reset take ~0.3 s)
-TRACK = [0, 179, 364, 517, 655, 779, 893, 996, 1091, 1178, 1259, 1334, 1403, 1467, 1528, 1584, 1590]
+TRACK = [0, 190, 357, 506, 645, 766, 876, 975, 1073, 1156, 1235, 1309, 1374, 1437, 1495, 1547, 1600]
 ROCKER = [0, 398, 1190]  # AIN1: none, RW, FF (sp1.dts adc_keys_transport)
-PLAY_MV, T14_MV, PAIR_MV = 1590, 1178, 2600  # AIN0 Play, AIN0 Track1+4, AIN1 stand-in pair
+PLAY_MV, T14_MV, PAIR_MV = 1600, 1156, 2600  # AIN0 Play, AIN0 Track1+4, AIN1 stand-in pair
 DOG = 1 << 1
 VT = r"vt=(\d+\.\d+)"
 
@@ -171,7 +171,7 @@ def build(case, prefix):
         s.chatter(60.0, gap=(0.5, 1.0))
     elif kind == "e":
         s.run(1.0)
-        s.L += ["adc SetMv 0 1178", 'echo "@hold"']  # Track1+Track4 (sp1.dts adc_keys_track)
+        s.L += ["adc SetMv 0 1156", 'echo "@hold"']  # Track1+Track4 (sp1.dts adc_keys_track)
         s.run(2.0)
         s.L += ["adc SetMv 0 0", f'echo "@release {s.t:.3f}"']
         s.run(4.0)

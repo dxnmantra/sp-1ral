@@ -40,25 +40,25 @@
 	/* Track ladder (AIN0): the level of each Track combination, mask 1-15 (bit 0 =     \
 	 * Track 1), then Play's four levels. Nearest level wins; all up = 0 mV.            \
 	 */                                                                                \
-	X(TRACK_1, "track_mv_1", 179, 60, 330, "mV")                                       \
-	X(TRACK_2, "track_mv_2", 364, 214, 514, "mV")                                      \
-	X(TRACK_3, "track_mv_3", 517, 367, 667, "mV")                                      \
-	X(TRACK_4, "track_mv_4", 655, 505, 805, "mV")                                      \
-	X(TRACK_5, "track_mv_5", 779, 629, 929, "mV")                                      \
-	X(TRACK_6, "track_mv_6", 893, 743, 1043, "mV")                                     \
-	X(TRACK_7, "track_mv_7", 996, 846, 1146, "mV")                                     \
-	X(TRACK_8, "track_mv_8", 1091, 941, 1241, "mV")                                    \
-	X(TRACK_9, "track_mv_9", 1178, 1028, 1328, "mV")                                   \
-	X(TRACK_10, "track_mv_10", 1259, 1109, 1409, "mV")                                 \
-	X(TRACK_11, "track_mv_11", 1334, 1184, 1484, "mV")                                 \
-	X(TRACK_12, "track_mv_12", 1403, 1253, 1553, "mV")                                 \
-	X(TRACK_13, "track_mv_13", 1467, 1317, 1617, "mV")                                 \
-	X(TRACK_14, "track_mv_14", 1528, 1378, 1678, "mV")                                 \
-	X(TRACK_15, "track_mv_15", 1584, 1434, 1734, "mV")                                 \
-	X(PLAY_1, "play_mv_1", 1587, 1437, 1737, "mV")                                     \
-	X(PLAY_2, "play_mv_2", 1589, 1439, 1739, "mV")                                     \
-	X(PLAY_3, "play_mv_3", 1591, 1441, 1741, "mV")                                     \
-	X(PLAY_4, "play_mv_4", 1592, 1442, 1742, "mV")                                     \
+	X(TRACK_1, "track_mv_1", 190, 40, 340, "mV")                                       \
+	X(TRACK_2, "track_mv_2", 357, 207, 507, "mV")                                      \
+	X(TRACK_3, "track_mv_3", 506, 356, 656, "mV")                                      \
+	X(TRACK_4, "track_mv_4", 645, 495, 795, "mV")                                      \
+	X(TRACK_5, "track_mv_5", 766, 616, 916, "mV")                                      \
+	X(TRACK_6, "track_mv_6", 876, 726, 1026, "mV")                                     \
+	X(TRACK_7, "track_mv_7", 975, 825, 1125, "mV")                                     \
+	X(TRACK_8, "track_mv_8", 1073, 923, 1223, "mV")                                    \
+	X(TRACK_9, "track_mv_9", 1156, 1006, 1306, "mV")                                   \
+	X(TRACK_10, "track_mv_10", 1235, 1085, 1385, "mV")                                 \
+	X(TRACK_11, "track_mv_11", 1309, 1159, 1459, "mV")                                 \
+	X(TRACK_12, "track_mv_12", 1374, 1224, 1524, "mV")                                 \
+	X(TRACK_13, "track_mv_13", 1437, 1287, 1587, "mV")                                 \
+	X(TRACK_14, "track_mv_14", 1495, 1345, 1645, "mV")                                 \
+	X(TRACK_15, "track_mv_15", 1547, 1397, 1697, "mV")                                 \
+	X(PLAY_1, "play_mv_1", 1600, 1450, 1750, "mV")                                     \
+	X(PLAY_2, "play_mv_2", 1646, 1496, 1796, "mV")                                     \
+	X(PLAY_3, "play_mv_3", 1687, 1537, 1837, "mV")                                     \
+	X(PLAY_4, "play_mv_4", 1771, 1621, 1921, "mV")                                     \
 	/* vol ladder (AIN1): two levels per key, then the vol+ & vol- pair (0 = not       \
 	 * measured: never decoded, so the restart stays off).                              \
 	 */                                                                                \

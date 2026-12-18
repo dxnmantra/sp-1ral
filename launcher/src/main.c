@@ -63,9 +63,8 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
  * adc-keys samples. Tune on hardware.
  */
 #define COMBO_WAIT_MS 150
-/* Play is the top of the Track ladder (sp1-midi stem_player.dts: ALL4 1584 mV, Play
- * 1587-1592 mV); adc-keys decodes it as INPUT_KEY_PLAY. ALL4 may read as Play
- * (research S4: "marginal"); both opening the menu is harmless.
+/* Play is the top of the Track ladder (board dts, measured: all four Tracks 1547 mV, Play
+ * 1600 mV); adc-keys decodes it as INPUT_KEY_PLAY. Both opening the menu is harmless.
  */
 #define IDLE_MS       60000
 #define CONFIRM_MS    1000 /* Function released before this = confirm (3 s = power-off) */

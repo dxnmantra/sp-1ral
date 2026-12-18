@@ -225,10 +225,13 @@ static void test_decode(void)
 	sp1ll_ladder_track(&tr, &d);
 	sp1ll_ladder_vol(&vo, &d);
 	CHECK(decodes(&tr) && decodes(&vo) && vo.n == 8);
-	CHECK(sp1ll_ladder_decode(&tr, 1178) == ((1u << ENG_T1) | (1u << ENG_T4)));
-	CHECK(sp1ll_ladder_decode(&tr, 1593) == 1u << ENG_PLAY);
-	/* the defaults decode as adc-keys does: Play needs >= 1586 mV, all four Tracks below */
-	CHECK(sp1ll_ladder_decode(&tr, 1585) == 0xFu && sp1ll_ladder_decode(&tr, 1586) == 1u << ENG_PLAY);
+	CHECK(sp1ll_ladder_decode(&tr, 1156) == ((1u << ENG_T1) | (1u << ENG_T4)));
+	CHECK(sp1ll_ladder_decode(&tr, 1600) == 1u << ENG_PLAY);
+	/* U1's readings (HARDWARE-LOG 2026-12-18): all four Tracks 1548, T2+T3+T4 1495, Play + Track 4 1911 */
+	CHECK(sp1ll_ladder_decode(&tr, 1548) == 0xFu && sp1ll_ladder_decode(&tr, 1495) == 0xEu);
+	CHECK(sp1ll_ladder_decode(&tr, 1911) == 1u << ENG_PLAY);
+	/* the defaults decode as adc-keys does: Play needs >= 1574 mV, all four Tracks below */
+	CHECK(sp1ll_ladder_decode(&tr, 1573) == 0xFu && sp1ll_ladder_decode(&tr, 1574) == 1u << ENG_PLAY);
 	CHECK(sp1ll_ladder_decode(&vo, 2600) == 1u << ENG_VUP); /* no pair level: never both */
 	t = d;
 	t.v[SP1LL_T_PAIR] = 2600;
@@ -266,10 +269,10 @@ static void test_debounce(void)
 
 	sp1ll_tune_default(&d);
 	sp1ll_ladder_track(&l, &d);
-	CHECK(sp1ll_ladder_step(&l, 179) == 0 && l.state == 0); /* one sample: not yet */
-	CHECK(sp1ll_ladder_step(&l, 179) == 1u && l.state == 1u);
-	CHECK(sp1ll_ladder_step(&l, 1178) == 0 && l.state == 1u); /* a glitch through T1+T4 */
-	CHECK(sp1ll_ladder_step(&l, 179) == 0 && l.state == 1u);
+	CHECK(sp1ll_ladder_step(&l, 190) == 0 && l.state == 0); /* one sample: not yet */
+	CHECK(sp1ll_ladder_step(&l, 190) == 1u && l.state == 1u);
+	CHECK(sp1ll_ladder_step(&l, 1156) == 0 && l.state == 1u); /* a glitch through T1+T4 */
+	CHECK(sp1ll_ladder_step(&l, 190) == 0 && l.state == 1u);
 	CHECK(sp1ll_ladder_step(&l, 0) == 0 && sp1ll_ladder_step(&l, 0) == 1u && l.state == 0);
 }
 

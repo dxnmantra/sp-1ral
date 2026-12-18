@@ -2,7 +2,9 @@
 """sp-1ll on sp1-sim: a song made with sprl_song.py, put in emmc.img with sim_put, played
 through the SDK eMMC path and the engine, and written by --sprl-audio=wav. Checks the
 render against the decoded stems, the exit gate while playing, the fader freeze under a
-ladder key, Function power-off and the vol pair restart (stand-in pair level)."""
+ladder key, Function power-off and the vol pair restart (stand-in pair level). A 3-song image
+(the set list): cue + take all lands each stem's switch on its bar, in the roll order, and
+ends sample-exact on the cued song; loop presses at uneven times land on the 1/16 grid."""
 import os
 import shutil
 import struct
@@ -24,13 +26,13 @@ BLOCK = 96
 SECS = 8
 
 
-def stems():
+def stems(secs=SECS, song=0):
     """4 stems: distinct saws, quiet enough that the mix never reaches the limiter."""
     out = []
     for n in range(4):
-        per = 400 + 170 * n
+        per = 400 + 170 * n + 61 * song
         out.append([((f % per) * 3000 // per - 1500) * (1 if c == 0 else -1)
-                    for f in range(SECS * 48000) for c in (0, 1)])
+                    for f in range(secs * 48000) for c in (0, 1)])
     return out
 
 
@@ -48,10 +50,12 @@ def decoded(song):
 
 
 def mix(dec, frame, faders=(1, 1, 1, 1)):
-    """Master 12/16 (gain 0.5625), fader gain = value^2: the engine's mix below the limiter."""
+    """Master 12/16 (gain 0.5625), fader gain = value^2: the engine's mix below the limiter.
+    dec: one song's stems, or per slot (stems, frame offset)."""
+    src = dec if isinstance(dec[0], tuple) else [(dec, 0)] * 4
     lr = []
     for c in (0, 1):
-        x = sum(dec[n][2 * frame + c] * faders[n] ** 2 for n in range(4))
+        x = sum(src[n][0][n][2 * (frame - src[n][1]) + c] * faders[n] ** 2 for n in range(4))
         v = x * 0.5625 / 32768 * 32767
         lr.append(int(v - 0.5) if v < 0 else int(v + 0.5))
     return lr
@@ -163,6 +167,96 @@ class Sp1llTest(unittest.TestCase):
         with open(os.path.join(d, "handoff.bin"), "rb") as f:
             self.assertEqual(f.read()[:64], bytes(64))
 
+
+
+class Sp1llSetTest(unittest.TestCase):
+    """Three songs in the catalog: the set list. Songs 0 and 1 at 120 BPM (song 1 rolls
+    vocals, other, bass, drums), song 2 at 100."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.songs = [sprl_song.pack(stems(12, 0), bpm=120),
+                     sprl_song.pack(stems(12, 1), bpm=120, roll=0x1B),
+                     sprl_song.pack(stems(12, 2), bpm=100)]
+        cls.decs = [decoded(x) for x in cls.songs]
+
+    def sim(self, script):
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        for x in self.songs:
+            sprl_song.sim_put(d, x)
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script)
+        self.addCleanup(s.stop)
+        return s, d
+
+    def test_take_all(self):
+        """Function + vol+ cues song 1; fwd + Play takes all: one stem per bar from the next
+        bar, vocals first; each crossfade starts on its bar (the frames before it are the old
+        mix exactly); after the last one the output is song 1 sample-exact."""
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False),
+                   key(1400, "fn", True), key(1500, "vol_up", True), key(1600, "vol_up", False),
+                   key(1700, "fn", False),
+                   key(2000, "fwd", True), key(2100, "play", True), key(2150, "play", False),
+                   key(2400, "fwd", False)]
+        s, d = self.sim(script + Sp1llTest.stop_and_exit(self, 12500))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        k = next(i for i, x in enumerate(a) if x) // 2
+        s0 = k - k % BLOCK  # output frame of song frame 0 (and of the master bar 0)
+        A, B = self.decs[0], self.decs[1]
+        b1 = s0 + 96000  # the press is in bar 1 (M ~ 48000): the roll starts on bar 2
+        src = [(A, s0)] * 4
+
+        def first_bad(lo, hi, srcs):
+            return next((f for f in range(lo, hi) if list(a[2 * f:2 * f + 2]) !=
+                         mix(srcs, f)), None)
+        for i, slot in enumerate((3, 2, 1, 0)):  # vocals, other, bass, drums
+            bar = b1 + 96000 * i
+            if i:  # the previous switch is done: settled mix up to this bar
+                self.assertIsNone(first_bad(bar - 60000, bar, src), (i, slot))
+            f = first_bad(bar - 2000, bar + 2000, src)
+            self.assertIsNotNone(f, (i, slot))
+            self.assertTrue(bar <= f < bar + 48, (i, slot, f - bar))  # starts on the bar
+            src = src[:slot] + [(B, b1)] + src[slot + 1:]
+        self.assertIsNone(first_bad(b1 + 3 * 96000 + 24000 + BLOCK, s0 + 11 * 48000, src))
+
+    def test_loop_grid(self):
+        """Play held 1.3 s at uneven times: each loop starts on a 1/16 point (6000 frames
+        at 120 BPM), the one before the press when within 30 ms, else the next."""
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        presses = [1837, 3913, 6071]
+        for t in presses:
+            script += [key(t, "play", True), key(t + 1300, "play", False)]
+        s, d = self.sim(script + Sp1llTest.stop_and_exit(self, 8000))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        k = next(i for i, x in enumerate(a) if x) // 2
+        s0 = k - k % BLOCK
+        A = self.decs[0]
+        def at(f, off):  # output frame f plays song frame f - s0 - off
+            return list(a[2 * f:2 * f + 2]) == mix(A, f - s0 - off)
+
+        jumps, off, f = [], 0, s0 + BLOCK
+        while f < s0 + 6 * 48000:  # every place the song position jumps
+            if at(f, off):
+                f += 1
+                continue
+            cand = [off + n * 1500 for n in (1, 2, 4, 8, 16, 32, 64)]  # a wrap: + its length
+            new = next((c for c in cand + list(range(-200000, 200001))
+                        if all(at(g, c) for g in range(f, f + 64))), None)
+            if new is None:  # a release's short fade: not one position
+                f += BLOCK
+                continue
+            jumps.append((f - s0, f - s0 - new, new - off))  # (output, song frame, size)
+            off = new
+        for t in presses:
+            p = (t - 1000) * 48  # about the press, output frames from the start
+            loop = [j for j in jumps if j[0] > p and j[2] > 0][0]  # the first wrap back
+            la = loop[1]
+            self.assertEqual(la % 6000, 0, (t, jumps))  # the loop start: a 1/16 point
+            self.assertTrue(abs(la - (p - (loop[0] - loop[1]) + loop[2])) < 9000, (t, jumps))
 
 if __name__ == "__main__":
     unittest.main()

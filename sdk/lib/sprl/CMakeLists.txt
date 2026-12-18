@@ -2,6 +2,7 @@
 zephyr_library()
 zephyr_library_sources(handoff.c tag.c)
 zephyr_library_sources_ifdef(CONFIG_SPRL_SAFETY safety.c)
+zephyr_library_sources_ifdef(CONFIG_SPRL_STORE store.c)
 
 # App tag (CONTRACTS §3a): linked right after the vectors, sealed after the link, so
 # zephyr.bin, zephyr.hex and zephyr.elf all carry the final image_size + crc32.

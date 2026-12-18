@@ -3,6 +3,8 @@
  *   oops  k_oops() -> the sim must exit 13 (FAULT)
  *   emmc  eMMC window checks as the installer sets it (CONTRACTS §4/§6):
  *         all pass -> sprl_exit() (exit 10), any fails -> k_oops() (exit 13)
+ *   store=save|load|empty  app store (CONTRACTS §11): save a pattern / load it back / find
+ *         nothing; ok -> sprl_exit() (exit 10), else k_oops() (exit 13)
  *   rr=X  sprl_reset_reason() == X (hex) -> exit 10, else k_oops() -> 13
  *   hang=T the main loop (channel 0, SPRL_WDT_APP_FEED) stops feeding at T
  *   wqblock / spin / noend: the system workqueue blocks / a cooperative thread spins /
@@ -18,6 +20,7 @@
 #include <cmdline.h>
 #include <sprl/emmc.h>
 #include <sprl/sprl.h>
+#include <sprl/store.h>
 
 #define LIB_START 7602176u                 /* SEC_COUNT 7,733,248 - 64 MiB */
 #define WIN_FIRST LIB_START                /* slot 0: lib_start */
@@ -37,6 +40,26 @@ static const char *arg(const char *a)
 		}
 	}
 	return NULL;
+}
+
+/* store=save|load|empty: the app store (sprl/store.h) as "sim-test", a 5000-byte pattern */
+static bool store_checks(const char *mode)
+{
+	static uint8_t b[5000], got[SPRL_STORE_MAX];
+
+	for (size_t i = 0; i < sizeof(b); i++) {
+		b[i] = (uint8_t)(i * 7u + 3u);
+	}
+	if (sprl_store_init("sim-test")) {
+		return false;
+	}
+	if (!strcmp(mode, "save")) {
+		return sprl_store_save(b, sizeof(b), INT64_MAX) == 0;
+	}
+	int n = sprl_store_load(got, sizeof(got));
+
+	return !strcmp(mode, "empty") ? n == 0
+				      : n == sizeof(b) && !memcmp(got, b, sizeof(b));
 }
 
 static bool emmc_checks(void)
@@ -99,6 +122,12 @@ int main(void)
 	}
 	if (arg("emmc")) {
 		if (!emmc_checks()) {
+			k_oops();
+		}
+		sprl_exit();
+	}
+	if (arg("store=")) {
+		if (!store_checks(arg("store="))) {
 			k_oops();
 		}
 		sprl_exit();

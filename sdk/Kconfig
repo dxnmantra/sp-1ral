@@ -141,6 +141,16 @@ config SPRL_EMMC_WRITE
 	  state/store blocks (CONTRACTS.md §9). Apps must not write the
 	  image library (CONTRACTS.md §4).
 
+config SPRL_STORE
+	bool "App store (sprl/store.h)"
+	select SPRL_EMMC
+	select SPRL_EMMC_WRITE
+	help
+	  One small record per app (up to 15,872 bytes) in a fixed 32 KiB
+	  eMMC window below the mod slots, picked by the app's name
+	  (CONTRACTS.md §11). sprl_store_init() sets the eMMC write window
+	  to that window, so the app can write nothing else.
+
 endif # SPRL_SAFETY
 
 module = SPRL

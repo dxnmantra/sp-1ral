@@ -234,6 +234,38 @@ class SimTest(unittest.TestCase):
                 self.assertEqual(blk(n), bytes(512), n)
             self.assertEqual(blk(WIN_FIRST + WIN_COUNT), b"")   # past the card
 
+    def test_app_store(self):
+        """The app store saves into its window only, and reads it back on the next start."""
+        s = self.sim(TESTAPP, ["-testargs", "store=empty"])
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        d = s.sim_dir
+        for mode in ("save", "load"):
+            r = Sim(TESTAPP, d, ["-testargs", "store=" + mode]).start(())
+            self.addCleanup(r.stop)
+            self.assertEqual(r.exit_code(), EXIT_EXIT, mode)
+        owner = zlib.crc32(b"sim-test".ljust(32, b"\0"))
+        win = LIB_START - 16 * 2048 + 64 + (owner % 31) * 64
+        with open(os.path.join(d, "emmc.img"), "rb") as f:   # every data extent: in the window
+            fd, pos, end = f.fileno(), 0, os.fstat(f.fileno()).st_size
+            extents = []
+            while pos < end:
+                try:
+                    pos = os.lseek(fd, pos, os.SEEK_DATA)
+                except OSError:
+                    break
+                hole = os.lseek(fd, pos, os.SEEK_HOLE)
+                extents.append((pos // 512, hole // 512))
+                pos = hole
+            self.assertTrue(extents)
+            for a, b in extents:
+                f.seek(a * 512)
+                data = f.read((b - a) * 512)
+                used = [a + i // 512 for i in range(0, len(data), 512)
+                        if data[i:i + 512] != bytes(512)]
+                self.assertTrue(all(win <= n < win + 64 for n in used), (win, used[:4]))
+            f.seek(win * 512)
+            self.assertEqual(f.read(8), b"SPRLAPP1")
+
     def test_keys(self):
         """Every bridge key, and T1+T4, decodes to its input code; play+T1 is refused."""
         script, at = [], 500

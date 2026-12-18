@@ -18,6 +18,7 @@ the handoff block and `sprl_exit()`.
 | `lib/sprl/tag.c`, `tag.ld` | CONTRACTS §3a app tag at image offset 0x100, linked into every `CONFIG_SPRL` build and sealed post-build by `tools/sprl_pack.py seal`. The launcher boots only tagged, sealed images. |
 | `include/sprl/handoff.h`, `lib/sprl/handoff.c` | CONTRACTS §2 handoff block at 0x2003FF00 + `sprl_exit()`. |
 | `include/sprl/sprl.h`, `lib/sprl/safety.c` | Safety kit. |
+| `include/sprl/store.h`, `lib/sprl/store.c` | CONTRACTS §11 app store (`CONFIG_SPRL_STORE`); host test in `lib/sprl/tests/`. |
 
 ## Using it
 
@@ -92,6 +93,12 @@ See `apps/template/` for a full app.
       outside the window (set once at init; none set = all refused) returns -EPERM. Only the
       installer sets it (window = the 64 library slots). Apps must not write the image
       library (CONTRACTS §4).
+    - `CONFIG_SPRL_STORE` (default n): app store, `sprl/store.h` (CONTRACTS §11). One
+      record of up to 15,872 bytes per app, in a fixed 32 KiB window picked by the app's
+      name: `sprl_store_init(name)`, `sprl_store_load(buf, max)`,
+      `sprl_store_save(buf, len, deadline)`. Sets the write window to that window, so the
+      app can write nothing else; blank, corrupt or another app's data reads as empty.
+      Host test: `sdk/lib/sprl/tests/run.sh`.
 - `sprl_exit()` always writes 0x5A (OPEN_MENU) to GPREGRET2, the primary handoff
   channel; the RAM block is best effort. GPREGRET itself is never written.
 - `sprl_wdt_feed()`: feeds channel 0 (with `CONFIG_SPRL_WDT_APP_FEED`), not the WDT itself.

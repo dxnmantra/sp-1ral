@@ -26,6 +26,7 @@ issues too; there is no template for them, use the bug form and say it is an ide
 ../.venv/bin/python -m unittest discover tools/tests
 bash launcher/tests/run.sh
 sh apps/installer/tests/run.sh
+sh sdk/lib/sprl/tests/run.sh         # app store (CONTRACTS §11)
 node tools/web/test/run.mjs          # needs cc and build/midi or build/template
 node tools/web/test/palette.mjs
 node tools/desktop/test/run.mjs

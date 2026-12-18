@@ -377,7 +377,8 @@ no valid §3a app tag for exactly `image_size`, the launcher's install rule; hea
 **Write guard** (`inst_write_ok`, every eMMC write goes through it): a write must lie wholly
 inside **one** of exactly two windows: the library `[lib_start, lib_start + 64 MiB)` (the 64
 slots, up to the card capacity) or the mod slots `[area + 2048, lib_start)` (the 15 mod slots).
-So never the engine's state and store blocks `[area, area + 16)` (nor the rest of area MiB 0),
+So never the engine's state and store blocks `[area, area + 16)` (nor the rest of area MiB 0,
+which holds the app store, §11),
 never below `area + 2048`, never past the card, never across the two windows; card > 128 MiB.
 Behind it, the driver refuses any write outside the window the installer sets once at init
 (`sprl_emmc_set_write_window`) to `[area + 2048, capacity)`: the two windows are adjacent, so
@@ -596,6 +597,8 @@ library (§4): `area = lib_start - 16 MiB` (block 7,569,408 with the SP-1 capaci
 |---|---|
 | `area` | engine state: magic `"SPRLENG1"`, u8 running slot, u8 faulted slot (0xFF = none), 2 pad, u32 running header crc32, u32 faulted header crc32, u32 crc32 of the 20 bytes before |
 | `area + 1 + i`, i = 0..14 | store of slot i: magic `"SPRLKV1\0"`, u32 crc32 of the entries, u32 owner = crc32 of the owning mod's 32-byte header name field, 15 × 32-byte entries (key[12] NUL-padded, u8 type 0 empty / 1 int32 / 2 string, u8 length, value[18]) |
+| `area + 16` .. `area + 63` | unused, nobody writes them |
+| `area + 64` .. `area + 2047` | app store: 31 windows of 64 blocks (§11) |
 | `area + (i + 1) × 2048`, i = 0..14 | slot i: one `.sprlmod` file from its first byte (1 MiB per slot; only the first 32 KiB are ever written) |
 
 The engine's eMMC write window is `[area, area + 16)`: state and store blocks only. Slots are
@@ -692,3 +695,36 @@ to match. `.gitattributes` keeps `mods/**` at LF line endings in every checkout,
 bytes and sha256 of a repo source do not depend on `core.autocrlf`. `https` sources are never
 fetched by the tools. The page renders text only (no HTML
 from the catalog), links only `https` sources and hides entries whose `kind` is not `"mod"`.
+
+## 11. App store (`sprl/store.h`, `CONFIG_SPRL_STORE`)
+
+One small record per `.sprl` app on the eMMC, in blocks of the §9 mod area's first MiB that
+nothing else uses. It is an extension: no earlier block, command or field changes.
+
+| Item | Value |
+|---|---|
+| region | `[area + 64, area + 2048)`, `area = lib_start - 16 MiB` (§9); SP-1: blocks 7,569,472 .. 7,571,455 |
+| windows | 31 × 64 blocks (32 KiB); window `w` at `area + 64 + w × 64` |
+| owner | crc32 of the app's name NUL-padded to 32 bytes (the §3 header's name field, as the app passes it) |
+| an app's window | `w = owner mod 31` |
+| copy `c` (0, 1) | blocks `[window + 32c, window + 32c + 32)`: block 0 = header, blocks 1..31 = data |
+| header (28 B, the rest of its block zeros) | magic `"SPRLAPP1"`, u32 owner, u32 seq, u32 data length (≤ 15,872), u32 crc32 of the data, u32 crc32 of the 24 bytes before |
+| card | > 128 MiB (as §6), else no store |
+
+- **Read**: a copy counts only if its magic, owner, length and header crc pass and its data
+  matches the data crc; of two, the higher seq (32-bit wrapping difference) wins. None: the
+  record is empty (blank card, corrupt data, another app's record).
+- **Write**: into the copy that does not hold the newest record, data first, **header last**,
+  seq + 1. A write cut short (power loss, the caller's deadline) leaves the previous record.
+- **Bounds**: `sprl_store_init()` sets the driver's write window (§6, `sprl_emmc_set_write_window`)
+  to the app's 64 blocks, once; the store also refuses any block outside them itself. So an app
+  using the store writes nothing else on the eMMC. `sdk/lib/sprl/tests` checks every write
+  against an independent model of the window, at its edges and with the largest record, and the
+  window against the engine blocks, the mod slots and the library for every owner.
+- **Sharing**: apps whose owners land in the same window share it: each reads the other's
+  record as empty, and a save replaces it.
+- **Nobody else writes it**: the installer's guard and driver window (§6) refuse every block of
+  it; the engine's window is `[area, area + 16)` (§9). No host command reads or writes it.
+- **Sim** (§7): on `emmc.img` like any eMMC access.
+- **Time**: a save takes one block write per 512 data bytes + 1 (`SPRL_EMMC_WRITE_BLOCK_MAX_MS`
+  each at worst, §6); `sprl_store_save()` starts no block after the caller's deadline.

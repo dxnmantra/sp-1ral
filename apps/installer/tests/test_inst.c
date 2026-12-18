@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sprl/emmc.h>
+#include <sprl/store.h>
 #include "inst.h"
 
 static int fails, checks;
@@ -276,6 +277,19 @@ static void test_guard(void)
 	CHECK(!inst_write_ok(CAP, AREA, 1));            /* engine state block */
 	CHECK(!inst_write_ok(CAP, AREA + 1, 15));       /* the 15 store blocks */
 	CHECK(!inst_write_ok(CAP, AREA - 1, 1));        /* below the area: albums */
+
+	/* The app store (sprl/store.h, CONTRACTS §11): every block of its 31 windows is refused
+	 * by the guard and by the installer's driver window [mod slot 0, end of card).
+	 */
+	for (uint32_t o = 0; o < SPRL_STORE_WINDOWS; o++) {
+		uint32_t w = sprl_store_window(CAP, o);
+
+		CHECK(w >= AREA + 16 && w + SPRL_STORE_BLOCKS <= mlo);
+		for (uint32_t b = 0; b < SPRL_STORE_BLOCKS; b++) {
+			CHECK(!inst_write_ok(CAP, w + b, 1));
+			CHECK(!sprl_emmc_window_ok(mlo, hi - mlo, w + b, 1));
+		}
+	}
 
 	/* Every single block from well below the area to past the card: writable iff it is
 	 * in a mod slot or the library (an independent model, not inst.c's arithmetic).

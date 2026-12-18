@@ -59,6 +59,8 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 		uint32_t start = le32(st), len = le32(st + 4);
 
 		s->stem[i].role = st[8];
+		memcpy(s->stem[i].chain, h + 200 + 48 * i, 48);
+		memcpy(s->stem[i].macro, h + 392 + 25 * i, 25);
 		if (len == 0) {
 			continue; /* no stem: the slot stays silent */
 		}

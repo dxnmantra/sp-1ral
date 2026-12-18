@@ -5,12 +5,15 @@
  * window, cut latency in blocks, the vol pair window, stop / exit gate, admission, the beat
  * clock (tempo ratio, lead change glide), switches landing on the bar sample-exact, take all
  * in roll order, the roll pausing and resuming, mix-in entry pickup by crossing, swap park /
- * resume, 8 voices crossfading, nudge, brake and backspin, random fader traces and
- * bit-identical determinism.
+ * resume, 8 voices crossfading, nudge, brake and backspin, random fader traces,
+ * bit-identical determinism; effects: the macro bottom zone bit-identical to dry, the role
+ * default macros, the macro layer glide, admission (fits / refused + nack, dearer filter
+ * modes), the CPU guard, the tape stop curve, beat repeat / stutter, role sweeps on sines.
  * Run: apps/sp-1ll/engine/tests/run.sh
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +41,7 @@ static int fails, checks;
 static uint8_t img[NSONG * SLEN * 512];
 static int16_t ref[NSONG][4][SBLK * ENG_FPB * 2]; /* decoded stems */
 static struct eng_item items[NSONG];
+static bool sine_mode; /* make_song: stem n a sine at 220 x (n + 1) Hz (the effect sweeps) */
 
 static void le32(uint8_t *p, uint32_t v)
 {
@@ -78,9 +82,9 @@ static void make_song(int i, uint32_t bpm, uint8_t roll)
 				x ^= x << 13;
 				x ^= x >> 17;
 				x ^= x << 5;
-				int s = t < FRAMES ? ((t * (40 + 17 * n + 7 * i)) % 4000 - 2000) * 4 +
-							     (int)(x >> 24) - 128
-						   : 0;
+				int s = t >= FRAMES ? 0
+					: sine_mode ? (int)(8000.0 * sin(6.283185307179586 * 220.0 * (n + 1) * t / ENG_RATE))
+						    : ((t * (40 + 17 * n + 7 * i)) % 4000 - 2000) * 4 + (int)(x >> 24) - 128;
 
 				pcm[2 * f] = (int16_t)s;
 				pcm[2 * f + 1] = (int16_t)(-s / 2);
@@ -1272,6 +1276,393 @@ static void test_determinism_mix(void)
 }
 
 /* Host CPU per block: 8 voices (4 slots parked mid-crossfade). */
+/* ---- phase 4: effects, flavor macros ---- */
+
+static uint32_t hash_out(uint32_t h)
+{
+	for (int i = 0; i < ENG_BLOCK * 2; i++) {
+		h = (h ^ (uint16_t)out[i]) * 16777619u;
+	}
+	return h;
+}
+
+static bool near(float a, float b)
+{
+	return fabsf(a - b) < 2e-3f;
+}
+
+/* Function held, fader n to v; waits out the layer glide. */
+static void macro_to(int n, int v)
+{
+	fader(n, v);
+	run(100);
+}
+
+/* A macro in its bottom zone is the dry slot, bit for bit; after an excursion and back, too. */
+static void test_fx_bottom(void)
+{
+	uint32_t ha = 2166136261u, hb = ha, hx = ha, hd = ha;
+
+	setup(0, 65536);
+	play_from_start();
+	for (int b = 0; b < 600; b++) {
+		step();
+		ha = b >= 400 ? hash_out(ha) : ha;
+		hd = b >= 100 && b < 250 ? hash_out(hd) : hd;
+	}
+	setup(0, 65536);
+	play_from_start();
+	run(49);
+	key(ENG_FN, true);
+	step();
+	fader(0, 10); /* past the deadband, still the bottom zone (< 2 %) */
+	run(50);
+	CHECK(E.slot[0].mac.v > 0.0f && E.slot[0].mac.v < 0.02f && E.fx[ENG_FX_F1].tgt < 0);
+	fader(0, 600);
+	for (int b = 100; b < 600; b++) {
+		if (b == 250) {
+			CHECK(E.fx[ENG_FX_F1].tgt == 0 && E.fx[ENG_FX_COLOR].tgt == 0 && E.fxs == 1);
+			fader(0, 0);
+		}
+		if (b == 300) {
+			key(ENG_FN, false);
+		}
+		step();
+		hb = b >= 400 ? hash_out(hb) : hb;
+		hx = b >= 100 && b < 250 ? hash_out(hx) : hx;
+	}
+	CHECK(E.fx[ENG_FX_F1].tgt < 0 && E.fx[ENG_FX_COLOR].tgt < 0 && E.fxs == 0);
+	CHECK(ha == hb); /* back at the bottom: bit-identical */
+	CHECK(hx != hd); /* and the excursion did something */
+	printf("  fx: macro bottom zone bit-identical to dry (before, during, after)\n");
+}
+
+/* Each role's default macro at half travel: the targets' values. */
+static void test_fx_roles(void)
+{
+	float mv = 512.0f / 1023.0f;
+
+	for (int n = 0; n < 4; n++) {
+		setup(0, 65536);
+		play_from_start();
+		run(50);
+		key(ENG_FN, true);
+		step();
+		macro_to(n, 512);
+		const struct eng_slot *s = &E.slot[n];
+
+		CHECK(s->mac.v == mv && s->nmt == (n == 2 || n == 3 ? 4 : 4));
+		switch (n) {
+		case 0: /* drums: DJ low-pass, resonance, drive (sq), beat repeat at the top */
+			CHECK(near(s->dj, ((128.0f + (41.0f - 128.0f) * (mv / (179.0f / 255.0f))) - 128.0f) / 128.0f));
+			CHECK(near(E.fx[ENG_FX_F1].k[1], (38.0f + 77.0f * (mv - 0.4f) / 0.4f) / 255.0f));
+			float t = (mv - 64.0f / 255.0f) / (191.0f / 255.0f);
+
+			CHECK(E.fx[ENG_FX_COLOR].tgt == 0 && near(E.fx[ENG_FX_COLOR].k[0], 165.0f * t * t / 255.0f));
+			CHECK(E.brp.slot < 0 && !s->mbr);
+			break;
+		case 1: /* bass: DJ low-pass, drive, wow (not yet), send (not yet) */
+			CHECK(near(s->dj, ((128.0f + (31.0f - 128.0f) * (mv / 0.8f)) - 128.0f) / 128.0f));
+			CHECK(near(E.fx[ENG_FX_COLOR].k[0], 128.0f * mv / 255.0f) && E.fx[ENG_FX_COLOR].k[1] == 0.0f);
+			CHECK(s->send == 0.0f);
+			break;
+		case 2: /* other: blend, send (sq) to the spring on the bus */
+			CHECK(near(s->blend, 230.0f * (mv / (179.0f / 255.0f)) * (mv / (179.0f / 255.0f)) / 255.0f));
+			t = (mv - 77.0f / 255.0f) / (178.0f / 255.0f);
+			CHECK(near(s->send, 153.0f * t * t / 255.0f));
+			CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
+			break;
+		default: /* vocals: blend, send, high-pass not yet; springs back at release */
+			CHECK(s->springs);
+			t = (mv - 51.0f / 255.0f) / (204.0f / 255.0f);
+			CHECK(near(s->send, 204.0f * t * t / 255.0f) && s->dj == 0.0f);
+			CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
+			key(ENG_FN, false);
+			run(30); /* 50 ms glide to 0, then the 20 ms fade */
+			CHECK(s->mac.v == 0.0f && s->send == 0.0f && !s->mout);
+			break;
+		}
+		if (n < 3) { /* stays: keeps its value after Function */
+			key(ENG_FN, false);
+			run(30);
+			CHECK(s->mac.v == mv && s->mout);
+		}
+	}
+	printf("  fx: role default macros map their targets (4 roles)\n");
+}
+
+/* Function entry: the macro holds until its fader moves, then glides onto a 1/16 point. */
+static void test_fx_macro_glide(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	run(100);
+	key(ENG_FN, true);
+	step();
+	CHECK(E.slot[1].mwait);
+	fader(1, 1022); /* inside the deadband */
+	run(2);
+	CHECK(E.slot[1].mwait && E.slot[1].mac.v == 0.0f);
+	fader(1, 700);
+	uint64_t t0 = E.T;
+	int64_t m0 = E.M;
+
+	step();
+	int64_t m1 = m0 + (int64_t)(E.slot[1].mglide_end - t0);
+
+	CHECK(!E.slot[1].mwait && E.slot[1].mglide);
+	CHECK(m1 - m0 >= 1440 && m1 - m0 < 1440 + 6000 && m1 % 6000 == 0);
+	while (E.T + ENG_BLOCK <= E.slot[1].mglide_end) {
+		step();
+	}
+	step();
+	run(1);
+	CHECK(E.slot[1].mac.v == 700.0f / 1023.0f);
+	key(ENG_FN, false);
+	run(2);
+	fader(1, 100); /* the volume layer again: the macro stays */
+	run(100);
+	CHECK(E.slot[1].mac.v == 700.0f / 1023.0f);
+	printf("  fx: macro layer glide lands on 1/16\n");
+}
+
+/* 8 voices (budget 340): the effects that fit, the last latch refused with a nack. */
+static void eight_voices(void)
+{
+	setup(0, 65536);
+	play_from_start();
+	cue_next(1);
+	key(ENG_FWD, true);
+	step();
+	faders(0, 0, 0, 0);
+	step();
+	faders(512, 512, 512, 512);
+	run(300);
+	key(ENG_FWD, false);
+	step();
+}
+
+static void test_fx_admission(void)
+{
+	int rows = 0;
+
+	eight_voices();
+	CHECK(voices_used() == 8 && eng_fx_budget(&E) == 340);
+	/* spring on the send bus + tape + duck + DJ filters: 244 + 25 each */
+	CHECK(eng_fx_latch(&E, ENG_FX_SPRING, ENG_TGT_SEND));
+	CHECK(eng_fx_latch(&E, ENG_FX_COLOR, ENG_TGT_MASTER));
+	CHECK(eng_fx_latch(&E, ENG_FX_DUCK, ENG_TGT_MASTER));
+	CHECK(eng_fx_cycles(&E) == 244);
+	CHECK(eng_fx_latch(&E, ENG_FX_F1, 0) && eng_fx_latch(&E, ENG_FX_F2, 1));
+	CHECK(eng_fx_latch(&E, ENG_FX_F3, 2) && eng_fx_cycles(&E) == 319); /* fits */
+	uint32_t nk = E.nacks;
+
+	CHECK(!eng_fx_latch(&E, ENG_FX_F4, 3) && E.nacks == nk + 1); /* 344: refused */
+	CHECK(E.fx[ENG_FX_F4].tgt < 0);
+	rows += 2;
+	CHECK(eng_fx_latch(&E, ENG_FX_DUCK, -1));
+	run(12); /* faded out: bypassed */
+	CHECK(E.fx[ENG_FX_DUCK].tgt < 0 && eng_fx_latch(&E, ENG_FX_F4, 3)); /* 328 */
+	/* dearer modes: 3 scoops fit (340), the 4th is refused and keeps its mode */
+	CHECK(eng_fx_knob(&E, ENG_FX_F1, 4, FX_SCOOP) && eng_fx_knob(&E, ENG_FX_F2, 4, FX_SCOOP));
+	CHECK(eng_fx_knob(&E, ENG_FX_F3, 4, FX_SCOOP) && eng_fx_cycles(&E) == 340);
+	nk = E.nacks;
+	CHECK(!eng_fx_knob(&E, ENG_FX_F4, 4, FX_SCOOP) && E.nacks == nk + 1);
+	CHECK(E.fx[ENG_FX_F4].k[4] == 0.0f);
+	rows += 2;
+	/* a busy instance never moves; the beat repeat over budget is refused */
+	CHECK(!eng_fx_latch(&E, ENG_FX_COLOR, 0));
+	CHECK(!eng_fx_latch(&E, ENG_FX_BREP, 0));
+	rows += 2;
+	/* 4 voices (700): every Phase 4 instance at once (434) */
+	setup(0, 65536);
+	play_from_start();
+	run(50);
+	CHECK(eng_fx_budget(&E) == 700);
+	for (int id = 0; id < ENG_FX_N; id++) {
+		int tgt = id < ENG_FX_FM ? id : id == ENG_FX_SPRING ? ENG_TGT_SEND
+					     : id == ENG_FX_BREP ? 0 : ENG_TGT_MASTER;
+
+		CHECK(eng_fx_latch(&E, id, tgt));
+	}
+	CHECK(eng_fx_cycles(&E) == 10 + 8 + 5 * 25 + 70 + 140 + 45 + 16 + 20);
+	rows++;
+	run(200);
+	CHECK(E.underruns == 0);
+	/* the CPU guard: the newest effect fades out */
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(12);
+	CHECK(E.cpu_fades == 1 && E.fx[ENG_FX_BREP].tgt < 0 && E.fx[ENG_FX_DUCK].tgt >= 0);
+	printf("  fx: admission, %d rows (fits / refused + nack), cpu guard\n", rows);
+}
+
+/* The tape stop curve: (1 - t / T)^1.8 over a beat (the default knobs). */
+static void test_fx_tape(void)
+{
+	double worst = 0.0;
+
+	setup(1, 65536);
+	play_from_start();
+	run(500);
+	key(ENG_FN, true);
+	step();
+	key(ENG_RWD, true);
+	step();
+	CHECK(E.tape_T == 24000);
+	for (int b = 0; b < 300 && E.tape_v > 0.0f; b++) {
+		double f = (double)(E.tape_t - ENG_BLOCK) / E.tape_T, /* tape_v: this block's start */ want = pow(1.0 - (f > 1.0 ? 1.0 : f), 1.8);
+
+		worst = fabs(E.tape_v - want) > worst ? fabs(E.tape_v - want) : worst;
+		step();
+	}
+	CHECK(worst < 1e-3 && E.tape_v == 0.0f);
+	key(ENG_RWD, false);
+	run(300);
+	key(ENG_FN, false);
+	run(10);
+	printf("  fx: tape stop follows (1 - t/T)^1.8 over a beat (worst %.1g)\n", worst);
+}
+
+/* Beat repeat from the drums macro's top zone; stutter; retrigger; release rejoins. */
+static void test_fx_brep(void)
+{
+	setup(0, 65536);
+	play_from_start();
+	run(200);
+	key(ENG_FN, true);
+	step();
+	fader(0, 900); /* past the deadband */
+	step();
+	macro_to(0, 1023);
+	CHECK(E.brp.slot == 0 && E.voice[E.slot[0].va].br);
+	CHECK(E.brp.lz - E.brp.la == 1500); /* 1/16 beat at 120 BPM (step4 at the top) */
+	CHECK(E.brp.la % 1500 == 0);        /* started on the grid */
+	run(100);
+	CHECK(E.brp.n >= 5 && E.brp.g == 1.0f); /* the decay knob defaults to 0 */
+	eng_fx_knob(&E, ENG_FX_BREP, 1, 128);
+	run(20);
+	CHECK(E.brp.g < 1.0f);
+	fader(0, 0);
+	run(100);
+	CHECK(E.brp.slot < 0 && !E.voice[E.slot[0].va].br);
+	CHECK(E.voice[E.slot[0].va].ipos == E.tl[0].S); /* rejoined its timeline */
+	key(ENG_FN, false);
+	run(20);
+	/* stutter: half length, 2 repeats, then rejoins */
+	CHECK(eng_fx_latch(&E, ENG_FX_BREP, 1));
+	run(12);
+	CHECK(eng_fx_fire(&E, ENG_ACT_STUTTER, 1) && E.brp.half && E.brp.max == 2);
+	run(400);
+	CHECK(E.brp.slot < 0 && E.voice[E.slot[1].va].ipos == E.tl[0].S);
+	CHECK(!eng_fx_fire(&E, ENG_ACT_STUTTER, 2)); /* not latched there */
+	CHECK(!eng_fx_fire(&E, ENG_ACT_KNOCK, 0));   /* no spring */
+	CHECK(eng_fx_latch(&E, ENG_FX_SPRING, ENG_TGT_MASTER) && eng_fx_fire(&E, ENG_ACT_KNOCK, 0));
+	run(50);
+	CHECK(E.underruns == 0 && P.bad == 0);
+	printf("  fx: beat repeat on the grid, decays, releases, stutter rejoins\n");
+}
+
+/* Each role's default macro swept bottom -> top on sines: no level jump > 1 dB at the bottom
+ * zone's edge, no step beyond what the held settings themselves make.
+ */
+static void test_fx_sweeps(void)
+{
+	sine_mode = true;
+	make_songs();
+	for (int n = 0; n < 4; n++) {
+		setup(0, 65536);
+		faders(n == 0 ? 1023 : 0, n == 1 ? 1023 : 0, n == 2 ? 1023 : 0, n == 3 ? 1023 : 0);
+		run(300);
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		run(50);
+		key(ENG_FN, true);
+		step();
+		fader(n, 0);
+		run(50);
+		double edge_before = 0.0, edge_after = 0.0, dmax_static = 0.0, dmax_move = 0.0;
+		int edge = -1, prev = out[2 * (ENG_BLOCK - 1)];
+		bool was = false;
+
+		for (int p = 0; p <= 1023; p += 8) {
+			fader(n, p);
+			for (int b = 0; b < 12; b++) {
+				double e = 0.0, dm = 0.0;
+
+				step();
+				for (int i = 0; i < ENG_BLOCK; i++) {
+					int d = out[2 * i] - prev;
+
+					prev = out[2 * i];
+					dm = abs(d) > dm ? abs(d) : dm;
+					e += (double)out[2 * i] * out[2 * i];
+				}
+				if (b < 6) {
+					dmax_move = dm > dmax_move ? dm : dmax_move;
+				} else {
+					dmax_static = dm > dmax_static ? dm : dmax_static;
+				}
+				if (!was && E.slot[n].mout) { /* the edge: 6 blocks before vs 6 after */
+					edge = p;
+				}
+				if (edge < 0 && b >= 6) {
+					edge_before = e;
+				} else if (edge == p && b >= 6 && edge_after == 0.0) {
+					edge_after = e;
+				}
+				was = E.slot[n].mout;
+			}
+		}
+		double jump = 10.0 * log10(edge_after / edge_before);
+
+		printf("  fx sweep role %d: bottom edge %+.2f dB, step %.0f moving / %.0f held\n", n,
+		       jump, dmax_move, dmax_static);
+		CHECK(edge > 0 && fabs(jump) <= 1.0);
+		CHECK(dmax_move <= 1.5 * dmax_static + 50.0);
+		key(ENG_FN, false);
+		run(10);
+		CHECK(E.underruns == 0);
+	}
+	sine_mode = false;
+	make_songs();
+}
+
+/* Effects on, a scripted Function + fader session: the same samples every run (and at -O3). */
+static uint32_t script_fx(void)
+{
+	uint32_t h = 2166136261u;
+
+	setup(1, 65536);
+	play_from_start();
+	key(ENG_FN, true);
+	for (int b = 0; b < 3000; b++) {
+		if (b % 53 == 0) {
+			fader((b / 53) % 4, (b * 61) % 1024);
+		}
+		if (b == 1500) {
+			eng_fx_latch(&E, ENG_FX_WAH, ENG_TGT_MASTER);
+			eng_fx_latch(&E, ENG_FX_DUCK, ENG_TGT_MASTER);
+			eng_fx_knob(&E, ENG_FX_DUCK, 2, 0);
+		}
+		if (b == 2000) {
+			eng_fx_fire(&E, ENG_ACT_CRASH, 0);
+		}
+		step();
+		h = hash_out(h);
+	}
+	key(ENG_FN, false);
+	return h;
+}
+
+static void test_determinism_fx(void)
+{
+	uint32_t a = script_fx(), b = script_fx();
+
+	CHECK(a == b);
+	printf("  determinism (effects): %08x\n", a);
+}
+
 static void bench(void)
 {
 	setup(0, 65536);
@@ -1319,6 +1710,14 @@ int main(void)
 	test_random_loops();
 	test_fader_traces();
 	test_determinism_mix();
+	test_fx_bottom();
+	test_fx_roles();
+	test_fx_macro_glide();
+	test_fx_admission();
+	test_fx_tape();
+	test_fx_brep();
+	test_fx_sweeps();
+	test_determinism_fx();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

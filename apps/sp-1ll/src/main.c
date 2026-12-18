@@ -372,6 +372,13 @@ static void render(int16_t *out)
 
 	sp1ll_diag.peak_cycles = MAX(sp1ll_diag.peak_cycles, cyc);
 	sp1ll_diag.over_budget += cyc > 64000000u / ENG_RATE * ENG_BLOCK;
+	/* the CPU guard: a block over 90 % fades the newest effect (one per 20 ms fade) */
+	static uint32_t guard_at;
+
+	if (cyc > 64000000u / ENG_RATE * ENG_BLOCK / 10 * 9 && sp1ll_diag.blocks - guard_at > 10) {
+		guard_at = sp1ll_diag.blocks;
+		post_in((struct eng_ev){.type = ENG_EV_CPU});
+	}
 #endif
 	sp1ll_diag.blocks++;
 	sprl_wdt_channel_feed(ch_audio);

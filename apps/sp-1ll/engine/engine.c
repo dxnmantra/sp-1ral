@@ -7,10 +7,12 @@
  * backspin, the master loop (length, loop roll), snap, the home map + held layers (keys in,
  * the vol pair window, cuts / cut sets / 3-key solo, Track setup reverse / half speed,
  * Function + Play hold stop, Function-alone power-off), absolute faders with the layer-switch
- * glide, master volume, soft limiter and the LEDs.
+ * glide, master volume, soft limiter and the LEDs; the effects' instances, admission and
+ * routing, the flavor macros (role defaults, engage / bypass at the bottom zone, stays /
+ * springs) and the beat repeat (a slot's voice looping a window from a grid point).
  *
  * Determinism: inputs are events applied at a block start; time is the block index and the
- * frame counters derived from it; no clock, no RNG yet, no libm. Positions and the grid are
+ * frame counters derived from it; no clock, the effects' RNGs seeded per instance, no libm. Positions and the grid are
  * fixed point (Q32.32), audio is float with the same op order everywhere.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -19,7 +21,7 @@
 #include "engine.h"
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
-enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH };
+enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP };
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
 enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
@@ -40,6 +42,7 @@ enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
 #define HINT_AT        8             /* jump prefetch ranks like a block 8 ahead */
 #define HDR_SLACK      (12 * ENG_FPB) /* a header read waits until every ring is this full */
 #define DEADBAND       2             /* of 1024 */
+#define MAC_BOTTOM     0.02f         /* flavor macro bottom zone: exactly dry */
 #define NOMINAL_BEAT   24000         /* frames: loop / crossfade unit without a tempo */
 #define MVOL_STEPS     16
 #define BLK_PER_S_Q16  (95u * 65536u + 3277u) /* 48000 / 505 blocks/s at 1.0x, Q16 */
@@ -55,6 +58,10 @@ enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
 #define ROCKER      ((1u << ENG_RWD) | (1u << ENG_FWD))
 #define FREEZE_KEYS (TRACKS | (1u << ENG_PLAY) | VOLS) /* rail sag: faders hold */
 #define CTX_KEYS    (TRACKS | (1u << ENG_PLAY) | ROCKER | (1u << ENG_FN))
+
+static void br_wrap(struct eng *e, struct eng_voice *v);
+static void br_clear(struct eng *e);
+static void cpu_guard(struct eng *e);
 
 /* ---- queues (one producer each) ---- */
 
@@ -134,19 +141,6 @@ static float eqp(float x)
 	float t = x * 1.5707964f, t2 = t * t;
 
 	return t * (1.0f - t2 / 6.0f * (1.0f - t2 / 20.0f * (1.0f - t2 / 42.0f)));
-}
-
-/* x^1.8 on 0..1 (the tape stop curve), table + linear. */
-static float pow18(float x)
-{
-	static const float tab[17] = {
-		0.000000f, 0.006801f, 0.023683f, 0.049136f, 0.082469f, 0.123234f,
-		0.171102f, 0.225819f, 0.287175f, 0.354994f, 0.429125f, 0.509437f,
-		0.595813f, 0.688148f, 0.786347f, 0.890324f, 1.000000f};
-	float p = clampf(x, 0.0f, 1.0f) * 16.0f;
-	int i = (int)p;
-
-	return i >= 16 ? 1.0f : tab[i] + (tab[i + 1] - tab[i]) * (p - (float)i);
 }
 
 static int popcount4(unsigned m)
@@ -510,7 +504,7 @@ static bool aligned(const struct eng *e, int n)
 {
 	const struct eng_voice *v = &e->voice[n];
 
-	return !e->slot[v->slot].rev && !e->slot[v->slot].half && !v->det;
+	return !e->slot[v->slot].rev && !e->slot[v->slot].half && !v->det && !v->br;
 }
 
 /* Song frames per output frame of a timeline in this block (with a nudge ramp). */
@@ -521,7 +515,7 @@ static uint64_t tl_inc(const struct eng *e, const struct eng_tl *t)
 	return !e->nudge_left ? inc : e->nudge_dir > 0 ? inc + (inc >> 2) : inc - (inc >> 2);
 }
 
-static uint64_t voice_inc(const struct eng *e, int n)
+static uint64_t voice_inc0(const struct eng *e, int n)
 {
 	const struct eng_voice *v = &e->voice[n];
 	const struct eng_tl *t = &e->tl[v->tl];
@@ -538,6 +532,15 @@ static uint64_t voice_inc(const struct eng *e, int n)
 		return !e->nudge_left ? inc : e->nudge_dir > 0 ? inc + (inc >> 2) : inc - (inc >> 2);
 	}
 	return tl_inc(e, t);
+}
+
+/* x the beat repeat's pitch step while it loops */
+static uint64_t voice_inc(const struct eng *e, int n)
+{
+	uint64_t inc = voice_inc0(e, n);
+
+	return e->voice[n].br && e->brp.sp != 1.0f ? (inc >> 16) * (uint64_t)(e->brp.sp * 65536.0f)
+						     : inc;
 }
 
 static int cache_slot(const struct eng_voice *v, int32_t b)
@@ -632,6 +635,10 @@ static void advance(struct eng *e, int n, uint64_t inc)
 	v->frac = (uint32_t)acc;
 	while (steps--) {
 		v->ipos += v->dir;
+		if (v->br && v->ipos >= e->brp.lz) {
+			br_wrap(e, v);
+			continue;
+		}
 		if (e->loop_on && t->lp && aligned(e, n) && v->ipos >= t->lz) {
 			(void)reprime(e, v, v->ipos - (t->lz - t->la), v->frac);
 			continue;
@@ -663,7 +670,8 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 {
 	const struct eng_voice *v = &e->voice[n];
 	const struct eng_tl *t = &e->tl[v->tl];
-	bool lp = e->loop_on && t->lp && aligned(e, n);
+	bool lp = (e->loop_on && t->lp && aligned(e, n)) || v->br;
+	int64_t la = v->br ? e->brp.la : t->la, lz = v->br ? e->brp.lz : t->lz;
 	int64_t f = v->ipos - v->dir; /* h[0] */
 	int cnt = 0;
 
@@ -690,8 +698,8 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 		}
 		if (v->dir > 0) {
 			f = ((int64_t)b + 1) * ENG_FPB;
-			if (lp && f >= t->lz) {
-				f = t->la;
+			if (lp && f >= lz) {
+				f = la;
 			}
 		} else {
 			f = (int64_t)b * ENG_FPB - 1;
@@ -733,7 +741,9 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	int64_t base;
 	int dir = 1, cnt = 0;
 
-	if (v->det && (e->tape == TAPE_START || e->tape == TAPE_LAND)) {
+	if (v->br) {
+		base = e->tl[v->tl].S; /* a beat repeat rejoins its timeline */
+	} else if (v->det && (e->tape == TAPE_START || e->tape == TAPE_LAND)) {
 		if (s->rev || s->half) {
 			return 0;
 		}
@@ -976,7 +986,7 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 	v->ipos = e->tl[j].S;
 	v->frac = 0;
 	v->under = v->fill = true; /* silent until its ring is full */
-	v->hold = v->det = false;
+	v->hold = v->det = v->br = false;
 	v->uf = v->ufd = 0.0f;
 	return n;
 }
@@ -985,6 +995,9 @@ static void voice_free(struct eng *e, int n)
 {
 	if (n < 0) {
 		return;
+	}
+	if (e->brp.v == n) {
+		br_clear(e);
 	}
 	e->voice[n].tl = -1;
 	e->voice[n].blocks = 0;
@@ -1410,6 +1423,12 @@ static void cue_step(struct eng *e, int d)
 
 /* ---- brake, backspin, nudge ---- */
 
+/* Tape stop / start time, frames: a beat x 2^(knob / 64 - 1), 1/2 beat .. ~8 beats. */
+static uint32_t tape_time(const struct eng *e, uint8_t k)
+{
+	return (uint32_t)((float)beat_frames(e) * fx_exp2((float)k / 64.0f - 1.0f));
+}
+
 static void tape_on(struct eng *e, bool spin)
 {
 	if (!e->playing) {
@@ -1417,8 +1436,9 @@ static void tape_on(struct eng *e, bool spin)
 	}
 	e->tape = spin ? TAPE_SPIN : TAPE_BRAKE;
 	e->tape_t = 0;
-	e->tape_T = spin ? SPIN_RAMP : beat_frames(e);
+	e->tape_T = spin ? SPIN_RAMP : tape_time(e, e->tape_k[0]);
 	e->tape_v0 = e->tape_v;
+	br_clear(e);
 	for (int n = 0; n < ENG_VOICES; n++) {
 		if (e->voice[n].tl >= 0 && !e->voice[n].hold) {
 			e->voice[n].det = true;
@@ -1429,9 +1449,9 @@ static void tape_on(struct eng *e, bool spin)
 static void tape_off(struct eng *e)
 {
 	if (e->tape == TAPE_BRAKE) {
-		e->tape = TAPE_START; /* tape start: the mirror ramp over half a beat */
+		e->tape = TAPE_START; /* tape start: the mirror ramp (default half a beat) */
 		e->tape_t = 0;
-		e->tape_T = beat_frames(e) / 2;
+		e->tape_T = tape_time(e, e->tape_k[1]);
 		e->tape_v0 = e->tape_v;
 	} else if (e->tape == TAPE_SPIN) {
 		e->tape = TAPE_LAND; /* lands on the next beat */
@@ -1472,15 +1492,16 @@ static void tape_step(struct eng *e)
 	if (e->tape == TAPE_OFF) {
 		return;
 	}
-	float f = (float)e->tape_t / (float)(e->tape_T ? e->tape_T : 1);
+	float f = clampf((float)e->tape_t / (float)(e->tape_T ? e->tape_T : 1), 0.0f, 1.0f);
+	float c = 1.0f + 2.0f * (float)e->tape_k[2] / 255.0f; /* curve exponent 1 .. 3 */
 	bool land = false, fade = false;
 
 	switch (e->tape) {
-	case TAPE_BRAKE:
-		e->tape_v = e->tape_v0 * pow18(1.0f - f);
+	case TAPE_BRAKE: /* r(t) = r0 (1 - t / T)^c */
+		e->tape_v = e->tape_v0 * fx_pow(1.0f - f, c);
 		break;
 	case TAPE_START:
-		e->tape_v = e->tape_v0 + (1.0f - e->tape_v0) * pow18(f);
+		e->tape_v = e->tape_v0 + (1.0f - e->tape_v0) * fx_pow(f, c);
 		land = e->tape_t >= e->tape_T;
 		fade = e->tape_t + ENG_BLOCK >= e->tape_T;
 		break;
@@ -1522,6 +1543,151 @@ static void nudge(struct eng *e, int dir)
 	e->nudge_left = NUDGE_BLOCKS;
 	e->nudge_dir = (int8_t)dir;
 	e->g0_q -= (int64_t)dir * ((int64_t)NUDGE_FRAMES << 32); /* the grid moves with the songs */
+}
+
+/* ---- beat repeat: a slot's voice loops a window from a grid point ---- */
+
+#define BR_EDGE 48.0f /* song frames faded at each wrap (1 ms) */
+
+static void br_clear(struct eng *e)
+{
+	if (e->brp.v >= 0) {
+		e->voice[e->brp.v].br = false;
+	}
+	e->brp.slot = e->brp.v = -1;
+	e->brp.stop = e->brp.retrig = false;
+}
+
+/* The voice goes back to its timeline (fading in, as after a brake). */
+static void br_rejoin(struct eng *e)
+{
+	struct eng_voice *v = &e->voice[e->brp.v];
+
+	v->br = false;
+	if (v->tl >= 0 && !v->det && !v->hold) {
+		v->under = true;
+		v->uf = 0.0f;
+		if (!reprime(e, v, e->tl[v->tl].S, e->tl[v->tl].sfrac)) {
+			v->fill = true;
+		}
+	}
+	br_clear(e);
+}
+
+/* Length knob: a beat x 2^ex, 1/32 .. 1/2 beat; repeats knob: 1 .. 16, the top = until
+ * released.
+ */
+static int br_ex(float k)
+{
+	int x = (int)(4.0f * k + 0.5f) - 5;
+
+	return x < -5 ? -5 : x > -1 ? -1 : x;
+}
+
+static uint8_t br_max(float k)
+{
+	return k >= 0.999f ? 0 : (uint8_t)(1 + (int)(k * 15.0f));
+}
+
+/* Start on slot n where its voice is now (continuous: no fade on the first pass). */
+static bool br_start(struct eng *e, int n, int ex, uint8_t max, bool half)
+{
+	const struct eng_slot *s = &e->slot[n];
+
+	if (!e->playing || s->va < 0 || s->vb >= 0 || e->brp.slot >= 0) {
+		return false;
+	}
+	struct eng_voice *v = &e->voice[s->va];
+	const struct eng_tl *t = &e->tl[v->tl];
+	int64_t len = loop_len(e, t, ex - half);
+
+	if (v->hold || v->det || v->under || v->dir < 0 || len < 4 * (int64_t)BR_EDGE ||
+	    v->ipos + len > (int64_t)t->song.frames) {
+		return false;
+	}
+	e->brp.slot = (int8_t)n;
+	e->brp.v = s->va;
+	e->brp.n = 0;
+	e->brp.max = max;
+	e->brp.half = half;
+	e->brp.la = v->ipos;
+	e->brp.lz = v->ipos + len;
+	e->brp.g = e->brp.sp = 1.0f;
+	e->brp.fin = false;
+	e->brp.stop = e->brp.retrig = false;
+	v->br = true;
+	return true;
+}
+
+/* Release: the voice fades out over a block, then rejoins its timeline (br_step). */
+static void br_end(struct eng *e)
+{
+	if (e->brp.slot < 0 || e->brp.stop) {
+		return;
+	}
+	struct eng_voice *v = &e->voice[e->brp.v];
+
+	if (!v->under) {
+		v->ufd = -1.0f / ENG_BLOCK;
+	}
+	e->brp.stop = true;
+}
+
+/* The end of a repeat: back to the window start (or the playhead, a retrigger), with the
+ * next repeat's gain, speed and length.
+ */
+static void br_wrap(struct eng *e, struct eng_voice *v)
+{
+	const struct eng_tl *t = &e->tl[v->tl];
+	const float *k = e->fx[ENG_FX_BREP].k;
+	int64_t over = v->ipos - e->brp.lz;
+
+	if (e->brp.retrig) {
+		e->brp.la = t->S;
+		e->brp.n = 0;
+		e->brp.g = e->brp.sp = 1.0f;
+		e->brp.retrig = false;
+	} else {
+		e->brp.n += e->brp.n < 255;
+		e->brp.g *= 1.0f - 0.7f * k[1];  /* decay per repeat */
+		e->brp.sp *= 1.0f - 0.06f * k[2]; /* pitch step: speed x 0.94^n at full */
+	}
+	int64_t len = loop_len(e, t, br_ex(k[0]) - e->brp.half);
+
+	e->brp.lz = e->brp.la + len;
+	if (e->brp.lz > (int64_t)t->song.frames) {
+		e->brp.lz = (int64_t)t->song.frames;
+	}
+	e->brp.fin = true;
+	(void)reprime(e, v, e->brp.la + (over < len ? over : 0), v->frac);
+	if (e->brp.max && e->brp.n >= e->brp.max) {
+		br_end(e);
+	}
+}
+
+/* Per block: a release that has faded rejoins; a voice taken by something else lets go. */
+static void br_step(struct eng *e)
+{
+	if (e->brp.slot < 0) {
+		return;
+	}
+	const struct eng_voice *v = &e->voice[e->brp.v];
+	const struct eng_slot *s = &e->slot[e->brp.slot];
+
+	if (!e->playing || (e->brp.stop && (v->uf <= 0.0f || v->under))) {
+		br_rejoin(e);
+	} else if (!v->br || v->tl < 0 || s->va != e->brp.v || s->vb >= 0 || v->det) {
+		br_clear(e);
+	}
+}
+
+/* The gain of a repeating voice: decay^n, and 1 ms fades at each wrap. */
+static float br_gain(const struct eng *e, const struct eng_voice *v)
+{
+	float p = (float)(v->ipos - e->brp.la) + (float)v->frac * (1.0f / 4294967296.0f);
+	float a = ((float)(e->brp.lz - e->brp.la) - p) / BR_EDGE, b = e->brp.fin ? p / BR_EDGE : 1.0f;
+
+	return e->brp.g * clampf(a < b ? a : b, 0.0f, 1.0f);
 }
 
 /* ---- transport, loop ---- */
@@ -1593,6 +1759,14 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 {
 	int64_t m = e->M + off;
 
+	if (a == A_BREP) { /* a macro's beat repeat, on its grid point */
+		const struct eng_inst *x = &e->fx[ENG_FX_BREP];
+
+		if (x->tgt == arg && x->on && !br_start(e, arg, br_ex(x->k[0]), br_max(x->k[8]), false)) {
+			nack(e);
+		}
+		return;
+	}
 	if (a == A_SWITCH) {
 		struct eng_slot *s = &e->slot[arg];
 
@@ -1718,6 +1892,9 @@ static void drop(struct eng *e, int n)
 	}
 	s->rev = rev;
 	s->half = half;
+	if (e->brp.slot == n) {
+		br_clear(e); /* the drop takes the voice: it rejoins below */
+	}
 	for (int i = 0; i < 2; i++) {
 		int m = i ? s->vb : s->va;
 
@@ -1855,6 +2032,31 @@ static void layer_home(struct eng *e)
 	}
 }
 
+/* Function: the faders become the flavor macros, each held until its fader moves. */
+static void fn_enter(struct eng *e)
+{
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		e->slot[n].mwait = true;
+		e->slot[n].mglide = false;
+		e->slot[n].mref = e->fpos[n];
+	}
+}
+
+/* Function released: a macro that stays keeps its value, one that springs glides to 0. */
+static void fn_leave(struct eng *e)
+{
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		s->mglide = false;
+		if (s->springs) {
+			ramp_to(&s->mac, 0.0f, 2400); /* 50 ms */
+		} else {
+			ramp_hold(&s->mac);
+		}
+	}
+}
+
 static void mix_enter(struct eng *e, int k)
 {
 	e->mixdir = k == ENG_FWD ? 1 : -1;
@@ -1909,6 +2111,7 @@ static void on_key(struct eng *e, int k, bool dn)
 		if (k == ENG_FN) {
 			e->fn_at = e->blk;
 			e->fn_touched = false;
+			fn_enter(e);
 		}
 		if (e->ctx == C_MIX) {
 			mix_enter(e, k);
@@ -1943,6 +2146,9 @@ static void on_key(struct eng *e, int k, bool dn)
 		if (e->ctx == C_MIX) {
 			mix_leave(e);
 		}
+		if (e->ctx == C_FN) {
+			fn_leave(e);
+		}
 		if (e->ctx == C_FN || e->ctx == C_MIX) {
 			layer_home(e); /* faders meant something else there */
 		}
@@ -1953,6 +2159,32 @@ static void on_key(struct eng *e, int k, bool dn)
 	if (frozen && !(e->keys & FREEZE_KEYS)) {
 		e->thaw_at = e->blk + 1; /* faders read again: the first catch-up glides 20 ms */
 	}
+}
+
+/* An absolute fader value: after a layer switch it holds until the fader moves past the
+ * deadband from ref, then glides to it, landing on the grid point; then follows (over len).
+ */
+static void follow(struct eng *e, struct eng_ramp *r, bool *wait, bool *glide, uint64_t *end,
+		   uint16_t ref, uint16_t val, uint32_t len)
+{
+	float x = (float)val / 1023.0f;
+
+	if (*wait) {
+		int d = (int)val - (int)ref;
+
+		if (d < DEADBAND && d > -DEADBAND) {
+			return;
+		}
+		*wait = false;
+		*glide = true;
+		*end = glide_end(e);
+	}
+	if (*glide && e->T < *end) {
+		ramp_to(r, x, (uint32_t)(*end - e->T));
+		return;
+	}
+	*glide = false;
+	ramp_to(r, x, len);
 }
 
 static void on_fader(struct eng *e, int n, uint16_t val)
@@ -1977,31 +2209,18 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 			s->noroll = true; /* moved by hand: off the roll queue */
 		}
 	}
-	if (e->ctx == C_FN) {
-		return; /* flavor macros: a later phase */
+	if (e->ctx == C_FN) { /* the slot's flavor macro, absolute */
+		follow(e, &s->mac, &s->mwait, &s->mglide, &s->mglide_end, s->mref, val, ENG_BLOCK);
+		return;
 	}
 	if (e->ctx == C_MIX) {
 		mix_fader(e, n, prev, val);
 		return;
 	}
-	if (s->wait) {
-		int d = (int)val - (int)s->fref;
-
-		if (d < DEADBAND && d > -DEADBAND) {
-			return;
-		}
-		s->wait = false;
-		s->glide = true;
-		s->glide_end = glide_end(e);
-	}
-	if (s->glide && e->T < s->glide_end) {
-		ramp_to(&s->vol, x, (uint32_t)(s->glide_end - e->T));
-		return;
-	}
-	s->glide = false;
 	bool thaw = e->thaw_at && e->blk + 1 - e->thaw_at <= THAW_BLOCKS;
 
-	ramp_to(&s->vol, x, thaw ? FREEZE_GLIDE : ENG_BLOCK);
+	follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, s->fref, val,
+	       thaw ? FREEZE_GLIDE : ENG_BLOCK);
 }
 
 static void apply(struct eng *e, const struct eng_ev *ev)
@@ -2025,6 +2244,9 @@ static void apply(struct eng *e, const struct eng_ev *ev)
 		break;
 	case ENG_EV_RATE:
 		e->capacity = ev->v ? ev->v : e->capacity;
+		break;
+	case ENG_EV_CPU:
+		cpu_guard(e);
 		break;
 	default:
 		break;
@@ -2099,7 +2321,7 @@ static void leds(struct eng *e)
 		const struct eng_slot *s = &e->slot[n];
 		float b = s->vol.v * s->mute.tgt;
 
-		if (s->rev || s->half || (s->vb >= 0 && !e->voice[s->vb].hold)) {
+		if (s->rev || s->half || (s->vb >= 0 && !e->voice[s->vb].hold) || s->mac.v > MAC_BOTTOM) {
 			uint32_t p = t % 500; /* not clean (or a parked mix): breathes at 1 Hz */
 
 			b *= 0.3f + 0.7f * (float)(p < 250 ? p : 500 - p) / 250.0f;
@@ -2130,8 +2352,15 @@ static void leds(struct eng *e)
 		for (int i = 0; i < 4; i++) {
 			L[4 + i] = e->playing && beat % 4 == i ? 1023 : duty(0.15f);
 		}
-		for (int n = 0; n < ENG_SLOTS; n++) {
-			L[n] = 0; /* macro amount: dry */
+		for (int n = 0; n < ENG_SLOTS; n++) { /* macro amount; pickup hint until a move */
+			const struct eng_slot *s = &e->slot[n];
+			float b = s->mac.v;
+			int d = (int)e->fpos[n] - (int)(b * 1023.0f);
+
+			if (e->cfg.pickup_hint && s->mwait && e->fpos[n] != 0xFFFFu && (d > 31 || d < -31)) {
+				b = b < 0.3f ? (t % 250 < 125 ? 0.3f : 0.0f) : b * (t % 250 < 125 ? 1.0f : 0.7f);
+			}
+			L[n] = duty(b);
 		}
 	} else if (e->ctx == C_PLAY) {
 		int len = e->loop_e <= -2 ? 1 : e->loop_e <= 0 ? 2 : (1 << e->loop_e) <= e->bpb ? 3 : 4;
@@ -2247,6 +2476,679 @@ static void leds(struct eng *e)
 	}
 }
 
+/* ---- effects: instances, admission, flavor macros ---- */
+
+enum { NT_EMPTY, NT_FILTER, NT_COLOR, NT_GRAIN, NT_SPACE, NT_WAH, NT_WHAMMY };
+enum { MT_NODE, MT_SLOT, MT_BREP };      /* macro target kinds */
+enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
+
+#define FILT_DEF {128, 0, 0, 128, 0, 133, 0, 0, 255} /* lp / hp, off, Q 0.707, LFO 1 bar */
+
+/* Each instance's default knobs (u8): what a node without a chain record starts with. */
+static const uint8_t fx_def[ENG_FX_N][ENG_KNOBS] = {
+	FILT_DEF, FILT_DEF, FILT_DEF, FILT_DEF, FILT_DEF,
+	{0, 0, 0, 255, 0, 0, 0, 0, 255},       /* color: drive 1, no wow, no crush, tone open */
+	{170, 149, 128, 64, 0, 0, 0, 0, 255},  /* spring: 2 s, loop low-pass 4.5 kHz */
+	{128, 128, 128, 0, 0, 0, 0, 0, 255},   /* auto-wah: follower, 50 ms release */
+	{128, 77, 0, 0, 0, 0, 0, 0, 255},      /* duck: depth 1/2, ~130 ms, key slot 1 */
+	{191, 0, 0, 0, 0, 0, 0, 0, 255},       /* beat repeat: 1/4 beat, until released */
+};
+
+/* Role default macros, in the song header's macro record format: drums dark -> broken,
+ * bass warm, other (instrument) wash -> lift, vocals wash -> throw (springs back).
+ */
+static const uint8_t mac_def[4][25] = {
+	{0x00, 0x48, 1, 0, 179, 128, 41, 0x04, 0, 102, 204, 38, 115,
+	 0x01, 2, 64, 255, 0, 165, 0x80, 4, 217, 255, 191, 64},
+	{0x00, 0x48, 1, 0, 204, 128, 31, 0x01, 0, 0, 255, 0, 128,
+	 0x05, 0, 128, 255, 0, 77, 0x44, 2, 179, 255, 0, 51},
+	{0x00, 0x40, 2, 0, 179, 0, 230, 0x16, 0, 77, 255, 170, 85,
+	 0x44, 2, 77, 255, 0, 153, 0x05, 0, 153, 255, 0, 102},
+	{0x02, 0x40, 2, 0, 179, 0, 217, 0x16, 0, 77, 255, 170, 102,
+	 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201},
+};
+
+static int type_inst(int n, int type)
+{
+	return type == NT_FILTER ? ENG_FX_F1 + n
+	       : type == NT_COLOR ? ENG_FX_COLOR
+	       : type == NT_SPACE ? ENG_FX_SPRING
+	       : type == NT_WAH   ? ENG_FX_WAH
+				  : -1; /* empty, or granular / whammy: a later phase */
+}
+
+static int inst_type(int id)
+{
+	return id <= ENG_FX_FM ? NT_FILTER
+	       : id == ENG_FX_COLOR ? NT_COLOR
+	       : id == ENG_FX_SPRING ? NT_SPACE
+	       : id == ENG_FX_WAH ? NT_WAH
+				  : NT_EMPTY;
+}
+
+/* Cycles per frame (estimates; host and device benches check them). */
+static int fx_cost(int id, const float *k)
+{
+	static const uint8_t cost[ENG_FX_N] = {25, 25, 25, 25, 25, 70, 140, 45, 16, 20};
+
+	if (id <= ENG_FX_FM) {
+		int m = (int)(k[4] * 255.0f + 0.5f);
+
+		return 25 + (m == FX_SCOOP ? 4 : m == FX_MIDS ? 2 : 0);
+	}
+	return cost[id];
+}
+
+static bool bus_on(const struct eng *e)
+{
+	bool on = e->fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		on |= e->slot[n].send > 0.0f || e->slot[n].sendv > 0.0f;
+	}
+	return on;
+}
+
+int eng_fx_cycles(const struct eng *e)
+{
+	int c = 10 + (bus_on(e) ? 8 : 0); /* the soft limiter, the send bus */
+
+	for (int id = 0; id < ENG_FX_N; id++) {
+		c += e->fx[id].tgt >= 0 ? fx_cost(id, e->fx[id].k) : 0;
+	}
+	return c;
+}
+
+/* 1,133 (85 %) - 85 per voice - streaming (93 at 4 voices .. 113 at 8): 700 at 4, 340 at 8 */
+int eng_fx_budget(const struct eng *e)
+{
+	int v = 0;
+
+	for (int n = 0; n < ENG_VOICES; n++) {
+		v += e->voice[n].tl >= 0;
+	}
+	return 1060 - 90 * v;
+}
+
+/* Latch instance id on tgt (by: the slot whose macro asks, -1 from outside). A busy instance
+ * never moves; over the budget is refused.
+ */
+static bool latch(struct eng *e, int id, int tgt, int by)
+{
+	struct eng_inst *x = &e->fx[id];
+	const uint8_t *kb = fx_def[id];
+	float k[ENG_KNOBS];
+
+	if (x->tgt == tgt) {
+		x->on = true;
+		x->by = (int8_t)by;
+		return true;
+	}
+	if (x->tgt >= 0 || (id < ENG_FX_FM && tgt != id)) {
+		return false;
+	}
+	for (int i = 0; tgt < ENG_SLOTS && i < 4; i++) { /* the slot's chain node params */
+		if (e->slot[tgt].ntype[i] == inst_type(id) && inst_type(id) != NT_EMPTY) {
+			kb = e->slot[tgt].nparam[i];
+			break;
+		}
+	}
+	for (int i = 0; i < ENG_KNOBS; i++) {
+		k[i] = (float)kb[i] / 255.0f;
+	}
+	int extra = tgt == ENG_TGT_SEND && !bus_on(e) ? 8 : 0;
+
+	if (eng_fx_cycles(e) + fx_cost(id, k) + extra > eng_fx_budget(e)) {
+		return false;
+	}
+	memcpy(x->k, k, sizeof(k));
+	x->tgt = (int8_t)tgt;
+	x->by = (int8_t)by;
+	x->on = true;
+	x->egn = 0;
+	x->seq = ++e->fx_seq;
+	switch (id) {
+	case ENG_FX_COLOR:
+		fx_color_init(&e->color, 0x9E3779B9u); /* seeded per consumer */
+		break;
+	case ENG_FX_SPRING:
+		fx_spring_init(&e->spring, 0x85EBCA6Bu, 0xC2B2AE35u);
+		e->bus_quiet = 0;
+		break;
+	case ENG_FX_WAH:
+		fx_wah_init(&e->wah);
+		break;
+	case ENG_FX_DUCK:
+		fx_duck_init(&e->duck);
+		break;
+	case ENG_FX_BREP:
+		e->brp.lp[0] = e->brp.lp[1] = 0.0f;
+		break;
+	default:
+		fx_filter_init(&e->filt[id]);
+		break;
+	}
+	return true;
+}
+
+bool eng_fx_latch(struct eng *e, int id, int tgt)
+{
+	if (id < 0 || id >= ENG_FX_N) {
+		return false;
+	}
+	if (tgt < 0) {
+		e->fx[id].on = false;
+		return true;
+	}
+	if (tgt > ENG_TGT_SEND || (tgt == ENG_TGT_SEND && id != ENG_FX_SPRING) ||
+	    !latch(e, id, tgt, -1)) {
+		nack(e);
+		return false;
+	}
+	return true;
+}
+
+/* A knob write; an engaged filter switching to a dearer mode is admitted like a latch. */
+static bool knob_set(struct eng *e, int id, int p, float v)
+{
+	struct eng_inst *x = &e->fx[id];
+
+	if (id <= ENG_FX_FM && p == 4 && x->tgt >= 0) {
+		float k[ENG_KNOBS];
+
+		memcpy(k, x->k, sizeof(k));
+		k[4] = v;
+		int more = fx_cost(id, k) - fx_cost(id, x->k);
+
+		if (more > 0 && eng_fx_cycles(e) + more > eng_fx_budget(e)) {
+			return false;
+		}
+	}
+	x->k[p] = v;
+	return true;
+}
+
+bool eng_fx_knob(struct eng *e, int id, int p, uint8_t v)
+{
+	if (id < 0 || id >= ENG_FX_N || p < 0 || p >= ENG_KNOBS) {
+		return false;
+	}
+	if (!knob_set(e, id, p, (float)v / 255.0f)) {
+		nack(e);
+		return false;
+	}
+	return true;
+}
+
+bool eng_fx_fire(struct eng *e, int act, int n)
+{
+	const struct eng_inst *sp = &e->fx[ENG_FX_SPRING], *br = &e->fx[ENG_FX_BREP];
+
+	if (act == ENG_ACT_KNOCK || act == ENG_ACT_CRASH) {
+		if (sp->tgt < 0 || !sp->on) {
+			return false;
+		}
+		if (act == ENG_ACT_KNOCK) {
+			fx_spring_knock(&e->spring);
+		} else {
+			fx_spring_crash(&e->spring);
+		}
+		return true;
+	}
+	if (br->tgt != n || !br->on) {
+		return false;
+	}
+	if (act == ENG_ACT_RETRIG && e->brp.slot == n) {
+		e->brp.retrig = true; /* at the next wrap, from the playhead */
+		return true;
+	}
+	return br_start(e, n, br_ex(br->k[0]), act == ENG_ACT_STUTTER ? 2 : br_max(br->k[8]),
+			act == ENG_ACT_STUTTER);
+}
+
+/* The CPU guard: the newest effect fades out (an outcome event). */
+static void cpu_guard(struct eng *e)
+{
+	int best = -1;
+
+	for (int id = 0; id < ENG_FX_N; id++) {
+		if (e->fx[id].tgt >= 0 && e->fx[id].on && (best < 0 || e->fx[id].seq > e->fx[best].seq)) {
+			best = id;
+		}
+	}
+	if (best >= 0) {
+		e->fx[best].on = false;
+		e->cpu_fades++;
+	}
+}
+
+/* The slot's chain (node types, params) and flavor macro, from the stem it plays now. */
+static void mac_load(struct eng *e, int n)
+{
+	static const uint8_t def_types[4] = {NT_FILTER, NT_COLOR, NT_GRAIN, NT_SPACE};
+	static const uint8_t none[ENG_KNOBS];
+	struct eng_slot *s = &e->slot[n];
+	const uint8_t *rec = NULL, *ch = NULL;
+
+	s->nmt = 0;
+	s->springs = false;
+	s->mtl = s->va >= 0 ? e->voice[s->va].tl : -1;
+	s->mstem = s->va >= 0 ? e->voice[s->va].stem : 0;
+	if (s->mtl >= 0) {
+		const struct eng_song *g = &e->tl[s->mtl].song;
+		uint8_t role = g->stem[s->mstem].role;
+
+		ch = g->stem[s->mstem].chain[0] & 1u ? g->stem[s->mstem].chain : NULL;
+		rec = g->stem[s->mstem].macro[0] & 1u ? g->stem[s->mstem].macro
+						       : mac_def[role < 4 ? role : 2];
+	}
+	for (int i = 0; i < 4; i++) {
+		uint8_t t = ch ? (uint8_t)(ch[2 + i / 2] >> (4 * (i & 1)) & 15u) : def_types[i];
+		int id = type_inst(n, t);
+
+		s->ntype[i] = t;
+		memcpy(s->nparam[i], ch ? ch + 8 + 9 * i : id >= 0 ? fx_def[id] : none, ENG_KNOBS);
+	}
+	if (!rec) {
+		return;
+	}
+	s->springs = rec[0] & 2u;
+	for (int i = 0; i < 4; i++) {
+		const uint8_t *b = rec + 1 + 6 * i;
+		uint8_t kind = b[0] >> 6, par = b[0] >> 2 & 15u, t0 = b[2], t1 = b[3];
+
+		t1 = !t0 && !t1 ? 255 : t1;
+		if (kind == 3 || t1 <= t0 || (b[1] & 7u) > 5 || (kind == MT_NODE && par >= ENG_KNOBS) ||
+		    (kind == MT_SLOT && par > SP_DJ)) {
+			continue; /* empty or not valid: no target */
+		}
+		struct eng_mt *m = &s->mt[s->nmt++];
+
+		*m = (struct eng_mt){.kind = kind, .node = b[0] & 3u, .param = par,
+				     .curve = b[1] & 7u, .t0 = (float)t0 / 255.0f,
+				     .t1 = (float)t1 / 255.0f, .from = (float)b[4] / 255.0f,
+				     .to = (float)b[5] / 255.0f};
+	}
+}
+
+/* Curves over a target's zone: lin, exp (frequency and time knobs are exponential already, so
+ * a straight knob sweep is the exponential one), sq, sqrt, step4, step8.
+ */
+static float mcurve(int c, float t)
+{
+	switch (c) {
+	case 2:
+		return t * t;
+	case 3:
+		return t > 0.0f ? fx_exp2(0.5f * fx_log2(t)) : 0.0f;
+	case 4:
+		return clampf((float)(int)(t * 4.0f) / 3.0f, 0.0f, 1.0f);
+	case 5:
+		return clampf((float)(int)(t * 8.0f) / 7.0f, 0.0f, 1.0f);
+	default:
+		return t;
+	}
+}
+
+static float mvalue(const struct eng_mt *m, float v)
+{
+	float t = clampf((v - m->t0) / (m->t1 - m->t0), 0.0f, 1.0f);
+
+	return m->from + (m->to - m->from) * mcurve(m->curve, t);
+}
+
+/* The instance a macro target engages, and where (-1: none). */
+static int mt_inst(const struct eng_slot *s, int n, const struct eng_mt *m, int *tgt)
+{
+	*tgt = n;
+	if (m->kind == MT_NODE) {
+		return type_inst(n, s->ntype[m->node]);
+	}
+	if (m->kind == MT_SLOT && m->param == SP_SEND) {
+		*tgt = ENG_TGT_SEND; /* the spring on the send bus: shared by every slot */
+		return ENG_FX_SPRING;
+	}
+	return m->kind == MT_SLOT && m->param == SP_DJ ? ENG_FX_F1 + n : -1;
+}
+
+/* Out of the bottom zone: every node the macro touches engages (one nack per refusal). */
+static void mac_engage(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+
+	for (int i = 0; i < s->nmt; i++) {
+		int tgt, id = mt_inst(s, n, &s->mt[i], &tgt);
+
+		if (id >= 0 && !latch(e, id, tgt, tgt == ENG_TGT_SEND ? -1 : n)) {
+			s->mno |= (uint8_t)(1u << i);
+			nack(e);
+		}
+	}
+}
+
+static void mac_release(struct eng *e, int n)
+{
+	for (int id = 0; id < ENG_FX_N; id++) {
+		if (e->fx[id].by == n && e->fx[id].tgt >= 0) {
+			e->fx[id].on = false;
+		}
+	}
+	if (e->brp.slot == n) {
+		br_end(e);
+	}
+	e->slot[n].mno = 0;
+	e->slot[n].mbr = false;
+}
+
+static void ramp_adv(struct eng_ramp *r, uint32_t n)
+{
+	if (r->left <= n) {
+		r->v = r->left ? r->tgt : r->v;
+		r->left = 0;
+	} else {
+		r->v += r->dv * (float)n;
+		r->left -= n;
+	}
+}
+
+/* Once per block: the macro value, its engage / bypass edge, its targets' values. */
+static void mac_step(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+	int8_t src = s->va >= 0 ? e->voice[s->va].tl : -1;
+	uint8_t stem = s->va >= 0 ? e->voice[s->va].stem : 0;
+
+	if (src != s->mtl || stem != s->mstem) { /* a new stem: its chain and macro */
+		if (s->mout) {
+			mac_release(e, n);
+			s->mout = false;
+		}
+		mac_load(e, n);
+	}
+	ramp_adv(&s->mac, ENG_BLOCK);
+	float mv = s->mac.v;
+	bool out = mv > MAC_BOTTOM, brz = false;
+
+	if (out != s->mout) {
+		if (out) {
+			mac_engage(e, n);
+		} else {
+			mac_release(e, n);
+		}
+		s->mout = out;
+	}
+	s->send = 0.0f;
+	s->dj = 0.0f;
+	for (int i = 0; i < s->nmt; i++) {
+		const struct eng_mt *m = &s->mt[i];
+		float v = out ? mvalue(m, mv) : m->from;
+		int tgt, id = mt_inst(s, n, m, &tgt);
+
+		if (s->mno >> i & 1u) {
+			continue; /* refused: inert until the macro is back at the bottom */
+		}
+		if (m->kind == MT_BREP) {
+			brz = out && mv > m->t0;
+			if (brz && !s->mbr && !latch(e, ENG_FX_BREP, n, n)) {
+				s->mno |= (uint8_t)(1u << i);
+				nack(e);
+				brz = false;
+				continue;
+			}
+			if (brz) {
+				e->fx[ENG_FX_BREP].k[0] = v;
+			}
+		} else if (m->kind == MT_SLOT && m->param == SP_BLEND) {
+			s->blend = v;
+		} else if (m->kind == MT_SLOT && m->param == SP_SEND) {
+			const struct eng_inst *x = &e->fx[ENG_FX_SPRING];
+
+			if (v > 0.0f && !(x->tgt == ENG_TGT_SEND && x->on) &&
+			    !latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1)) { /* the bus idled meanwhile */
+				s->mno |= (uint8_t)(1u << i);
+				nack(e);
+				continue;
+			}
+			s->send = v;
+		} else if (m->kind == MT_SLOT) {
+			float u = v * 255.0f - 128.0f; /* bipolar knob, 128 = off */
+
+			s->dj = u < 0.0f ? u / 128.0f : u / 127.0f;
+		} else if (id >= 0 && e->fx[id].tgt == n && !knob_set(e, id, m->param, v)) {
+			s->mno |= (uint8_t)(1u << i); /* a dearer filter mode over the budget */
+			nack(e);
+		}
+	}
+	if (brz != s->mbr) { /* the beat repeat target's zone: engage on the grid, release now */
+		struct eng_inst *x = &e->fx[ENG_FX_BREP];
+
+		if (brz) {
+			trigger(e, A_BREP, (int8_t)n, e->M);
+		} else if (x->tgt == n && x->by == n) {
+			x->on = false;
+			unqueue(e, A_BREP, n);
+			if (e->brp.slot == n) {
+				br_end(e);
+			}
+		}
+		s->mbr = brz;
+	}
+}
+
+/* Phase 0..1 of master frame m in a period (Q32.32 frames) from the bar line. */
+static float clock_phase(const struct eng *e, int64_t m, uint64_t per)
+{
+	int64_t x = (int64_t)((uint64_t)m << 32) - bar_org(e);
+	int64_t r = x % (int64_t)per;
+
+	r += r < 0 ? (int64_t)per : 0;
+	return (float)(uint64_t)(r >> 16) / (float)(per >> 16);
+}
+
+/* An instance's knobs into its DSP for this block (engage gain in tenths). */
+static void fx_set(struct eng *e, int id)
+{
+	struct eng_inst *x = &e->fx[id];
+	const float *k = x->k;
+	float eg = 0.1f * (float)x->egn;
+	uint64_t beat = beat_or_nominal(e);
+
+	x->quiet = false;
+	if (id <= ENG_FX_FM) {
+		struct fx_filter *f = &e->filt[id];
+		int zone = clampf(k[3] * 5.0f, 0.0f, 4.0f) >= 4.0f ? 4 : (int)(k[3] * 5.0f);
+		uint64_t bar = beat * e->bpb;
+		uint64_t per = zone >= 2 ? bar << (zone - 2) : bar >> (2 - zone); /* 1/4 .. 4 bars */
+		int mode = (int)(k[4] * 255.0f + 0.5f);
+
+		f->f1 = k[0];
+		f->f2 = k[1];
+		f->lfo_d = k[2];
+		f->lfo_r = k[3];
+		f->mode = (uint8_t)(mode > FX_MIDS ? FX_LPHP : mode);
+		f->sw = k[5];
+		f->mix = k[8];
+		f->dj = id < ENG_FX_FM ? e->slot[id].dj : 0.0f;
+		fx_filter_set(f, k[2] > 0.0f ? clock_phase(e, e->M, per) : 0.0f, eg);
+		x->quiet = fx_filter_quiet(f);
+	} else if (id == ENG_FX_COLOR) {
+		e->color.drive = k[0];
+		e->color.wow = k[1];
+		e->color.crush = k[2];
+		e->color.tone = k[3];
+		e->color.mix = k[8];
+		fx_color_set(&e->color, eg);
+	} else if (id == ENG_FX_SPRING) {
+		e->spring.decay = k[0];
+		e->spring.tone = k[1];
+		e->spring.disp = k[2];
+		e->spring.drip = k[3];
+		e->spring.mix = k[8];
+		e->spring.wet_only = x->tgt == ENG_TGT_SEND;
+		fx_spring_set(&e->spring, eg);
+	} else if (id == ENG_FX_WAH) {
+		static const uint8_t num[4] = {1, 1, 2, 0}; /* 1/2 beat, 1, 2 beats, 1 bar */
+		int z = (int)clampf((k[3] - 0.5f) * 8.0f, 0.0f, 3.0f);
+		uint64_t per = z == 3 ? beat * e->bpb : z == 0 ? beat / 2 : beat * num[z];
+
+		e->wah.sens = k[0];
+		e->wah.range = k[1];
+		e->wah.q = k[2];
+		e->wah.mode = k[3];
+		e->wah.mix = k[8];
+		fx_wah_set(&e->wah, clock_phase(e, e->M, per), eg);
+	} else if (id == ENG_FX_DUCK) {
+		e->duck.depth = k[0];
+		e->duck.rel = k[1];
+		e->duck.key = k[2];
+		e->duck.mode = k[3];
+		fx_duck_set(&e->duck, eg);
+	} else { /* beat repeat: its low-pass closes an octave per repeat at full */
+		float fc = 20000.0f * fx_exp2(-(float)e->brp.n * k[3]);
+
+		e->brp.lpc = 1.0f - fx_exp2(-9.0647202f * fc / 48000.0f);
+		x->quiet = k[3] <= 0.0f || e->brp.slot != x->tgt;
+	}
+}
+
+static void fx_run(struct eng *e, int id, float *l, float *r)
+{
+	const struct eng_inst *x = &e->fx[id];
+
+	if (x->quiet) {
+		return;
+	}
+	if (id <= ENG_FX_FM) {
+		fx_filter_run(&e->filt[id], l, r, ENG_BLOCK);
+	} else if (id == ENG_FX_COLOR) {
+		fx_color_run(&e->color, l, r, ENG_BLOCK);
+	} else if (id == ENG_FX_SPRING) {
+		fx_spring_run(&e->spring, l, r, ENG_BLOCK);
+	} else if (id == ENG_FX_WAH) {
+		fx_wah_run(&e->wah, l, r, ENG_BLOCK);
+	} else if (id == ENG_FX_DUCK) {
+		uint64_t beat = beat_or_nominal(e);
+
+		fx_duck_run(&e->duck, e->duck.mode < 0.5f ? e->key : NULL, clock_phase(e, e->M, beat),
+			    clock_phase(e, e->M + ENG_BLOCK, beat), l, r, ENG_BLOCK);
+	} else {
+		float a = e->brp.lpc, w = 0.1f * (float)x->egn;
+
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			e->brp.lp[0] += a * (l[i] - e->brp.lp[0]);
+			e->brp.lp[1] += a * (r[i] - e->brp.lp[1]);
+			l[i] += w * (e->brp.lp[0] - l[i]);
+			r[i] += w * (e->brp.lp[1] - r[i]);
+		}
+	}
+}
+
+/* Before a block: macros, engage fades, the DSP settings; which slots render apart. */
+static void fx_control(struct eng *e)
+{
+	struct eng_inst *sp = &e->fx[ENG_FX_SPRING], *br = &e->fx[ENG_FX_BREP];
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		mac_step(e, n);
+	}
+	if (sp->tgt == ENG_TGT_SEND && sp->on) { /* the send bus spring idles once silent */
+		bool feed = false;
+
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			feed |= e->slot[n].send > 0.0f || e->slot[n].sendv > 0.0f;
+		}
+		e->bus_quiet = feed || e->spring.peak >= 1.0f ? 0 : (uint8_t)(e->bus_quiet + 1);
+		sp->on = e->bus_quiet < 50;
+	}
+	if (!br->on && e->brp.slot >= 0) {
+		br_end(e);
+	}
+	e->fxs = 0;
+	e->dkey = -1;
+	for (int id = 0; id < ENG_FX_N; id++) {
+		struct eng_inst *x = &e->fx[id];
+
+		if (x->tgt < 0) {
+			continue;
+		}
+		if (!x->on && !x->egn) { /* faded out: bypassed */
+			x->tgt = x->by = -1;
+			continue;
+		}
+		x->egn = x->on ? (uint8_t)(x->egn < 10 ? x->egn + 1 : 10) : (uint8_t)(x->egn - 1);
+		fx_set(e, id);
+		if (x->tgt < ENG_SLOTS && !x->quiet) {
+			e->fxs |= (uint8_t)(1u << x->tgt);
+		}
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (e->slot[n].send > 0.0f || e->slot[n].sendv > 0.0f) {
+			e->fxs |= (uint8_t)(1u << n);
+		}
+	}
+	if (e->fx[ENG_FX_DUCK].tgt >= 0 && e->duck.mode < 0.5f) {
+		int z = (int)(e->duck.key * 4.0f);
+
+		e->dkey = (int8_t)(z > 3 ? 3 : z);
+	}
+}
+
+/* After the voices: each slot's effects (chain order, then the fixed order), its send tap,
+ * the slot into the mix; the send bus; the master chain.
+ */
+static void fx_post(struct eng *e, float *L, float *R)
+{
+	static const uint8_t fixed[] = {ENG_FX_DUCK, ENG_FX_FM, ENG_FX_WAH, ENG_FX_COLOR,
+					ENG_FX_SPRING};
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+		float *l = e->sl[n][0], *r = e->sl[n][1];
+		unsigned done = 1u << ENG_FX_BREP;
+
+		if (!(e->fxs >> n & 1u)) {
+			continue;
+		}
+		if (e->fx[ENG_FX_BREP].tgt == n) {
+			fx_run(e, ENG_FX_BREP, l, r);
+		}
+		for (int k = 0; k < 4 + 1 + (int)sizeof(fixed); k++) {
+			int id = k < 4 ? type_inst(n, s->ntype[k]) : k == 4 ? ENG_FX_F1 + n : fixed[k - 5];
+
+			if (id >= 0 && e->fx[id].tgt == n && !(done >> id & 1u)) {
+				fx_run(e, id, l, r);
+				done |= 1u << id;
+			}
+		}
+		if (s->send > 0.0f || s->sendv > 0.0f) { /* post-fader send, ramped per block */
+			float g = s->sendv, dg = (s->send - s->sendv) * (1.0f / ENG_BLOCK);
+
+			for (int i = 0; i < ENG_BLOCK; i++) {
+				g += dg;
+				e->sb[0][i] += g * l[i];
+				e->sb[1][i] += g * r[i];
+			}
+			s->sendv = s->send;
+		}
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			L[i] += l[i];
+			R[i] += r[i];
+		}
+	}
+	if (e->fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND) { /* the return, wet only */
+		fx_run(e, ENG_FX_SPRING, e->sb[0], e->sb[1]);
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			L[i] += e->sb[0][i];
+			R[i] += e->sb[1][i];
+		}
+	}
+	for (size_t k = 0; k < sizeof(fixed); k++) {
+		if (e->fx[fixed[k]].tgt == ENG_TGT_MASTER) {
+			fx_run(e, fixed[k], L, R);
+		}
+	}
+}
+
 /* ---- render ---- */
 
 static void soft_limit(float *x)
@@ -2265,6 +3167,9 @@ static void mix_voice(struct eng *e, int n, float g, float *l, float *r, bool ru
 	struct eng_voice *v = &e->voice[n];
 	float gg = g * v->trim * v->uf;
 
+	if (v->br) {
+		gg *= br_gain(e, v);
+	}
 	if (gg != 0.0f && v->frac == 0) { /* on a source frame (1.0x): exact, cheap */
 		*l += gg * v->h[1][0];
 		*r += gg * v->h[1][1];
@@ -2298,8 +3203,17 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		ramp_step(&e->master);
 		for (int n = 0; n < ENG_SLOTS; n++) {
 			struct eng_slot *s = &e->slot[n];
-			float g = tg * s->vol.v * s->vol.v * s->mute.v;
+			float fv = s->vol.v * s->vol.v;
+			float g = tg * s->vol.v * s->vol.v * s->mute.v; /* this order: bit-exact dry */
+			/* a slot with effects renders apart; the duck's key is its slot pre-fader */
+			float *l = e->fxs >> n & 1u ? &e->sl[n][0][i] : &L[i];
+			float *r = e->fxs >> n & 1u ? &e->sl[n][1][i] : &R[i];
+			float kl = 0.0f, kr = 0.0f;
+			bool key = n == e->dkey;
 
+			if (key) {
+				g = tg * s->mute.v;
+			}
 			ramp_step(&s->vol);
 			ramp_step(&s->mute);
 			if (s->vb >= 0 && !e->voice[s->vb].hold) {
@@ -2307,11 +3221,17 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 
 				ramp_step(&s->x);
 				if (s->va >= 0) {
-					mix_voice(e, s->va, g * eqp(1.0f - x), &L[i], &R[i], run, vinc[s->va]);
+					mix_voice(e, s->va, g * eqp(1.0f - x), key ? &kl : l, key ? &kr : r, run,
+						  vinc[s->va]);
 				}
-				mix_voice(e, s->vb, g * eqp(x), &L[i], &R[i], run, vinc[s->vb]);
+				mix_voice(e, s->vb, g * eqp(x), key ? &kl : l, key ? &kr : r, run, vinc[s->vb]);
 			} else if (s->va >= 0) {
-				mix_voice(e, s->va, g, &L[i], &R[i], run, vinc[s->va]);
+				mix_voice(e, s->va, g, key ? &kl : l, key ? &kr : r, run, vinc[s->va]);
+			}
+			if (key) {
+				*l += fv * kl;
+				*r += fv * kr;
+				e->key[i] = 0.5f * (kl + kr);
 			}
 		}
 		if (!run) {
@@ -2395,6 +3315,11 @@ void eng_render(struct eng *e, int16_t *out)
 	tempo_step(e);
 	tape_step(e);
 	recover(e);
+	br_step(e);
+	fx_control(e);
+	memset(e->sl, 0, sizeof(e->sl));
+	memset(e->sb, 0, sizeof(e->sb));
+	memset(e->key, 0, sizeof(e->key));
 	bool run = e->playing || e->tg.left || e->tg.v > 0.0f;
 	int s0 = 0;
 
@@ -2421,6 +3346,7 @@ void eng_render(struct eng *e, int16_t *out)
 		act(e, p.act, p.arg, p.anchor, off);
 	}
 	render_seg(e, s0, ENG_BLOCK, L, R, mg, run);
+	fx_post(e, L, R);
 	if (e->playing) {
 		e->M += ENG_BLOCK;
 	}
@@ -2469,7 +3395,16 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 	e->lead = e->cue = -1;
 	e->hdr_want = -1;
 	e->tape_v = 1.0f;
+	e->tape_k[0] = 64;  /* stop: a beat */
+	e->tape_k[1] = 0;   /* start: half a beat */
+	e->tape_k[2] = 102; /* curve exponent 1.8 */
+	for (int id = 0; id < ENG_FX_N; id++) {
+		e->fx[id].tgt = e->fx[id].by = -1;
+	}
+	e->brp.slot = e->brp.v = -1;
+	e->dkey = -1;
 	for (int n = 0; n < ENG_SLOTS; n++) {
+		e->slot[n].mtl = -1;
 		e->fpos[n] = 0xFFFFu;
 		e->slot[n].mute.v = e->slot[n].mute.tgt = 1.0f;
 		e->slot[n].va = e->slot[n].vb = e->slot[n].ptl = e->slot[n].rtl = -1;

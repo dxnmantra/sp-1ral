@@ -4,7 +4,9 @@ through the SDK eMMC path and the engine, and written by --sprl-audio=wav. Check
 render against the decoded stems, the exit gate while playing, the fader freeze under a
 ladder key, Function power-off and the vol pair restart (stand-in pair level). A 3-song image
 (the set list): cue + take all lands each stem's switch on its bar, in the roll order, and
-ends sample-exact on the cued song; loop presses at uneven times land on the 1/16 grid."""
+ends sample-exact on the cued song; loop presses at uneven times land on the 1/16 grid. Flavor
+macros (Function + fader): the drums default darkens and returns to the dry mix sample-exact;
+the vocals default's spring tail outlives the release, then the slot is dry again."""
 import os
 import shutil
 import struct
@@ -27,12 +29,13 @@ SECS = 8
 
 
 def stems(secs=SECS, song=0):
-    """4 stems: distinct saws, quiet enough that the mix never reaches the limiter."""
+    """4 stems: distinct saws, quiet enough that the mix never reaches the limiter; right =
+    -left / 2 (a mono sum that is not 0: the spring's input)."""
     out = []
     for n in range(4):
         per = 400 + 170 * n + 61 * song
-        out.append([((f % per) * 3000 // per - 1500) * (1 if c == 0 else -1)
-                    for f in range(secs * 48000) for c in (0, 1)])
+        saw = [(f % per) * 3000 // per - 1500 for f in range(secs * 48000)]
+        out.append([x if c == 0 else -x // 2 for x in saw for c in (0, 1)])
     return out
 
 
@@ -166,6 +169,52 @@ class Sp1llTest(unittest.TestCase):
         self.assertTrue(3200 <= s.now() <= 3400, s.now())
         with open(os.path.join(d, "handoff.bin"), "rb") as f:
             self.assertEqual(f.read()[:64], bytes(64))
+
+    def solo(self, n, script, end):
+        """Slot n alone at full, playing from 1 s, stopped and exited at end; returns the
+        render and the frame of song frame 0."""
+        faders = (1, 0, 0, 0) if n == 1 else (0, 0, 0, 1)
+        s, d = self.sim([{"at": 0, "fader": i + 1, "v": float(faders[i])} for i in range(4)] +
+                        [key(1000, "play", True), key(1100, "play", False)] + script +
+                        self.stop_and_exit(end))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        k = next(i for i, x in enumerate(a) if x) // 2
+        return a, k - k % BLOCK, faders
+
+    def test_flavor_macro_drums(self):
+        """Function + fader 1 (the drums role default): darker (its low-pass) while up; it
+        stays after Function; back at the bottom the slot is the dry mix again, sample-exact."""
+        a, s0, fd = self.solo(1, [key(2000, "fn", True), {"at": 2100, "fader": 1, "v": 0.6},
+                                  key(2500, "fn", False), key(3500, "fn", True),
+                                  {"at": 3600, "fader": 1, "v": 0.0}, key(3800, "fn", False)],
+                              6500)
+
+        def bright(f0, f1):  # first-difference RMS over RMS: high-frequency share
+            seg = a[2 * f0:2 * f1:2]
+            dif = [seg[i] - seg[i - 1] for i in range(1, len(seg))]
+            return (sum(x * x for x in dif) / len(dif)) ** 0.5 / max(1.0, rms(a, f0, f1))
+        dry, wet = bright(1300 * 48, 1900 * 48), bright(2700 * 48, 3400 * 48)
+        self.assertLess(wet, 0.5 * dry, (dry, wet))
+        self.assertGreater(rms(a, 2700 * 48, 3400 * 48), 0.2 * rms(a, 1300 * 48, 1900 * 48))
+        bad = [f for f in range(4200 * 48, 6000 * 48)
+               if list(a[2 * f:2 * f + 2]) != mix(self.dec, f - s0, fd)]
+        self.assertEqual(bad, [])
+
+    def test_flavor_macro_vocals(self):
+        """Function + fader 4 up (vocals: send to the spring on the bus): a tail that
+        outlives the release (the macro springs back); once it dies the bus idles and the slot
+        is the dry mix again, sample-exact."""
+        a, s0, fd = self.solo(4, [key(1500, "fn", True), {"at": 1600, "fader": 4, "v": 0.85},
+                                  key(2500, "fn", False)], 9300)
+
+        def diff(f0, f1):
+            return sum(1 for f in range(f0, f1) if list(a[2 * f:2 * f + 2]) !=
+                       mix(self.dec, f - s0, fd))
+        self.assertEqual(diff(1200 * 48, 1500 * 48), 0)  # dry before
+        self.assertGreater(diff(2000 * 48, 2400 * 48), 15000)  # the spring while up
+        self.assertGreater(diff(2700 * 48, 3000 * 48), 5000)  # its tail after the release
+        self.assertEqual(diff(7000 * 48, 8500 * 48), 0)  # tail gone: dry, bit for bit
 
 
 

@@ -355,6 +355,49 @@ class Sp1llFreezeTest(unittest.TestCase):
         self.assertNotEqual(b[2 * (f + 48000):], a[2 * (f + 48000):], (f, p))
 
 
+class Sp1llChordTest(unittest.TestCase):
+    """The stem harmonizer chord on a song with a note track (vocals: A, confident, for 3 s,
+    then no note): a jam of Function holds with degrees, a pair, strums, a rocker hold,
+    bends on fader 3, color on fader 4 and vol- quality. Heard over the silent slots, and two
+    runs are bit-identical (every input an event, the sound seeded)."""
+
+    @classmethod
+    def setUpClass(cls):
+        voc = [sprl_song.note_entry(9, 7)] * 48 + [sprl_song.note_entry(None)] * 200
+        cls.song = sprl_song.pack(stems(), bpm=120, key=0,
+                                  chord=sprl_song.chord_field("harmonizer", {6: 12}),
+                                  notes=[None, None, None, voc])
+
+    def render(self, jam=True):
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        script = [{"at": 0, "fader": n, "v": 0.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        if jam:
+            script += [key(1500, "fn", True), key(1600, "track_1", True),
+                       key(1620, "track_2", True), key(2200, "track_1", False),
+                       key(2200, "track_2", False), key(2400, "track_4", True),
+                       key(2500, "fwd", True), key(2560, "fwd", False),
+                       {"at": 2700, "fader": 3, "v": 0.9}, {"at": 2900, "fader": 4, "v": 0.8},
+                       key(3000, "vol_down", True), key(3080, "vol_down", False),
+                       key(3300, "rwd", True), {"at": 3500, "fader": 3, "v": 0.2},
+                       key(4200, "rwd", False), key(4200, "track_4", False),
+                       key(4400, "fn", False)]
+        script += Sp1llTest.stop_and_exit(self, 6000)
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script)
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        return wav(d)
+
+    def test_chord_jam(self):
+        a, b, quiet = self.render(), self.render(), self.render(jam=False)
+        self.assertEqual(a, b)
+        self.assertLess(rms(quiet, 1600 * 48, 4400 * 48), 1)  # the slots are silent
+        self.assertGreater(rms(a, 1700 * 48, 4400 * 48), 30)  # the copies of the vocals
+        self.assertTrue(all(abs(x) < 32767 for x in a))
+
+
 class Sp1llSetTest(unittest.TestCase):
     """Three songs in the catalog: the set list. Songs 0 and 1 at 120 BPM (song 1 rolls
     vocals, other, bass, drums), song 2 at 100."""

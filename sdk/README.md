@@ -88,11 +88,18 @@ See `apps/template/` for a full app.
     every Track key is released (the TE bootloader enters DFU if 1+4 are held at reset).
     Pressing any other key while the LEDs are lit, or not releasing within 10 s: canceled.
   - `CONFIG_SPRL_EMMC` (default n): bit-bang eMMC driver, `sprl/emmc.h`. Read only.
+    - `CONFIG_SPRL_EMMC_SPIM` (default n): data blocks over SPIM3 (`sprl_emmc_set_bus()`:
+      bit-bang, 16 or 32 MHz; 16 MHz after init), multi-block reads as CMD23 + CMD18 and
+      writes as CMD25; the last try of every block stays bit-banged. `sprl_emmc_stats()`
+      counts CRC errors, timeouts, aborted bursts and fallbacks.
     - `CONFIG_SPRL_EMMC_WRITE` (default n): adds `sprl_emmc_write()` and
-      `sprl_emmc_set_write_window()`; without it a write call is a link error. Every write
-      outside the window (set once at init; none set = all refused) returns -EPERM. Only the
-      installer sets it (window = the 64 library slots). Apps must not write the image
-      library (CONTRACTS §4).
+      `sprl_emmc_set_write_windows()` (up to 2 windows; `sprl_emmc_set_write_window()` for
+      one); without it a write call is a link error. Every write outside the windows (set
+      once at init; none set = all refused) returns -EPERM. The installer sets the library
+      + mod slots and the sp-1ll song region (CONTRACTS §6, §12). Apps must not write the
+      image library (CONTRACTS §4).
+  - `sprl/song.h`: the sp-1ll song region, catalog and song header (CONTRACTS §12), header
+    only.
     - `CONFIG_SPRL_STORE` (default n): app store, `sprl/store.h` (CONTRACTS §11). One
       record of up to 15,872 bytes per app, in a fixed 32 KiB window picked by the app's
       name: `sprl_store_init(name)`, `sprl_store_load(buf, max)`,

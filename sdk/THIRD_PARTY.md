@@ -57,6 +57,67 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## chattock/sp1-tape-looper + timknapen/SP-1-dev (SPIM3 eMMC data path)
+
+- Upstream: https://github.com/chattock/sp1-tape-looper, file `firmware/src/sp1_emmc.c`
+- Commit: `5c5835d5e4713868b02de918d0de5885c80d3d0e`
+- License: MIT ("Copyright (c) 2026 chattock"); its eMMC protocol logic comes from
+  https://github.com/timknapen/SP-1-dev (MIT, "Copyright (c) 2026 Tim Knapen"). Both notices below.
+- Ported, not copied: the SPIM3 data-block transfer (`spim_xfer`, the 514-byte RX and the
+  0xFF/0xFE-framed TX), CMD23 + CMD18 multi-block reads and CMD25 + CMD12 multi-block writes,
+  rewritten in `lib/sprl/emmc.c` (`CONFIG_SPRL_EMMC_SPIM`) around the existing bit-banged
+  command path. Changes: wall-clock bounds and watchdog feeding, the last try of every block
+  bit-banged, a failed burst finished block by block, no HPI, cache or async paths (the
+  header comment of `emmc.c` lists them).
+
+```
+MIT License
+
+Copyright (c) 2026 chattock
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+```
+MIT License
+
+Copyright (c) 2026 Tim Knapen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## dustMason/sp-66 (used by `apps/sp66`, outside sdk/)
 
 - Upstream: https://github.com/dustMason/sp-66

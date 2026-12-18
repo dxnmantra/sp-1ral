@@ -77,13 +77,14 @@ int sprl_emmc_read(uint32_t lba, uint8_t *buf, uint32_t n)
 	return 0;
 }
 
-int sprl_emmc_set_write_window(uint32_t first, uint32_t count)
+int sprl_emmc_set_write_windows(const struct sprl_emmc_window *w, uint32_t n)
 {
 	if (wcount) {
 		return -EALREADY;
 	}
-	wfirst = first;
-	wcount = count;
+	CHECK(n == 1); /* the store sets one window */
+	wfirst = w[0].first;
+	wcount = w[0].count;
 	return 0;
 }
 

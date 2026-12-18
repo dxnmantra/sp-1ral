@@ -17,9 +17,9 @@
  *     after a data block [EmmcDriver.cpp send_command, wait_for_data_start, cmd17]
  *   - CMD13 SEND_STATUS arg RCA << 16, CMD12 STOP_TRANSMISSION arg 0
  *     [EmmcDriver.cpp:988-1001]
- * Changes from the source: no SPIM3/PWM0/PPI. Data is read by bit-banging DAT0, the
- * same sample point the source uses for its start-bit and response loops. Single-block
- * CMD17 reads only (no CMD18/CMD23). No SMF. Slower, but no DMA/IRQ plumbing.
+ * Changes from the source: no PWM0/PPI, no SMF. Data is read by bit-banging DAT0, the
+ * same sample point the source uses for its start-bit and response loops, with single-block
+ * CMD17; CONFIG_SPRL_EMMC_SPIM adds the SPIM3 data path and CMD18/CMD25 bursts (below).
  * UNVERIFIED on hardware: the bit-bang data read (the source only ever reads data via
  * SPIM3 at 32 MHz, CONFIG=2 = CPHA trailing edge). Every data block's CRC16 is checked
  * and a bad block is re-read, so a sampling problem shows up as -EIO, not as wrong data.
@@ -48,7 +48,30 @@
  *   the whole body and checks its sha256 before writing the header, so a silent bad
  *   write is caught there.
  *   Built only with CONFIG_SPRL_EMMC_WRITE, and refuses any block outside the window
- *   set by sprl_emmc_set_write_window().
+ *   set by sprl_emmc_set_write_windows() (lib/sprl/emmc_win.c).
+ *
+ * SPIM3 data path (CONFIG_SPRL_EMMC_SPIM), ported from chattock/sp1-tape-looper
+ * firmware/src/sp1_emmc.c @ 5c5835d (MIT, Copyright 2026 chattock; its protocol logic from
+ * Tim Knapen's SP-1-dev emmc.c, MIT; notices in sdk/THIRD_PARTY.md):
+ *   - SPIM3 (the only SPIM above 8 MHz) clocks DAT0 at 16 or 32 MHz, MSB first, mode 0
+ *     (CONFIG = 0), ORC 0xFF; SCK = P0.06, MOSI or MISO = P0.07 attached per transfer, no CSN;
+ *     disabled between transfers, so the pins fall back to their GPIO latches and the
+ *     bit-banged phases go on unchanged [looper spim_data_init, spim_xfer]
+ *   - read: the start bit is hunted bit-banged; then 512 data bytes + CRC16 are exactly
+ *     byte-aligned: one RX DMA of 514 bytes, then the end bit by hand [read_data_block]
+ *   - write: one TX DMA of 0xFF (Nwr) | 0xFE (7 idle bits + start bit) | 512 data | CRC16,
+ *     ending on the CRC's last bit, the end bit by hand, then the CRC status token and busy
+ *     bit-banged as before [write_data_block]
+ *   - multi-block: CMD23 (count) + CMD18, one end bit per block, 16 clocks after the
+ *     burst, no CMD12 after a good burst [emmc_read_blocks_raw]; CMD25 + per-block data +
+ *     CMD12 + busy wait [emmc_write_blocks]
+ *   - nRF52840 anomaly 198 (SPIM3 TX can be corrupted by CPU access to the same RAM block):
+ *     covered by the CRC layer, as the looper notes: the card rejects a corrupted block and
+ *     it is retried
+ * Changes from the looper: wall-clock bounds and WDT feeding from this driver (the DMA wait
+ * is bounded too), the last try of every block bit-banged (the proven path), a failed burst
+ * stopped and finished block by block, no HPI / cache / async paths. UNVERIFIED on our SDK
+ * on hardware: apps/emmcbench measures it.
  *
  * Timeouts are wall-clock (k_uptime), not clock counts: slow mode makes a clock ~2 us.
  *
@@ -64,6 +87,7 @@
 #include <hal/nrf_gpio.h>
 #include <sprl/emmc.h>
 #include <sprl/sprl.h>
+#include "emmc_win.h"
 
 #define PIN_CLK  6
 #define PIN_DAT0 7
@@ -85,6 +109,80 @@ static const struct gpio_dt_spec supply = GPIO_DT_SPEC_GET(DT_NODELABEL(emmc), s
 static const struct gpio_dt_spec rst = GPIO_DT_SPEC_GET(DT_NODELABEL(emmc), reset_gpios);
 
 static bool fast; /* slow (<= 500 kHz) until identified, like the source's fast_tx flag */
+static enum sprl_emmc_bus bus = SPRL_EMMC_BITBANG;
+static struct sprl_emmc_stats stats;
+
+/* Tries 0 .. TRIES-2 use the bus; the last one is always bit-banged. */
+static inline bool use_spim(int t)
+{
+	return bus != SPRL_EMMC_BITBANG && t < TRIES - 1;
+}
+
+#ifdef CONFIG_SPRL_EMMC_SPIM
+#define SPIM_M16    0x0A000000u /* nRF52840 PS SPIM FREQUENCY */
+#define SPIM_M32    0x14000000u
+#define SPIM_NC     0xFFFFFFFFu /* PSEL disconnected */
+#define SPIM_MAX_US 5000u       /* 516 bytes take 258 us at 16 MHz */
+static uint8_t dma[2 + SPRL_EMMC_BLOCK + 2] __aligned(4);
+static bool spim_ready; /* SPIM3 set up by init (the emulator has no SPIM3: untouched before) */
+
+/* One DMA transfer with DAT0 attached as MOSI (tx) or MISO (rx). Bounded: a transfer that
+ * does not end in SPIM_MAX_US is stopped.
+ */
+static bool spim_xfer(const uint8_t *tx, uint32_t txn, uint8_t *rx, uint32_t rxn)
+{
+	NRF_SPIM3->PSEL.MOSI = tx ? PIN_DAT0 : SPIM_NC;
+	NRF_SPIM3->PSEL.MISO = rx ? PIN_DAT0 : SPIM_NC;
+	NRF_SPIM3->FREQUENCY = bus == SPRL_EMMC_M32 ? SPIM_M32 : SPIM_M16;
+	NRF_SPIM3->ENABLE = 7;
+	NRF_SPIM3->TXD.PTR = (uint32_t)tx;
+	NRF_SPIM3->TXD.MAXCNT = tx ? txn : 0;
+	NRF_SPIM3->RXD.PTR = (uint32_t)rx;
+	NRF_SPIM3->RXD.MAXCNT = rx ? rxn : 0;
+	NRF_SPIM3->EVENTS_END = 0;
+	NRF_SPIM3->EVENTS_STOPPED = 0;
+	NRF_SPIM3->TASKS_START = 1;
+
+	uint32_t t0 = k_cycle_get_32(), lim = k_us_to_cyc_ceil32(SPIM_MAX_US);
+	bool done;
+
+	while (!(done = NRF_SPIM3->EVENTS_END) && k_cycle_get_32() - t0 <= lim) {
+	}
+	if (!done && !NRF_SPIM3->EVENTS_END) { /* re-read: preempted past lim after the end */
+		NRF_SPIM3->TASKS_STOP = 1;
+		for (int i = 0; i < 100 && !NRF_SPIM3->EVENTS_STOPPED; i++) {
+			k_busy_wait(1);
+		}
+	} else {
+		done = true;
+	}
+	NRF_SPIM3->EVENTS_END = 0;
+	NRF_SPIM3->ENABLE = 0;
+	return done;
+}
+#endif
+
+int sprl_emmc_set_bus(enum sprl_emmc_bus b)
+{
+	if (b != SPRL_EMMC_BITBANG && (!IS_ENABLED(CONFIG_SPRL_EMMC_SPIM) || b > SPRL_EMMC_M32)) {
+		return -ENOTSUP;
+	}
+#ifdef CONFIG_SPRL_EMMC_SPIM
+	if (b != SPRL_EMMC_BITBANG && !spim_ready) {
+		return -ENODEV; /* no card identified yet */
+	}
+#endif
+	bus = b;
+	return 0;
+}
+
+void sprl_emmc_stats(struct sprl_emmc_stats *s, bool clear)
+{
+	*s = stats;
+	if (clear) {
+		stats = (struct sprl_emmc_stats){0};
+	}
+}
 
 static inline void half(void)
 {
@@ -178,46 +276,105 @@ static uint32_t r1(const uint8_t *resp)
 	return (uint32_t)resp[1] << 24 | resp[2] << 16 | resp[3] << 8 | resp[4];
 }
 
-/* After a read command: wait for the DAT0 start bit, then 512 data bytes, their CRC16
- * and 16 trailing clocks (end bit + recovery, as in the source).
+/* After a read command: wait for the DAT0 start bit, then 512 data bytes, their CRC16, the
+ * end bit and `trail` more clocks (16 in all after a single block, as in the source; 1
+ * between the blocks of a burst, whose next start bit may follow at once).
  */
-static int data_block(uint8_t *buf)
+static int data_block(uint8_t *buf, bool spim, int trail)
 {
 	int64_t end = k_uptime_get() + DATA_MS;
 	uint16_t crc = 0;
+	int err;
 
+	sprl_wdt_feed(); /* a burst sends one command for up to n blocks */
 	while (clk() & DAT) {
 		if (k_uptime_get() > end) {
 			clks(16);
+			stats.timeouts++;
 			return -ETIMEDOUT;
 		}
 	}
-	for (int i = 0; i < SPRL_EMMC_BLOCK; i++) {
-		uint8_t v = 0;
-
-		for (int b = 0; b < 8; b++) {
-			v = (v << 1) | ((clk() >> PIN_DAT0) & 1);
+#ifdef CONFIG_SPRL_EMMC_SPIM
+	if (spim) {
+		if (!spim_xfer(NULL, 0, dma, SPRL_EMMC_BLOCK + 2)) {
+			clks(16);
+			stats.timeouts++;
+			return -ETIMEDOUT;
 		}
-		buf[i] = v;
+		memcpy(buf, dma, SPRL_EMMC_BLOCK);
+		crc = (uint16_t)(dma[SPRL_EMMC_BLOCK] << 8 | dma[SPRL_EMMC_BLOCK + 1]);
+	} else
+#endif
+	{
+		ARG_UNUSED(spim);
+		for (int i = 0; i < SPRL_EMMC_BLOCK; i++) {
+			uint8_t v = 0;
+
+			for (int b = 0; b < 8; b++) {
+				v = (v << 1) | ((clk() >> PIN_DAT0) & 1);
+			}
+			buf[i] = v;
+		}
+		for (int b = 0; b < 16; b++) {
+			crc = (crc << 1) | ((clk() >> PIN_DAT0) & 1);
+		}
 	}
-	for (int b = 0; b < 16; b++) {
-		crc = (crc << 1) | ((clk() >> PIN_DAT0) & 1);
+	clks(1 + trail); /* end bit */
+	err = crc16_itu_t(0, buf, SPRL_EMMC_BLOCK) == crc ? 0 : -EILSEQ;
+	if (err) {
+		stats.crc_errors++;
 	}
-	clks(16);
-	return crc16_itu_t(0, buf, SPRL_EMMC_BLOCK) == crc ? 0 : -EILSEQ;
+	return err;
 }
 
-/* One block: command + data, re-tried on timeout or CRC mismatch. */
-static int read_block(uint8_t idx, uint32_t arg, uint8_t *buf)
+/* One block: command + data, re-tried on timeout or CRC mismatch, from try t0 (a burst that
+ * failed on this block counts as try 0). The last try is bit-banged.
+ */
+static int read_block(uint8_t idx, uint32_t arg, uint8_t *buf, int t0)
 {
 	uint8_t resp[6];
 	int err = -EIO;
 
-	for (int t = 0; t < TRIES && err; t++) {
-		err = command(idx, arg, resp, 48) ? -EIO : data_block(buf);
+	for (int t = t0; t < TRIES && err; t++) {
+		if (t == TRIES - 1 && bus != SPRL_EMMC_BITBANG) {
+			stats.fallbacks++;
+		}
+		err = command(idx, arg, resp, 48) ? -EIO : data_block(buf, use_spim(t), 15);
 	}
 	return err;
 }
+
+#ifdef CONFIG_SPRL_EMMC_SPIM
+/* n >= 2 blocks: CMD23 (count) + CMD18, then the data blocks back to back. A failure stops
+ * the burst (CMD12) and the rest is read block by block (CMD17).
+ */
+static int read_burst(uint32_t lba, uint8_t *buf, uint32_t n)
+{
+	uint8_t resp[6];
+	uint32_t i = 0;
+	int err = command(23, n, resp, 48) || (r1(resp) & SD_R1_ERR_FLAGS) ||
+				  command(18, lba, resp, 48) || (r1(resp) & SD_R1_ERR_FLAGS)
+			  ? -EIO
+			  : 0;
+
+	while (!err && i < n) {
+		err = data_block(buf + i * SPRL_EMMC_BLOCK, true, 0);
+		i += !err;
+	}
+	if (!err) {
+		clks(15);
+		return 0;
+	}
+	stats.burst_aborts++;
+	(void)command(12, 0, resp, 48); /* STOP_TRANSMISSION */
+	for (uint32_t j = i; j < n; j++) {
+		if (read_block(17, lba + j, buf + j * SPRL_EMMC_BLOCK, j == i)) {
+			return -EIO;
+		}
+	}
+	return 0;
+}
+#endif
 
 #ifdef CONFIG_SPRL_EMMC_WRITE
 /* CMD13 until READY_FOR_DATA in TRAN (zephyr sd_ops.c sdmmc_wait_ready). States from
@@ -254,28 +411,55 @@ static int wait_tran(int64_t end)
 	}
 }
 
-/* One CMD24 try; every wait ends by `end`. Leaves the card in any state on error: the
- * caller settles it with wait_tran() before a retry.
- */
-static int write_once(uint32_t lba, const uint8_t *buf, int64_t end)
+/* While the card holds DAT0 low (programming), then 8 clocks. */
+static int busy_wait(int64_t end)
 {
-	uint16_t crc = crc16_itu_t(0, buf, SPRL_EMMC_BLOCK);
-	uint8_t resp[6];
-	int i, st = 0;
-
-	if (command(SD_WRITE_SINGLE_BLOCK, lba, resp, 48) || (r1(resp) & SD_R1_ERR_FLAGS)) {
-		return -EIO;
-	}
-	pin_dir(PIN_DAT0, true); /* high */
-	clks(2);                 /* Nwr */
-	put_bit(DAT, 0);         /* start bit */
-	for (i = 0; i < SPRL_EMMC_BLOCK; i++) {
-		for (int b = 7; b >= 0; b--) {
-			put_bit(DAT, (buf[i] >> b) & 1);
+	while (!(clk() & DAT)) {
+		sprl_wdt_feed();
+		if (k_uptime_get() > end) {
+			stats.timeouts++;
+			return -ETIMEDOUT;
 		}
 	}
-	for (int b = 15; b >= 0; b--) {
-		put_bit(DAT, (crc >> b) & 1);
+	clks(8);
+	return 0;
+}
+
+/* One data block out (after CMD24, or inside a CMD25 burst): Nwr, start bit, data, CRC16,
+ * end bit, then the card's CRC status token and its busy. Every wait ends by `end`.
+ */
+static int data_out(const uint8_t *buf, bool spim, int64_t end)
+{
+	uint16_t crc = crc16_itu_t(0, buf, SPRL_EMMC_BLOCK);
+	int i, st = 0;
+
+	pin_dir(PIN_DAT0, true); /* high */
+#ifdef CONFIG_SPRL_EMMC_SPIM
+	if (spim) {
+		dma[0] = 0xFF; /* Nwr */
+		dma[1] = 0xFE; /* 7 idle bits + start bit */
+		memcpy(dma + 2, buf, SPRL_EMMC_BLOCK);
+		dma[2 + SPRL_EMMC_BLOCK] = (uint8_t)(crc >> 8);
+		dma[3 + SPRL_EMMC_BLOCK] = (uint8_t)crc;
+		if (!spim_xfer(dma, sizeof(dma), NULL, 0)) {
+			pin_dir(PIN_DAT0, false);
+			stats.timeouts++;
+			return -ETIMEDOUT;
+		}
+	} else
+#endif
+	{
+		ARG_UNUSED(spim);
+		clks(2);         /* Nwr */
+		put_bit(DAT, 0); /* start bit */
+		for (i = 0; i < SPRL_EMMC_BLOCK; i++) {
+			for (int b = 7; b >= 0; b--) {
+				put_bit(DAT, (buf[i] >> b) & 1);
+			}
+		}
+		for (int b = 15; b >= 0; b--) {
+			put_bit(DAT, (crc >> b) & 1);
+		}
 	}
 	put_bit(DAT, 1); /* end bit */
 	pin_dir(PIN_DAT0, false);
@@ -290,16 +474,25 @@ static int write_once(uint32_t lba, const uint8_t *buf, int64_t end)
 		(void)clk(); /* end bit */
 	}
 	if (st != 0x2) { /* no token, or not "010" accepted */
+		stats.crc_errors++;
 		return -EILSEQ;
 	}
-	while (!(clk() & DAT)) { /* busy: the card holds DAT0 low while programming */
-		sprl_wdt_feed();
-		if (k_uptime_get() > end) {
-			return -ETIMEDOUT;
-		}
+	return busy_wait(end);
+}
+
+/* One CMD24 try; every wait ends by `end`. Leaves the card in any state on error: the
+ * caller settles it with wait_tran() before a retry.
+ */
+static int write_once(uint32_t lba, const uint8_t *buf, bool spim, int64_t end)
+{
+	uint8_t resp[6];
+	int err;
+
+	if (command(SD_WRITE_SINGLE_BLOCK, lba, resp, 48) || (r1(resp) & SD_R1_ERR_FLAGS)) {
+		return -EIO;
 	}
-	clks(8);
-	return wait_tran(end);
+	err = data_out(buf, spim, end);
+	return err ? err : wait_tran(end);
 }
 #endif /* CONFIG_SPRL_EMMC_WRITE */
 
@@ -309,6 +502,14 @@ void sprl_emmc_off(void)
 	 * DAT0 would back-power the card's I/O through its ESD diodes once VCCQ is gone,
 	 * and GPIO state is kept through SYSTEM_OFF.
 	 */
+#ifdef CONFIG_SPRL_EMMC_SPIM
+	if (spim_ready) {
+		NRF_SPIM3->ENABLE = 0;
+		NRF_SPIM3->PSEL.SCK = SPIM_NC;
+		spim_ready = false;
+	}
+#endif
+	bus = SPRL_EMMC_BITBANG;
 	nrf_gpio_cfg_default(PIN_CLK);
 	nrf_gpio_cfg_default(PIN_CMD);
 	nrf_gpio_cfg_default(PIN_DAT0);
@@ -326,6 +527,7 @@ int sprl_emmc_init(uint32_t *blocks)
 		return -ENODEV;
 	}
 	fast = false;
+	bus = SPRL_EMMC_BITBANG; /* identification and EXT_CSD: bit-banged */
 	(void)gpio_pin_configure_dt(&supply, GPIO_OUTPUT_ACTIVE);
 	(void)gpio_pin_configure_dt(&rst, GPIO_OUTPUT_ACTIVE); /* reset asserted */
 	k_msleep(1);
@@ -355,7 +557,7 @@ int sprl_emmc_init(uint32_t *blocks)
 	for (i = 0; i < 100 && command(7, RCA << 16, resp, 48); i++) {
 		k_busy_wait(100);
 	}
-	if (i == 100 || read_block(8, 0, ext_csd)) {
+	if (i == 100 || read_block(8, 0, ext_csd, 0)) {
 		return -EIO;
 	}
 	*blocks = sys_get_le32(&ext_csd[212]); /* SEC_COUNT */
@@ -363,14 +565,29 @@ int sprl_emmc_init(uint32_t *blocks)
 		return -EIO;
 	}
 	fast = true;
+#ifdef CONFIG_SPRL_EMMC_SPIM
+	NRF_SPIM3->ENABLE = 0;
+	NRF_SPIM3->PSEL.SCK = PIN_CLK;
+	NRF_SPIM3->PSEL.MOSI = SPIM_NC;
+	NRF_SPIM3->PSEL.MISO = SPIM_NC;
+	NRF_SPIM3->PSEL.CSN = SPIM_NC;
+	NRF_SPIM3->CONFIG = 0; /* MSB first, CPOL 0, CPHA 0 */
+	NRF_SPIM3->ORC = 0xFF;
+	spim_ready = true;
+	bus = SPRL_EMMC_M16;
+#endif
 	return 0;
 }
 
 int sprl_emmc_read(uint32_t lba, uint8_t *buf, uint32_t n)
 {
+#ifdef CONFIG_SPRL_EMMC_SPIM
+	if (n > 1 && bus != SPRL_EMMC_BITBANG) {
+		return read_burst(lba, buf, n) ? -EIO : 0;
+	}
+#endif
 	for (uint32_t i = 0; i < n; i++, buf += SPRL_EMMC_BLOCK) {
-		/* CMD17 per block; CMD23+CMD18 if install time matters */
-		if (read_block(17, lba + i, buf)) {
+		if (read_block(17, lba + i, buf, 0)) {
 			return -EIO;
 		}
 	}
@@ -378,21 +595,6 @@ int sprl_emmc_read(uint32_t lba, uint8_t *buf, uint32_t n)
 }
 
 #ifdef CONFIG_SPRL_EMMC_WRITE
-static uint32_t win_first, win_count; /* count 0 = no window = every write refused */
-
-int sprl_emmc_set_write_window(uint32_t first_lba, uint32_t count)
-{
-	if (win_count) {
-		return -EALREADY;
-	}
-	if (!sprl_emmc_window_ok(first_lba, count, first_lba, count)) {
-		return -EINVAL;
-	}
-	win_first = first_lba;
-	win_count = count;
-	return 0;
-}
-
 /* Per block: tries until SPRL_EMMC_WRITE_BLOCK_MAX_MS - SETTLE_MS, the rest kept for
  * wait_tran() to see the card leave RCV/PRG. A retry is sent only from TRAN (a CMD24
  * to a programming card is ignored). The last CMD13 can overrun `end` by
@@ -400,23 +602,82 @@ int sprl_emmc_set_write_window(uint32_t first_lba, uint32_t count)
  */
 #define SETTLE_MS 300
 
+static int64_t block_end(void)
+{
+	return k_uptime_get() + SPRL_EMMC_WRITE_BLOCK_MAX_MS - RESP_MS;
+}
+
+/* CMD24 tries t0.. for one block until `end`; the last try is bit-banged. */
+static int write_block(uint32_t lba, const uint8_t *buf, int64_t end, int t0)
+{
+	int err;
+
+	for (int t = t0;; t++) {
+		if (t == TRIES - 1 && bus != SPRL_EMMC_BITBANG) {
+			stats.fallbacks++;
+		}
+		err = write_once(lba, buf, use_spim(t), end - SETTLE_MS);
+		if (!err || wait_tran(end) || t >= TRIES - 1 || k_uptime_get() > end - SETTLE_MS) {
+			return err;
+		}
+	}
+}
+
+#ifdef CONFIG_SPRL_EMMC_SPIM
+/* n >= 2 blocks: CMD25, the data blocks, CMD12 + busy. A failed block stops the burst and
+ * the rest is written block by block (the failed one keeps its deadline and counts the
+ * burst as its first try). A failed stop rewrites the whole range block by block.
+ */
+static int write_burst(uint32_t lba, const uint8_t *buf, uint32_t n)
+{
+	uint8_t resp[6];
+	uint32_t i = 0;
+	int64_t end = block_end();
+	int err = command(25, lba, resp, 48) || (r1(resp) & SD_R1_ERR_FLAGS) ? -EIO : 0;
+
+	while (!err && i < n) {
+		err = data_out(buf + i * SPRL_EMMC_BLOCK, true, end - SETTLE_MS);
+		if (!err && ++i < n) {
+			end = block_end();
+		}
+	}
+	(void)command(12, 0, resp, 48); /* STOP_TRANSMISSION (R1b) */
+	if (!err) {
+		err = busy_wait(end);
+		err = err ? err : wait_tran(end);
+		if (!err) {
+			return 0;
+		}
+		i = 0; /* unknown which blocks the card kept */
+		end = block_end();
+	} else {
+		(void)wait_tran(end);
+	}
+	stats.burst_aborts++;
+	for (uint32_t j = i; j < n; j++) {
+		err = write_block(lba + j, buf + j * SPRL_EMMC_BLOCK, j == i ? end : block_end(),
+				  j == i);
+		if (err) {
+			return err;
+		}
+	}
+	return 0;
+}
+#endif
+
 int sprl_emmc_write(uint32_t lba, const uint8_t *buf, uint32_t n)
 {
-	if (!sprl_emmc_window_ok(win_first, win_count, lba, n)) {
+	if (!z_sprl_emmc_write_allowed(lba, n)) {
 		return -EPERM;
 	}
+#ifdef CONFIG_SPRL_EMMC_SPIM
+	if (n > 1 && bus != SPRL_EMMC_BITBANG) {
+		return write_burst(lba, buf, n);
+	}
+#endif
 	for (uint32_t i = 0; i < n; i++, buf += SPRL_EMMC_BLOCK) {
-		int64_t end = k_uptime_get() + SPRL_EMMC_WRITE_BLOCK_MAX_MS - RESP_MS;
-		int err;
+		int err = write_block(lba + i, buf, block_end(), 0);
 
-		/* CMD24 per block; CMD25 multi-block if push time matters */
-		for (int t = 1;; t++) {
-			err = write_once(lba + i, buf, end - SETTLE_MS);
-			if (!err || wait_tran(end) || t == TRIES ||
-			    k_uptime_get() > end - SETTLE_MS) {
-				break;
-			}
-		}
 		if (err) {
 			return err;
 		}

@@ -130,16 +130,29 @@ config SPRL_EMMC
 	  the installer and the engine. Apps must not write the image library
 	  (CONTRACTS.md §4).
 
+config SPRL_EMMC_SPIM
+	bool "SPIM3 data path for the eMMC driver (CMD18/CMD25 bursts)"
+	depends on SPRL_EMMC
+	help
+	  Clocks the 512-byte data phases with SPIM3 + EasyDMA at 16 MHz
+	  (default after init) or 32 MHz (sprl_emmc_set_bus()); commands,
+	  start-bit hunts, CRC status tokens and busy waits stay bit-banged.
+	  Multi-block reads are CMD23 + CMD18, writes CMD25 + CMD12. Every
+	  block is still CRC16-checked, and the last try of a block always
+	  uses the bit-banged path. Ported from chattock/sp1-tape-looper
+	  (sdk/THIRD_PARTY.md). Takes SPIM3: nothing else may use it.
+
 config SPRL_EMMC_WRITE
 	bool "eMMC write path (sprl_emmc_write)"
 	depends on SPRL_EMMC
 	help
-	  Builds sprl_emmc_write() and sprl_emmc_set_write_window(). Without
-	  it, a call is a link error. Writes are refused outside the window
-	  set once at init. The installer sets the window to the 15 mod
-	  slots + the 64 library slots (adjacent), the engine to its 16
-	  state/store blocks (CONTRACTS.md §9). Apps must not write the
-	  image library (CONTRACTS.md §4).
+	  Builds sprl_emmc_write() and sprl_emmc_set_write_windows(). Without
+	  it, a call is a link error. Writes are refused outside the windows
+	  set once at init (at most 2, disjoint). The installer sets two: the
+	  sp-1ll song region + catalog, and the 15 mod slots + the 64 library
+	  slots (adjacent); the engine sets its 16 state/store blocks
+	  (CONTRACTS.md §9, §12). Apps must not write the image library
+	  (CONTRACTS.md §4).
 
 config SPRL_STORE
 	bool "App store (sprl/store.h)"

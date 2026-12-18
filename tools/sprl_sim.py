@@ -45,7 +45,7 @@ from simlib import Sim  # noqa: E402
 TICK_MS = 10        # native_sim kernel tick; replay time tolerance
 DUTY_TOL = 0.02     # replay duty tolerance
 MAX_INPUTS = 32     # the bridge holds at most 32 waiting lines (§7)
-SERVED = ("preview", "editors", "catalog", "device", "assets", "agent")   # the only tools/web dirs served; nothing else, no listings
+SERVED = ("preview", "editors", "catalog", "device", "assets", "agent", "sp-1ll")   # the only tools/web dirs served; nothing else, no listings
 SERVED_FILES = ("sprl.js",)   # plus these tools/web files: the installer protocol, for the device page
 KEYS = ("track_1", "track_2", "track_3", "track_4", "play", "rwd", "fwd", "vol_down", "vol_up", "fn")
 

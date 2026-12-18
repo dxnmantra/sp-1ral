@@ -1,0 +1,81 @@
+<!doctype html>
+<!-- sp-1ll songs: stems in, tempo/downbeat/key detection with overrides, ADPCM in a worker, upload
+     to the song region through the installer (proto 4, ../sprl.js), and the song library. Serve
+     tools/web (`sprl web`) and open /sp-1ll/. SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sp-1ll songs</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body class="studio">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><a href="../editors/">02 mods</a><a href="../preview/">03 preview</a><span aria-current="page">[sp-1ll]</span>
+</nav>
+<p class="banner" id="unsupported" hidden role="alert"><strong>web serial is not available.</strong>
+  open this page in a chromium-family desktop browser from <code>http://localhost</code> or an <code>https://</code> host.</p>
+
+<div class="main">
+<div class="col">
+  <section class="panel stack">
+    <h2>sp-1ll on the device</h2>
+    <div class="row"><button id="connect" type="button">connect installer…</button>
+      <button id="refresh" type="button" hidden>refresh</button></div>
+    <dl class="kv" id="space"></dl>
+    <ul class="list" id="songs" aria-label="songs on the device"></ul>
+    <div id="lib-status" class="status" role="status" aria-live="polite">run the installer (launcher menu → slot 0, 0.5.0 or later), then connect (1209:5370).</div>
+  </section>
+  <section class="panel stack">
+    <h2>defaults</h2>
+    <div class="row"><input type="checkbox" id="match-default" checked><label for="match-default">tempo match on for new songs</label></div>
+  </section>
+</div>
+
+<div class="col wide">
+  <section class="panel stack">
+    <h2>1 · stems</h2>
+    <p class="muted">drop or pick 1-4 stems (drums, bass, other, vocals) or one mix: wav, flac, mp3, aac/m4a, ogg.</p>
+    <div class="row" id="drop"><label for="files">audio files</label>
+      <input id="files" type="file" multiple accept="audio/*,.wav,.flac,.mp3,.m4a,.aac,.ogg"></div>
+    <ul class="list" id="stems" aria-label="stems"></ul>
+    <div class="row"><input type="checkbox" id="mix"><label for="mix">no separation: one mix</label></div>
+    <div id="stem-status" class="status" role="status" aria-live="polite">no stems yet.</div>
+  </section>
+
+  <section class="panel stack">
+    <h2>2 · tempo, downbeat, key</h2>
+    <canvas id="wave" width="900" height="120" aria-label="waveform with the beat grid"></canvas>
+    <div class="row"><input type="checkbox" id="match" checked><label for="match">tempo match (grid)</label></div>
+    <div class="row"><label for="bpm">bpm</label><input id="bpm" type="number" min="30" max="300" step="0.01">
+      <button id="tap" type="button">tap</button><button id="x2" type="button">x2</button><button id="half" type="button">/2</button>
+      <span class="muted mono" id="bpm-src"></span></div>
+    <div class="row"><span>downbeat</span><span class="mono" id="downbeat">--</span>
+      <button id="db-beat-" type="button" aria-label="downbeat one beat earlier">-1 beat</button>
+      <button id="db-beat+" type="button" aria-label="downbeat one beat later">+1 beat</button>
+      <button id="db-ms-" type="button" aria-label="downbeat 10 ms earlier">-10 ms</button>
+      <button id="db-ms+" type="button" aria-label="downbeat 10 ms later">+10 ms</button></div>
+    <div class="row"><label for="bpb">beats per bar</label><input id="bpb" type="number" min="1" max="16" step="1" value="4"></div>
+    <div class="row"><label for="key">key</label><select id="key"></select><span class="muted mono" id="key-src"></span></div>
+    <div id="detect-status" class="status" role="status" aria-live="polite">load stems to detect.</div>
+  </section>
+
+  <section class="panel stack">
+    <h2>3 · upload</h2>
+    <div class="row"><label for="title">title</label><input id="title" type="text" maxlength="28">
+      <label for="artist">artist</label><input id="artist" type="text" maxlength="16"></div>
+    <div id="first" hidden>
+      <p class="banner lasting" role="note"><strong>the first upload overwrites the stock album area for good.</strong>
+        the stock album will not play again.</p>
+      <div class="row"><input type="checkbox" id="first-ok"><label for="first-ok">i understand: overwrite the stock album area</label></div>
+    </div>
+    <div class="row"><button id="upload" type="button" disabled>upload to sp-1ll</button></div>
+    <progress id="progress" max="1" value="0" hidden aria-label="upload progress"></progress>
+    <div id="up-status" class="status" role="status" aria-live="polite">connect and load stems first.</div>
+  </section>
+</div>
+</div>
+<script src="../sprl.js"></script>
+<script type="module" src="page.mjs"></script>
+</body>
+</html>

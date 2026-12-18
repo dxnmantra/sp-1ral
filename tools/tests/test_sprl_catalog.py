@@ -124,7 +124,7 @@ class Served(unittest.TestCase):
         return r.status, r.getheader("Content-Type"), r.read()
 
     def test_allowlist(self):
-        self.assertEqual(sprl_sim.SERVED, ("preview", "editors", "catalog", "device", "assets", "agent"))
+        self.assertEqual(sprl_sim.SERVED, ("preview", "editors", "catalog", "device", "assets", "agent", "sp-1ll"))
         self.assertEqual(sprl_sim.SERVED_FILES, ("sprl.js",))
         for path in ("/catalog/", "/editors/", "/catalog/?v=1", "/catalog/index.html", "/catalog/catalog.json", "/editors/index.html",
                      "/editors/led.html", "/editors/input.html", "/editors/manifest.html",

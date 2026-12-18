@@ -8,7 +8,7 @@ import { USB as SPIKE } from "./spike.mjs";
 export const USB_MODES = [
   [BOOTLOADER.usbVendorId, BOOTLOADER.usbProductId, "bootloader"], // 2367:1701, TE bootloader
   [0x1209, 0x5370, "installer"], // sprl.js USB_VID/USB_PID (CONTRACTS §6)
-  [SPIKE.usbVendorId, SPIKE.usbProductId, "spike"], // 1209:0005
+  [SPIKE.usbVendorId, SPIKE.usbProductId, "spike / emmcbench"], // 1209:0005, shared by the spike and emmcbench
   [0x1209, 0x726c, "debug"], // sprl_debug.py DEBUG_KIT (CONTRACTS §8)
   [0x1209, 0x0001, "midi"], // apps/midi, and sp1-midi (ericlewis) it is ported from
 ];

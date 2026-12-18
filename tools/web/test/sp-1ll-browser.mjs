@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+// Headless smoke test of the sp-1ll page (tools/web/sp-1ll/): it loads with no console errors, a
+// 44.1 kHz click-track WAV picked through the file input is decoded, resampled to 48 kHz and run
+// through detection in the worker (bpm within 1 %), the overrides move the values, all rendered UI
+// text is lowercase, no alert/confirm/prompt. Never opens a window: --headless=new, CDP over
+// --remote-debugging-pipe. No chromium/chrome = skip (FAIL under CI=true).
+//   node tools/web/test/sp-1ll-browser.mjs
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+
+const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const has = (b) => { try { execFileSync("which", [b], { stdio: "ignore" }); return true; } catch { return false; } };
+const BIN = ["chromium", "google-chrome-stable", "google-chrome", "chromium-browser"].find(has);
+if (!BIN) {
+  console.log("skip: no chromium or google-chrome on PATH (headless)");
+  process.exit(process.env.CI === "true" ? 1 : 0);
+}
+
+const MIME = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
+  ".svg": "image/svg+xml", ".woff2": "font/woff2" };
+const server = http.createServer((req, res) => {
+  let f = path.join(WEB, decodeURIComponent(new URL(req.url, "http://x").pathname));
+  if (fs.existsSync(f) && fs.statSync(f).isDirectory()) f = path.join(f, "index.html");
+  if (req.method !== "GET" || !f.startsWith(WEB) || !fs.existsSync(f)) return res.writeHead(404).end();
+  res.writeHead(200, { "content-type": MIME[path.extname(f)] || "application/octet-stream" });
+  fs.createReadStream(f).pipe(res);
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+
+// 12 s click track, 44.1 kHz mono 16-bit, 117 bpm
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sprl-sp1ll-b-"));
+const SR = 44100, BPM = 117, n = SR * 12, pcm = Buffer.alloc(2 * n);
+for (let t = 0.2; t < 11.9; t += 60 / BPM) {
+  const s = Math.round(t * SR);
+  for (let k = 0; k < 2000; k++) pcm.writeInt16LE(Math.round(16000 * Math.exp(-k / 280) * Math.sin(2 * Math.PI * 2500 * k / SR)), 2 * (s + k));
+}
+const hdr = Buffer.alloc(44);
+hdr.write("RIFF", 0); hdr.writeUInt32LE(36 + pcm.length, 4); hdr.write("WAVEfmt ", 8); hdr.writeUInt32LE(16, 16);
+hdr.writeUInt16LE(1, 20); hdr.writeUInt16LE(1, 22); hdr.writeUInt32LE(SR, 24); hdr.writeUInt32LE(2 * SR, 28);
+hdr.writeUInt16LE(2, 32); hdr.writeUInt16LE(16, 34); hdr.write("data", 36); hdr.writeUInt32LE(pcm.length, 40);
+const wav = path.join(tmp, "groove-drums.wav");
+fs.writeFileSync(wav, Buffer.concat([hdr, pcm]));
+
+const profile = path.join(tmp, "profile");
+const chrome = spawn(BIN, ["--headless=new", "--remote-debugging-pipe", `--user-data-dir=${profile}`, "--no-first-run",
+  "--no-default-browser-check", "--mute-audio", "--window-size=1400,1000", ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"],
+{ stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+const [, , , toChrome, fromChrome] = chrome.stdio;
+const pending = new Map(), events = [];
+let seq = 0, buf = "", session;
+fromChrome.setEncoding("utf8");
+fromChrome.on("data", (d) => {
+  buf += d;
+  for (let i; (i = buf.indexOf("\0")) >= 0; buf = buf.slice(i + 1)) {
+    const m = JSON.parse(buf.slice(0, i));
+    if (m.id) { pending.get(m.id)?.(m); pending.delete(m.id); } else events.push(m);
+  }
+});
+const cdp = (method, params = {}, sessionId = session) => new Promise((res, rej) => {
+  pending.set(++seq, (m) => (m.error ? rej(new Error(`${method}: ${m.error.message}`)) : res(m.result)));
+  toChrome.write(JSON.stringify({ id: seq, method, params, sessionId }) + "\0");
+});
+const js = async (expr) => {
+  const r = await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+  return r.result.value;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (expr, what, ms = 20000) => {
+  for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(50)) if (await js(expr)) return;
+  throw new Error("timeout waiting for " + what);
+};
+const problems = () => events.flatMap((e) => {
+  if (e.method === "Runtime.exceptionThrown") return [e.params.exceptionDetails.exception?.description || e.params.exceptionDetails.text];
+  if (e.method === "Runtime.consoleAPICalled" && ["error", "warning", "assert"].includes(e.params.type)) return [e.params.args.map((a) => a.value ?? a.description).join(" ")];
+  if (e.method === "Log.entryAdded" && e.params.entry.level === "error" && !/favicon\.ico$/.test(e.params.entry.url || ""))
+    return [`${e.params.entry.text} ${e.params.entry.url || ""}`];
+  return [];
+});
+
+let fail = 0;
+const check = async (name, fn) => {
+  try { await fn(); console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${String(e.message).split("\n").slice(0, 14).join("\n     ")}`); }
+};
+try {
+  const { targetId } = await cdp("Target.createTarget", { url: "about:blank" }, undefined);
+  session = (await cdp("Target.attachToTarget", { targetId, flatten: true }, undefined)).sessionId;
+  for (const d of ["Page", "Runtime", "Log", "DOM"]) await cdp(`${d}.enable`);
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `window.__dialogs = [];
+    for (const k of ["alert", "confirm", "prompt"]) window[k] = () => { window.__dialogs.push(k); return null; };` });
+  await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/sp-1ll/` });
+  await until(`document.readyState === "complete" && document.getElementById("key").options.length === 25`, "page ready");
+
+  await check("loads: nav link, 24 keys + auto, upload disabled, connect offered", async () => {
+    assert.equal(await js(`document.querySelector('nav.tabs [aria-current=page]').textContent`), "[sp-1ll]");
+    assert.equal(await js(`document.getElementById("upload").disabled`), true);
+    assert.equal(await js(`document.getElementById("connect").disabled`), false);
+  });
+
+  await check("a 44.1 kHz wav: decoded at 48 kHz, role from the name, detection in the worker within 1 %", async () => {
+    const { root } = await cdp("DOM.getDocument");
+    const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
+    await cdp("DOM.setFileInputFiles", { nodeId, files: [wav] });
+    await js(`document.getElementById("files").dispatchEvent(new Event("change"))`);
+    await until(`/^detected/.test(document.getElementById("detect-status").textContent)`, "detection");
+    const bpm = +(await js(`document.getElementById("bpm").value`));
+    assert.ok(Math.abs(bpm / BPM - 1) < 0.01, `bpm ${bpm}`);
+    assert.match(await js(`document.getElementById("stem-status").textContent`), /1 stem, 0:12 at 48 khz/);
+    assert.equal(await js(`document.querySelector("#stems select").value`), "0"); // "drums" in the name
+    assert.equal(await js(`document.getElementById("title").value`), "groove");
+  });
+
+  await check("overrides: x2, /2, nudge, key by hand, tempo match off disables the grid controls", async () => {
+    const v = async () => +(await js(`document.getElementById("bpm").value`));
+    const b0 = await v();
+    await js(`document.getElementById("x2").click()`);
+    assert.equal(await v(), Math.round(b0 * 200) / 100);
+    await js(`document.getElementById("half").click()`);
+    assert.equal(await v(), b0);
+    assert.equal(await js(`document.getElementById("bpm-src").textContent`), "by hand");
+    const d0 = await js(`parseFloat(document.getElementById("downbeat").textContent)`);
+    await js(`document.getElementById("db-ms+").click()`);
+    assert.ok(Math.abs(await js(`parseFloat(document.getElementById("downbeat").textContent)`) - d0 - 0.01) < 0.0015);
+    await js(`(() => { const s = document.getElementById("key"); s.value = String(9 | 0x80); s.dispatchEvent(new Event("change")); })()`);
+    assert.equal(await js(`document.getElementById("key").selectedOptions[0].textContent`), "a minor");
+    await js(`document.getElementById("match").click()`);
+    assert.equal(await js(`document.getElementById("db-beat+").disabled`), true);
+    assert.match(await js(`document.getElementById("up-status").textContent`), /connect the installer first/);
+  });
+
+  await check("no console errors, no dialogs, all rendered text lowercase", async () => {
+    assert.deepEqual(problems(), []);
+    assert.deepEqual(await js(`window.__dialogs`), []);
+    const caps = await js(`(() => { const out = []; const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n; (n = w.nextNode());) { const el = n.parentElement;
+        if (!el.checkVisibility() || el.closest("code, [data-case], input, textarea")) continue;
+        const tt = getComputedStyle(el).textTransform; if (tt === "lowercase") continue;
+        if (/[A-Z]/.test(n.textContent)) out.push(n.textContent.trim()); }
+      for (const o of document.querySelectorAll("option, button")) if (/[A-Z]/.test(o.textContent) && getComputedStyle(o).textTransform !== "lowercase") out.push(o.textContent);
+      return out; })()`);
+    assert.deepEqual(caps, []);
+  });
+} finally {
+  chrome.kill(); server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+console.log(fail ? `FAIL (${fail})` : "PASS (4 checks)");
+process.exit(fail ? 1 : 0);

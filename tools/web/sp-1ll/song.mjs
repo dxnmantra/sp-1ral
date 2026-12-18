@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: Apache-2.0
+// sp-1ll song + catalog formats (sprl/song.h; the same offsets as tools/sprl_song.py) and the
+// upload / delete flows over the installer (proto 4, ../sprl.js). No DOM: the page, the worker
+// and node tests import it.
+import { encodeStem, BLOCK, FRAMES } from "./adpcm.mjs";
+
+export { BLOCK, FRAMES };
+export const CAT = 8192, CAT_COPY = 64, DATA = 16384, GUARD = 8192, ALIGN = 16;
+const LIB_BLOCKS = 131072, AREA_BLOCKS = 32768, MIN_CAP = 262144;
+export const CAT_MAX = 256, ENTRY = 64, RATE = 48000;
+export const F_BEATMAP = 1, F_SLICE = 2, F_HIDDEN = 4, F_JAM = 8, F_SET = 16, F_NOGRID = 32, F_STRETCH = 64;
+export const T_GRID = 1, T_MANUAL = 2, T_BPMHAND = 4, T_KEYHAND = 8, T_STRETCH = 16;
+export const ROLES = ["drums", "bass", "other", "vocals"];
+export const ROLL_DEFAULT = 0xE4;
+export const NOTES = ["c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"];
+const CAT_MAGIC = "SP1LCAT1", SONG_MAGIC = "SP1LSNG1";
+
+// ---- crc32 (zlib) ----------------------------------------------------------------------------
+const T = new Uint32Array(256);
+for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; T[n] = c >>> 0; }
+export function crc32(b, crc = 0) {
+  let c = ~crc;
+  for (let i = 0; i < b.length; i++) c = T[(c ^ b[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+const enc = new TextEncoder();
+const putText = (b, off, s, n) => { // UTF-8 cut at a character boundary to at most n bytes
+  let t = enc.encode(s || "");
+  while (t.length > n) { s = [...s].slice(0, -1).join(""); t = enc.encode(s); }
+  b.set(t, off);
+};
+const getText = (b, off, n) => {
+  let e = off + n;
+  while (e > off && !b[e - 1]) e--;
+  return new TextDecoder().decode(b.subarray(off, e));
+};
+const q16 = (bpm) => Math.round(bpm * 65536) >>> 0;
+const ascii = (b, off, n) => String.fromCharCode(...b.subarray(off, off + n));
+
+/** End (exclusive) of the song data range for a card of `cap` blocks; 0 = no region. */
+export function dataEnd(cap) {
+  if (cap <= MIN_CAP) return 0;
+  const area = cap - LIB_BLOCKS - AREA_BLOCKS;
+  return area > DATA + GUARD ? area - GUARD : 0;
+}
+
+/** "Am", "c#", "F#m", "bb" -> tonic | 0x80 if minor; "" -> 0. */
+export function keyByte(name) {
+  if (!name) return 0;
+  let n = name.trim().toLowerCase();
+  const minor = n.endsWith("m");
+  if (minor) n = n.slice(0, -1);
+  n = { db: "c#", eb: "d#", gb: "f#", ab: "g#", bb: "a#" }[n] || n;
+  const i = NOTES.indexOf(n);
+  if (i < 0) throw new Error(`key ${name}: want e.g. c, f#, bbm`);
+  return i | (minor ? 0x80 : 0);
+}
+export const keyName = (k) => NOTES[(k & 15) < 12 ? k & 15 : 0] + (k & 0x80 ? "m" : "");
+
+// ---- song header (512 B) ---------------------------------------------------------------------
+/** h: { frames, stems: [{start, len, role, trim, name}], bpm, downbeat, beats_per_bar, key,
+ *  key_conf, tflags, cue, title, artist, roll }. Phase 1 leaves chord/chains/macros/notes/
+ *  orig_bpm/beat map 0. */
+export function songHeader(h) {
+  const b = new Uint8Array(BLOCK), d = dv(b);
+  b.set(enc.encode(SONG_MAGIC), 0);
+  d.setUint16(8, 1, true); d.setUint16(10, 0, true); d.setUint32(12, RATE, true);
+  d.setUint32(16, h.frames, true); d.setUint32(20, q16(h.bpm || 0), true); d.setUint32(24, h.downbeat || 0, true);
+  b[28] = h.beats_per_bar ?? 4; b[29] = h.key || 0; b[30] = h.key_conf || 0; b[31] = h.tflags || 0;
+  (h.cue || [0, 0, 0, 0]).forEach((c, i) => d.setUint32(32 + 4 * i, c, true));
+  h.stems.slice(0, 4).forEach((s, i) => {
+    const o = 48 + 16 * i;
+    d.setUint32(o, s.start, true); d.setUint32(o + 4, s.len, true);
+    b[o + 8] = s.role ?? i; d.setInt8(o + 9, s.trim || 0); putText(b, o + 10, s.name, 6);
+  });
+  putText(b, 152, h.title, 28); putText(b, 180, h.artist, 16); b[196] = h.roll ?? ROLL_DEFAULT;
+  d.setUint32(508, crc32(b.subarray(0, 508)), true);
+  return b;
+}
+
+/** Parse + check a song header like sprl_song_hdr_ok / sprl_song.py parse_song_header. */
+export function parseSongHeader(b, blocks) {
+  if (b.length < BLOCK) throw new Error("short header");
+  const d = dv(b);
+  if (ascii(b, 0, 8) !== SONG_MAGIC || d.getUint16(8, true) !== 1 || d.getUint16(10, true) !== 0 || d.getUint32(12, true) !== RATE)
+    throw new Error("not an sp-1ll song header (magic, version, codec or rate)");
+  if (d.getUint32(508, true) !== crc32(b.subarray(0, 508))) throw new Error("song header crc32 mismatch");
+  const stems = [];
+  for (let i = 0; i < 4; i++) {
+    const o = 48 + 16 * i, start = d.getUint32(o, true), len = d.getUint32(o + 4, true);
+    if (len && blocks !== undefined && !(start >= 1 && start < blocks && len <= blocks - start)) throw new Error(`stem ${i + 1} extent outside the song`);
+    stems.push({ start, len, role: b[o + 8], trim: d.getInt8(o + 9), name: getText(b, o + 10, 6) });
+  }
+  return {
+    frames: d.getUint32(16, true), bpm: d.getUint32(20, true) / 65536, downbeat: d.getUint32(24, true), beats_per_bar: b[28],
+    key: b[29], key_conf: b[30], tflags: b[31], cue: [0, 1, 2, 3].map((i) => d.getUint32(32 + 4 * i, true)), stems,
+    beatmap_len: d.getUint32(116, true), slice_len: d.getUint32(140, true),
+    title: getText(b, 152, 28), artist: getText(b, 180, 16), roll: b[196], uid: crc32(b.subarray(0, BLOCK)),
+  };
+}
+
+/**
+ * Song image: header block + stems back to back (first at block 1), each padded to the longest.
+ * pcm: 1-4 interleaved stereo Int16Arrays, in role order of `roles` (default 0..). As
+ * sprl_song.py pack(): one stem without names is named "mix".
+ * o: { title, artist, bpm, downbeat, beats_per_bar, key, key_conf, tflags, roles, names, trims }
+ */
+export function packSong(pcm, o = {}, progress) {
+  if (!(pcm.length >= 1 && pcm.length <= 4)) throw new Error("want 1 to 4 stems");
+  const frames = Math.max(...pcm.map((s) => s.length >> 1));
+  if (!frames) throw new Error("empty stems");
+  const parts = [], stems = [];
+  let at = 1;
+  pcm.forEach((s, i) => {
+    let x = s;
+    if (s.length !== 2 * frames) { x = new Int16Array(2 * frames); x.set(s); }
+    const e = encodeStem(x, progress && ((b, n) => progress(i, b, n)));
+    const n = e.length / BLOCK;
+    stems.push({ start: at, len: n, role: (o.roles || [0, 1, 2, 3])[i], trim: (o.trims || [])[i] || 0,
+      name: o.names ? o.names[i] : pcm.length > 1 ? ROLES[i] : "mix" });
+    parts.push(e); at += n;
+  });
+  const img = new Uint8Array(at * BLOCK);
+  img.set(songHeader({ ...o, frames, stems }), 0);
+  let off = BLOCK;
+  for (const p of parts) { img.set(p, off); off += p.length; }
+  return img;
+}
+
+// ---- catalog ---------------------------------------------------------------------------------
+export function catEntry(e) {
+  const b = new Uint8Array(ENTRY), d = dv(b);
+  d.setUint32(0, e.start, true); d.setUint32(4, e.len, true); d.setUint32(8, e.uid, true);
+  d.setUint32(12, q16(e.bpm || 0), true); b[16] = e.key || 0; b[17] = e.flags || 0;
+  d.setUint16(18, Math.min(e.duration || 0, 65535), true);
+  putText(b, 20, e.title, 28); putText(b, 48, e.artist, 16);
+  return b;
+}
+
+export function parseCatEntry(b) {
+  const d = dv(b);
+  return { start: d.getUint32(0, true), len: d.getUint32(4, true), uid: d.getUint32(8, true), bpm: d.getUint32(12, true) / 65536,
+    key: b[16], flags: b[17], duration: d.getUint16(18, true), title: getText(b, 20, 28), artist: getText(b, 48, 16) };
+}
+
+/** The catalog entry of a song image placed at block `start`. */
+export function entryFor(song, start) {
+  const h = parseSongHeader(song, song.length / BLOCK), t = h.tflags;
+  const flags = (t & T_GRID ? 0 : F_NOGRID) | (t & T_STRETCH ? F_STRETCH : 0) | (h.beatmap_len ? F_BEATMAP : 0) | (h.slice_len ? F_SLICE : 0);
+  return { start, len: song.length / BLOCK, uid: h.uid, bpm: h.bpm, key: h.key, flags,
+    duration: Math.round(h.frames / RATE), title: h.title, artist: h.artist };
+}
+
+export function catEntriesBytes(entries) {
+  const b = new Uint8Array(entries.length * ENTRY);
+  entries.forEach((e, i) => b.set(catEntry(e), i * ENTRY));
+  return b;
+}
+
+export function catHeader(seq, entries, end) {
+  if (entries.length > CAT_MAX) throw new Error(`${entries.length} catalog entries (max ${CAT_MAX})`);
+  const b = new Uint8Array(BLOCK), d = dv(b);
+  b.set(enc.encode(CAT_MAGIC), 0);
+  d.setUint32(8, seq >>> 0, true); d.setUint16(12, entries.length, true); d.setUint16(14, 1, true);
+  d.setUint32(16, DATA, true); d.setUint32(20, end, true); d.setUint32(24, crc32(catEntriesBytes(entries)), true);
+  d.setUint32(28, crc32(b.subarray(0, 28)), true);
+  return b;
+}
+
+/** { seq, count, entries_crc } if the header passes sprl_cat_hdr_ok, else null. */
+export function parseCatHeader(b, end) {
+  const d = dv(b);
+  if (!end || ascii(b, 0, 8) !== CAT_MAGIC || d.getUint16(14, true) !== 1 || d.getUint16(12, true) > CAT_MAX ||
+      d.getUint32(16, true) !== DATA || d.getUint32(20, true) !== end || d.getUint32(28, true) !== crc32(b.subarray(0, 28))) return null;
+  return { seq: d.getUint32(8, true), count: d.getUint16(12, true), entries_crc: d.getUint32(24, true) };
+}
+
+/** a is newer than b, with wrap. */
+export const newer = (a, b) => { const x = (a - b) >>> 0; return x > 0 && x < 0x80000000; };
+
+/** read(lba, n) -> Promise<Uint8Array>. { active (0/1/null), seq, entries }: a copy counts only if
+ *  its header passes and its entries match the header's crc; the newer of two wins. */
+export async function readCatalog(read, end) {
+  let best = { active: null, seq: 0, entries: [] };
+  for (const c of [0, 1]) {
+    const base = CAT + c * CAT_COPY, h = parseCatHeader(await read(base, 1), end);
+    if (!h) continue;
+    const nb = Math.ceil(h.count * ENTRY / BLOCK);
+    const raw = nb ? (await read(base + 1, nb)).subarray(0, h.count * ENTRY) : new Uint8Array(0);
+    if (crc32(raw) !== h.entries_crc) continue;
+    if (best.active === null || newer(h.seq, best.seq)) {
+      const entries = [];
+      for (let i = 0; i < raw.length; i += ENTRY) entries.push(parseCatEntry(raw.subarray(i, i + ENTRY)));
+      best = { active: c, seq: h.seq, entries };
+    }
+  }
+  return best;
+}
+
+/** The copy a new catalog goes into: not the active one (none valid: copy A). */
+export const inactive = (active) => (active === 0 ? 1 : 0);
+
+/** First fit, 16-block aligned, inside [DATA, end). */
+export function allocate(entries, n, end) {
+  const used = entries.map((e) => [e.start, e.start + e.len]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let at = DATA;
+  for (const [s, t] of [...used, [end, end]]) {
+    if (at + n <= s) return at;
+    at = Math.max(at, Math.ceil(t / ALIGN) * ALIGN);
+  }
+  throw new Error(`no room for ${n} blocks (${Math.floor(n * BLOCK / 1048576)} MiB) in the song region`);
+}
+
+/** Space in bytes: { total, used, free } (free ignores gaps smaller than a song). */
+export function space(entries, end) {
+  const total = Math.max(0, end - DATA) * BLOCK, used = entries.reduce((a, e) => a + e.len * BLOCK, 0);
+  return { total, used, free: total - used };
+}
+
+// ---- over the installer (proto 4) --------------------------------------------------------------
+export const CHUNK = 32, CRC_CHUNK = 2048; // blocks per SONG_WRITE / SONG_CRC
+
+/** { info, active, seq, entries } as the device holds them. S = ../sprl.js. */
+export async function library(S, link) {
+  const info = await S.songInfo(link);
+  if (!info.data_end) throw Object.assign(new Error("the card has no song region"), { status: 6 });
+  const read = async (lba, n) => {
+    const out = new Uint8Array(n * BLOCK);
+    for (let i = 0; i < n; i += S.READ_MAX) out.set(await S.regionRead(link, lba + i, Math.min(S.READ_MAX, n - i)), i * BLOCK);
+    return out;
+  };
+  return { info, ...(await readCatalog(read, info.data_end)) };
+}
+
+/** Write `entries` as the next catalog: entry blocks into the inactive copy, then its header. */
+export async function commitCatalog(S, link, lib, entries) {
+  const copy = inactive(lib.active), raw = catEntriesBytes(entries);
+  const blocks = new Uint8Array(Math.ceil(raw.length / BLOCK) * BLOCK);
+  blocks.set(raw);
+  for (let i = 0; i < blocks.length; i += S.SONG_MAX) await S.catWrite(link, copy, 1 + i / BLOCK, blocks.subarray(i, i + S.SONG_MAX));
+  await S.catCommit(link, copy, catHeader(lib.active === null ? 1 : lib.seq + 1, entries, lib.info.data_end));
+  return copy;
+}
+
+/**
+ * Upload a song image: allocate, SONG_WRITE in 16 KiB chunks, SONG_CRC against the local crc32,
+ * then a new catalog with the song added. progress(stage, done, total), stage "write" | "verify" |
+ * "catalog". Until CAT_COMMIT the previous catalog stays the device's catalog; an error before it
+ * carries .catalogKept = true.
+ */
+export async function upload(S, link, image, progress = () => {}) {
+  let committing = false;
+  try {
+    const lib = await library(S, link);
+    if (lib.entries.length >= CAT_MAX) throw new Error(`the catalog is full (${CAT_MAX} songs)`);
+    const n = image.length / BLOCK, start = allocate(lib.entries, n, lib.info.data_end);
+    const entry = entryFor(image, start);
+    for (let b = 0; b < n; b += CHUNK) {
+      await S.songWrite(link, start + b, image.subarray(b * BLOCK, Math.min(n, b + CHUNK) * BLOCK));
+      progress("write", Math.min(n, b + CHUNK), n);
+    }
+    for (let b = 0; b < n; b += CRC_CHUNK) {
+      const c = Math.min(CRC_CHUNK, n - b);
+      const got = await S.songCrc(link, start + b, c), want = crc32(image.subarray(b * BLOCK, (b + c) * BLOCK));
+      if (got !== want) throw new Error(`verify failed at block ${start + b}: device crc ${got.toString(16)}, expected ${want.toString(16)}`);
+      progress("verify", b + c, n);
+    }
+    committing = true;
+    progress("catalog", 0, 1);
+    await commitCatalog(S, link, lib, [...lib.entries, entry]);
+    progress("catalog", 1, 1);
+    return entry;
+  } catch (e) {
+    e.catalogKept = !committing;
+    throw e;
+  }
+}
+
+/** Remove catalog entry `i` (the song's blocks become free space). */
+export async function remove(S, link, i) {
+  const lib = await library(S, link);
+  if (!(i >= 0 && i < lib.entries.length)) throw new Error("no such song");
+  await commitCatalog(S, link, lib, lib.entries.filter((_, k) => k !== i));
+}

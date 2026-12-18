@@ -10,7 +10,7 @@ const WEB = path.resolve(__dirname, "..", "web");
 const RULES = path.resolve(__dirname, "..", "udev", "60-sprl.rules");
 const ORIGIN = "app://sprl";
 // Same list as tools/sprl_sim.py SERVED (a test compares them): nothing else under tools/web is served.
-const SERVED = ["preview", "editors", "catalog", "device", "assets", "agent"];
+const SERVED = ["preview", "editors", "catalog", "device", "assets", "agent", "sp-1ll"];
 // Same list as tools/sprl_sim.py SERVED_FILES: single tools/web files served (the installer protocol).
 const SERVED_FILES = ["sprl.js"];
 // USB vendor ids allowed over Web Serial: pid.codes (our apps) and the TE bootloader.

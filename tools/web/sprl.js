@@ -20,6 +20,12 @@
   const MOD_LIST = 9, MOD_WRITE = 10, MOD_COMMIT = 11, MOD_ERASE = 12;
   const MOD_SLOTS = 15, MOD_HDR = 96, MOD_MAX = 32768, MOD_MAGIC = "SPRLMOD1"; // CONTRACTS §9; sprl_mod.py
   const MOD_PERMS = ["led", "input", "fader", "store"];                         // header perms bit 0..3
+  // proto 4 (installer 0.5.0+): the sp-1ll song region and its catalog (sprl/song.h, tools/sprl_song.py)
+  const SONG_INFO = 0x0D, SONG_WRITE = 0x0E, SONG_CRC = 0x0F, CAT_WRITE = 0x10, CAT_COMMIT = 0x11, REGION_READ = 0x12;
+  const SONG_MAX = 16384;  // SONG_WRITE / CAT_WRITE data per request (32 blocks)
+  const CRC_MAX = 4096;    // SONG_CRC blocks per request
+  const READ_MAX = 32;     // REGION_READ blocks per request
+  const CAT_BLOCKS = 33;   // catalog copy: header block + 32 entry blocks
   const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35
     1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
     5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
@@ -108,7 +114,16 @@
    *  sprl_install.py:86 timeout_for. */
   function timeoutFor(cmd, imageSize = 0) {
     let bound;
-    if (cmd === WRITE || cmd === MOD_WRITE) bound = (1 + MAX_DATA / BLOCK) * WRITE_BLOCK_MS + READ_BLOCK_MS; // 14.3 s
+    // proto 4: imageSize = blocks in the request (SONG_WRITE, CAT_WRITE) or counted (SONG_CRC)
+    // SONG_INFO, CAT_WRITE and CAT_COMMIT read both catalog copies first (sprl_install.py timeout_for)
+    const catReads = 2 * CAT_BLOCKS * READ_BLOCK_MS;
+    if (cmd === SONG_INFO) bound = catReads;
+    else if (cmd === SONG_WRITE) bound = 2 * imageSize * WRITE_BLOCK_MS;
+    else if (cmd === CAT_WRITE) bound = catReads + imageSize * WRITE_BLOCK_MS;
+    else if (cmd === SONG_CRC) bound = imageSize * READ_BLOCK_MS;
+    else if (cmd === REGION_READ) bound = READ_MAX * READ_BLOCK_MS;
+    else if (cmd === CAT_COMMIT) bound = catReads + (CAT_BLOCKS - 1) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
+    else if (cmd === WRITE || cmd === MOD_WRITE) bound = (1 + MAX_DATA / BLOCK) * WRITE_BLOCK_MS + READ_BLOCK_MS; // 14.3 s
     else if (cmd === ERASE || cmd === MOD_ERASE) bound = WRITE_BLOCK_MS + READ_BLOCK_MS;                     // 2.3 s
     else if (cmd === COMMIT || cmd === MOD_COMMIT) bound = Math.ceil(imageSize / BLOCK) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
     else if (cmd === LIST) bound = SLOTS * READ_BLOCK_MS;                                // 51.2 s
@@ -417,6 +432,66 @@
     if (progress) progress(total, total);
   }
 
+  // ---- sp-1ll song region (proto 4) ------------------------------------------------------------
+
+  /** An INFO result without proto 4 can't take songs. */
+  function needSongs(inf) {
+    if (inf.proto < 4) throw new InstallError(`installer ${inf.version} has no song region; update the installer (0.5.0 or later)`);
+  }
+
+  const u32 = (...v) => { const b = new Uint8Array(4 * v.length); v.forEach((x, i) => dv(b).setUint32(4 * i, x, true)); return b; };
+  const blocksOf = (data) => {
+    if (!data.length || data.length % BLOCK || data.length > SONG_MAX) throw new InstallError(`data must be 1..${SONG_MAX / BLOCK} whole blocks`);
+    return data.length / BLOCK;
+  };
+  const copyArg = (copy) => {
+    if (copy !== 0 && copy !== 1) throw new InstallError("catalog copy must be 0 or 1");
+    return new Uint8Array([copy, 0, 0, 0]);
+  };
+
+  /** SONG_INFO: the song region and the device's view of its catalog (active null = none valid). */
+  async function songInfo(link) {
+    const r = await link.call(SONG_INFO);
+    if (r.length !== 24) throw new InstallError(`SONG_INFO payload is ${r.length} bytes, expected 24`);
+    const d = dv(r);
+    return {
+      cat_start: d.getUint32(0, true), data_start: d.getUint32(4, true), data_end: d.getUint32(8, true),
+      seq: d.getUint32(12, true), count: d.getUint16(16, true), active: r[18] === 0xFF ? null : r[18], max_data: d.getUint32(20, true),
+    };
+  }
+
+  /** SONG_WRITE: whole blocks at a song-data block (the device refuses outside the data range). */
+  const songWrite = (link, block, data) => link.call(SONG_WRITE, concat(u32(block), data), timeoutFor(SONG_WRITE, blocksOf(data)));
+
+  /** SONG_CRC: crc32 (zlib) of `count` blocks from `block`, as the device reads them back. */
+  async function songCrc(link, block, count) {
+    if (!(count >= 1 && count <= CRC_MAX)) throw new InstallError(`crc count must be 1..${CRC_MAX}`);
+    const r = await link.call(SONG_CRC, u32(block, count), timeoutFor(SONG_CRC, count));
+    if (r.length !== 4) throw new InstallError(`SONG_CRC payload is ${r.length} bytes, expected 4`);
+    return dv(r).getUint32(0, true);
+  }
+
+  /** CAT_WRITE: entry blocks into the INACTIVE catalog copy, at block offset 1..32. */
+  const catWrite = (link, copy, offset, data) =>
+    link.call(CAT_WRITE, concat(copyArg(copy), u32(offset), data), timeoutFor(CAT_WRITE, blocksOf(data)));
+
+  /** CAT_COMMIT: the header block of the inactive copy; the device checks it and its entries, then
+   *  writes it last. From then on that copy is the catalog. */
+  function catCommit(link, copy, header) {
+    if (header.length !== BLOCK) throw new InstallError("catalog header must be one block");
+    return link.call(CAT_COMMIT, concat(copyArg(copy), header), timeoutFor(CAT_COMMIT));
+  }
+
+  /** REGION_READ: `count` (1..32) blocks from the catalog or the song data. */
+  async function regionRead(link, block, count) {
+    if (!(count >= 1 && count <= READ_MAX)) throw new InstallError(`read count must be 1..${READ_MAX}`);
+    const p = new Uint8Array(6);
+    dv(p).setUint32(0, block, true); dv(p).setUint16(4, count, true);
+    const r = await link.call(REGION_READ, p, timeoutFor(REGION_READ));
+    if (r.length !== count * BLOCK) throw new InstallError(`REGION_READ payload is ${r.length} bytes, expected ${count * BLOCK}`);
+    return r;
+  }
+
   const modErase = async (link, slot) => link.call(MOD_ERASE, modArg(slot));
   const erase = (link, slot) => link.call(ERASE, slotArg(slot));
   const boot = (link, slot) => link.call(BOOT, slotArg(slot));
@@ -455,6 +530,8 @@
     timeoutFor, encodeRequest, slotArg, Link, info, status, listing, headerFields, parseSprl, push, erase,
     boot, exit, serialTransport, concat, hex,
     MOD_LIST, MOD_WRITE, MOD_COMMIT, MOD_ERASE, MOD_SLOTS, needMods, parseMod, modListing, modPush, modErase,
+    SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ, SONG_MAX, CRC_MAX, READ_MAX,
+    needSongs, songInfo, songWrite, songCrc, catWrite, catCommit, regionRead,
   };
   if (typeof module === "object" && module.exports) module.exports = SPRL;
   else root.SPRL = SPRL;

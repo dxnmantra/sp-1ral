@@ -31,6 +31,7 @@ jobs:
           sprl build -p always -b sp1 -d build/midi sp-1ral/apps/midi
           sprl build -p always -b sp1 -d build/sp66 sp-1ral/apps/sp66
           sprl build -p always -b sp1 -d build/wakes sp-1ral/apps/wakes
+          sprl build -p always -b sp1 -d build/emmcbench sp-1ral/apps/emmcbench
           sprl build -p always -b sp1 -S sp1-standalone -d build/template-sa sp-1ral/apps/template
           sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike
       - name: Host tests
@@ -38,6 +39,7 @@ jobs:
           bash sp-1ral/launcher/tests/run.sh
           sh sp-1ral/apps/installer/tests/run.sh
           sh sp-1ral/sdk/lib/sprl/tests/run.sh
+          sh sp-1ral/apps/sp-1ll/engine/tests/run.sh
           .venv/bin/python -m unittest discover sp-1ral/tools/tests
       - name: Sim tests (native_sim + snippet sp1-sim)
         run: |
@@ -57,6 +59,10 @@ jobs:
         run: node sp-1ral/tools/web/test/palette.mjs
       - name: Mod editor pages in headless chrome (the runner's google-chrome)
         run: node sp-1ral/tools/web/test/editors-browser.mjs
+      - name: sp-1ll page (formats, ADPCM, detection, protocol vs the installer core)
+        run: |
+          node sp-1ral/tools/web/test/sp-1ll.mjs
+          node sp-1ral/tools/web/test/sp-1ll-browser.mjs
       - name: Close-up flight state machine tests (no DOM)
         run: node sp-1ral/tools/web/test/flight.mjs
       - name: Desktop shell tests (no electron, no window)

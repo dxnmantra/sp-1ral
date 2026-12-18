@@ -149,7 +149,7 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   const state = path.join(TMP, "card-e2e.img");
   let h = await session(state);
   const inf = await S.info(h.link);
-  assert.deepEqual(inf, { abi: 1, proto: 3, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.4.0" });
+  assert.deepEqual(inf, { abi: 1, proto: 4, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.5.0" });
   // STATUS: host.c's fixed device (slot 0 after a soft reset, lstate with 7 swaps)
   assert.deepEqual(await S.status(h.link), { boot_reason: 4, image_slot: 0, selected_slot: 0, swap_count: 7, lstate_valid: true, handoff_valid: true });
   const seen = [];
@@ -423,7 +423,7 @@ test("device: status strip USB id -> mode (same ids as the tools)", () => {
   const id = (v, p) => ({ usbVendorId: v, usbProductId: p });
   assert.equal(ST.usbMode(id(0x2367, 0x1701)), "bootloader");
   assert.equal(ST.usbMode(id(S.USB_VID, S.USB_PID)), "installer");
-  assert.equal(ST.usbMode(id(0x1209, 0x0005)), "spike");
+  assert.equal(ST.usbMode(id(0x1209, 0x0005)), "spike / emmcbench");
   assert.equal(ST.usbMode(id(0x1209, 0x726c)), "debug");
   assert.equal(ST.usbMode(id(0x1209, 0x0001)), "midi");
   assert.equal(ST.usbMode(id(0x1209, 0x1234)), null);
@@ -433,7 +433,7 @@ test("device: status strip USB id -> mode (same ids as the tools)", () => {
   assert.deepEqual(ST.usbStrip([]), { usb: "none", mode: "--" });
   assert.deepEqual(ST.usbStrip([id(0x1209, 0x9999)]), { usb: "none", mode: "--" });
   assert.deepEqual(ST.usbStrip([id(0x1209, 0x5370), id(0x1209, 0x5370)]), { usb: "connected", mode: "installer" });
-  assert.deepEqual(ST.usbStrip([id(0x2367, 0x1701), id(0x1209, 0x0005)]), { usb: "connected", mode: "bootloader + spike" });
+  assert.deepEqual(ST.usbStrip([id(0x2367, 0x1701), id(0x1209, 0x0005)]), { usb: "connected", mode: "bootloader + spike / emmcbench" });
 });
 test("device: launcher slot pages (64 slots, 8 a page)", () => {
   const slots = Array(S.SLOTS).fill(null);

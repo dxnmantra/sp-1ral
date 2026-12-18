@@ -144,10 +144,11 @@ static FUNC_NORETURN void boot_slot(uint8_t code)
 int main(void)
 {
 	uint32_t blocks = 0;
-	/* Behind inst.c's guard, the driver refuses every write outside two windows
+	/* Behind inst.c's guard, the driver refuses every write outside three windows
 	 * (CONTRACTS §6): [mod slot 0, end of card) = the 15 mod slots + the 64 library slots
-	 * (adjacent), and [catalog, area - 8192) = the two catalog copies + the song data, with
-	 * the reserved blocks between them, which the guard refuses.
+	 * (adjacent), [catalog, area - 8192) = the two catalog copies + the song data, with
+	 * the reserved blocks between them, which the guard refuses, and sp-1ll's 64-block
+	 * app-store window (§11).
 	 */
 	bool card = sprl_emmc_init(&blocks) == 0 && blocks > 2u * LK_LIB_BLOCKS &&
 		    sprl_emmc_set_write_windows(
@@ -155,8 +156,9 @@ int main(void)
 				    {inst_mod_lba(blocks, 0), SPRL_MOD_SLOTS * SPRL_MOD_SLOT_BLOCKS +
 								      LK_SLOTS * LK_SLOT_BLOCKS},
 				    {SPRL_SONG_CAT, sprl_song_data_end(blocks) - SPRL_SONG_CAT},
+				    {inst_store_lba(blocks), SPRL_STORE_BLOCKS},
 			    },
-			    2) == 0;
+			    3) == 0;
 	int64_t blink = 0;
 	uint8_t c;
 

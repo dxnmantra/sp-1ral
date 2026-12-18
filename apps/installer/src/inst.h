@@ -13,11 +13,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sprl/song.h>
+#include <sprl/store.h>
 #include "core.h"
 
-#define INST_VERSION  "0.5.0"
-#define INST_PROTO    4u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
-			  * 4: + SONG_INFO/WRITE/CRC, CAT_WRITE/COMMIT, REGION_READ (0x0D-0x12)
+#define INST_VERSION  "0.6.0"
+#define INST_PROTO    5u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
+			  * 4: + SONG_INFO/WRITE/CRC, CAT_WRITE/COMMIT, REGION_READ (0x0D-0x12);
+			  * 5: + STORE_READ/WRITE (0x13-0x14)
 			  */
 #define INST_MAX_DATA 4096u                    /* WRITE payload, bytes */
 #define INST_SONG_MAX 16384u                   /* SONG_WRITE / CAT_WRITE payload, bytes */
@@ -45,7 +47,14 @@ enum {
 	INST_CAT_WRITE = 0x10,
 	INST_CAT_COMMIT = 0x11,
 	INST_REGION_READ = 0x12,
+	INST_STORE_READ = 0x13, /* sp-1ll's app-store window (CONTRACTS §11), proto 5 */
+	INST_STORE_WRITE = 0x14,
 };
+
+/* The one app-store window the installer reaches: sp-1ll's (its tuning record). Owner =
+ * crc32 of "sp-1ll" NUL-padded to 32 bytes (test_inst.c recomputes it).
+ */
+#define INST_STORE_OWNER 0xAE220575u
 
 #define INST_STATUS_LEN    20u /* STATUS response payload */
 #define INST_SONG_INFO_LEN 24u /* SONG_INFO response payload */
@@ -112,16 +121,18 @@ void inst_init(struct inst *st, const struct inst_io *io, uint32_t blocks);
  *   mod slots [area + 2048, lib_start)  the 15 mod slots, area = lib_start - 16 MiB (§9)
  *   song data [16384, area - 8192)      sp-1ll songs (§12)
  *   catalog   [8192, 8225), [8256, 8289) the two catalog copies' blocks (§12)
+ *   sp-1ll    its 64-block app-store window (§11, inst_store_lba)
  * So never [0, 8192) (the old stock album start), the reserved [8225, 8256), [8289, 16384),
- * the guard [area - 8192, area), the engine's state/store blocks and the app store
- * [area, area + 2048), nothing past the card, no write across two windows. All in 512-byte
- * blocks. CAT_WRITE / CAT_COMMIT also refuse the active catalog copy (inst.c).
+ * the guard [area - 8192, area), the engine's state/store blocks and every other app-store
+ * window in [area, area + 2048), nothing past the card, no write across two windows. All in
+ * 512-byte blocks. CAT_WRITE / CAT_COMMIT also refuse the active catalog copy (inst.c).
  */
 bool inst_write_ok(uint32_t cap, uint32_t lba, uint32_t n);
 
-/* First block of library slot i / of mod slot i. */
+/* First block of library slot i / of mod slot i / of sp-1ll's app-store window (0 = none). */
 uint32_t inst_slot_lba(uint32_t cap, uint32_t slot);
 uint32_t inst_mod_lba(uint32_t cap, uint32_t slot);
+uint32_t inst_store_lba(uint32_t cap);
 
 /* Feed one received byte. When it ends a frame (0x00), the frame is decoded and
  * handled and the COBS-encoded response (without its 0x00 delimiter) is written to out

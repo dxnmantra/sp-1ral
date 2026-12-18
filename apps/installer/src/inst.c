@@ -88,6 +88,11 @@ uint32_t inst_mod_lba(uint32_t cap, uint32_t slot)
 	return cap - LK_LIB_BLOCKS - SPRL_MOD_AREA_BLOCKS + (slot + 1) * SPRL_MOD_SLOT_BLOCKS;
 }
 
+uint32_t inst_store_lba(uint32_t cap)
+{
+	return sprl_store_window(cap, INST_STORE_OWNER);
+}
+
 /* n >= 1 blocks at lba, all in [lo, hi) */
 static bool inside(uint32_t lo, uint32_t hi, uint32_t lba, uint32_t n)
 {
@@ -101,13 +106,14 @@ bool inst_write_ok(uint32_t cap, uint32_t lba, uint32_t n)
 	}
 	uint32_t lib = inst_slot_lba(cap, 0);                          /* lib_start */
 	uint32_t mods = inst_mod_lba(cap, 0);                          /* area + 2048 */
-	uint32_t cat = SPRL_SONG_CAT;
+	uint32_t cat = SPRL_SONG_CAT, sw = inst_store_lba(cap);
 
 	return inside(lib, lib + LK_SLOTS * LK_SLOT_BLOCKS, lba, n) ||  /* lib_start + 64 MiB = cap */
 	       inside(mods, mods + SPRL_MOD_SLOTS * SPRL_MOD_SLOT_BLOCKS, lba, n) || /* = lib_start */
 	       inside(SPRL_SONG_DATA, sprl_song_data_end(cap), lba, n) ||    /* area - 8192 */
 	       inside(cat, cat + SPRL_SONG_CAT_USED, lba, n) ||
-	       inside(cat + SPRL_SONG_CAT_COPY, cat + SPRL_SONG_CAT_COPY + SPRL_SONG_CAT_USED, lba, n);
+	       inside(cat + SPRL_SONG_CAT_COPY, cat + SPRL_SONG_CAT_COPY + SPRL_SONG_CAT_USED, lba, n) ||
+	       inside(sw, sw + SPRL_STORE_BLOCKS, lba, n); /* sp-1ll's store window only */
 }
 
 /* The only call of io->write in the installer: every eMMC write passes the guard. */
@@ -589,10 +595,51 @@ static int cmd_cat_commit(struct inst *st, const uint8_t *a)
 	return INST_OK;
 }
 
+/* ---- sp-1ll's app-store window (proto 5, CONTRACTS §11) ---- */
+
+/* nb blocks at block offset off, all inside the 64-block window */
+static bool store_args(uint32_t off, uint32_t nb)
+{
+	return nb != 0 && nb <= INST_READ_MAX && off < SPRL_STORE_BLOCKS &&
+	       nb <= SPRL_STORE_BLOCKS - off;
+}
+
+/* u32 block offset, u16 count: reads only, inside the window. */
+static int cmd_store_read(struct inst *st, const uint8_t *a, uint8_t *out, size_t *olen)
+{
+	uint32_t off = get32(a), nb = (uint32_t)a[4] | (uint32_t)a[5] << 8;
+
+	if (!store_args(off, nb)) {
+		return INST_E_ARG;
+	}
+	if (st->io->read(inst_store_lba(st->blocks) + off, out, nb)) {
+		return INST_E_IO;
+	}
+	*olen = nb * LK_BLOCK;
+	return INST_OK;
+}
+
+/* u32 block offset, data: written as sent. The store format (copies, header last) is the
+ * host's job, as it is the app's (sprl/store.h): the device only bounds it to the window.
+ */
+static int cmd_store_write(struct inst *st, const uint8_t *a, size_t n)
+{
+	uint32_t off = get32(a), nb = (uint32_t)(n - 4) / LK_BLOCK;
+
+	if (!song_len_ok(n - 4) || !store_args(off, nb)) {
+		return INST_E_ARG;
+	}
+	return put(st, inst_store_lba(st->blocks) + off, a + 4, nb);
+}
+
 static int song_dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, uint8_t *out,
 			 size_t *olen)
 {
 	switch (cmd) {
+	case INST_STORE_READ:
+		return n == 6 ? cmd_store_read(st, a, out, olen) : INST_E_ARG;
+	case INST_STORE_WRITE:
+		return n > 4 ? cmd_store_write(st, a, n) : INST_E_ARG;
 	case INST_SONG_INFO:
 		return n ? INST_E_ARG : cmd_song_info(st, out, olen);
 	case INST_SONG_WRITE:
@@ -620,7 +667,7 @@ static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, ui
 	if (cmd == INST_STATUS) { /* no card needed, like INFO */
 		return n ? INST_E_ARG : cmd_status(st, out, olen);
 	}
-	if (cmd < INST_INFO || cmd > INST_REGION_READ) {
+	if (cmd < INST_INFO || cmd > INST_STORE_WRITE) {
 		return INST_E_CMD;
 	}
 	if (cmd == INST_EXIT) {

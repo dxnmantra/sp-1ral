@@ -63,9 +63,10 @@ void sprl_emmc_stats(struct sprl_emmc_stats *s, bool clear);
  * Write windows: the only blocks sprl_emmc_write will ever touch. Set once, up to
  * SPRL_EMMC_WINDOWS disjoint windows (a second call is -EALREADY, overlapping or empty
  * windows -EINVAL); no window set = every write refused. A write must lie wholly inside one
- * window. Defence in depth behind the caller's own guard.
+ * window. Defence in depth behind the caller's own guard. Three: the installer's (CONTRACTS
+ * §6: mod + library slots, catalog + song data, sp-1ll's app-store window).
  */
-#define SPRL_EMMC_WINDOWS 2u
+#define SPRL_EMMC_WINDOWS 3u
 struct sprl_emmc_window {
 	uint32_t first, count; /* [first, first + count) */
 };

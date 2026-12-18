@@ -8,7 +8,8 @@
  * (CONTRACTS §9) at offset 64 MiB and the sp-1ll catalog + song region [8192, area) (§12) at
  * offset 80 MiB (sparse, created if missing), so separate tool runs see the same card. Reads
  * elsewhere return zeros; a write outside the 64 library slots, the 15 mod slots, the song
- * data and the two catalog copies aborts (exit 3). BOOT/EXIT print what the device would do to stderr and exit 0
+ * data, the two catalog copies and sp-1ll's app-store window (§11, in the area's first MiB)
+ * aborts (exit 3). BOOT/EXIT print what the device would do to stderr and exit 0
  * after the response.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -83,12 +84,21 @@ static bool in_song_writes(uint32_t lba)
 	       (lba >= 8256u && lba < 8289u);
 }
 
+/* sp-1ll's app-store window (CONTRACTS §11): area + 64 + (owner % 31) x 64, 64 blocks */
+static bool in_store(uint32_t lba)
+{
+	static const char name[32] = "sp-1ll";
+	uint32_t w = area() + 64u + lk_crc32(name, sizeof(name)) % 31u * 64u;
+
+	return lba >= w && lba < w + 64u;
+}
+
 static int h_write(uint32_t lba, const uint8_t *b, uint32_t n)
 {
 	for (uint32_t i = 0; i < n; i++, b += LK_BLOCK) {
-		if (!in_slots(lba + i) && !in_song_writes(lba + i)) {
+		if (!in_slots(lba + i) && !in_song_writes(lba + i) && !in_store(lba + i)) {
 			fprintf(stderr, "VIOLATION: write to block %u outside the library, the "
-					"mod slots and the song region\n",
+					"mod slots, the song region and sp-1ll's store\n",
 				lba + i);
 			exit(3);
 		}

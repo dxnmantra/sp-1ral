@@ -111,10 +111,11 @@ See `apps/template/` for a full app.
       writes as CMD25; the last try of every block stays bit-banged. `sprl_emmc_stats()`
       counts CRC errors, timeouts, aborted bursts and fallbacks.
     - `CONFIG_SPRL_EMMC_WRITE` (default n): adds `sprl_emmc_write()` and
-      `sprl_emmc_set_write_windows()` (up to 2 windows; `sprl_emmc_set_write_window()` for
+      `sprl_emmc_set_write_windows()` (up to 3 windows; `sprl_emmc_set_write_window()` for
       one); without it a write call is a link error. Every write outside the windows (set
       once at init; none set = all refused) returns -EPERM. The installer sets the library
-      + mod slots and the sp-1ll song region (CONTRACTS §6, §12). Apps must not write the
+      + mod slots, the sp-1ll song region and sp-1ll's app-store window (CONTRACTS §6, §11,
+      §12). Apps must not write the
       image library (CONTRACTS §4).
   - `sprl/song.h`: the sp-1ll song region, catalog and song header (CONTRACTS §12), header
     only.

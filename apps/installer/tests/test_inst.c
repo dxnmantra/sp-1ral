@@ -38,6 +38,8 @@ static uint8_t *lib, *mods, *songs, *stail;
 #define DEND  (AREA - 8192u)
 #define SONGS (16384u + 32768u - 8192u)
 #define STAIL (4096u + 8192u)
+/* sp-1ll's app-store window (CONTRACTS §11): crc32("sp-1ll" NUL-padded) % 31 = 2 */
+#define SP1LL (AREA + 64u + 2u * 64u)
 
 static uint8_t *backing(uint32_t l)
 {
@@ -75,10 +77,12 @@ static int f_read(uint32_t lba, uint8_t *b, uint32_t n)
 static int f_write(uint32_t lba, const uint8_t *b, uint32_t n)
 {
 	/* independent of inst_write_ok(): library MiB 0..63, mod area MiB 1..15, the backed
-	 * song data, the catalog copies' used blocks [8192, 8225), [8256, 8289)
+	 * song data, the catalog copies' used blocks [8192, 8225), [8256, 8289), sp-1ll's
+	 * app-store window
 	 */
 	bool in = n > 0 && ((lba >= LIB && lba < LIB + 64 * 2048 && n <= LIB + 64 * 2048 - lba) ||
 			    (lba >= AREA + 2048 && lba < LIB && n <= LIB - lba) ||
+			    (lba >= SP1LL && lba < SP1LL + 64 && n <= SP1LL + 64 - lba) ||
 			    (lba >= 16384u && lba < 8192u + SONGS && n <= 8192u + SONGS - lba) ||
 			    (lba >= DEND - 4096u && lba < DEND && n <= DEND - lba) ||
 			    (lba >= 8192u && lba < 8225u && n <= 8225u - lba) ||
@@ -292,27 +296,37 @@ static void test_guard(void)
 	CHECK(!inst_write_ok(CAP, AREA + 1, 15));       /* the 15 store blocks */
 	CHECK(!inst_write_ok(CAP, AREA - 1, 1));        /* below the area: albums */
 
-	/* The app store (sprl/store.h, CONTRACTS §11): every block of its 31 windows is refused
-	 * by the guard and by the installer's driver window [mod slot 0, end of card).
+	/* The app store (sprl/store.h, CONTRACTS §11): sp-1ll's window (its tuning record) is
+	 * writable, whole; every block of the 30 other windows is refused by the guard and by
+	 * the installer's driver windows.
 	 */
+	const char name[32] = "sp-1ll";
+	const struct sprl_emmc_window sw = {SP1LL, SPRL_STORE_BLOCKS};
+
+	CHECK(lk_crc32(name, sizeof(name)) == INST_STORE_OWNER && INST_STORE_OWNER % 31 == 2);
+	CHECK(inst_store_lba(CAP) == SP1LL && SP1LL == 7569600u);
+	CHECK(inst_store_lba(2 * LK_LIB_BLOCKS) == 0);
+	CHECK(inst_write_ok(CAP, SP1LL, 64) && !inst_write_ok(CAP, SP1LL, 65));
+	CHECK(!inst_write_ok(CAP, SP1LL - 1, 2) && !inst_write_ok(CAP, SP1LL + 63, 2));
 	for (uint32_t o = 0; o < SPRL_STORE_WINDOWS; o++) {
 		uint32_t w = sprl_store_window(CAP, o);
 
 		CHECK(w >= AREA + 16 && w + SPRL_STORE_BLOCKS <= mlo);
 		for (uint32_t b = 0; b < SPRL_STORE_BLOCKS; b++) {
-			CHECK(!inst_write_ok(CAP, w + b, 1));
+			CHECK(inst_write_ok(CAP, w + b, 1) == (w == SP1LL));
 			CHECK(!sprl_emmc_window_ok(mlo, hi - mlo, w + b, 1));
+			CHECK(sprl_emmc_window_ok(sw.first, sw.count, w + b, 1) == (w == SP1LL));
 		}
 	}
 
 	/* Every single block of the card and past it: writable iff it is in a mod slot, the
-	 * library, the song data or a used catalog block (an independent model with the
-	 * CONTRACTS numbers, not inst.c's arithmetic).
+	 * library, the song data, a used catalog block or sp-1ll's store window (an independent
+	 * model with the CONTRACTS numbers, not inst.c's arithmetic).
 	 */
 	for (uint32_t l = 0; l < CAP + 64; l++) {
 		bool want = (l >= AREA + 2048 && l < LIB) || (l >= LIB && l < CAP) ||
 			    (l >= 16384u && l < 7561216u) || (l >= 8192u && l < 8225u) ||
-			    (l >= 8256u && l < 8289u);
+			    (l >= 8256u && l < 8289u) || (l >= 7569600u && l < 7569664u);
 
 		if (inst_write_ok(CAP, l, 1) != want) {
 			CHECK(0);
@@ -322,17 +336,19 @@ static void test_guard(void)
 	}
 	checks++;
 
-	/* The installer's two driver windows (main.c): [mod slot 0, end of card) and
-	 * [catalog, area - 8192). Every block: the driver allows it iff it is in one of them;
-	 * never [0, 8192), the guard blocks, the engine state, the app store.
+	/* The installer's three driver windows (main.c): [mod slot 0, end of card),
+	 * [catalog, area - 8192) and sp-1ll's store window. Every block: the driver allows it
+	 * iff it is in one of them; never [0, 8192), the guard blocks, the engine state, the
+	 * other app-store windows.
 	 */
-	const struct sprl_emmc_window dw[2] = {{mlo, hi - mlo}, {8192u, DEND - 8192u}};
+	const struct sprl_emmc_window dw[3] = {{mlo, hi - mlo}, {8192u, DEND - 8192u}, sw};
 
 	CHECK(DEND == sprl_song_data_end(CAP) && DEND == 7561216u);
 	for (uint32_t l = 0; l < CAP + 64; l++) {
-		bool want = (l >= 8192u && l < 7561216u) || (l >= AREA + 2048 && l < CAP);
+		bool want = (l >= 8192u && l < 7561216u) || (l >= AREA + 2048 && l < CAP) ||
+			    (l >= 7569600u && l < 7569664u);
 
-		if (sprl_emmc_windows_ok(dw, 2, l, 1) != want ||
+		if (sprl_emmc_windows_ok(dw, 3, l, 1) != want ||
 		    (inst_write_ok(CAP, l, 1) && !want)) {
 			CHECK(0);
 			printf("  driver block %u\n", l);
@@ -341,7 +357,8 @@ static void test_guard(void)
 	}
 	checks++;
 	const uint32_t spts[] = {0, 8191, 8192, 8224, 8225, 8255, 8256, 8288, 8289, 16383, 16384,
-				 16385, DEND - 2, DEND - 1, DEND, DEND + 1, AREA - 1, AREA};
+				 16385, DEND - 2, DEND - 1, DEND, DEND + 1, AREA - 1, AREA,
+				 SP1LL - 1, SP1LL, SP1LL + 31, SP1LL + 32, SP1LL + 63, SP1LL + 64};
 	const uint32_t sns[] = {0, 1, 2, 32, 33, 34, 64, 8192, DEND - 16384, DEND - 16383,
 				0xFFFFFFFFu};
 
@@ -349,7 +366,7 @@ static void test_guard(void)
 		for (size_t j = 0; j < sizeof(sns) / 4; j++) {
 			uint32_t l = spts[i], n = sns[j];
 
-			CHECK(!inst_write_ok(CAP, l, n) || sprl_emmc_windows_ok(dw, 2, l, n));
+			CHECK(!inst_write_ok(CAP, l, n) || sprl_emmc_windows_ok(dw, 3, l, n));
 		}
 	}
 	CHECK(inst_write_ok(CAP, 16384, DEND - 16384));       /* all song data at once */
@@ -418,11 +435,11 @@ static void test_protocol(void)
 	memcpy(&cap, b + 4, 4);
 	memcpy(&ls, b + 8, 4);
 	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[13] == 15 && b[14] == 0 && b[15] == 0x10);
-	CHECK(INST_PROTO == 4 && !strcmp(INST_VERSION, "0.5.0"));
+	CHECK(INST_PROTO == 5 && !strcmp(INST_VERSION, "0.6.0"));
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
-	CHECK(call(0x13, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past REGION_READ */
+	CHECK(call(0x15, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past STORE_WRITE */
 	CHECK(call(0x7F, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(slot_cmd(INST_ERASE, 64) == INST_E_ARG);
 	CHECK(slot_cmd(INST_BOOT, 255) == INST_E_ARG);
@@ -1347,6 +1364,96 @@ static void test_songs(void)
 	CHECK(state_blocks_zero());
 }
 
+/* ---- sp-1ll's app-store window (proto 5) ---- */
+
+static int store_read(uint32_t off, uint16_t nb, uint8_t **b, size_t *n)
+{
+	uint8_t a[6];
+
+	put32(a, off);
+	memcpy(a + 4, &nb, 2);
+	return call(INST_STORE_READ, a, 6, b, n);
+}
+
+static int store_write(uint32_t off, const uint8_t *d, size_t n)
+{
+	static uint8_t a[4 + INST_SONG_MAX + LK_BLOCK];
+
+	put32(a, off);
+	memcpy(a + 4, d, n);
+	return call(INST_STORE_WRITE, a, 4 + n, NULL, NULL);
+}
+
+static void test_store(void)
+{
+	static uint8_t d[INST_SONG_MAX + LK_BLOCK];
+	uint8_t *b;
+	size_t n;
+	int w0;
+
+	for (size_t i = 0; i < sizeof(d); i++) {
+		d[i] = (uint8_t)(i * 13 + 5);
+	}
+	inst_init(&st, &fio, 0);
+	CHECK(store_read(0, 1, &b, &n) == INST_E_NOCARD);
+	CHECK(store_write(0, d, 512) == INST_E_NOCARD);
+	inst_init(&st, &fio, CAP);
+
+	/* STORE_WRITE: 1..32 whole blocks at offset 0..63, offset + n <= 64; lands at w + off */
+	w0 = writes;
+	CHECK(store_write(0, d, 512) == INST_OK && !memcmp(backing(SP1LL), d, 512));
+	CHECK(store_write(1, d, INST_SONG_MAX) == INST_OK &&
+	      !memcmp(backing(SP1LL + 1), d, INST_SONG_MAX));
+	CHECK(store_write(32, d, INST_SONG_MAX) == INST_OK &&
+	      !memcmp(backing(SP1LL + 32), d, INST_SONG_MAX));
+	CHECK(store_write(63, d + 512, 512) == INST_OK && !memcmp(backing(SP1LL + 63), d + 512, 512));
+	CHECK(log_lba[(writes - 1) % 100000] == SP1LL + 63);
+	CHECK(writes == w0 + 4);
+	CHECK(store_write(64, d, 512) == INST_E_ARG);            /* past the window */
+	CHECK(store_write(63, d, 1024) == INST_E_ARG);           /* straddles 64 */
+	CHECK(store_write(33, d, INST_SONG_MAX) == INST_E_ARG);
+	CHECK(store_write(0xFFFFFFFFu, d, 512) == INST_E_ARG);
+	CHECK(store_write(0, d, 511) == INST_E_ARG);             /* whole blocks only */
+	CHECK(store_write(0, d, 513) == INST_E_ARG);
+	CHECK(call(INST_STORE_WRITE, d, 4, NULL, NULL) == INST_E_ARG); /* no data */
+	CHECK(call(INST_STORE_WRITE, d, 3, NULL, NULL) == INST_E_ARG);
+	CHECK(writes == w0 + 4);                                 /* refused = not written */
+
+	/* STORE_READ: 1..32 blocks at offset 0..63, offset + count <= 64, from w + off */
+	CHECK(store_read(0, 1, &b, &n) == INST_OK && n == 512 && !memcmp(b, d, 512));
+	CHECK(store_read(32, 32, &b, &n) == INST_OK && n == INST_SONG_MAX &&
+	      !memcmp(b, d, INST_SONG_MAX));
+	CHECK(store_read(63, 1, &b, &n) == INST_OK && n == 512 && !memcmp(b, d + 512, 512));
+	CHECK(store_read(0, 0, &b, &n) == INST_E_ARG);
+	CHECK(store_read(0, 33, &b, &n) == INST_E_ARG);
+	CHECK(store_read(64, 1, &b, &n) == INST_E_ARG);
+	CHECK(store_read(63, 2, &b, &n) == INST_E_ARG);
+	CHECK(store_read(33, 32, &b, &n) == INST_E_ARG);
+	CHECK(store_read(0xFFFFFFFFu, 2, &b, &n) == INST_E_ARG);
+	CHECK(call(INST_STORE_READ, d, 5, NULL, NULL) == INST_E_ARG);
+	CHECK(call(INST_STORE_READ, d, 7, NULL, NULL) == INST_E_ARG);
+	read_fail_at = reads;
+	CHECK(store_read(0, 1, &b, &n) == INST_E_IO);
+	read_fail_at = -1;
+
+	/* put() itself refuses (a capacity the guard rejects), and a failed write says so */
+	st.blocks = 2 * LK_LIB_BLOCKS;
+	w0 = writes;
+	CHECK(store_write(0, d, 512) == INST_E_GUARD && writes == w0);
+	st.blocks = CAP;
+	write_fail_at = writes;
+	CHECK(store_write(0, d, 512) == INST_E_IO);
+	write_fail_at = -1;
+
+	/* nothing in area MiB 0 outside sp-1ll's window: the engine's blocks, the other stores */
+	for (size_t i = 0; i < 2048u * LK_BLOCK; i++) {
+		if (mods[i] && (i / LK_BLOCK < SP1LL - AREA || i / LK_BLOCK >= SP1LL - AREA + 64)) {
+			CHECK(0);
+			break;
+		}
+	}
+}
+
 int main(void)
 {
 	lib = calloc(LK_LIB_BLOCKS, LK_BLOCK);
@@ -1365,6 +1472,7 @@ int main(void)
 	test_launcher_installs_it();
 	test_mods();
 	test_songs();
+	test_store();
 	printf("%s (%d checks, %d failures)\n", fails ? "FAIL" : "PASS", checks, fails);
 	free(lib);
 	free(mods);

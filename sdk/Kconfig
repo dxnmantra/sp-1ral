@@ -195,11 +195,11 @@ config SPRL_EMMC_WRITE
 	help
 	  Builds sprl_emmc_write() and sprl_emmc_set_write_windows(). Without
 	  it, a call is a link error. Writes are refused outside the windows
-	  set once at init (at most 2, disjoint). The installer sets two: the
-	  sp-1ll song region + catalog, and the 15 mod slots + the 64 library
-	  slots (adjacent); the engine sets its 16 state/store blocks
-	  (CONTRACTS.md §9, §12). Apps must not write the image library
-	  (CONTRACTS.md §4).
+	  set once at init (at most 3, disjoint). The installer sets three: the
+	  sp-1ll song region + catalog, the 15 mod slots + the 64 library
+	  slots (adjacent), and sp-1ll's app-store window; the engine sets its
+	  16 state/store blocks (CONTRACTS.md §9, §11, §12). Apps must not
+	  write the image library (CONTRACTS.md §4).
 
 config SPRL_STORE
 	bool "App store (sprl/store.h)"

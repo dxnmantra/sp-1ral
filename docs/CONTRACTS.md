@@ -291,14 +291,14 @@ carry up to 16 KiB; before proto 4: 4 + 8 + 4096 + 4 = 4112). A **response** can
 4 + 16448 + 4 = 16456 bytes decoded (`INST_RESP_MAX`), up to 16456 + 16456/254 + 2 = 16522 bytes on
 the wire with the COBS overhead and the 0x00 (`INST_OUT_MAX`). A host must accept frames of at
 least that size; don't size the receive buffer from the request limit. STATUS is 4 + 20 + 4 = 28
-bytes decoded, MOD_LIST 4 + 1455 + 4 = 1463, REGION_READ at most 4 + 16384 + 4 = 16392. An undecodable or
+bytes decoded, MOD_LIST 4 + 1455 + 4 = 1463, REGION_READ and STORE_READ at most 4 + 16384 + 4 = 16392. An undecodable or
 oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
 **Commands** (slot = u8 0..63 followed by 3 pad bytes; mod slot = u8 0..14 followed by 3 pad bytes):
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=4; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x01 | INFO | — | u16 abi, u16 proto (=5; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
 | 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
@@ -316,8 +316,10 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 | 0x10 | CAT_WRITE | u8 copy, 3 pad, u32 block offset (1..32), data (n × 512 B, offset + n ≤ 33) | — |
 | 0x11 | CAT_COMMIT | u8 copy, 3 pad, 512 B = the copy's header block (§12.1) | — |
 | 0x12 | REGION_READ | u32 block, u16 count (1..32) | count × 512 B |
+| 0x13 | STORE_READ | u32 block offset (0..63), u16 count (1..32), offset + count ≤ 64 | count × 512 B |
+| 0x14 | STORE_WRITE | u32 block offset (0..63), data (n × 512 B, n = 1..32), offset + n ≤ 64 | — |
 
-- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.5.0"`), copied
+- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.6.0"`), copied
   into a zeroed 16-byte field, so it is NUL-padded. A host strips trailing NULs and must also
   accept 16 characters with no NUL.
 - **WRITE**: `offset` = byte offset in the slot; multiple of 512, ≥ 512 (block 0 is COMMIT's),
@@ -398,6 +400,19 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   16-block aligned), SONG_WRITE the song, SONG_CRC it against the local crc32, then CAT_WRITE
   the new entry list and CAT_COMMIT the header with seq + 1 (`sprl_install.py song push`, the
   studio's sp-1ll page).
+- **sp-1ll's store** (proto 5, installer 0.6.0+): sp-1ll's §11 app-store window **only**
+  (`w = sprl_store_window(capacity, crc32 of "sp-1ll" NUL-padded to 32 bytes)`; SP-1: block
+  7,569,600, window 2), where sp-1ll keeps its tuning record. Offsets are blocks from `w`;
+  outside `[0, 64)` or a bad count or length is status 3. Both need a card (status 6). An
+  installer before 0.6.0 answers status 2 to 0x13-0x14: a host checks INFO `proto` ≥ 5 first.
+  Earlier commands are unchanged; neither touches the open slot. No other app's window is
+  reachable.
+  - **STORE_READ**: read only.
+  - **STORE_WRITE**: written as sent, through the write guard (status 4 if it refuses), no
+    read-back. The device does not parse the store format: the host writes like the app
+    does (§11: the copy not holding the newest record, data first, header last, seq + 1;
+    `tools/sprl_tune.py`, the studio's sp-1ll page). Deleting the record = zeroing both
+    header blocks.
 
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
 argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed or ≤ 128 MiB),
@@ -408,16 +423,17 @@ no valid §3a app tag for exactly `image_size`, the launcher's install rule; hea
 **Write guard** (`inst_write_ok`, every eMMC write goes through it): a write must lie wholly
 inside **one** of these windows: the library `[lib_start, lib_start + 64 MiB)` (the 64
 slots, up to the card capacity), the mod slots `[area + 2048, lib_start)` (the 15 mod slots),
-the song data `[16384, area - 8192)` or the used blocks of one catalog copy, `[8192, 8225)` or
-`[8256, 8289)` (§12). So never `[0, 8192)`, never the reserved catalog blocks, never the
-guard `[area - 8192, area)`, never the engine's state and store blocks `[area, area + 16)`
-(nor the rest of area MiB 0, which holds the app store, §11), never past the card, never
-across two windows; card > 128 MiB. Behind it, the driver refuses any write outside the two
-windows the installer sets once at init (`sprl_emmc_set_write_windows`): `[area + 2048,
-capacity)` (the adjacent library and mod slots) and `[8192, area - 8192)` (catalog, reserved
-and song data). `apps/installer/tests` checks every block of the card and past it against an
-independent model, for the guard and for the driver windows, and that the driver allows
-nothing the guard refuses outside those two windows.
+the song data `[16384, area - 8192)`, the used blocks of one catalog copy, `[8192, 8225)` or
+`[8256, 8289)` (§12), or sp-1ll's 64-block app-store window (§11). So never `[0, 8192)`,
+never the reserved catalog blocks, never the guard `[area - 8192, area)`, never the engine's
+state and store blocks `[area, area + 16)` (nor the rest of area MiB 0, which holds the other
+30 app-store windows, §11), never past the card, never across two windows; card > 128 MiB.
+Behind it, the driver refuses any write outside the three windows the installer sets once at
+init (`sprl_emmc_set_write_windows`): `[area + 2048, capacity)` (the adjacent library and mod
+slots), `[8192, area - 8192)` (catalog, reserved and song data) and sp-1ll's store window.
+`apps/installer/tests` checks every block of the card and past it against an independent
+model, for the guard and for the driver windows, and that the driver allows nothing the guard
+refuses outside those three windows.
 
 **eMMC writes** (`sdk/lib/sprl/emmc.c`, `CONFIG_SPRL_EMMC_WRITE`, default n): CMD24
 single block, CRC16 sent, CRC status token checked ("010"), busy + CMD13 until TRAN. After a
@@ -445,6 +461,8 @@ block by block, and the last try of every block is bit-banged. Every block stays
 | CAT_COMMIT (copies, entries, header write + read-back) | 52.8 + 32 × 0.8 + 2.3 = 80.7 s |
 | SONG_CRC | count × 0.8 s |
 | REGION_READ | 32 × 0.8 = 25.6 s |
+| STORE_READ | 32 × 0.8 = 25.6 s |
+| STORE_WRITE (a failed burst, then block by block) | 2 × n × 1.5 s (≤ 96 s) |
 | INFO, STATUS, BOOT, EXIT | ≤ 0.8 s |
 
 A healthy card is far faster; the bounds are for a card that times out every try. The
@@ -765,8 +783,11 @@ nothing else uses. It is an extension: no earlier block, command or field change
   window against the engine blocks, the mod slots and the library for every owner.
 - **Sharing**: apps whose owners land in the same window share it: each reads the other's
   record as empty, and a save replaces it.
-- **Nobody else writes it**: the installer's guard and driver window (§6) refuse every block of
-  it; the engine's window is `[area, area + 16)` (§9). No host command reads or writes it.
+- **Nobody else writes it**: the installer's guard and driver windows (§6) refuse every block of
+  it except sp-1ll's window, which STORE_READ / STORE_WRITE (§6, proto 5) reach for sp-1ll's
+  tuning record; the engine's window is `[area, area + 16)` (§9). No host command reads or
+  writes any other window. The format is the same either way: the host writes like the app
+  (the other copy, data first, header last, seq + 1).
 - **Sim** (§7): on `emmc.img` like any eMMC access.
 - **Time**: a save takes one block write per 512 data bytes + 1 (`SPRL_EMMC_WRITE_BLOCK_MAX_MS`
   each at worst, §6); `sprl_store_save()` starts no block after the caller's deadline.

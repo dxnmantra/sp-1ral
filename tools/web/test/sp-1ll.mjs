@@ -7,6 +7,8 @@
 // (d) detection on synthetic signals: click tracks (bpm within 1 %, downbeat), a chord progression (key in top 2)
 // (e) upload / library / delete end to end against the installer's REAL C core (host.c, fake card),
 //     refusals, an interrupted upload keeping the previous catalog, timeouts == sprl_install.py
+// (f) device tuning record (tune.mjs) == tools/sprl_tune.py: fields, load, json, store copies; read /
+//     write / reset against the real C core (STORE_READ / STORE_WRITE, proto 5)
 // Needs: cc and python (the workspace .venv, else python3).
 import { createRequire } from "node:module";
 import { spawn, execFileSync } from "node:child_process";
@@ -18,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import * as A from "../sp-1ll/adpcm.mjs";
 import * as G from "../sp-1ll/song.mjs";
 import * as D from "../sp-1ll/detect.mjs";
+import * as T from "../sp-1ll/tune.mjs";
 
 const require = createRequire(import.meta.url);
 const S = require("../sprl.js");
@@ -310,6 +313,135 @@ test("e: interrupted upload keeps the previous catalog", async () => {
   try {
     const lib = await G.library(S, h.link);
     assert.deepEqual([lib.seq, lib.entries.map((e) => e.title)], [1, ["kept"]]);
+  } finally { await end(h); }
+});
+
+// ---- (f) device tuning record (tune.mjs) == tools/sprl_tune.py (itself checked against tune.c) ----
+const hexOf = (b) => Buffer.from(b).toString("hex");
+const unhex = (h) => new Uint8Array(Buffer.from(h, "hex"));
+
+test("f: fields, defaults, pack == sprl_tune.py", () => {
+  const [fields, def, owner, win] = JSON.parse(py("import json, sprl_tune as t; print(json.dumps([t.FIELDS, t.pack(t.defaults()).hex(), t.OWNER, t.window(7733248)]))"));
+  assert.deepEqual(T.FIELDS, fields);
+  assert.equal(hexOf(T.pack(T.defaults())), def);
+  assert.deepEqual([T.OWNER, T.storeWindow(CAP), T.storeWindow(262144)], [owner, win, 0]);
+  assert.equal(win, 7569600);
+  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68]); // every field, in order
+  assert.equal(T.N, 69);
+});
+
+test("f: load == sprl_tune.load (ok, clamped, insane, corrupt, short, long, empty)", () => {
+  const d = T.defaults(), set = (o) => { const v = d.slice(); for (const [k, x] of Object.entries(o)) v[T.I[k]] = x; return v; };
+  const raw = (v, { version = 1, count = v.length, xor = 0 } = {}) => {
+    const b = new Uint8Array(8 + 2 * v.length), dv = new DataView(b.buffer);
+    dv.setUint16(0, version, true); dv.setUint16(2, count, true);
+    v.forEach((x, i) => dv.setUint16(4 + 2 * i, x, true));
+    dv.setUint32(4 + 2 * v.length, (G.crc32(b.subarray(0, 4 + 2 * v.length)) ^ xor) >>> 0, true);
+    return b;
+  };
+  const custom = set({ fader_full: 3500, pair_mv: 2200, led_1: 1, led_2: 0 });
+  const recs = [
+    T.pack(custom), T.pack(set({ budget_pct: 99, deadband: 0 })), T.pack(set({ track_mv_3: 383 })),
+    T.pack(set({ play_mv_1: 1584 })), T.pack(set({ pair_mv: 1400 })), T.pack(set({ pair_mv: 50 })),
+    T.pack(set({ sag_a: 2000, sag_r_rwd: 2000 })), T.pack(set({ led_8: 0 })), T.pack(set({ vup_mv_lo: 1990 })),
+    raw(custom, { version: 2 }), raw(custom, { count: 0 }), raw(custom, { xor: 1 }), raw(custom.slice(0, 10)),
+    raw([...custom, 5, 6]), new Uint8Array(0), new Uint8Array(3),
+  ];
+  const want = JSON.parse(py(`import json, sprl_tune as t
+out = []
+for h in sys.argv[1:]:
+    s, v, why = t.load(bytes.fromhex(h))
+    out.append([s, t.pack(v).hex(), why])
+print(json.dumps(out))`, ...recs.map(hexOf)));
+  const got = recs.map((b) => { const r = T.load(b); return [r.status, hexOf(T.pack(r.values)), r.why]; });
+  assert.deepEqual(got, want);
+  assert.deepEqual([...new Set(got.map((g) => g[0]))].sort(), [0, 1, 2, 3]);
+});
+
+test("f: json round trip, refusals, problem() like sprl_tune.check", () => {
+  const v = T.defaults();
+  v[T.I.late_ms] = 12;
+  assert.deepEqual(T.fromJson(JSON.parse(JSON.stringify(T.toJson(v)))), v);
+  assert.deepEqual(T.fromJson({ version: 1, fields: { late_ms: 12 } }), v);
+  assert.deepEqual(T.toJson(v), JSON.parse(py("import json, sprl_tune as t; print(json.dumps(t.to_json(t.from_json(json.loads(sys.argv[1])))))", JSON.stringify(T.toJson(v)))));
+  for (const bad of [{ version: 1, fields: { nope: 1 } }, { version: 2, fields: {} }, { fields: {} }, { version: 1, fields: { late_ms: 1.5 } },
+    { version: 1, fields: { late_ms: -1 } }, { version: 1, fields: { late_ms: true } }, null, { version: 1, fields: [] }])
+    assert.throws(() => T.fromJson(bad), T.TuneError);
+  assert.equal(T.problem(v), "");
+  v[T.I.late_ms] = 61;
+  assert.equal(T.problem(v), "late_ms = 61 is outside 0..60 (ms: snap late window)");
+  v[T.I.late_ms] = 30; v[T.I.led_3] = 0;
+  assert.match(T.problem(v), /led_1\.\.led_8/);
+});
+
+test("f: store copies == sprl_tune.save_plan (alternate, header last, fallback, wrap, delete)", () => {
+  const apply = (w, plan) => { w = w.slice(); for (const [off, data] of plan) w.set(data, off * 512); return w; };
+  const recs = [T.pack(T.defaults()), T.pack(T.defaults().map((x, i) => (i === T.I.cy_lr4 ? 150 : x))), new Uint8Array([1, 2, 3])];
+  let w = new Uint8Array(64 * 512);
+  assert.equal(T.record(w).length, 0);
+  for (const r of recs) {
+    const plan = T.savePlan(w, r);
+    assert.equal(plan[1][1].length, 512);
+    assert.ok(plan[0][0] === plan[1][0] + 1);                       // data first, header last
+    eqBytes(T.record(apply(w, plan.slice(0, 1))), T.record(w), "a save cut before its header keeps the previous record");
+    w = apply(w, plan);
+    eqBytes(T.record(w), r, "newest");
+  }
+  assert.deepEqual([T.newest(w).copy, T.newest(w).h.seq], [0, 3]);
+  const want = py(`import sprl_tune as t
+w = bytes(64 * 512)
+for h in sys.argv[1:]:
+    for off, d in t.save_plan(w, bytes.fromhex(h)):
+        w = w[:off * 512] + d + w[off * 512 + len(d):]
+print(w.hex())`, ...recs.map(hexOf)).trim();
+  assert.equal(hexOf(w), want);
+  const bad = w.slice(); bad[1 * 512] ^= 1;                          // newest copy's data corrupt
+  eqBytes(T.record(bad), recs[1], "falls back to the other copy");
+  assert.equal(T.record(apply(w, T.DELETE_PLAN)).length, 0);
+  const seqs = (a, b) => { // copy 0 seq a, copy 1 seq b, empty records
+    let x = new Uint8Array(64 * 512);
+    x = apply(x, T.savePlan(x, new Uint8Array(0)));
+    new DataView(x.buffer).setUint32(12, a, true); new DataView(x.buffer).setUint32(24, G.crc32(x.subarray(0, 24)), true);
+    x.copyWithin(32 * 512, 0, 512);
+    new DataView(x.buffer).setUint32(32 * 512 + 12, b, true); new DataView(x.buffer).setUint32(32 * 512 + 24, G.crc32(x.subarray(32 * 512, 32 * 512 + 24)), true);
+    return T.newest(x).copy;
+  };
+  assert.deepEqual([seqs(0xFFFFFFFF, 0), seqs(5, 4), seqs(4, 5)], [1, 0, 1]); // 0 is newer than 0xFFFFFFFF
+});
+
+test("f: timeouts, needStore == sprl_install", () => {
+  const want = JSON.parse(py("import json, sprl_install as i; print(json.dumps([i.timeout_for(i.STORE_READ), i.timeout_for(i.STORE_WRITE, 16384), i.timeout_for(i.STORE_WRITE, 512), i.STORE_READ, i.STORE_WRITE]))"));
+  assert.deepEqual([S.timeoutFor(S.STORE_READ), S.timeoutFor(S.STORE_WRITE, 32), S.timeoutFor(S.STORE_WRITE, 1)].map(Math.round), want.slice(0, 3).map((s) => Math.round(s * 1000)));
+  assert.deepEqual([S.STORE_READ, S.STORE_WRITE], want.slice(3));
+  assert.throws(() => S.needStore({ proto: 4, version: "0.5.0" }), /0\.6\.0 or later/);
+  S.needStore({ proto: 5, version: "0.6.0" });
+});
+
+test("f: read, write, reset against the real installer core; refusals; sprl_tune.py reads it", async () => {
+  const state = path.join(TMP, "f1.state");
+  const h = await session(state);
+  try {
+    S.needStore(await S.info(h.link));
+    assert.deepEqual(await T.read(S, h.link), { status: T.NONE, values: T.defaults(), why: "" });
+    const v = T.defaults();
+    v[T.I.scan_ms] = 10; v[T.I.led_1] = 1; v[T.I.led_2] = 0;
+    await T.write(S, h.link, v);
+    await T.write(S, h.link, v);                                      // second save: copy 1, seq 2
+    assert.deepEqual(await T.read(S, h.link), { status: T.OK, values: v, why: "" });
+    // host.c keeps the mod area at file offset 64 MiB: sprl_tune.py reads the same window
+    const got = JSON.parse(py(`import json, sprl_tune as t
+f = open(sys.argv[1], 'rb'); f.seek((131072 + 192) * 512); w = f.read(64 * 512)
+print(json.dumps([t.newest(w)[0], t.newest(w)[1]['seq'], t.load(t.record(w))[1]]))`, state));
+    assert.deepEqual(got, [1, 2, v]);
+    const bad = v.slice(); bad[T.I.led_3] = 0;
+    await assert.rejects(T.write(S, h.link, bad), /led_1\.\.led_8/);  // refused before the device
+    assert.equal(await status(h.link.call(S.STORE_READ, Uint8Array.of(64, 0, 0, 0, 1, 0))), 3);
+    assert.equal(await status(h.link.call(S.STORE_READ, Uint8Array.of(63, 0, 0, 0, 2, 0))), 3);
+    assert.equal(await status(S.storeWrite(h.link, 64, new Uint8Array(512))), 3);
+    assert.equal(await status(S.storeWrite(h.link, 63, new Uint8Array(1024))), 3);
+    await assert.rejects(S.storeRead(h.link, 63, 2), /blocks 0\.\.63/);
+    await T.reset(S, h.link);
+    assert.deepEqual(await T.read(S, h.link), { status: T.NONE, values: T.defaults(), why: "" });
   } finally { await end(h); }
 });
 

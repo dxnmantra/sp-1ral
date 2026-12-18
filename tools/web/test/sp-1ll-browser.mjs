@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Headless smoke test of the sp-1ll page (tools/web/sp-1ll/): it loads with no console errors, a
 // 44.1 kHz click-track WAV picked through the file input is decoded, resampled to 48 kHz and run
-// through detection in the worker (bpm within 1 %), the overrides move the values, all rendered UI
+// through detection in the worker (bpm within 1 %), the overrides move the values, the device tuning
+// section shows every field and says why an edit would be refused, all rendered UI
 // text is lowercase, no alert/confirm/prompt. Never opens a window: --headless=new, CDP over
 // --remote-debugging-pipe. No chromium/chrome = skip (FAIL under CI=true).
 //   node tools/web/test/sp-1ll-browser.mjs
@@ -133,6 +134,18 @@ try {
     assert.match(await js(`document.getElementById("up-status").textContent`), /connect the installer first/);
   });
 
+  await check("device tuning: every field in 5 groups, an insane edit says why, device buttons need a link", async () => {
+    assert.equal(await js(`document.querySelectorAll("#tune-fields input[type=number]").length`), 69);
+    assert.equal(await js(`document.querySelectorAll("#tune-fields section h3").length`), 5);
+    assert.equal(await js(`document.getElementById("tune-led_1").value`), "0");
+    for (const id of ["tune-read", "tune-write", "tune-reset"]) assert.equal(await js(`document.getElementById("${id}").disabled`), true);
+    await js(`(() => { const i = document.getElementById("tune-led_2"); i.value = "0"; i.dispatchEvent(new Event("input")); })()`);
+    assert.match(await js(`document.getElementById("tune-status").textContent`), /^can't write: led_1\.\.led_8/);
+    assert.equal(await js(`document.getElementById("tune-status").classList.contains("error")`), true);
+    await js(`(() => { const i = document.getElementById("tune-led_2"); i.value = "1"; i.dispatchEvent(new Event("input")); })()`);
+    assert.equal(await js(`document.getElementById("tune-status").classList.contains("error")`), false);
+  });
+
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);
     assert.deepEqual(await js(`window.__dialogs`), []);
@@ -149,5 +162,5 @@ try {
   chrome.kill(); server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (4 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (5 checks)");
 process.exit(fail ? 1 : 0);

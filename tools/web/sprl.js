@@ -26,6 +26,8 @@
   const CRC_MAX = 4096;    // SONG_CRC blocks per request
   const READ_MAX = 32;     // REGION_READ blocks per request
   const CAT_BLOCKS = 33;   // catalog copy: header block + 32 entry blocks
+  // proto 5 (installer 0.6.0+): sp-1ll's app-store window (CONTRACTS §11), its tuning record
+  const STORE_READ = 0x13, STORE_WRITE = 0x14, STORE_BLOCKS = 64;
   const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35
     1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
     5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
@@ -118,7 +120,8 @@
     // SONG_INFO, CAT_WRITE and CAT_COMMIT read both catalog copies first (sprl_install.py timeout_for)
     const catReads = 2 * CAT_BLOCKS * READ_BLOCK_MS;
     if (cmd === SONG_INFO) bound = catReads;
-    else if (cmd === SONG_WRITE) bound = 2 * imageSize * WRITE_BLOCK_MS;
+    else if (cmd === SONG_WRITE || cmd === STORE_WRITE) bound = 2 * imageSize * WRITE_BLOCK_MS;
+    else if (cmd === STORE_READ) bound = READ_MAX * READ_BLOCK_MS;
     else if (cmd === CAT_WRITE) bound = catReads + imageSize * WRITE_BLOCK_MS;
     else if (cmd === SONG_CRC) bound = imageSize * READ_BLOCK_MS;
     else if (cmd === REGION_READ) bound = READ_MAX * READ_BLOCK_MS;
@@ -492,6 +495,27 @@
     return r;
   }
 
+  // ---- sp-1ll's app-store window (proto 5) ---------------------------------------------------
+
+  /** An INFO result without proto 5 can't reach sp-1ll's tuning record. */
+  function needStore(inf) {
+    if (inf.proto < 5) throw new InstallError(`installer ${inf.version} has no tuning access; update the installer (0.6.0 or later)`);
+  }
+
+  /** STORE_READ: `count` (1..32) blocks at block `offset` of sp-1ll's 64-block window. */
+  async function storeRead(link, offset, count) {
+    if (!(count >= 1 && count <= READ_MAX && offset >= 0 && offset + count <= STORE_BLOCKS)) throw new InstallError(`store read must stay in blocks 0..${STORE_BLOCKS - 1}`);
+    const p = new Uint8Array(6);
+    dv(p).setUint32(0, offset, true); dv(p).setUint16(4, count, true);
+    const r = await link.call(STORE_READ, p, timeoutFor(STORE_READ));
+    if (r.length !== count * BLOCK) throw new InstallError(`STORE_READ payload is ${r.length} bytes, expected ${count * BLOCK}`);
+    return r;
+  }
+
+  /** STORE_WRITE: whole blocks at block `offset` of sp-1ll's window, written as sent. */
+  const storeWrite = (link, offset, data) =>
+    link.call(STORE_WRITE, concat(u32(offset), data), timeoutFor(STORE_WRITE, blocksOf(data)));
+
   const modErase = async (link, slot) => link.call(MOD_ERASE, modArg(slot));
   const erase = (link, slot) => link.call(ERASE, slotArg(slot));
   const boot = (link, slot) => link.call(BOOT, slotArg(slot));
@@ -532,6 +556,7 @@
     MOD_LIST, MOD_WRITE, MOD_COMMIT, MOD_ERASE, MOD_SLOTS, needMods, parseMod, modListing, modPush, modErase,
     SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ, SONG_MAX, CRC_MAX, READ_MAX,
     needSongs, songInfo, songWrite, songCrc, catWrite, catCommit, regionRead,
+    STORE_READ, STORE_WRITE, STORE_BLOCKS, needStore, storeRead, storeWrite,
   };
   if (typeof module === "object" && module.exports) module.exports = SPRL;
   else root.SPRL = SPRL;

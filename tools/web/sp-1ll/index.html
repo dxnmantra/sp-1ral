@@ -1,6 +1,7 @@
 <!doctype html>
 <!-- sp-1ll songs: stems in, tempo/downbeat/key detection with overrides, ADPCM in a worker, upload
-     to the song region through the installer (proto 4, ../sprl.js), and the song library. Serve
+     to the song region through the installer (proto 4, ../sprl.js), the song library, and the device
+     tuning record (proto 5, tune.mjs). Serve
      tools/web (`sprl web`) and open /sp-1ll/. SPDX-License-Identifier: Apache-2.0 -->
 <html lang="en">
 <head>
@@ -72,6 +73,18 @@
     <div class="row"><button id="upload" type="button" disabled>upload to sp-1ll</button></div>
     <progress id="progress" max="1" value="0" hidden aria-label="upload progress"></progress>
     <div id="up-status" class="status" role="status" aria-live="polite">connect and load stems first.</div>
+  </section>
+
+  <section class="panel stack">
+    <h2>device tuning</h2>
+    <p class="muted">the values sp-1ll reads at boot from its record on the card. a record that breaks the rules below is ignored and the defaults run; a value out of range is clamped. both blink a nack at boot.</p>
+    <div class="row"><button id="tune-read" type="button" disabled>read from device</button>
+      <button id="tune-write" type="button" disabled>write to device</button>
+      <button id="tune-reset" type="button" disabled>reset to defaults</button></div>
+    <div class="row"><button id="tune-export" type="button">export json</button>
+      <label for="tune-import">import json</label><input id="tune-import" type="file" accept=".json,application/json"></div>
+    <div id="tune-fields"></div>
+    <div id="tune-status" class="status" role="status" aria-live="polite">showing the defaults. connect the installer (0.6.0 or later) to read the record.</div>
   </section>
 </div>
 </div>

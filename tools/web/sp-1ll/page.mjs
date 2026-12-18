@@ -2,6 +2,7 @@
 // sp-1ll page glue: stems -> 48 kHz PCM, detection + overrides, pack in the worker, upload and the
 // library over ../sprl.js (window.SPRL, loaded first). Formats and flows: song.mjs.
 import * as G from "./song.mjs";
+import * as T from "./tune.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -47,6 +48,7 @@ const st = {
   det: null,            // detection result
   bpm: 0, bpmHand: false, downbeat: 0, bpb: 4, key: "auto", match: true,
   link: null, transport: null, lib: null, busy: false, taps: [],
+  tune: false,          // the installer reaches the tuning record (proto 5)
 };
 
 // ---- stems -------------------------------------------------------------------------------------
@@ -284,7 +286,9 @@ async function connect() {
     await st.link.resync();
     const inf = await S.info(st.link);
     S.needSongs(inf);
+    st.tune = inf.proto >= 5;
     say("lib-status", `installer ${inf.version} connected.`);
+    if (!st.tune) say("tune-status", `installer ${inf.version} can't reach the tuning record; update it (0.6.0 or later).`, true);
   } catch (e) {
     await disconnect();
     say("lib-status", `can't connect: ${e.message}`.toLowerCase(), true);
@@ -292,11 +296,92 @@ async function connect() {
     st.busy = false; update();
   }
   if (st.link) await refresh();
+  if (st.link && st.tune) await tuneRead();
 }
 
 async function disconnect() {
   try { await st.transport?.close(); } catch { /* gone */ }
   st.link = st.transport = st.lib = null;
+  st.tune = false;
+}
+
+// ---- device tuning (tune.mjs) ---------------------------------------------------------------------
+const tuneId = (name) => `tune-${name}`;
+const tuneValues = () => T.FIELDS.map(([name]) => { const s = $(tuneId(name)).value; return s === "" ? NaN : +s; });
+
+function tuneFields() {
+  $("tune-fields").replaceChildren(...T.GROUPS.map(([title, first, last]) => {
+    const sec = document.createElement("section");
+    sec.append(Object.assign(document.createElement("h3"), { textContent: title }));
+    for (const [name, def, lo, hi, units] of T.FIELDS.slice(T.I[first], T.I[last] + 1)) {
+      const row = Object.assign(document.createElement("div"), { className: "row" });
+      const input = Object.assign(document.createElement("input"), { type: "number", id: tuneId(name), min: lo, max: hi, step: 1, value: def });
+      input.oninput = tuneCheck;
+      row.append(Object.assign(document.createElement("label"), { htmlFor: input.id, textContent: name, className: "mono" }), input,
+        Object.assign(document.createElement("span"), { className: "muted", textContent: `${lo}..${hi} ${units}` }));
+      sec.append(row);
+    }
+    return sec;
+  }));
+}
+
+function tuneShow(v) {
+  T.FIELDS.forEach(([name], i) => { $(tuneId(name)).value = v[i]; });
+}
+
+/** After an edit: say why the device would refuse the values, if it would. */
+function tuneCheck() {
+  const why = T.problem(tuneValues());
+  say("tune-status", why ? `can't write: ${why}.` : "edited. write to device to keep it.", !!why);
+  update();
+}
+
+async function tuneRun(what, fn) {
+  if (st.busy || !st.link) return;
+  st.busy = true; update();
+  try { await fn(); } catch (e) {
+    say("tune-status", `${what} failed: ${e.message}.`, true);
+  } finally { st.busy = false; update(); }
+}
+
+const tuneRead = () => tuneRun("read", async () => {
+  const r = await T.read(S, st.link);
+  tuneShow(r.values);
+  say("tune-status", r.status === T.OK ? "the record on the device." : r.status === T.NONE ? "no record on the device: sp-1ll runs these defaults."
+    : r.status === T.CLAMPED ? "the record had values out of range: shown clamped, as sp-1ll uses them (it nacks at boot)."
+      : `the record on the device is refused (${r.why}): sp-1ll runs these defaults and nacks at boot.`, r.status === T.BAD);
+});
+
+const tuneWrite = () => tuneRun("write", async () => {
+  await T.write(S, st.link, tuneValues());
+  say("tune-status", "written and read back. sp-1ll uses it from its next start.");
+});
+
+const tuneReset = () => tuneRun("reset", async () => {
+  await T.reset(S, st.link);
+  tuneShow(T.defaults());
+  say("tune-status", "record deleted: sp-1ll runs the defaults from its next start.");
+});
+
+function tuneExport() {
+  const v = tuneValues();
+  if (v.some((x) => !Number.isInteger(x))) return say("tune-status", "can't export: every field needs a whole number.", true);
+  const a = Object.assign(document.createElement("a"), { download: "sp-1ll-tuning.json",
+    href: URL.createObjectURL(new Blob([JSON.stringify(T.toJson(v), null, 1) + "\n"], { type: "application/json" })) });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function tuneImport(file) {
+  try {
+    const v = T.fromJson(JSON.parse(await file.text()));
+    tuneShow(v);
+    const why = T.problem(v);
+    say("tune-status", why ? `imported, but can't write: ${why}.` : "imported. write to device to keep it.", !!why);
+  } catch (e) {
+    say("tune-status", `can't import that file: ${e.message}.`, true);
+  }
+  update();
 }
 
 async function refresh() {
@@ -350,6 +435,10 @@ function update() {
   $("connect").disabled = st.busy || !!st.link;
   const ready = st.stems.length && !stemError() && st.lib && !st.busy && (!first || $("first-ok").checked);
   $("upload").disabled = !ready;
+  const tuneReady = !!st.link && st.tune && !st.busy;
+  $("tune-read").disabled = $("tune-reset").disabled = !tuneReady;
+  $("tune-write").disabled = !tuneReady || !!T.problem(tuneValues());
+  if (!tuneReady) { $("tune-reset").dataset.armed = ""; $("tune-reset").textContent = "reset to defaults"; }
   for (const id of ["tap", "x2", "half", "bpm"]) $(id).disabled = !st.stems.length;
   for (const id of ["db-beat-", "db-beat+", "db-ms-", "db-ms+", "bpb"]) $(id).disabled = !st.stems.length || !st.match || !st.bpm;
   if (!st.busy && !$("up-status").classList.contains("error") && !/^uploaded/.test($("up-status").textContent))
@@ -357,7 +446,18 @@ function update() {
 }
 
 // ---- wiring ------------------------------------------------------------------------------------
+tuneFields();
 fillKeys();
+$("tune-read").onclick = tuneRead;
+$("tune-write").onclick = tuneWrite;
+$("tune-reset").onclick = () => {
+  const b = $("tune-reset");
+  if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "reset: sure?"; return; }
+  b.dataset.armed = ""; b.textContent = "reset to defaults";
+  tuneReset();
+};
+$("tune-export").onclick = tuneExport;
+$("tune-import").onchange = (e) => { if (e.target.files[0]) tuneImport(e.target.files[0]); e.target.value = ""; };
 if (!("serial" in navigator)) { $("unsupported").hidden = false; $("connect").disabled = true; }
 $("files").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
 const drop = document.querySelector(".col.wide");

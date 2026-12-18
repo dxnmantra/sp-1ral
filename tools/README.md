@@ -122,6 +122,10 @@ tools/sprl_install.py song push a.sp1l           # SONG_WRITE (16 KB), SONG_CRC,
 tools/sprl_install.py song rm --index 0
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o a.sp1l --bpm 120 --key Am
 tools/sprl_song.py sim-put a.sp1l --sim-dir DIR  # into DIR/emmc.img + its catalog (sim)
+tools/sprl_tune.py defaults -o tune.json         # sp-1ll's tuning record: defaults as JSON
+tools/sprl_tune.py check tune.json               # validate like sp-1ll does at boot
+tools/sprl_tune.py get / set tune.json / reset   # STORE_READ / STORE_WRITE (installer 0.6.0+)
+tools/sprl_tune.py sim-put tune.json --sim-dir DIR
 ```
 
 - The first `song push` to a device without a song catalog needs `--yes-overwrite-album`:

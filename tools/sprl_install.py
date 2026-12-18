@@ -52,6 +52,8 @@ MOD_LIST, MOD_WRITE, MOD_COMMIT, MOD_ERASE = range(9, 13)          # proto 3 (in
 MOD_SLOTS, MOD_HDR = sprl_mod.SLOTS, sprl_mod.HEADER_SIZE           # 15, 96
 SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ = range(13, 19)  # proto 4
 SONG_MAX, CRC_MAX, READ_MAX = 16384, 4096, 32   # bytes per SONG/CAT_WRITE, blocks per CRC/READ
+STORE_READ, STORE_WRITE = 0x13, 0x14   # proto 5 (installer 0.6.0): sp-1ll's app-store window
+STORE_BLOCKS = 64
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
           9: "slot is empty", 10: "no valid app tag"}
@@ -118,12 +120,14 @@ WRITE_BLOCK_S, READ_BLOCK_S, MARGIN_S = 1.5, 0.8, 5.0
 
 def timeout_for(cmd: int, image_size: int = 0) -> float:
     """Device bound for one request (CONTRACTS §6) + MARGIN_S. image_size: COMMIT /
-    MOD_COMMIT image bytes; SONG_WRITE / CAT_WRITE data bytes; SONG_CRC blocks."""
+    MOD_COMMIT image bytes; SONG_WRITE / CAT_WRITE / STORE_WRITE data bytes; SONG_CRC blocks."""
     write = (1 + MAX_DATA // BLOCK) * WRITE_BLOCK_S + READ_BLOCK_S   # invalidate + read-back + 8
     commit = -(-image_size // BLOCK) * READ_BLOCK_S + WRITE_BLOCK_S + READ_BLOCK_S
     cat_reads = 2 * (1 + READ_MAX) * READ_BLOCK_S    # both copies' headers + entries
     song = {
         SONG_WRITE: 2 * -(-image_size // BLOCK) * WRITE_BLOCK_S,
+        STORE_WRITE: 2 * -(-image_size // BLOCK) * WRITE_BLOCK_S,
+        STORE_READ: READ_MAX * READ_BLOCK_S,
         CAT_WRITE: cat_reads + -(-image_size // BLOCK) * WRITE_BLOCK_S,
         SONG_CRC: image_size * READ_BLOCK_S,
         REGION_READ: READ_MAX * READ_BLOCK_S,
@@ -452,6 +456,33 @@ def song_push(link, song: bytes, progress=None) -> dict:
     e = sprl_song.entry_for(song, start)
     cat_commit(link, entries + [e], active, seq, end)
     return e
+
+
+def need_store(link):
+    """STORE_* need proto 5 (installer 0.6.0+)."""
+    i = info(link)
+    if i["proto"] < 5:
+        raise InstallError(f"installer {i['version']} is too old for the tuning record; update "
+                           "the installer (0.6.0 or later)")
+    return i
+
+
+def store_read(link, off: int, n: int) -> bytes:
+    """STORE_READ (0x13) in chunks of 32 blocks, from sp-1ll's 64-block window."""
+    out = bytearray()
+    for o in range(0, n, READ_MAX):
+        k = min(READ_MAX, n - o)
+        out += link.call(STORE_READ, struct.pack("<IH", off + o, k),
+                         timeout=timeout_for(STORE_READ))
+    return bytes(out)
+
+
+def store_write(link, off: int, data: bytes):
+    """STORE_WRITE (0x14): whole blocks at block `off` of sp-1ll's window, 16 KiB requests."""
+    for o in range(0, len(data), SONG_MAX):
+        chunk = data[o:o + SONG_MAX]
+        link.call(STORE_WRITE, struct.pack("<I", off + o // BLOCK) + chunk,
+                  timeout=timeout_for(STORE_WRITE, len(chunk)))
 
 
 def song_rm(link, index: int):

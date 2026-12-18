@@ -854,6 +854,29 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 A reader accepts a header when magic, version, codec, rate and crc pass and every stem with
 len > 0 lies inside the entry's len (`sprl_song_hdr_ok`). Fields a host does not set are 0.
 
+**Chain record** (`chain[i]`, stem i's effect chain, 48 B; all zero = the default chain:
+filter, color, granular, space with their default params):
+
+| Off | Field |
+|---|---|
+| 0 | flags: bit0 custom (0 = default chain, the rest ignored), bits 1-2 crossover (0 off, 1 LR2, 2 LR4), bits 3-5 split position (0 = before node 1 .. 4 = after node 4) |
+| 1 | crossover frequency (log 40 Hz - 2 kHz) |
+| 2 | node types, 4 × 4 bits, node 1 in the low nibble of byte 2: 0 empty, 1 filter, 2 color, 3 granular, 4 space, 5 auto-wah, 6 whammy |
+| 4 | bits 0-3: node on at start |
+| 5 | blend (0 clean, 255 effected) |
+| 6 | chance grid, 4 × 4 bits (0 = 1/32 .. 5 = 1 bar) |
+| 8 | node params, 4 × 9 u8: page 1 f1-f4, page 2 f1-f4, vol |
+| 44 | granular capture source (0 target, 1-4 slot, 5 master), u8 0, u16 preset tag (display only) |
+
+**Macro record** (`macro[i]`, stem i's flavor macro, 25 B): byte 0 flags (bit0 custom, 0 =
+the stem role's default, the rest ignored; bit1 springs back to 0 when Function is released,
+0 = stays), then 4 targets of 6 B: byte 0 kind (bits 6-7: 0 node param, 1 slot param, 2 beat
+repeat length, 3 empty) + node 1-4 (bits 0-1) + param (bits 2-5: p1-p8, vol; slot params 0
+blend, 1 send, 2 filter DJ value); byte 1 curve (0 lin, 1 exp, 2 sq, 3 sqrt, 4 step4, 5 step8);
+byte 2 / 3 the zone t0 / t1 over the fader travel (t0 = t1 = 0: all of it); byte 4 / 5 from /
+to, over the param's u8 range. Params are u8 with 128 = center for the bipolar ones (filter
+DJ / cutoff). sp-1ll reads both; it writes neither.
+
 ### 12.3 ADPCM block
 
 512 bytes = 505 stereo frames. Bytes 0-7: per channel (left, then right) i16 predictor, u8

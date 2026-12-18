@@ -1,11 +1,11 @@
 # sp-1ll
 
-A 4-stem song player for the SP-1. Phase 3: transitions. The eMMC song catalog (put there by
+A 4-stem song player for the SP-1. Phase 4: effects. The eMMC song catalog (put there by
 the installer or `tools/sprl_song.py`) is the set list, in catalog order; the first song
 loads. Four slots stream IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the
 faders, with cuts, a beat-synced master loop and per-slot reverse / half speed. Any song in
 the list can be cued and brought in stem by stem on the bar, tempo-matched to one master
-beat clock.
+beat clock. Each slot has a flavor macro (Function + its fader) that plays the effects.
 
 **Status: never run on hardware.** Checked in host tests, on `native_sim` and in the Renode
 gate only. Read only: the write path is not built (`CONFIG_SPRL_EMMC_WRITE=n`) and every
@@ -13,7 +13,7 @@ read is checked to lie inside the song data region.
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.2.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.3.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -S sp1ll-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -46,6 +46,7 @@ build/sim-sp-1ll/zephyr/zephyr.exe --sprl-dir=<dir> --sprl-audio=wav
 | play held + vol+ / vol- | | loop length x2 / /2 (1/32 beat .. 4 bars) |
 | play held + rocker | | move the loop back / forward by its length |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
+| function + fader | the slot's flavor macro (absolute) | same |
 | function + play 1 s | | stop |
 | function + vol+ / vol- | cue the next / previous song (Track row: its group of 4, Play row: its place in it; 1.5 s) | same |
 | function + rwd held | | brake to a stop; let go: the tape starts again and rejoins the clock |
@@ -71,6 +72,27 @@ Play row the roll's progress. A transition the card can't afford (the measured r
 slots of one song make up 3 of 4, it leads: the master tempo glides to it over 2 bars. A
 song from the list starts on its cue bar, lined up with the master bar.
 
+**Flavor macros** (Function + a fader). Each slot's fader drives one macro, 0 to 1: the
+bottom 2 % is the dry slot, bit for bit; leaving it engages what the macro touches (20 ms
+fade), returning to it lets go. The song can store a macro per stem; without one, the stem's
+role picks a default (its targets on the split blend and granular do nothing yet):
+
+| role | the macro, bottom to top | after Function |
+|---|---|---|
+| drums | low-pass closing to 300 Hz, resonance, drive, then a beat repeat 1/4 -> 1/16 beat at the top | stays |
+| bass | low-pass to 180 Hz, drive, tape wow, a little spring | stays |
+| other | send to the spring, wow | stays |
+| vocals | send to the spring, high-pass to 700 Hz at the top | glides back to 0 (the spring tail rings out) |
+
+The effects: a filter per slot and one for the master (low-pass / high-pass around a center,
+a scoop that cuts a band, or the mids band alone), tape color (wow and flutter, drive,
+bitcrush, tone), a spring reverb on the send bus, auto-wah, a sidechain duck and the beat
+repeat. Each has one instance; what runs at once is limited by the CPU budget of the voices
+playing (8 voices leave the least). An effect that does not fit, or is busy on another slot,
+is refused with the double flash and stays off. If a block ever runs over 90 % of the CPU the
+newest effect fades out. The tape stop (Function + rwd) takes its time and curve from the
+same knobs (a beat, curve 1.8, by default).
+
 After Function (or a mix-in) the faders hold their values until moved; a move then glides to
 the fader, landing on the next 1/16 of the beat at least 30 ms later. The song's end stops and
 rewinds. A read the card can't keep up with fades the slot out and back in, in time.
@@ -78,7 +100,8 @@ rewinds. A read the card can't keep up with fades the slot out and back in, in t
 ## how it is built
 
 - `engine/`: the engine, plain C with no Zephyr (`engine.h` lists its port): beat clock and
-  snap, song timelines, 8 voices (4 with a 28-block cache, 4 with 20), the transitions, an
+  snap, song timelines, 8 voices (4 with a 28-block cache, 4 with 20), the transitions, the
+  effects (`fx.c`: the DSP; `engine.c`: instances, admission, macros, beat repeat), an
   earliest-deadline read scheduler with one
   read of up to 8 blocks in flight, read admission against the measured card rate, the
   controls and the LEDs. Inputs are events applied at a 2 ms block start, so the same events

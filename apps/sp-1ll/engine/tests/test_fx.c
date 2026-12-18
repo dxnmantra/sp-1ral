@@ -3,7 +3,8 @@
  * (lp / hp corners, scoop depth and its notch, the mids band's level and width), the spring's
  * decay time and tail, the duck's envelope timing and pump, the tape stop curve's math, then
  * every effect at extreme settings (finite, bounded, no denormals) and its host cycles per
- * frame.
+ * frame; the split: LR2 / LR4 lows + highs flat, with a color on the highs and the clean path
+ * aligned, and the blend without a crossover free of a comb once aligned.
  * Run: apps/sp-1ll/engine/tests/run.sh
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -446,16 +447,94 @@ static void test_extremes(void)
 	printf("  extremes: %d effect x setting runs, finite, bounded, no denormals\n", all);
 }
 
+/* ---- split ---- */
+
+static struct fx_split P;
+
+/* Steady-state gain (dB) at hz of the split at blend b: lows + (1 - b) highs (aligned d) +
+ * b highs through a color at drive 0, wow 0 (color) or nothing; dB of the last half.
+ */
+static double split_gain(int xo, double hz, float b, bool color, int d)
+{
+	static float l[N], r[N], cbuf[2][FX_ALIGN + N];
+	double in = 0.0, out = 0.0;
+	int blocks = hz < 100.0 ? 1200 : 300;
+
+	fx_split_init(&P);
+	fx_split_set(&P, xo, 150.0f);
+	P.d = P.d0 = (uint8_t)d;
+	fx_color_init(&C, 1u);
+	C.drive = C.wow = C.crush = 0.0f;
+	C.tone = C.mix = 1.0f;
+	for (int k = 0; k < blocks; k++) {
+		double e = 0.0;
+
+		for (int i = 0; i < N; i++) {
+			l[i] = r[i] = (float)(1000.0 * sin(PI2 * hz * (k * N + i) / 48000.0));
+			e += (double)l[i] * l[i];
+		}
+		fx_split_pre(&P, l, r, cbuf[0] + FX_ALIGN, cbuf[1] + FX_ALIGN, b, b, N);
+		if (color) {
+			fx_color_set(&C, 1.0f);
+			fx_color_run(&C, l, r, N);
+		}
+		fx_split_post(&P, l, r, cbuf[0] + FX_ALIGN, cbuf[1] + FX_ALIGN, b, b, N);
+		if (k >= blocks / 2) {
+			in += e;
+			for (int i = 0; i < N; i++) {
+				out += (double)l[i] * l[i];
+			}
+		}
+	}
+	return 10.0 * log10(out / in);
+}
+
+static void test_split(void)
+{
+	double worst[3] = {0.0, 0.0, 0.0};
+
+	CHECK(fabs(fx_split_hz(0) - 40.0) < 0.01 && fabs(fx_split_hz(255) - 2000.0) < 0.5);
+	CHECK(fabs(fx_split_hz(86) - 150.0) < 3.0); /* the default crossover */
+	for (int xo = FX_XO_LR2; xo <= FX_XO_LR4; xo++) {
+		for (double hz = 20.0; hz <= 20000.0; hz *= 1.12) { /* LP + HP: flat */
+			double g = split_gain(xo, hz, 1.0f, false, 0);
+
+			worst[xo - 1] = fabs(g) > worst[xo - 1] ? fabs(g) : worst[xo - 1];
+		}
+		CHECK(worst[xo - 1] <= 0.1);
+		double fc = split_gain(xo, 150.0, 1.0f, true, 1);  /* a color on the highs, aligned */
+		double un = split_gain(xo, 150.0, 1.0f, true, 0);
+
+		CHECK(fabs(fc) <= 0.5);
+		printf("  split %s: lows + highs within %.4f dB 20 Hz-20 kHz; with a color, at fc "
+		       "%+.3f dB aligned (%+.3f unaligned)\n", xo == FX_XO_LR2 ? "lr2" : "lr4",
+		       worst[xo - 1], fc, un);
+	}
+	for (double hz = 40.0; hz <= 20000.0; hz *= 1.12) { /* blend 0.5, no crossover, a color */
+		double g = split_gain(FX_XO_OFF, hz, 0.5f, true, 1);
+
+		worst[2] = fabs(g) > worst[2] ? fabs(g) : worst[2];
+	}
+	double comb = split_gain(FX_XO_OFF, 20000.0, 0.5f, true, 0);
+
+	CHECK(worst[2] <= 0.5 && comb < -3.0);
+	printf("  split blend 0.5 + color: aligned within %.3f dB 40 Hz-20 kHz (unaligned %.1f dB "
+	       "at 20 kHz)\n", worst[2], comb);
+}
+
 static void test_cycles(void)
 {
 	static const char *name[] = {"filter lp/hp", "filter scoop", "filter mids", "color",
-				     "spring", "auto-wah", "duck"};
-	static const int budget[] = {25, 29, 27, 70, 140, 45, 16};
-	static float l[N], r[N], key[N];
+				     "spring", "auto-wah", "duck", "split blend", "split lr2",
+				     "split lr4"};
+	static float l[N], r[N], key[N], cbuf[2][FX_ALIGN + N];
 	const int blocks = 20000;
 
-	for (int e = 0; e < 7; e++) {
-		(void)extreme(e, 2, 0.6f, 1e9f); /* set up, mid knobs */
+	for (int e = 0; e < 10; e++) {
+		(void)extreme(e < 7 ? e : 0, 2, 0.6f, 1e9f); /* set up, mid knobs */
+		fx_split_init(&P);
+		fx_split_set(&P, e - 7, 150.0f);
+		P.d = P.d0 = 1;
 		for (int i = 0; i < N; i++) {
 			l[i] = r[i] = key[i] = 3000.0f * (float)((i * 37) % 17 - 8);
 		}
@@ -479,16 +558,20 @@ static void test_cycles(void)
 				fx_wah_set(&W, 0.3f, 1.0f);
 				fx_wah_run(&W, l, r, N);
 				break;
-			default:
+			case 6:
 				fx_duck_set(&D, 1.0f);
 				fx_duck_run(&D, key, 0.1f, 0.11f, l, r, N);
+				break;
+			default:
+				fx_split_pre(&P, l, r, cbuf[0] + FX_ALIGN, cbuf[1] + FX_ALIGN, 0.5f, 0.5f, N);
+				fx_split_post(&P, l, r, cbuf[0] + FX_ALIGN, cbuf[1] + FX_ALIGN, 0.5f, 0.5f, N);
 				break;
 			}
 		}
 		double per = (double)(TICKS() - t0) / ((double)blocks * N);
 
-		printf("  cpu %-13s %6.1f %s per frame (device budget %d M4 cycles)\n", name[e], per,
-		       TICK_UNIT, budget[e]);
+		/* the admission costs (M4 estimates) are the engine's one table, eng_cycles */
+		printf("  cpu %-13s %6.1f %s per frame\n", name[e], per, TICK_UNIT);
 	}
 }
 
@@ -502,6 +585,7 @@ int main(void)
 	test_duck();
 	test_pow();
 	test_extremes();
+	test_split();
 	test_cycles();
 	printf("test_fx: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

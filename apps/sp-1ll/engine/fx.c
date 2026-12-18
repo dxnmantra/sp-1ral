@@ -714,3 +714,130 @@ void fx_duck_run(struct fx_duck *d, const float *key, float beat0, float beat1, 
 	d->g = g;
 	flush(&d->env);
 }
+
+/* ---- split ---- */
+
+void fx_split_init(struct fx_split *s)
+{
+	memset(s, 0, sizeof(*s));
+}
+
+float fx_split_hz(uint8_t v)
+{
+	return 40.0f * fx_exp2(5.6438562f * (float)v / 255.0f); /* 40 Hz x 50^(v / 255) */
+}
+
+void fx_split_set(struct fx_split *s, int xo, float hz)
+{
+	float g = fx_tan(PI * clampf(hz, 20.0f, 20000.0f) / FX_RATE);
+
+	s->xo = (uint8_t)xo;
+	s->k = xo == FX_XO_LR2 ? 2.0f : 1.41421356f; /* Q 0.5 / Butterworth */
+	s->a1 = 1.0f / (1.0f + g * (g + s->k));
+	s->a2 = g * s->a1;
+	s->a3 = g * s->a2;
+	memset(s->s, 0, sizeof(s->s));
+}
+
+/* One TPT SVF step: v1 = band-pass, returns v2 = low-pass. */
+static float svf_step(float x, float *s1, float *s2, float a1, float a2, float a3, float *v1)
+{
+	float v3 = x - *s2, b = a1 * *s1 + a2 * v3, v2 = *s2 + a2 * *s1 + a3 * v3;
+
+	*s1 = 2.0f * b - *s1;
+	*s2 = 2.0f * v2 - *s2;
+	*v1 = b;
+	return v2;
+}
+
+void fx_split_pre(struct fx_split *s, float *l, float *r, float *cl, float *cr, float b0,
+		  float b1, int n)
+{
+	float db = (b1 - b0) / (float)n, w = 1.0f - b0;
+	float a1 = s->a1, a2 = s->a2, a3 = s->a3, k = s->k, k2 = 2.0f * s->k;
+
+	if (s->xo == FX_XO_LR2) { /* lows: LP; highs: -HP = LP + k BP - x */
+		for (int ch = 0; ch < 2; ch++) {
+			float *x = ch ? r : l, *lo = ch ? cr : cl, s1 = s->s[ch][0], s2 = s->s[ch][1], v1;
+
+			for (int i = 0; i < n; i++) {
+				float v2 = svf_step(x[i], &s1, &s2, a1, a2, a3, &v1);
+
+				lo[i] = v2;
+				x[i] = v2 + k * v1 - x[i];
+			}
+			s->s[ch][0] = s1;
+			s->s[ch][1] = s2;
+		}
+	} else if (s->xo == FX_XO_LR4) { /* lows: LP4; highs: AP2 - LP4 */
+		for (int ch = 0; ch < 2; ch++) {
+			float *x = ch ? r : l, *lo = ch ? cr : cl, v1, u;
+			float s1 = s->s[ch][0], s2 = s->s[ch][1], s3 = s->s[ch][2], s4 = s->s[ch][3];
+
+			for (int i = 0; i < n; i++) {
+				float lp1 = svf_step(x[i], &s1, &s2, a1, a2, a3, &v1);
+				float lp4 = svf_step(lp1, &s3, &s4, a1, a2, a3, &u);
+
+				lo[i] = lp4;
+				x[i] = x[i] - k2 * v1 - lp4;
+			}
+			s->s[ch][0] = s1;
+			s->s[ch][1] = s2;
+			s->s[ch][2] = s3;
+			s->s[ch][3] = s4;
+		}
+	}
+	if (s->xo) { /* clean = lows + (1 - b) highs */
+		for (int i = 0; i < n; i++) {
+			w -= db;
+			cl[i] += w * l[i];
+			cr[i] += w * r[i];
+		}
+	} else {
+		for (int i = 0; i < n; i++) {
+			w -= db;
+			cl[i] = w * l[i];
+			cr[i] = w * r[i];
+		}
+	}
+	int dm = s->d0 > s->d ? s->d0 : s->d; /* the last block's tail in front, for the taps */
+
+	memcpy(cl - dm, s->line[0] + FX_ALIGN - dm, sizeof(float) * (size_t)dm);
+	memcpy(cr - dm, s->line[1] + FX_ALIGN - dm, sizeof(float) * (size_t)dm);
+	for (int ch = 0; ch < 2; ch++) {
+		for (int j = 0; j < 4; j++) {
+			flush(&s->s[ch][j]);
+		}
+	}
+}
+
+void fx_split_post(struct fx_split *s, float *l, float *r, const float *cl, const float *cr,
+		   float b0, float b1, int n)
+{
+	float db = (b1 - b0) / (float)n, b = b0;
+	int d0 = s->d0, d1 = s->d;
+
+	if (d0 == d1) {
+		const float *xl = cl - d1, *xr = cr - d1;
+
+		for (int i = 0; i < n; i++) {
+			b += db;
+			l[i] = xl[i] + b * l[i];
+			r[i] = xr[i] + b * r[i];
+		}
+	} else { /* a new alignment: the taps crossfade over the block */
+		float t = 0.0f, dt = 1.0f / (float)n;
+
+		for (int i = 0; i < n; i++) {
+			float al = cl[i - d0], ar = cr[i - d0];
+
+			b += db;
+			t += dt;
+			l[i] = al + t * (cl[i - d1] - al) + b * l[i];
+			r[i] = ar + t * (cr[i - d1] - ar) + b * r[i];
+		}
+	}
+	memcpy(s->line[0], cl + n - FX_ALIGN, sizeof(s->line[0]));
+	memcpy(s->line[1], cr + n - FX_ALIGN, sizeof(s->line[1]));
+	s->d0 = s->d;
+}

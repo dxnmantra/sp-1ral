@@ -126,4 +126,37 @@ void fx_duck_set(struct fx_duck *d, float engage);
 void fx_duck_run(struct fx_duck *d, const float *key, float beat0, float beat1, float *l,
 		 float *r, int n);
 
+/* ---- split: clean / dirty paths, optional LR2 / LR4 crossover, clean-path alignment ----
+ * out = LP(x) + (1 - b) HP(x) + b chain(HP(x)), or (1 - b) x + b chain(x) with the crossover
+ * off. LR2: one SVF at Q 0.5, highs = -HP, so LP + highs = a 1st-order allpass. LR4: two
+ * Butterworth SVFs for LP4, highs = AP2 - LP4 (AP2 = the first SVF's allpass), so LP4 + highs
+ * = AP2. Both flat. The clean path is delayed by d frames (< FX_ALIGN), the dirty nodes' fixed
+ * latency: the last block's clean path is kept for it. Blocks are FX_ALIGN frames.
+ */
+#define FX_ALIGN 96 /* 2 ms */
+enum { FX_XO_OFF, FX_XO_LR2, FX_XO_LR4 };
+
+struct fx_split {
+	uint8_t xo;
+	float a1, a2, a3, k;      /* the crossover SVF at fc */
+	float s[2][4];            /* per channel: SVF 1 (ic1, ic2), SVF 2 (ic1, ic2) */
+	float line[2][FX_ALIGN];  /* the last block's clean path */
+	uint8_t d, d0;            /* alignment (frames): this block, the last one */
+};
+
+void fx_split_init(struct fx_split *s);
+/* Crossover mode and its frequency (hz): at a chain load (resets the crossover states). */
+void fx_split_set(struct fx_split *s, int xo, float hz);
+/* The chain record's crossover byte: 40 Hz .. 2 kHz, log, 256 steps. */
+float fx_split_hz(uint8_t v);
+/* l, r (the signal at the split) -> the dirty path's input (the highs, or all of it) in
+ * place; cl, cr = the clean path (lows + (1 - b) highs), b gliding b0 -> b1 over the n frames.
+ * cl and cr need FX_ALIGN frames of room before them (the alignment taps).
+ */
+void fx_split_pre(struct fx_split *s, float *l, float *r, float *cl, float *cr, float b0,
+		  float b1, int n);
+/* l, r = the dirty path's output -> the aligned clean path + b dirty, in place. */
+void fx_split_post(struct fx_split *s, float *l, float *r, const float *cl, const float *cr,
+		   float b0, float b1, int n);
+
 #endif /* SP1LL_FX_H_ */

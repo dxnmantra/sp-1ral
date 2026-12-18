@@ -131,6 +131,8 @@ SOFTWARE.
   `app.overlay` adapted. Changes are marked `sp-1ral:` and listed in `apps/sp66/README.md`;
   `core/` and `tools/` are unchanged. Upstream's files had no SPDX line except
   `usb_midi.c` (`MIT`); the changed files now carry `MIT` plus this attribution.
+- `apps/sp-1ll/src/codecs.c` and `codecs.h` are copies of `apps/sp66/src/codecs.*` (MIT, same
+  attribution; notices in `apps/sp-1ll/NOTICE` and `apps/sp-1ll/licenses/`).
 
 ```
 MIT License

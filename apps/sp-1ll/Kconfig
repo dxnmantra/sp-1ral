@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# sp-1ll
+
+config SP1LL_SPEED_PCT
+	int "Bench: playback speed of every slot (%)"
+	default 100
+	range 50 200
+	help
+	  Varispeed for bench and CPU checks: song and beat clock run at this
+	  speed. 100 for normal use.
+
+source "Kconfig.zephyr"

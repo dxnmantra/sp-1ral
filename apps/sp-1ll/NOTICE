@@ -1,0 +1,15 @@
+sp-1ll is Apache-2.0 except src/codecs.c and src/codecs.h, which are MIT.
+
+src/codecs.c and src/codecs.h are copied from apps/sp66 (dustMason/sp-66, MIT,
+Copyright (c) 2026 Jordan Sitkin; licenses/MIT-sp-66.txt). Their codec register
+sequences and bring-up order come from Wakes and sp1-tape-looper, including the
+Cirrus initialization from SP-1-dev and the TI TAS2505 application guide
+(SLAU472C, section 5.1).
+https://github.com/dustMason/sp-66
+https://github.com/Worldwave/Wakes
+https://github.com/chattock/sp1-tape-looper
+https://github.com/timknapen/SP-1-dev
+
+The fader channel settings and range follow Wakes (via apps/sp66).
+
+The corresponding MIT notices are in licenses/.

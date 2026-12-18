@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# sp-1ll on native_sim, after -S sp1-sim: the rocker + volume ladder (boards/sp1.overlay on
+# the device).
+name: sp1ll-sim
+append:
+  EXTRA_DTC_OVERLAY_FILE: sp1ll-sim.overlay

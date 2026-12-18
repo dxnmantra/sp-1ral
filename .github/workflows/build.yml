@@ -32,6 +32,7 @@ jobs:
           sprl build -p always -b sp1 -d build/sp66 sp-1ral/apps/sp66
           sprl build -p always -b sp1 -d build/wakes sp-1ral/apps/wakes
           sprl build -p always -b sp1 -d build/emmcbench sp-1ral/apps/emmcbench
+          sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
           sprl build -p always -b sp1 -S sp1-standalone -d build/template-sa sp-1ral/apps/template
           sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike
       - name: Host tests

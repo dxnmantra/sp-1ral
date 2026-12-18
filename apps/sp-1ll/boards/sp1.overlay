@@ -1,0 +1,36 @@
+/*
+ * sp-1ll. The board's adc-keys own the ladders (AIN0 Track/Play, AIN1 rocker/volume): keys
+ * arrive as input events. The fader channels take the settings their full range
+ * (FADER_MAX_RAW) was measured with: gain 1/6, internal reference, 20 us (apps/sp66).
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include <zephyr/dt-bindings/adc/adc.h>
+
+&adc {
+	channel@3 { /* fader 1 */
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
+	};
+	channel@6 { /* fader 2 */
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
+	};
+	channel@2 { /* fader 3 */
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
+	};
+	channel@7 { /* fader 4 */
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
+	};
+};
+
+/* rocker + volume keys (disabled in the board) */
+&adc_keys_transport {
+	status = "okay";
+};

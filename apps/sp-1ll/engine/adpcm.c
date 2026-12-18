@@ -6,14 +6,39 @@
  */
 #include "adpcm.h"
 
-static const int16_t step_tab[89] = {
-	7,     8,     9,     10,    11,    12,    13,    14,    16,    17,    19,    21,    23,
-	25,    28,    31,    34,    37,    41,    45,    50,    55,    60,    66,    73,    80,
-	88,    97,    107,   118,   130,   143,   157,   173,   190,   209,   230,   253,   279,
-	307,   337,   371,   408,   449,   494,   544,   598,   658,   724,   796,   876,   963,
-	1060,  1166,  1282,  1411,  1552,  1707,  1878,  2066,  2272,  2499,  2749,  3024,  3327,
-	3660,  4026,  4428,  4871,  5358,  5894,  6484,  7132,  7845,  8630,  9493,  10442, 11487,
-	12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
+#if defined(__ARM_FEATURE_SAT)
+#include <arm_acle.h>
+#define SAT16(x) __ssat((x), 16) /* the same clamp, one instruction */
+#else
+#define SAT16(x) ((x) > 32767 ? 32767 : (x) < -32768 ? -32768 : (x))
+#endif
+
+#define STEPS(X) \
+	X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(16) X(17) \
+	X(19) X(21) X(23) X(25) X(28) X(31) X(34) X(37) X(41) X(45) \
+	X(50) X(55) X(60) X(66) X(73) X(80) X(88) X(97) X(107) X(118) \
+	X(130) X(143) X(157) X(173) X(190) X(209) X(230) X(253) X(279) X(307) \
+	X(337) X(371) X(408) X(449) X(494) X(544) X(598) X(658) X(724) X(796) \
+	X(876) X(963) X(1060) X(1166) X(1282) X(1411) X(1552) X(1707) X(1878) X(2066) \
+	X(2272) X(2499) X(2749) X(3024) X(3327) X(3660) X(4026) X(4428) X(4871) X(5358) \
+	X(5894) X(6484) X(7132) X(7845) X(8630) X(9493) X(10442) X(11487) X(12635) X(13899) \
+	X(15289) X(16818) X(18500) X(20350) X(22385) X(24623) X(27086) X(29794) X(32767)
+#define STEP(s) s,
+static const int16_t step_tab[89] = {STEPS(STEP)};
+
+/* The decoder's tables: d for (step index, code & 7), and the next step index */
+#define DROW(s) {(s) >> 3, ((s) >> 3) + ((s) >> 2), ((s) >> 3) + ((s) >> 1),                      \
+		 ((s) >> 3) + ((s) >> 1) + ((s) >> 2), ((s) >> 3) + (s), ((s) >> 3) + (s) + ((s) >> 2), \
+		 ((s) >> 3) + (s) + ((s) >> 1), ((s) >> 3) + (s) + ((s) >> 1) + ((s) >> 2)},
+static const uint16_t d_tab[89][8] = {STEPS(DROW)};
+#define CL(i) ((i) < 0 ? 0 : (i) > 88 ? 88 : (i))
+#define NROW(i) {CL((i) - 1), CL((i) - 1), CL((i) - 1), CL((i) - 1), CL((i) + 2), CL((i) + 4),   \
+		 CL((i) + 6), CL((i) + 8)},
+#define NROW10(i) NROW(i) NROW(i + 1) NROW(i + 2) NROW(i + 3) NROW(i + 4) NROW(i + 5) NROW(i + 6) \
+	NROW(i + 7) NROW(i + 8) NROW(i + 9)
+static const uint8_t n_tab[89][8] = {NROW10(0) NROW10(10) NROW10(20) NROW10(30) NROW10(40)
+				     NROW10(50) NROW10(60) NROW10(70) NROW(80) NROW(81) NROW(82)
+				     NROW(83) NROW(84) NROW(85) NROW(86) NROW(87) NROW(88)};
 
 static const int8_t idx_tab[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
 
@@ -49,13 +74,25 @@ int adpcm_decode(const uint8_t *blk, int16_t *out)
 		}
 		out[c] = (int16_t)pred[c];
 	}
-	for (int k = 0; k < ADPCM_FRAMES - 1; k++) {
-		uint8_t b = blk[8 + k];
+	int p0 = pred[0], p1 = pred[1];
+	const uint16_t *d0 = d_tab[idx[0]], *d1 = d_tab[idx[1]];
+	const uint8_t *n0 = n_tab[idx[0]], *n1 = n_tab[idx[1]];
 
-		step(&pred[0], &idx[0], b & 15);
-		step(&pred[1], &idx[1], b >> 4);
-		out[2 * (k + 1)] = (int16_t)pred[0];
-		out[2 * (k + 1) + 1] = (int16_t)pred[1];
+	/* step() by table: the same d and index, a load each */
+	for (int k = 0; k < ADPCM_FRAMES - 1; k++) {
+		unsigned b = blk[8 + k], c0 = b & 7u, c1 = b >> 4 & 7u;
+		int a = d0[c0], z = d1[c1];
+
+		p0 += b & 8u ? -a : a;
+		p1 += b & 0x80u ? -z : z;
+		p0 = SAT16(p0);
+		p1 = SAT16(p1);
+		d0 = d_tab[n0[c0]];
+		n0 = n_tab[n0[c0]];
+		d1 = d_tab[n1[c1]];
+		n1 = n_tab[n1[c1]];
+		out[2 * (k + 1)] = (int16_t)p0;
+		out[2 * (k + 1) + 1] = (int16_t)p1;
 	}
 	return 0;
 }

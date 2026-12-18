@@ -6,6 +6,9 @@
  */
 #include <string.h>
 #include "fx.h"
+#if defined(__ARM_FEATURE_SAT) || defined(__ARM_FEATURE_DSP)
+#include <arm_acle.h>
+#endif
 
 #define TINY  1e-12f
 #define LN2_1 1.44269504f /* 1 / ln 2 */
@@ -247,9 +250,10 @@ void fx_filter_set(struct fx_filter *f, float lfo, float engage)
 	f->k = k;
 	f->a1 = 1.0f / (1.0f + g * (g + k));
 	f->a2 = g * f->a1;
-	f->a3 = g * f->a2;
-	memcpy(f->c0, f->c, sizeof(f->c));
-	memcpy(f->c, c, sizeof(c));
+	for (int i = 0; i < 3; i++) {
+		f->c0[i] = f->c[i];
+		f->c[i] = c[i];
+	}
 }
 
 bool fx_filter_quiet(const struct fx_filter *f)
@@ -258,51 +262,85 @@ bool fx_filter_quiet(const struct fx_filter *f)
 	       f->c0[1] == 0.0f && f->c0[2] == 0.0f;
 }
 
-void fx_filter_run(struct fx_filter *f, float *l, float *r, int n)
+/* The filter's loop for one output mix shape: ux (x term not 1), ul (lp term), ub (bp term);
+ * each specialized copy drops the terms that stay 0 (or 1) over the block. The SVF's v2 is
+ * s2 + g v1 (a2 s1 + a3 v3 = g v1): two operations less than the textbook form.
+ */
+static inline __attribute__((always_inline)) void filt_loop(struct fx_filter *f, float *l, float *r,
+							    int n, bool ux, bool ul, bool ub)
 {
 	float inv = 1.0f / (float)n;
 	float dx = (f->c[0] - f->c0[0]) * inv, dl = (f->c[1] - f->c0[1]) * inv,
 	      db = (f->c[2] - f->c0[2]) * inv;
 	float cx = f->c0[0], cl = f->c0[1], cb = f->c0[2];
-	float a1 = f->a1, a2 = f->a2, a3 = f->a3;
+	float a1 = f->a1, a2 = f->a2, g = f->g;
 	float s1l = f->ic1[0], s2l = f->ic2[0], s1r = f->ic1[1], s2r = f->ic2[1];
 
 	for (int i = 0; i < n; i++) {
-		cx += dx;
-		cl += dl;
-		cb += db;
-		float x = l[i], v3 = x - s2l, v1 = a1 * s1l + a2 * v3, v2 = s2l + a2 * s1l + a3 * v3;
+		float x = l[i], v1 = a1 * s1l + a2 * (x - s2l), v2 = s2l + g * v1, y;
 
+		cx += ux ? dx : 0.0f;
+		cl += ul ? dl : 0.0f;
+		cb += ub ? db : 0.0f;
 		s1l = 2.0f * v1 - s1l;
 		s2l = 2.0f * v2 - s2l;
-		l[i] = cx * x + cl * v2 + cb * v1;
+		y = ux ? cx * x : x;
+		y = ul ? y + cl * v2 : y;
+		l[i] = ub ? y + cb * v1 : y;
 		x = r[i];
-		v3 = x - s2r;
-		v1 = a1 * s1r + a2 * v3;
-		v2 = s2r + a2 * s1r + a3 * v3;
+		v1 = a1 * s1r + a2 * (x - s2r);
+		v2 = s2r + g * v1;
 		s1r = 2.0f * v1 - s1r;
 		s2r = 2.0f * v2 - s2r;
-		r[i] = cx * x + cl * v2 + cb * v1;
+		y = ux ? cx * x : x;
+		y = ul ? y + cl * v2 : y;
+		r[i] = ub ? y + cb * v1 : y;
 	}
 	f->ic1[0] = s1l;
 	f->ic2[0] = s2l;
 	f->ic1[1] = s1r;
 	f->ic2[1] = s2r;
+}
+
+void fx_filter_run(struct fx_filter *f, float *l, float *r, int n)
+{
+	/* the mix's shape over the block: lp (x, lp), hp (lp, bp), scoop (bp), mids (x, bp) */
+	bool ux = f->c[0] != 1.0f || f->c0[0] != 1.0f, ul = f->c[1] != 0.0f || f->c0[1] != 0.0f,
+	     ub = f->c[2] != 0.0f || f->c0[2] != 0.0f;
+
+	switch ((ux ? 4 : 0) | (ul ? 2 : 0) | (ub ? 1 : 0)) {
+	case 6:
+		filt_loop(f, l, r, n, true, true, false);
+		break;
+	case 3:
+		filt_loop(f, l, r, n, false, true, true);
+		break;
+	case 1:
+		filt_loop(f, l, r, n, false, false, true);
+		break;
+	case 5:
+		filt_loop(f, l, r, n, true, false, true);
+		break;
+	default:
+		filt_loop(f, l, r, n, true, true, true);
+		break;
+	}
 	for (int c = 0; c < 2; c++) {
 		flush(&f->ic1[c]);
 		flush(&f->ic2[c]);
+		f->c0[c] = f->c[c];
 	}
-	memcpy(f->c0, f->c, sizeof(f->c));
+	f->c0[2] = f->c[2];
 }
 
 /* ---- tape color ---- */
 
 #define COLOR_BIAS   0.15f
 
-static float clip3(float x)
+static float clip3(float x) /* 1.5 x - 0.5 x^3 on [-1, 1] */
 {
 	x = clampf(x, -1.0f, 1.0f);
-	return 1.5f * x * (1.0f - x * x * (1.0f / 3.0f));
+	return x * (1.5f - 0.5f * x * x);
 }
 
 void fx_color_init(struct fx_color *c, uint32_t seed)
@@ -351,68 +389,102 @@ void fx_color_set(struct fx_color *c, float engage)
 	c->e1 = engage * c->mix;
 }
 
-/* y (int16 scale) on a grid of q levels per unit: qi = q / 32768, qo = 32768 / q */
+/* y (int16 scale) on a grid of q levels per unit: qi = q / 32768, qo = 32768 / q. Rounds to
+ * nearest (ties to even) by the 1.5 x 2^23 add: |y qi| stays far below 2^22.
+ */
 static float quant(float y, float qi, float qo)
 {
-	float v = y * qi;
+	float v = y * qi + 12582912.0f;
 
-	return (float)(int32_t)(v + (v < 0.0f ? -0.5f : 0.5f)) * qo;
+	return (v - 12582912.0f) * qo;
 }
 
-void fx_color_run(struct fx_color *c, float *l, float *r, int n)
+/* One frame of the color chain for one channel up to the crush: the wow line read (linear:
+ * the line's own HF loss is tape-like), the biased soft clip, the ~10 Hz DC blocker.
+ */
+static inline __attribute__((always_inline)) float color_ch(float (*ln)[2], int ch, uint32_t w,
+							    uint32_t b, float t, float x, float gi,
+							    float go, float bias0, float *dcx, float *dc)
+{
+	ln[w & (FX_COLOR_LINE - 1u)][ch] = x;
+	float x1 = ln[b & (FX_COLOR_LINE - 1)][ch], x2 = ln[(b + 1) & (FX_COLOR_LINE - 1)][ch];
+	float v = (clip3((x1 + t * (x2 - x1)) * gi + COLOR_BIAS) - bias0) * go;
+	float o = v - *dcx + 0.9987f * *dc;
+
+	*dcx = v;
+	*dc = o;
+	return o;
+}
+
+/* The block for one crush / tone combination (each a specialized copy: no per-frame tests).
+ * The tone's tail is flushed at the block end like every other state.
+ */
+static inline __attribute__((always_inline)) void color_loop(struct fx_color *c, float *l, float *r,
+							     int n, bool crush, bool tone)
 {
 	float inv = 1.0f / (float)n, dd = (c->d1 - c->d0) * inv, de = (c->e1 - c->e0) * inv;
 	float d = c->d0, e = c->e0, gi = c->g * (1.0f / 32768.0f), go = c->mk * 32768.0f / c->slope;
 	float qi = c->q * (1.0f / 32768.0f), qo = c->q > 0.0f ? 32768.0f / c->q : 0.0f;
-	float bias0 = c->bias0, dcx[2] = {c->dcx[0], c->dcx[1]}, dc[2] = {c->dc[0], c->dc[1]};
+	float bias0 = c->bias0, dcxl = c->dcx[0], dcxr = c->dcx[1], dcl = c->dc[0], dcr = c->dc[1];
+	float hc = c->hc, hold_n = c->hold_n, hl = c->hl[0], hr = c->hl[1];
+	float tc = c->tc, tsl = c->ts[0], tsr = c->ts[1];
 	uint32_t w = c->w;
 
 	for (int i = 0; i < n; i++) {
-		float *io[2] = {&l[i], &r[i]};
 		/* the delay stays 1 .. 125 frames: inside the line, p > 0 */
 		float p = (float)(w & (FX_COLOR_LINE - 1)) + (float)FX_COLOR_LINE - (d += dd);
 		uint32_t b = (uint32_t)p;
-		float t = p - (float)b, y[2];
+		float t = p - (float)b, xl = l[i], xr = r[i];
+		float yl = color_ch(c->line, 0, w, b, t, xl, gi, go, bias0, &dcxl, &dcl);
+		float yr = color_ch(c->line, 1, w, b, t, xr, gi, go, bias0, &dcxr, &dcr);
 
 		e += de;
-		for (int ch = 0; ch < 2; ch++) {
-			float *ln = c->line[ch];
-
-			ln[w & (FX_COLOR_LINE - 1u)] = *io[ch];
-			float x1 = ln[b & (FX_COLOR_LINE - 1)], x2 = ln[(b + 1) & (FX_COLOR_LINE - 1)];
-			float v = x1 + t * (x2 - x1); /* linear: the wow line's own HF loss is tape-like */
-
-			v = (clip3(v * gi + COLOR_BIAS) - bias0) * go;
-			float o = v - dcx[ch] + 0.9987f * dc[ch]; /* DC blocker ~10 Hz */
-
-			dcx[ch] = v;
-			dc[ch] = o;
-			y[ch] = o;
-		}
-		if (c->q > 0.0f) {
-			c->hc += 1.0f;
-			if (c->hc >= c->hold_n) {
-				c->hc -= c->hold_n;
-				c->hl[0] = quant(y[0], qi, qo);
-				c->hl[1] = quant(y[1], qi, qo);
+		if (crush) {
+			hc += 1.0f;
+			if (hc >= hold_n) {
+				hc -= hold_n;
+				hl = quant(yl, qi, qo);
+				hr = quant(yr, qi, qo);
 			}
-			y[0] = c->hl[0];
-			y[1] = c->hl[1];
+			yl = hl;
+			yr = hr;
 		}
-		for (int ch = 0; ch < 2; ch++) {
-			if (c->tc < 1.0f) {
-				/* +- 1e-18: a decaying tail ends at 0, never in denormals */
-				c->ts[ch] += c->tc * (y[ch] - c->ts[ch]) + 1e-18f - 1e-18f;
-				y[ch] = c->ts[ch];
-			}
-			*io[ch] += e * (y[ch] - *io[ch]);
+		if (tone) {
+			tsl += tc * (yl - tsl);
+			tsr += tc * (yr - tsr);
+			yl = tsl;
+			yr = tsr;
 		}
+		l[i] = xl + e * (yl - xl);
+		r[i] = xr + e * (yr - xr);
 		w++;
 	}
 	c->w = w;
+	c->dcx[0] = dcxl;
+	c->dcx[1] = dcxr;
+	c->dc[0] = dcl;
+	c->dc[1] = dcr;
+	c->hc = hc;
+	c->hl[0] = hl;
+	c->hl[1] = hr;
+	c->ts[0] = tsl;
+	c->ts[1] = tsr;
+}
+
+void fx_color_run(struct fx_color *c, float *l, float *r, int n)
+{
+	bool crush = c->q > 0.0f, tone = c->tc < 1.0f;
+
+	if (crush && tone) {
+		color_loop(c, l, r, n, true, true);
+	} else if (crush) {
+		color_loop(c, l, r, n, true, false);
+	} else if (tone) {
+		color_loop(c, l, r, n, false, true);
+	} else {
+		color_loop(c, l, r, n, false, false);
+	}
 	for (int ch = 0; ch < 2; ch++) {
-		c->dcx[ch] = dcx[ch];
-		c->dc[ch] = dc[ch];
 		flush(&c->dc[ch]);
 		flush(&c->ts[ch]);
 	}
@@ -461,18 +533,6 @@ void fx_spring_set(struct fx_spring *s, float engage)
 	s->e1 = engage;
 }
 
-static inline __attribute__((always_inline)) float rd_line(const int16_t *ln, uint32_t len, uint32_t w, float d)
-{
-	float p = (float)w + (float)len - d; /* len .. 2 len: one wrap, no divide */
-	uint32_t i = (uint32_t)p;
-	float t = p - (float)i;
-
-	i -= i >= len ? len : 0;
-	float a = ln[i], b = ln[i + 1 == len ? 0 : i + 1];
-
-	return a + t * (b - a);
-}
-
 static inline int16_t to16(float x)
 {
 	/* toward zero, not rounded: rounding would let the loop hold a +-1 LSB limit cycle; the
@@ -480,68 +540,123 @@ static inline int16_t to16(float x)
 	 */
 	int32_t v = (int32_t)x;
 
+#if defined(__ARM_FEATURE_SAT)
+	v = __ssat(v, 16);
+	return (int16_t)(v == -32768 ? -32767 : v);
+#else
 	return (int16_t)(v > 32767 ? 32767 : v < -32767 ? -32767 : v);
+#endif
 }
 
-void fx_spring_run(struct fx_spring *s, float *l, float *r, int n)
+/* A spring line's read position for this block: the delay is fixed over a block, so the
+ * fraction is too and the integer tap steps with the write index. p = w + len - d, one wrap.
+ */
+static void rd_pos(uint32_t len, uint32_t w, float d, uint32_t *i, float *t)
+{
+	float p = (float)w + (float)len - d;
+	uint32_t k = (uint32_t)p;
+
+	*t = p - (float)k;
+	*i = k >= len ? k - len : k;
+}
+
+/* The block: kick (burst) and wet-only are fixed over it, so each combination is its own
+ * copy. Each line tap's second sample is the next frame's first (the write never reaches the
+ * taps: the delay is over 1,700 frames), so a frame reads one int16 per spring.
+ */
+static inline __attribute__((always_inline)) void spring_loop(struct fx_spring *s, float *l,
+							      float *r, int n, bool burst, bool wet)
 {
 	float inv = 1.0f / (float)n, de = (s->e1 - s->e0) * inv, e = s->e0;
 	float mod = 6.0f * fx_sin1(s->ph) + s->dr;
-	float da = SPRING_DA + mod, db = SPRING_DB - mod;
 	float a = s->a, ga = s->ga, gb = s->gb, lpc = s->lpc, hpc = s->hpc;
 	float hpy = s->hp, hpx = s->hpx, lpa = s->lpa, lpb = s->lpb, mix = s->mix;
-	uint32_t wa = s->wa, wb = s->wb, ka = s->ka, kb = s->kb;
+	float eh = 0.5f * e, deh = 0.5f * de; /* 0.5 e exactly: the mono sum's halving */
+	uint32_t wa = s->wa, wb = s->wb, ka = s->ka, kb = s->kb, ia, ib;
+	float ta, tb;
+	int16_t *la = s->la, *lb = s->lb;
 
-	for (int i = 0; i < n; i++) {
-		e += de;
-		float in = 0.5f * (l[i] + r[i]) * e;
+	rd_pos(SPRING_LA, wa, SPRING_DA + mod, &ia, &ta);
+	rd_pos(SPRING_LB, wb, SPRING_DB - mod, &ib, &tb);
+	float a0 = la[ia], b0 = lb[ib];
+	int ra = (int)ia, rb = (int)ib, xa_w = (int)wa, xb_w = (int)wb; /* last read, next write */
 
-		if (s->burst_left) { /* kick the tank */
-			float z = ((float)(fx_rng(&s->krng) >> 8) * (1.0f / 8388608.0f) - 1.0f) *
-				  s->burst_amp * 32767.0f;
+	for (int i = 0; i < n;) {
+		/* a run without a wrap of any of the 4 indices: no wrap tests inside */
+		int m = n - i;
 
-			in += z;
-			if (s->burst_clip) {
-				float u = in * (1.0f / 32768.0f);
+		ra = ra + 1 == SPRING_LA ? -1 : ra;
+		rb = rb + 1 == SPRING_LB ? -1 : rb;
+		xa_w = xa_w == SPRING_LA ? 0 : xa_w;
+		xb_w = xb_w == SPRING_LB ? 0 : xb_w;
+		m = m < SPRING_LA - 1 - ra ? m : SPRING_LA - 1 - ra;
+		m = m < SPRING_LB - 1 - rb ? m : SPRING_LB - 1 - rb;
+		m = m < SPRING_LA - xa_w ? m : SPRING_LA - xa_w;
+		m = m < SPRING_LB - xb_w ? m : SPRING_LB - xb_w;
+		const int16_t *pa = la + ra + 1, *pb = lb + rb + 1;
+		int16_t *qa = la + xa_w, *qb = lb + xb_w;
 
-				in = u / (1.0f + absf(u)) * 32768.0f;
+		ra += m;
+		rb += m;
+		xa_w += m;
+		xb_w += m;
+		for (int end = i + m; i < end; i++) {
+			e += de;
+			eh += deh;
+			float in = (l[i] + r[i]) * eh;
+
+			if (burst && s->burst_left) { /* kick the tank */
+				float z = ((float)(fx_rng(&s->krng) >> 8) * (1.0f / 8388608.0f) - 1.0f) *
+					  s->burst_amp * 32767.0f;
+
+				in += z;
+				if (s->burst_clip) {
+					float u = in * (1.0f / 32768.0f);
+
+					in = u / (1.0f + absf(u)) * 32768.0f;
+				}
+				s->burst_left--;
 			}
-			s->burst_left--;
-		}
-		hpy = hpc * (hpy + in - hpx); /* pre-emphasis */
-		hpx = in;
-		float fa = rd_line(s->la, SPRING_LA, wa, da), fb = rd_line(s->lb, SPRING_LB, wb, db);
-		float xa = hpy + ga * fa, xb = hpy + gb * fb;
-		float *apa = &s->apa[0][ka], *apb = &s->apb[0][kb];
+			hpy = hpc * (hpy + in - hpx); /* pre-emphasis */
+			hpx = in;
+			float a1 = *pa++, b1 = *pb++;
+			float fa = a0 + ta * (a1 - a0), fb = b0 + tb * (b1 - b0);
 
-		for (int j = 0; j < FX_SPRING_AP; j++) { /* dispersion: allpass(z^-K) chains */
-			float vk = apa[3 * j], v = xa - a * vk;
+			a0 = a1;
+			b0 = b1;
+			float xa = hpy + ga * fa, xb = hpy + gb * fb;
+			float *apa = &s->apa[0][ka], *apb = &s->apb[0][kb];
 
-			apa[3 * j] = v;
-			xa = a * v + vk;
-			vk = apb[4 * j];
-			v = xb - a * vk;
-			apb[4 * j] = v;
-			xb = a * v + vk;
-		}
-		ka = ka == 2 ? 0 : ka + 1;
-		kb = (kb + 1) & 3;
-		lpa += lpc * (xa - lpa);
-		lpb += lpc * (xb - lpb);
-		s->la[wa] = to16(lpa);
-		s->lb[wb] = to16(lpb);
-		wa = wa + 1 == SPRING_LA ? 0 : wa + 1;
-		wb = wb + 1 == SPRING_LB ? 0 : wb + 1;
-		float wl = 0.7f * fa, wr = 0.7f * fb;
+#pragma GCC unroll 6
+			for (int j = 0; j < FX_SPRING_AP; j++) { /* dispersion: allpass(z^-K) chains */
+				float vk = apa[3 * j], v = xa - a * vk;
 
-		if (s->wet_only) {
-			l[i] = e * mix * wl; /* a let-go fades the tail too: no cut */
-			r[i] = e * mix * wr;
-		} else {
-			l[i] += e * mix * (wl - l[i]);
-			r[i] += e * mix * (wr - r[i]);
+				apa[3 * j] = v;
+				xa = a * v + vk;
+				vk = apb[4 * j];
+				v = xb - a * vk;
+				apb[4 * j] = v;
+				xb = a * v + vk;
+			}
+			ka = ka == 2 ? 0 : ka + 1;
+			kb = (kb + 1) & 3;
+			lpa += lpc * (xa - lpa);
+			lpb += lpc * (xb - lpb);
+			*qa++ = to16(lpa);
+			*qb++ = to16(lpb);
+			float wl = 0.7f * fa, wr = 0.7f * fb, em = e * mix;
+
+			if (wet) {
+				l[i] = em * wl; /* a let-go fades the tail too: no cut */
+				r[i] = em * wr;
+			} else {
+				l[i] += em * (wl - l[i]);
+				r[i] += em * (wr - r[i]);
+			}
 		}
 	}
+	wa = (uint32_t)(xa_w == SPRING_LA ? 0 : xa_w);
+	wb = (uint32_t)(xb_w == SPRING_LB ? 0 : xb_w);
 	s->hp = hpy;
 	s->hpx = hpx;
 	s->lpa = lpa;
@@ -550,6 +665,23 @@ void fx_spring_run(struct fx_spring *s, float *l, float *r, int n)
 	s->wb = wb;
 	s->ka = ka;
 	s->kb = kb;
+}
+
+void fx_spring_run(struct fx_spring *s, float *l, float *r, int n)
+{
+	bool burst = s->burst_left != 0;
+
+	if (s->wet_only) {
+		if (burst) {
+			spring_loop(s, l, r, n, true, true);
+		} else {
+			spring_loop(s, l, r, n, false, true);
+		}
+	} else if (burst) {
+		spring_loop(s, l, r, n, true, false);
+	} else {
+		spring_loop(s, l, r, n, false, false);
+	}
 	/* the bus idles on this: the last frame's level is enough over 50 blocks */
 	s->peak = absf(l[n - 1]) + absf(r[n - 1]);
 	s->crash_left = s->crash_left > (uint32_t)n ? s->crash_left - (uint32_t)n : 0;
@@ -611,44 +743,58 @@ static void wah_coef(struct fx_wah *w, float e)
 
 	w->a1 = 1.0f / (1.0f + g * (g + w->k));
 	w->a2 = g * w->a1;
-	w->a3 = g * w->a2;
+	w->g = g;
 }
+
+/* The follower runs on 16-frame steps, the coefficients' rate: the mean |x| of both channels
+ * (x pi / 2: a sine's peak), attack / release for 16 frames.
+ */
+#define WAH_STEP 16
 
 void fx_wah_run(struct fx_wah *w, float *l, float *r, int n)
 {
 	float inv = 1.0f / (float)n, de = (w->e1 - w->e0) * inv, e = w->e0;
-	float sg = fx_exp2(4.0f * w->sens) * (1.0f / 32768.0f);
+	float sg = fx_exp2(4.0f * w->sens) * (1.0f / 32768.0f) * (1.5707964f / (2.0f * WAH_STEP));
+	float att = 1.0f - fx_pow(1.0f - w->att, (float)WAH_STEP);
+	float rel = 1.0f - fx_pow(1.0f - w->rel, (float)WAH_STEP);
 	bool lfo = w->mode >= 0.5f;
-	float env = w->env, att = w->att, rel = w->rel, k = w->k;
-	float s1[2] = {w->ic1[0], w->ic1[1]}, s2[2] = {w->ic2[0], w->ic2[1]};
+	float env = w->env, k = w->k, sum = w->sum;
+	float s1l = w->ic1[0], s2l = w->ic2[0], s1r = w->ic1[1], s2r = w->ic2[1];
 
-	for (int i = 0; i < n; i++) {
-		e += de;
+	for (int i0 = 0; i0 < n; i0 += WAH_STEP) {
 		if (!lfo) {
-			float a = absf(l[i]) > absf(r[i]) ? absf(l[i]) : absf(r[i]);
+			float a = sum * sg;
 
-			a *= sg;
 			env += (a > env ? att : rel) * (a - env);
 		}
-		if ((w->cnt++ & 15) == 0) { /* coefficients every 16 frames */
-			wah_coef(w, env);
-		}
-		float a1 = w->a1, a2 = w->a2, a3 = w->a3;
-		float *io[2] = {&l[i], &r[i]};
+		wah_coef(w, env);
+		float a1 = w->a1, a2 = w->a2, g = w->g;
 
-		for (int c = 0; c < 2; c++) {
-			float x = *io[c], v3 = x - s2[c], v1 = a1 * s1[c] + a2 * v3,
-			      v2 = s2[c] + a2 * s1[c] + a3 * v3;
+		sum = 0.0f;
+		for (int i = i0; i < i0 + WAH_STEP && i < n; i++) {
+			float x = l[i], v1 = a1 * s1l + a2 * (x - s2l), v2 = s2l + g * v1;
 
-			s1[c] = 2.0f * v1 - s1[c];
-			s2[c] = 2.0f * v2 - s2[c];
-			*io[c] = x + e * (k * v1 - x); /* band-pass, unity peak */
+			e += de;
+			sum += absf(x);
+			s1l = 2.0f * v1 - s1l;
+			s2l = 2.0f * v2 - s2l;
+			l[i] = x + e * (k * v1 - x); /* band-pass, unity peak */
+			x = r[i];
+			v1 = a1 * s1r + a2 * (x - s2r);
+			v2 = s2r + g * v1;
+			sum += absf(x);
+			s1r = 2.0f * v1 - s1r;
+			s2r = 2.0f * v2 - s2r;
+			r[i] = x + e * (k * v1 - x);
 		}
 	}
 	w->env = env;
+	w->sum = sum;
+	w->ic1[0] = s1l;
+	w->ic2[0] = s2l;
+	w->ic1[1] = s1r;
+	w->ic2[1] = s2r;
 	for (int c = 0; c < 2; c++) {
-		w->ic1[c] = s1[c];
-		w->ic2[c] = s2[c];
 		flush(&w->ic1[c]);
 		flush(&w->ic2[c]);
 	}
@@ -678,7 +824,7 @@ void fx_duck_run(struct fx_duck *d, const float *key, float beat0, float beat1, 
 {
 	float inv = 1.0f / (float)n, de = (d->e1 - d->e0) * inv, e = d->e0;
 	float b1 = beat1 < beat0 ? beat1 + 1.0f : beat1, db = (b1 - beat0) * inv, p = beat0;
-	float rl = 0.1f + 0.8f * d->rel, env = d->env, g = d->g;
+	float rl = 0.1f + 0.8f * d->rel, irl = 1.0f / rl, env = d->env, g = d->g, depth = d->depth;
 	/* the follower runs on 8-frame peaks (coefficients for 8 frames), the gain ramps */
 	float att = 1.0f - fx_pow(1.0f - d->att, 8.0f), relc = 1.0f - fx_pow(1.0f - d->relc, 8.0f);
 
@@ -686,22 +832,30 @@ void fx_duck_run(struct fx_duck *d, const float *key, float beat0, float beat1, 
 		float amt;
 
 		if (key) {
-			float a = 0.0f;
+			/* |x| max on the bit patterns: same order as the values (finite), no FPU flags */
+			union {
+				float f;
+				uint32_t u;
+			} k, m = {.u = 0};
 
 			for (int j = i; j < i + 8; j++) {
-				a = absf(key[j]) > a ? absf(key[j]) : a;
+				k.f = key[j];
+				k.u &= 0x7fffffffu;
+				m.u = k.u > m.u ? k.u : m.u;
 			}
-			a *= 1.0f / 32768.0f;
+			float a = m.f * (1.0f / 32768.0f);
 			env += (a > env ? att : relc) * (a - env);
 			amt = clampf(env * 8.0f, 0.0f, 1.0f); /* -18 dBFS = full depth */
 		} else {
 			float x = p - (float)(int)p;
 
-			amt = x < rl ? (1.0f - x / rl) * (1.0f - x / rl) : 0.0f; /* pump on the beat */
+			float u = 1.0f - x * irl;
+
+			amt = x < rl ? u * u : 0.0f; /* pump on the beat */
 			p += 8.0f * db;
 		}
 		e += 8.0f * de;
-		float gt = 1.0f - e * d->depth * amt, dg = (gt - g) * 0.125f;
+		float gt = 1.0f - e * depth * amt, dg = (gt - g) * 0.125f;
 
 		for (int j = i; j < i + 8; j++) {
 			g += dg;
@@ -735,14 +889,15 @@ void fx_split_set(struct fx_split *s, int xo, float hz)
 	s->k = xo == FX_XO_LR2 ? 2.0f : 1.41421356f; /* Q 0.5 / Butterworth */
 	s->a1 = 1.0f / (1.0f + g * (g + s->k));
 	s->a2 = g * s->a1;
-	s->a3 = g * s->a2;
+	s->g = g;
 	memset(s->s, 0, sizeof(s->s));
 }
 
-/* One TPT SVF step: v1 = band-pass, returns v2 = low-pass. */
-static float svf_step(float x, float *s1, float *s2, float a1, float a2, float a3, float *v1)
+/* One TPT SVF step: v1 = band-pass, returns v2 = low-pass (s2 + g v1). */
+static inline __attribute__((always_inline)) float svf_step(float x, float *s1, float *s2,
+							    float a1, float a2, float g, float *v1)
 {
-	float v3 = x - *s2, b = a1 * *s1 + a2 * v3, v2 = *s2 + a2 * *s1 + a3 * v3;
+	float b = a1 * *s1 + a2 * (x - *s2), v2 = *s2 + g * b;
 
 	*s1 = 2.0f * b - *s1;
 	*s2 = 2.0f * v2 - *s2;
@@ -753,52 +908,47 @@ static float svf_step(float x, float *s1, float *s2, float a1, float a2, float a
 void fx_split_pre(struct fx_split *s, float *l, float *r, float *cl, float *cr, float b0,
 		  float b1, int n)
 {
-	float db = (b1 - b0) / (float)n, w = 1.0f - b0;
-	float a1 = s->a1, a2 = s->a2, a3 = s->a3, k = s->k, k2 = 2.0f * s->k;
+	float db = (b1 - b0) / (float)n;
+	float a1 = s->a1, a2 = s->a2, g = s->g, k = s->k, k2 = 2.0f * s->k;
 
+	/* the crossover and the clean path in one pass: clean = lows + (1 - b) highs */
 	if (s->xo == FX_XO_LR2) { /* lows: LP; highs: -HP = LP + k BP - x */
 		for (int ch = 0; ch < 2; ch++) {
-			float *x = ch ? r : l, *lo = ch ? cr : cl, s1 = s->s[ch][0], s2 = s->s[ch][1], v1;
+			float *x = ch ? r : l, *c = ch ? cr : cl, s1 = s->s[ch][0], s2 = s->s[ch][1], v1;
+			float w = 1.0f - b0;
 
 			for (int i = 0; i < n; i++) {
-				float v2 = svf_step(x[i], &s1, &s2, a1, a2, a3, &v1);
+				float v2 = svf_step(x[i], &s1, &s2, a1, a2, g, &v1), hi = v2 + k * v1 - x[i];
 
-				lo[i] = v2;
-				x[i] = v2 + k * v1 - x[i];
+				w -= db;
+				x[i] = hi;
+				c[i] = v2 + w * hi;
 			}
 			s->s[ch][0] = s1;
 			s->s[ch][1] = s2;
 		}
 	} else if (s->xo == FX_XO_LR4) { /* lows: LP4; highs: AP2 - LP4 */
 		for (int ch = 0; ch < 2; ch++) {
-			float *x = ch ? r : l, *lo = ch ? cr : cl, v1, u;
+			float *x = ch ? r : l, *c = ch ? cr : cl, v1, u;
 			float s1 = s->s[ch][0], s2 = s->s[ch][1], s3 = s->s[ch][2], s4 = s->s[ch][3];
+			float w = 1.0f - b0;
 
 			for (int i = 0; i < n; i++) {
-				float lp1 = svf_step(x[i], &s1, &s2, a1, a2, a3, &v1);
-				float lp4 = svf_step(lp1, &s3, &s4, a1, a2, a3, &u);
+				float lp1 = svf_step(x[i], &s1, &s2, a1, a2, g, &v1);
+				float lp4 = svf_step(lp1, &s3, &s4, a1, a2, g, &u), hi = x[i] - k2 * v1 - lp4;
 
-				lo[i] = lp4;
-				x[i] = x[i] - k2 * v1 - lp4;
+				w -= db;
+				x[i] = hi;
+				c[i] = lp4 + w * hi;
 			}
 			s->s[ch][0] = s1;
 			s->s[ch][1] = s2;
 			s->s[ch][2] = s3;
 			s->s[ch][3] = s4;
 		}
-	}
-	if (s->xo) { /* clean = lows + (1 - b) highs */
-		for (int i = 0; i < n; i++) {
-			w -= db;
-			cl[i] += w * l[i];
-			cr[i] += w * r[i];
-		}
-	} else {
-		for (int i = 0; i < n; i++) {
-			w -= db;
-			cl[i] = w * l[i];
-			cr[i] = w * r[i];
-		}
+	} else { /* blend: the clean path is x itself, its weight is in the post */
+		memcpy(cl, l, sizeof(float) * (size_t)n);
+		memcpy(cr, r, sizeof(float) * (size_t)n);
 	}
 	int dm = s->d0 > s->d ? s->d0 : s->d; /* the last block's tail in front, for the taps */
 
@@ -817,7 +967,7 @@ void fx_split_post(struct fx_split *s, float *l, float *r, const float *cl, cons
 	float db = (b1 - b0) / (float)n, b = b0;
 	int d0 = s->d0, d1 = s->d;
 
-	if (d0 == d1) {
+	if (d0 == d1 && s->xo) {
 		const float *xl = cl - d1, *xr = cr - d1;
 
 		for (int i = 0; i < n; i++) {
@@ -825,16 +975,26 @@ void fx_split_post(struct fx_split *s, float *l, float *r, const float *cl, cons
 			l[i] = xl[i] + b * l[i];
 			r[i] = xr[i] + b * r[i];
 		}
+	} else if (d0 == d1) { /* blend: (1 - b) clean + b dirty */
+		const float *xl = cl - d1, *xr = cr - d1;
+
+		for (int i = 0; i < n; i++) {
+			b += db;
+			l[i] = xl[i] + b * (l[i] - xl[i]);
+			r[i] = xr[i] + b * (r[i] - xr[i]);
+		}
 	} else { /* a new alignment: the taps crossfade over the block */
-		float t = 0.0f, dt = 1.0f / (float)n;
+		float t = 0.0f, dt = 1.0f / (float)n, w = s->xo ? 0.0f : 1.0f;
 
 		for (int i = 0; i < n; i++) {
 			float al = cl[i - d0], ar = cr[i - d0];
 
 			b += db;
 			t += dt;
-			l[i] = al + t * (cl[i - d1] - al) + b * l[i];
-			r[i] = ar + t * (cr[i - d1] - ar) + b * r[i];
+			al += t * (cl[i - d1] - al);
+			ar += t * (cr[i - d1] - ar);
+			l[i] = al + b * l[i] - w * b * al;
+			r[i] = ar + b * r[i] - w * b * ar;
 		}
 	}
 	memcpy(s->line[0], cl + n - FX_ALIGN, sizeof(s->line[0]));

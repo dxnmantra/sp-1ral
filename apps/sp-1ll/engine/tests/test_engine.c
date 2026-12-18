@@ -2140,7 +2140,7 @@ static void test_chance(void)
  * only when the DSP, the chain engine or the cost table changes on purpose (then update it
  * here and say why in the commit).
  */
-#define CHAIN_HASH 0xf0e0f199u
+#define CHAIN_HASH 0x9928984bu
 
 static uint32_t script_chain(void)
 {

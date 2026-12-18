@@ -35,7 +35,7 @@ struct fx_filter {
 	uint8_t mode;
 	float dj;    /* the slot's DJ value, -1..1, 0 = off (center) */
 	float ic1[2], ic2[2];
-	float a1, a2, a3, g, k;
+	float a1, a2, g, k;
 	float c[3], c0[3]; /* output mix x, lp, bp: this block's target, the last block's */
 	uint8_t pmode, xf;  /* the mode last block; blocks left of a mode change's glide */
 };
@@ -51,7 +51,7 @@ void fx_filter_run(struct fx_filter *f, float *l, float *r, int n);
 
 struct fx_color {
 	float drive, wow, crush, tone, mix; /* knobs */
-	float line[2][FX_COLOR_LINE];
+	float line[FX_COLOR_LINE][2]; /* L / R interleaved: one address per frame */
 	uint32_t w, rng;
 	float pw, pf;       /* wow / flutter phase 0..1 */
 	float d0, d1;       /* delay (frames) at block start / end */
@@ -101,9 +101,9 @@ void fx_spring_crash(struct fx_spring *s); /* 20 ms burst, +20 dB, clipped; feed
 struct fx_wah {
 	float sens, range, q, mode, mix; /* knobs */
 	float env, att, rel;
-	float ic1[2], ic2[2], a1, a2, a3, k;
+	float sum;                       /* |x| summed over the follower's current step */
+	float ic1[2], ic2[2], a1, a2, g, k;
 	float e0, e1;
-	uint8_t cnt;
 };
 
 void fx_wah_init(struct fx_wah *w);
@@ -138,7 +138,7 @@ enum { FX_XO_OFF, FX_XO_LR2, FX_XO_LR4 };
 
 struct fx_split {
 	uint8_t xo;
-	float a1, a2, a3, k;      /* the crossover SVF at fc */
+	float a1, a2, g, k;       /* the crossover SVF at fc */
 	float s[2][4];            /* per channel: SVF 1 (ic1, ic2), SVF 2 (ic1, ic2) */
 	float line[2][FX_ALIGN];  /* the last block's clean path */
 	uint8_t d, d0;            /* alignment (frames): this block, the last one */
@@ -150,7 +150,8 @@ void fx_split_set(struct fx_split *s, int xo, float hz);
 /* The chain record's crossover byte: 40 Hz .. 2 kHz, log, 256 steps. */
 float fx_split_hz(uint8_t v);
 /* l, r (the signal at the split) -> the dirty path's input (the highs, or all of it) in
- * place; cl, cr = the clean path (lows + (1 - b) highs), b gliding b0 -> b1 over the n frames.
+ * place; cl, cr = the clean path (lows + (1 - b) highs; with the crossover off, x, weighted in
+ * the post), b gliding b0 -> b1 over the n frames.
  * cl and cr need FX_ALIGN frames of room before them (the alignment taps).
  */
 void fx_split_pre(struct fx_split *s, float *l, float *r, float *cl, float *cr, float b0,

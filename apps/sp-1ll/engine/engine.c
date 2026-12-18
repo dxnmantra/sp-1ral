@@ -35,7 +35,6 @@ enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
 #define VREP_FIRST     ENG_MS(500)   /* master volume repeat while held */
 #define VREP_EVERY     ENG_MS(120)
 #define CUE_SHOW       ENG_MS(1500)
-#define GLIDE_MIN      1440          /* 30 ms, frames */
 #define GLIDE_FLAT     4800          /* 100 ms, frames */
 #define FREEZE_GLIDE   960           /* 20 ms after a rail freeze, frames */
 #define THAW_BLOCKS    ENG_MS(60)    /* fader catch-up after a rail freeze */
@@ -163,6 +162,11 @@ static void nack(struct eng *e)
 {
 	e->nacks++;
 	e->flash_nack = e->blk + ENG_MS(320);
+}
+
+void eng_nack(struct eng *e)
+{
+	nack(e);
 }
 
 /* ---- tempo, grid, snap ---- */
@@ -365,12 +369,12 @@ static uint64_t glide_end(const struct eng *e)
 		}
 		st = div_step(e->beat_q, best);
 	}
-	int64_t m = e->M + GLIDE_MIN;
+	int64_t m = e->M + (int64_t)e->cfg.glide_ms * 48;
 	int64_t x = (int64_t)((uint64_t)m << 32) - e->g0_q;
 	int64_t k = x >= 0 ? (x + (int64_t)st - 1) / (int64_t)st : -((-x) / (int64_t)st);
 	int64_t g = (e->g0_q + k * (int64_t)st) >> 32;
 
-	if (g < m) { /* rounding of the Q32.32 point: never sooner than 30 ms */
+	if (g < m) { /* rounding of the Q32.32 point: never sooner than the minimum */
 		g = (e->g0_q + (k + 1) * (int64_t)st) >> 32;
 	}
 	return t0 + (uint64_t)(g - e->M);
@@ -1954,6 +1958,9 @@ static void trigger(struct eng *e, uint8_t a, int8_t arg, int64_t raw)
 
 /* ---- controls ---- */
 
+/* A cut is a cut: one block's ramp against clicks, never a fade (user decision: no fade-mute
+ * option; players fade with the fader, then cut).
+ */
 static void update_mutes(struct eng *e)
 {
 	unsigned held = e->keys & TRACKS;
@@ -2584,7 +2591,8 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_FILTER] = 55, [ENG_CY_SCOOP] = 55, [ENG_CY_MIDS] = 60, [ENG_CY_COLOR] = 135,
 	[ENG_CY_SPRING] = 195, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 20,
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
-	[ENG_CY_LR4] = 120,
+	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 58, [ENG_CY_RESAMPLE] = 143,
+	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -2656,15 +2664,15 @@ static int node_inst(const struct eng *e, int n, int k)
 				  : -1;
 }
 
-static int fx_cost(int id, const float *k)
+static int fx_cost(const struct eng *e, int id, const float *k)
 {
 	if (id <= ENG_FX_FM) {
 		int m = (int)(k[4] * 255.0f + 0.5f);
 
-		return eng_cycles[m == FX_SCOOP ? ENG_CY_SCOOP : m == FX_MIDS ? ENG_CY_MIDS
+		return e->cfg.cost[m == FX_SCOOP ? ENG_CY_SCOOP : m == FX_MIDS ? ENG_CY_MIDS
 									  : ENG_CY_FILTER];
 	}
-	return eng_cycles[id <= ENG_FX_COLOR2 ? ENG_CY_COLOR
+	return e->cfg.cost[id <= ENG_FX_COLOR2 ? ENG_CY_COLOR
 			  : id == ENG_FX_SPRING ? ENG_CY_SPRING
 			  : id == ENG_FX_WAH	? ENG_CY_WAH
 			  : id == ENG_FX_DUCK   ? ENG_CY_DUCK
@@ -2683,13 +2691,13 @@ static bool bus_on(const struct eng *e)
 
 int eng_fx_cycles(const struct eng *e)
 {
-	int c = eng_cycles[ENG_CY_LIMIT] + (bus_on(e) ? eng_cycles[ENG_CY_SEND] : 0);
+	int c = e->cfg.cost[ENG_CY_LIMIT] + (bus_on(e) ? e->cfg.cost[ENG_CY_SEND] : 0);
 
 	for (int id = 0; id < ENG_FX_N; id++) {
-		c += e->fx[id].tgt >= 0 ? fx_cost(id, e->fx[id].k) : 0;
+		c += e->fx[id].tgt >= 0 ? fx_cost(e, id, e->fx[id].k) : 0;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
-		c += e->slot[n].sc ? eng_cycles[e->slot[n].sc] : 0;
+		c += e->slot[n].sc ? e->cfg.cost[e->slot[n].sc] : 0;
 	}
 	return c;
 }
@@ -2759,9 +2767,9 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	for (int i = 0; i < ENG_KNOBS; i++) {
 		k[i] = (float)kb[i] / 255.0f;
 	}
-	int extra = tgt == ENG_TGT_SEND && !bus_on(e) ? eng_cycles[ENG_CY_SEND] : 0;
+	int extra = tgt == ENG_TGT_SEND && !bus_on(e) ? e->cfg.cost[ENG_CY_SEND] : 0;
 
-	if (eng_fx_cycles(e) + fx_cost(id, k) + extra > eng_fx_budget(e)) {
+	if (eng_fx_cycles(e) + fx_cost(e, id, k) + extra > eng_fx_budget(e)) {
 		return false;
 	}
 	memcpy(x->k, k, sizeof(k));
@@ -2828,7 +2836,7 @@ static bool knob_set(struct eng *e, int id, int p, float v)
 
 		memcpy(k, x->k, sizeof(k));
 		k[4] = v;
-		int more = fx_cost(id, k) - fx_cost(id, x->k);
+		int more = fx_cost(e, id, k) - fx_cost(e, id, x->k);
 
 		if (more > 0 && eng_fx_cycles(e) + more > eng_fx_budget(e)) {
 			return false;
@@ -3041,7 +3049,7 @@ static void chain_apply(struct eng *e, int n)
 	s->rblend = (float)c.blend / 255.0f;
 	for (int k = 0; k <= 4; k++) {
 		if (k == s->split && want) {
-			if (eng_fx_cycles(e) + eng_cycles[want] > eng_fx_budget(e)) {
+			if (eng_fx_cycles(e) + e->cfg.cost[want] > eng_fx_budget(e)) {
 				refuse(e, n, 4); /* the split stays off: all dirty, no crossover */
 				s->xo = FX_XO_OFF;
 				s->rblend = 1.0f;
@@ -3138,7 +3146,7 @@ static void mac_engage(struct eng *e, int n)
 		bool ok = true;
 
 		if (m->kind == MT_SLOT && m->param == SP_BLEND) {
-			if (!s->sc && eng_fx_cycles(e) + eng_cycles[ENG_CY_BLEND] > eng_fx_budget(e)) {
+			if (!s->sc && eng_fx_cycles(e) + e->cfg.cost[ENG_CY_BLEND] > eng_fx_budget(e)) {
 				ok = false;
 			} else {
 				s->sc = s->sc ? s->sc : ENG_CY_BLEND;
@@ -4067,7 +4075,9 @@ void eng_cfg_default(struct eng_cfg *c)
 {
 	*c = (struct eng_cfg){.pair_blocks = ENG_MS(50), .snap_on = true, .snap_grid = ENG_G16,
 			      .late_ms = 30, .pickup_hint = true, .speed_q16 = 65536u,
-			      .capacity = 1300, .seed = 0x2545F491u};
+			      .capacity = 1300, .seed = 0x2545F491u, .glide_ms = 30,
+			      .budget_pct = 85};
+	memcpy(c->cost, eng_cycles, sizeof(c->cost));
 }
 
 void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)

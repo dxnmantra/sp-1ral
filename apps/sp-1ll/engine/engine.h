@@ -82,12 +82,14 @@ enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER,
 #define ENG_KNOBS 9 /* p1-p4, page 2 p5-p8, vol */
 
 /* Admission costs, cycles per 48 kHz frame (the budget is 1,133 at 85 % less the voices):
- * estimated from instruction counts; re-baseline from the device cycle bench. Every admission
- * reads this one table.
+ * measured on the M4 instruction model; re-baseline from the device cycle bench. These are
+ * the defaults: the app's tuning record (tune.h) sets eng_cfg.cost, and every admission reads
+ * that one table. The overhead and the voice costs are the CPU cap's.
  */
 enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPRING,
 	      ENG_CY_WAH, ENG_CY_DUCK, ENG_CY_BREP, ENG_CY_LIMIT, ENG_CY_SEND, ENG_CY_BLEND,
-	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_N };
+	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
+	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_N };
 extern const uint16_t eng_cycles[ENG_CY_N];
 
 /* A chain record (song header, 48 B; CONTRACTS §12.2) unpacked. */
@@ -131,6 +133,9 @@ struct eng_cfg {
 	uint32_t speed_q16;   /* bench only: every slot's speed, 65536 = 1.0 (0.5..2.0) */
 	uint32_t capacity;    /* read rate (blocks/s) until the port measures one */
 	uint32_t seed;        /* the chance rolls' RNGs (one per action) start from it */
+	uint16_t glide_ms;    /* shortest layer-switch glide (30) */
+	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
+	uint16_t cost[ENG_CY_N]; /* cycles per frame (eng_cycles) */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems). */
@@ -403,7 +408,9 @@ struct eng {
 	uint32_t flash_nack, flash_under, flash_fire, show_vol, show_cue;
 };
 
-/* The defaults (snap on, 1/16, 30 ms late window, pickup hint) for the app to adjust. */
+/* The defaults (snap on, 1/16, 30 ms late window, pickup hint, eng_cycles) for the app to
+ * adjust (its tuning record, tune.h).
+ */
 void eng_cfg_default(struct eng_cfg *c);
 void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p);
 /* Load the first song (lead; slots 1-4 stream its stems 1-4). The faders' first reading
@@ -412,6 +419,10 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p);
 void eng_load(struct eng *e, const struct eng_song *s);
 /* The set list (kept by the caller, read-only) and the item eng_load() played. */
 void eng_set_list(struct eng *e, const struct eng_item *items, uint16_t n, uint16_t cur);
+/* The double flash of all 8 LEDs (a refusal; the app's bad tuning record at boot). Call
+ * between blocks.
+ */
+void eng_nack(struct eng *e);
 bool eng_post_input(struct eng *e, struct eng_ev ev);
 bool eng_post_io(struct eng *e, struct eng_ev ev);
 /* One audio block: ENG_BLOCK interleaved stereo frames. */

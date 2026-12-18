@@ -1,4 +1,0 @@
-/* SPDX-License-Identifier: Apache-2.0 */
-&adc_keys_transport {
-	status = "okay";
-};

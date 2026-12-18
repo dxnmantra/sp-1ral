@@ -2,8 +2,10 @@
  * sp-1ll: a 4-stem song player. This file is the SP-1 / native_sim side of the portable
  * engine (engine/engine.h): the audio thread (I2S to the codecs, or the sim's audio sink),
  * the eMMC owner thread (answers the engine's block reads, read only), the control scan
- * (faders with the rail freeze and the rocker's sag correction, LEDs) and the key events.
- * Phase 3: the catalog's songs as the set list, the first one loaded.
+ * (the two key ladders, faders with the rail freeze and the rocker's sag correction, LEDs) and
+ * the Function key. The catalog's songs are the set list, the first one loaded. Every value
+ * that depends on the hardware comes from the tuning record (engine/tune.h) in the app store,
+ * read once at boot: a bad record runs the compiled defaults and nacks.
  *
  * Threads, highest first: the kit's own (cooperative); audio (main, preempt 0); control
  * (the system workqueue, preempt 2, which also runs adc-keys); eMMC (preempt 3). Each has a
@@ -20,7 +22,9 @@
 #include <sprl/emmc.h>
 #include <sprl/song.h>
 #include <sprl/sprl.h>
+#include <sprl/store.h>
 #include "engine.h"
+#include "tune.h"
 
 #ifdef CONFIG_ARCH_POSIX
 #include <sprl/sim.h>
@@ -31,16 +35,12 @@
 #endif
 
 #define BLOCK_BYTES   (ENG_BLOCK * 4)
-#define TICK_MS       8    /* fader scan */
-#define FLUSH_MS      50   /* a sub-deadband change is sent after this */
-#define SETTLE_TICKS  3    /* fader rail settles after the last ladder key is up */
-#define FADER_MAX_RAW 3701 /* full travel at gain 1/6 (measured by sp66 / Wakes) */
 #define STALL_MS      500
 #define RATE_EVERY_MS 1000
 
 static struct eng eng;
+static struct sp1ll_tune tune; /* read at boot, then constant */
 static struct k_spinlock in_lock; /* eng_post_input has two producers: keys, control */
-static atomic_t held;             /* enum eng_key bits, from key events */
 static atomic_t stopping, want_off;
 static K_SEM_DEFINE(audio_down, 0, 1);
 static K_SEM_DEFINE(emmc_down, 0, 1);
@@ -56,7 +56,8 @@ static int ch_audio = -1, ch_ctrl = -1, ch_emmc = -1;
 volatile struct {
 	uint32_t blocks, peak_cycles, over_budget, write_errors, reads, read_errors, rate;
 	int status, song;
-} sp1ll_diag = {.song = -1};
+	int tune; /* SP1LL_TUNE_OK / _CLAMPED / _BAD / _NONE */
+} sp1ll_diag = {.song = -1, .tune = SP1LL_TUNE_NONE};
 
 #define LED(node) PWM_DT_SPEC_GET(DT_NODELABEL(node))
 static const struct pwm_dt_spec leds[8] = {
@@ -102,128 +103,211 @@ static void port_poweroff(void *ctx)
 
 /* ---- keys ---- */
 
+/* Function (gpio-keys). The ladder keys are decoded in the control scan. */
 static void on_key(struct input_event *evt, void *user)
 {
 	ARG_UNUSED(user);
-	int k;
-
-	if (evt->type != INPUT_EV_KEY) {
-		return;
+	if (evt->type == INPUT_EV_KEY && evt->code == INPUT_KEY_MENU) {
+		post_in((struct eng_ev){.type = ENG_EV_KEY, .a = ENG_FN, .v = evt->value != 0});
 	}
-	switch (evt->code) {
-	case INPUT_KEY_1: k = ENG_T1; break;
-	case INPUT_KEY_2: k = ENG_T2; break;
-	case INPUT_KEY_3: k = ENG_T3; break;
-	case INPUT_KEY_4: k = ENG_T4; break;
-	case INPUT_KEY_PLAY: k = ENG_PLAY; break;
-	case INPUT_KEY_BACK: k = ENG_RWD; break;
-	case INPUT_KEY_FASTFORWARD: k = ENG_FWD; break;
-	case INPUT_KEY_VOLUMEDOWN: k = ENG_VDN; break;
-	case INPUT_KEY_VOLUMEUP: k = ENG_VUP; break;
-	case INPUT_KEY_MENU: k = ENG_FN; break; /* Function (gpio-keys) */
-	default: return;
-	}
-	if (evt->value) {
-		atomic_set_bit(&held, k);
-	} else {
-		atomic_clear_bit(&held, k);
-	}
-	post_in((struct eng_ev){.type = ENG_EV_KEY, .a = (uint8_t)k, .v = evt->value != 0});
 }
 INPUT_CALLBACK_DEFINE(NULL, on_key, NULL);
 
-/* ---- control scan: faders, LEDs (system workqueue, with adc-keys: one SAADC user) ---- */
+/* ---- control scan: ladders, faders, LEDs (system workqueue, with adc-keys: one SAADC user) */
+
+/* The ladders are decoded here from the tuning record's levels, like adc-keys does (the
+ * nearest level, two samples in a row). The board's adc_keys_track still runs for the kit:
+ * the Track1+4 exit keeps its compiled levels whatever the record says. The vol ladder's keys
+ * are also reported as input events, so the kit's restart sees the vol+ & vol- pair (its
+ * level is the record's pair_mv: 0, the default until it is measured, never decodes it).
+ */
+#define KEYS_T DT_NODELABEL(adc_keys_track)
+#define KEYS_V DT_NODELABEL(adc_keys_transport)
+#define LEVELS(node, key) DT_PROP(DT_CHILD(node, key), press_thresholds_mv)
+static const struct adc_dt_spec ladders[2] = {ADC_DT_SPEC_GET(KEYS_T), ADC_DT_SPEC_GET(KEYS_V)};
+static const uint16_t lv_t[4][8] = {LEVELS(KEYS_T, track_1), LEVELS(KEYS_T, track_2),
+				    LEVELS(KEYS_T, track_3), LEVELS(KEYS_T, track_4)};
+static const uint16_t lv_play[] = LEVELS(KEYS_T, play_key);
+static const uint16_t lv_rwd[] = LEVELS(KEYS_V, rocker_rwd);
+static const uint16_t lv_vdn[] = LEVELS(KEYS_V, volume_down);
+static const uint16_t lv_fwd[] = LEVELS(KEYS_V, rocker_fwd);
+static const uint16_t lv_vup[] = LEVELS(KEYS_V, volume_up);
+BUILD_ASSERT(ARRAY_SIZE(lv_play) == 4 && ARRAY_SIZE(lv_rwd) == 2 && ARRAY_SIZE(lv_fwd) == 2,
+	     "the tuning record's ladder layout");
+BUILD_ASSERT(ARRAY_SIZE(lv_vdn) >= 2 && ARRAY_SIZE(lv_vup) >= 2, "the tuning record's ladder");
+
+/* The compiled ladder defaults: the board's devicetree levels (the kit decodes the same). A
+ * level listed under several Track keys is their combination; one listed under both vol keys
+ * is the pair (only a test snippet has one).
+ */
+static void ladder_defaults(struct sp1ll_tune *t)
+{
+	for (int k = 0; k < 4; k++) {
+		for (int i = 0; i < 8; i++) {
+			unsigned m = 0;
+
+			for (int j = 0; j < 4; j++) {
+				for (int x = 0; x < 8; x++) {
+					m |= lv_t[j][x] == lv_t[k][i] ? 1u << j : 0;
+				}
+			}
+			t->v[SP1LL_T_TRACK_1 + m - 1] = lv_t[k][i];
+		}
+	}
+	for (int i = 0; i < 4; i++) {
+		t->v[SP1LL_T_PLAY_1 + i] = lv_play[i];
+	}
+	t->v[SP1LL_T_RWD_LO] = lv_rwd[0];
+	t->v[SP1LL_T_RWD_HI] = lv_rwd[1];
+	t->v[SP1LL_T_VDN_LO] = lv_vdn[0];
+	t->v[SP1LL_T_VDN_HI] = lv_vdn[1];
+	t->v[SP1LL_T_FWD_LO] = lv_fwd[0];
+	t->v[SP1LL_T_FWD_HI] = lv_fwd[1];
+	t->v[SP1LL_T_VUP_LO] = lv_vup[0];
+	t->v[SP1LL_T_VUP_HI] = lv_vup[1];
+	for (size_t i = 2; i < ARRAY_SIZE(lv_vdn); i++) {
+		for (size_t j = 2; j < ARRAY_SIZE(lv_vup); j++) {
+			t->v[SP1LL_T_PAIR] = lv_vdn[i] == lv_vup[j] ? lv_vdn[i] : t->v[SP1LL_T_PAIR];
+		}
+	}
+}
+
+static const uint16_t vol_code[ENG_KEYS] = {
+	[ENG_RWD] = INPUT_KEY_BACK, [ENG_FWD] = INPUT_KEY_FASTFORWARD,
+	[ENG_VDN] = INPUT_KEY_VOLUMEDOWN, [ENG_VUP] = INPUT_KEY_VOLUMEUP,
+};
+
+/* One ladder sample: keys that changed go to the engine (and the vol ones to the kit). */
+static void ladder_scan(int c, struct sp1ll_ladder *l)
+{
+	int16_t raw = 0;
+	struct adc_sequence seq = {.buffer = &raw, .buffer_size = sizeof(raw)};
+	int32_t mv;
+
+	if (adc_sequence_init_dt(&ladders[c], &seq) || adc_read_dt(&ladders[c], &seq)) {
+		return;
+	}
+	mv = raw;
+	if (adc_raw_to_millivolts_dt(&ladders[c], &mv)) {
+		return;
+	}
+	uint16_t chg = sp1ll_ladder_step(l, (int)mv);
+
+	for (int k = 0; chg && k < ENG_KEYS; k++) {
+		bool dn = l->state >> k & 1u;
+
+		if (!(chg >> k & 1u)) {
+			continue;
+		}
+		post_in((struct eng_ev){.type = ENG_EV_KEY, .a = (uint8_t)k, .v = dn});
+		if (vol_code[k]) {
+			(void)input_report_key(NULL, vol_code[k], dn, true, K_FOREVER);
+		}
+	}
+}
 
 /* Ladder keys load the fader rail: no fader reads while one is down, and a short settle
  * after. The rocker alone is the exception (mix-in faders): its sag is a gain, undone with
  * Wakes' model true = loaded x (1 + K x X), X = r / (A - r) the ladder load of rwd / fwd
  * (apps/wakes/src/sp1_controls.c: K 0.0178 from the measured Play load, A 3604, fwd 1216,
- * rwd 403). A scan the held keys change during is dropped.
+ * rwd 403; all in the tuning record). A key counts from its first sample, before the two
+ * samples that report it.
  */
 #define LADDER_KEYS (BIT(ENG_T1) | BIT(ENG_T2) | BIT(ENG_T3) | BIT(ENG_T4) | BIT(ENG_PLAY) | \
 		     BIT(ENG_RWD) | BIT(ENG_FWD) | BIT(ENG_VDN) | BIT(ENG_VUP))
-#define SAG_K         0.0178f
-#define SAG_GAIN(r)   (1.0f + SAG_K * (r) / (3604.0f - (r)))
 
 static float rail_gain(atomic_val_t keys)
 {
-	if (!IS_ENABLED(CONFIG_SP1LL_ROCKER_FADERS)) {
-		return keys ? 0.0f : 1.0f;
+	float r = keys == BIT(ENG_FWD) ? tune.v[SP1LL_T_SAG_FWD]
+		  : keys == BIT(ENG_RWD) ? tune.v[SP1LL_T_SAG_RWD]
+					 : -1.0f;
+
+	if (!keys) {
+		return 1.0f;
 	}
-	return !keys ? 1.0f
-	       : keys == BIT(ENG_FWD) ? SAG_GAIN(1216.0f)
-	       : keys == BIT(ENG_RWD) ? SAG_GAIN(403.0f)
-				      : 0.0f; /* 0: not readable */
+	if (!tune.v[SP1LL_T_ROCKER_FADERS] || r < 0.0f) {
+		return 0.0f; /* 0: not readable */
+	}
+	return 1.0f + (float)tune.v[SP1LL_T_SAG_K] * 1e-5f * r / ((float)tune.v[SP1LL_T_SAG_A] - r);
 }
 
 static void scan(struct k_work *w)
 {
 	static bool setup;
+	static struct sp1ll_ladder lad[2];
 	static uint8_t settle;
 	static uint16_t sent[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
 	static int64_t sent_at[4];
 	static uint16_t shown[8] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
 	static unsigned n;
+	const unsigned tick = tune.v[SP1LL_T_SCAN_MS];
+	const uint8_t settled = (uint8_t)((tune.v[SP1LL_T_SETTLE_MS] + tick - 1) / tick);
+	const int full = tune.v[SP1LL_T_FADER_FULL], off = tune.v[SP1LL_T_FADER_OFFSET];
 	int64_t now = k_uptime_get();
 
 	sprl_wdt_channel_feed(ch_ctrl);
 	if (atomic_get(&want_off) && !atomic_get(&stopping)) {
 		sprl_poweroff();
 	}
-	for (int i = 0; !setup && i < 4; i++) { /* retried: adc-keys may be mid-conversion */
-		if (adc_channel_setup_dt(&faders[i])) {
+	for (int i = 0; !setup && i < 6; i++) { /* retried: adc-keys may be mid-conversion */
+		if (adc_channel_setup_dt(i < 4 ? &faders[i] : &ladders[i - 4])) {
 			break;
 		}
-		setup = i == 3;
+		setup = i == 5;
+		if (setup) {
+			sp1ll_ladder_track(&lad[0], &tune);
+			sp1ll_ladder_vol(&lad[1], &tune);
+		}
+	}
+	for (int c = 0; setup && c < 2; c++) {
+		ladder_scan(c, &lad[c]);
 	}
 	static atomic_val_t was;
-	atomic_val_t keys = atomic_get(&held) & LADDER_KEYS;
+	atomic_val_t keys = (lad[0].state | lad[0].last | lad[1].state | lad[1].last) & LADDER_KEYS;
 	float gain = rail_gain(keys);
 	int16_t raws[4];
 	bool got[4] = {false};
 
-	settle = keys != was || gain == 0.0f ? 0 : MIN(settle + 1, SETTLE_TICKS);
+	settle = keys != was || gain == 0.0f ? 0 : MIN(settle + 1, settled);
 	was = keys;
-	for (int i = 0; setup && settle == SETTLE_TICKS && i < 4; i++) {
+	for (int i = 0; setup && settle == settled && i < 4; i++) {
 		struct adc_sequence seq = {.buffer = &raws[i], .buffer_size = sizeof(raws[i])};
 
 		raws[i] = 0;
 		got[i] = !adc_sequence_init_dt(&faders[i], &seq) && !adc_read_dt(&faders[i], &seq);
 	}
-	if ((atomic_get(&held) & LADDER_KEYS) != keys) { /* a key moved mid-scan */
-		settle = 0;
-	}
-	for (int i = 0; settle == SETTLE_TICKS && i < 4; i++) {
+	for (int i = 0; settle == settled && i < 4; i++) {
 		if (!got[i]) {
 			continue;
 		}
-		int raw = MIN(MAX((int)((float)raws[i] * gain + 0.5f), 0), FADER_MAX_RAW);
-		uint16_t v = (uint16_t)(raw * 1023 / FADER_MAX_RAW);
-		int d = (int)v - (int)sent[i];
+		int raw = MIN(MAX((int)((float)raws[i] * gain + 0.5f) - off, 0), full - off);
+		uint16_t v = (uint16_t)(raw * 1023 / (full - off));
+		int d = (int)v - (int)sent[i], db = tune.v[SP1LL_T_DEADBAND];
 
-		if (sent[i] == 0xFFFF || d >= 2 || d <= -2 ||
-		    (d != 0 && now - sent_at[i] >= FLUSH_MS)) {
+		if (sent[i] == 0xFFFF || d >= db || d <= -db ||
+		    (d != 0 && now - sent_at[i] >= tune.v[SP1LL_T_FLUSH_MS])) {
 			sent[i] = v;
 			sent_at[i] = now;
 			post_in((struct eng_ev){.type = ENG_EV_FADER, .a = (uint8_t)i, .v = v});
 		}
 	}
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < 8; i++) { /* the record's LED map: engine LED i -> output led_<i+1> */
+		const struct pwm_dt_spec *led = &leds[tune.v[SP1LL_T_LED_1 + i]];
 		uint16_t d = eng.led[i];
 
-		if (d != shown[i] && sprl_led_set(&leds[i], leds[i].period / 1023u * d) == 0) {
+		if (d != shown[i] && sprl_led_set(led, led->period / 1023u * d) == 0) {
 			shown[i] = d; /* -EBUSY while the kit draws: try again next tick */
 		}
 	}
 #ifndef CONFIG_ARCH_POSIX
-	if (++n % 4 == 0) {
-		sp1_codecs_poll_jack(); /* speaker / headphones */
+	if (++n % MAX(32u / tick, 1u) == 0) {
+		sp1_codecs_poll_jack(); /* speaker / headphones, ~every 32 ms */
 	}
 #else
 	ARG_UNUSED(n);
 #endif
 	if (!atomic_get(&stopping)) {
-		k_work_schedule(k_work_delayable_from_work(w), K_MSEC(TICK_MS));
+		k_work_schedule(k_work_delayable_from_work(w), K_MSEC(tick));
 	}
 }
 static K_WORK_DELAYABLE_DEFINE(scan_work, scan);
@@ -235,7 +319,7 @@ static void emmc_main(void *a, void *b, void *c)
 	ARG_UNUSED(a);
 	ARG_UNUSED(b);
 	ARG_UNUSED(c);
-	uint32_t blocks = 0, rate = 0;
+	uint32_t blocks = 0, rate = tune.v[SP1LL_T_READ_SEED]; /* the EWMA's seed */
 	int64_t busy_us = 0, since = k_uptime_get();
 
 	while (!atomic_get(&stopping)) {
@@ -256,7 +340,7 @@ static void emmc_main(void *a, void *b, void *c)
 			/* capacity = blocks per busy second, smoothed (EWMA 1/4) */
 			uint32_t r = (uint32_t)MIN((int64_t)blocks * 1000000 / busy_us, 60000);
 
-			rate = rate ? (3 * rate + r) / 4 : r;
+			rate = (3 * rate + r) / 4;
 			sp1ll_diag.rate = rate;
 			(void)eng_post_io(&eng, (struct eng_ev){.type = ENG_EV_RATE, .v = (uint16_t)rate});
 			blocks = 0;
@@ -500,6 +584,25 @@ static void audio_off(void)
 
 #endif
 
+/* The tuning record: the compiled defaults (the ladders from the devicetree, rocker_faders
+ * from CONFIG_SP1LL_ROCKER_FADERS), then the record over them if it passes. The app only
+ * reads it; the installer writes it.
+ */
+static int tune_load(void)
+{
+	static uint8_t rec[512];
+	int n;
+
+	sp1ll_tune_default(&tune);
+	ladder_defaults(&tune);
+	tune.v[SP1LL_T_ROCKER_FADERS] = IS_ENABLED(CONFIG_SP1LL_ROCKER_FADERS);
+	if (sprl_store_init("sp-1ll")) {
+		return SP1LL_TUNE_NONE; /* no card: no record */
+	}
+	n = sprl_store_load(rec, sizeof(rec));
+	return n < 0 ? SP1LL_TUNE_BAD : sp1ll_tune_load(&tune, rec, (size_t)n);
+}
+
 int main(void)
 {
 	struct eng_cfg cfg;
@@ -510,16 +613,22 @@ int main(void)
 	DCB->DEMCR |= DCB_DEMCR_TRCENA_Msk;
 	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 #endif
+	sp1ll_diag.tune = tune_load(); /* before the scan: its ladders and periods */
 	eng_cfg_default(&cfg);
+	sp1ll_tune_cfg(&tune, &cfg);
 	cfg.pair_blocks = CONFIG_SPRL_RESTART_PAIR_MS / 2;
 	cfg.speed_q16 = CONFIG_SP1LL_SPEED_PCT * 65536u / 100u;
 	eng_init(&eng, &cfg,
 		 &(struct eng_port){.read = port_read, .playing = port_playing,
 				    .poweroff = port_poweroff});
+	if (sp1ll_diag.tune == SP1LL_TUNE_BAD || sp1ll_diag.tune == SP1LL_TUNE_CLAMPED) {
+		eng_nack(&eng); /* flashes once the audio runs */
+	}
 	sprl_exit_enable(true);
 	k_work_schedule(&scan_work, K_NO_WAIT);
 	sp1ll_diag.song = find_songs(&song); /* bounded, feeds the WDT */
 	if (sp1ll_diag.song >= 0) {
+		(void)sprl_emmc_set_bus((enum sprl_emmc_bus)tune.v[SP1LL_T_EMMC_BUS]);
 		eng_load(&eng, &song);
 		eng_set_list(&eng, items, nitems, (uint16_t)sp1ll_diag.song);
 	} else {

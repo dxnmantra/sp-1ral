@@ -14,6 +14,10 @@ cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O1 -fsanitize=address,undef
 python3 "$here/gen_vectors.py" --check
 # The engine core: no libm, no fused multiply-add (bit-identical on every target).
 src="$here/../engine.c $here/../fx.c $here/../song.c $here/../adpcm.c"
+# The tuning record and the ladders.
+cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -fsanitize=address,undefined \
+	-I"$here/.." "$here/test_tune.c" "$here/../tune.c" $src -o "$out/tune" -lm
+"$out/tune"
 cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -ffp-contract=off \
 	-fsanitize=address,undefined -I"$here/.." "$here/test_engine.c" $src -o "$out/engine" -lm
 "$out/engine" | tee "$out/a.txt"

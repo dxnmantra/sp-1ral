@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 import wave
+import zlib
 
 sys.path.insert(0, os.path.dirname(__file__))
 from simlib import Sim, EXIT_EXIT, EXIT_POWEROFF  # noqa: E402
@@ -22,6 +23,7 @@ from simlib import Sim, EXIT_EXIT, EXIT_POWEROFF  # noqa: E402
 WS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(WS, "tools"))
 import sprl_song  # noqa: E402
+import sprl_tune  # noqa: E402
 
 BUILD = os.environ.get("SPRL_SIM_BUILD", os.path.join(os.path.dirname(WS), "build", "sim"))
 SP1LL = BUILD + "-sp-1ll/zephyr/zephyr.exe"
@@ -159,6 +161,47 @@ class Sp1llTest(unittest.TestCase):
         s, _ = self.sim([key(500, "play", True), key(600, "play", False), key(1000, "fn", True),
                          key(6000, "fn", False)] + self.stop_and_exit(6500), song=False)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
+
+    def leds(self, rec, script):
+        """LED events [(t, led, pulse)] of 2 s with tuning record rec (None: no record)."""
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        if rec is not None:
+            sprl_tune.sim_put(d, rec)
+        s = Sim(SP1LL, d, []).start(script)
+        self.addCleanup(s.stop)
+        s.wait(lambda e: e.get("t", 0) >= 2000, timeout_sim_ms=2500)
+        return [(e["t"], e["led"], e["pulse"]) for e in s.events if "led" in e]
+
+    def test_tuning_record(self):
+        """The tuning record is read at boot: a reversed LED map mirrors every LED event; a bad
+        record (crc) runs the defaults and double-flashes all 8 LEDs; a clamped field flashes
+        too."""
+        names = [f"track_{i}" for i in range(1, 5)] + [f"play_{i}" for i in range(1, 5)]
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(500, "play", True), key(600, "play", False), key(1000, "track_2", True),
+                   key(1100, "track_2", False)]
+        base = self.leds(None, script)
+        rev = self.leds({f"led_{i + 1}": 7 - i for i in range(8)}, script)
+        mirror = {n: names[7 - i] for i, n in enumerate(names)}
+        self.assertTrue(any(p for _, _, p in base))
+        self.assertEqual(sorted(rev), sorted((t, mirror[n], p) for t, n, p in base))
+
+        def flash(ev):  # all 8 on in the first 500 ms (the boot nack, before Play)
+            on = {n for t, n, p in ev if t < 500 and p > 0}
+            return on == set(names)
+        self.assertFalse(flash(base))
+        good = sprl_tune.pack(sprl_tune.defaults())
+        bad = good[:-1] + bytes([good[-1] ^ 1])
+        ev = self.leds(bad, script)
+        self.assertTrue(flash(ev))
+        self.assertEqual([x for x in ev if x[0] >= 500], [x for x in base if x[0] >= 500])
+        raw = bytearray(sprl_tune.pack(sprl_tune.defaults()))  # deadband 0: clamped to 1
+        i = 4 + 2 * [f[0] for f in sprl_tune.FIELDS].index("deadband")
+        raw[i:i + 2] = (0).to_bytes(2, "little")
+        raw[-4:] = (zlib.crc32(bytes(raw[:-4])) & 0xFFFFFFFF).to_bytes(4, "little")
+        self.assertTrue(flash(self.leds(bytes(raw), script)))
 
     def test_restart_pair(self):
         """vol+ & vol- held 2 s (while playing) restarts: exit, handoff cleared."""

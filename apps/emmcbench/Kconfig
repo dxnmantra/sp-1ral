@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# sp-1ral emmcbench
+
+config EMMCBENCH_MODE_SEC
+	int "Seconds per bench mode"
+	default 60
+	range 1 600
+	help
+	  How long each mode reads. 60 s is the bench's pass criterion;
+	  shorter values are for quick checks only.
+
+source "Kconfig.zephyr"

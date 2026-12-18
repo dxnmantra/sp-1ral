@@ -10,7 +10,7 @@ SUBSYSTEM!="usb|tty", GOTO="sprl_end"
 
 # 1209:5370 installer app      [apps/installer/prj.conf CONFIG_CDC_ACM_SERIAL_VID/PID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="5370", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
-# 1209:0005 spike              [apps/spike/prj.conf CONFIG_CDC_ACM_SERIAL_VID/PID]
+# 1209:0005 spike, emmcbench   [apps/{spike,emmcbench}/prj.conf CONFIG_CDC_ACM_SERIAL_VID/PID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0005", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 1209:0001 midi (MIDI + CDC)  [apps/midi/src/main.cpp SP_USB_VID/SP_USB_PID; ericlewis/sp1-midi uses the same ID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"

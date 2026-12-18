@@ -4,10 +4,11 @@
 
 usage: emu/gate-apps.py [PREFIX] [-c CASE ...] [-j JOBS]
   PREFIX  build dir prefix (default $WS/build/gate): uses PREFIX-launcher, PREFIX-midi,
-          PREFIX-template, PREFIX-installer, PREFIX-engine, PREFIX-sp66, PREFIX-wakes (sp1
-          builds, see emu/README.md).
+          PREFIX-template, PREFIX-installer, PREFIX-engine, PREFIX-sp66, PREFIX-wakes,
+          PREFIX-emmcbench (sp1 builds, see emu/README.md).
 The model has no eMMC: the installer answers without a card, and the engine finds no mods
-(an empty menu), so its cases cover the engine's own loop, input, WDT channel and stall path.
+(an empty menu), so its cases cover the engine's own loop, input, WDT channel and stall path;
+emmcbench's init fails, so its cases cover the no-card loop and the kit's exit/power-off hooks.
 It has no codecs either: sp66's codec setup is skipped (forced ready) and its I2S runs on the
 Sp1I2s model, so its audio loop, fader scans and exit/power-off teardown run. Wakes runs
 unhooked: its codec setup fails on the empty bus and its audio thread streams to Sp1I2s anyway.
@@ -24,10 +25,10 @@ Cases (times are virtual):
               menu (boot_reason has DOG, no relaunch, no second WDT reset).
   cfn-<app>   same, with Function held from the start of the stall. Pass: DOG reset <= 14 s.
   d-<app>     healthy app, 60 s of light input. Pass: no reset, no WDT timeout.
-  e-<app>     sp66, wakes: Track1+Track4 held 2 s, then released. Pass: the app stops its
+  e-<app>     sp66, wakes, emmcbench: Track1+Track4 held 2 s, then released. Pass: the app stops its
               audio, exits (GPREGRET2 <- 0x5A) into the launcher menu, no WDT timeout.
-  p-<app>     sp66, wakes: Function held 2.5 s (sp66 shuts down at 1.8 s; wakes 5 s: 3 s hold
-              + 1.3 s animation), then released. Pass: SYSTEM_OFF, no WDT timeout.
+  p-<app>     sp66, wakes, emmcbench: Function held 2.5 s (sp66 shuts down at 1.8 s; wakes
+              5 s: 3 s hold + 1.3 s animation; emmcbench 4 s: the kit's 3 s), then released. Pass: SYSTEM_OFF, no WDT timeout.
 """
 import argparse
 import os
@@ -166,7 +167,8 @@ def build(case, prefix):
     elif kind == "p":
         s.run(1.0)
         s.L.append("gpio0 OnGPIO 27 false")
-        s.run(5.0 if app == "wakes" else 2.5)  # wakes: 3 s hold + 1.3 s animation
+        # wakes: 3 s hold + 1.3 s animation; emmcbench: the kit's 3 s power key
+        s.run({"wakes": 5.0, "emmcbench": 4.0}.get(app, 2.5))
         s.L.append("gpio0 OnGPIO 27 true")
         s.run(3.0)
     if app == "sp66" and kind in ("a", "d"):  # tr66_sp1_diagnostics (sp66 main.c)
@@ -312,14 +314,17 @@ def main():
     ap.add_argument("prefix", nargs="?", default=os.path.join(WS, "build/gate"))
     ap.add_argument("-c", "--case", action="append",
                     help="default: a-midi a-launcher a-installer a-template a-engine a-sp66 "
-                         "a-wakes c-midi c-template c-engine c-sp66 c-wakes cfn-midi cfn-template "
-                         "cfn-sp66 cfn-wakes d-midi d-sp66 d-wakes e-sp66 e-wakes p-sp66 p-wakes")
+                         "a-wakes a-emmcbench c-midi c-template c-engine c-sp66 c-wakes "
+                         "c-emmcbench cfn-midi cfn-template cfn-sp66 cfn-wakes cfn-emmcbench "
+                         "d-midi d-sp66 d-wakes d-emmcbench e-sp66 e-wakes e-emmcbench p-sp66 "
+                         "p-wakes p-emmcbench")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
     cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "a-sp66",
-                       "a-wakes", "c-midi", "c-template", "c-engine", "c-sp66", "c-wakes",
-                       "cfn-midi", "cfn-template", "cfn-sp66", "cfn-wakes", "d-midi", "d-sp66",
-                       "d-wakes", "e-sp66", "e-wakes", "p-sp66", "p-wakes"]
+                       "a-wakes", "a-emmcbench", "c-midi", "c-template", "c-engine", "c-sp66",
+                       "c-wakes", "c-emmcbench", "cfn-midi", "cfn-template", "cfn-sp66",
+                       "cfn-wakes", "cfn-emmcbench", "d-midi", "d-sp66", "d-wakes", "d-emmcbench",
+                       "e-sp66", "e-wakes", "e-emmcbench", "p-sp66", "p-wakes", "p-emmcbench"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

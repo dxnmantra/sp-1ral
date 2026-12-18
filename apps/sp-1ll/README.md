@@ -1,6 +1,6 @@
 # sp-1ll
 
-A 4-stem song player for the SP-1. Phase 4b: effect chains. The eMMC song catalog (put there by
+A 4-stem song player for the SP-1. Phase 5: pitch and granular. The eMMC song catalog (put there by
 the installer or `tools/sprl_song.py`) is the set list, in catalog order; the first song
 loads. Four slots stream IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the
 faders, with cuts, a beat-synced master loop and per-slot reverse / half speed. Any song in
@@ -15,7 +15,7 @@ record below), which only the installer writes.
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.4.1 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.5.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -73,6 +73,8 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | track tap | cut on / off | cut on / off (latched) |
 | track hold | momentary cut | momentary cut; 3 tracks held: solo the 4th |
 | track held + vol+ / vol- | reverse / half speed, applied when the track is let go | same |
+| track held + rwd tap | | granular: freeze the window that ended at the press; frozen: recapture (snapped) |
+| track held + fwd tap | | granular: release the freeze when the track is let go |
 | play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases |
 | play held + vol+ / vol- | | loop length x2 / /2 (1/32 beat .. 4 bars) |
 | play held + rocker | | move the loop back / forward by its length |
@@ -112,7 +114,7 @@ song from the list starts on its cue bar, lined up with the master bar.
 **Flavor macros** (Function + a fader). Each slot's fader drives one macro, 0 to 1: the
 bottom 2 % is the dry slot, bit for bit; leaving it engages what the macro touches (20 ms
 fade), returning to it lets go. The song can store a macro per stem; without one, the stem's
-role picks a default (its granular targets do nothing yet):
+role picks a default:
 
 | role | the macro, bottom to top | after Function |
 |---|---|---|
@@ -124,11 +126,38 @@ role picks a default (its granular targets do nothing yet):
 The effects: a filter per slot and one for the master (low-pass / high-pass around a center,
 a scoop that cuts a band, or the mids band alone), tape color (wow and flutter, drive,
 bitcrush, tone; two instances), a spring reverb (on the send bus unless a chain holds it),
-auto-wah, a sidechain duck and the beat repeat. Each has one instance (the filter one per
-slot, color two); what runs at once is limited by the CPU cap. An effect that does not fit,
+auto-wah, a sidechain duck, the beat repeat, whammy and granular. Each has one instance (the
+filter one per slot, color and whammy two); what runs at once is limited by the CPU cap. An effect that does not fit,
 or is busy on another slot, is refused with the double flash and stays off. If
 a block ever runs over 90 % of the CPU the newest effect fades out. The tape stop (Function +
 rwd) takes its time and curve from the same knobs (a beat, curve 1.8, by default).
+
+**Whammy** shifts pitch by -24 .. +24 semitones (f1, snapping to whole semitones near them),
+gliding there over f2 (0 .. 1 s). f3 adds a 2nd copy at a fixed interval (off, +3, +4, +5, +7,
++12, -12, against the dry), f4 the harmonizer mix: at 0 only the shifted copies, at the top
+the dry at full and the copies at half. A 2nd interval costs more CPU; turning it on is
+admitted like a latch.
+
+**Granular** plays 4 grains from a window of the recent signal: 128 ms stereo, or 256 ms mono
+(the tuning record's `grain_mono`). Page 1: f1 speed through the window (-2 .. +2), f2 pitch
+(+-24 semitones), f3 grain size (5 .. 80 ms), f4 spray (0 .. 48 ms); the node's vol is the
+density (1 .. 4 grains). Page 2: f1 warp (the grain shape: percussive, smooth, swell), f2
+stretch (-1 .. +2, scales the speed), f3 / f4 the chance of a recapture / a freeze on the
+node's grid. The window takes the node's own input, or (the chain's capture source) another
+slot or the master mix.
+
+- **Freeze** (Track n held + rwd): the window stops being written. Holding a Track cuts its
+  slot, and a cut slot's window is not written either, so the freeze keeps exactly the window
+  that ended at the Track press; the grains keep sounding through the cut. Frozen, the same
+  gesture recaptures: from the first 1/16 point after the Track is let go (or, from the master,
+  the one after the press), one window length is written, then it freezes again. The old grains
+  play until the new window is complete, then the new ones fade in over 5 ms.
+- **Release** (Track n held + fwd): the window goes live again when the Track is let go.
+- Granular on another slot, or off: the gesture moves it to slot n (20 ms out, 20 ms in,
+  admitted like a latch) and recaptures; engaged only by the freeze, it turns off at release.
+
+In Track n's setup (Track n held), Play 3 lights while frozen and Play 4 blinks fast while a
+recapture fills; at home, Track n breathes while its slot's window is frozen.
 
 **The CPU cap** (user decision: refuse, never stutter). One model, from the tuning record's
 cost table: the overhead, each voice by state (1.0x, resampling, crossfading; a cut slot's

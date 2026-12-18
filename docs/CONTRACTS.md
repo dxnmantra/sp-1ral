@@ -864,7 +864,7 @@ filter, color, granular, space with their default params):
 | 2 | node types, 4 × 4 bits, node 1 in the low nibble of byte 2: 0 empty, 1 filter, 2 color, 3 granular, 4 space, 5 auto-wah, 6 whammy |
 | 4 | bits 0-3: node on at start |
 | 5 | blend (0 clean, 255 effected) |
-| 6 | chance grid, 4 × 4 bits (0 = 1/32 .. 5 = 1 bar) |
+| 6 | chance grid, 4 × 4 bits: 0 1/32, 1 1/16, 2 1/8, 3 1/4 beat, 4 1 beat, 5 1 bar |
 | 8 | node params, 4 × 9 u8: page 1 f1-f4, page 2 f1-f4, vol |
 | 44 | granular capture source (0 target, 1-4 slot, 5 master), u8 0, u16 preset tag (display only) |
 

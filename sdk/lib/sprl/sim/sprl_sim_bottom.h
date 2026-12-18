@@ -29,4 +29,10 @@ void sprl_sim_bottom_send(const char *buf, unsigned long len);
 int sprl_sim_bottom_pio(int f, unsigned long long off, void *buf, unsigned long len,
 			int write);
 
+/* --sprl-audio=wav: create <dir>/audio.wav; then append interleaved 16-bit stereo frames
+ * (little-endian host). Without the option, audio() does nothing.
+ */
+void sprl_sim_bottom_audio_open(const char *dir);
+void sprl_sim_bottom_audio(const short *lr, unsigned long frames);
+
 #endif /* SPRL_SIM_BOTTOM_H_ */

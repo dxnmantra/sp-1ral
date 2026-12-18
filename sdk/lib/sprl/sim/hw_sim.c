@@ -16,6 +16,7 @@
 #include <nsi_host_trampolines.h>
 #include <posix_board_if.h>
 #include <posix_native_task.h>
+#include <sprl/sim.h>
 #include "../hw.h"
 #include "sprl_sim_bottom.h"
 
@@ -29,7 +30,7 @@ BUILD_ASSERT(sizeof(struct sprl_handoff) <= SPRL_SIM_HANDOFF_LEN - 1);
 /* Options as strings: the native_sim parser zeroes every dest before parsing
  * (nsi_cmdline_common.c nsi_cmd_args_set_defaults), so defaults are applied after.
  */
-static char *dir, *resetreas_opt, *wdt_opt, *stop_opt;
+static char *dir, *resetreas_opt, *wdt_opt, *stop_opt, *audio_opt;
 static bool wait_client;
 
 static uint32_t resetreas;
@@ -53,6 +54,8 @@ static void add_options(void)
 		 .descript = "the bootloader's 5 s watchdog runs (default on)"},
 		{.option = "sprl-stop-feed-at", .name = "ms", .type = 's', .dest = &stop_opt,
 		 .descript = "test hook: ignore watchdog feeds after this sim time"},
+		{.option = "sprl-audio", .name = "wav", .type = 's', .dest = &audio_opt,
+		 .descript = "write the app's sprl_sim_audio() output to <sim dir>/audio.wav"},
 		{.is_switch = true, .option = "sprl-wait", .type = 'b', .dest = &wait_client,
 		 .descript = "boot only once a bridge client has connected and sent a line"},
 		ARG_TABLE_ENDMARKER};
@@ -86,10 +89,16 @@ static void sim_open(void)
 		posix_print_error_and_exit("sprl-sim: --sprl-wdt=%s: want on or off\n", wdt_opt);
 	}
 	wdt_on = !wdt_opt || !strcmp(wdt_opt, "on");
+	if (audio_opt && strcmp(audio_opt, "wav")) {
+		posix_print_error_and_exit("sprl-sim: --sprl-audio=%s: want wav\n", audio_opt);
+	}
 	if (!dir) {
 		dir = nsi_host_getenv("SPRL_SIM_DIR");
 	}
 	sprl_sim_bottom_open(dir && *dir ? dir : "./sprl-sim", wait_client);
+	if (audio_opt) {
+		sprl_sim_bottom_audio_open(dir && *dir ? dir : "./sprl-sim");
+	}
 	(void)sprl_sim_bottom_pio(SPRL_SIM_F_HANDOFF, 0, &ram, sizeof(ram), 0);
 	(void)sprl_sim_bottom_pio(SPRL_SIM_F_HANDOFF, SPRL_SIM_HANDOFF_LEN - 1, &gpregret2, 1,
 				  0);
@@ -188,6 +197,11 @@ void z_sprl_hw_gpregret2_set(uint8_t val)
 volatile struct sprl_handoff *z_sprl_hw_handoff(void)
 {
 	return &ram;
+}
+
+void sprl_sim_audio(const int16_t *lr, uint32_t frames)
+{
+	sprl_sim_bottom_audio(lr, frames);
 }
 
 FUNC_NORETURN void z_sprl_hw_reboot(int why)

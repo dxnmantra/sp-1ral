@@ -178,6 +178,52 @@ int sprl_sim_bottom_pio(int f, unsigned long long off, void *buf, unsigned long 
 	return 0;
 }
 
+/* --sprl-audio=wav: audio.wav, 48 kHz 16-bit stereo; the size fields follow every write, so a
+ * killed sim still leaves a valid file.
+ */
+static int wav_fd = -1;
+static unsigned long long wav_bytes;
+
+static void wav_sizes(void)
+{
+	unsigned char b[4];
+	unsigned long long v[2] = {36 + wav_bytes, wav_bytes};
+	off_t at[2] = {4, 40};
+
+	for (int i = 0; i < 2; i++) {
+		for (int k = 0; k < 4; k++) {
+			b[k] = (unsigned char)(v[i] >> (8 * k));
+		}
+		(void)!pwrite(wav_fd, b, 4, at[i]);
+	}
+}
+
+void sprl_sim_bottom_audio_open(const char *dir)
+{
+	static const unsigned char hdr[44] = {
+		'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
+		1, 0, 2, 0, 0x80, 0xbb, 0, 0, 0x00, 0xee, 0x02, 0, 4, 0, 16, 0,
+		'd', 'a', 't', 'a', 0, 0, 0, 0};
+	char p[4096];
+
+	snprintf(p, sizeof(p), "%s/audio.wav", dir);
+	wav_fd = open(p, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (wav_fd < 0 || pwrite(wav_fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr)) {
+		nsi_print_error_and_exit("sprl-sim: %s: %s\n", p, strerror(errno));
+	}
+}
+
+void sprl_sim_bottom_audio(const short *lr, unsigned long frames)
+{
+	if (wav_fd < 0) {
+		return;
+	}
+	if (pwrite(wav_fd, lr, frames * 4, (off_t)(44 + wav_bytes)) == (ssize_t)(frames * 4)) {
+		wav_bytes += frames * 4;
+		wav_sizes();
+	}
+}
+
 static void sprl_sim_bottom_close(void)
 {
 	if (lsock >= 0) {

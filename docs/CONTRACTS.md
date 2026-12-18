@@ -472,6 +472,7 @@ and adds the node `sprl,sim-bridge`, which sets `CONFIG_SPRL_SIM`. Code:
 | `--sprl-wdt=on\|off` | `on` | the TE bootloader's watchdog runs: 5000 ms without a feed = exit 12 |
 | `--sprl-stop-feed-at=<ms>` | none | test hook: feeds after that sim time are ignored, so exit 12 comes 5000 ms after the firmware's last feed up to then |
 | `--sprl-wait` | off | boot only once a client has connected and sent its first line |
+| `--sprl-audio=wav` | off | the app's `sprl_sim_audio()` frames go to `<sim dir>/audio.wav` (48 kHz, 16-bit stereo; the header is updated on every write) |
 
 Numbers must be non-empty, whole, non-negative and in range (`--sprl-resetreas` ≤ 0xFFFFFFFF);
 a bad value exits non-zero with a message before the sim dir is touched. The socket path

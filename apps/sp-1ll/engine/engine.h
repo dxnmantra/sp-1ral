@@ -19,11 +19,19 @@
  *
  * Effects (fx.h has the DSP): one instance each (a filter per slot + one more), latched on a
  * slot, the master or (spring) the send bus, admitted against the cycle budget of the voices
- * playing (eng_fx_budget). A slot with an effect or a send renders apart, runs its chain order
- * then the fixed order, and adds its post-fader send; a slot without renders straight into
- * the mix as before, so the dry path is bit-identical. Function + a fader plays the slot's
- * flavor macro (the song's macro record, or its role's default). ENG_EV_CPU (the app's block
- * timer over 90 %) fades the newest effect out.
+ * playing (eng_fx_budget). Each slot plays its stem's chain (the song header's chain record,
+ * or the default): nodes in their order, a split into a clean path (aligned to the dirty
+ * nodes' fixed latency, optional LR2 / LR4 crossover: only the highs go dirty) and a dirty one,
+ * summed by the blend. A switch loads the new stem's chain: its on-at-start nodes are
+ * admitted in chain order and a refused one stays bypassed (nack, ENG_EV_REFUSE); a load
+ * never moves an instance. A slot with an effect, a split or a send renders apart, runs its
+ * chain then the instances it holds outside the chain in the fixed order, and adds its
+ * post-fader send; a slot without renders straight into the mix as before, so the dry path
+ * is bit-identical. Function + a fader plays the slot's flavor macro (the song's macro
+ * record, or its role's default). Chance rolls (one seeded xorshift32 per action, rolled on
+ * its grid while its effect is engaged) fire spring knocks / crashes and beat repeat
+ * retriggers / stutters. ENG_EV_CPU (the app's block timer over 90 %) fades the newest
+ * effect out.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -58,17 +66,41 @@ enum eng_ev_type {
 	ENG_EV_READ,    /* v = 1 ok / 0 failed: the request in flight is done */
 	ENG_EV_RATE,    /* v = measured read rate, blocks/s (admission capacity) */
 	ENG_EV_CPU,     /* a block took over 90 % of its time: the newest effect fades out */
+	ENG_EV_REFUSE,  /* an outcome, never posted (port.trace only): a chain load left a node
+			 * bypassed, a = slot, v = node 0-3 (4 = the split); also counted */
 };
 
-/* Effect instances: one per effect, the filter one per slot (that slot's chain filter node,
- * which its DJ value drives) + one for the master. Chain node types (song header chain
- * record): 0 empty, 1 filter, 2 color, 3 granular, 4 space (spring), 5 auto-wah, 6 whammy.
+/* Effect instances: the filter one per slot (that slot's chain filter node, which its DJ
+ * value drives) + one for the master, tape color a pool of 2, the rest one each. Chain node
+ * types (song header chain record): 0 empty, 1 filter, 2 color, 3 granular, 4 space (spring),
+ * 5 auto-wah, 6 whammy.
  */
 enum eng_fx_id { ENG_FX_F1, ENG_FX_F2, ENG_FX_F3, ENG_FX_F4, ENG_FX_FM, ENG_FX_COLOR,
-		 ENG_FX_SPRING, ENG_FX_WAH, ENG_FX_DUCK, ENG_FX_BREP, ENG_FX_N };
+		 ENG_FX_COLOR2, ENG_FX_SPRING, ENG_FX_WAH, ENG_FX_DUCK, ENG_FX_BREP, ENG_FX_N };
 enum { ENG_TGT_MASTER = 4, ENG_TGT_SEND = 5 }; /* targets: slots 0-3, master, send bus */
-enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER };
+enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER, ENG_ACTS };
 #define ENG_KNOBS 9 /* p1-p4, page 2 p5-p8, vol */
+
+/* Admission costs, cycles per 48 kHz frame (the budget is 1,133 at 85 % less the voices):
+ * estimated from instruction counts; re-baseline from the device cycle bench. Every admission
+ * reads this one table.
+ */
+enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPRING,
+	      ENG_CY_WAH, ENG_CY_DUCK, ENG_CY_BREP, ENG_CY_LIMIT, ENG_CY_SEND, ENG_CY_BLEND,
+	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_N };
+extern const uint16_t eng_cycles[ENG_CY_N];
+
+/* A chain record (song header, 48 B; CONTRACTS §12.2) unpacked. */
+struct eng_chain {
+	uint8_t type[4];             /* node types, 0 = empty */
+	uint8_t on;                  /* on-at-start bits, node 1 = bit 0 */
+	uint8_t xo, split, xf;       /* crossover 0 off / 1 LR2 / 2 LR4, split 0-4, frequency */
+	uint8_t blend;               /* 0 = clean .. 255 = dirty */
+	uint8_t grid[4];             /* chance grid: 1/32, 1/16, 1/8, 1/4 beat, 1 beat, 1 bar */
+	uint8_t param[4][ENG_KNOBS]; /* p1-p8, vol */
+	uint8_t capture;             /* granular capture source */
+	uint16_t tag;                /* preset tag (studio display) */
+};
 
 struct eng_ev {
 	uint8_t type, a;
@@ -98,6 +130,7 @@ struct eng_cfg {
 	bool pickup_hint;     /* default on */
 	uint32_t speed_q16;   /* bench only: every slot's speed, 65536 = 1.0 (0.5..2.0) */
 	uint32_t capacity;    /* read rate (blocks/s) until the port measures one */
+	uint32_t seed;        /* the chance rolls' RNGs (one per action) start from it */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems). */
@@ -209,22 +242,39 @@ struct eng_slot {
 	} mt[4];
 	uint8_t nmt;
 	bool springs;
-	uint8_t ntype[4];           /* chain node types */
-	uint8_t nparam[4][ENG_KNOBS];
 	float dj;             /* filter DJ value -1..1 (0 = off) */
 	float send, sendv;    /* send level: target, value at the last block end */
-	float blend;          /* split blend (the split comes later: kept only) */
+
+	/* the chain (node order, split, crossover) loaded from the stem or a scene override */
+	uint8_t ch[48];       /* the live chain record */
+	uint8_t ntype[4];     /* node types */
+	uint8_t nparam[4][ENG_KNOBS];
+	uint8_t ngrid[4];     /* chance grids */
+	int8_t ninst[4];      /* the instance a node holds, -1 = bypassed */
+	uint8_t split, xo;    /* split position 0-4, crossover */
+	uint8_t sc;           /* split cost charged: 0 none, ENG_CY_BLEND / _LR2 / _LR4 */
+	float rblend;         /* the chain's resting blend */
+	float blend, blendv;  /* blend: target, value at the last block end */
+	bool mblend;          /* a macro target holds the blend */
+	uint8_t fade;         /* structural change: dirty path out 10 blocks, swap, in 10 */
+	bool nxtv;            /* a chain waits for the fade's bottom */
+	uint8_t nxt[48];
+	float fg0, fg1;       /* this block's fade gain, start / end */
+	struct fx_split sp;
 };
 
 /* An effect instance: bypassed (0 cycles) until latched on a target. */
 struct eng_inst {
 	int8_t tgt;     /* slot 0-3, ENG_TGT_MASTER, ENG_TGT_SEND; -1 = bypassed */
-	int8_t by;      /* the slot whose macro engaged it, -1 = latched from outside */
+	int8_t by;      /* the slot whose macro engaged it, -1 = latched from outside, -2 = its
+			 * target slot's chain (on at start) */
 	bool on;        /* false: fading out (20 ms), then bypassed */
 	bool quiet;     /* transparent this block (a filter at its center): skipped */
 	uint8_t egn;    /* engage gain in tenths: 20 ms in / out */
 	uint32_t seq;   /* latch order: the CPU guard fades the newest */
 	float k[ENG_KNOBS];
+	float kt[ENG_KNOBS]; /* a chain reload's knobs: k glides to them over a beat */
+	uint32_t kleft;      /* blocks of that glide left */
 };
 
 struct eng_pend {
@@ -289,7 +339,7 @@ struct eng {
 	/* effects */
 	struct eng_inst fx[ENG_FX_N];
 	struct fx_filter filt[ENG_SLOTS + 1];
-	struct fx_color color;
+	struct fx_color color[2];
 	struct fx_spring spring;
 	struct fx_wah wah;
 	struct fx_duck duck;
@@ -307,8 +357,12 @@ struct eng {
 	uint32_t fx_seq, cpu_fades;
 	uint8_t bus_quiet; /* blocks the send bus has been silent (its spring then idles) */
 	uint8_t tape_k[3]; /* tape stop knobs: stop time, start time, curve */
+	uint32_t rng[ENG_ACTS]; /* chance rolls, one stream per action */
+	uint32_t fires, refusals;
 	float sl[ENG_SLOTS][2][ENG_BLOCK];
 	float sb[2][ENG_BLOCK], key[ENG_BLOCK];
+	float cy[2][ENG_BLOCK];            /* a structural fade: the slot's input */
+	float cc[2][FX_ALIGN + ENG_BLOCK]; /* a split's clean path, its taps' room before it */
 
 	/* controls */
 	uint16_t keys;
@@ -368,10 +422,16 @@ bool eng_fx_latch(struct eng *e, int id, int tgt);
  * false = a filter's dearer mode over the budget (nack).
  */
 bool eng_fx_knob(struct eng *e, int id, int p, uint8_t v);
-/* A chance action (the chance rolls come with the chains): spring knock / crash, beat repeat
- * retrigger / stutter on slot n. false = its effect is not engaged there.
+/* A chance action by hand (the rolls fire them by themselves: page 2 f3 / f4 of the spring and
+ * the beat repeat, on their grid): spring knock / crash, beat repeat retrigger / stutter on
+ * slot n. false = its effect is not engaged there.
  */
 bool eng_fx_fire(struct eng *e, int act, int n);
+/* A scene's chain override for slot n (48 B chain record; all zero = the default chain):
+ * loaded like a switch's (on-at-start nodes admitted in order, never moving an instance), a
+ * structural change through a 20 ms fade of the dirty path. Call between blocks.
+ */
+void eng_chain_set(struct eng *e, int n, const uint8_t *rec);
 /* Cycles per frame: what the latched effects cost (+ limiter, send bus), and the budget of
  * the current voice count (1,133 at 85 % less voices and streaming).
  */
@@ -379,6 +439,12 @@ int eng_fx_cycles(const struct eng *e);
 int eng_fx_budget(const struct eng *e);
 
 int eng_song_parse(const uint8_t *hdr, uint32_t lba, uint32_t blocks, struct eng_song *s);
+/* Chain record <-> struct. parse: false = not custom (the default chain: c holds its
+ * structure, filter > color > granular > space, the rest 0, blend 255, grids 1/16; the
+ * engine fills each effect's default params).
+ */
+bool eng_chain_parse(const uint8_t *rec, struct eng_chain *c);
+void eng_chain_pack(const struct eng_chain *c, uint8_t *rec);
 uint32_t eng_crc32(const uint8_t *p, uint32_t n);
 
 #endif /* SP1LL_ENGINE_H_ */

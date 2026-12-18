@@ -2481,13 +2481,22 @@ static void leds(struct eng *e)
 enum { NT_EMPTY, NT_FILTER, NT_COLOR, NT_GRAIN, NT_SPACE, NT_WAH, NT_WHAMMY };
 enum { MT_NODE, MT_SLOT, MT_BREP };      /* macro target kinds */
 enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
+#define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
+#define FADE     10                      /* dirty-path fade: blocks each way (20 ms) */
 
-#define FILT_DEF {128, 0, 0, 128, 0, 133, 0, 0, 255} /* lp / hp, off, Q 0.707, LFO 1 bar */
+#define FILT_DEF  {128, 0, 0, 128, 0, 133, 0, 0, 255} /* lp / hp, off, Q 0.707, LFO 1 bar */
+#define COLOR_DEF {0, 0, 0, 255, 0, 0, 0, 0, 255}     /* drive 1, no wow, no crush, tone open */
+
+const uint16_t eng_cycles[ENG_CY_N] = {
+	[ENG_CY_FILTER] = 65, [ENG_CY_SCOOP] = 70, [ENG_CY_MIDS] = 70, [ENG_CY_COLOR] = 280,
+	[ENG_CY_SPRING] = 305, [ENG_CY_WAH] = 145, [ENG_CY_DUCK] = 50, [ENG_CY_BREP] = 20,
+	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 70, [ENG_CY_LR2] = 135,
+	[ENG_CY_LR4] = 160,
+};
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
 static const uint8_t fx_def[ENG_FX_N][ENG_KNOBS] = {
-	FILT_DEF, FILT_DEF, FILT_DEF, FILT_DEF, FILT_DEF,
-	{0, 0, 0, 255, 0, 0, 0, 0, 255},       /* color: drive 1, no wow, no crush, tone open */
+	FILT_DEF, FILT_DEF, FILT_DEF, FILT_DEF, FILT_DEF, COLOR_DEF, COLOR_DEF,
 	{170, 149, 128, 64, 0, 0, 0, 0, 255},  /* spring: 2 s, loop low-pass 4.5 kHz */
 	{128, 128, 128, 0, 0, 0, 0, 0, 255},   /* auto-wah: follower, 50 ms release */
 	{128, 77, 0, 0, 0, 0, 0, 0, 255},      /* duck: depth 1/2, ~130 ms, key slot 1 */
@@ -2508,35 +2517,65 @@ static const uint8_t mac_def[4][25] = {
 	 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201},
 };
 
-static int type_inst(int n, int type)
-{
-	return type == NT_FILTER ? ENG_FX_F1 + n
-	       : type == NT_COLOR ? ENG_FX_COLOR
-	       : type == NT_SPACE ? ENG_FX_SPRING
-	       : type == NT_WAH   ? ENG_FX_WAH
-				  : -1; /* empty, or granular / whammy: a later phase */
-}
-
 static int inst_type(int id)
 {
 	return id <= ENG_FX_FM ? NT_FILTER
-	       : id == ENG_FX_COLOR ? NT_COLOR
+	       : id <= ENG_FX_COLOR2 ? NT_COLOR
 	       : id == ENG_FX_SPRING ? NT_SPACE
 	       : id == ENG_FX_WAH ? NT_WAH
 				  : NT_EMPTY;
 }
 
-/* Cycles per frame (estimates; host and device benches check them). */
+/* The node of slot n holding instance id, -1 = none. */
+static int inst_node(const struct eng *e, int n, int id)
+{
+	for (int k = 0; n >= 0 && n < ENG_SLOTS && k < 4; k++) {
+		if (e->slot[n].ninst[k] == id && e->fx[id].tgt == n) {
+			return k;
+		}
+	}
+	return -1;
+}
+
+/* Node k's instance on slot n: the one it holds, else the one it would take (a free color
+ * of the pool first); -1 = none (empty, or granular / whammy: a later phase).
+ */
+static int node_inst(const struct eng *e, int n, int k)
+{
+	const struct eng_slot *s = &e->slot[n];
+	int t = s->ntype[k];
+
+	if (s->ninst[k] >= 0 && e->fx[s->ninst[k]].tgt == n) {
+		return s->ninst[k];
+	}
+	if (t == NT_COLOR) { /* one already on this slot and free of a node, else a free one */
+		for (int id = ENG_FX_COLOR; id <= ENG_FX_COLOR2; id++) {
+			if (e->fx[id].tgt == n && inst_node(e, n, id) < 0) {
+				return id;
+			}
+		}
+		return e->fx[ENG_FX_COLOR].tgt < 0 || e->fx[ENG_FX_COLOR2].tgt >= 0 ? ENG_FX_COLOR
+										 : ENG_FX_COLOR2;
+	}
+	return t == NT_FILTER ? ENG_FX_F1 + n
+	       : t == NT_SPACE ? ENG_FX_SPRING
+	       : t == NT_WAH   ? ENG_FX_WAH
+				  : -1;
+}
+
 static int fx_cost(int id, const float *k)
 {
-	static const uint8_t cost[ENG_FX_N] = {25, 25, 25, 25, 25, 70, 140, 45, 16, 20};
-
 	if (id <= ENG_FX_FM) {
 		int m = (int)(k[4] * 255.0f + 0.5f);
 
-		return 25 + (m == FX_SCOOP ? 4 : m == FX_MIDS ? 2 : 0);
+		return eng_cycles[m == FX_SCOOP ? ENG_CY_SCOOP : m == FX_MIDS ? ENG_CY_MIDS
+									  : ENG_CY_FILTER];
 	}
-	return cost[id];
+	return eng_cycles[id <= ENG_FX_COLOR2 ? ENG_CY_COLOR
+			  : id == ENG_FX_SPRING ? ENG_CY_SPRING
+			  : id == ENG_FX_WAH	? ENG_CY_WAH
+			  : id == ENG_FX_DUCK   ? ENG_CY_DUCK
+						: ENG_CY_BREP];
 }
 
 static bool bus_on(const struct eng *e)
@@ -2551,10 +2590,13 @@ static bool bus_on(const struct eng *e)
 
 int eng_fx_cycles(const struct eng *e)
 {
-	int c = 10 + (bus_on(e) ? 8 : 0); /* the soft limiter, the send bus */
+	int c = eng_cycles[ENG_CY_LIMIT] + (bus_on(e) ? eng_cycles[ENG_CY_SEND] : 0);
 
 	for (int id = 0; id < ENG_FX_N; id++) {
 		c += e->fx[id].tgt >= 0 ? fx_cost(id, e->fx[id].k) : 0;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		c += e->slot[n].sc ? eng_cycles[e->slot[n].sc] : 0;
 	}
 	return c;
 }
@@ -2570,46 +2612,81 @@ int eng_fx_budget(const struct eng *e)
 	return 1060 - 90 * v;
 }
 
-/* Latch instance id on tgt (by: the slot whose macro asks, -1 from outside). A busy instance
- * never moves; over the budget is refused.
+/* A chain reload's params for an instance that stays engaged: they glide over a beat. */
+static void knobs_glide(struct eng *e, int id, const uint8_t *p)
+{
+	struct eng_inst *x = &e->fx[id];
+	uint64_t beat = beat_or_nominal(e) >> 32;
+
+	for (int i = 0; i < ENG_KNOBS; i++) {
+		x->kt[i] = (float)p[i] / 255.0f;
+	}
+	x->k[4] = x->kt[4]; /* a mode never glides */
+	x->kleft = (uint32_t)(beat / ENG_BLOCK);
+	x->kleft = x->kleft ? x->kleft : 1;
+}
+
+/* Latch instance id on tgt (by: the slot whose macro asks, BY_CHAIN a chain load, -1 from
+ * outside; node: the chain node asking, -1 = the slot's first free node of its type). A busy
+ * instance never moves; over the budget is refused.
  */
-static bool latch(struct eng *e, int id, int tgt, int by)
+static bool latch(struct eng *e, int id, int tgt, int by, int node)
 {
 	struct eng_inst *x = &e->fx[id];
 	const uint8_t *kb = fx_def[id];
 	float k[ENG_KNOBS];
 
+	if (tgt < ENG_SLOTS && node < 0 && inst_type(id) != NT_EMPTY) {
+		for (int i = 0; i < 4 && node < 0; i++) {
+			int h = e->slot[tgt].ninst[i];
+
+			node = e->slot[tgt].ntype[i] == inst_type(id) &&
+				       (h < 0 || h == id || e->fx[h].tgt != tgt) ? i : -1;
+		}
+	}
 	if (x->tgt == tgt) {
+		if (by == BY_CHAIN && node >= 0) {
+			knobs_glide(e, id, e->slot[tgt].nparam[node]);
+		}
+		if (!(x->on && x->by == BY_CHAIN)) {
+			x->by = (int8_t)by;
+		}
 		x->on = true;
-		x->by = (int8_t)by;
+		if (node >= 0) {
+			e->slot[tgt].ninst[node] = (int8_t)id;
+		}
 		return true;
 	}
 	if (x->tgt >= 0 || (id < ENG_FX_FM && tgt != id)) {
 		return false;
 	}
-	for (int i = 0; tgt < ENG_SLOTS && i < 4; i++) { /* the slot's chain node params */
-		if (e->slot[tgt].ntype[i] == inst_type(id) && inst_type(id) != NT_EMPTY) {
-			kb = e->slot[tgt].nparam[i];
-			break;
-		}
+	if (node >= 0) {
+		kb = e->slot[tgt].nparam[node];
 	}
 	for (int i = 0; i < ENG_KNOBS; i++) {
 		k[i] = (float)kb[i] / 255.0f;
 	}
-	int extra = tgt == ENG_TGT_SEND && !bus_on(e) ? 8 : 0;
+	int extra = tgt == ENG_TGT_SEND && !bus_on(e) ? eng_cycles[ENG_CY_SEND] : 0;
 
 	if (eng_fx_cycles(e) + fx_cost(id, k) + extra > eng_fx_budget(e)) {
 		return false;
 	}
 	memcpy(x->k, k, sizeof(k));
+	memcpy(x->kt, k, sizeof(k));
+	x->kleft = 0;
 	x->tgt = (int8_t)tgt;
 	x->by = (int8_t)by;
 	x->on = true;
 	x->egn = 0;
 	x->seq = ++e->fx_seq;
+	if (node >= 0) {
+		e->slot[tgt].ninst[node] = (int8_t)id;
+	}
 	switch (id) {
 	case ENG_FX_COLOR:
-		fx_color_init(&e->color, 0x9E3779B9u); /* seeded per consumer */
+	case ENG_FX_COLOR2: /* seeded per consumer */
+		fx_color_init(&e->color[id - ENG_FX_COLOR], id == ENG_FX_COLOR ? 0x9E3779B9u
+										 : 0x7F4A7C15u);
 		break;
 	case ENG_FX_SPRING:
 		fx_spring_init(&e->spring, 0x85EBCA6Bu, 0xC2B2AE35u);
@@ -2641,7 +2718,7 @@ bool eng_fx_latch(struct eng *e, int id, int tgt)
 		return true;
 	}
 	if (tgt > ENG_TGT_SEND || (tgt == ENG_TGT_SEND && id != ENG_FX_SPRING) ||
-	    !latch(e, id, tgt, -1)) {
+	    !latch(e, id, tgt, -1, -1)) {
 		nack(e);
 		return false;
 	}
@@ -2665,6 +2742,7 @@ static bool knob_set(struct eng *e, int id, int p, float v)
 		}
 	}
 	x->k[p] = v;
+	x->kt[p] = v;
 	return true;
 }
 
@@ -2706,6 +2784,43 @@ bool eng_fx_fire(struct eng *e, int act, int n)
 			act == ENG_ACT_STUTTER);
 }
 
+/* Chance: each action's own RNG rolls once per grid step while its effect is engaged (at 0 %
+ * too, so the stream never depends on the param); under the chance (page 2 f3 / f4) it fires.
+ * Grid: the chain node's that holds the effect, else 1/16 beat.
+ */
+static void chance(struct eng *e)
+{
+	static const uint8_t inst[ENG_ACTS] = {ENG_FX_SPRING, ENG_FX_SPRING, ENG_FX_BREP,
+					       ENG_FX_BREP};
+	uint64_t beat = beat_or_nominal(e);
+	int64_t org = e->beat_q ? bar_org(e) : 0;
+	int64_t x0 = (int64_t)((uint64_t)e->M << 32) - org, x1 = x0 + ((int64_t)ENG_BLOCK << 32);
+
+	if (!e->playing) {
+		return;
+	}
+	for (int a = 0; a < ENG_ACTS; a++) {
+		const struct eng_inst *x = &e->fx[inst[a]];
+		int g = 1, k = inst_node(e, x->tgt, inst[a]);
+
+		if (x->tgt < 0 || !x->on) {
+			continue;
+		}
+		g = k >= 0 ? e->slot[x->tgt].ngrid[k] : g;
+		int64_t st = (int64_t)(g == 5 ? beat * e->bpb : g == 4 ? beat : beat >> (5 - g));
+		int64_t cnt = floordiv(x1 - 1, st) - floordiv(x0 - 1, st);
+		float c = x->k[6 + (a & 1)];
+
+		for (; cnt > 0; cnt--) {
+			uint32_t u = fx_rng(&e->rng[a]);
+
+			if ((float)(u >> 8) * (1.0f / 16777216.0f) < c && eng_fx_fire(e, a, x->tgt)) {
+				e->fires++;
+			}
+		}
+	}
+}
+
 /* The CPU guard: the newest effect fades out (an outcome event). */
 static void cpu_guard(struct eng *e)
 {
@@ -2722,32 +2837,32 @@ static void cpu_guard(struct eng *e)
 	}
 }
 
-/* The slot's chain (node types, params) and flavor macro, from the stem it plays now. */
+/* A chain load left node v (4: the split) of slot n bypassed: nack + an outcome event. */
+static void refuse(struct eng *e, int n, int v)
+{
+	struct eng_ev ev = {.type = ENG_EV_REFUSE, .a = (uint8_t)n, .v = (uint16_t)v};
+
+	nack(e);
+	e->refusals++;
+	if (e->port.trace) {
+		e->port.trace(e->port.ctx, e->blk, &ev);
+	}
+}
+
+/* The flavor macro of the stem slot n plays (its record, or its role's default). */
 static void mac_load(struct eng *e, int n)
 {
-	static const uint8_t def_types[4] = {NT_FILTER, NT_COLOR, NT_GRAIN, NT_SPACE};
-	static const uint8_t none[ENG_KNOBS];
 	struct eng_slot *s = &e->slot[n];
-	const uint8_t *rec = NULL, *ch = NULL;
+	const uint8_t *rec = NULL;
 
 	s->nmt = 0;
 	s->springs = false;
-	s->mtl = s->va >= 0 ? e->voice[s->va].tl : -1;
-	s->mstem = s->va >= 0 ? e->voice[s->va].stem : 0;
 	if (s->mtl >= 0) {
 		const struct eng_song *g = &e->tl[s->mtl].song;
 		uint8_t role = g->stem[s->mstem].role;
 
-		ch = g->stem[s->mstem].chain[0] & 1u ? g->stem[s->mstem].chain : NULL;
 		rec = g->stem[s->mstem].macro[0] & 1u ? g->stem[s->mstem].macro
 						       : mac_def[role < 4 ? role : 2];
-	}
-	for (int i = 0; i < 4; i++) {
-		uint8_t t = ch ? (uint8_t)(ch[2 + i / 2] >> (4 * (i & 1)) & 15u) : def_types[i];
-		int id = type_inst(n, t);
-
-		s->ntype[i] = t;
-		memcpy(s->nparam[i], ch ? ch + 8 + 9 * i : id >= 0 ? fx_def[id] : none, ENG_KNOBS);
 	}
 	if (!rec) {
 		return;
@@ -2768,6 +2883,112 @@ static void mac_load(struct eng *e, int n)
 				     .curve = b[1] & 7u, .t0 = (float)t0 / 255.0f,
 				     .t1 = (float)t1 / 255.0f, .from = (float)b[4] / 255.0f,
 				     .to = (float)b[5] / 255.0f};
+	}
+}
+
+/* Slot n holds no chain or macro instance and no split. */
+static bool slot_plain(const struct eng *e, int n)
+{
+	if (e->slot[n].sc || e->slot[n].blendv < 1.0f || e->slot[n].blend < 1.0f) {
+		return false;
+	}
+	for (int id = 0; id < ENG_FX_N; id++) {
+		if (e->fx[id].tgt == n && (e->fx[id].by == BY_CHAIN || e->fx[id].by == n)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* A record whose split starts a crossover (its phase would step without the fade). */
+static bool rec_xover(const uint8_t *r)
+{
+	struct eng_chain c;
+
+	return eng_chain_parse(r, &c) && c.xo;
+}
+
+/* Slot n takes the chain in s->nxt: its nodes and split. The old chain's instances fade out;
+ * the on-at-start nodes and the split are admitted in chain order (an instance still on this
+ * slot is taken again, its params gliding over a beat). Never moves an instance.
+ */
+static void chain_apply(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+	struct eng_chain c;
+	bool cust = eng_chain_parse(s->nxt, &c);
+	uint8_t want = c.xo == FX_XO_LR2 ? ENG_CY_LR2 : c.xo == FX_XO_LR4 ? ENG_CY_LR4
+			: c.blend < 255 ? ENG_CY_BLEND : 0;
+
+	memcpy(s->ch, s->nxt, sizeof(s->ch));
+	s->nxtv = false;
+	for (int k = 0; k < 4; k++) {
+		int id;
+
+		s->ntype[k] = c.type[k];
+		s->ngrid[k] = c.grid[k];
+		s->ninst[k] = -1;
+		id = node_inst(e, n, k);
+		if (cust) {
+			memcpy(s->nparam[k], c.param[k], ENG_KNOBS);
+		} else if (id >= 0) {
+			memcpy(s->nparam[k], fx_def[id], ENG_KNOBS); /* the effect's defaults */
+		} else {
+			memset(s->nparam[k], 0, ENG_KNOBS);
+		}
+	}
+	for (int id = 0; id < ENG_FX_N; id++) { /* the old chain's fade out, unless taken again */
+		if (e->fx[id].tgt == n && e->fx[id].by == BY_CHAIN) {
+			e->fx[id].on = false;
+		}
+	}
+	s->sc = 0;
+	s->split = c.split;
+	s->xo = c.xo;
+	s->rblend = (float)c.blend / 255.0f;
+	for (int k = 0; k <= 4; k++) {
+		if (k == s->split && want) {
+			if (eng_fx_cycles(e) + eng_cycles[want] > eng_fx_budget(e)) {
+				refuse(e, n, 4); /* the split stays off: all dirty, no crossover */
+				s->xo = FX_XO_OFF;
+				s->rblend = 1.0f;
+			} else {
+				s->sc = want;
+			}
+		}
+		if (k == 4) {
+			break;
+		}
+		int id = node_inst(e, n, k);
+
+		if (!(c.on >> k & 1u) || id < 0) {
+			continue;
+		}
+		if (!latch(e, id, n, BY_CHAIN, k)) {
+			refuse(e, n, k); /* busy elsewhere, or over the budget: stays bypassed */
+		}
+	}
+	fx_split_set(&s->sp, s->xo, fx_split_hz(c.xf));
+	s->blend = s->blendv = s->rblend;
+	mac_load(e, n);
+	s->mout = false; /* a macro out of its bottom zone engages the new nodes next block */
+}
+
+/* A chain for slot n: at once onto a plain slot (its nodes engage with their own 20 ms fades),
+ * else (or with a crossover) through the dirty-path fade.
+ */
+static void chain_load(struct eng *e, int n, const uint8_t *rec)
+{
+	struct eng_slot *s = &e->slot[n];
+
+	memcpy(s->nxt, rec, sizeof(s->nxt));
+	s->nxtv = true;
+	if (s->fade) {
+		s->fade = s->fade <= FADE ? (uint8_t)(2 * FADE - s->fade) : s->fade;
+	} else if (slot_plain(e, n) && !rec_xover(rec)) {
+		chain_apply(e, n);
+	} else {
+		s->fade = 2 * FADE;
 	}
 }
 
@@ -2798,11 +3019,11 @@ static float mvalue(const struct eng_mt *m, float v)
 }
 
 /* The instance a macro target engages, and where (-1: none). */
-static int mt_inst(const struct eng_slot *s, int n, const struct eng_mt *m, int *tgt)
+static int mt_inst(const struct eng *e, int n, const struct eng_mt *m, int *tgt)
 {
 	*tgt = n;
 	if (m->kind == MT_NODE) {
-		return type_inst(n, s->ntype[m->node]);
+		return node_inst(e, n, m->node);
 	}
 	if (m->kind == MT_SLOT && m->param == SP_SEND) {
 		*tgt = ENG_TGT_SEND; /* the spring on the send bus: shared by every slot */
@@ -2811,15 +3032,29 @@ static int mt_inst(const struct eng_slot *s, int n, const struct eng_mt *m, int 
 	return m->kind == MT_SLOT && m->param == SP_DJ ? ENG_FX_F1 + n : -1;
 }
 
-/* Out of the bottom zone: every node the macro touches engages (one nack per refusal). */
+/* Out of the bottom zone: every node the macro touches engages, a blend target engages the
+ * split (one nack per refusal).
+ */
 static void mac_engage(struct eng *e, int n)
 {
 	struct eng_slot *s = &e->slot[n];
 
 	for (int i = 0; i < s->nmt; i++) {
-		int tgt, id = mt_inst(s, n, &s->mt[i], &tgt);
+		const struct eng_mt *m = &s->mt[i];
+		int tgt, id = mt_inst(e, n, m, &tgt);
+		bool ok = true;
 
-		if (id >= 0 && !latch(e, id, tgt, tgt == ENG_TGT_SEND ? -1 : n)) {
+		if (m->kind == MT_SLOT && m->param == SP_BLEND) {
+			if (!s->sc && eng_fx_cycles(e) + eng_cycles[ENG_CY_BLEND] > eng_fx_budget(e)) {
+				ok = false;
+			} else {
+				s->sc = s->sc ? s->sc : ENG_CY_BLEND;
+				s->mblend = true;
+			}
+		} else if (id >= 0) {
+			ok = latch(e, id, tgt, tgt == ENG_TGT_SEND ? -1 : n, m->kind == MT_NODE ? m->node : -1);
+		}
+		if (!ok) {
 			s->mno |= (uint8_t)(1u << i);
 			nack(e);
 		}
@@ -2828,16 +3063,29 @@ static void mac_engage(struct eng *e, int n)
 
 static void mac_release(struct eng *e, int n)
 {
+	struct eng_slot *s = &e->slot[n];
+
 	for (int id = 0; id < ENG_FX_N; id++) {
 		if (e->fx[id].by == n && e->fx[id].tgt >= 0) {
 			e->fx[id].on = false;
 		}
 	}
+	for (int i = 0; i < s->nmt; i++) { /* a node on at start: back to the chain's params */
+		int id = s->mt[i].kind == MT_NODE ? node_inst(e, n, s->mt[i].node) : -1;
+
+		if (id >= 0 && e->fx[id].tgt == n && e->fx[id].by == BY_CHAIN) {
+			knobs_glide(e, id, s->nparam[s->mt[i].node]);
+		}
+	}
 	if (e->brp.slot == n) {
 		br_end(e);
 	}
-	e->slot[n].mno = 0;
-	e->slot[n].mbr = false;
+	if (s->mblend) { /* back to the chain's resting blend */
+		s->mblend = false;
+		s->sc = s->sc == ENG_CY_BLEND && s->rblend >= 1.0f ? 0 : s->sc;
+	}
+	s->mno = 0;
+	s->mbr = false;
 }
 
 static void ramp_adv(struct eng_ramp *r, uint32_t n)
@@ -2851,7 +3099,10 @@ static void ramp_adv(struct eng_ramp *r, uint32_t n)
 	}
 }
 
-/* Once per block: the macro value, its engage / bypass edge, its targets' values. */
+/* Once per block: a new stem's chain and macro, the macro value, its engage / bypass edge, its
+ * targets' values. Node params move only out of the bottom zone: there a node on at start
+ * keeps its chain params (the bottom is the chain as loaded).
+ */
 static void mac_step(struct eng *e, int n)
 {
 	struct eng_slot *s = &e->slot[n];
@@ -2859,11 +3110,16 @@ static void mac_step(struct eng *e, int n)
 	uint8_t stem = s->va >= 0 ? e->voice[s->va].stem : 0;
 
 	if (src != s->mtl || stem != s->mstem) { /* a new stem: its chain and macro */
+		static const uint8_t none[48];
+
 		if (s->mout) {
 			mac_release(e, n);
 			s->mout = false;
 		}
-		mac_load(e, n);
+		s->mtl = src;
+		s->mstem = stem;
+		s->nmt = 0; /* inert until the chain is in */
+		chain_load(e, n, src >= 0 ? e->tl[src].song.stem[stem].chain : none);
 	}
 	ramp_adv(&s->mac, ENG_BLOCK);
 	float mv = s->mac.v;
@@ -2879,17 +3135,18 @@ static void mac_step(struct eng *e, int n)
 	}
 	s->send = 0.0f;
 	s->dj = 0.0f;
+	s->blend = s->mblend ? s->blend : s->rblend;
 	for (int i = 0; i < s->nmt; i++) {
 		const struct eng_mt *m = &s->mt[i];
 		float v = out ? mvalue(m, mv) : m->from;
-		int tgt, id = mt_inst(s, n, m, &tgt);
+		int tgt, id = mt_inst(e, n, m, &tgt);
 
 		if (s->mno >> i & 1u) {
 			continue; /* refused: inert until the macro is back at the bottom */
 		}
 		if (m->kind == MT_BREP) {
 			brz = out && mv > m->t0;
-			if (brz && !s->mbr && !latch(e, ENG_FX_BREP, n, n)) {
+			if (brz && !s->mbr && !latch(e, ENG_FX_BREP, n, n, -1)) {
 				s->mno |= (uint8_t)(1u << i);
 				nack(e);
 				brz = false;
@@ -2899,12 +3156,12 @@ static void mac_step(struct eng *e, int n)
 				e->fx[ENG_FX_BREP].k[0] = v;
 			}
 		} else if (m->kind == MT_SLOT && m->param == SP_BLEND) {
-			s->blend = v;
+			s->blend = s->mblend ? v : s->blend;
 		} else if (m->kind == MT_SLOT && m->param == SP_SEND) {
 			const struct eng_inst *x = &e->fx[ENG_FX_SPRING];
 
 			if (v > 0.0f && !(x->tgt == ENG_TGT_SEND && x->on) &&
-			    !latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1)) { /* the bus idled meanwhile */
+			    !latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1)) { /* the bus idled meanwhile */
 				s->mno |= (uint8_t)(1u << i);
 				nack(e);
 				continue;
@@ -2914,7 +3171,7 @@ static void mac_step(struct eng *e, int n)
 			float u = v * 255.0f - 128.0f; /* bipolar knob, 128 = off */
 
 			s->dj = u < 0.0f ? u / 128.0f : u / 127.0f;
-		} else if (id >= 0 && e->fx[id].tgt == n && !knob_set(e, id, m->param, v)) {
+		} else if (out && id >= 0 && e->fx[id].tgt == n && !knob_set(e, id, m->param, v)) {
 			s->mno |= (uint8_t)(1u << i); /* a dearer filter mode over the budget */
 			nack(e);
 		}
@@ -2933,6 +3190,22 @@ static void mac_step(struct eng *e, int n)
 		}
 		s->mbr = brz;
 	}
+}
+
+void eng_chain_set(struct eng *e, int n, const uint8_t *rec)
+{
+	struct eng_slot *s;
+
+	if (n < 0 || n >= ENG_SLOTS) {
+		return;
+	}
+	s = &e->slot[n];
+	if (s->mout) {
+		mac_release(e, n);
+		s->mout = false;
+	}
+	s->nmt = 0;
+	chain_load(e, n, rec);
 }
 
 /* Phase 0..1 of master frame m in a period (Q32.32 frames) from the bar line. */
@@ -2971,13 +3244,15 @@ static void fx_set(struct eng *e, int id)
 		f->dj = id < ENG_FX_FM ? e->slot[id].dj : 0.0f;
 		fx_filter_set(f, k[2] > 0.0f ? clock_phase(e, e->M, per) : 0.0f, eg);
 		x->quiet = fx_filter_quiet(f);
-	} else if (id == ENG_FX_COLOR) {
-		e->color.drive = k[0];
-		e->color.wow = k[1];
-		e->color.crush = k[2];
-		e->color.tone = k[3];
-		e->color.mix = k[8];
-		fx_color_set(&e->color, eg);
+	} else if (id <= ENG_FX_COLOR2) {
+		struct fx_color *c = &e->color[id - ENG_FX_COLOR];
+
+		c->drive = k[0];
+		c->wow = k[1];
+		c->crush = k[2];
+		c->tone = k[3];
+		c->mix = k[8];
+		fx_color_set(c, eg);
 	} else if (id == ENG_FX_SPRING) {
 		e->spring.decay = k[0];
 		e->spring.tone = k[1];
@@ -3020,8 +3295,8 @@ static void fx_run(struct eng *e, int id, float *l, float *r)
 	}
 	if (id <= ENG_FX_FM) {
 		fx_filter_run(&e->filt[id], l, r, ENG_BLOCK);
-	} else if (id == ENG_FX_COLOR) {
-		fx_color_run(&e->color, l, r, ENG_BLOCK);
+	} else if (id <= ENG_FX_COLOR2) {
+		fx_color_run(&e->color[id - ENG_FX_COLOR], l, r, ENG_BLOCK);
 	} else if (id == ENG_FX_SPRING) {
 		fx_spring_run(&e->spring, l, r, ENG_BLOCK);
 	} else if (id == ENG_FX_WAH) {
@@ -3043,13 +3318,50 @@ static void fx_run(struct eng *e, int id, float *l, float *r)
 	}
 }
 
-/* Before a block: macros, engage fades, the DSP settings; which slots render apart. */
+/* The split path runs: a split cost charged, a blend off 1 (or gliding back) or a fade. */
+static bool split_on(const struct eng_slot *s)
+{
+	return s->sc || s->fade || s->fg0 < 1.0f || s->blend < 1.0f || s->blendv < 1.0f;
+}
+
+/* Slot n's chain this block: the fade, the clean path's alignment (the fixed latency of the
+ * engaged nodes after the split: a color's wow line center, 1 + 66 wow frames).
+ */
+static void chain_step(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+	int d = 0;
+
+	if (s->fade) {
+		int f = s->fade;
+
+		if (f == FADE && s->nxtv) {
+			chain_apply(e, n);
+		}
+		s->fg0 = (float)(f > FADE ? f - FADE : FADE - f) / FADE;
+		s->fg1 = (float)(f > FADE ? f - FADE - 1 : FADE + 1 - f) / FADE;
+		s->fade--;
+	}
+	for (int k = s->split; k < 4; k++) {
+		int id = s->ninst[k];
+
+		if (id >= ENG_FX_COLOR && id <= ENG_FX_COLOR2 && e->fx[id].tgt == n) {
+			d += (int)(1.5f + 66.0f * e->fx[id].k[1]);
+		}
+	}
+	s->sp.d = (uint8_t)(d < FX_ALIGN ? d : FX_ALIGN - 1);
+}
+
+/* Before a block: macros, chains, engage fades, knob glides, chance, the DSP settings; which
+ * slots render apart.
+ */
 static void fx_control(struct eng *e)
 {
 	struct eng_inst *sp = &e->fx[ENG_FX_SPRING], *br = &e->fx[ENG_FX_BREP];
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		mac_step(e, n);
+		chain_step(e, n);
 	}
 	if (sp->tgt == ENG_TGT_SEND && sp->on) { /* the send bus spring idles once silent */
 		bool feed = false;
@@ -3060,6 +3372,7 @@ static void fx_control(struct eng *e)
 		e->bus_quiet = feed || e->spring.peak >= 1.0f ? 0 : (uint8_t)(e->bus_quiet + 1);
 		sp->on = e->bus_quiet < 50;
 	}
+	chance(e);
 	if (!br->on && e->brp.slot >= 0) {
 		br_end(e);
 	}
@@ -3073,16 +3386,25 @@ static void fx_control(struct eng *e)
 		}
 		if (!x->on && !x->egn) { /* faded out: bypassed */
 			x->tgt = x->by = -1;
+			x->kleft = 0;
 			continue;
 		}
 		x->egn = x->on ? (uint8_t)(x->egn < 10 ? x->egn + 1 : 10) : (uint8_t)(x->egn - 1);
+		if (x->kleft) { /* a chain reload's params, a beat long */
+			for (int i = 0; i < ENG_KNOBS; i++) {
+				x->k[i] += (x->kt[i] - x->k[i]) / (float)x->kleft;
+			}
+			x->kleft--;
+		}
 		fx_set(e, id);
 		if (x->tgt < ENG_SLOTS && !x->quiet) {
 			e->fxs |= (uint8_t)(1u << x->tgt);
 		}
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
-		if (e->slot[n].send > 0.0f || e->slot[n].sendv > 0.0f) {
+		const struct eng_slot *s = &e->slot[n];
+
+		if (s->send > 0.0f || s->sendv > 0.0f || split_on(s)) {
 			e->fxs |= (uint8_t)(1u << n);
 		}
 	}
@@ -3093,18 +3415,21 @@ static void fx_control(struct eng *e)
 	}
 }
 
-/* After the voices: each slot's effects (chain order, then the fixed order), its send tap,
- * the slot into the mix; the send bus; the master chain.
+/* After the voices: each slot's chain (nodes before the split, the split, the nodes after it
+ * on the dirty path, the blend sum; a structural fade against the slot's input), then what it
+ * holds outside the chain in the fixed order, its send tap, the slot into the mix; the send
+ * bus; the master chain.
  */
 static void fx_post(struct eng *e, float *L, float *R)
 {
 	static const uint8_t fixed[] = {ENG_FX_DUCK, ENG_FX_FM, ENG_FX_WAH, ENG_FX_COLOR,
-					ENG_FX_SPRING};
+					ENG_FX_COLOR2, ENG_FX_SPRING};
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
 		float *l = e->sl[n][0], *r = e->sl[n][1];
 		unsigned done = 1u << ENG_FX_BREP;
+		bool spl = split_on(s), fd = s->fg0 < 1.0f || s->fg1 < 1.0f;
 
 		if (!(e->fxs >> n & 1u)) {
 			continue;
@@ -3112,13 +3437,44 @@ static void fx_post(struct eng *e, float *L, float *R)
 		if (e->fx[ENG_FX_BREP].tgt == n) {
 			fx_run(e, ENG_FX_BREP, l, r);
 		}
-		for (int k = 0; k < 4 + 1 + (int)sizeof(fixed); k++) {
-			int id = k < 4 ? type_inst(n, s->ntype[k]) : k == 4 ? ENG_FX_F1 + n : fixed[k - 5];
+		if (fd) {
+			memcpy(e->cy[0], l, sizeof(e->cy[0]));
+			memcpy(e->cy[1], r, sizeof(e->cy[1]));
+		}
+		for (int k = 0; k <= 4; k++) {
+			if (k == s->split && spl) {
+				fx_split_pre(&s->sp, l, r, e->cc[0] + FX_ALIGN, e->cc[1] + FX_ALIGN, s->blendv,
+					     s->blend, ENG_BLOCK);
+			}
+			int id = k < 4 ? s->ninst[k] : -1;
 
 			if (id >= 0 && e->fx[id].tgt == n && !(done >> id & 1u)) {
 				fx_run(e, id, l, r);
 				done |= 1u << id;
 			}
+		}
+		if (spl) {
+			fx_split_post(&s->sp, l, r, e->cc[0] + FX_ALIGN, e->cc[1] + FX_ALIGN, s->blendv,
+				      s->blend, ENG_BLOCK);
+		}
+		s->blendv = s->blend;
+		for (int k = 0; k < 1 + (int)sizeof(fixed); k++) {
+			int id = k == 0 ? ENG_FX_F1 + n : fixed[k - 1];
+
+			if (e->fx[id].tgt == n && !(done >> id & 1u)) {
+				fx_run(e, id, l, r);
+				done |= 1u << id;
+			}
+		}
+		if (fd) { /* a structural change: all of it fades against the slot's input */
+			float g = s->fg0, dg = (s->fg1 - s->fg0) * (1.0f / ENG_BLOCK);
+
+			for (int i = 0; i < ENG_BLOCK; i++) {
+				g += dg;
+				l[i] = e->cy[0][i] + g * (l[i] - e->cy[0][i]);
+				r[i] = e->cy[1][i] + g * (r[i] - e->cy[1][i]);
+			}
+			s->fg0 = s->fg1 = 1.0f;
 		}
 		if (s->send > 0.0f || s->sendv > 0.0f) { /* post-fader send, ramped per block */
 			float g = s->sendv, dg = (s->send - s->sendv) * (1.0f / ENG_BLOCK);
@@ -3380,7 +3736,7 @@ void eng_cfg_default(struct eng_cfg *c)
 {
 	*c = (struct eng_cfg){.pair_blocks = ENG_MS(50), .snap_on = true, .snap_grid = ENG_G16,
 			      .late_ms = 30, .pickup_hint = true, .speed_q16 = 65536u,
-			      .capacity = 1300};
+			      .capacity = 1300, .seed = 0x2545F491u};
 }
 
 void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
@@ -3403,7 +3759,15 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 	}
 	e->brp.slot = e->brp.v = -1;
 	e->dkey = -1;
+	for (int a = 0; a < ENG_ACTS; a++) { /* consumer ids 1-4 */
+		e->rng[a] = c->seed ^ 0x9E3779B9u * (uint32_t)(a + 1);
+	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		s->rblend = s->blend = s->blendv = s->fg0 = s->fg1 = 1.0f;
+		memset(s->ninst, -1, sizeof(s->ninst));
+		fx_split_init(&s->sp);
 		e->slot[n].mtl = -1;
 		e->fpos[n] = 0xFFFFu;
 		e->slot[n].mute.v = e->slot[n].mute.tgt = 1.0f;

@@ -8,7 +8,10 @@
  * resume, 8 voices crossfading, nudge, brake and backspin, random fader traces,
  * bit-identical determinism; effects: the macro bottom zone bit-identical to dry, the role
  * default macros, the macro layer glide, admission (fits / refused + nack, dearer filter
- * modes), the CPU guard, the tape stop curve, beat repeat / stutter, role sweeps on sines.
+ * modes), the CPU guard, the tape stop curve, beat repeat / stutter, role sweeps on sines;
+ * chains: the record (shared vector), node order, no click on engage / bypass / order change,
+ * loads in order (refusals nacked and logged, no instance moved), the chain table's rows,
+ * chance rolls from the seed, a pinned determinism hash.
  * Run: apps/sp-1ll/engine/tests/run.sh
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -1442,39 +1445,62 @@ static void eight_voices(void)
 	step();
 }
 
+/* Latch id on tgt: the verdict is the cost table's (cycles + its cost <= budget); a refusal
+ * nacks and leaves the instance where it was.
+ */
+static int adm_rows;
+
+static void adm(int id, int tgt, int cost)
+{
+	int before = eng_fx_cycles(&E), tgt0 = E.fx[id].tgt;
+	bool fits = before + cost <= eng_fx_budget(&E);
+	uint32_t nk = E.nacks;
+	bool ok = eng_fx_latch(&E, id, tgt);
+
+	CHECK(ok == fits);
+	CHECK(ok ? eng_fx_cycles(&E) == before + cost : E.nacks == nk + 1 && E.fx[id].tgt == tgt0);
+	adm_rows++;
+}
+
 static void test_fx_admission(void)
 {
-	int rows = 0;
+	const uint16_t *cy = eng_cycles;
 
+	adm_rows = 0;
 	eight_voices();
 	CHECK(voices_used() == 8 && eng_fx_budget(&E) == 340);
-	/* spring on the send bus + tape + duck + DJ filters: 244 + 25 each */
-	CHECK(eng_fx_latch(&E, ENG_FX_SPRING, ENG_TGT_SEND));
-	CHECK(eng_fx_latch(&E, ENG_FX_COLOR, ENG_TGT_MASTER));
-	CHECK(eng_fx_latch(&E, ENG_FX_DUCK, ENG_TGT_MASTER));
-	CHECK(eng_fx_cycles(&E) == 244);
-	CHECK(eng_fx_latch(&E, ENG_FX_F1, 0) && eng_fx_latch(&E, ENG_FX_F2, 1));
-	CHECK(eng_fx_latch(&E, ENG_FX_F3, 2) && eng_fx_cycles(&E) == 319); /* fits */
-	uint32_t nk = E.nacks;
-
-	CHECK(!eng_fx_latch(&E, ENG_FX_F4, 3) && E.nacks == nk + 1); /* 344: refused */
-	CHECK(E.fx[ENG_FX_F4].tgt < 0);
-	rows += 2;
-	CHECK(eng_fx_latch(&E, ENG_FX_DUCK, -1));
+	adm(ENG_FX_SPRING, ENG_TGT_SEND, cy[ENG_CY_SPRING] + cy[ENG_CY_SEND]);
+	adm(ENG_FX_COLOR, ENG_TGT_MASTER, cy[ENG_CY_COLOR]);
+	adm(ENG_FX_DUCK, ENG_TGT_MASTER, cy[ENG_CY_DUCK]);
+	adm(ENG_FX_F1, 0, cy[ENG_CY_FILTER]);
+	CHECK(eng_fx_latch(&E, ENG_FX_SPRING, -1));
 	run(12); /* faded out: bypassed */
-	CHECK(E.fx[ENG_FX_DUCK].tgt < 0 && eng_fx_latch(&E, ENG_FX_F4, 3)); /* 328 */
-	/* dearer modes: 3 scoops fit (340), the 4th is refused and keeps its mode */
-	CHECK(eng_fx_knob(&E, ENG_FX_F1, 4, FX_SCOOP) && eng_fx_knob(&E, ENG_FX_F2, 4, FX_SCOOP));
-	CHECK(eng_fx_knob(&E, ENG_FX_F3, 4, FX_SCOOP) && eng_fx_cycles(&E) == 340);
-	nk = E.nacks;
-	CHECK(!eng_fx_knob(&E, ENG_FX_F4, 4, FX_SCOOP) && E.nacks == nk + 1);
-	CHECK(E.fx[ENG_FX_F4].k[4] == 0.0f);
-	rows += 2;
-	/* a busy instance never moves; the beat repeat over budget is refused */
-	CHECK(!eng_fx_latch(&E, ENG_FX_COLOR, 0));
-	CHECK(!eng_fx_latch(&E, ENG_FX_BREP, 0));
-	rows += 2;
-	/* 4 voices (700): every Phase 4 instance at once (434) */
+	CHECK(E.fx[ENG_FX_SPRING].tgt < 0);
+	adm(ENG_FX_COLOR, ENG_TGT_MASTER, cy[ENG_CY_COLOR]);
+	adm(ENG_FX_DUCK, ENG_TGT_MASTER, cy[ENG_CY_DUCK]);
+	adm(ENG_FX_F1, 0, cy[ENG_CY_FILTER]);
+	adm(ENG_FX_COLOR2, 1, cy[ENG_CY_COLOR]);
+	/* a busy instance never moves */
+	CHECK(!eng_fx_latch(&E, ENG_FX_COLOR, 0) && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER);
+	/* dearer modes: admitted like a latch, a refusal keeps the mode */
+	CHECK(eng_fx_latch(&E, ENG_FX_COLOR, -1) && eng_fx_latch(&E, ENG_FX_DUCK, -1));
+	run(12);
+	for (int n = 0; n < 4; n++) {
+		adm(ENG_FX_F1 + n, n, cy[ENG_CY_FILTER]);
+	}
+	adm(ENG_FX_DUCK, ENG_TGT_MASTER, cy[ENG_CY_DUCK]);
+	for (int n = 0; n < 4; n++) {
+		int before = eng_fx_cycles(&E);
+		bool fits = before + cy[ENG_CY_SCOOP] - cy[ENG_CY_FILTER] <= eng_fx_budget(&E);
+		uint32_t nk = E.nacks;
+
+		CHECK(eng_fx_knob(&E, ENG_FX_F1 + n, 4, FX_SCOOP) == fits);
+		CHECK(fits ? E.fx[ENG_FX_F1 + n].k[4] == FX_SCOOP / 255.0f
+			   : E.fx[ENG_FX_F1 + n].k[4] == 0.0f && E.nacks == nk + 1);
+		adm_rows++;
+	}
+	adm(ENG_FX_FM, ENG_TGT_MASTER, cy[ENG_CY_FILTER]);
+	/* 4 voices (700): filters, color, duck, beat repeat until the budget refuses */
 	setup(0, 65536);
 	play_from_start();
 	run(50);
@@ -1482,18 +1508,27 @@ static void test_fx_admission(void)
 	for (int id = 0; id < ENG_FX_N; id++) {
 		int tgt = id < ENG_FX_FM ? id : id == ENG_FX_SPRING ? ENG_TGT_SEND
 					     : id == ENG_FX_BREP ? 0 : ENG_TGT_MASTER;
+		int c = id <= ENG_FX_FM ? cy[ENG_CY_FILTER] : id <= ENG_FX_COLOR2 ? cy[ENG_CY_COLOR]
+			: id == ENG_FX_SPRING ? cy[ENG_CY_SPRING] + cy[ENG_CY_SEND]
+			: id == ENG_FX_WAH ? cy[ENG_CY_WAH] : id == ENG_FX_DUCK ? cy[ENG_CY_DUCK]
+							      : cy[ENG_CY_BREP];
 
-		CHECK(eng_fx_latch(&E, id, tgt));
+		adm(id, tgt, c);
 	}
-	CHECK(eng_fx_cycles(&E) == 10 + 8 + 5 * 25 + 70 + 140 + 45 + 16 + 20);
-	rows++;
+	CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
 	run(200);
 	CHECK(E.underruns == 0);
 	/* the CPU guard: the newest effect fades out */
+	int newest = -1;
+
+	for (int id = 0; id < ENG_FX_N; id++) {
+		newest = E.fx[id].tgt >= 0 && (newest < 0 || E.fx[id].seq > E.fx[newest].seq) ? id : newest;
+	}
 	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
 	run(12);
-	CHECK(E.cpu_fades == 1 && E.fx[ENG_FX_BREP].tgt < 0 && E.fx[ENG_FX_DUCK].tgt >= 0);
-	printf("  fx: admission, %d rows (fits / refused + nack), cpu guard\n", rows);
+	CHECK(newest >= 0 && E.cpu_fades == 1 && E.fx[newest].tgt < 0);
+	printf("  fx: admission from the cost table, %d rows (fits / refused + nack), cpu guard\n",
+	       adm_rows);
 }
 
 /* The tape stop curve: (1 - t / T)^1.8 over a beat (the default knobs). */
@@ -1663,6 +1698,500 @@ static void test_determinism_fx(void)
 	printf("  determinism (effects): %08x\n", a);
 }
 
+/* ---- chains (phase 4b) ---- */
+
+enum { T_EMPTY, T_FILTER, T_COLOR, T_GRAIN, T_SPACE, T_WAH };
+
+static int nref, ref_ev[32][2];
+
+static void p_trace(void *ctx, uint32_t blk, const struct eng_ev *ev)
+{
+	(void)ctx;
+	(void)blk;
+	if (ev->type == ENG_EV_REFUSE && nref < 32) {
+		ref_ev[nref][0] = ev->a;
+		ref_ev[nref][1] = ev->v;
+		nref++;
+	}
+}
+
+/* The test's node params: each effect's defaults (a filter resting low-passed at ~270 Hz, a
+ * color at half drive); kn[] overrides p1..p8 (-1 = keep).
+ */
+static void node_params(uint8_t *p, int t)
+{
+	static const uint8_t def[6][ENG_KNOBS] = {
+		{0},
+		{40, 0, 0, 128, 0, 133, 0, 0, 255},
+		{128, 0, 0, 255, 0, 0, 0, 0, 255},
+		{0},
+		{170, 149, 128, 64, 0, 0, 0, 0, 255},
+		{128, 128, 128, 0, 0, 0, 0, 0, 255},
+	};
+
+	memcpy(p, def[t], ENG_KNOBS);
+}
+
+/* A custom chain record: node types (node 1 first), on-at-start bits, split, crossover,
+ * blend; the test's params, grids 1/16 beat.
+ */
+static void rec_make(uint8_t *r, int t0, int t1, int t2, int t3, int on, int split, int xo,
+		     int blend)
+{
+	struct eng_chain c;
+	int t[4] = {t0, t1, t2, t3};
+
+	memset(&c, 0, sizeof(c));
+	for (int k = 0; k < 4; k++) {
+		c.type[k] = (uint8_t)t[k];
+		c.grid[k] = 1;
+		node_params(c.param[k], t[k]);
+	}
+	c.on = (uint8_t)on;
+	c.split = (uint8_t)split;
+	c.xo = (uint8_t)xo;
+	c.xf = 86; /* 150 Hz */
+	c.blend = (uint8_t)blend;
+	eng_chain_pack(&c, r);
+}
+
+/* Song i, stem n gets chain record r (NULL = all zero: the default). */
+static void song_chain(int i, int n, const uint8_t *r)
+{
+	uint8_t *h = img + (size_t)i * SLEN * 512;
+
+	if (r) {
+		memcpy(h + 200 + 48 * n, r, 48);
+	} else {
+		memset(h + 200 + 48 * n, 0, 48);
+	}
+	le32(h + 508, eng_crc32(h, 508));
+}
+
+static void songs_plain(void)
+{
+	for (int i = 0; i < NSONG; i++) {
+		for (int n = 0; n < 4; n++) {
+			song_chain(i, n, NULL);
+		}
+	}
+}
+
+/* The record packs and unpacks to the same chain; the vector is shared with the Python
+ * mirror (tools/tests/test_sprl_song.py); zero = the default chain.
+ */
+static void test_chain_record(void)
+{
+	static const char *hex = "0d56125405c810540102030405060708090b0c0d0e0f1011121315161718191a1b"
+				 "1c1d1f20212223242526270500efbe";
+	uint8_t want[48], rec[48];
+	struct eng_chain c, d;
+
+	for (int i = 0; i < 48; i++) {
+		unsigned v;
+
+		sscanf(hex + 2 * i, "%2x", &v);
+		want[i] = (uint8_t)v;
+	}
+	memset(&c, 0, sizeof(c));
+	memcpy(c.type, (uint8_t[]){T_COLOR, T_FILTER, T_SPACE, T_WAH}, 4);
+	memcpy(c.grid, (uint8_t[]){0, 1, 4, 5}, 4);
+	c.on = 0x5;
+	c.xo = 2;
+	c.split = 1;
+	c.xf = 86;
+	c.blend = 200;
+	c.capture = 5;
+	c.tag = 0xBEEF;
+	for (int k = 0; k < 4; k++) {
+		for (int i = 0; i < ENG_KNOBS; i++) {
+			c.param[k][i] = (uint8_t)(10 * k + i + 1);
+		}
+	}
+	eng_chain_pack(&c, rec);
+	CHECK(memcmp(rec, want, 48) == 0);
+	CHECK(eng_chain_parse(rec, &d) && memcmp(&c, &d, sizeof(c)) == 0);
+	memset(rec, 0, 48);
+	CHECK(!eng_chain_parse(rec, &d) && d.type[0] == T_FILTER && d.type[3] == T_SPACE &&
+	      d.blend == 255 && d.grid[2] == 1 && !d.on && !d.xo);
+	printf("  chain record: pack / parse round trip, the shared vector, zero = default\n");
+}
+
+/* Slot 1 alone on sines, a chain set by a scene override, settled; hash of the next blocks. */
+static uint32_t chain_render(const uint8_t *rec, int blocks)
+{
+	uint32_t h = 2166136261u;
+
+	setup(0, 65536);
+	faders(1023, 0, 0, 0);
+	run(300);
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_PLAY, false);
+	run(20);
+	eng_chain_set(&E, 0, rec);
+	run(100);
+	for (int b = 0; b < blocks; b++) {
+		step();
+		h = hash_out(h);
+	}
+	return h;
+}
+
+/* Filter > color and color > filter: the nodes run in chain order, and it is heard. */
+static void test_chain_order(void)
+{
+	uint8_t a[48], b[48];
+	uint32_t ha, hb, hd;
+
+	sine_mode = true;
+	make_songs();
+	rec_make(a, T_FILTER, T_COLOR, T_EMPTY, T_EMPTY, 0x3, 4, 0, 255);
+	rec_make(b, T_COLOR, T_FILTER, T_EMPTY, T_EMPTY, 0x3, 4, 0, 255);
+	ha = chain_render(a, 200);
+	CHECK(E.slot[0].ninst[0] == ENG_FX_F1 && E.slot[0].ninst[1] == ENG_FX_COLOR);
+	hb = chain_render(b, 200);
+	CHECK(E.slot[0].ninst[0] == ENG_FX_COLOR && E.slot[0].ninst[1] == ENG_FX_F1);
+	hd = chain_render((const uint8_t[48]){0}, 200); /* the default: all bypassed */
+	CHECK(ha != hb && ha != hd && hb != hd);
+	CHECK(E.fx[ENG_FX_COLOR].tgt < 0 && E.fx[ENG_FX_F1].tgt < 0);
+	printf("  chain order: filter > color != color > filter (%08x / %08x)\n", ha, hb);
+}
+
+/* The largest sample step over `blocks` blocks (left channel, slot 1's sine). */
+static int dmax_run(int blocks, int *prev)
+{
+	int dm = 0;
+
+	for (int b = 0; b < blocks; b++) {
+		step();
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			int d = abs(out[2 * i] - *prev);
+
+			*prev = out[2 * i];
+			dm = d > dm ? d : dm;
+		}
+	}
+	return dm;
+}
+
+/* Engage, bypass and an order change (scene overrides) on a sine: no step larger than the
+ * held states make themselves.
+ */
+static void test_chain_clicks(void)
+{
+	uint8_t plain[48] = {0}, on[48], swap[48], split[48];
+	const uint8_t *seq[] = {on, swap, on, split, plain};
+	const char *what[] = {"engage", "order change", "order back", "lr4 split", "bypass"};
+	int prev, worst = 0;
+
+	rec_make(on, T_FILTER, T_COLOR, T_EMPTY, T_EMPTY, 0x3, 4, 0, 255);
+	rec_make(swap, T_COLOR, T_FILTER, T_EMPTY, T_EMPTY, 0x3, 4, 0, 255);
+	rec_make(split, T_FILTER, T_COLOR, T_EMPTY, T_EMPTY, 0x3, 1, 2, 128);
+	(void)chain_render(plain, 1);
+	prev = out[2 * (ENG_BLOCK - 1)];
+	int held = dmax_run(50, &prev);
+
+	for (size_t i = 0; i < sizeof(seq) / sizeof(seq[0]); i++) {
+		eng_chain_set(&E, 0, seq[i]);
+		int move = dmax_run(40, &prev), after = dmax_run(50, &prev);
+		int lim = held > after ? held : after;
+
+		printf("  chain %-12s: step %d moving / %d held\n", what[i], move, lim);
+		CHECK(move <= lim + lim / 4 + 20);
+		worst = move - lim > worst ? move - lim : worst;
+		held = after;
+	}
+	CHECK(E.underruns == 0 && E.refusals == 0);
+}
+
+/* Chain loads in order: at the first load (slots 1-4 in order) and at a switch; a busy or
+ * over-budget node stays bypassed with a nack and a refusal event; no instance moves.
+ */
+static void test_chain_load(void)
+{
+	uint8_t c0[48], sw[48], ws[48], sp[48], col[48];
+	int rows = 0;
+
+	sine_mode = false;
+	make_songs();
+	rec_make(c0, T_COLOR, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);  /* color */
+	rec_make(sw, T_SPACE, T_WAH, T_EMPTY, T_EMPTY, 0x3, 4, 0, 255);    /* space, wah */
+	rec_make(ws, T_WAH, T_SPACE, T_EMPTY, T_EMPTY, 0x3, 4, 0, 255);    /* wah, space */
+	rec_make(sp, T_SPACE, T_FILTER, T_EMPTY, T_EMPTY, 0x3, 4, 0, 255); /* space, filter */
+	rec_make(col, T_COLOR, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
+	for (int order = 0; order < 2; order++) { /* space, wah / wah, space on slot 2 */
+		const int ids[2] = {order ? ENG_FX_WAH : ENG_FX_SPRING, order ? ENG_FX_SPRING : ENG_FX_WAH};
+		const int cost[2] = {eng_cycles[order ? ENG_CY_WAH : ENG_CY_SPRING],
+				     eng_cycles[order ? ENG_CY_SPRING : ENG_CY_WAH]};
+		int sum = eng_cycles[ENG_CY_LIMIT] + eng_cycles[ENG_CY_COLOR], want = 0, wnode = -1;
+		bool on[2];
+
+		for (int j = 0; j < 2; j++) { /* what in-order admission must give */
+			on[j] = sum + cost[j] <= 700;
+			sum += on[j] ? cost[j] : 0;
+			want += !on[j];
+			wnode = on[j] ? wnode : j;
+		}
+		songs_plain();
+		song_chain(0, 0, c0);
+		song_chain(0, 1, order ? ws : sw);
+		nref = 0;
+		setup(0, 65536);
+		E.port.trace = p_trace;
+		run(2);
+		CHECK(E.fx[ENG_FX_COLOR].tgt == 0 && E.slot[0].ninst[0] == ENG_FX_COLOR);
+		for (int j = 0; j < 2; j++) {
+			CHECK((E.fx[ids[j]].tgt == 1) == on[j]);
+		}
+		CHECK(nref == want && E.refusals == (uint32_t)want && E.nacks == (uint32_t)want);
+		CHECK(want != 1 || (ref_ev[0][0] == 1 && ref_ev[0][1] == wnode));
+		CHECK(eng_fx_cycles(&E) == sum && sum <= eng_fx_budget(&E));
+		rows++;
+	}
+	/* switches (take all, roll order 4, 3, 2, 1; 5 voices while the next one fills): slot 2
+	 * takes song 2's stem 2 (space, filter) while the spring is busy on slot 1: the space node
+	 * is refused, the spring stays; the filter fits. Then slot 1 takes a color.
+	 */
+	uint8_t spc[48];
+
+	rec_make(spc, T_SPACE, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
+	songs_plain();
+	song_chain(0, 0, spc);
+	song_chain(1, 1, sp);
+	song_chain(1, 0, col);
+	nref = 0;
+	setup(0, 65536);
+	E.port.trace = p_trace;
+	play_from_start();
+	run(20);
+	CHECK(E.fx[ENG_FX_SPRING].tgt == 0 && nref == 0);
+	uint32_t nk = E.nacks;
+
+	cue_next(1);
+	take_all(ENG_FWD);
+	for (int b = 0; b < 6000 && E.tl[E.voice[E.slot[1].va].tl].song.lba != LBA(1); b++) {
+		step();
+		CHECK(E.fx[ENG_FX_SPRING].tgt == 0); /* never moves */
+	}
+	run(20);
+	CHECK(E.fx[ENG_FX_SPRING].tgt == 0 && E.slot[1].ninst[0] < 0);
+	CHECK(E.fx[ENG_FX_F2].tgt == 1 && E.slot[1].ninst[1] == ENG_FX_F2);
+	CHECK(nref == 1 && ref_ev[0][0] == 1 && ref_ev[0][1] == 0 && E.nacks == nk + 1);
+	CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	for (int b = 0; b < 3000 && E.tl[E.voice[E.slot[0].va].tl].song.lba != LBA(1); b++) {
+		step();
+	}
+	run(20);
+	CHECK(E.slot[0].ninst[0] == ENG_FX_COLOR || E.slot[0].ninst[0] == ENG_FX_COLOR2);
+	CHECK(E.fx[E.slot[0].ninst[0]].tgt == 0 && nref == 1 && E.underruns == 0);
+	CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	rows++;
+	songs_plain();
+	printf("  chain load: in order at load (2 orders) and at a switch, refusals nacked + "
+	       "logged, no instance moved (%d cases)\n", rows);
+}
+
+/* The 2.5 chain table's rows through chain loads: every admitted sum within the budget,
+ * every refusal a nack + an event and the node bypassed; the verdicts from the cost table.
+ */
+static void chain_row(const char *name, bool eight, const uint8_t *recs[4])
+{
+	uint32_t nk;
+	int want = 0;
+
+	if (eight) {
+		eight_voices();
+	} else {
+		setup(0, 65536);
+		play_from_start();
+		run(20);
+	}
+	E.port.trace = p_trace;
+	nref = 0;
+	nk = E.nacks;
+	for (int n = 0; n < 4; n++) {
+		struct eng_chain c;
+
+		if (!recs[n]) {
+			continue;
+		}
+		eng_chain_parse(recs[n], &c);
+		want += __builtin_popcount(c.on & 0xF) + (c.xo || c.blend < 255);
+		eng_chain_set(&E, n, recs[n]);
+		run(25); /* through the fade */
+		CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	}
+	int engaged = 0;
+
+	for (int n = 0; n < 4; n++) {
+		for (int k = 0; k < 4; k++) {
+			int id = E.slot[n].ninst[k];
+
+			engaged += id >= 0 && E.fx[id].tgt == n;
+		}
+		engaged += E.slot[n].sc != 0;
+	}
+	/* granular nodes have no instance before phase 5: neither engaged nor refused */
+	int grains = 0;
+
+	for (int n = 0; n < 4; n++) {
+		struct eng_chain c;
+
+		if (recs[n]) {
+			eng_chain_parse(recs[n], &c);
+			for (int k = 0; k < 4; k++) {
+				grains += c.type[k] == T_GRAIN && (c.on >> k & 1);
+			}
+		}
+	}
+	CHECK(engaged + nref + grains == want && E.nacks - nk == (uint32_t)nref);
+	printf("  chain row %-44s %4d / %3d: %d engaged, %d refused\n", name, eng_fx_cycles(&E),
+	       eng_fx_budget(&E), engaged, nref);
+}
+
+static void test_chain_table(void)
+{
+	uint8_t heavy[48], heavy_lr4[48], filt[48], filt_col[48], fsplit[48], flr4[48], flr2[48],
+		fcs_lr2[48], g_lr4[48];
+
+	rec_make(heavy, T_FILTER, T_COLOR, T_GRAIN, T_SPACE, 0xF, 0, 0, 255);
+	rec_make(heavy_lr4, T_FILTER, T_COLOR, T_GRAIN, T_SPACE, 0xF, 1, 2, 255);
+	rec_make(filt, T_FILTER, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 0, 0, 255);
+	rec_make(filt_col, T_FILTER, T_COLOR, T_EMPTY, T_EMPTY, 0x3, 0, 0, 255);
+	rec_make(fsplit, T_FILTER, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 1, 0, 128);
+	rec_make(flr4, T_FILTER, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 1, 2, 255);
+	rec_make(flr2, T_FILTER, T_COLOR, T_EMPTY, T_SPACE, 0x1, 1, 1, 255);
+	rec_make(fcs_lr2, T_FILTER, T_COLOR, T_SPACE, T_EMPTY, 0x7, 1, 1, 255);
+	rec_make(g_lr4, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 0, 2, 255);
+	chain_row("4v: 4 x full heavy chain", false,
+		  (const uint8_t *[]){heavy, heavy, heavy, heavy});
+	chain_row("4v: heavy + lr4 on 1, filters on 2-4, color", false,
+		  (const uint8_t *[]){heavy_lr4, filt_col, filt, filt});
+	chain_row("4v: filter + blend split on all 4", false,
+		  (const uint8_t *[]){fsplit, fsplit, fsplit, fsplit});
+	chain_row("4v: filter + lr4 split on all 4", false,
+		  (const uint8_t *[]){flr4, flr4, flr4, flr4});
+	chain_row("8v: filter > color > spring + lr2, + a filter", true,
+		  (const uint8_t *[]){fcs_lr2, filt, NULL, NULL});
+	chain_row("8v: granular + lr4, + a filter", true,
+		  (const uint8_t *[]){g_lr4, filt, NULL, NULL});
+	chain_row("8v: filter + blend split on all 4 + lr4", true,
+		  (const uint8_t *[]){fsplit, fsplit, flr2, flr4});
+}
+
+/* Chance: a spring node on slot 1 with knock chance 100 % fires on every 1/16 beat; at 50 %
+ * the same seed gives the same fires and samples, another seed others; at 0 % the RNG still
+ * rolls.
+ */
+static uint32_t chance_run(uint8_t knock, uint32_t seed, uint32_t *fires, uint32_t *rng)
+{
+	struct eng_cfg c;
+	uint8_t r[48];
+	uint32_t h = 2166136261u;
+	struct eng_chain ch;
+
+	eng_cfg_default(&c);
+	c.seed = seed;
+	setup_cfg(0, &c);
+	rec_make(r, T_SPACE, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
+	eng_chain_parse(r, &ch);
+	ch.param[0][6] = knock;
+	ch.grid[0] = 1; /* 1/16 beat: 1,500 frames at 120 BPM */
+	eng_chain_pack(&ch, r);
+	play_from_start();
+	eng_chain_set(&E, 0, r);
+	run(2);
+	CHECK(E.fx[ENG_FX_SPRING].tgt == 0);
+	uint32_t f0 = E.fires;
+	int64_t m0 = E.M;
+
+	for (int b = 0; b < 1000; b++) {
+		step();
+		h = hash_out(h);
+	}
+	*fires = E.fires - f0;
+	*rng = E.rng[ENG_ACT_KNOCK];
+	CHECK(E.M - m0 == 1000 * ENG_BLOCK);
+	return h;
+}
+
+static void test_chance(void)
+{
+	uint32_t fa, fb, fc, ra, rb, rc, rz, f0;
+	uint32_t ha = chance_run(255, 7, &fa, &ra);
+	uint32_t hx = chance_run(128, 7, &fb, &rb);
+	uint32_t hy = chance_run(128, 7, &fc, &rc);
+	uint32_t hz;
+
+	CHECK(fa == 1000 * ENG_BLOCK / 1500); /* every grid step */
+	CHECK(hx == hy && fb == fc && rb == rc && fb > fa / 4 && fb < 3 * fa / 4);
+	hz = chance_run(128, 8, &fc, &rc);
+	CHECK(hz != hx && rc != rb);
+	(void)chance_run(0, 7, &f0, &rz);
+	CHECK(f0 == 0 && rz == rb); /* rolled at 0 % too: the same stream */
+	CHECK(ha != hx);
+	printf("  chance: 100 %% fires %u / %u steps, 50 %% %u, same seed same samples, rolled at 0 %%\n",
+	       fa, 1000 * ENG_BLOCK / 1500, fb);
+}
+
+/* A song with custom chains (split + LR4, color pool of 2, a spring with chance) under a
+ * scripted session: the same samples every run and at -O3. The hash is pinned: it changes
+ * only when the DSP, the chain engine or the cost table changes on purpose (then update it
+ * here and say why in the commit).
+ */
+#define CHAIN_HASH 0xf0e0f199u
+
+static uint32_t script_chain(void)
+{
+	uint8_t a[48], b[48], c[48];
+	uint32_t h = 2166136261u;
+	struct eng_chain ch;
+
+	sine_mode = false;
+	make_songs();
+	rec_make(a, T_FILTER, T_COLOR, T_EMPTY, T_SPACE, 0xB, 2, 2, 160);
+	eng_chain_parse(a, &ch);
+	ch.param[3][6] = 90;  /* knock chance */
+	ch.param[3][7] = 40;  /* crash chance */
+	ch.grid[3] = 3;       /* 1/4 beat */
+	ch.param[1][1] = 60;  /* some wow: the alignment follows it */
+	eng_chain_pack(&ch, a);
+	rec_make(b, T_COLOR, T_FILTER, T_EMPTY, T_EMPTY, 0x1, 1, 1, 200);
+	rec_make(c, T_WAH, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 0, 0, 255);
+	songs_plain();
+	song_chain(0, 0, a);
+	song_chain(0, 1, b);
+	setup(1, 65536);
+	play_from_start();
+	key(ENG_FN, true);
+	for (int i = 0; i < 3000; i++) {
+		if (i % 61 == 0) {
+			fader((i / 61) % 4, (i * 37) % 1024);
+		}
+		if (i == 1200) {
+			eng_chain_set(&E, 2, c);
+		}
+		if (i == 2000) {
+			eng_chain_set(&E, 1, a); /* order + split change through the fade */
+		}
+		step();
+		h = hash_out(h);
+	}
+	key(ENG_FN, false);
+	songs_plain();
+	return h;
+}
+
+static void test_determinism_chain(void)
+{
+	uint32_t a = script_chain(), b = script_chain();
+
+	CHECK(a == b);
+	CHECK(a == CHAIN_HASH);
+	printf("  determinism (chains): %08x\n", a);
+}
+
 static void bench(void)
 {
 	setup(0, 65536);
@@ -1718,6 +2247,13 @@ int main(void)
 	test_fx_brep();
 	test_fx_sweeps();
 	test_determinism_fx();
+	test_chain_record();
+	test_chain_order();
+	test_chain_clicks();
+	test_chain_load();
+	test_chain_table();
+	test_chance();
+	test_determinism_chain();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

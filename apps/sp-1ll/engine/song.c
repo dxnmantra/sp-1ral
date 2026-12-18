@@ -37,6 +37,53 @@ static float trim_gain(int q)
 	return g;
 }
 
+bool eng_chain_parse(const uint8_t *r, struct eng_chain *c)
+{
+	memset(c, 0, sizeof(*c));
+	if (!(r[0] & 1u)) {
+		static const uint8_t def[4] = {1, 2, 3, 4}; /* filter > color > granular > space */
+
+		memcpy(c->type, def, 4);
+		memset(c->grid, 1, 4);
+		c->blend = 255;
+		return false;
+	}
+	c->xo = r[0] >> 1 & 3u;
+	c->xo = c->xo > 2 ? 0 : c->xo;
+	c->split = r[0] >> 3 & 7u;
+	c->split = c->split > 4 ? 4 : c->split;
+	c->xf = r[1];
+	for (int i = 0; i < 4; i++) {
+		c->type[i] = r[2 + i / 2] >> (4 * (i & 1)) & 15u;
+		c->type[i] = c->type[i] > 6 ? 0 : c->type[i];
+		c->grid[i] = r[6 + i / 2] >> (4 * (i & 1)) & 15u;
+		c->grid[i] = c->grid[i] > 5 ? 1 : c->grid[i];
+		memcpy(c->param[i], r + 8 + ENG_KNOBS * i, ENG_KNOBS);
+	}
+	c->on = r[4] & 15u;
+	c->blend = r[5];
+	c->capture = r[44];
+	c->tag = (uint16_t)(r[46] | r[47] << 8);
+	return true;
+}
+
+void eng_chain_pack(const struct eng_chain *c, uint8_t *r)
+{
+	memset(r, 0, 48);
+	r[0] = (uint8_t)(1u | (c->xo & 3u) << 1 | (c->split & 7u) << 3);
+	r[1] = c->xf;
+	for (int i = 0; i < 4; i++) {
+		r[2 + i / 2] |= (uint8_t)((c->type[i] & 15u) << (4 * (i & 1)));
+		r[6 + i / 2] |= (uint8_t)((c->grid[i] & 15u) << (4 * (i & 1)));
+		memcpy(r + 8 + ENG_KNOBS * i, c->param[i], ENG_KNOBS);
+	}
+	r[4] = c->on & 15u;
+	r[5] = c->blend;
+	r[44] = c->capture;
+	r[46] = (uint8_t)c->tag;
+	r[47] = (uint8_t)(c->tag >> 8);
+}
+
 int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_song *s)
 {
 	memset(s, 0, sizeof(*s));

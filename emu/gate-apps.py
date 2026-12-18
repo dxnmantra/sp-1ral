@@ -5,13 +5,15 @@
 usage: emu/gate-apps.py [PREFIX] [-c CASE ...] [-j JOBS]
   PREFIX  build dir prefix (default $WS/build/gate): uses PREFIX-launcher, PREFIX-midi,
           PREFIX-template, PREFIX-installer, PREFIX-engine, PREFIX-sp66, PREFIX-wakes,
-          PREFIX-emmcbench (sp1 builds, see emu/README.md).
+          PREFIX-emmcbench, PREFIX-sp-1ll, PREFIX-sp-1ll-rk (sp1 builds, see emu/README.md).
 The model has no eMMC: the installer answers without a card, and the engine finds no mods
 (an empty menu), so its cases cover the engine's own loop, input, WDT channel and stall path;
 emmcbench's init fails, so its cases cover the no-card loop and the kit's exit/power-off hooks.
 It has no codecs either: sp66's codec setup is skipped (forced ready) and its I2S runs on the
 Sp1I2s model, so its audio loop, fader scans and exit/power-off teardown run. Wakes runs
 unhooked: its codec setup fails on the empty bus and its audio thread streams to Sp1I2s anyway.
+sp-1ll runs unhooked too: no card, so no song; its clock, controls and exit gate still run, and
+its audio thread streams silence to Sp1I2s.
 Exit 0 = every case passed. Logs: $WS/build/emu-gate/<case>.{resc,log}.
 
 Cases (times are virtual):
@@ -29,6 +31,13 @@ Cases (times are virtual):
               audio, exits (GPREGRET2 <- 0x5A) into the launcher menu, no WDT timeout.
   p-<app>     sp66, wakes, emmcbench: Function held 2.5 s (sp66 shuts down at 1.8 s; wakes
               5 s: 3 s hold + 1.3 s animation; emmcbench 4 s: the kit's 3 s), then released. Pass: SYSTEM_OFF, no WDT timeout.
+              sp-1ll: 5 s (3 s hold + 1 s animation, stopped).
+  g-sp-1ll    exit gate: Play (starts), Track1+Track4 held 2 s while playing, released; then
+              Function + Play held 1.2 s (stops), Track1+Track4 held 2 s. Pass: no exit during
+              the first hold, exit <= 0.5 s after the second release, no WDT timeout.
+  r-sp-1ll    restart (PREFIX-sp-1ll-rk: -S sprl-volpair-test, a stand-in pair level of 2600 mV
+              on AIN1): vol+ & vol- held 2.2 s while playing, released. Pass: GPREGRET2 <- 0x00
+              within 0.5 s of the release, the launcher relaunches the app (0x5B), no WDT timeout.
 """
 import argparse
 import os
@@ -48,6 +57,7 @@ OUT = os.path.join(WS, "build/emu-gate")
 READY = 2.0  # the app runs by then (launcher pass + soft reset take ~0.3 s)
 TRACK = [0, 179, 364, 517, 655, 779, 893, 996, 1091, 1178, 1259, 1334, 1403, 1467, 1528, 1584, 1590]
 ROCKER = [0, 398, 1190]  # AIN1: none, RW, FF (sp1.dts adc_keys_transport)
+PLAY_MV, T14_MV, PAIR_MV = 1590, 1178, 2600  # AIN0 Play, AIN0 Track1+4, AIN1 stand-in pair
 DOG = 1 << 1
 VT = r"vt=(\d+\.\d+)"
 
@@ -128,8 +138,9 @@ class Scen:
 def build(case, prefix):
     kind, app = case.split("-", 1)
     lau = f"{prefix}-launcher/zephyr"
-    elf = f"{prefix}-{app}/zephyr/zephyr.elf"
-    img = os.path.join(OUT, "empty.bin") if app == "launcher" else f"{prefix}-{app}/zephyr/zephyr.bin"
+    bdir = f"{prefix}-{app}-rk" if kind == "r" else f"{prefix}-{app}"
+    elf = f"{bdir}/zephyr/zephyr.elf"
+    img = os.path.join(OUT, "empty.bin") if app == "launcher" else f"{bdir}/zephyr/zephyr.bin"
     s = Scen(seed=sum(map(ord, case)))
     s.L = [f"$ff=@{OUT}/ff.bin", f"$stub=@{OUT}/stub.bin", f"$lau=@{lau}/zephyr.elf", f"$app=@{img}",
            f"include @{REPO}/emu/sp1x.resc", "logLevel 2 pwm2", "logLevel 2 pwm3", "logLevel 2 adc",
@@ -146,8 +157,8 @@ def build(case, prefix):
     if kind == "a":
         if app != "launcher":
             s.L.append("adc StartedImmediate true")  # a reset clears it: set once the app runs
-        s.chatter(60.0, rocker=app in ("launcher", "sp66", "wakes"),
-                  fn_taps=0.05 if app in ("midi", "sp66", "wakes") else 0.0)
+        s.chatter(60.0, rocker=app in ("launcher", "sp66", "wakes", "sp-1ll"),
+                  fn_taps=0.05 if app in ("midi", "sp66", "wakes", "sp-1ll") else 0.0)
     elif kind in ("c", "cfn"):
         s.chatter(3.0, gap=(0.1, 0.2))
         s.L.append("adc DropEnd true")
@@ -168,9 +179,43 @@ def build(case, prefix):
         s.run(1.0)
         s.L.append("gpio0 OnGPIO 27 false")
         # wakes: 3 s hold + 1.3 s animation; emmcbench: the kit's 3 s power key
-        s.run({"wakes": 5.0, "emmcbench": 4.0}.get(app, 2.5))
+        s.run({"wakes": 5.0, "emmcbench": 4.0, "sp-1ll": 5.0}.get(app, 2.5))
         s.L.append("gpio0 OnGPIO 27 true")
         s.run(3.0)
+    elif kind == "g":
+        s.run(1.0)
+        s.L.append(f"adc SetMv 0 {PLAY_MV}")  # Play: start
+        s.run(0.2)
+        s.L.append("adc SetMv 0 0")
+        s.run(1.0)
+        s.L += [f"adc SetMv 0 {T14_MV}", f'echo "@gated {s.t:.3f}"']
+        s.run(2.0)
+        s.L += ["adc SetMv 0 0", f'echo "@ungated {s.t:.3f}"']
+        s.run(1.0)
+        s.L.append("gpio0 OnGPIO 27 false")  # Function, then Play: stop after 1 s
+        s.run(0.1)
+        s.L.append(f"adc SetMv 0 {PLAY_MV}")
+        s.run(1.2)
+        s.L += ["adc SetMv 0 0", "gpio0 OnGPIO 27 true"]
+        s.run(0.5)
+        s.L.append(f"adc SetMv 0 {T14_MV}")
+        s.run(2.0)
+        s.L += ["adc SetMv 0 0", f'echo "@release {s.t:.3f}"']
+        s.run(3.0)
+    elif kind == "r":
+        s.run(1.0)
+        s.L.append(f"adc SetMv 0 {PLAY_MV}")
+        s.run(0.2)
+        s.L.append("adc SetMv 0 0")
+        s.run(1.0)
+        s.L.append(f"adc SetMv 1 {PAIR_MV}")
+        s.run(2.2)
+        s.L += ["adc SetMv 1 0", f'echo "@release {s.t:.3f}"']
+        s.run(4.0)
+    if app == "sp-1ll" and kind in ("a", "d"):  # sp1ll_diag (sp-1ll main.c)
+        d = syms(elf)["sp1ll_diag"]
+        for tag, off in (("blocks", 0), ("status", 28), ("song", 32)):
+            s.L += [f'echo "@sp1ll_{tag}"', f"sysbus ReadDoubleWord {d + off:#x}"]
     if app == "sp66" and kind in ("a", "d"):  # tr66_sp1_diagnostics (sp66 main.c)
         d = syms(elf)["tr66_sp1_diagnostics"]
         for tag, off in (("stage", 16), ("status", 12), ("scans", 24), ("blocks", 28)):
@@ -236,15 +281,36 @@ def check(case, log):
             if sc < 5000 or bl < 40000:
                 fails.append(f"sp66 {sc} scans, {bl} audio blocks (want >= 5000, 40000)")
             info.append(f"sp66 {sc} scans, {bl} audio blocks")
+        if app == "sp-1ll":  # 2 ms blocks: ~500 a second; no card in the model: song -1
+            bl, st = after("@sp1ll_blocks") or 0, after("@sp1ll_status")
+            if bl < 25000 or st != 0:
+                fails.append(f"sp-1ll {bl} audio blocks, status {st} (want >= 25000, 0)")
+            info.append(f"sp-1ll {bl} audio blocks, song {after('@sp1ll_song')}")
         if app == "wakes":  # 2 ms blocks (96 frames at 48 kHz): ~500 a second
             bl = after("@i2s_blocks") or 0
             if bl < 25000:
                 fails.append(f"wakes {bl} I2S blocks (want >= 25000)")
             info.append(f"wakes {bl} I2S blocks")
-    elif kind in ("e", "p"):
+    elif kind in ("e", "p", "g", "r"):
         if wdt:
             fails.append(f"WDT timeout at {wdt}")
-        if kind == "e":
+        if kind == "g":
+            g0 = float(re.search(r"@gated (\d+\.\d+)", text).group(1))
+            g1 = float(re.search(r"@ungated (\d+\.\d+)", text).group(1))
+            ex = [float(x) for x in re.findall(r"GPREGRET2 <- 0x5A " + VT, text)]
+            if [t for t in ex if g0 <= t <= g1 + 0.5]:
+                fails.append("exit while playing (gate open)")
+        if kind == "r":
+            rel = float(re.search(r"@release (\d+\.\d+)", text).group(1))
+            rs = [float(x) for x in re.findall(r"GPREGRET2 <- 0x00 " + VT, text)]
+            rs = [t for t in rs if t > rel - 0.1]
+            if not rs or rs[0] - rel > 0.5:
+                fails.append(f"no restart (GPREGRET2 <- 0x00) within 0.5 s of the release: {rs[:3]}")
+            elif not [t for t in launches if t > rs[0]]:
+                fails.append("launcher did not relaunch the app after the restart")
+            else:
+                info.append(f"restart {rs[0] - rel:.3f} s after release, relaunched")
+        elif kind in ("e", "g"):
             rel = float(re.search(r"@release (\d+\.\d+)", text).group(1))
             ex = [float(x) for x in re.findall(r"GPREGRET2 <- 0x5A " + VT, text)]
             if not ex:
@@ -317,14 +383,17 @@ def main():
                          "a-wakes a-emmcbench c-midi c-template c-engine c-sp66 c-wakes "
                          "c-emmcbench cfn-midi cfn-template cfn-sp66 cfn-wakes cfn-emmcbench "
                          "d-midi d-sp66 d-wakes d-emmcbench e-sp66 e-wakes e-emmcbench p-sp66 "
-                         "p-wakes p-emmcbench")
+                         "p-wakes p-emmcbench a-sp-1ll c-sp-1ll cfn-sp-1ll d-sp-1ll e-sp-1ll "
+                         "p-sp-1ll g-sp-1ll r-sp-1ll")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
     cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "a-sp66",
                        "a-wakes", "a-emmcbench", "c-midi", "c-template", "c-engine", "c-sp66",
                        "c-wakes", "c-emmcbench", "cfn-midi", "cfn-template", "cfn-sp66",
                        "cfn-wakes", "cfn-emmcbench", "d-midi", "d-sp66", "d-wakes", "d-emmcbench",
-                       "e-sp66", "e-wakes", "e-emmcbench", "p-sp66", "p-wakes", "p-emmcbench"]
+                       "e-sp66", "e-wakes", "e-emmcbench", "p-sp66", "p-wakes", "p-emmcbench",
+                       "a-sp-1ll", "c-sp-1ll", "cfn-sp-1ll", "d-sp-1ll", "e-sp-1ll", "p-sp-1ll",
+                       "g-sp-1ll", "r-sp-1ll"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

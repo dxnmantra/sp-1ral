@@ -91,9 +91,10 @@ def key_name(k: int) -> str:
 # --- song header ---------------------------------------------------------------------------
 def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_conf=0,
                 tflags=0, cue=(0, 0, 0, 0), title="", artist="", roll=ROLL_DEFAULT,
-                chord=None, chain=None, macro=None, orig_bpm=0) -> bytes:
+                chord=None, chain=None, macro=None, orig_bpm=0, notes=(0, 0, 0)) -> bytes:
     """512-byte header. bpm/orig_bpm in BPM (float, stored Q16.16); stems = up to 4 dicts
-    (start, len, role, trim, name), blocks from the song start."""
+    (start, len, role, trim, name), blocks from the song start; notes = the note track
+    (start, len, bits)."""
     h = bytearray(BLOCK)
     _HEAD.pack_into(h, 0, SONG_MAGIC, SONG_VERSION, CODEC_IMA4, RATE, frames,
                     round(bpm * 65536), downbeat, beats_per_bar, key, key_conf, tflags, *cue)
@@ -110,9 +111,73 @@ def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_co
         h[200 + 48 * i:248 + 48 * i] = bytes(rec).ljust(48, b"\0")[:48]
     for i, rec in enumerate((macro or [])[:4]):
         h[392 + 25 * i:417 + 25 * i] = bytes(rec).ljust(25, b"\0")[:25]
+    struct.pack_into("<IHB", h, 492, *notes)
     struct.pack_into("<I", h, 500, round(orig_bpm * 65536))
     struct.pack_into("<I", h, 508, zlib.crc32(h[:508]))
     return bytes(h)
+
+
+# --- chord sound and note track (CONTRACTS §12.2) ------------------------------------------
+CHORD_TYPES = ("pad", "pluck", "slice", "harmonizer", "arpeggio", "sample", "sample-streamed")
+NOTES_MAGIC = b"SP1LNTK1"
+NOTES_NONE = 15
+NOTES_SEG50 = 0x10
+
+
+def note_entry(pc, conf=7) -> int:
+    """One segment's byte: pitch class 0-11 (None = no note), confidence 0-7."""
+    return NOTES_NONE if pc is None else (pc % 12) | (max(0, min(7, conf)) << 4)
+
+
+def note_track(tracks, cents=0) -> bytes:
+    """The note-track extent: tracks = per stem (up to 4) the segment bytes (note_entry) or
+    None (not analyzed); every track is padded with no-note to the longest. Returns block 0
+    (the header) + each analyzed stem's track from a block boundary."""
+    segs = max((len(t) for t in tracks if t is not None), default=0)
+    body, ext, at = bytearray(), [(0, 0)] * 4, 1
+    for i, t in enumerate(list(tracks)[:4]):
+        if t is None:
+            continue
+        b = bytes(t).ljust(segs, bytes([NOTES_NONE]))
+        n = max(1, -(-len(b) // BLOCK))
+        if any(x > 0x7F for x in b):
+            raise SongError("note entry: bit 7 must be 0")
+        body += b.ljust(n * BLOCK, bytes([NOTES_NONE]))
+        ext[i] = (at, n)
+        at += n
+    h = bytearray(BLOCK)
+    struct.pack_into("<8sIb3x", h, 0, NOTES_MAGIC, segs, cents)
+    for i, (st, n) in enumerate(ext):
+        struct.pack_into("<HH", h, 16 + 4 * i, st, n)
+    struct.pack_into("<I", h, 32, zlib.crc32(body))
+    return bytes(h) + bytes(body)
+
+
+def parse_note_track(ext: bytes) -> dict:
+    if len(ext) < BLOCK or ext[:8] != NOTES_MAGIC:
+        raise SongError("note track: bad magic")
+    segs, cents = struct.unpack_from("<Ib", ext, 8)
+    if zlib.crc32(ext[BLOCK:]) != struct.unpack_from("<I", ext, 32)[0]:
+        raise SongError("note track: crc32 mismatch")
+    tracks = []
+    for i in range(4):
+        st, n = struct.unpack_from("<HH", ext, 16 + 4 * i)
+        if st and (st + n) * BLOCK > len(ext):
+            raise SongError(f"note track: stem {i + 1} outside the extent")
+        tracks.append(ext[st * BLOCK:st * BLOCK + segs] if st else None)
+    return dict(segs=segs, cents=cents, tracks=tracks)
+
+
+def chord_field(kind="pad", params=None) -> dict:
+    """The chord sound: a type name (CHORD_TYPES) and params {index: value} (0 = default)."""
+    p = bytearray(15)
+    for k, v in (params or {}).items():
+        if not 0 <= int(k) < 15 or not 0 <= int(v) <= 255:
+            raise SongError(f"chord param {k}={v}: index 0-14, value 0-255")
+        p[int(k)] = int(v)
+    if kind not in CHORD_TYPES:
+        raise SongError(f"chord type: one of {', '.join(CHORD_TYPES)}")
+    return dict(type=CHORD_TYPES.index(kind), params=bytes(p))
 
 
 # --- chain record (stem effect chain, 48 B); a studio preset is one of these ----------------
@@ -401,11 +466,14 @@ def read_wav(path):
 
 
 def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0, key_hand=False,
-         roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None) -> bytes:
+         roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None,
+         chord=None, notes=None, notes_cents=0) -> bytes:
     """stems: interleaved stereo int16 arrays (1-4). bpm 0 = no grid. cue: the bar a cue
     starts the song at (0 = bar 1). roll: the roll order byte. chains: per stem a chain dict
-    (chain_record), a 48-byte record or None (the default chain). Returns the song image:
-    header block + stems (each padded to the longest)."""
+    (chain_record), a 48-byte record or None (the default chain). chord: chord_field().
+    notes: per stem the note-track bytes (note_entry per segment: 1/16 beat, or 50 ms without
+    a grid) or None. Returns the song image: header block + stems (each padded to the
+    longest) + the note track."""
     if not 1 <= len(stems) <= 4:
         raise SongError("want 1 to 4 stems")
     frames = max(len(s) // 2 for s in stems)
@@ -420,13 +488,18 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
                         name=(names or ROLES)[i] if names or len(stems) > 1 else "mix"))
         data += enc
         at += n
+    nt, notes_hdr = b"", (0, 0, 0)
+    if notes and any(t is not None for t in notes):
+        nt = note_track(notes, notes_cents)
+        bits = sum(1 << i for i, t in enumerate(notes[:4]) if t is not None)
+        notes_hdr = (at, len(nt) // BLOCK, bits | (0 if bpm else NOTES_SEG50))
     tflags = (T_GRID if bpm else 0) | (T_KEYHAND if key_hand else 0)
     hdr = song_header(frames, ext, bpm=bpm, downbeat=downbeat, beats_per_bar=beats_per_bar,
                       key=key, key_conf=255 if key_hand else 0, tflags=tflags, title=title,
-                      artist=artist, cue=(cue, 0, 0, 0), roll=roll,
+                      artist=artist, cue=(cue, 0, 0, 0), roll=roll, chord=chord, notes=notes_hdr,
                       chain=[chain_record(c) if isinstance(c, dict) else bytes(c or bytes(48))
                              for c in (chains or [])])
-    return hdr + bytes(data)
+    return hdr + bytes(data) + nt
 
 
 def check(song: bytes) -> dict:
@@ -518,6 +591,9 @@ def main(argv=None) -> int:
     p.add_argument("--cue", type=int, default=0, help="the bar a cue starts the song at (0 = bar 1)")
     p.add_argument("--roll", help="roll order, e.g. vocals,other,bass,drums "
                    "(default drums,bass,other,vocals)")
+    p.add_argument("--chord", default="pad", help="chord sound: " + ", ".join(CHORD_TYPES))
+    p.add_argument("--chord-param", action="append", default=[], metavar="N=V",
+                   help="chord param N (0-14) = V (0-255), CONTRACTS §12.2; repeatable")
     c = sub.add_parser("check", help="validate a .sp1l and print its header")
     c.add_argument("song")
     s = sub.add_parser("sim-put", help="write .sp1l songs into a sim dir's emmc.img + catalog "
@@ -534,7 +610,8 @@ def main(argv=None) -> int:
             song = pack([read_wav(w) for w in a.wav], title=a.title, artist=a.artist,
                         bpm=a.bpm, downbeat=a.downbeat, beats_per_bar=a.beats_per_bar,
                         key=key_byte(a.key), key_hand=bool(a.key), cue=a.cue,
-                        roll=roll_byte(a.roll) if a.roll else ROLL_DEFAULT)
+                        roll=roll_byte(a.roll) if a.roll else ROLL_DEFAULT,
+                        chord=chord_field(a.chord, dict(x.split("=", 1) for x in a.chord_param)))
             with open(a.output, "wb") as f:
                 f.write(song)
             print(f"wrote {a.output}: {len(song) // BLOCK} blocks, uid {zlib.crc32(song[:BLOCK]):08x}")
@@ -561,12 +638,18 @@ def main(argv=None) -> int:
             print(f"frames       {h['frames']} ({h['frames'] / RATE:.1f} s)")
             print(f"bpm          {h['bpm']:.3f}" + ("" if h["tflags"] & T_GRID else " (no grid)"))
             print(f"key          {key_name(h['key'])}")
+            print(f"chord        {CHORD_TYPES[h['chord']['type']] if h['chord']['type'] < len(CHORD_TYPES) else h['chord']['type']}")
+            if h["notes"][1]:
+                st, n, _ = h["notes"]
+                nt = parse_note_track(song[st * BLOCK:(st + n) * BLOCK])
+                print(f"note track   {nt['segs']} segments, stems "
+                      f"{','.join(str(i + 1) for i, t in enumerate(nt['tracks']) if t is not None)}")
             for i, st in enumerate(h["stems"]):
                 if st["len"]:
                     print(f"stem {i + 1}       {st['name']} ({ROLES[st['role']] if st['role'] < 4 else st['role']}) "
                           f"block {st['start']} +{st['len']}")
             print(f"uid          {h['uid']:08x}\nOK")
-    except (SongError, OSError, wave.Error, EOFError) as e:
+    except (SongError, OSError, wave.Error, EOFError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0

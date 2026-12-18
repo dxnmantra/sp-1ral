@@ -176,6 +176,60 @@ int main(void)
 """
 
 
+class Chords(unittest.TestCase):
+    def test_note_track(self):
+        voc = [ss.note_entry(9, 7)] * 600 + [ss.note_entry(None)] * 10
+        bass = [ss.note_entry(2, 3)] * 5
+        s = ss.pack([tone(2000), tone(2000)], bpm=120, chord=ss.chord_field("harmonizer", {6: 10}),
+                     notes=[None, bass, None, voc], notes_cents=-7)
+        h = ss.check(s)
+        st, n, bits = h["notes"]
+        self.assertEqual(st, 1 + 2 * h["stems"][0]["len"])            # after the stems
+        self.assertEqual(bits, 0b1010)                                # gridded: 1/16 segments
+        self.assertEqual((h["chord"]["type"], h["chord"]["params"][6]), (3, 10))
+        self.assertEqual(len(s), (st + n) * ss.BLOCK)
+        ext = s[st * ss.BLOCK:]
+        self.assertEqual(ext[:8], b"SP1LNTK1")
+        self.assertEqual(struct.unpack_from("<4H", ext, 16 + 4), (1, 2, 0, 0))   # bass: block 1, 2 blocks
+        self.assertEqual(struct.unpack_from("<2H", ext, 16 + 12), (3, 2))        # vocals after it
+        nt = ss.parse_note_track(ext)
+        self.assertEqual((nt["segs"], nt["cents"]), (610, -7))
+        self.assertEqual(nt["tracks"][3], bytes(voc))
+        self.assertEqual(nt["tracks"][1][:5], bytes(bass[:5]))
+        self.assertEqual(nt["tracks"][1][5:], bytes([ss.NOTES_NONE]) * 605)     # padded: no note
+        self.assertIsNone(nt["tracks"][0])
+        self.assertEqual(ss.note_entry(14, 9), 2 | 7 << 4)
+        bad = bytearray(ext)
+        bad[ss.BLOCK + 3] ^= 1
+        with self.assertRaises(ss.SongError):
+            ss.parse_note_track(bytes(bad))
+        nogrid = ss.check(ss.pack([tone(2000)], notes=[[ss.note_entry(0)]]))
+        self.assertEqual(nogrid["notes"][2], 0x11)                    # 50 ms segments
+        with self.assertRaises(ss.SongError):
+            ss.chord_field("organ")
+        with self.assertRaises(ss.SongError):
+            ss.chord_field("pad", {15: 1})
+
+    def test_c_notes_layout(self):
+        need_cc(self)
+        prog = ('#include <stdio.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdbool.h>\n'
+                '#include "sprl/song.h"\nint main(void) { printf("%zu %zu %zu %zu", '
+                'sizeof(struct sprl_notes_hdr), offsetof(struct sprl_notes_hdr, segs), '
+                'offsetof(struct sprl_notes_hdr, stem), offsetof(struct sprl_notes_hdr, crc)); '
+                'return 0; }\n')
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "t.c")
+            with open(src, "w") as f:
+                f.write(prog)
+            inc = [os.path.join(REPO, p) for p in (
+                "sdk/lib/sprl/tests/shim", "sdk/lib/sprl/debug/tests/shim", "launcher/tests/shim",
+                "sdk/include")]
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", *("-I" + i for i in inc), src,
+                            "-o", os.path.join(d, "t")], check=True)
+            out = subprocess.run([os.path.join(d, "t")], check=True, capture_output=True).stdout
+        self.assertEqual(out.decode().split(), ["512", "8", "16", "32"])
+
+
 class Chains(unittest.TestCase):
     """The chain record (a stem's chain, the form a studio preset is applied in)."""
 
@@ -294,6 +348,13 @@ class SimImage(unittest.TestCase):
             self.assertEqual(ss.main(["pack", w, "-o", o, "--title", "x", "--bpm", "120",
                                       "--key", "Am"]), 0)
             self.assertEqual(ss.main(["check", o]), 0)
+            o3 = os.path.join(d, "c.sp1l")
+            self.assertEqual(ss.main(["pack", w, "-o", o3, "--chord", "pluck", "--chord-param",
+                                      "6=12", "--chord-param", "12=2"]), 0)
+            with open(o3, "rb") as f:
+                c = ss.parse_song_header(f.read(ss.BLOCK))["chord"]
+            self.assertEqual((c["type"], c["params"][6], c["params"][12]), (1, 12, 2))
+            self.assertEqual(ss.main(["pack", w, "-o", o3, "--chord-param", "x"]), 1)
             o2 = os.path.join(d, "b.sp1l")
             self.assertEqual(ss.main(["pack", w, "-o", o2, "--bpm", "100", "--cue", "3",
                                       "--roll", "vocals,other,bass,drums"]), 0)

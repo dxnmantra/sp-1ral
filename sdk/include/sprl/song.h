@@ -187,6 +187,33 @@ struct sprl_song_hdr {
 	uint32_t reserved;
 	uint32_t crc;       /* crc32 of bytes [0, 508) */
 } __packed;
+/* chord params (sprl_song_chord.params, CONTRACTS §12.2; 0 = the default) */
+enum { SPRL_CHORD_TONE, SPRL_CHORD_ATTACK, SPRL_CHORD_RELEASE, SPRL_CHORD_DETUNE, SPRL_CHORD_LEVEL,
+       SPRL_CHORD_CENTER, SPRL_CHORD_SPACING, SPRL_CHORD_RATE, SPRL_CHORD_PATTERN,
+       SPRL_CHORD_VUP, SPRL_CHORD_VDN, SPRL_CHORD_SOURCE, SPRL_CHORD_HOLD, SPRL_CHORD_BEND,
+       SPRL_CHORD_NOTES };
+
+/* note track (CONTRACTS §12.2): the extent at notes_start; block 0 is this header, each stem's
+ * track starts on a block, one byte per segment: bits 0-3 pitch class (15 = no note), bits 4-6
+ * confidence 0-7, bit 7 = 0.
+ */
+#define SPRL_NOTES_MAGIC "SP1LNTK1"
+#define SPRL_NOTES_NONE  15u
+#define SPRL_NOTES_SEG50 0x10u /* notes_bits: 50 ms segments (no grid), else 1/16 beat */
+struct sprl_notes_hdr {
+	char magic[8];
+	uint32_t segs;     /* segments per stem track */
+	int8_t cents;      /* tuning against A440 */
+	uint8_t pad0[3];
+	struct {
+		uint16_t start; /* blocks from the extent start, 0 = not analyzed */
+		uint16_t len;   /* blocks */
+	} stem[4];
+	uint32_t crc;      /* crc32 of the extent's blocks 1 .. notes_len - 1 */
+	uint8_t pad1[476];
+} __packed;
+
+BUILD_ASSERT(sizeof(struct sprl_notes_hdr) == 512, "CONTRACTS §12.2");
 BUILD_ASSERT(sizeof(struct sprl_song_stem) == 16, "CONTRACTS §12.2");
 BUILD_ASSERT(sizeof(struct sprl_song_chord) == 32, "CONTRACTS §12.2");
 BUILD_ASSERT(sizeof(struct sprl_song_hdr) == 512, "CONTRACTS §12.2");

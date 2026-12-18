@@ -875,6 +875,36 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 A reader accepts a header when magic, version, codec, rate and crc pass and every stem with
 len > 0 lies inside the entry's len (`sprl_song_hdr_ok`). Fields a host does not set are 0.
 
+**Chord sound** (offset 120). Type: 0 pad, 1 pluck, 2 slice, 3 stem harmonizer, 4 stem
+arpeggio, 5 sample (RAM), 6 sample (streamed). Params, each 0 = the default:
+
+| Param | Meaning |
+|---|---|
+| 0 | tone: brightness (pad filter / pluck excitation), 0 = 128 |
+| 1 | attack, x 4 ms (0 = pad 32 ms, others 4 ms) |
+| 2 | release, x 8 ms (0 = pad 400, pluck 320, stem 160 ms) |
+| 3 | pad: detune / 8 cents (0 = 8); pluck: decay x 16 ms (0 = 2 s) |
+| 4 | level / 255 (0 = 180) |
+| 5 | voicing center, MIDI note (0 = 60) |
+| 6 | strum spacing, ms (0 = 15) |
+| 7 | arp rate bits 0-3 (0 1/16; 1-8 = 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/16, 1/32), bit 4 triplet |
+| 8 | arp pattern bits 0-1 (up, down, up-down, random), bits 2-3 octaves - 1 |
+| 9 | vol+ pick: 0 sus4, 1 sus2, 2 add9, 3 6th, 4 power |
+| 10 | vol- pick: 0 flip major / minor, 1 dim, 2 power |
+| 11 | stem source role + 1 (0 = vocals) |
+| 12 | rocker hold: 0 the set's default, 1 chords, 2 arpeggiator |
+| 13 | bend range, semitones (0 = 2) |
+| 14 | note use: bits 0-2 confidence threshold (0 = 4), bit 3 off (parallel intervals) |
+
+**Note track** (`notes start` blocks from the song start, `notes len` blocks; `notes bits`
+bits 0-3 = the stems analyzed, bit 4 = 50 ms segments, else 1/16 beat on the song's grid).
+Block 0 (`sprl_notes_hdr`): char magic[8] = `SP1LNTK1`, u32 segments per stem, i8 tuning cents,
+3 × 0, 4 × {u16 start, u16 len} (blocks from the extent start, 0 = not analyzed), u32 crc32 of
+blocks 1 .. len - 1, zero to 512. Each stem's track starts on a block, one byte per segment:
+bits 0-3 pitch class 0-11 (15 = no note), bits 4-6 confidence 0-7, bit 7 = 0. Segment k of a
+gridded song covers song frames from downbeat + (k - ceil(downbeat / L)) × L, L = 1/16 beat;
+of a song without a grid, k × 2400. Readers ignore a track whose header does not check out.
+
 **Chain record** (`chain[i]`, stem i's effect chain, 48 B; all zero = the default chain:
 filter, color, granular, space with their default params):
 

@@ -17,6 +17,7 @@ WS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 BUILD = os.environ.get("SPRL_SIM_BUILD", os.path.join(WS, "build", "sim"))
 TEMPLATE = BUILD + "-template/zephyr/zephyr.exe"
 TESTAPP = BUILD + "-test/zephyr/zephyr.exe"
+TESTAPP_RK = BUILD + "-test-rk/zephyr/zephyr.exe"   # + restart gesture, 30 s dead-man
 TICK = 10  # ms, CONFIG_SYS_CLOCK_TICKS_PER_SEC=100 on native_sim
 
 KEYS = {"track_1": 2, "track_2": 3, "track_3": 4, "track_4": 5, "play": 207,
@@ -162,6 +163,58 @@ class SimTest(unittest.TestCase):
         self.assertEqual(s.exit_code(), EXIT_WDT)
         t = self.exit_t(s)
         self.assertTrue(1000 + 8000 + 4500 <= t <= 1000 + 8500 + 5000 + TICK, t)
+
+    def test_exit_gate(self):
+        """sprl_exit_enable(false): Track1+Track4 held 60 s never exits (no ack either)."""
+        s = self.sim(TESTAPP, ["-testargs", "gate"],
+                     script=[{"at": 1000, "key": "track_1", "down": True},
+                             {"at": 1000, "key": "track_4", "down": True},
+                             {"at": 61000, "key": "track_1", "down": False},
+                             {"at": 61000, "key": "track_4", "down": False}])
+        self.assertIsNone(s.wait(lambda e: "exit" in e, 65000))
+        self.assertFalse([e for e in s.events if e.get("led") and e["pulse"] > 0])
+
+    def pair(self, at, hold):
+        return [{"at": at, "key": "vol_up", "down": True}, {"at": at, "key": "vol_down", "down": True},
+                {"at": at + hold, "key": "vol_up", "down": False},
+                {"at": at + hold, "key": "vol_down", "down": False}]
+
+    def test_restart(self):
+        """vol+ & vol- 2 s (restart build, stand-in pair level): countdown blink, then a soft
+        reset (exit 10) at the release with GPREGRET2 0 and the RAM block cleared, so the
+        launcher boots the app again (launcher host test, step 6). Also with the exit gated."""
+        seed = bytes(i % 255 + 1 for i in range(256)) + b"\x77"
+        for args in ([], ["-testargs", "gate"]):
+            s = self.sim(TESTAPP_RK, args, script=self.pair(1000, 2500), seed=seed)
+            self.assertEqual(s.exit_code(), EXIT_EXIT, args)
+            self.assertTrue(3500 <= self.exit_t(s) <= 3500 + 6 * TICK, self.exit_t(s))
+            b = handoff(s)
+            self.assertEqual((b[:64], b[256]), (bytes(64), 0), args)   # block cleared, no request
+            on = [e["t"] for e in s.events if e.get("led") == "play_1" and e["pulse"] > 0]
+            self.assertTrue(on and 1500 <= on[0] <= 1500 + 6 * TICK, on[:3])
+
+    def test_restart_short(self):
+        """vol+ & vol- 1.9 s, or one key released mid-hold: nothing."""
+        script = self.pair(1000, 1900) + [{"at": 5000, "key": "vol_up", "down": True},
+                                          {"at": 5000, "key": "vol_down", "down": True},
+                                          {"at": 6000, "key": "vol_down", "down": False},
+                                          {"at": 9000, "key": "vol_up", "down": False}]
+        s = self.sim(TESTAPP_RK, script=script)
+        self.assertIsNone(s.wait(lambda e: "exit" in e, 15000))
+
+    def test_restart_deadman(self):
+        """30 s dead-man build, exit gated, end thread stuck: the pair can't restart (nothing
+        happens), Function held 29 s = nothing, held for good = WDT exit 30 s + ~5 s later."""
+        s = self.sim(TESTAPP_RK, ["-testargs", "noend", "gate"],
+                     script=self.pair(1000, 2500) + [{"at": 5000, "key": "fn", "down": True},
+                                                     {"at": 34000, "key": "fn", "down": False}])
+        self.assertIsNone(s.wait(lambda e: "exit" in e, 45000))
+        s = self.sim(TESTAPP_RK, ["-testargs", "noend", "gate"],
+                     script=[{"at": 1000, "key": "fn", "down": True}])
+        self.assertEqual(s.exit_code(), EXIT_WDT)
+        t = self.exit_t(s)
+        self.assertEqual(kconfig(TESTAPP_RK, "CONFIG_SPRL_DEADMAN_MS"), 30000)
+        self.assertTrue(1000 + 30000 + 4500 <= t <= 1000 + 30500 + 5000 + TICK, t)
 
     def test_healthy_not_reset(self):
         """(d) A healthy app is fed for 30 s: the template (input thread, no channel) and

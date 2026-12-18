@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+name: sprl-volpair-test
+description: |
+  TEST ONLY (sim and emulator). Adds a stand-in vol+ & vol- level (2600 mV) under both
+  volume keys of adc_keys_transport, so the kit's restart gesture (CONFIG_SPRL_RESTART_KEY)
+  decodes. The real pair level is not measured on hardware yet: never use this snippet for
+  a build that runs on an SP-1.
+append:
+  EXTRA_DTC_OVERLAY_FILE: sprl-volpair-test.overlay

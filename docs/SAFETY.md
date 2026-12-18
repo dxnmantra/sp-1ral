@@ -14,9 +14,11 @@ Every firmware and tool in this repo follows these. Breaking one can brick a uni
   turns any hang into a device that only a battery disconnect resets. SDK apps get this from
   the safety kit (`sdk/README.md`); don't add your own feed around it.
 - Keep an ISR-level way out: in SDK apps, holding Function until the device restarts (up to
-  ~13 s) restarts the app, even a frozen one, into the launcher (the kit stops feeding at 8 s
-  held; the WDT resets within ~5 s; the launcher opens its safe menu on a WDT reset). Keep
-  the button rail P1.10 driven: the kit ignores Function while it is off.
+  ~13 s by default) restarts the app, even a frozen one, into the launcher (the kit stops
+  feeding after `CONFIG_SPRL_DEADMAN_MS` held, 8 s by default; the WDT resets within ~5 s; the
+  launcher opens its safe menu on a WDT reset). Only an app with the vol+ & vol- restart
+  (`CONFIG_SPRL_RESTART_KEY`) may lengthen the dead-man, and to at most 60 s. Keep the
+  button rail P1.10 driven: the kit ignores Function while it is off.
 - Don't re-initialize what the bootloader already started (LFCLK/HFCLK, PWM2/3, SAADC) unless
   it has been verified on hardware.
 - Flashing wipes the stock TE firmware for good. Say so before suggesting a flash.

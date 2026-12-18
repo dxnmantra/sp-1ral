@@ -1,0 +1,11 @@
+/* TEST ONLY: a stand-in vol+ & vol- level (snippet.yml). The singles are board sp1's.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+&adc_keys_transport {
+	volume_down {
+		press-thresholds-mv = <638 793 2600>;
+	};
+	volume_up {
+		press-thresholds-mv = <1598 1984 2600>;
+	};
+};

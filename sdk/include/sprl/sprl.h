@@ -6,6 +6,7 @@
 #ifndef SPRL_SPRL_H_
 #define SPRL_SPRL_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <zephyr/toolchain.h>
 #include <sprl/abi.h>
@@ -22,10 +23,10 @@ uint32_t sprl_reset_reason(void);
  * starts one. Only the kit's 500 ms timer ISR feeds it, and only while all of these hold:
  *  - the kit's heartbeat went round the system workqueue and the input path within 2 s
  *    (proves the key drivers, the 3 s power-off and the Track1+4 exit can still run);
- *  - every app channel is within its deadline. A kit gesture in progress (Track1+4 held
- *    or armed, Function held) overrides late channels for at most 10 s;
- *  - Function has not been held 8 s (dead-man, for good: WDT reset ~5 s later, launcher
- *    safe menu, even with every thread frozen);
+ *  - every app channel is within its deadline. A kit gesture in progress (Track1+4 or
+ *    vol+ & vol- held or armed, Function held) overrides late channels for at most 10 s;
+ *  - Function has not been held CONFIG_SPRL_DEADMAN_MS (8 s by default; dead-man, for good:
+ *    WDT reset ~5 s later, launcher safe menu, even with every thread frozen);
  *  - once exit/power-off has started: only its deadline counts (CONFIG_SPRL_HOOK_MAX_MS).
  * A blocked system workqueue or a spinning cooperative thread therefore resets in ~7 s.
  */
@@ -44,7 +45,8 @@ void sprl_wdt_channel_feed(int id);
 
 /* pwm_set_pulse_dt() under the kit's LED lock, so app LED writes don't race the kit's
  * exit ack and power-off. Threads only (-EWOULDBLOCK in an ISR: the PWM driver waits for
- * its own interrupt).
+ * its own interrupt). -EBUSY (LED untouched) while the kit draws: exit ack, restart blink,
+ * power-off.
  */
 struct pwm_dt_spec;
 int sprl_led_set(const struct pwm_dt_spec *led, uint32_t pulse_ns);
@@ -56,6 +58,22 @@ int sprl_led_set(const struct pwm_dt_spec *led, uint32_t pulse_ns);
  * it from a system-workqueue item, that queue stays parked while your hook runs.
  */
 FUNC_NORETURN void sprl_exit(void);
+
+/* Restart this app: as sprl_exit() (hook, end deadline, same caller rules), but GPREGRET2 =
+ * 0x00 and the RAM block cleared, so the launcher boots the app slot again (CONTRACTS §2c
+ * step 6). The kit calls it on vol+ & vol- held CONFIG_SPRL_RESTART_HOLD_MS
+ * (CONFIG_SPRL_RESTART_KEY); apps may call it too.
+ */
+FUNC_NORETURN void sprl_restart(void);
+
+/* Gate the Track1+Track4 exit gesture (CONFIG_SPRL_EXIT_GESTURE), e.g. off while an app
+ * plays, so a long 1+4 hold is music, not an exit. Off: the hold never arms; a pending hold
+ * or a lit acknowledgment is canceled. On while 1+4 are held: the hold starts now. Enabled
+ * at every boot (RAM state). Gates only that gesture: the restart gesture, the dead-man,
+ * the power key and sprl_exit() itself are untouched, and no call turns them off. An app
+ * that gates the exit must document its way back (sdk/README.md). Any thread or ISR.
+ */
+void sprl_exit_enable(bool on);
 
 /* Clean power-down (codecs, BT, LEDs, eMMC, button rail, osc) then SYSTEM_OFF.
  * Waits for the Function button to be released first; wakes on Function or USB.
@@ -91,6 +109,7 @@ void sprl_on_poweroff(void);
 /* Internal (safety.c/handoff.c): hand exit/poweroff to the end thread. */
 #define Z_SPRL_END_EXIT     1
 #define Z_SPRL_END_POWEROFF 2
+#define Z_SPRL_END_RESTART  3
 void z_sprl_end_thread(int what);
 
 #ifdef __cplusplus

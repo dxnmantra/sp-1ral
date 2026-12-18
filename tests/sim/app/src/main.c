@@ -11,6 +11,7 @@
  *   hang=T the main loop (channel 0, SPRL_WDT_APP_FEED) stops feeding at T
  *   wqblock / spin / noend: the system workqueue blocks / a cooperative thread spins /
  *         the kit's end thread is suspended (main keeps feeding)
+ *   gate  sprl_exit_enable(false) at boot: Track1+Track4 must never exit
  *   none  feeds forever; the bridge reports every decoded key (transport ladder enabled here)
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -222,6 +223,9 @@ int main(void)
 	}
 	if (arg("noend")) {
 		k_thread_suspend(sprl_end_tid);
+	}
+	if (arg("gate")) {
+		sprl_exit_enable(false);
 	}
 
 	/* Channel 0 like apps/engine: feed every 1 s; hang=T stops feeding at sim time T. */

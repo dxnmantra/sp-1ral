@@ -34,16 +34,18 @@ LOG_MODULE_REGISTER(sprl, CONFIG_SPRL_LOG_LEVEL);
 #define APP_FEED_MS          4000
 /* A kit gesture overrides late app channels for at most this long (a stuck key can't). */
 #define GESTURE_FEED_MAX_MS  10000
-/* Dead-man: Function (P0.27) held this long = stop feeding for good (audit F2). */
-#define DEADMAN_MS           8000
+/* Dead-man: Function (P0.27) held this long = stop feeding for good (audit F2). Kconfig
+ * bounds it to 8-60 s, and to 8 s unless the app has the restart gesture.
+ */
+#define DEADMAN_MS           CONFIG_SPRL_DEADMAN_MS
 /* End sequence budget past CONFIG_SPRL_HOOK_MAX_MS (driver calls, LEDs, reboot). */
 #define END_REST_MS          1000
 #define WDT_CHANNELS         4 /* [0] = the app's sprl_wdt_feed() */
 /* Track1+Track4: hold [guide: looper.html § Robustness: the looper
  * recovers on a Track 1 + Track 4 hold of about 1.2 s], then wait for
- * release, because the TE bootloader enters DFU if 1+4 are held at reset [research S2].
+ * release (at most 10 s, gesture.h), because the TE bootloader enters DFU if 1+4 are held
+ * at reset [research S2].
  */
-#define EXIT_RELEASE_MAX_MS  10000
 /* sp1-midi app/AppStateMachine.cpp kFnReleaseStableMs */
 #define FN_RELEASE_STABLE_MS 30
 /* Stuck/misread Function line: SYSTEM_OFF anyway after this. The level
@@ -291,18 +293,27 @@ static const struct pwm_dt_spec leds[] = {DT_FOREACH_CHILD(DT_PATH(leds), LED_SP
  * starve the WDT timer). Threads only.
  */
 static K_MUTEX_DEFINE(led_lock);
+/* The kit draws a gesture's LEDs (exit acknowledgment, restart countdown): app writes wait. */
+static bool kit_leds;
 
-int sprl_led_set(const struct pwm_dt_spec *led, uint32_t pulse_ns)
+static int led_write(const struct pwm_dt_spec *led, uint32_t pulse_ns, bool kit)
 {
-	int ret;
+	int ret = -EBUSY;
 
 	if (k_is_in_isr()) {
 		return -EWOULDBLOCK;
 	}
 	(void)k_mutex_lock(&led_lock, K_FOREVER);
-	ret = pwm_set_pulse_dt(led, pulse_ns);
+	if (kit || !kit_leds) {
+		ret = pwm_set_pulse_dt(led, pulse_ns);
+	}
 	k_mutex_unlock(&led_lock);
 	return ret;
+}
+
+int sprl_led_set(const struct pwm_dt_spec *led, uint32_t pulse_ns)
+{
+	return led_write(led, pulse_ns, false);
 }
 
 /* Order: ref references/05-power-and-battery.md "Power-down in custom firmware" =
@@ -330,7 +341,7 @@ FUNC_NORETURN void sprl_poweroff(void)
 
 	/* 3. LEDs off */
 	for (size_t i = 0; i < ARRAY_SIZE(leds); i++) {
-		(void)sprl_led_set(&leds[i], 0);
+		(void)led_write(&leds[i], 0, true);
 	}
 
 	/* 4. eMMC supply off (P0.14), reset asserted (P1.08) */
@@ -405,6 +416,9 @@ static void end_main(void *p1, void *p2, void *p3)
 	if (atomic_get(&end_req) == Z_SPRL_END_POWEROFF) {
 		sprl_poweroff();
 	}
+	if (atomic_get(&end_req) == Z_SPRL_END_RESTART) {
+		sprl_restart();
+	}
 	sprl_exit();
 }
 K_THREAD_DEFINE(sprl_end_tid, CONFIG_SPRL_HOOK_STACK_SIZE, end_main, NULL, NULL, NULL, END_PRIO,
@@ -435,75 +449,118 @@ void z_sprl_end_thread(int what)
 
 /* ---- buttons ---- */
 
-#if defined(CONFIG_SPRL_EXIT_GESTURE)
 /* Track keys come from adc_keys_track. The T1+T4 ladder level (1178 mV) is listed
  * under both track_1 and track_4 in sp1-midi stem_player.dts, and Zephyr's adc-keys
- * driver presses every key sharing the closest threshold (input_adc_keys.c).
- * Hold -> LEDs on (ack) -> all Track keys up -> sprl_exit(). Never reboots with 1+4
+ * driver presses every key sharing the closest threshold (input_adc_keys.c); a vol+ &
+ * vol- level listed under both volume keys works the same way.
+ * Exit: hold -> LEDs half (ack) -> all Track keys up -> sprl_exit(). Never reboots with 1+4
  * held: the TE bootloader's own scan would enter DFU. During the ack, pressing any other
  * key cancels (an instrument app's player holding 1+4 by accident keeps playing).
+ * Restart (CONFIG_SPRL_RESTART_KEY): vol+ & vol- held -> countdown -> LEDs full -> both up
+ * -> sprl_restart(). The state machine is gesture.c (host-tested); this runs it on the
+ * system workqueue and draws its LEDs.
  */
-#define EXIT_COMBO (BIT(0) | BIT(3))
-static atomic_t tracks;
-static atomic_t exit_armed;
+#if defined(CONFIG_SPRL_EXIT_GESTURE) || defined(CONFIG_SPRL_RESTART_KEY)
+#include "gesture.h"
 
-static void exit_ack(bool on)
+#ifndef CONFIG_SPRL_EXIT_HOLD_MS
+#define CONFIG_SPRL_EXIT_HOLD_MS 1200
+#endif
+#ifndef CONFIG_SPRL_RESTART_HOLD_MS
+#define CONFIG_SPRL_RESTART_HOLD_MS 0
+#endif
+
+static struct k_spinlock gs_lock;
+static struct z_sprl_gesture gs;
+static int gs_drawn = Z_GS_LED_APP;
+
+static void gesture_run(struct k_work *w);
+static K_WORK_DELAYABLE_DEFINE(gesture_work, gesture_run);
+
+static void gesture_draw(int leds_now)
 {
-	for (size_t i = 0; i < ARRAY_SIZE(leds); i++) {
-		(void)sprl_led_set(&leds[i], on ? leds[i].period / 2 : 0);
-	}
-}
-
-static void exit_cancel(const char *why)
-{
-	if (atomic_cas(&exit_armed, 1, 0)) {
-		LOG_INF("exit canceled: %s", why);
-		exit_ack(false);
-		gesture_feed(G_EXIT, false);
-	}
-}
-
-static void exit_timeout_fn(struct k_work *w)
-{
-	ARG_UNUSED(w);
-	exit_cancel("Track1+Track4 not released");
-}
-static K_WORK_DELAYABLE_DEFINE(exit_timeout, exit_timeout_fn);
-
-static void exit_hold_fn(struct k_work *w)
-{
-	ARG_UNUSED(w);
-	if (atomic_get(&tracks) == EXIT_COMBO && atomic_cas(&exit_armed, 0, 1)) {
-		LOG_INF("Track1+Track4 held -> launcher on release");
-		exit_ack(true);
-		k_work_schedule(&exit_timeout, K_MSEC(EXIT_RELEASE_MAX_MS));
-	}
-}
-static K_WORK_DELAYABLE_DEFINE(exit_hold, exit_hold_fn);
-
-static void on_track(uint16_t code, int32_t value)
-{
-	atomic_val_t t = atomic_get(&tracks);
-
-	WRITE_BIT(t, code - INPUT_KEY_1, value);
-	atomic_set(&tracks, t);
-	if (atomic_get(&exit_armed)) {
-		if (t == 0 && atomic_cas(&exit_armed, 1, 0)) {
-			(void)k_work_cancel_delayable(&exit_timeout);
-			gesture_feed(G_EXIT, false); /* sprl_exit() feeds before its hook */
-			end_request(Z_SPRL_END_EXIT);
-		}
+	if (leds_now == gs_drawn) {
 		return;
 	}
-	if (t == EXIT_COMBO) {
-		k_work_schedule(&exit_hold, K_MSEC(CONFIG_SPRL_EXIT_HOLD_MS));
-		gesture_feed(G_EXIT, true);
-	} else {
-		(void)k_work_cancel_delayable(&exit_hold);
-		gesture_feed(G_EXIT, false);
+	(void)k_mutex_lock(&led_lock, K_FOREVER);
+	kit_leds = leds_now != Z_GS_LED_APP;
+	k_mutex_unlock(&led_lock);
+	for (size_t i = 0; i < ARRAY_SIZE(leds); i++) {
+		uint32_t p = leds_now == Z_GS_LED_HALF ? leds[i].period / 2
+			     : leds_now == Z_GS_LED_FULL ? leds[i].period : 0;
+
+		(void)led_write(&leds[i], p, true);
+	}
+	if (leds_now == Z_GS_LED_HALF) {
+		LOG_INF("Track1+Track4 held -> launcher on release");
+	} else if (gs_drawn == Z_GS_LED_HALF && leds_now == Z_GS_LED_APP) {
+		LOG_INF("exit canceled");
+	}
+	gs_drawn = leds_now;
+}
+
+static void gesture_run(struct k_work *w)
+{
+	uint32_t now = k_uptime_get_32();
+	k_spinlock_key_t key = k_spin_lock(&gs_lock);
+
+	ARG_UNUSED(w);
+	z_sprl_gesture_tick(&gs, now);
+	int leds_now = z_sprl_gesture_leds(&gs, now);
+	int req = z_sprl_gesture_take(&gs);
+	bool busy = z_sprl_gesture_busy(&gs);
+	uint32_t next = z_sprl_gesture_next(&gs, now);
+
+	k_spin_unlock(&gs_lock, key);
+	if (req == Z_GS_REQ_NONE) {
+		gesture_draw(leds_now); /* an exit / restart keeps its ack lit to the reboot */
+	}
+	gesture_feed(G_EXIT, busy); /* sprl_exit() feeds before its hook */
+	if (req != Z_GS_REQ_NONE) {
+		end_request(req == Z_GS_REQ_RESTART ? Z_SPRL_END_RESTART : Z_SPRL_END_EXIT);
+	} else if (next != UINT32_MAX) {
+		k_work_reschedule(&gesture_work, K_MSEC(MAX(next, 1u)));
 	}
 }
+
+static int gesture_init(void)
+{
+	z_sprl_gesture_init(&gs, CONFIG_SPRL_EXIT_HOLD_MS,
+			    IS_ENABLED(CONFIG_SPRL_RESTART_KEY) ? CONFIG_SPRL_RESTART_HOLD_MS : 0);
+	return 0;
+}
+SYS_INIT(gesture_init, PRE_KERNEL_1, 0);
+
+static void on_gesture_key(uint16_t code, int32_t value)
+{
+	int k = code >= INPUT_KEY_1 && code <= INPUT_KEY_4 ? code - INPUT_KEY_1
+		: code == INPUT_KEY_VOLUMEUP                ? Z_GS_VOLUP
+		: code == INPUT_KEY_VOLUMEDOWN              ? Z_GS_VOLDN
+							    : Z_GS_OTHER;
+
+	if (!IS_ENABLED(CONFIG_SPRL_EXIT_GESTURE) && k <= Z_GS_T4) {
+		return;
+	}
+	k_spinlock_key_t key = k_spin_lock(&gs_lock);
+
+	z_sprl_gesture_key(&gs, k_uptime_get_32(), k, value != 0);
+	k_spin_unlock(&gs_lock, key);
+	k_work_reschedule(&gesture_work, K_NO_WAIT);
+}
 #endif
+
+void sprl_exit_enable(bool on)
+{
+#if defined(CONFIG_SPRL_EXIT_GESTURE)
+	k_spinlock_key_t key = k_spin_lock(&gs_lock);
+
+	z_sprl_gesture_exit_enable(&gs, k_uptime_get_32(), on);
+	k_spin_unlock(&gs_lock, key);
+	k_work_reschedule(&gesture_work, K_NO_WAIT);
+#else
+	ARG_UNUSED(on);
+#endif
+}
 
 static void on_input(struct input_event *evt, void *user_data)
 {
@@ -523,14 +580,9 @@ static void on_input(struct input_event *evt, void *user_data)
 		gesture_feed(G_FN, evt->value);
 	}
 #endif
-#if defined(CONFIG_SPRL_EXIT_GESTURE)
-	if (evt->value && evt->code != INPUT_KEY_1 && evt->code != INPUT_KEY_4 &&
-	    atomic_get(&exit_armed)) {
-		(void)k_work_cancel_delayable(&exit_timeout);
-		exit_cancel("another key pressed");
-	}
-	if (evt->code >= INPUT_KEY_1 && evt->code <= INPUT_KEY_4) {
-		on_track(evt->code, evt->value);
+#if defined(CONFIG_SPRL_EXIT_GESTURE) || defined(CONFIG_SPRL_RESTART_KEY)
+	if (evt->code != INPUT_KEY_POWER) {
+		on_gesture_key(evt->code, evt->value);
 	}
 #endif
 }

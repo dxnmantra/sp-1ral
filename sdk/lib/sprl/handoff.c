@@ -63,6 +63,17 @@ FUNC_NORETURN void sprl_exit(void)
 	z_sprl_hw_reboot(Z_SPRL_HW_EXIT);
 }
 
+FUNC_NORETURN void sprl_restart(void)
+{
+	z_sprl_end_thread(Z_SPRL_END_RESTART);
+	z_sprl_run_hook(sprl_on_exit);
+
+	/* No request: GPREGRET2 0 and an invalid RAM block = the launcher boots the app slot. */
+	memset((void *)z_sprl_hw_handoff(), 0, sizeof(struct sprl_handoff));
+	sprl_gpregret2_set(SPRL_GPREGRET2_NONE);
+	z_sprl_hw_reboot(Z_SPRL_HW_EXIT);
+}
+
 uint8_t sprl_gpregret2_get(void)
 {
 	return z_sprl_hw_gpregret2_get();

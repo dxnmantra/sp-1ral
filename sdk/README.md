@@ -56,21 +56,24 @@ See `apps/template/` for a full app.
     - every app channel is within its deadline. `CONFIG_SPRL_WDT_APP_FEED=y` makes
       `sprl_wdt_feed()` channel 0 (call it at least every ~4 s from boot; the launcher,
       installer and engine use it). `sprl_wdt_channel_add(name, deadline_ms)` +
-      `sprl_wdt_channel_feed(id)` add up to 3 more. While a kit gesture runs (Track1+4
-      held or armed, Function held), late channels are ignored for at most 10 s, so the
-      gesture finishes before a reset can catch Track1+4 held;
-    - Function has not been held 8 s (dead-man, below);
+      `sprl_wdt_channel_feed(id)` add up to 3 more. While a kit gesture runs (Track1+4 or
+      vol+ & vol- held or armed, Function held), late channels are ignored for at most 10 s,
+      so the gesture finishes before a reset can catch Track1+4 held;
+    - Function has not been held `CONFIG_SPRL_DEADMAN_MS` (dead-man, below);
     - once exit/power-off has started, only its deadline counts
       (`CONFIG_SPRL_HOOK_MAX_MS` + 1 s, + 5 s for power-off's Function-release wait).
 
     There is no ungated feed any more. `CONFIG_SPRL_WDT_TIMER_FEED` is deprecated and only
     kept so old `prj.conf` files build: `=n` means `CONFIG_SPRL_WDT_APP_FEED=y`.
-  - Dead-man: holding Function until the device restarts (up to ~13 s) restarts an app, even
-    a frozen one, into the launcher. The timer ISR reads Function (P0.27) from the registers,
-    and only while the button rail P1.10 is driven high (an undriven rail reads as pressed);
-    held 8 s, it stops feeding for good, the WDT resets within ~5 s, and the launcher opens
-    its safe menu on a WDT reset. On a healthy app the 3 s power-off comes first. Tell users: "no response to
-    any key: hold Function until the device restarts (up to ~13 s)".
+  - Dead-man: holding Function until the device restarts (up to `CONFIG_SPRL_DEADMAN_MS`
+    + ~5 s, ~13 s by default) restarts an app, even a frozen one, into the launcher. The
+    timer ISR reads Function (P0.27) from the registers, and only while the button rail P1.10
+    is driven high (an undriven rail reads as pressed); held `CONFIG_SPRL_DEADMAN_MS` (default
+    8000), it stops feeding for good, the WDT resets within ~5 s, and the launcher opens its
+    safe menu on a WDT reset. On a healthy app the 3 s power-off comes first. Tell users: "no
+    response to any key: hold Function until the device restarts (up to ~13 s)". Kconfig
+    keeps it at 8000 unless `CONFIG_SPRL_RESTART_KEY=y`, and at most 60000 (an app that uses
+    Function as a long shift, with the restart as its everyday way out).
   - Implies `CONFIG_REGULATOR` + `CONFIG_REGULATOR_FIXED`, so every app drives the button
     rail P1.10 (ladders, faders, Function), and `CONFIG_ARM_MPU` +
     `CONFIG_HW_STACK_PROTECTION`, so a stack overflow faults (reboot) instead of silently
@@ -87,6 +90,21 @@ See `apps/template/` for a full app.
     `CONFIG_SPRL_EXIT_HOLD_MS` (default 1200) -> all LEDs on -> `sprl_exit()` once
     every Track key is released (the TE bootloader enters DFU if 1+4 are held at reset).
     Pressing any other key while the LEDs are lit, or not releasing within 10 s: canceled.
+    `sprl_exit_enable(false)` gates it (e.g. while a transport plays), `true` opens it again
+    (a hold already in progress counts from then); open at boot.
+  - `CONFIG_SPRL_RESTART_KEY` (default n): vol+ & vol- held `CONFIG_SPRL_RESTART_HOLD_MS`
+    (default 2000): the LEDs blink at 4 Hz from 0.5 s, all on at the hold time ->
+    `sprl_restart()` once both keys are up (released earlier: nothing; other keys don't
+    cancel it). `sprl_restart()` runs `sprl_on_exit()`, clears the handoff block, writes
+    GPREGRET2 = 0 (no request) and reboots: the launcher starts the same app again. Never
+    gated. The pair level on the volume ladder must be in the board's adc-keys thresholds:
+    it is not measured yet, so `sp1.dts` has none and the restart cannot be pressed on a
+    device until it is; the test-only snippet `sprl-volpair-test` adds a stand-in level
+    (2600 mV) for the sim and the emulator. `CONFIG_SPRL_RESTART_PAIR_MS` (default 50) is
+    the app's pair window: a single vol press waits it before acting, so the pair never
+    acts as a single press.
+  - While the kit draws (exit ack, restart blink, power-off), `sprl_led_set()` returns
+    -EBUSY and leaves the LED alone.
   - `CONFIG_SPRL_EMMC` (default n): bit-bang eMMC driver, `sprl/emmc.h`. Read only.
     - `CONFIG_SPRL_EMMC_SPIM` (default n): data blocks over SPIM3 (`sprl_emmc_set_bus()`:
       bit-bang, 16 or 32 MHz; 16 MHz after init), multi-block reads as CMD23 + CMD18 and
@@ -106,6 +124,8 @@ See `apps/template/` for a full app.
       `sprl_store_save(buf, len, deadline)`. Sets the write window to that window, so the
       app can write nothing else; blank, corrupt or another app's data reads as empty.
       Host test: `sdk/lib/sprl/tests/run.sh`.
+- `sprl/sim.h`: `sprl_sim_audio(lr, frames)` appends 48 kHz stereo frames to
+  `<sim dir>/audio.wav` when the sim runs with `--sprl-audio=wav` (native_sim only).
 - `sprl_exit()` always writes 0x5A (OPEN_MENU) to GPREGRET2, the primary handoff
   channel; the RAM block is best effort. GPREGRET itself is never written.
 - `sprl_wdt_feed()`: feeds channel 0 (with `CONFIG_SPRL_WDT_APP_FEED`), not the WDT itself.

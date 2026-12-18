@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+name: sim-test-restart
+description: Test only. The kit's restart gesture on, dead-man raised to 30 s (as sp-1ll).
+append:
+  EXTRA_CONF_FILE: sim-test-restart.conf

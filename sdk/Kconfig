@@ -44,8 +44,9 @@ config SPRL_SAFETY
 	  recoverable (sprl/sprl.h), reboots on fatal errors (and tells
 	  the launcher via GPREGRET2 = FAULT), powers off on a 3 s Function
 	  press, exits to the launcher on a Track1+Track4 hold, and stops
-	  feeding when Function is held 8 s (dead-man: WDT reset to the
-	  launcher's safe menu, even with every thread stuck).
+	  feeding when Function is held SPRL_DEADMAN_MS (8 s by default;
+	  dead-man: WDT reset to the launcher's safe menu, even with every
+	  thread stuck).
 
 if SPRL_SAFETY
 
@@ -101,6 +102,52 @@ config SPRL_EXIT_HOLD_MS
 	int "Track1+Track4 hold time (ms)"
 	default 1200
 	depends on SPRL_EXIT_GESTURE
+	help
+	  An app may gate the gesture at run time with sprl_exit_enable()
+	  (e.g. off while it plays, so a long 1+4 hold is music). Then it
+	  must document its way back (sdk/README.md).
+
+config SPRL_RESTART_KEY
+	bool "vol+ & vol- hold -> sprl_restart()"
+	help
+	  Hold vol+ and vol- together for SPRL_RESTART_HOLD_MS: from 0.5 s
+	  the LEDs blink at 4 Hz, at the hold time they light full, and
+	  sprl_restart() runs once both keys are up (the launcher boots the
+	  app again). Either key up before the hold time cancels. Any app
+	  state, never gated: nothing turns it off at run time. Needs a
+	  vol+ & vol- level listed under both volume keys in the board's
+	  adc_keys_transport (not measured on hardware yet; the sim and
+	  emulator tests use a stand-in level, snippet sprl-volpair-test).
+	  Apps that take it delay every single vol action by
+	  SPRL_RESTART_PAIR_MS, so a pair never fires one.
+
+config SPRL_RESTART_HOLD_MS
+	int "vol+ & vol- hold time (ms)"
+	default 2000
+	range 1000 5000
+	depends on SPRL_RESTART_KEY
+
+config SPRL_RESTART_PAIR_MS
+	int "Pair window for single vol actions (ms)"
+	default 50
+	range 20 100
+	depends on SPRL_RESTART_KEY
+	help
+	  For the app: a single vol+ / vol- press acts only once the other
+	  key has not joined it within this window. The kit itself does not
+	  use it.
+
+config SPRL_DEADMAN_MS
+	int "Dead-man: Function hold that stops feeding the WDT (ms)"
+	range 8000 8000 if !SPRL_RESTART_KEY
+	range 8000 60000
+	default 8000
+	help
+	  Function held this long = the kit stops feeding for good and the
+	  WDT resets ~5 s later (launcher safe menu), even with every thread
+	  stuck. It cannot be turned off. Above 8 s only with
+	  SPRL_RESTART_KEY: an app that raises it must give the restart
+	  gesture as its normal way out.
 
 config SPRL_HOOK_MAX_MS
 	int "Hook share of the exit/poweroff WDT deadline (ms)"

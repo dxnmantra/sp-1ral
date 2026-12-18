@@ -14,7 +14,7 @@ read is checked to lie inside the song data region.
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.4.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.4.1 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -S sp1ll-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120

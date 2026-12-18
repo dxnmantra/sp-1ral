@@ -44,11 +44,14 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sprl_pack import SprlError, parse  # noqa: E402
 import sprl_mod  # noqa: E402
+import sprl_song  # noqa: E402
 
 USB_VID, USB_PID = 0x1209, 0x5370   # apps/installer/prj.conf (pid.codes, pidcodes#1462)
 INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT, STAT = range(1, 9)   # CONTRACTS §6 (8 = STATUS)
 MOD_LIST, MOD_WRITE, MOD_COMMIT, MOD_ERASE = range(9, 13)          # proto 3 (installer 0.4.0)
 MOD_SLOTS, MOD_HDR = sprl_mod.SLOTS, sprl_mod.HEADER_SIZE           # 15, 96
+SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ = range(13, 19)  # proto 4
+SONG_MAX, CRC_MAX, READ_MAX = 16384, 4096, 32   # bytes per SONG/CAT_WRITE, blocks per CRC/READ
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
           9: "slot is empty", 10: "no valid app tag"}
@@ -114,9 +117,21 @@ WRITE_BLOCK_S, READ_BLOCK_S, MARGIN_S = 1.5, 0.8, 5.0
 
 
 def timeout_for(cmd: int, image_size: int = 0) -> float:
-    """Device bound for one request (CONTRACTS §6) + MARGIN_S."""
+    """Device bound for one request (CONTRACTS §6) + MARGIN_S. image_size: COMMIT /
+    MOD_COMMIT image bytes; SONG_WRITE / CAT_WRITE data bytes; SONG_CRC blocks."""
     write = (1 + MAX_DATA // BLOCK) * WRITE_BLOCK_S + READ_BLOCK_S   # invalidate + read-back + 8
     commit = -(-image_size // BLOCK) * READ_BLOCK_S + WRITE_BLOCK_S + READ_BLOCK_S
+    cat_reads = 2 * (1 + READ_MAX) * READ_BLOCK_S    # both copies' headers + entries
+    song = {
+        SONG_WRITE: 2 * -(-image_size // BLOCK) * WRITE_BLOCK_S,
+        CAT_WRITE: cat_reads + -(-image_size // BLOCK) * WRITE_BLOCK_S,
+        SONG_CRC: image_size * READ_BLOCK_S,
+        REGION_READ: READ_MAX * READ_BLOCK_S,
+        SONG_INFO: cat_reads,
+        CAT_COMMIT: cat_reads + READ_MAX * READ_BLOCK_S + WRITE_BLOCK_S + READ_BLOCK_S,
+    }
+    if cmd in song:
+        return song[cmd] + MARGIN_S
     blocks = {
         WRITE: write, MOD_WRITE: write,
         ERASE: WRITE_BLOCK_S + READ_BLOCK_S, MOD_ERASE: WRITE_BLOCK_S + READ_BLOCK_S,
@@ -366,6 +381,88 @@ def mod_push(link, blob: bytes, slot: int, progress=None):
         progress(total, total)
 
 
+def need_songs(link):
+    """Song commands need proto 4 (installer 0.5.0+)."""
+    i = info(link)
+    if i["proto"] < 4:
+        raise InstallError(f"installer {i['version']} has no song region; update the installer "
+                           "(0.5.0 or later)")
+    return i
+
+
+def song_info(link):
+    """SONG_INFO (0x0D): the song region bounds and the active catalog copy."""
+    cat, start, end, seq, count, active, _, mx = struct.unpack("<IIIIHBBI", link.call(
+        SONG_INFO, timeout=timeout_for(SONG_INFO)))
+    return dict(cat_start=cat, data_start=start, data_end=end, seq=seq, count=count,
+                active=None if active == 0xFF else active, max_data=mx)
+
+
+def region_read(link, lba: int, n: int) -> bytes:
+    """REGION_READ (0x12) in chunks of 32 blocks, over [catalog, data end)."""
+    out = bytearray()
+    for o in range(0, n, READ_MAX):
+        k = min(READ_MAX, n - o)
+        out += link.call(REGION_READ, struct.pack("<IH", lba + o, k),
+                         timeout=timeout_for(REGION_READ))
+    return bytes(out)
+
+
+def song_catalog(link):
+    """(active copy or None, seq, entries) read back from the device (sprl_song.read_catalog)."""
+    cap = info(link)["capacity_blocks"]
+    return sprl_song.read_catalog(lambda lba, n: region_read(link, lba, n), cap)
+
+
+def cat_commit(link, entries, active, seq, end):
+    """New catalog: entries into the inactive copy (CAT_WRITE), then its header (CAT_COMMIT)
+    with seq + 1 (1 for the first). Interrupted before the commit = previous catalog stays."""
+    copy = sprl_song.inactive(active)
+    raw = sprl_song.cat_entries_bytes(entries)
+    raw = raw.ljust(-(-len(raw) // BLOCK) * BLOCK, b"\0")
+    for o in range(0, len(raw), SONG_MAX):
+        chunk = raw[o:o + SONG_MAX]
+        link.call(CAT_WRITE, struct.pack("<B3xI", copy, 1 + o // BLOCK) + chunk,
+                  timeout=timeout_for(CAT_WRITE, len(chunk)))
+    hdr = sprl_song.cat_header(seq + 1 if active is not None else 1, entries, end)
+    link.call(CAT_COMMIT, struct.pack("<B3x", copy) + hdr.ljust(BLOCK, b"\0"),
+              timeout=timeout_for(CAT_COMMIT))
+
+
+def song_push(link, song: bytes, progress=None) -> dict:
+    """Write a checked song into free space (SONG_WRITE, 16 KiB requests), compare SONG_CRC
+    with the local crc32, then add it to the catalog. Returns its catalog entry."""
+    sprl_song.check(song)
+    end = song_info(link)["data_end"]
+    active, seq, entries = song_catalog(link)
+    start = sprl_song.allocate(entries, len(song) // BLOCK, end)
+    for o in range(0, len(song), SONG_MAX):
+        chunk = song[o:o + SONG_MAX]
+        link.call(SONG_WRITE, struct.pack("<I", start + o // BLOCK) + chunk,
+                  timeout=timeout_for(SONG_WRITE, len(chunk)))
+        if progress:
+            progress(o + len(chunk), len(song))
+    step = 2048
+    for o in range(0, len(song) // BLOCK, step):
+        k = min(step, len(song) // BLOCK - o)
+        crc, = struct.unpack("<I", link.call(SONG_CRC, struct.pack("<II", start + o, k),
+                                             timeout=timeout_for(SONG_CRC, k)))
+        if crc != zlib.crc32(song[o * BLOCK:(o + k) * BLOCK]):
+            raise InstallError(f"song read back differs at block {start + o}; catalog unchanged")
+    e = sprl_song.entry_for(song, start)
+    cat_commit(link, entries + [e], active, seq, end)
+    return e
+
+
+def song_rm(link, index: int):
+    """Drop catalog entry `index` (its blocks become free space)."""
+    end = song_info(link)["data_end"]
+    active, seq, entries = song_catalog(link)
+    if not 0 <= index < len(entries):
+        raise InstallError(f"no song {index} (catalog has {len(entries)})")
+    cat_commit(link, entries[:index] + entries[index + 1:], active, seq, end)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help=f"serial device (default: find {USB_VID:04x}:{USB_PID:04x})")
@@ -394,6 +491,16 @@ def main(argv=None) -> int:
     mp = msub.add_parser("push", parents=[mslot], help="write a .sprlmod into a mod slot")
     mp.add_argument("mod")
     msub.add_parser("rm", parents=[mslot], help="invalidate a mod slot's header")
+    s = sub.add_parser("song", help="sp-1ll songs in the song region (installer 0.5.0+)")
+    ssub = s.add_subparsers(dest="song_cmd", required=True)
+    ssub.add_parser("info", help="song region bounds and the active catalog copy")
+    ssub.add_parser("ls", help="list the catalog")
+    sp = ssub.add_parser("push", help="write a song file (sprl_song.py pack) and catalog it")
+    sp.add_argument("song")
+    sp.add_argument("--yes-overwrite-album", action="store_true",
+                    help="first upload: overwrite the stock album area for good")
+    sr = ssub.add_parser("rm", help="remove a catalog entry")
+    sr.add_argument("--index", type=int, required=True)
     a = ap.parse_args(argv)
     if a.sim_state and not a.dry_run:
         ap.error("--sim-state needs --dry-run")
@@ -404,6 +511,10 @@ def main(argv=None) -> int:
             with open(a.mod, "rb") as f:
                 blob = f.read()
             mi = sprl_mod.check(blob)["manifest"]   # refuse a bad file before touching the device
+        if a.cmd == "song" and a.song_cmd == "push":
+            with open(a.song, "rb") as f:
+                blob = f.read()
+            sprl_song.check(blob)   # refuse a bad file before touching the device
         if a.cmd == "push":
             with open(a.sprl, "rb") as f:
                 blob = f.read()
@@ -436,6 +547,34 @@ def main(argv=None) -> int:
                       end="" if done < total else "\n", file=sys.stderr, flush=True)
             push(link, blob, a.slot, bar)
             print(f"slot {a.slot}: {h['name']} {h['version']} committed")
+        elif a.cmd == "song":
+            need_songs(link)
+            if a.song_cmd == "info":
+                for k, v in song_info(link).items():
+                    print(f"{k:16} {v}")
+            elif a.song_cmd == "ls":
+                active, seq, entries = song_catalog(link)
+                print(f"catalog copy {'-' if active is None else active}, seq {seq}, "
+                      f"{len(entries)} songs")
+                for i, e in enumerate(entries):
+                    print(f"{i:3}  {e['title'] or '-'}  {e['artist'] or '-'}  "
+                          f"{e['bpm']:.2f} bpm  {sprl_song.key_name(e['key'])}  "
+                          f"{e['duration']} s  block {e['start']} +{e['len']}")
+            elif a.song_cmd == "push":
+                if song_info(link)["active"] is None and not a.yes_overwrite_album:
+                    print("error: no song catalog on this device yet. The first upload "
+                          "overwrites the stock album area for good: the stock album will not "
+                          "play again. Pass --yes-overwrite-album to go ahead.", file=sys.stderr)
+                    return 1
+
+                def sbar(done, total):
+                    print(f"\rsong: {100 * done // total:3d}% ({done}/{total} B)",
+                          end="" if done < total else "\n", file=sys.stderr, flush=True)
+                e = song_push(link, blob, sbar)
+                print(f"song at block {e['start']} ({e['len']} blocks) committed")
+            else:
+                song_rm(link, a.index)
+                print(f"song {a.index}: removed")
         elif a.cmd == "rm":
             link.call(ERASE, struct.pack("<B3x", a.slot))
             print(f"slot {a.slot}: erased")
@@ -460,7 +599,7 @@ def main(argv=None) -> int:
             link.call(BOOT, struct.pack("<B3x", a.slot))
             print(f"slot {a.slot}: rebooting into the launcher (GPREGRET2 = "
                   f"{boot_slot_code(a.slot):#04x})")
-    except (InstallError, SprlError, sprl_mod.ModError, OSError) as e:
+    except (InstallError, SprlError, sprl_mod.ModError, sprl_song.SongError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     finally:

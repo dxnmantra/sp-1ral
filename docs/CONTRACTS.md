@@ -286,18 +286,19 @@ out, a seq-0 answer to junk, a frame failing COBS/crc32) and keep reading until 
 | 4 | n | payload | payload (only when status = 0) |
 | 4+n | 4 | crc32 (IEEE, = zlib.crc32) of bytes [0, 4+n) | same |
 
-A request is at most 4 + 8 + 4096 + 4 = 4112 bytes. A **response** can be larger: LIST is
+A request is at most 4 + 8 + 16384 + 4 = 16400 bytes (`INST_REQ_MAX`; SONG_WRITE and CAT_WRITE
+carry up to 16 KiB; before proto 4: 4 + 8 + 4096 + 4 = 4112). A **response** can be larger: LIST is
 4 + 16448 + 4 = 16456 bytes decoded (`INST_RESP_MAX`), up to 16456 + 16456/254 + 2 = 16522 bytes on
 the wire with the COBS overhead and the 0x00 (`INST_OUT_MAX`). A host must accept frames of at
 least that size; don't size the receive buffer from the request limit. STATUS is 4 + 20 + 4 = 28
-bytes decoded, MOD_LIST 4 + 1455 + 4 = 1463. An undecodable or
+bytes decoded, MOD_LIST 4 + 1455 + 4 = 1463, REGION_READ at most 4 + 16384 + 4 = 16392. An undecodable or
 oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
 **Commands** (slot = u8 0..63 followed by 3 pad bytes; mod slot = u8 0..14 followed by 3 pad bytes):
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=3; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x01 | INFO | — | u16 abi, u16 proto (=4; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
 | 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
@@ -309,8 +310,14 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 | 0x0A | MOD_WRITE | mod slot, u32 offset, data (1..4096 B) | — |
 | 0x0B | MOD_COMMIT | mod slot, 512 B = the mod slot's block 0 (96 B header + body bytes 0..415, 0xFF-padded) | — |
 | 0x0C | MOD_ERASE | mod slot | — |
+| 0x0D | SONG_INFO | — | u32 cat_start (8192), u32 data_start (16384), u32 data_end, u32 seq, u16 count, u8 active copy (0, 1; 0xFF = none), u8 0, u32 max_data (16384) = 24 B |
+| 0x0E | SONG_WRITE | u32 block, data (n × 512 B, n = 1..32) | — |
+| 0x0F | SONG_CRC | u32 block, u32 count (1..4096) | u32 crc32 (zlib) of the blocks as read back |
+| 0x10 | CAT_WRITE | u8 copy, 3 pad, u32 block offset (1..32), data (n × 512 B, offset + n ≤ 33) | — |
+| 0x11 | CAT_COMMIT | u8 copy, 3 pad, 512 B = the copy's header block (§12.1) | — |
+| 0x12 | REGION_READ | u32 block, u16 count (1..32) | count × 512 B |
 
-- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.4.0"`), copied
+- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.5.0"`), copied
   into a zeroed 16-byte field, so it is NUL-padded. A host strips trailing NULs and must also
   accept 16 characters with no NUL.
 - **WRITE**: `offset` = byte offset in the slot; multiple of 512, ≥ 512 (block 0 is COMMIT's),
@@ -367,6 +374,30 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   before 0.4.0 answers status 2 to 0x09-0x0C: a host checks INFO `proto` ≥ 3 first and says
   that mods need a newer installer. Hosts for proto 1 and 2 work unchanged: no earlier command,
   payload or status changed (INFO byte 13 was 0 and is now 15).
+- **Songs** (proto 4, installer 0.5.0+): the sp-1ll song region and its catalog (§12). All need
+  a card (status 6). An installer before 0.5.0 answers status 2 to 0x0D-0x12: a host checks
+  INFO `proto` ≥ 4 first. Earlier commands are unchanged. None of them touches the open slot.
+  - **SONG_INFO**: the region's bounds on this card and the active catalog copy (the newer one
+    whose header and entries pass, §12.1), with its seq and count (0, 0 and 0xFF without one).
+  - **SONG_WRITE**: whole blocks inside `[16384, data_end)` (else status 4); written as sent,
+    no read-back (SONG_CRC is the check). A song is never valid by its bytes alone: only a
+    committed catalog entry points at it.
+  - **SONG_CRC** and **REGION_READ**: read only, over `[8192, data_end)` (the catalog copies,
+    the reserved blocks and the song data), else status 3. A host reads the catalog with
+    REGION_READ and checks an upload with SONG_CRC.
+  - **CAT_WRITE**: entry blocks (block offset ≥ 1) into the **inactive** copy only (status 4
+    for the active one): copy 1 if copy 0 is active, else copy 0.
+  - **CAT_COMMIT**: the inactive copy again (status 4), then status 7 unless the header passes
+    (magic, version 1, count ≤ 256, data_start 16384, data_end = this card's, header crc32),
+    its seq is the active seq + 1 (any seq when no copy is active), the entries on the card
+    match its `entries_crc`, and every entry lies inside `[16384, data_end)` with len ≥ 1.
+    Only then the header block is written and read back (status 5 if it differs). **The header
+    is written last** and only into the copy nobody reads, so an interrupted upload or catalog
+    update leaves the previous catalog in force.
+  A song upload: SONG_INFO, read the active catalog (REGION_READ), pick free blocks (first fit,
+  16-block aligned), SONG_WRITE the song, SONG_CRC it against the local crc32, then CAT_WRITE
+  the new entry list and CAT_COMMIT the header with seq + 1 (`sprl_install.py song push`, the
+  studio's sp-1ll page).
 
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
 argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed or ≤ 128 MiB),
@@ -375,21 +406,25 @@ mismatch, 9 slot is empty, 10 no valid app tag (COMMIT: the body has
 no valid §3a app tag for exactly `image_size`, the launcher's install rule; header not written).
 
 **Write guard** (`inst_write_ok`, every eMMC write goes through it): a write must lie wholly
-inside **one** of exactly two windows: the library `[lib_start, lib_start + 64 MiB)` (the 64
-slots, up to the card capacity) or the mod slots `[area + 2048, lib_start)` (the 15 mod slots).
-So never the engine's state and store blocks `[area, area + 16)` (nor the rest of area MiB 0,
-which holds the app store, §11),
-never below `area + 2048`, never past the card, never across the two windows; card > 128 MiB.
-Behind it, the driver refuses any write outside the window the installer sets once at init
-(`sprl_emmc_set_write_window`) to `[area + 2048, capacity)`: the two windows are adjacent, so
-this one window is exactly their union. `apps/installer/tests` checks every block from
-`area - 4096` to past the card against an independent model, and that the driver window
-allows nothing the guard refuses except a write across `lib_start`.
+inside **one** of these windows: the library `[lib_start, lib_start + 64 MiB)` (the 64
+slots, up to the card capacity), the mod slots `[area + 2048, lib_start)` (the 15 mod slots),
+the song data `[16384, area - 8192)` or the used blocks of one catalog copy, `[8192, 8225)` or
+`[8256, 8289)` (§12). So never `[0, 8192)`, never the reserved catalog blocks, never the
+guard `[area - 8192, area)`, never the engine's state and store blocks `[area, area + 16)`
+(nor the rest of area MiB 0, which holds the app store, §11), never past the card, never
+across two windows; card > 128 MiB. Behind it, the driver refuses any write outside the two
+windows the installer sets once at init (`sprl_emmc_set_write_windows`): `[area + 2048,
+capacity)` (the adjacent library and mod slots) and `[8192, area - 8192)` (catalog, reserved
+and song data). `apps/installer/tests` checks every block of the card and past it against an
+independent model, for the guard and for the driver windows, and that the driver allows
+nothing the guard refuses outside those two windows.
 
 **eMMC writes** (`sdk/lib/sprl/emmc.c`, `CONFIG_SPRL_EMMC_WRITE`, default n): CMD24
 single block, CRC16 sent, CRC status token checked ("010"), busy + CMD13 until TRAN. After a
 failed try, CMD13 until the card has left RCV/PRG, and a retry (3 tries) only from TRAN.
-Untested on hardware.
+With `CONFIG_SPRL_EMMC_SPIM` (the installer sets it): data blocks move over SPIM3 at 16 MHz,
+multi-block requests as CMD23 + CMD18 reads and CMD25 + CMD12 writes; a failed burst goes on
+block by block, and the last try of every block is bit-banged. Every block stays CRC-checked.
 
 **Device time bounds** (worst case, wall clock; host timeouts = bound + margin,
 `sprl_install.py timeout_for`, margin 5 s):
@@ -404,6 +439,12 @@ Untested on hardware.
 | MOD_COMMIT (size = the whole `.sprlmod`, ≤ 32,768) | ⌈size/512⌉ × 0.8 + 2.3 s (≤ 53.5 s) |
 | LIST | 64 × 0.8 = 51.2 s |
 | MOD_LIST | 15 × 0.8 = 12 s |
+| SONG_INFO (both catalog copies read) | 2 × 33 × 0.8 = 52.8 s |
+| SONG_WRITE (a failed burst, then block by block) | 2 × n × 1.5 s (≤ 96 s) |
+| CAT_WRITE | 52.8 + n × 1.5 s |
+| CAT_COMMIT (copies, entries, header write + read-back) | 52.8 + 32 × 0.8 + 2.3 = 80.7 s |
+| SONG_CRC | count × 0.8 s |
+| REGION_READ | 32 × 0.8 = 25.6 s |
 | INFO, STATUS, BOOT, EXIT | ≤ 0.8 s |
 
 A healthy card is far faster; the bounds are for a card that times out every try. The
@@ -728,3 +769,95 @@ nothing else uses. It is an extension: no earlier block, command or field change
 - **Sim** (§7): on `emmc.img` like any eMMC access.
 - **Time**: a save takes one block write per 512 data bytes + 1 (`SPRL_EMMC_WRITE_BLOCK_MAX_MS`
   each at worst, §6); `sprl_store_save()` starts no block after the caller's deadline.
+
+## 12. sp-1ll song region (`sprl/song.h`)
+
+sp-1ll songs live on the eMMC below the §9 mod area, in what was the stock album area (the
+first upload overwrites it for good). `tools/sprl_song.py` is the host mirror; `sprl_song.py
+pack | check | sim-put | sim-ls`, `sprl_install.py song info | ls | push | rm`. All numbers in
+512-byte blocks, `area` = the §9 mod area start (7,569,408 on the SP-1).
+
+| Blocks | Content |
+|---|---|
+| [0, 8192) | never touched (old album start) |
+| [8192, 8256) | catalog copy 0 (blocks 0..32 used) |
+| [8256, 8320) | catalog copy 1 (blocks 0..32 used) |
+| [8320, 16384) | reserved |
+| [16384, area - 8192) | song data (`data_end` = 7,561,216 on the SP-1) |
+| [area - 8192, area) | guard, never written |
+
+A card of 128 MiB or less has no song region (`sprl_song_data_end()` = 0).
+
+### 12.1 Catalog
+
+Two copies; each is a 32-byte header in its block 0 (rest of the block 0) and up to 256
+entries of 64 bytes from its block 1 on. Little-endian.
+
+| Off | Header field |
+|---|---|
+| 0 | char magic[8] = `SP1LCAT1` |
+| 8 | u32 seq (wrapping) |
+| 12 | u16 count (≤ 256) |
+| 14 | u16 version (1) |
+| 16 | u32 data_start (16384) |
+| 20 | u32 data_end (this card's) |
+| 24 | u32 entries_crc = crc32 of the count × 64 entry bytes |
+| 28 | u32 hdr_crc = crc32 of bytes [0, 28) |
+
+| Off | Entry field |
+|---|---|
+| 0 | u32 start (absolute block) |
+| 4 | u32 len (blocks, ≥ 1; [start, start + len) inside the song data) |
+| 8 | u32 uid = crc32 of the song's header block |
+| 12 | u32 bpm, Q16.16 (0 = no grid) |
+| 16 | u8 key: tonic 0-11 (C = 0), bit 7 = minor |
+| 17 | u8 flags: 0x01 beat map, 0x02 slice, 0x04 hidden, 0x08 jam pool, 0x10 set record, 0x20 no grid, 0x40 pre-stretched |
+| 18 | u16 duration (s) |
+| 20 | char title[28] (UTF-8, NUL-padded) |
+| 48 | char artist[16] |
+
+A copy is **valid** when its header passes (magic, version, count, data_start, data_end =
+this card's, hdr_crc) and its entries match entries_crc. The **active** copy is the valid one
+with the newer seq (`(int32_t)(a - b) > 0`); none valid = no catalog. A writer puts the new
+entries into the other copy first and its header (seq + 1) last, so a torn update leaves the
+old catalog in force. Free space = the song data minus every entry's extent; hosts allocate
+first fit at 16-block-aligned starts.
+
+### 12.2 Song
+
+A song is a header block followed by its stems, each a run of ADPCM blocks (stem i starts at
+`stem[i].start` blocks from the song start, the first at 1; all stems padded to the longest).
+
+| Off | Header field (512 B) |
+|---|---|
+| 0 | char magic[8] = `SP1LSNG1` |
+| 8 | u16 version (1), u16 codec (0 = IMA-ADPCM 4-bit stereo) |
+| 12 | u32 rate (48000) |
+| 16 | u32 frames |
+| 20 | u32 bpm, Q16.16 |
+| 24 | u32 downbeat (frame of the first downbeat) |
+| 28 | u8 beats per bar, u8 key (as 12.1), u8 key confidence (255 = set by hand), u8 tempo flags: 0x01 grid, 0x02 manual bpm (tempo match off), 0x04 bpm set by hand, 0x08 key set by hand, 0x10 pre-stretched |
+| 32 | u32 cue[4] (bars) |
+| 48 | 4 × stem {u32 start, u32 len, u8 role (0 drums, 1 bass, 2 other, 3 vocals), i8 trim (0.25 dB), char name[6]} |
+| 112 | u32 beat map start (blocks from the song start), u32 beat map count |
+| 120 | chord sound {u8 type, u8 params[15], u32 slice start, u32 slice len, u8 root, i8 cents, u24 loop start, u24 loop end} |
+| 152 | char title[28], char artist[16] |
+| 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals), 3 × 0 |
+| 200 | u8 chain[4][48] |
+| 392 | u8 macro[4][25] |
+| 492 | u32 notes start, u16 notes len, u8 notes bits, u8 0 |
+| 500 | u32 orig_bpm, Q16.16 (pre-stretched songs) |
+| 504 | u32 reserved |
+| 508 | u32 crc32 of bytes [0, 508) |
+
+A reader accepts a header when magic, version, codec, rate and crc pass and every stem with
+len > 0 lies inside the entry's len (`sprl_song_hdr_ok`). Fields a host does not set are 0.
+
+### 12.3 ADPCM block
+
+512 bytes = 505 stereo frames. Bytes 0-7: per channel (left, then right) i16 predictor, u8
+step index (0-88), u8 0; that predictor is frame 0. Bytes 8 + k, k = 0..503: frame k + 1, low
+nibble left, high nibble right. Standard IMA step and index tables. The last block of a stem
+is padded with silence. Encoders may search start indices (the reference tries the carried
+index -4..+4 in steps of 2 per channel and block, `apps/sp-1ll/engine/adpcm.c`); decoders
+only follow the format. Test vectors: `apps/sp-1ll/engine/tests/vectors`.

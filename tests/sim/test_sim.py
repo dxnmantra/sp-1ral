@@ -234,6 +234,33 @@ class SimTest(unittest.TestCase):
                 self.assertEqual(blk(n), bytes(512), n)
             self.assertEqual(blk(WIN_FIRST + WIN_COUNT), b"")   # past the card
 
+    def test_songs_roundtrip(self):
+        """sprl_song.py sim-put -> emmc.img -> the SDK driver on the sim reads the catalog and
+        every song back bit for bit; the installer's two write windows hold."""
+        sys.path.insert(0, os.path.join(WS, "sp-1ral", "tools"))
+        import sprl_song
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        songs = []
+        for n, frames in (("one", 3000), ("two", 505 * 70)):
+            pcm = [(i * 37 % 2000) - 1000 for i in range(2 * frames)]
+            songs.append(sprl_song.pack([pcm, pcm[::-1]], title=n, bpm=120))
+            sprl_song.sim_put(d, songs[-1])
+        s = Sim(TESTAPP, d, ["-testargs", "songs"]).start(())
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        with open(os.path.join(d, "sim.log"), errors="replace") as f:
+            log = f.read()
+        self.assertIn("catalog 1 seq 2 count 2", log)
+        for i, b in enumerate(songs):
+            self.assertIn("song %d %08x %08x" % (i, zlib.crc32(b[:512]), zlib.crc32(b)), log)
+        end = sprl_song.data_end(7733248)
+        with open(os.path.join(d, "emmc.img"), "rb") as f:
+            f.seek((end - 1) * 512)
+            self.assertEqual(f.read(1024), b"\x5a" * 512 + bytes(512))   # guard untouched
+            f.seek(8191 * 512)
+            self.assertEqual(f.read(512), bytes(512))
+
     def test_app_store(self):
         """The app store saves into its window only, and reads it back on the next start."""
         s = self.sim(TESTAPP, ["-testargs", "store=empty"])

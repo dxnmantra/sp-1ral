@@ -1,0 +1,292 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tools/sprl_song.py: the song / catalog formats (CONTRACTS §12) against sdk/include/sprl/song.h
+compiled on the host, the ADPCM vectors of apps/sp-1ll/engine, catalog rules, the sim's
+emmc.img, and song upload end to end against the installer's real C core (--dry-run).
+C parts need `cc`: skipped locally without it, FAIL when env CI is set."""
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.dirname(HERE)
+REPO = os.path.dirname(TOOLS)
+sys.path.insert(0, TOOLS)
+sys.path.insert(0, os.path.join(REPO, "apps", "sp-1ll", "engine", "tests"))
+import sprl_song as ss  # noqa: E402
+import sprl_install as si  # noqa: E402
+import gen_vectors  # noqa: E402
+
+CAP = ss.SIM_BLOCKS
+END = ss.data_end(CAP)
+
+
+def need_cc(test):
+    if shutil.which("cc"):
+        return
+    if os.environ.get("CI"):
+        raise RuntimeError("CI must compile sprl/song.h: no cc")
+    test.skipTest("no cc")
+
+
+def tone(frames, f=440.0, amp=8000):
+    import math
+    out = []
+    for i in range(frames):
+        v = int(amp * math.sin(2 * math.pi * f * i / ss.RATE))
+        out += [v, -v]
+    return out
+
+
+def song(frames=2000, **kw):
+    return ss.pack([tone(frames), tone(frames // 2, 220.0)], **kw)
+
+
+# C: reads header block + catalog header block + one entry from stdin, prints what song.h sees
+C_PROG = r"""
+#include <stdio.h>
+#include <zephyr/kernel.h>
+#include <sprl/song.h>
+extern uint32_t crc32(const uint8_t *, size_t);
+uint32_t crc32(const uint8_t *p, size_t n) {
+	uint32_t c = ~0u;
+	while (n--) { c ^= *p++; for (int k = 0; k < 8; k++) c = c >> 1 ^ (0xEDB88320u & -(c & 1)); }
+	return ~c;
+}
+int main(void) {
+	static uint8_t b[3 * 512];
+	if (fread(b, 1, sizeof(b), stdin) != sizeof(b)) return 2;
+	const struct sprl_song_hdr *h = (const void *)b;
+	const struct sprl_cat_hdr *c = (const void *)(b + 512);
+	const struct sprl_cat_entry *e = (const void *)(b + 1024);
+	printf("%d %u %u %u %u %u %u %u %u %u %.28s %.16s %u\n",
+	       sprl_song_hdr_ok(h, crc32(b, 508), 40), h->frames, h->bpm, h->downbeat, h->key,
+	       h->tflags, h->stem[1].start, h->stem[1].len, h->stem[1].role,
+	       (unsigned)h->chord.loop_end[0] | h->chord.loop_end[1] << 8 | h->chord.loop_end[2] << 16,
+	       h->title, h->artist, h->roll);
+	printf("%d %u %u %u\n", sprl_cat_hdr_ok(c, crc32(b + 512, 28), %END%), c->seq, c->count,
+	       c->entries_crc);
+	printf("%d %u %u %u %u %u %u %.28s\n", sprl_cat_entry_ok(e, %END%), e->start, e->len,
+	       e->uid, e->bpm, e->key, e->duration, e->title);
+	printf("%u\n", sprl_song_data_end(%CAP%u));
+	return 0;
+}
+"""
+
+
+class Formats(unittest.TestCase):
+    def test_header_roundtrip(self):
+        s = song(title="tïtle", artist="me", bpm=123.5, downbeat=77, key=ss.key_byte("F#m"),
+                 key_hand=True)
+        h = ss.check(s)
+        self.assertEqual((h["frames"], h["bpm"], h["downbeat"], h["key"], h["key_conf"]),
+                         (2000, 123.5, 77, 6 | 0x80, 255))
+        self.assertEqual(h["title"], "tïtle")
+        self.assertEqual([x["role"] for x in h["stems"][:2]], [0, 1])
+        self.assertEqual(h["stems"][0]["start"], 1)
+        self.assertEqual(h["stems"][1]["start"], 1 + h["stems"][0]["len"])
+        self.assertEqual(h["stems"][0]["len"], h["stems"][1]["len"])   # padded to the longest
+        self.assertTrue(h["tflags"] & ss.T_GRID and h["tflags"] & ss.T_KEYHAND)
+        self.assertEqual(h["roll"], ss.ROLL_DEFAULT)
+        self.assertEqual(ss.key_name(h["key"]), ss.key_name(ss.key_byte("F#m")))
+        bad = bytearray(s)
+        bad[20] ^= 1
+        with self.assertRaises(ss.SongError):
+            ss.check(bytes(bad))
+        with self.assertRaises(ss.SongError):
+            ss.check(s[:-1])
+        nogrid = ss.check(song())
+        self.assertFalse(nogrid["tflags"] & ss.T_GRID)
+        self.assertTrue(ss.entry_for(song(), 16384)["flags"] & ss.F_NOGRID)
+
+    def test_c_header_agrees(self):
+        need_cc(self)
+        s = ss.song_header(1234, [dict(start=1, len=10, role=0), dict(start=11, len=29, role=3)],
+                           bpm=98.25, downbeat=5, key=0x89, tflags=ss.T_GRID, title="abc",
+                           artist="xyz", chord=dict(loop_end=0x123456))
+        e = dict(start=16384, len=40, uid=zlib.crc32(s), bpm=98.25, key=0x89, duration=3,
+                 title="abc")
+        cat = ss.cat_header(9, [e], END).ljust(512, b"\0")
+        ent = ss.cat_entry(e).ljust(512, b"\0")
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "t.c")
+            with open(src, "w") as f:
+                f.write(C_PROG.replace("%END%", str(END)).replace("%CAP%", str(CAP)))
+            inc = [os.path.join(REPO, p) for p in (
+                "sdk/lib/sprl/tests/shim", "sdk/lib/sprl/debug/tests/shim", "launcher/tests/shim",
+                "sdk/include")]
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", *("-I" + i for i in inc), src,
+                            "-o", os.path.join(d, "t")], check=True)
+            out = subprocess.run([os.path.join(d, "t")], input=s + cat + ent, check=True,
+                                 capture_output=True).stdout.decode().split("\n")
+        self.assertEqual(out[0].split(), ["1", "1234", str(round(98.25 * 65536)), "5", str(0x89),
+                                          str(ss.T_GRID), "11", "29", "3", str(0x123456), "abc",
+                                          "xyz", str(ss.ROLL_DEFAULT)])
+        self.assertEqual(out[1].split(), ["1", "9", "1", str(zlib.crc32(ss.cat_entry(e)))])
+        self.assertEqual(out[2].split(), ["1", "16384", "40", str(e["uid"]),
+                                          str(round(98.25 * 65536)), str(0x89), "3", "abc"])
+        self.assertEqual(out[3], str(END))
+        self.assertEqual(END, 7561216)
+
+    def test_adpcm_vectors(self):
+        with open(os.path.join(gen_vectors.HERE, "vectors", "adpcm_enc.bin"), "rb") as f:
+            enc_ref = f.read()
+        with open(os.path.join(gen_vectors.HERE, "vectors", "adpcm_dec.bin"), "rb") as f:
+            dec_ref = f.read()
+        enc, dec = gen_vectors.make()
+        self.assertEqual(enc, enc_ref)
+        self.assertEqual(dec, dec_ref)
+        # decode(encode(x)) stays close on a plain tone
+        x = tone(505 * 4)
+        out = []
+        blob = ss.encode_stem(x)
+        for b in range(0, len(blob), ss.BLOCK):
+            out += ss.decode_block(blob[b:b + ss.BLOCK])
+        err = sum((a - b) ** 2 for a, b in zip(x, out)) / len(x)
+        self.assertLess(err, 8000 ** 2 / 300)   # better than ~25 dB
+
+
+class Catalog(unittest.TestCase):
+    def test_allocate_first_fit_aligned(self):
+        self.assertEqual(ss.allocate([], 40, END), 16384)
+        es = [dict(start=16384, len=40), dict(start=16384 + 48 + 64, len=10)]
+        self.assertEqual(ss.allocate(es, 64, END), 16384 + 48)          # fits the hole
+        self.assertEqual(ss.allocate(es, 65, END), 16384 + 48 + 64 + 16)
+        self.assertEqual(ss.allocate([], END - 16384, END), 16384)
+        with self.assertRaises(ss.SongError):
+            ss.allocate([], END - 16383, END)
+
+    def test_inactive_and_newer(self):
+        self.assertEqual((ss.inactive(None), ss.inactive(0), ss.inactive(1)), (0, 1, 0))
+        self.assertTrue(ss.newer(0, 0xFFFFFFFF) and not ss.newer(5, 5) and ss.newer(6, 5))
+
+    def test_read_catalog_newest_valid_wins(self):
+        card = {}
+
+        def read(lba, n):
+            return b"".join(card.get(lba + i, bytes(512)) for i in range(n))
+
+        def put(copy, seq, entries, corrupt=False):
+            base = ss.CAT + copy * ss.CAT_COPY
+            raw = ss.cat_entries_bytes(entries).ljust(512 * 32, b"\0")
+            for i in range(32):
+                card[base + 1 + i] = raw[i * 512:(i + 1) * 512]
+            h = bytearray(ss.cat_header(seq, entries, END).ljust(512, b"\0"))
+            if corrupt:
+                h[0] ^= 1
+            card[base] = bytes(h)
+
+        e1 = [dict(start=16384, len=16, uid=1)]
+        e2 = e1 + [dict(start=16400, len=16, uid=2)]
+        self.assertEqual(ss.read_catalog(read, CAP), (None, 0, []))
+        put(0, 5, e1)
+        self.assertEqual(ss.read_catalog(read, CAP)[:2], (0, 5))
+        put(1, 6, e2)
+        a, seq, es = ss.read_catalog(read, CAP)
+        self.assertEqual((a, seq, [e["uid"] for e in es]), (1, 6, [1, 2]))
+        put(1, 6, e2, corrupt=True)                       # torn header: back to copy 0
+        self.assertEqual(ss.read_catalog(read, CAP)[:2], (0, 5))
+        put(1, 6, e2)
+        card[ss.CAT + ss.CAT_COPY + 1] = bytes(512)       # entries do not match the crc
+        self.assertEqual(ss.read_catalog(read, CAP)[:2], (0, 5))
+        self.assertIsNone(ss.read_catalog(read, CAP + 2048)[0])   # another card's bounds
+
+
+class SimImage(unittest.TestCase):
+    def test_sim_put_twice_and_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = song(title="one"), song(frames=5000, title="two")
+            e1 = ss.sim_put(d, a)
+            e2 = ss.sim_put(d, b)
+            self.assertEqual(e1["start"], 16384)
+            self.assertEqual(e2["start"], 16384 + -(-e1["len"] // 16) * 16)
+            card = ss.ImgCard(d)
+            try:
+                act, seq, es = ss.read_catalog(card.read, CAP)
+                self.assertEqual((act, seq, [e["title"] for e in es]), (1, 2, ["one", "two"]))
+                self.assertEqual(card.read(e2["start"], e2["len"]), b)
+                with self.assertRaises(ss.SongError):
+                    card.write(8191, bytes(512))           # below the catalog: never
+                with self.assertRaises(ss.SongError):
+                    card.write(END, bytes(512))            # the guard
+            finally:
+                card.close()
+            self.assertEqual(os.path.getsize(os.path.join(d, "emmc.img")), CAP * 512)
+
+    def test_cli_pack_check(self):
+        import wave
+        with tempfile.TemporaryDirectory() as d:
+            w = os.path.join(d, "a.wav")
+            with wave.open(w, "wb") as f:
+                f.setnchannels(2)
+                f.setsampwidth(2)
+                f.setframerate(48000)
+                f.writeframes(struct.pack("<%dh" % 4000, *tone(2000)))
+            o = os.path.join(d, "a.sp1l")
+            self.assertEqual(ss.main(["pack", w, "-o", o, "--title", "x", "--bpm", "120",
+                                      "--key", "Am"]), 0)
+            self.assertEqual(ss.main(["check", o]), 0)
+            self.assertEqual(ss.main(["sim-put", o, "--sim-dir", d]), 0)
+            self.assertEqual(ss.main(["sim-ls", "--sim-dir", d]), 0)
+
+
+class Upload(unittest.TestCase):
+    """song push / ls / rm against the installer's C core (proto 4)."""
+
+    def setUp(self):
+        if not shutil.which("cc"):
+            if os.environ.get("CI"):
+                raise RuntimeError("CI must run the installer simulator: no cc")
+            self.skipTest("no cc")
+        self.d = tempfile.mkdtemp()
+        self.state = os.path.join(self.d, "card.img")
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def cli(self, *args):
+        return si.main(["--dry-run", "--sim-state", self.state, *args])
+
+    def test_push_ls_rm(self):
+        a = os.path.join(self.d, "a.sp1l")
+        big = song(frames=505 * 80, title="big")   # > 32 blocks: several SONG_WRITEs
+        with open(a, "wb") as f:
+            f.write(big)
+        self.assertEqual(self.cli("song", "push", a), 1)            # first upload: asks
+        self.assertEqual(self.cli("song", "push", a, "--yes-overwrite-album"), 0)
+        self.assertEqual(self.cli("song", "push", a), 0)            # catalog exists now
+        link, close = si.open_sim(self.state)
+        try:
+            i = si.song_info(link)
+            self.assertEqual((i["data_end"], i["active"], i["seq"], i["count"]), (END, 1, 2, 2))
+            act, seq, es = si.song_catalog(link)
+            self.assertEqual([e["start"] for e in es],
+                             [16384, 16384 + -(-len(big) // 512 // 16) * 16])
+            self.assertEqual(si.region_read(link, es[1]["start"], len(big) // 512), big)
+            si.song_rm(link, 0)
+            act, seq, es = si.song_catalog(link)
+            self.assertEqual((act, seq, len(es)), (0, 3, 1))
+            e = si.song_push(link, song(title="small"))   # reuses the freed space
+            self.assertEqual(e["start"], 16384)
+            with self.assertRaises(si.InstallError):
+                si.song_rm(link, 7)
+            # the device refuses a write outside the song data range (guard, status 4)
+            with self.assertRaises(si.InstallError):
+                link.call(si.SONG_WRITE, struct.pack("<I", 8192) + bytes(512))
+        finally:
+            close()
+        self.assertEqual(self.cli("song", "ls"), 0)
+        self.assertEqual(self.cli("song", "info"), 0)
+
+    def test_timeouts(self):
+        self.assertAlmostEqual(si.timeout_for(si.SONG_WRITE, 16384), 2 * 32 * 1.5 + 5)
+        self.assertAlmostEqual(si.timeout_for(si.SONG_CRC, 2048), 2048 * 0.8 + 5)
+        self.assertGreater(si.timeout_for(si.CAT_COMMIT), 2 * 33 * 0.8 + 32 * 0.8)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -31,13 +31,21 @@ static int fails, checks;
  * elsewhere are 0
  */
 #define AREA (LIB - 16 * 2048) /* CONTRACTS §9: engine state, 15 stores, then 15 mod slots */
-static uint8_t *lib, *mods;
+static uint8_t *lib, *mods, *songs, *stail;
+/* sp-1ll (CONTRACTS §12): catalog + reserved + the first 32768 data blocks, and the last
+ * 4096 data blocks + the guard are backed; reads in between are 0
+ */
+#define DEND  (AREA - 8192u)
+#define SONGS (16384u + 32768u - 8192u)
+#define STAIL (4096u + 8192u)
 
 static uint8_t *backing(uint32_t l)
 {
-	return l >= LIB && l < CAP     ? lib + (size_t)(l - LIB) * LK_BLOCK
-	       : l >= AREA && l < LIB ? mods + (size_t)(l - AREA) * LK_BLOCK
-				      : NULL;
+	return l >= LIB && l < CAP                 ? lib + (size_t)(l - LIB) * LK_BLOCK
+	       : l >= AREA && l < LIB              ? mods + (size_t)(l - AREA) * LK_BLOCK
+	       : l >= 8192u && l < 8192u + SONGS   ? songs + (size_t)(l - 8192u) * LK_BLOCK
+	       : l >= DEND - 4096u && l < AREA     ? stail + (size_t)(l - (DEND - 4096u)) * LK_BLOCK
+						   : NULL;
 }
 static int writes, write_fail_at = -1, read_fail_at = -1, reads;
 static uint32_t log_lba[100000];
@@ -66,9 +74,15 @@ static int f_read(uint32_t lba, uint8_t *b, uint32_t n)
 
 static int f_write(uint32_t lba, const uint8_t *b, uint32_t n)
 {
-	/* independent of inst_write_ok(): library MiB 0..63, or mod area MiB 1..15 */
+	/* independent of inst_write_ok(): library MiB 0..63, mod area MiB 1..15, the backed
+	 * song data, the catalog copies' used blocks [8192, 8225), [8256, 8289)
+	 */
 	bool in = n > 0 && ((lba >= LIB && lba < LIB + 64 * 2048 && n <= LIB + 64 * 2048 - lba) ||
-			    (lba >= AREA + 2048 && lba < LIB && n <= LIB - lba));
+			    (lba >= AREA + 2048 && lba < LIB && n <= LIB - lba) ||
+			    (lba >= 16384u && lba < 8192u + SONGS && n <= 8192u + SONGS - lba) ||
+			    (lba >= DEND - 4096u && lba < DEND && n <= DEND - lba) ||
+			    (lba >= 8192u && lba < 8225u && n <= 8225u - lba) ||
+			    (lba >= 8256u && lba < 8289u && n <= 8289u - lba));
 
 	CHECK(in);
 	if (!in) {
@@ -291,11 +305,14 @@ static void test_guard(void)
 		}
 	}
 
-	/* Every single block from well below the area to past the card: writable iff it is
-	 * in a mod slot or the library (an independent model, not inst.c's arithmetic).
+	/* Every single block of the card and past it: writable iff it is in a mod slot, the
+	 * library, the song data or a used catalog block (an independent model with the
+	 * CONTRACTS numbers, not inst.c's arithmetic).
 	 */
-	for (uint32_t l = AREA - 4096; l < CAP + 64; l++) {
-		bool want = (l >= AREA + 2048 && l < LIB) || (l >= LIB && l < CAP);
+	for (uint32_t l = 0; l < CAP + 64; l++) {
+		bool want = (l >= AREA + 2048 && l < LIB) || (l >= LIB && l < CAP) ||
+			    (l >= 16384u && l < 7561216u) || (l >= 8192u && l < 8225u) ||
+			    (l >= 8256u && l < 8289u);
 
 		if (inst_write_ok(CAP, l, 1) != want) {
 			CHECK(0);
@@ -304,6 +321,49 @@ static void test_guard(void)
 		}
 	}
 	checks++;
+
+	/* The installer's two driver windows (main.c): [mod slot 0, end of card) and
+	 * [catalog, area - 8192). Every block: the driver allows it iff it is in one of them;
+	 * never [0, 8192), the guard blocks, the engine state, the app store.
+	 */
+	const struct sprl_emmc_window dw[2] = {{mlo, hi - mlo}, {8192u, DEND - 8192u}};
+
+	CHECK(DEND == sprl_song_data_end(CAP) && DEND == 7561216u);
+	for (uint32_t l = 0; l < CAP + 64; l++) {
+		bool want = (l >= 8192u && l < 7561216u) || (l >= AREA + 2048 && l < CAP);
+
+		if (sprl_emmc_windows_ok(dw, 2, l, 1) != want ||
+		    (inst_write_ok(CAP, l, 1) && !want)) {
+			CHECK(0);
+			printf("  driver block %u\n", l);
+			break;
+		}
+	}
+	checks++;
+	const uint32_t spts[] = {0, 8191, 8192, 8224, 8225, 8255, 8256, 8288, 8289, 16383, 16384,
+				 16385, DEND - 2, DEND - 1, DEND, DEND + 1, AREA - 1, AREA};
+	const uint32_t sns[] = {0, 1, 2, 32, 33, 34, 64, 8192, DEND - 16384, DEND - 16383,
+				0xFFFFFFFFu};
+
+	for (size_t i = 0; i < sizeof(spts) / 4; i++) {
+		for (size_t j = 0; j < sizeof(sns) / 4; j++) {
+			uint32_t l = spts[i], n = sns[j];
+
+			CHECK(!inst_write_ok(CAP, l, n) || sprl_emmc_windows_ok(dw, 2, l, n));
+		}
+	}
+	CHECK(inst_write_ok(CAP, 16384, DEND - 16384));       /* all song data at once */
+	CHECK(!inst_write_ok(CAP, 16384, DEND - 16383));      /* + 1 guard block */
+	CHECK(!inst_write_ok(CAP, 16383, 1));                 /* reserved */
+	CHECK(inst_write_ok(CAP, 8192, 33) && !inst_write_ok(CAP, 8192, 34));
+	CHECK(inst_write_ok(CAP, 8256, 33) && !inst_write_ok(CAP, 8256, 34));
+	CHECK(!inst_write_ok(CAP, 8192, 97));                 /* across both copies */
+	CHECK(!inst_write_ok(CAP, DEND - 1, 2));
+	CHECK(!inst_write_ok(CAP, DEND, 8192));               /* the guard */
+	CHECK(!inst_write_ok(CAP, 0, 8192) && !inst_write_ok(CAP, 8191, 2));
+	/* a smaller card moves data end with the area; <= 128 MiB has no region at all */
+	CHECK(inst_write_ok(2 * LK_LIB_BLOCKS + 1, 16384, 1));
+	CHECK(sprl_song_data_end(2 * LK_LIB_BLOCKS) == 0 && !inst_write_ok(2 * LK_LIB_BLOCKS, 8192, 1));
 
 	/* The driver's write window (sprl/emmc.h) is set by the installer to
 	 * [mod slot 0, end of card) = the union of the two adjacent guard windows: every write
@@ -358,11 +418,11 @@ static void test_protocol(void)
 	memcpy(&cap, b + 4, 4);
 	memcpy(&ls, b + 8, 4);
 	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[13] == 15 && b[14] == 0 && b[15] == 0x10);
-	CHECK(INST_PROTO == 3 && !strcmp(INST_VERSION, "0.4.0"));
+	CHECK(INST_PROTO == 4 && !strcmp(INST_VERSION, "0.5.0"));
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
-	CHECK(call(0x0D, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past MOD_ERASE */
+	CHECK(call(0x13, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past REGION_READ */
 	CHECK(call(0x7F, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(slot_cmd(INST_ERASE, 64) == INST_E_ARG);
 	CHECK(slot_cmd(INST_BOOT, 255) == INST_E_ARG);
@@ -973,11 +1033,327 @@ static void test_mods(void)
 	CHECK(state_blocks_zero());
 }
 
+/* ---- sp-1ll song region + catalog (proto 4) ---- */
+
+static int song_write(uint32_t lba, const uint8_t *d, size_t n)
+{
+	static uint8_t a[4 + INST_SONG_MAX + LK_BLOCK];
+
+	put32(a, lba);
+	memcpy(a + 4, d, n);
+	return call(INST_SONG_WRITE, a, 4 + n, NULL, NULL);
+}
+
+static int song_crc(uint32_t lba, uint32_t nb, uint32_t *crc)
+{
+	uint8_t a[8], *b;
+	size_t n;
+	int s;
+
+	put32(a, lba);
+	put32(a + 4, nb);
+	s = call(INST_SONG_CRC, a, 8, &b, &n);
+	if (s == INST_OK) {
+		CHECK(n == 4);
+		memcpy(crc, b, 4);
+	}
+	return s;
+}
+
+static int region_read(uint32_t lba, uint16_t nb, uint8_t **b, size_t *n)
+{
+	uint8_t a[6];
+
+	put32(a, lba);
+	memcpy(a + 4, &nb, 2);
+	return call(INST_REGION_READ, a, 6, b, n);
+}
+
+static int cat_write(uint8_t copy, uint32_t off, const uint8_t *d, size_t n)
+{
+	static uint8_t a[8 + INST_SONG_MAX + LK_BLOCK];
+
+	memset(a, 0, 8);
+	a[0] = copy;
+	put32(a + 4, off);
+	memcpy(a + 8, d, n);
+	return call(INST_CAT_WRITE, a, 8 + n, NULL, NULL);
+}
+
+static uint8_t ents[SPRL_CAT_MAX * SPRL_CAT_ENTRY];
+
+static void cat_hdr(uint8_t *b0, uint32_t seq, uint16_t count)
+{
+	struct sprl_cat_hdr h = {.seq = seq, .count = count, .version = SPRL_CAT_VERSION,
+				 .data_start = SPRL_SONG_DATA, .data_end = DEND};
+
+	memcpy(h.magic, SPRL_CAT_MAGIC, 8);
+	h.entries_crc = lk_crc32(ents, count * SPRL_CAT_ENTRY);
+	h.hdr_crc = lk_crc32(&h, offsetof(struct sprl_cat_hdr, hdr_crc));
+	memset(b0, 0, LK_BLOCK);
+	memcpy(b0, &h, sizeof(h));
+}
+
+static int cat_commit(uint8_t copy, const uint8_t *b0)
+{
+	uint8_t a[4 + LK_BLOCK] = {copy};
+
+	memcpy(a + 4, b0, LK_BLOCK);
+	return call(INST_CAT_COMMIT, a, sizeof(a), NULL, NULL);
+}
+
+struct sinfo {
+	uint32_t seq, end;
+	uint16_t count;
+	uint8_t active;
+};
+
+static struct sinfo song_info(void)
+{
+	struct sinfo s = {0};
+	uint8_t *b;
+	size_t n;
+
+	CHECK(call(INST_SONG_INFO, NULL, 0, &b, &n) == INST_OK && n == INST_SONG_INFO_LEN);
+	CHECK(get32(b) == 8192u && get32(b + 4) == 16384u && get32(b + 20) == INST_SONG_MAX);
+	CHECK(b[19] == 0);
+	s.end = get32(b + 8);
+	s.seq = get32(b + 12);
+	memcpy(&s.count, b + 16, 2);
+	s.active = b[18];
+	return s;
+}
+
+/* entries for `count` songs of `len` blocks from block 16384 + 16-aligned */
+static void make_ents(uint16_t count, uint32_t len)
+{
+	memset(ents, 0, sizeof(ents));
+	for (uint32_t i = 0; i < count; i++) {
+		struct sprl_cat_entry e = {.start = 16384u + i * ((len + 15) & ~15u), .len = len,
+					   .uid = 0x1000 + i};
+
+		memcpy(ents + i * SPRL_CAT_ENTRY, &e, sizeof(e));
+	}
+}
+
+/* one full catalog update to the inactive copy: entries, then header */
+static int cat_update(uint8_t copy, uint32_t seq, uint16_t count)
+{
+	uint32_t nb = (count * SPRL_CAT_ENTRY + LK_BLOCK - 1) / LK_BLOCK;
+	uint8_t b0[LK_BLOCK];
+	int s = INST_OK;
+
+	for (uint32_t o = 0; o < nb && s == INST_OK; o += 32) {
+		uint32_t k = nb - o < 32 ? nb - o : 32;
+
+		s = cat_write(copy, 1 + o, ents + o * LK_BLOCK, k * LK_BLOCK);
+	}
+	cat_hdr(b0, seq, count);
+	return s ? s : cat_commit(copy, b0);
+}
+
+static void test_songs(void)
+{
+	static uint8_t d[INST_SONG_MAX + LK_BLOCK];
+	uint8_t *b, b0[LK_BLOCK];
+	size_t n;
+	uint32_t crc;
+	struct sinfo si;
+
+	memset(songs, 0, (size_t)SONGS * LK_BLOCK);
+	memset(stail, 0, (size_t)STAIL * LK_BLOCK);
+	inst_init(&st, &fio, 0);
+	CHECK(call(INST_SONG_INFO, NULL, 0, NULL, NULL) == INST_E_NOCARD);
+	CHECK(song_write(16384, d, 512) == INST_E_NOCARD);
+	inst_init(&st, &fio, CAP);
+
+	/* empty card: no catalog copy */
+	si = song_info();
+	CHECK(si.end == DEND && si.seq == 0 && si.count == 0 && si.active == 0xFF);
+	CHECK(call(INST_SONG_INFO, d, 1, NULL, NULL) == INST_E_ARG);
+
+	/* SONG_WRITE: whole blocks, 1..32, inside [16384, data end) only */
+	for (size_t i = 0; i < sizeof(d); i++) {
+		d[i] = (uint8_t)(i * 7 + 3);
+	}
+	int w0 = writes;
+
+	CHECK(song_write(16384, d, INST_SONG_MAX) == INST_OK);
+	CHECK(!memcmp(backing(16384), d, INST_SONG_MAX));
+	CHECK(song_write(DEND - 32, d, INST_SONG_MAX) == INST_OK); /* last 32 data blocks */
+	CHECK(!memcmp(backing(DEND - 1), d + 31 * LK_BLOCK, LK_BLOCK));
+	CHECK(song_write(DEND - 31, d, INST_SONG_MAX) == INST_E_GUARD); /* 1 into the guard */
+	CHECK(song_write(DEND, d, 512) == INST_E_GUARD);
+	CHECK(song_write(16383, d, 1024) == INST_E_GUARD);     /* 1 into reserved */
+	CHECK(song_write(8192, d, 512) == INST_E_GUARD);       /* catalog: CAT_* only */
+	CHECK(song_write(0, d, 512) == INST_E_GUARD);
+	CHECK(song_write(AREA, d, 512) == INST_E_GUARD);
+	CHECK(song_write(LIB, d, 512) == INST_E_GUARD);        /* library: WRITE only */
+	CHECK(song_write(0xFFFFFFF0u, d, INST_SONG_MAX) == INST_E_GUARD); /* wraps */
+	CHECK(song_write(16384, d, 511) == INST_E_ARG);
+	CHECK(song_write(16384, d, 513) == INST_E_ARG);
+	CHECK(call(INST_SONG_WRITE, d, 4, NULL, NULL) == INST_E_ARG); /* no data */
+	CHECK(writes == w0 + 2);                                      /* refused = not written */
+
+	/* SONG_CRC = zlib crc32 of the blocks; reads over [8192, data end), 1..4096 blocks */
+	CHECK(song_crc(16384, 32, &crc) == INST_OK && crc == lk_crc32(d, INST_SONG_MAX));
+	CHECK(song_crc(16384, 33, &crc) == INST_OK &&
+	      crc == lk_crc32_update(lk_crc32(d, INST_SONG_MAX), backing(16384 + 32), LK_BLOCK));
+	CHECK(song_crc(16384, 4096, &crc) == INST_OK);
+	CHECK(song_crc(16384, 4097, &crc) == INST_E_ARG);
+	CHECK(song_crc(16384, 0, &crc) == INST_E_ARG);
+	CHECK(song_crc(DEND - 1, 1, &crc) == INST_OK && song_crc(DEND - 1, 2, &crc) == INST_E_ARG);
+	CHECK(song_crc(8192, 1, &crc) == INST_OK && song_crc(8191, 1, &crc) == INST_E_ARG);
+	CHECK(call(INST_SONG_CRC, d, 7, NULL, NULL) == INST_E_ARG);
+	read_fail_at = reads;
+	CHECK(song_crc(16384, 64, &crc) == INST_E_IO);
+	read_fail_at = -1;
+
+	/* REGION_READ: 1..32 blocks over [8192, data end) */
+	CHECK(region_read(16384, 32, &b, &n) == INST_OK && n == INST_SONG_MAX &&
+	      !memcmp(b, d, INST_SONG_MAX));
+	CHECK(region_read(16384, 33, &b, &n) == INST_E_ARG);
+	CHECK(region_read(16384, 0, &b, &n) == INST_E_ARG);
+	CHECK(region_read(8191, 1, &b, &n) == INST_E_ARG);
+	CHECK(region_read(DEND - 1, 2, &b, &n) == INST_E_ARG);
+	CHECK(region_read(AREA, 1, &b, &n) == INST_E_ARG);     /* no reads of the mod area */
+	CHECK(call(INST_REGION_READ, d, 8, NULL, NULL) == INST_E_ARG);
+
+	/* first catalog: copy 0 (no active copy), seq free */
+	make_ents(3, 40);
+	CHECK(cat_write(1, 1, ents, LK_BLOCK) == INST_E_GUARD); /* not the inactive copy */
+	CHECK(cat_write(2, 1, ents, LK_BLOCK) == INST_E_ARG);
+	CHECK(cat_write(0, 0, ents, LK_BLOCK) == INST_E_ARG);   /* header: CAT_COMMIT only */
+	CHECK(cat_write(0, 32, ents, 1024) == INST_E_ARG);      /* past block 32 */
+	CHECK(cat_write(0, 32, ents, 512) == INST_OK);
+	CHECK(cat_write(0, 1, ents, 100) == INST_E_ARG);
+	CHECK(call(INST_CAT_WRITE, d, 8, NULL, NULL) == INST_E_ARG);
+	CHECK(cat_update(0, 7, 3) == INST_OK);
+	si = song_info();
+	CHECK(si.active == 0 && si.seq == 7 && si.count == 3);
+
+	/* next update goes to copy 1 with seq 8; copy 0 refused while active */
+	make_ents(5, 100);
+	CHECK(cat_write(0, 1, ents, LK_BLOCK) == INST_E_GUARD);
+	cat_hdr(b0, 8, 5);
+	CHECK(cat_commit(0, b0) == INST_E_GUARD);
+	CHECK(cat_update(1, 9, 5) == INST_E_HEADER);            /* seq must be active + 1 */
+	CHECK(cat_update(1, 7, 5) == INST_E_HEADER);
+	si = song_info();
+	CHECK(si.active == 0 && si.seq == 7 && si.count == 3);  /* refused = old one stays */
+
+	/* header checks */
+	struct sprl_cat_hdr h;
+
+	cat_hdr(b0, 8, 5);
+	memcpy(&h, b0, sizeof(h));
+	b0[0] ^= 1; /* magic (crc now also wrong) */
+	CHECK(cat_commit(1, b0) == INST_E_HEADER);
+	cat_hdr(b0, 8, 5);
+	b0[offsetof(struct sprl_cat_hdr, hdr_crc)] ^= 1;
+	CHECK(cat_commit(1, b0) == INST_E_HEADER);
+	cat_hdr(b0, 8, 5);
+	b0[offsetof(struct sprl_cat_hdr, entries_crc)] ^= 1; /* hdr crc re-sealed below */
+	memcpy(&h, b0, sizeof(h));
+	h.hdr_crc = lk_crc32(&h, offsetof(struct sprl_cat_hdr, hdr_crc));
+	memcpy(b0, &h, sizeof(h));
+	CHECK(cat_commit(1, b0) == INST_E_HEADER);            /* entries crc vs the card */
+	h.entries_crc = lk_crc32(ents, 5 * SPRL_CAT_ENTRY);
+	h.data_end = DEND + 1;
+	h.hdr_crc = lk_crc32(&h, offsetof(struct sprl_cat_hdr, hdr_crc));
+	memcpy(b0, &h, sizeof(h));
+	CHECK(cat_commit(1, b0) == INST_E_HEADER);            /* another card's bounds */
+	h.data_end = DEND;
+	h.count = SPRL_CAT_MAX + 1;
+	h.hdr_crc = lk_crc32(&h, offsetof(struct sprl_cat_hdr, hdr_crc));
+	memcpy(b0, &h, sizeof(h));
+	CHECK(cat_commit(1, b0) == INST_E_HEADER);
+	CHECK(call(INST_CAT_COMMIT, b0, 100, NULL, NULL) == INST_E_ARG);
+
+	/* an entry outside the data range is refused (entries written, crc right) */
+	struct sprl_cat_entry e;
+	const uint32_t bad[][2] = {{16383, 1}, {DEND - 1, 2}, {16384, 0}, {DEND, 1},
+				   {0xFFFFFFF0u, 0x20}, {LIB, 1}};
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		make_ents(5, 100);
+		memcpy(&e, ents + 4 * SPRL_CAT_ENTRY, sizeof(e));
+		e.start = bad[i][0];
+		e.len = bad[i][1];
+		memcpy(ents + 4 * SPRL_CAT_ENTRY, &e, sizeof(e));
+		CHECK(cat_update(1, 8, 5) == INST_E_HEADER);
+	}
+	si = song_info();
+	CHECK(si.active == 0 && si.seq == 7 && si.count == 3);
+
+	/* torn commit: entries written, the header write fails / is lost / programmed but
+	 * reported failed: the previous catalog stays (or the new one is whole)
+	 */
+	make_ents(5, 100);
+	write_fail_at = writes + 1; /* entries = write #0, header = write #1 */
+	fail_mode = FAIL;
+	CHECK(cat_update(1, 8, 5) == INST_E_IO);
+	si = song_info();
+	CHECK(si.active == 0 && si.seq == 7 && si.count == 3);
+	write_fail_at = writes + 1;
+	fail_mode = DROP; /* silent loss: the read-back catches it */
+	CHECK(cat_update(1, 8, 5) == INST_E_IO);
+	si = song_info();
+	CHECK(si.active == 0 && si.seq == 7 && si.count == 3);
+	write_fail_at = writes + 1;
+	fail_mode = LIE;  /* the card has it: the new catalog, whole */
+	CHECK(cat_update(1, 8, 5) == INST_E_IO);
+	write_fail_at = -1;
+	fail_mode = FAIL;
+	si = song_info();
+	CHECK(si.active == 1 && si.seq == 8 && si.count == 5);
+	/* a half-written entries area in the now inactive copy 0 never wins */
+	make_ents(200, 16);
+	CHECK(cat_write(0, 1, ents, 16 * LK_BLOCK) == INST_OK);
+	si = song_info();
+	CHECK(si.active == 1 && si.seq == 8 && si.count == 5);
+	/* a torn header block (half old, half new) fails its crc */
+	cat_hdr(b0, 9, 200);
+	memcpy(backing(8192), b0, 16);
+	si = song_info();
+	CHECK(si.active == 1 && si.seq == 8);
+	CHECK(cat_update(0, 9, 200) == INST_OK); /* 25 entry blocks */
+	si = song_info();
+	CHECK(si.active == 0 && si.seq == 9 && si.count == 200);
+
+	/* 256 entries = 32 entry blocks, two CAT_WRITEs; seq wraps */
+	make_ents(256, 16);
+	CHECK(cat_update(1, 10, 256) == INST_OK);
+	si = song_info();
+	CHECK(si.active == 1 && si.count == 256);
+	memset(songs, 0, (size_t)(16384 - 8192) * LK_BLOCK);
+	make_ents(1, 16);
+	CHECK(cat_update(0, 0xFFFFFFFFu, 1) == INST_OK);       /* no active copy: any seq */
+	CHECK(cat_update(1, 0, 1) == INST_OK);                 /* wraps to 0: newer */
+	si = song_info();
+	CHECK(si.active == 1 && si.seq == 0);
+	CHECK(cat_update(0, 1, 0) == INST_OK);                 /* empty catalog is valid */
+	si = song_info();
+	CHECK(si.active == 0 && si.seq == 1 && si.count == 0);
+
+	/* a failed read while choosing the copy is an I/O error, nothing written */
+	w0 = writes;
+	read_fail_at = reads;
+	CHECK(cat_write(1, 1, ents, LK_BLOCK) == INST_E_IO);
+	read_fail_at = -1;
+	CHECK(writes == w0);
+
+	/* nothing outside the song region + catalog was written by any of it */
+	CHECK(state_blocks_zero());
+}
+
 int main(void)
 {
 	lib = calloc(LK_LIB_BLOCKS, LK_BLOCK);
 	mods = calloc(16u * 2048, LK_BLOCK);
-	if (!lib || !mods) {
+	songs = calloc(SONGS, LK_BLOCK);
+	stail = calloc(STAIL, LK_BLOCK);
+	if (!lib || !mods || !songs || !stail) {
 		return 2;
 	}
 	test_cobs();
@@ -988,8 +1364,11 @@ int main(void)
 	test_faults();
 	test_launcher_installs_it();
 	test_mods();
+	test_songs();
 	printf("%s (%d checks, %d failures)\n", fails ? "FAIL" : "PASS", checks, fails);
 	free(lib);
 	free(mods);
+	free(songs);
+	free(stail);
 	return fails != 0;
 }

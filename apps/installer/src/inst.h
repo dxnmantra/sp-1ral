@@ -12,11 +12,17 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sprl/song.h>
 #include "core.h"
 
-#define INST_VERSION  "0.4.0"
-#define INST_PROTO    3u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C) */
+#define INST_VERSION  "0.5.0"
+#define INST_PROTO    4u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
+			  * 4: + SONG_INFO/WRITE/CRC, CAT_WRITE/COMMIT, REGION_READ (0x0D-0x12)
+			  */
 #define INST_MAX_DATA 4096u                    /* WRITE payload, bytes */
+#define INST_SONG_MAX 16384u                   /* SONG_WRITE / CAT_WRITE payload, bytes */
+#define INST_CRC_MAX  4096u                    /* SONG_CRC blocks per request */
+#define INST_READ_MAX 32u                      /* REGION_READ blocks per request */
 #define INST_SLOT_BYTES (LK_SLOT_BLOCKS * LK_BLOCK)
 
 /* CONTRACTS §6 command ids (response cmd = request cmd | 0x80) */
@@ -33,9 +39,16 @@ enum {
 	INST_MOD_WRITE = 0x0A,
 	INST_MOD_COMMIT = 0x0B,
 	INST_MOD_ERASE = 0x0C,
+	INST_SONG_INFO = 0x0D, /* sp-1ll song region + catalog (CONTRACTS §12), proto 4 */
+	INST_SONG_WRITE = 0x0E,
+	INST_SONG_CRC = 0x0F,
+	INST_CAT_WRITE = 0x10,
+	INST_CAT_COMMIT = 0x11,
+	INST_REGION_READ = 0x12,
 };
 
-#define INST_STATUS_LEN   20u /* STATUS response payload */
+#define INST_STATUS_LEN    20u /* STATUS response payload */
+#define INST_SONG_INFO_LEN 24u /* SONG_INFO response payload */
 #define INST_MOD_LIST_LEN (SPRL_MOD_SLOTS * (1u + SPRL_MOD_HDR_SIZE)) /* 1455 B */
 
 /* CONTRACTS §6 status codes */
@@ -54,8 +67,10 @@ enum {
 	INST_E_TAG = 10,    /* COMMIT: image has no valid app tag (CONTRACTS §3a) */
 };
 
-/* Packet = 4-byte head + payload + crc32. Largest: LIST response, 64 x (1 + 256). */
-#define INST_REQ_MAX  (4u + 8u + INST_MAX_DATA + 4u)
+/* Packet = 4-byte head + payload + crc32. Largest request: SONG_WRITE (u32 block + 16 KiB);
+ * largest response: LIST, 64 x (1 + 256).
+ */
+#define INST_REQ_MAX  (4u + 8u + INST_SONG_MAX + 4u)
 #define INST_RESP_MAX (4u + LK_SLOTS * (1u + SPRL_IMG_HDR_SIZE) + 4u)
 #define INST_COBS_MAX(n) ((n) + (n) / 254u + 2u)
 #define INST_OUT_MAX  INST_COBS_MAX(INST_RESP_MAX) /* encoded response buffer */
@@ -92,11 +107,15 @@ struct inst {
  */
 void inst_init(struct inst *st, const struct inst_io *io, uint32_t blocks);
 
-/* The write guard (CONTRACTS §6): n blocks at lba, all inside ONE of two windows:
+/* The write guard (CONTRACTS §6): n blocks at lba, all inside ONE of these windows:
  *   library   [lib_start, cap)          the 64 image slots, lib_start = cap - 64 MiB
  *   mod slots [area + 2048, lib_start)  the 15 mod slots, area = lib_start - 16 MiB (§9)
- * So never the engine's state/store blocks [area, area + 16), nothing below them, nothing
- * past the card, no write across the two. All in 512-byte blocks.
+ *   song data [16384, area - 8192)      sp-1ll songs (§12)
+ *   catalog   [8192, 8225), [8256, 8289) the two catalog copies' blocks (§12)
+ * So never [0, 8192) (the old stock album start), the reserved [8225, 8256), [8289, 16384),
+ * the guard [area - 8192, area), the engine's state/store blocks and the app store
+ * [area, area + 2048), nothing past the card, no write across two windows. All in 512-byte
+ * blocks. CAT_WRITE / CAT_COMMIT also refuse the active catalog copy (inst.c).
  */
 bool inst_write_ok(uint32_t cap, uint32_t lba, uint32_t n);
 

@@ -116,7 +116,16 @@ tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher in
 tools/sprl_install.py mod ls                     # 15 mod slots (installer 0.4.0+)
 tools/sprl_install.py mod push blink.sprlmod --slot 0   # MOD_WRITE chunks, then MOD_COMMIT
 tools/sprl_install.py mod rm --slot 0
+tools/sprl_install.py song info                  # song region + catalog copy (installer 0.5.0+)
+tools/sprl_install.py song ls                    # the sp-1ll catalog
+tools/sprl_install.py song push a.sp1l           # SONG_WRITE (16 KB), SONG_CRC, then the catalog
+tools/sprl_install.py song rm --index 0
+tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o a.sp1l --bpm 120 --key Am
+tools/sprl_song.py sim-put a.sp1l --sim-dir DIR  # into DIR/emmc.img + its catalog (sim)
 ```
+
+- The first `song push` to a device without a song catalog needs `--yes-overwrite-album`:
+  the song region is the stock album area, which it overwrites for good.
 
 - Mods have no `--yes-untested` gate: the engine bounds a mod's CPU, heap and library and
   doesn't autostart one that faulted (CONTRACTS §9); the engine image itself is gated.

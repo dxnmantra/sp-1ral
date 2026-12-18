@@ -5,6 +5,8 @@
  *         all pass -> sprl_exit() (exit 10), any fails -> k_oops() (exit 13)
  *   store=save|load|empty  app store (CONTRACTS §11): save a pattern / load it back / find
  *         nothing; ok -> sprl_exit() (exit 10), else k_oops() (exit 13)
+ *   songs read the sp-1ll catalog + songs from emmc.img (CONTRACTS §12), print each song's
+ *         crc32, check the installer's two write windows; ok -> exit 10, else 13
  *   rr=X  sprl_reset_reason() == X (hex) -> exit 10, else k_oops() -> 13
  *   hang=T the main loop (channel 0, SPRL_WDT_APP_FEED) stops feeding at T
  *   wqblock / spin / noend: the system workqueue blocks / a cooperative thread spins /
@@ -21,6 +23,8 @@
 #include <sprl/emmc.h>
 #include <sprl/sprl.h>
 #include <sprl/store.h>
+#include <sprl/song.h>
+#include <zephyr/sys/crc.h>
 
 #define LIB_START 7602176u                 /* SEC_COUNT 7,733,248 - 64 MiB */
 #define WIN_FIRST LIB_START                /* slot 0: lib_start */
@@ -82,6 +86,76 @@ static bool emmc_checks(void)
 	       b[SPRL_EMMC_BLOCK - 1] == 0xA5;
 }
 
+/* songs: read the sp-1ll catalog (CONTRACTS §12) that tools/sprl_song.py sim-put wrote into
+ * emmc.img, check every song header and print "song <i> <uid> <crc32 of the song>"; then the
+ * installer's two write windows: song data writable, the guard and [0, 8192) refused.
+ */
+static bool song_checks(void)
+{
+	static uint8_t b[32 * SPRL_EMMC_BLOCK];
+	struct sprl_cat_hdr h, best = {0};
+	struct sprl_cat_entry e;
+	uint32_t blocks = 0, end;
+	int active = -1;
+
+	if (sprl_emmc_init(&blocks) || !(end = sprl_song_data_end(blocks))) {
+		return false;
+	}
+	for (int c = 0; c < 2; c++) {
+		uint32_t base = SPRL_SONG_CAT + c * SPRL_SONG_CAT_COPY;
+
+		if (sprl_emmc_read(base, b, 1)) {
+			return false;
+		}
+		memcpy(&h, b, sizeof(h));
+		if (!sprl_cat_hdr_ok(&h, crc32_ieee(b, offsetof(struct sprl_cat_hdr, hdr_crc)), end) ||
+		    (h.count && sprl_emmc_read(base + 1, b, (h.count * 64 + 511) / 512)) ||
+		    crc32_ieee(b, h.count * 64) != h.entries_crc) {
+			continue;
+		}
+		if (active < 0 || sprl_cat_newer(h.seq, best.seq)) {
+			active = c;
+			best = h;
+		}
+	}
+	if (active < 0) {
+		return false;
+	}
+	printk("catalog %d seq %u count %u\n", active, best.seq, best.count);
+	for (uint32_t i = 0; i < best.count; i++) {
+		uint32_t base = SPRL_SONG_CAT + active * SPRL_SONG_CAT_COPY, crc = 0;
+
+		if (sprl_emmc_read(base + 1 + i * 64 / 512, b, 1)) {
+			return false;
+		}
+		memcpy(&e, b + i * 64 % 512, sizeof(e));
+		if (!sprl_cat_entry_ok(&e, end) || sprl_emmc_read(e.start, b, 1)) {
+			return false;
+		}
+		const struct sprl_song_hdr *sh = (const void *)b;
+
+		if (!sprl_song_hdr_ok(sh, crc32_ieee(b, 508), e.len) || crc32_ieee(b, 512) != e.uid) {
+			return false;
+		}
+		for (uint32_t o = 0; o < e.len; o += 32) {
+			uint32_t k = MIN(32u, e.len - o);
+
+			if (sprl_emmc_read(e.start + o, b, k)) { /* multi-block, like the engine */
+				return false;
+			}
+			crc = crc32_ieee_update(crc, b, k * SPRL_EMMC_BLOCK);
+		}
+		printk("song %u %08x %08x\n", i, e.uid, crc);
+	}
+	const struct sprl_emmc_window w[2] = {{LIB_START - 15 * 2048, 79 * 2048},
+					      {SPRL_SONG_CAT, end - SPRL_SONG_CAT}};
+
+	memset(b, 0x5A, SPRL_EMMC_BLOCK);
+	return sprl_emmc_set_write_windows(w, 2) == 0 && sprl_emmc_write(end - 1, b, 1) == 0 &&
+	       sprl_emmc_write(end, b, 1) == -EPERM && sprl_emmc_write(8191, b, 1) == -EPERM &&
+	       sprl_emmc_write(end - 1, b, 2) == -EPERM;
+}
+
 /* wqblock: a system workqueue item that never returns */
 static void block_fn(struct k_work *w)
 {
@@ -122,6 +196,12 @@ int main(void)
 	}
 	if (arg("emmc")) {
 		if (!emmc_checks()) {
+			k_oops();
+		}
+		sprl_exit();
+	}
+	if (arg("songs")) {
+		if (!song_checks()) {
 			k_oops();
 		}
 		sprl_exit();

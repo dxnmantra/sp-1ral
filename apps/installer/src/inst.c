@@ -101,9 +101,13 @@ bool inst_write_ok(uint32_t cap, uint32_t lba, uint32_t n)
 	}
 	uint32_t lib = inst_slot_lba(cap, 0);                          /* lib_start */
 	uint32_t mods = inst_mod_lba(cap, 0);                          /* area + 2048 */
+	uint32_t cat = SPRL_SONG_CAT;
 
 	return inside(lib, lib + LK_SLOTS * LK_SLOT_BLOCKS, lba, n) ||  /* lib_start + 64 MiB = cap */
-	       inside(mods, mods + SPRL_MOD_SLOTS * SPRL_MOD_SLOT_BLOCKS, lba, n); /* = lib_start */
+	       inside(mods, mods + SPRL_MOD_SLOTS * SPRL_MOD_SLOT_BLOCKS, lba, n) || /* = lib_start */
+	       inside(SPRL_SONG_DATA, sprl_song_data_end(cap), lba, n) ||    /* area - 8192 */
+	       inside(cat, cat + SPRL_SONG_CAT_USED, lba, n) ||
+	       inside(cat + SPRL_SONG_CAT_COPY, cat + SPRL_SONG_CAT_COPY + SPRL_SONG_CAT_USED, lba, n);
 }
 
 /* The only call of io->write in the installer: every eMMC write passes the guard. */
@@ -368,6 +372,242 @@ static int cmd_commit(struct inst *st, uint32_t slot, const uint8_t *a)
 	return write_block0(st, lba, b0);
 }
 
+/* ---- sp-1ll song region + catalog (proto 4, CONTRACTS §12) ---- */
+
+static uint8_t ebuf[INST_READ_MAX * LK_BLOCK]; /* catalog entries / SONG_CRC chunks */
+
+static uint32_t cat_base(uint32_t copy)
+{
+	return SPRL_SONG_CAT + copy * SPRL_SONG_CAT_COPY;
+}
+
+/* Copy c's header into *h and its entries into ebuf if both check out (header, entries crc). */
+static int cat_copy(struct inst *st, uint32_t c, struct sprl_cat_hdr *h, bool *valid)
+{
+	uint32_t nb;
+
+	*valid = false;
+	if (st->io->read(cat_base(c), blk, 1)) {
+		return INST_E_IO;
+	}
+	memcpy(h, blk, sizeof(*h));
+	if (!sprl_cat_hdr_ok(h, lk_crc32(blk, offsetof(struct sprl_cat_hdr, hdr_crc)),
+			     sprl_song_data_end(st->blocks))) {
+		return INST_OK;
+	}
+	nb = (h->count * SPRL_CAT_ENTRY + LK_BLOCK - 1) / LK_BLOCK;
+	if (nb && st->io->read(cat_base(c) + 1, ebuf, nb)) {
+		return INST_E_IO;
+	}
+	*valid = lk_crc32(ebuf, h->count * SPRL_CAT_ENTRY) == h->entries_crc;
+	return INST_OK;
+}
+
+/* The active copy (the newer valid one; -1 none) and its seq + count. */
+static int cat_active(struct inst *st, int *active, uint32_t *seq, uint32_t *count)
+{
+	struct sprl_cat_hdr h;
+	bool valid;
+
+	*active = -1;
+	*seq = *count = 0;
+	for (uint32_t c = 0; c < 2; c++) {
+		int err = cat_copy(st, c, &h, &valid);
+
+		if (err) {
+			return err;
+		}
+		if (valid && (*active < 0 || sprl_cat_newer(h.seq, *seq))) {
+			*active = (int)c;
+			*seq = h.seq;
+			*count = h.count;
+		}
+	}
+	return INST_OK;
+}
+
+/* The copy a new catalog goes into: not the active one (none: copy 0). */
+static int cat_inactive(struct inst *st, uint32_t *copy, int *active, uint32_t *seq)
+{
+	uint32_t count;
+	int err = cat_active(st, active, seq, &count);
+
+	*copy = *active == 0 ? 1 : 0;
+	return err;
+}
+
+static int cmd_song_info(struct inst *st, uint8_t *out, size_t *olen)
+{
+	uint32_t seq, count;
+	int active, err = cat_active(st, &active, &seq, &count);
+
+	if (err) {
+		return err;
+	}
+	memset(out, 0, INST_SONG_INFO_LEN);
+	put32(out, SPRL_SONG_CAT);
+	put32(out + 4, SPRL_SONG_DATA);
+	put32(out + 8, sprl_song_data_end(st->blocks));
+	put32(out + 12, seq);
+	put16(out + 16, (uint16_t)count);
+	out[18] = active < 0 ? 0xFF : (uint8_t)active;
+	put32(out + 20, INST_SONG_MAX);
+	*olen = INST_SONG_INFO_LEN;
+	return INST_OK;
+}
+
+/* Whole blocks, 1..32 of them */
+static bool song_len_ok(size_t len)
+{
+	return len != 0 && len % LK_BLOCK == 0 && len <= INST_SONG_MAX;
+}
+
+/* u32 block, data: songs only; the guard alone decides (song data range). */
+static int cmd_song_write(struct inst *st, const uint8_t *a, size_t n)
+{
+	uint32_t lba = get32(a);
+
+	if (!song_len_ok(n - 4)) {
+		return INST_E_ARG;
+	}
+	if (!sprl_song_inside(SPRL_SONG_DATA, sprl_song_data_end(st->blocks), lba,
+			      (uint32_t)(n - 4) / LK_BLOCK)) {
+		return INST_E_GUARD;
+	}
+	return put(st, lba, a + 4, (uint32_t)(n - 4) / LK_BLOCK);
+}
+
+/* Reads only, inside [catalog, data end). */
+static bool read_ok(struct inst *st, uint32_t lba, uint32_t nb)
+{
+	return sprl_song_inside(SPRL_SONG_CAT, sprl_song_data_end(st->blocks), lba, nb);
+}
+
+static int cmd_song_crc(struct inst *st, const uint8_t *a, uint8_t *out, size_t *olen)
+{
+	uint32_t lba = get32(a), nb = get32(a + 4), crc = 0;
+
+	if (nb == 0 || nb > INST_CRC_MAX || !read_ok(st, lba, nb)) {
+		return INST_E_ARG;
+	}
+	for (uint32_t done = 0; done < nb;) {
+		uint32_t k = nb - done < INST_READ_MAX ? nb - done : INST_READ_MAX;
+
+		if (st->io->read(lba + done, ebuf, k)) {
+			return INST_E_IO;
+		}
+		crc = lk_crc32_update(crc, ebuf, k * LK_BLOCK);
+		done += k;
+	}
+	put32(out, crc);
+	*olen = 4;
+	return INST_OK;
+}
+
+static int cmd_region_read(struct inst *st, const uint8_t *a, uint8_t *out, size_t *olen)
+{
+	uint32_t lba = get32(a), nb = (uint32_t)a[4] | (uint32_t)a[5] << 8;
+
+	if (nb == 0 || nb > INST_READ_MAX || !read_ok(st, lba, nb)) {
+		return INST_E_ARG;
+	}
+	if (st->io->read(lba, out, nb)) {
+		return INST_E_IO;
+	}
+	*olen = nb * LK_BLOCK;
+	return INST_OK;
+}
+
+/* u8 copy, 3 pad, u32 block offset (1..32), entry blocks: only into the inactive copy. */
+static int cmd_cat_write(struct inst *st, const uint8_t *a, size_t n)
+{
+	uint32_t off = get32(a + 4), nb = (uint32_t)(n - 8) / LK_BLOCK, copy, seq;
+	int active, err;
+
+	if (a[0] > 1 || !song_len_ok(n - 8) || off == 0 || off + nb > SPRL_SONG_CAT_USED) {
+		return INST_E_ARG;
+	}
+	err = cat_inactive(st, &copy, &active, &seq);
+	if (err) {
+		return err;
+	}
+	if (a[0] != copy) {
+		return INST_E_GUARD;
+	}
+	return put(st, cat_base(copy) + off, a + 8, nb);
+}
+
+/* u8 copy, 3 pad, header block: header checked, seq = active + 1, the entries read back
+ * (crc, every extent inside the data range), and only then the header written (+ read back).
+ */
+static int cmd_cat_commit(struct inst *st, const uint8_t *a)
+{
+	const uint8_t *b0 = a + 4;
+	uint32_t copy, seq, end = sprl_song_data_end(st->blocks);
+	struct sprl_cat_hdr h;
+	int active, err;
+
+	if (a[0] > 1) {
+		return INST_E_ARG;
+	}
+	err = cat_inactive(st, &copy, &active, &seq);
+	if (err) {
+		return err;
+	}
+	if (a[0] != copy) {
+		return INST_E_GUARD;
+	}
+	memcpy(&h, b0, sizeof(h));
+	if (!sprl_cat_hdr_ok(&h, lk_crc32(b0, offsetof(struct sprl_cat_hdr, hdr_crc)), end) ||
+	    (active >= 0 && h.seq != seq + 1)) {
+		return INST_E_HEADER;
+	}
+	/* the new header against the entries now on the card */
+	uint32_t nb = (h.count * SPRL_CAT_ENTRY + LK_BLOCK - 1) / LK_BLOCK;
+
+	if (nb && st->io->read(cat_base(copy) + 1, ebuf, nb)) {
+		return INST_E_IO;
+	}
+	if (lk_crc32(ebuf, h.count * SPRL_CAT_ENTRY) != h.entries_crc) {
+		return INST_E_HEADER;
+	}
+	for (uint32_t i = 0; i < h.count; i++) {
+		struct sprl_cat_entry e;
+
+		memcpy(&e, ebuf + i * SPRL_CAT_ENTRY, sizeof(e));
+		if (!sprl_cat_entry_ok(&e, end)) {
+			return INST_E_HEADER;
+		}
+	}
+	err = put(st, cat_base(copy), b0, 1);
+	if (err) {
+		return err;
+	}
+	if (st->io->read(cat_base(copy), blk, 1) || memcmp(blk, b0, LK_BLOCK) != 0) {
+		return INST_E_IO;
+	}
+	return INST_OK;
+}
+
+static int song_dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, uint8_t *out,
+			 size_t *olen)
+{
+	switch (cmd) {
+	case INST_SONG_INFO:
+		return n ? INST_E_ARG : cmd_song_info(st, out, olen);
+	case INST_SONG_WRITE:
+		return n > 4 ? cmd_song_write(st, a, n) : INST_E_ARG;
+	case INST_SONG_CRC:
+		return n == 8 ? cmd_song_crc(st, a, out, olen) : INST_E_ARG;
+	case INST_CAT_WRITE:
+		return n > 8 ? cmd_cat_write(st, a, n) : INST_E_ARG;
+	case INST_CAT_COMMIT:
+		return n == 4 + LK_BLOCK ? cmd_cat_commit(st, a) : INST_E_ARG;
+	default: /* INST_REGION_READ */
+		return n == 6 ? cmd_region_read(st, a, out, olen) : INST_E_ARG;
+	}
+}
+
 static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, uint8_t *out,
 		    size_t *olen)
 {
@@ -380,7 +620,7 @@ static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, ui
 	if (cmd == INST_STATUS) { /* no card needed, like INFO */
 		return n ? INST_E_ARG : cmd_status(st, out, olen);
 	}
-	if (cmd < INST_INFO || cmd > INST_MOD_ERASE) {
+	if (cmd < INST_INFO || cmd > INST_REGION_READ) {
 		return INST_E_CMD;
 	}
 	if (cmd == INST_EXIT) {
@@ -398,6 +638,9 @@ static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, ui
 	}
 	if (cmd == INST_MOD_LIST) {
 		return n ? INST_E_ARG : cmd_mod_list(st, out, olen);
+	}
+	if (cmd >= INST_SONG_INFO) {
+		return song_dispatch(st, cmd, a, n, out, olen);
 	}
 	/* slot commands: u8 slot, 3 pad bytes, ...; mod slots 0..14 */
 	bool mod = cmd >= INST_MOD_WRITE;

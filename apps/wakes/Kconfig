@@ -97,6 +97,17 @@ config SP1_PROFILE_ICACHE
 # volume from eMMC block 8192 to the end of the card (MBR at block 0); that overlaps the stock
 # album and the sp-1ral mod area and library. See README.md.
 
+# sp-1ral: PRST's four slots on the SDK's app store instead (one 32 KiB eMMC window).
+config SP1_PRST_STORE
+	bool "PRST presets on the SDK app store (sprl/store.h)"
+	default y
+	depends on SP1_PLAITS
+	select SPRL_STORE
+	help
+	  The four PRST slots and the current slot, as one record in the app store
+	  (docs/CONTRACTS.md section 11): read at ON entry, saved at shutdown and on the
+	  SDK's exit/power-off. No card: PRST is off, as upstream without a volume.
+
 config SP1_USB_BCD_DEVICE
 	hex "USB bcdDevice"
 	default 0x0403

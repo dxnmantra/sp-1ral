@@ -12,7 +12,7 @@ vendored copies with their own READMEs. Every change to a copied file is marked 
 
 ```sh
 sprl build -p always -b sp1 -d build/wakes sp-1ral/apps/wakes                    # 0x30000, launcher
-tools/sprl_pack.py pack build/wakes/zephyr/zephyr.bin -o wakes.sprl --name wakes --version 0.9.0 --icon 0b10100101
+tools/sprl_pack.py pack build/wakes/zephyr/zephyr.bin -o wakes.sprl --name wakes --version 0.9.0-sprl.1 --icon 0b10100101
 ```
 
 The build runs upstream's table generators (`tools/gen_*.py`, from `config/*.cnfg`) with the
@@ -21,10 +21,13 @@ workspace Python.
 ## Status
 
 Version 0.9.0 (upstream's). **Not yet run on hardware.** Builds on Zephyr 4.5 with no compiler or CMake
-warnings (the board devicetree's two unit-address notes are common to every `sp1` app), links at 0x30000 (440856 B of the 0xCD000 slot; RAM 179504 B). Passes the emulator
+warnings (the board devicetree's two unit-address notes are common to every `sp1` app), links at 0x30000 (449284 B of the 0xCD000 slot; RAM 189616 B). Packed as version
+`0.9.0-sprl.1` (the PRST store). Passes the emulator
 app gate (`emu/gate-apps.py`: `a-wakes`, `c-wakes`, `cfn-wakes`, `d-wakes`, `e-wakes`,
 `p-wakes`). The emulator has no codecs and no audio output: it checks the audio thread's I2S
-stream, the control loop, keys, the exits and the WDT paths, not the sound.
+stream, the control loop, keys, the exits and the WDT paths, not the sound. It has no eMMC
+either: Wakes runs there with PRST off (the card's ~1.5 s identify timeout at ON entry), so the
+store's load and save paths are covered by the SDK's host and native_sim tests, not by the gate.
 
 Controls: as upstream's manual (`docs/Wakes - Manual.pdf` upstream) at the commit above, except
 as listed under "Behavior vs upstream". USB: 2fe3:5212, "Wakes", CDC-ACM console + MIDI 1.0.
@@ -41,7 +44,7 @@ as listed under "Behavior vs upstream". USB: 2fe3:5212, "Wakes", CDC-ACM console
 | `src/sp1_audio.c` | `firmware/src/sp1_audio.c` | `I2S_OPT_*_TARGET` (the Zephyr 4.5 names of `_SLAVE`) |
 | `src/*` (the rest) | `firmware/src/*` | none |
 | `CMakeLists.txt` | `firmware/CMakeLists.txt` | paths (`../config` etc. -> `config` etc.); eMMC and USB audio sources dropped; `sp1_plaits` made with `add_library()` instead of `zephyr_library_named()` (same library, no application-mode CMake warning) |
-| `Kconfig` | `firmware/Kconfig` | `SP1_STORAGE`, `SP1_STORAGE_TEST`, `SP1_EMMC_VERIFY`, `SP1_FRESH`, `SP1_DRIVE`, `SP1_USB_AUDIO`, `SP1_USB_THREADS_BELOW_AUDIO` and the FatFs/MSC defaults removed; `SP1_USB_PID` 0x5212 |
+| `Kconfig` | `firmware/Kconfig` | `SP1_STORAGE`, `SP1_STORAGE_TEST`, `SP1_EMMC_VERIFY`, `SP1_FRESH`, `SP1_DRIVE`, `SP1_USB_AUDIO`, `SP1_USB_THREADS_BELOW_AUDIO` and the FatFs/MSC defaults removed; `SP1_USB_PID` 0x5212; `SP1_PRST_STORE` added (PRST on the app store) |
 | `prj.conf` | `firmware/prj.conf` | `WATCHDOG`, `UDC_NRF_OUT_FAST`, `UDC_NRF_ISO_IN_FAST`, `CLOCK_CONTROL_NRF_K32SRC_SYNTH`, `KERNEL_BIN_NAME`, `RING_BUFFER` dropped; `SPRL_WDT_APP_FEED=y`, `SPRL_POWER_KEY=n` |
 | `app.overlay` | `firmware/app.overlay` | battery and fader channels only, by the board's names; `adc_keys_transport` enabled |
 | `third_party/feldd/patches/usb_midi1.patch` | same | one hunk added at the end: `usb_midi1_get_desc()` returns `const void *` (Zephyr 4.5 `usbd_class_api`) |
@@ -56,12 +59,11 @@ replaces it), `zephyr-patches/`, `west.yml`, `docs/`, `tools/ci/`, `tools/host-t
 
 ## Dropped
 
-- **eMMC storage, all of it**: the FAT32 volume, PRST presets (four slots), the config files
-  read from the drive (`WAKES/CNFG/*.cnfg`), the session logs (`WAKES/LOGS/`), drive mode (the
-  eMMC as a USB drive) and the fresh image's formatter. The built-in config (`config/*.cnfg`,
-  compiled in) is what every session uses; PRST features and their key combinations do nothing,
-  as upstream does without a volume. The image has no eMMC code (`CONFIG_SPRL_EMMC` is off).
-  Why: see "eMMC" below.
+- **The FAT32 volume on the eMMC**: the config files read from the drive
+  (`WAKES/CNFG/*.cnfg`), the session logs (`WAKES/LOGS/`), drive mode (the eMMC as a USB drive)
+  and the fresh image's formatter. The built-in config (`config/*.cnfg`, compiled in) is what
+  every session uses. PRST presets are kept, on the SDK's app store instead of FAT files (see
+  "eMMC" below). Why: see "eMMC" below.
 - **USB audio out** and the USB fast paths: they need upstream's patch to Zephyr's nRF USB
   driver (`zephyr-patches/udc_nrf-fast-paths.patch`), which would change the driver for every
   sp-1ral app. MIDI is received on the stock driver's usbd thread (upstream measured ~110 us
@@ -86,9 +88,22 @@ block 0, and writes it three ways:
 That covers the stock album (from block 0, header in blocks 0..15), the mod area
 (`lib_start - 16 MiB`) and the image library (`lib_start` = block 7,602,176, the last 64 MiB;
 `docs/CONTRACTS.md` sections 4 and 9). The presets have no fixed address: they are files
-wherever FatFs puts them. CONTRACTS has no per-app eMMC store for `.sprl` apps (the handoff's
-`volume_off`/`volume_len` are 0/0 in ABI v1; the engine's store blocks belong to mods), so there
-is no safe bounded window to move them to without a contract change. Storage is left out.
+wherever FatFs puts them. The volume is left out.
+
+**PRST** (the four preset slots and the current slot) lives in the SDK's app store instead
+(`sprl/store.h`, `docs/CONTRACTS.md` section 11): one 32 KiB window below the mod slots, picked
+by the name `wakes`, which is the only part of the card Wakes can write (the store sets the
+driver's write window to it). The record is upstream's files in one piece: the current slot
+(`'1'..'4'`, upstream's `WAKES/PRST/SLOT`), then per slot a u16 length and the slot's `.prst`
+text, unchanged (`sp1_prst.c`: format 2, field checks, ROTC defaults); about 8 KiB at most, the
+store takes 15,872 bytes.
+
+| when | what | bound |
+|---|---|---|
+| ON entry, before audio | card up, record read, the current slot applied | main, synchronous (upstream: the storage thread, main waiting up to 10 s); the driver feeds the WDT; no card ~1.5 s (CMD1 timeout) |
+| no card or a read error | PRST off this session: the patch in memory, nothing saved, the key combinations do nothing (as upstream) | |
+| empty, corrupt or another app's record | every slot at the ROTC defaults, PRST on (upstream: no `.prst` in a slot's folder) | |
+| end of Wakes' shutdown (Function 3 s + animation, the save hook, as upstream) and the SDK's exit/power-off (Track1+Track4, the hooks) | the current slot gathered, the four slots written as one record, before the eMMC rail goes down | no block started after 400 ms (`SP1_PRST_SAVE_MS`; at most 18 blocks, milliseconds each on a healthy card), so at worst 400 ms + one block (1.5 s) inside `CONFIG_SPRL_HOOK_MAX_MS` (2 s, build-checked); a save cut short keeps the previous record |
 
 ## Behavior vs upstream
 
@@ -128,8 +143,8 @@ is no safe bounded window to move them to without a contract change. Storage is 
 - **Track1+Track4.** The kit's exit gesture (default 1.2 s hold). Wakes ignores chords, so it
   does nothing else. `sprl_on_exit()` / `sprl_on_poweroff()` make the control loop stop the
   audio, put the codecs, amp, oscillator and eMMC rail down, re-enable charging and halt I2S
-  (upstream's teardown before its power-off), waiting up to 1 s; the gate's `e-wakes` measures
-  the exit 0.04 s after release.
+  (upstream's teardown before its power-off), after the PRST save (see "eMMC"), waiting up to
+  `CONFIG_SPRL_HOOK_MAX_MS` (2 s); the gate's `e-wakes` measures the exit 0.04 s after release.
 - **LEDs.** Written with `sprl_led_set()` (the kit's LED lock, the board's 1.024 ms period, the
   same 1024-step duty) instead of `pwm_set_cycles()`. Same gamma table and LED order. The kit's
   exit acknowledgment (all LEDs on) is drawn over by Wakes' display until the exit runs.

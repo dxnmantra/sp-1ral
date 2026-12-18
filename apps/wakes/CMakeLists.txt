@@ -142,7 +142,8 @@ target_sources(app PRIVATE
 )
 
 # sp-1ral: the eMMC and the FAT volume on it (CONFIG_SP1_STORAGE: src/sp1_emmc.c, sp1_store.c,
-# sp1_cnfg.c, sp1_emmc_report.c) are not part of this port; see README.md.
+# sp1_cnfg.c, sp1_emmc_report.c) are not part of this port; see README.md. PRST is kept, on the
+# SDK's app store (CONFIG_SP1_PRST_STORE, in main.c).
 
 # ---- M3: the Plaits voice (third_party/eurorack, vendored unmodified) ----
 # Built as its own Zephyr library so it gets its OWN optimisation flags. The rest of

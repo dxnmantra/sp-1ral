@@ -1254,6 +1254,133 @@ static void storage_at_shutdown(void)
 		       (unsigned)(k_uptime_get_32() - t0));
 	}
 }
+#elif defined(CONFIG_SP1_PRST_STORE)
+/* sp-1ral: PRST on the SDK's app store (sprl/store.h: a fixed 32 KiB eMMC window that only
+ * this app writes) instead of FAT files. The four slots and the current slot are one record,
+ * each slot in upstream's .prst text:
+ *     '1'..'4' (upstream's WAKES/PRST/SLOT), then per slot u16 LE length + .prst text
+ * (length 0 = no file: the ROTC defaults). Read once at ON entry, before audio, in main
+ * (upstream: the storage thread, main waiting up to 10 s); no card or a read error = PRST off
+ * this session, an empty or corrupt record = every slot at the ROTC defaults, PRST on.
+ * Saved at the end of Wakes' shutdown (as upstream) and on the SDK's exit / power-off
+ * (Track1+Track4): the current slot, then all four rewritten from RAM. The store keeps the
+ * previous record if a save is cut short. */
+#include <sprl/store.h>
+
+#define SP1_PRST_SLOTS   4
+/* No store block is started after this; one block can take up to 1.5 s more on a failing
+ * card (SPRL_EMMC_WRITE_BLOCK_MAX_MS), so a save ends within CONFIG_SPRL_HOOK_MAX_MS. */
+#define SP1_PRST_SAVE_MS 400u
+BUILD_ASSERT(SP1_PRST_SAVE_MS + SPRL_EMMC_WRITE_BLOCK_MAX_MS + 100u <= CONFIG_SPRL_HOOK_MAX_MS,
+	     "the exit save fits the kit's hook deadline");
+
+static bool g_prst_on;
+static int  g_prst_slot;
+static struct sp1_prst prst_slots[SP1_PRST_SLOTS];
+static uint8_t prst_rec[1 + SP1_PRST_SLOTS * (2 + SP1_PRST_TEXT_MAX)];
+BUILD_ASSERT(sizeof(prst_rec) <= SPRL_STORE_MAX, "the record fits the app store");
+
+static void prst_read(void)
+{
+	static int init_rc = 1; /* once per boot: the eMMC write window is set once */
+
+	if (init_rc == 1) {
+		init_rc = sprl_store_init("wakes");
+	}
+	int n = init_rc;
+
+	g_prst_on = false;
+	g_prst_slot = 0;
+	if (n == 0) {
+		n = sprl_store_load(prst_rec, sizeof(prst_rec));
+	}
+	if (n < 0) {
+		printk("PRST off this session: no eMMC store (%d)\n", n);
+		return;
+	}
+	if (n > 0 && prst_rec[0] >= '1' && prst_rec[0] < '1' + SP1_PRST_SLOTS) {
+		g_prst_slot = prst_rec[0] - '1';
+	}
+	int at = 1;
+	for (int i = 0; i < SP1_PRST_SLOTS; i++) {
+		const int len = at + 2 <= n ? prst_rec[at] | prst_rec[at + 1] << 8 : 0;
+		struct sp1_prst_report r;
+
+		if (len == 0 || len > SP1_PRST_TEXT_MAX || at + 2 + len > n) {
+			sp1_prst_rip(&prst_slots[i], -1);
+			printk("PRST %d: empty -- the ROTC defaults\n", i + 1);
+		} else {
+			sp1_prst_parse((const char *)&prst_rec[at + 2], len, &prst_slots[i], &r);
+			printk("PRST %d: %d B, %d of %d fields at their defaults\n", i + 1, len,
+			       r.defaulted, sp1_prst_fields());
+		}
+		at += 2 + len;
+	}
+	g_prst_on = true;
+	printk("PRST on: slot %d (%d B stored)\n", g_prst_slot + 1, n);
+}
+
+static void prst_load(const struct sp1_prst *p)
+{
+	sp1_pui_put(&p->plaits);
+	sp1_mui_put(&p->marbles);
+	g_out_mode = (uint8_t)p->out_mode;
+	sp1_synth_set_output((enum sp1_synth_output)g_out_mode);
+	g_burst_div = (uint8_t)p->burst_div;
+	sp1_synth_set_burst_div(1u << g_burst_div);
+	sp1_synth_set_drive(p->drive);
+}
+
+static bool prst_available(void)
+{
+	return g_prst_on;
+}
+
+static void prst_select(int slot)
+{
+	g_prst_slot = slot;
+	prst_load(&prst_slots[slot]);
+	printk("PRST slot %d: %s%s\n", slot + 1, sp1_pui_engine_name(),
+	       sp1_pui_offlist(sp1_pui_slot()) ? " (not on the engine list)" : "");
+}
+
+static void prst_gather(struct sp1_prst *p)
+{
+	sp1_pui_get(&p->plaits);
+	sp1_mui_get(&p->marbles);
+	p->out_mode = g_out_mode;
+	p->burst_div = g_burst_div;
+	p->drive = sp1_synth_drive();
+}
+
+/* Both ends of a session: Wakes' shutdown (the save hook) and the kit's exit / power-off
+ * (end_teardown). Main thread, before the eMMC rail goes down. Once per session. */
+static void storage_at_shutdown(void)
+{
+	if (!g_prst_on) {
+		return;
+	}
+	g_prst_on = false;
+	sp1_leds_all_off();
+	sp1_audio_stop();
+	const int64_t t0 = k_uptime_get();
+	int at = 1;
+
+	prst_gather(&prst_slots[g_prst_slot]);
+	prst_rec[0] = (uint8_t)('1' + g_prst_slot);
+	for (int i = 0; i < SP1_PRST_SLOTS; i++) {
+		int len = sp1_prst_write(&prst_slots[i], (char *)&prst_rec[at + 2],
+					 SP1_PRST_TEXT_MAX);
+
+		len = len < 0 ? 0 : len;
+		prst_rec[at] = (uint8_t)len;
+		prst_rec[at + 1] = (uint8_t)(len >> 8);
+		at += 2 + len;
+	}
+	const int rc = sprl_store_save(prst_rec, at, t0 + SP1_PRST_SAVE_MS);
+	printk("PRST save slot %d (%d B): %s (%d) after %u ms\n", g_prst_slot + 1, at,
+	       rc ? "FAILED" : "saved", rc, (unsigned)(k_uptime_get() - t0));
+}
 #elif defined(CONFIG_SP1_PLAITS)
 /* Without storage there is no PRST: "••" + PLAY is ROTC alone. */
 #define SP1_PRST_SLOTS 4
@@ -1270,9 +1397,10 @@ static void prst_select(int slot) { ARG_UNUSED(slot); }
 /* sp-1ral: SDK hooks (sprl/sprl.h), on the kit's end thread before sprl_exit() reboots
  * (Track1+Track4) or sprl_poweroff() powers down. The ON loop sees end_req, stops the audio,
  * puts the codecs, amp and oscillator down and re-enables charging (sp1_quiesce_peripherals,
- * upstream's teardown before its power-off), then gives end_done. Bounded well inside
- * CONFIG_SPRL_HOOK_MAX_MS (2 s). Skipped when Wakes' own power-off already did it
- * (sp1_power_off(), which then parks main in sprl_poweroff()). */
+ * upstream's teardown before its power-off), then gives end_done. Bounded inside
+ * CONFIG_SPRL_HOOK_MAX_MS (2 s), the PRST save included (SP1_PRST_SAVE_MS). Skipped when
+ * Wakes' own power-off already did it (sp1_power_off(), which then parks main in
+ * sprl_poweroff()). */
 extern atomic_t sp1_power_down_done;
 static atomic_t end_req;
 static K_SEM_DEFINE(end_done, 0, 1);
@@ -1283,7 +1411,8 @@ static void end_wait(void)
 		return;
 	}
 	atomic_set(&end_req, 1);
-	(void)k_sem_take(&end_done, K_MSEC(1000));
+	/* sp-1ral: was 1000 ms; the PRST save made it the kit's whole hook share. */
+	(void)k_sem_take(&end_done, K_MSEC(CONFIG_SPRL_HOOK_MAX_MS));
 }
 
 void sprl_on_exit(void)
@@ -1299,6 +1428,9 @@ void sprl_on_poweroff(void)
 /* sp-1ral: the ON loop's part of end_wait(). Never returns: the kit reboots or powers off. */
 static void end_teardown(void)
 {
+#if defined(CONFIG_SP1_PRST_STORE)
+	storage_at_shutdown();     /* before the eMMC rail goes down */
+#endif
 	sp1_quiesce_peripherals();
 	sp1_audio_halt_for_system_off();
 	k_sem_give(&end_done);
@@ -1399,7 +1531,7 @@ int main(void)
 	sp1_pui_init();                /* page defaults: once per boot, kept across ON */
 	sp1_mui_init();
 #endif
-#if defined(CONFIG_SP1_STORAGE) && defined(CONFIG_SP1_PLAITS)
+#if (defined(CONFIG_SP1_STORAGE) && defined(CONFIG_SP1_PLAITS)) || defined(CONFIG_SP1_PRST_STORE)
 	sp1_power_set_save_hook(storage_at_shutdown);     /* PRST (#50), the log (#52) */
 #endif
 
@@ -1499,6 +1631,15 @@ int main(void)
 			prst_apply(sp1_store_prst_slot(g_prst_slot));
 		}
 #endif
+#endif
+#if defined(CONFIG_SP1_PRST_STORE)
+		/* sp-1ral: PRST from the app store, before audio (upstream: prst_gate()). Wakes
+		 * comes up in PLAITS, as upstream's prst_apply(). */
+		prst_read();
+		if (g_prst_on) {
+			prst_load(&prst_slots[g_prst_slot]);
+			g_module = SP1_MODULE_PLAITS;
+		}
 #endif
 
 		/* ---- M2: audio up on every entry to ON ----

@@ -140,7 +140,8 @@ static float eqp(float x)
 	}
 	float t = x * 1.5707964f, t2 = t * t;
 
-	return t * (1.0f - t2 / 6.0f * (1.0f - t2 / 20.0f * (1.0f - t2 / 42.0f)));
+	/* reciprocals, not divides: per voice and sample in a crossfade */
+	return t * (1.0f - t2 * (1.0f / 6.0f) * (1.0f - t2 * (1.0f / 20.0f) * (1.0f - t2 * (1.0f / 42.0f))));
 }
 
 static int popcount4(unsigned m)
@@ -553,7 +554,7 @@ static int cache_slot(const struct eng_voice *v, int32_t b)
 	return -1;
 }
 
-static bool fetch(struct eng *e, struct eng_voice *v, int64_t f, float *x)
+static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 {
 	if (!v->blocks || f < 0 || f >= (int64_t)e->tl[v->tl].song.frames) {
 		x[0] = x[1] = 0.0f;
@@ -577,6 +578,21 @@ static bool fetch(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 	x[0] = (float)v->dec[2 * k];
 	x[1] = (float)v->dec[2 * k + 1];
 	return true;
+}
+
+/* Source frame f into x: inside the decoded block without a divide, else fetch_slow. */
+static inline __attribute__((always_inline)) bool fetch(struct eng *e, struct eng_voice *v,
+							 int64_t f, float *x)
+{
+	int64_t k = f - (int64_t)v->dec_id * ENG_FPB;
+
+	if ((uint64_t)k < ENG_FPB && v->dec_id >= 0 && v->blocks &&
+	    f < (int64_t)e->tl[v->tl].song.frames) {
+		x[0] = (float)v->dec[2 * k];
+		x[1] = (float)v->dec[2 * k + 1];
+		return true;
+	}
+	return fetch_slow(e, v, f, x);
 }
 
 static void under_start(struct eng *e, struct eng_voice *v)
@@ -625,7 +641,7 @@ static void turn(struct eng *e, struct eng_voice *v, int8_t dir)
 }
 
 /* One output sample's advance of a voice (aligned voices wrap with the master loop). */
-static void advance(struct eng *e, int n, uint64_t inc)
+static inline __attribute__((always_inline)) void advance(struct eng *e, int n, uint64_t inc)
 {
 	struct eng_voice *v = &e->voice[n];
 	const struct eng_tl *t = &e->tl[v->tl];
@@ -646,21 +662,26 @@ static void advance(struct eng *e, int n, uint64_t inc)
 		if (v->under) {
 			continue;
 		}
-		memmove(v->h[0], v->h[1], sizeof(v->h[0]) * 3);
+		/* not memmove: a call per source frame */
+		v->h[0][0] = v->h[1][0];
+		v->h[0][1] = v->h[1][1];
+		v->h[1][0] = v->h[2][0];
+		v->h[1][1] = v->h[2][1];
+		v->h[2][0] = v->h[3][0];
+		v->h[2][1] = v->h[3][1];
 		if (!fetch(e, v, v->ipos + 2 * v->dir, v->h[3])) {
 			under_start(e, v);
 		}
 	}
 }
 
-/* 4-point, 3rd-order Hermite; t = 0 gives x1 exactly. */
-static float hermite(float x0, float x1, float x2, float x3, float t)
+/* 4-point, 3rd-order Hermite (the same polynomial, 15 operations); t = 0 gives x1 exactly. */
+static inline float hermite(float x0, float x1, float x2, float x3, float t)
 {
-	float c1 = 0.5f * (x2 - x0);
-	float c2 = x0 - 2.5f * x1 + 2.0f * x2 - 0.5f * x3;
-	float c3 = 0.5f * (x3 - x0) + 1.5f * (x1 - x2);
+	float c = 0.5f * (x2 - x0), v = x1 - x2, w = c + v;
+	float a = w + v + 0.5f * (x3 - x1), b = w + a;
 
-	return ((c3 * t + c2) * t + c1) * t + x1;
+	return ((a * t - b) * t + c) * t + x1;
 }
 
 /* The play path of a voice: the source blocks it needs next, in order (loop wrap for
@@ -681,14 +702,15 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	if (f < 0 && v->dir > 0) {
 		f = 0; /* the song's first frames: h[0] is silence before the start */
 	}
+	int32_t b = f >= 0 ? (int32_t)(f / ENG_FPB) : 0; /* f's block, stepped (one divide) */
+
 	for (int guard = 0; cnt < max && guard < 2 * max; guard++) {
 		if (f < 0 || f >= (int64_t)t->song.frames) {
 			break;
 		}
-		int32_t b = (int32_t)(f / ENG_FPB);
 		bool dup = false;
 
-		for (int i = 0; i < cnt; i++) {
+		for (int i = 0; lp && i < cnt; i++) { /* without a loop the blocks only move on */
 			dup |= pb[i] == b;
 		}
 		if (!dup) {
@@ -698,11 +720,14 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 		}
 		if (v->dir > 0) {
 			f = ((int64_t)b + 1) * ENG_FPB;
+			b++;
 			if (lp && f >= lz) {
 				f = la;
+				b = f >= 0 ? (int32_t)(f / ENG_FPB) : 0;
 			}
 		} else {
 			f = (int64_t)b * ENG_FPB - 1;
+			b--;
 		}
 	}
 	return cnt;
@@ -772,6 +797,34 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	return cnt;
 }
 
+/* cache_slot over a 64-block window: one pass over the cache, then a lookup per block (the
+ * schedule asks for every block of every path). Outside the window: cache_slot.
+ */
+struct cmap {
+	int32_t base;
+	int8_t m[64];
+};
+
+static void cmap_make(const struct eng_voice *v, int32_t b0, struct cmap *c)
+{
+	c->base = b0 - 32;
+	memset(c->m, -1, sizeof(c->m));
+	for (int i = v->ncache - 1; i >= 0; i--) { /* the lowest slot wins, as in cache_slot */
+		uint32_t d = (uint32_t)(v->tag[i] - c->base);
+
+		if (v->st[i] != ST_EMPTY && d < 64u) {
+			c->m[d] = (int8_t)i;
+		}
+	}
+}
+
+static int cmap_slot(const struct eng_voice *v, const struct cmap *c, int32_t b)
+{
+	uint32_t d = (uint32_t)(b - c->base);
+
+	return d < 64u ? c->m[d] : cache_slot(v, b);
+}
+
 static bool in_list(const int32_t *pb, int cnt, int32_t b)
 {
 	for (int i = 0; i < cnt; i++) {
@@ -807,11 +860,13 @@ static void schedule(struct eng *e)
 		int h = hint(e, n, pb[n] + cnt[n]);
 		int all = cnt[n] + h;
 		uint64_t wait = v->hold && v->start > e->M ? (uint64_t)(v->start - e->M) : 0;
+		struct cmap cm;
 
+		cmap_make(v, all ? pb[n][0] : 0, &cm);
 		/* the first missing block of the path, and of the jump prefetch */
 		for (int part = 0; part < 2; part++) {
 			for (int k = part ? cnt[n] : 0; k < (part ? all : cnt[n]); k++) {
-				if (cache_slot(v, pb[n][k]) >= 0) {
+				if (cmap_slot(v, &cm, pb[n][k]) >= 0) {
 					continue;
 				}
 				uint64_t inc = voice_inc(e, n) >> 16;
@@ -848,12 +903,23 @@ static void schedule(struct eng *e)
 	       cache_slot(v, pb[best][bk + run]) < 0) {
 		run++;
 	}
-	/* free cache slots: empty, or ready and off the path (never the decoded block) */
+	/* free cache slots: empty, or ready and off the path (never the decoded block); the path
+	 * as a bitmap over a 64-block window, in_list outside it
+	 */
 	int got = 0;
+	int32_t wb = cnt[best] ? pb[best][0] - 32 : 0;
+	uint64_t on = 0;
 
+	for (int k = 0; k < cnt[best]; k++) {
+		uint32_t d = (uint32_t)(pb[best][k] - wb);
+
+		on |= d < 64u ? (uint64_t)1 << d : 0;
+	}
 	for (int i = 0; i < v->ncache && got < run; i++) {
-		if (v->st[i] == ST_EMPTY ||
-		    (v->st[i] == ST_READY && !in_list(pb[best], cnt[best], v->tag[i]))) {
+		uint32_t d = (uint32_t)(v->tag[i] - wb);
+		bool listed = d < 64u ? (on >> d & 1u) != 0 : in_list(pb[best], cnt[best], v->tag[i]);
+
+		if (v->st[i] == ST_EMPTY || (v->st[i] == ST_READY && !listed)) {
 			e->rd.slot[got++] = (uint8_t)i;
 		}
 	}
@@ -1633,6 +1699,33 @@ static void br_end(struct eng *e)
 	e->brp.stop = true;
 }
 
+/* Timeline j's S at the voice's current sample of the segment: render_seg runs the voices
+ * of a segment before its timeline steps, so step a copy up to that sample.
+ */
+static int64_t seg_S(const struct eng *e, int j)
+{
+	const struct eng_tl *t = &e->tl[j];
+	int64_t S = t->S;
+	uint32_t sf = t->sfrac;
+
+	if (!t->used || !t->run) {
+		return S;
+	}
+	for (int i = e->seg_s0; i < e->seg_i; i++) {
+		if (e->playing && e->M + i < t->run_at) {
+			continue;
+		}
+		uint64_t acc = (uint64_t)sf + e->tinc[j];
+
+		sf = (uint32_t)acc;
+		S += (int64_t)(acc >> 32);
+		if (e->loop_on && t->lp && S >= t->lz) {
+			S -= t->lz - t->la;
+		}
+	}
+	return S;
+}
+
 /* The end of a repeat: back to the window start (or the playhead, a retrigger), with the
  * next repeat's gain, speed and length.
  */
@@ -1643,7 +1736,7 @@ static void br_wrap(struct eng *e, struct eng_voice *v)
 	int64_t over = v->ipos - e->brp.lz;
 
 	if (e->brp.retrig) {
-		e->brp.la = t->S;
+		e->brp.la = seg_S(e, v->tl);
 		e->brp.n = 0;
 		e->brp.g = e->brp.sp = 1.0f;
 		e->brp.retrig = false;
@@ -3518,7 +3611,9 @@ static void soft_limit(float *x)
 	}
 }
 
-static void mix_voice(struct eng *e, int n, float g, float *l, float *r, bool run, uint64_t inc)
+static inline __attribute__((always_inline)) void mix_voice(struct eng *e, int n, float g,
+							    float *l, float *r, bool run,
+							    uint64_t inc)
 {
 	struct eng_voice *v = &e->voice[n];
 	float gg = g * v->trim * v->uf;
@@ -3541,65 +3636,297 @@ static void mix_voice(struct eng *e, int n, float g, float *l, float *r, bool ru
 	}
 }
 
+/* The bounds of a voice's fast run (voice_seg): ipos may step to [lo, hi] while every frame
+ * it fetches is in the decoded block and the song, with no loop wrap. false: no fast run.
+ */
+static bool fast_bounds(const struct eng *e, int n, int64_t *lo, int64_t *hi)
+{
+	const struct eng_voice *v = &e->voice[n];
+	const struct eng_tl *t = &e->tl[v->tl];
+	int64_t f0 = (int64_t)v->dec_id * ENG_FPB, top = f0 + ENG_FPB - 1;
+	bool wrap = e->loop_on && t->lp && aligned(e, n);
+
+	if (v->br || v->under || v->dec_id < 0 || !v->blocks) {
+		return false;
+	}
+	top = top < (int64_t)t->song.frames - 1 ? top : (int64_t)t->song.frames - 1;
+	if (v->dir > 0) { /* fetches ipos + 2 */
+		*lo = v->ipos;
+		*hi = top - 2;
+		if (wrap && *hi > t->lz - 1) {
+			*hi = t->lz - 1;
+		}
+		return *hi >= v->ipos;
+	}
+	if (wrap || v->ipos - 3 > top) { /* fetches ipos - 2 */
+		return false;
+	}
+	*lo = f0 + 2;
+	*hi = v->ipos;
+	return *lo <= v->ipos;
+}
+
+/* One voice over a segment: gain g[i], x eqp(1 - x[i]) (xs 1) or eqp(x[i]) (xs 2) in a
+ * crossfade, into l / r. Voices only share e->brp (one beat repeat) and counters, so a voice
+ * runs its whole segment at once; the sums into a buffer keep the per-sample order. Inside
+ * the decoded block it runs on locals (fast run), exactly as mix_voice + advance would.
+ */
+static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, const float *x,
+		      int xs, float *l, float *r, bool run, uint64_t inc)
+{
+	struct eng_voice *v = &e->voice[vn];
+	int i = s0;
+
+	while (i < s1) {
+		int64_t lo, hi;
+
+		if (run && fast_bounds(e, vn, &lo, &hi)) {
+			float h0l = v->h[0][0], h0r = v->h[0][1], h1l = v->h[1][0], h1r = v->h[1][1];
+			float h2l = v->h[2][0], h2r = v->h[2][1], h3l = v->h[3][0], h3r = v->h[3][1];
+			float uf = v->uf, ufd = v->ufd, trim = v->trim;
+			uint32_t frac = v->frac;
+			int64_t ipos = v->ipos, f0 = (int64_t)v->dec_id * ENG_FPB;
+			int dir = v->dir;
+			const int16_t *dec = v->dec;
+
+			if (inc == (uint64_t)1 << 32 && frac == 0) {
+				/* 1.0x on a source frame: sample j plays frame ipos + j dir, the history
+				 * h1, h2, h3 and then the block; no Hermite, one fetch per sample
+				 */
+				int64_t room = dir > 0 ? hi - ipos : ipos - lo;
+				int m = (int64_t)(s1 - i) < room ? s1 - i : (int)room, j = 0;
+				const float fl[3] = {h1l, h2l, h3l}, fr[3] = {h1r, h2r, h3r};
+				const int16_t *q = dec + 2 * (ipos + 3 * dir - f0);
+				int dq = 2 * dir;
+
+				for (; j < m && j < 3; j++, i++) {
+					float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
+					float gg = gi * trim * uf;
+
+					if (gg != 0.0f) {
+						l[i] += gg * fl[j];
+						r[i] += gg * fr[j];
+					}
+					uf = clampf(uf + ufd, 0.0f, 1.0f);
+				}
+				if (xs == 0 && (ufd == 0.0f || (uf >= 1.0f && ufd > 0.0f))) {
+					for (; j < m; j++, i++, q += dq) { /* steady: uf holds */
+						float gg = g[i] * trim * uf;
+
+						if (gg != 0.0f) {
+							l[i] += gg * (float)q[0];
+							r[i] += gg * (float)q[1];
+						}
+					}
+				}
+				for (; j < m; j++, i++, q += dq) {
+					float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
+					float gg = gi * trim * uf;
+
+					if (gg != 0.0f) {
+						l[i] += gg * (float)q[0];
+						r[i] += gg * (float)q[1];
+					}
+					uf = clampf(uf + ufd, 0.0f, 1.0f);
+				}
+				/* the history after m steps: frames ipos + (k - 1) dir, k = 0..3 */
+				ipos += (int64_t)m * dir;
+				float hl[4], hr[4];
+
+				for (int k = 0; k < 4; k++) {
+					int d = m + k - 1; /* frames past the old h1 */
+
+					if (d <= 2) {
+						hl[k] = d < 0 ? h0l : d == 0 ? h1l : d == 1 ? h2l : h3l;
+						hr[k] = d < 0 ? h0r : d == 0 ? h1r : d == 1 ? h2r : h3r;
+					} else {
+						const int16_t *z = dec + 2 * (ipos + (k - 1) * dir - f0);
+
+						hl[k] = (float)z[0];
+						hr[k] = (float)z[1];
+					}
+				}
+				h0l = hl[0];
+				h0r = hr[0];
+				h1l = hl[1];
+				h1r = hr[1];
+				h2l = hl[2];
+				h2r = hr[2];
+				h3l = hl[3];
+				h3r = hr[3];
+			}
+			if (i < s1 && !(inc == (uint64_t)1 << 32 && frac == 0)) {
+				/* resampling: Hermite between source frames, 0..n fetches a sample */
+				int room = (int)(dir > 0 ? hi - ipos : ipos - lo), used = 0, dq = 2 * dir;
+				const int16_t *q = dec + 2 * (ipos + 2 * dir - f0); /* h3's frame */
+				bool ufs = ufd == 0.0f || (uf >= 1.0f && ufd > 0.0f); /* uf holds */
+
+				for (; i < s1; i++) {
+					uint64_t acc = (uint64_t)frac + inc;
+					int steps = (int)(acc >> 32);
+
+					if (used + steps > room) {
+						break;
+					}
+					float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
+					float gg = gi * trim * uf;
+
+					if (gg != 0.0f && frac == 0) {
+						l[i] += gg * h1l;
+						r[i] += gg * h1r;
+					} else if (gg != 0.0f) {
+						float t = (float)frac * (1.0f / 4294967296.0f);
+
+						l[i] += gg * hermite(h0l, h1l, h2l, h3l, t);
+						r[i] += gg * hermite(h0r, h1r, h2r, h3r, t);
+					}
+					if (!ufs) {
+						uf = clampf(uf + ufd, 0.0f, 1.0f);
+					}
+					frac = (uint32_t)acc;
+					used += steps;
+					while (steps--) {
+						q += dq;
+						h0l = h1l;
+						h0r = h1r;
+						h1l = h2l;
+						h1r = h2r;
+						h2l = h3l;
+						h2r = h3r;
+						h3l = (float)q[0];
+						h3r = (float)q[1];
+					}
+				}
+				ipos += (int64_t)used * dir;
+			}
+			v->h[0][0] = h0l;
+			v->h[0][1] = h0r;
+			v->h[1][0] = h1l;
+			v->h[1][1] = h1r;
+			v->h[2][0] = h2l;
+			v->h[2][1] = h2r;
+			v->h[3][0] = h3l;
+			v->h[3][1] = h3r;
+			v->uf = uf;
+			v->frac = frac;
+			v->ipos = ipos;
+			if (i == s1) {
+				break;
+			}
+		}
+		if (!run && !v->br) { /* stopped: no advance, the voice holds its position */
+			float uf = v->uf;
+
+			for (; i < s1; i++) {
+				float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
+				float gg = gi * v->trim * uf;
+
+				if (gg != 0.0f && v->frac == 0) {
+					l[i] += gg * v->h[1][0];
+					r[i] += gg * v->h[1][1];
+				} else if (gg != 0.0f) {
+					float t = (float)v->frac * (1.0f / 4294967296.0f);
+
+					l[i] += gg * hermite(v->h[0][0], v->h[1][0], v->h[2][0], v->h[3][0], t);
+					r[i] += gg * hermite(v->h[0][1], v->h[1][1], v->h[2][1], v->h[3][1], t);
+				}
+				uf = clampf(uf + v->ufd, 0.0f, 1.0f);
+			}
+			v->uf = uf;
+			break;
+		}
+		/* one sample the general way: a block edge, a wrap, a repeat, an underrun */
+		e->seg_i = i;
+		mix_voice(e, vn, xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]), &l[i],
+			  &r[i], run, inc);
+		i++;
+	}
+}
+
 static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float *mg, bool run)
 {
-	uint64_t vinc[ENG_VOICES], tinc[ENG_SONGS];
+	uint64_t vinc[ENG_VOICES];
+	float *g = e->rs[0], *x = e->rs[1], *fv = e->rs[2], *kl = e->rs[3], *kr = e->rs[4];
+	float *tg = e->rs[5];
+	int nact = 0;
 
 	for (int n = 0; n < ENG_VOICES; n++) {
 		vinc[n] = e->voice[n].tl >= 0 ? voice_inc(e, n) : 0;
 	}
-	for (int j = 0; j < ENG_SONGS; j++) {
-		tinc[j] = tl_inc(e, &e->tl[j]);
+	for (int j = 0; j < ENG_SONGS; j++) { /* the running timelines: fixed within a segment */
+		if (e->tl[j].used && e->tl[j].run) {
+			e->tinc[j] = tl_inc(e, &e->tl[j]);
+			e->act[nact++] = (uint8_t)j;
+		}
 	}
+	e->seg_s0 = s0;
 	for (int i = s0; i < s1; i++) {
-		float tg = e->tg.v;
-
+		tg[i] = e->tg.v;
 		ramp_step(&e->tg);
 		mg[i] = e->master.v * e->master.v;
 		ramp_step(&e->master);
-		for (int n = 0; n < ENG_SLOTS; n++) {
-			struct eng_slot *s = &e->slot[n];
-			float fv = s->vol.v * s->vol.v;
-			float g = tg * s->vol.v * s->vol.v * s->mute.v; /* this order: bit-exact dry */
-			/* a slot with effects renders apart; the duck's key is its slot pre-fader */
-			float *l = e->fxs >> n & 1u ? &e->sl[n][0][i] : &L[i];
-			float *r = e->fxs >> n & 1u ? &e->sl[n][1][i] : &R[i];
-			float kl = 0.0f, kr = 0.0f;
-			bool key = n == e->dkey;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+		/* a slot with effects renders apart; the duck's key is its slot pre-fader */
+		float *l = e->fxs >> n & 1u ? e->sl[n][0] : L;
+		float *r = e->fxs >> n & 1u ? e->sl[n][1] : R;
+		bool key = n == e->dkey, xf = s->vb >= 0 && !e->voice[s->vb].hold;
 
-			if (key) {
-				g = tg * s->mute.v;
+		if (!key && !xf && !s->vol.left && !s->mute.left) { /* the faders rest */
+			float vv = s->vol.v, mu = s->mute.v;
+
+			for (int i = s0; i < s1; i++) {
+				g[i] = tg[i] * vv * vv * mu; /* this order: bit-exact dry */
 			}
-			ramp_step(&s->vol);
-			ramp_step(&s->mute);
-			if (s->vb >= 0 && !e->voice[s->vb].hold) {
-				float x = s->x.v;
-
-				ramp_step(&s->x);
-				if (s->va >= 0) {
-					mix_voice(e, s->va, g * eqp(1.0f - x), key ? &kl : l, key ? &kr : r, run,
-						  vinc[s->va]);
+		} else {
+			for (int i = s0; i < s1; i++) {
+				fv[i] = s->vol.v * s->vol.v;
+				g[i] = key ? tg[i] * s->mute.v
+					   : tg[i] * s->vol.v * s->vol.v * s->mute.v;
+				ramp_step(&s->vol);
+				ramp_step(&s->mute);
+				if (xf) {
+					x[i] = s->x.v;
+					ramp_step(&s->x);
 				}
-				mix_voice(e, s->vb, g * eqp(x), key ? &kl : l, key ? &kr : r, run, vinc[s->vb]);
-			} else if (s->va >= 0) {
-				mix_voice(e, s->va, g, key ? &kl : l, key ? &kr : r, run, vinc[s->va]);
-			}
-			if (key) {
-				*l += fv * kl;
-				*r += fv * kr;
-				e->key[i] = 0.5f * (kl + kr);
 			}
 		}
-		if (!run) {
-			continue;
+		if (key) {
+			memset(&kl[s0], 0, sizeof(float) * (size_t)(s1 - s0));
+			memset(&kr[s0], 0, sizeof(float) * (size_t)(s1 - s0));
 		}
-		for (int j = 0; j < ENG_SONGS; j++) {
-			struct eng_tl *t = &e->tl[j];
+		/* the slot's voices, a then b */
+		if (xf && s->va >= 0) {
+			voice_seg(e, s->va, s0, s1, g, x, 1, key ? kl : l, key ? kr : r, run, vinc[s->va]);
+		}
+		if (xf) {
+			voice_seg(e, s->vb, s0, s1, g, x, 2, key ? kl : l, key ? kr : r, run, vinc[s->vb]);
+		} else if (s->va >= 0) {
+			voice_seg(e, s->va, s0, s1, g, x, 0, key ? kl : l, key ? kr : r, run, vinc[s->va]);
+		}
+		if (key) {
+			for (int i = s0; i < s1; i++) {
+				l[i] += fv[i] * kl[i];
+				r[i] += fv[i] * kr[i];
+				e->key[i] = 0.5f * (kl[i] + kr[i]);
+			}
+		}
+	}
+	if (!run) {
+		return;
+	}
+	for (int k = 0; k < nact; k++) { /* after the voices, as each sample had it */
+		struct eng_tl *t = &e->tl[e->act[k]];
+		uint64_t inc = e->tinc[e->act[k]];
 
-			if (!t->used || !t->run || (e->playing && e->M + i < t->run_at)) {
-				continue;
-			}
-			uint64_t acc = (uint64_t)t->sfrac + tinc[j];
+		int i0 = s0;
+
+		if (e->playing && e->M + s0 < t->run_at) { /* starts later in (or after) the segment */
+			i0 = t->run_at - e->M < s1 ? (int)(t->run_at - e->M) : s1;
+		}
+		for (int i = i0; i < s1; i++) {
+			uint64_t acc = (uint64_t)t->sfrac + inc;
 
 			t->sfrac = (uint32_t)acc;
 			t->S += (int64_t)(acc >> 32);
@@ -3673,7 +4000,11 @@ void eng_render(struct eng *e, int16_t *out)
 	recover(e);
 	br_step(e);
 	fx_control(e);
-	memset(e->sl, 0, sizeof(e->sl));
+	for (int n = 0; n < ENG_SLOTS; n++) { /* only the slots rendering apart read sl[] */
+		if (e->fxs >> n & 1u) {
+			memset(e->sl[n], 0, sizeof(e->sl[n]));
+		}
+	}
 	memset(e->sb, 0, sizeof(e->sb));
 	memset(e->key, 0, sizeof(e->key));
 	bool run = e->playing || e->tg.left || e->tg.v > 0.0f;

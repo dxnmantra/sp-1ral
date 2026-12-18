@@ -363,6 +363,11 @@ struct eng {
 	float sb[2][ENG_BLOCK], key[ENG_BLOCK];
 	float cy[2][ENG_BLOCK];            /* a structural fade: the slot's input */
 	float cc[2][FX_ALIGN + ENG_BLOCK]; /* a split's clean path, its taps' room before it */
+	/* render scratch: a slot's gains, crossfade, fader, key pair; tg (one segment) */
+	float rs[6][ENG_BLOCK];
+	uint64_t tinc[ENG_SONGS]; /* the running timelines' steps this segment */
+	uint8_t act[ENG_SONGS];
+	int seg_s0, seg_i;        /* the segment's first frame, the voice's current one */
 
 	/* controls */
 	uint16_t keys;

@@ -13,7 +13,7 @@ cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O1 -fsanitize=address,undef
 "$out/test" "$here/vectors"
 python3 "$here/gen_vectors.py" --check
 # The engine core: no libm, no fused multiply-add (bit-identical on every target).
-src="$here/../engine.c $here/../fx.c $here/../song.c $here/../adpcm.c"
+src="$here/../engine.c $here/../chord.c $here/../fx.c $here/../song.c $here/../adpcm.c"
 # The tuning record and the ladders.
 cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -fsanitize=address,undefined \
 	-I"$here/.." "$here/test_tune.c" "$here/../tune.c" $src -o "$out/tune" -lm
@@ -38,11 +38,16 @@ cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -ffp-contract=o
 cc -std=c11 -D_DEFAULT_SOURCE -O3 -ffp-contract=off -I"$here/.." "$here/test_fx.c" "$here/../fx.c" \
 	-o "$out/fx3" -lm
 "$out/fx3" | grep cpu
-for f in engine fx; do
+# The chord sounds and theory: pitch, voicing, patterns, the shifter.
+cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -ffp-contract=off \
+	-fsanitize=address,undefined -I"$here/.." "$here/test_chord.c" "$here/../chord.c" "$here/../fx.c" \
+	-o "$out/chord" -lm
+"$out/chord"
+for f in engine chord fx; do
 	cc -std=c11 -Wall -Wextra -Werror -O2 -ffp-contract=off -fno-builtin -c "$here/../$f.c" \
 		-o "$out/$f.o"
 done
-if nm "$out/engine.o" "$out/fx.o" | grep -E ' U (sinf?|cosf?|powf?|expf?|logf?|sqrtf?|exp2f?|log2f?)$'; then
+if nm "$out/engine.o" "$out/chord.o" "$out/fx.o" | grep -E ' U (sinf?|cosf?|powf?|expf?|logf?|sqrtf?|exp2f?|log2f?)$'; then
 	echo "FAIL: libm in the engine"
 	exit 1
 fi

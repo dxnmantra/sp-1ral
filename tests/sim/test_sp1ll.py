@@ -6,7 +6,8 @@ ladder key, Function power-off and the vol pair restart (stand-in pair level). A
 (the set list): cue + take all lands each stem's switch on its bar, in the roll order, and
 ends sample-exact on the cued song; loop presses at uneven times land on the 1/16 grid. Flavor
 macros (Function + fader): the drums default darkens and returns to the dry mix sample-exact;
-the vocals default's spring tail outlives the release, then the slot is dry again."""
+the vocals default's spring tail outlives the release, then the slot is dry again. A custom
+chain (split, crossover, chance) is heard and renders bit-identically twice."""
 import os
 import shutil
 import struct
@@ -215,6 +216,50 @@ class Sp1llTest(unittest.TestCase):
         self.assertGreater(diff(2000 * 48, 2400 * 48), 15000)  # the spring while up
         self.assertGreater(diff(2700 * 48, 3000 * 48), 5000)  # its tail after the release
         self.assertEqual(diff(7000 * 48, 8500 * 48), 0)  # tail gone: dry, bit for bit
+
+
+class Sp1llChainTest(unittest.TestCase):
+    """A song whose drums stem carries a custom chain: filter (resting low-pass) > color, an
+    LR4 split after the filter at blend 160, a spring at the end of the dirty path whose
+    knocks fire by chance every 1/4 beat; every node on at start, so it plays from the first
+    block. Its stems 2-4 keep the default chain (dry)."""
+    CHAIN = dict(nodes=[dict(type="filter", on=True, params=[40, 0, 0, 128, 0, 133, 0, 0, 255]),
+                        dict(type="color", on=True, params=[160, 40, 0, 255, 0, 0, 0, 0, 255]),
+                        dict(type="empty"),
+                        dict(type="space", on=True, grid=3,
+                             params=[170, 149, 128, 64, 0, 0, 160, 30, 200])],
+                 split=1, crossover="lr4", freq=86, blend=160)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.song = sprl_song.pack(stems(), bpm=120, chains=[cls.CHAIN])
+        cls.dec = decoded(cls.song)
+
+    def render(self):
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        script = [{"at": 0, "fader": n, "v": 1.0 if n == 1 else 0.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        script += Sp1llTest.stop_and_exit(self, 5000)
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script)
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        return wav(d)
+
+    def test_custom_chain(self):
+        """The chain is heard (unlike the dry stem, not silent, not clipping) and two runs are
+        bit-identical: the chance knocks replay from the seed."""
+        a, b = self.render(), self.render()
+        self.assertEqual(a, b)
+        k = next(i for i, x in enumerate(a) if x) // 2
+        s0 = k - k % BLOCK
+        seg = range(1500 * 48, 4500 * 48)
+        dry = [mix(self.dec, f - s0, (1, 0, 0, 0))[0] for f in seg]
+        wet = [a[2 * f] for f in seg]
+        self.assertGreater(sum(1 for x, y in zip(dry, wet) if x != y), 0.9 * len(seg))
+        self.assertGreater(rms(a, 1500 * 48, 4500 * 48), 100)
+        self.assertTrue(all(abs(x) < 32767 for x in wet))
 
 
 

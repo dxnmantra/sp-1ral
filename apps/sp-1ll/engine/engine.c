@@ -1,10 +1,13 @@
 /*
- * sp-1ll engine core (engine.h): beat clock, timeline + master loop, 4 voices streaming
- * IMA-ADPCM from a per-voice block cache with an earliest-deadline read scheduler and
- * admission, the home map + held layers (keys in, the vol pair window, cuts / cut sets /
- * 3-key solo, Play start / loop / latch / length / roll, Track setup reverse / half speed,
- * Function + Play hold stop, Function-alone power-off), snap, absolute faders with the
- * layer-switch glide, master volume, soft limiter and the LEDs.
+ * sp-1ll engine core (engine.h): the master beat clock (lead song, tempo glide on a lead
+ * change, phase nudge), song timelines, 8 voices streaming IMA-ADPCM from per-voice block
+ * caches with an earliest-deadline read scheduler and admission, the 4 slots with their
+ * transitions (switch on the bar, equal-power crossfades, mix-in faders with entry pickup by
+ * crossing, swap, roll, take all, parked / doubled slots), the set-list cue, brake and
+ * backspin, the master loop (length, loop roll), snap, the home map + held layers (keys in,
+ * the vol pair window, cuts / cut sets / 3-key solo, Track setup reverse / half speed,
+ * Function + Play hold stop, Function-alone power-off), absolute faders with the layer-switch
+ * glide, master volume, soft limiter and the LEDs.
  *
  * Determinism: inputs are events applied at a block start; time is the block index and the
  * frame counters derived from it; no clock, no RNG yet, no libm. Positions and the grid are
@@ -16,8 +19,11 @@
 #include "engine.h"
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
-enum { A_LOOP = 1, A_LEN, A_ROLL };
+enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH };
 enum { ST_EMPTY, ST_PEND, ST_READY };
+enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
+enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
+enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
 
 #define TAP_BLOCKS     ENG_MS(250)   /* tap / hold split */
 #define STOP_BLOCKS    ENG_MS(1000)  /* Function + Play hold: transport stop */
@@ -26,20 +32,29 @@ enum { ST_EMPTY, ST_PEND, ST_READY };
 #define AUTO_OFF       ENG_MS(600000) /* stopped and untouched 10 min */
 #define VREP_FIRST     ENG_MS(500)   /* master volume repeat while held */
 #define VREP_EVERY     ENG_MS(120)
+#define CUE_SHOW       ENG_MS(1500)
 #define GLIDE_MIN      1440          /* 30 ms, frames */
 #define GLIDE_FLAT     4800          /* 100 ms, frames */
 #define FREEZE_GLIDE   960           /* 20 ms after a rail freeze, frames */
 #define THAW_BLOCKS    ENG_MS(60)    /* fader catch-up after a rail freeze */
 #define HINT_AT        8             /* jump prefetch ranks like a block 8 ahead */
+#define HDR_SLACK      (12 * ENG_FPB) /* a header read waits until every ring is this full */
 #define DEADBAND       2             /* of 1024 */
-#define NOMINAL_BEAT   24000         /* frames: loop unit without a tempo (120 BPM) */
+#define NOMINAL_BEAT   24000         /* frames: loop / crossfade unit without a tempo */
 #define MVOL_STEPS     16
 #define BLK_PER_S_Q16  (95u * 65536u + 3277u) /* 48000 / 505 blocks/s at 1.0x, Q16 */
+#define NUDGE_FRAMES   240           /* phase nudge 5 ms ... */
+#define NUDGE_BLOCKS   10            /* ... over a 20 ms ramp (x 1.25 / x 0.75) */
+#define SPIN_RAMP      4800          /* backspin: 1x -> -3x over 100 ms */
+#define RD_HDR         0xFF
+#define RD_DROP        0xFE
+#define T_GRID         0x01u
 
 #define TRACKS      0x000Fu
 #define VOLS        ((1u << ENG_VDN) | (1u << ENG_VUP))
+#define ROCKER      ((1u << ENG_RWD) | (1u << ENG_FWD))
 #define FREEZE_KEYS (TRACKS | (1u << ENG_PLAY) | VOLS) /* rail sag: faders hold */
-#define CTX_KEYS    (TRACKS | (1u << ENG_PLAY) | (1u << ENG_RWD) | (1u << ENG_FWD) | (1u << ENG_FN))
+#define CTX_KEYS    (TRACKS | (1u << ENG_PLAY) | ROCKER | (1u << ENG_FN))
 
 /* ---- queues (one producer each) ---- */
 
@@ -96,9 +111,42 @@ static void ramp_step(struct eng_ramp *r)
 	}
 }
 
+static void ramp_hold(struct eng_ramp *r)
+{
+	r->left = 0;
+	r->tgt = r->v;
+}
+
 static float clampf(float x, float lo, float hi)
 {
 	return x < lo ? lo : x > hi ? hi : x;
+}
+
+/* Equal-power gain sin(x pi / 2), 0..1 -> 0..1 exactly at the ends (Taylor to x^7). */
+static float eqp(float x)
+{
+	if (x <= 0.0f) {
+		return 0.0f;
+	}
+	if (x >= 1.0f) {
+		return 1.0f;
+	}
+	float t = x * 1.5707964f, t2 = t * t;
+
+	return t * (1.0f - t2 / 6.0f * (1.0f - t2 / 20.0f * (1.0f - t2 / 42.0f)));
+}
+
+/* x^1.8 on 0..1 (the tape stop curve), table + linear. */
+static float pow18(float x)
+{
+	static const float tab[17] = {
+		0.000000f, 0.006801f, 0.023683f, 0.049136f, 0.082469f, 0.123234f,
+		0.171102f, 0.225819f, 0.287175f, 0.354994f, 0.429125f, 0.509437f,
+		0.595813f, 0.688148f, 0.786347f, 0.890324f, 1.000000f};
+	float p = clampf(x, 0.0f, 1.0f) * 16.0f;
+	int i = (int)p;
+
+	return i >= 16 ? 1.0f : tab[i] + (tab[i + 1] - tab[i]) * (p - (float)i);
 }
 
 static int popcount4(unsigned m)
@@ -111,21 +159,55 @@ static bool down(const struct eng *e, int k)
 	return e->keys & (1u << k);
 }
 
+static int64_t floordiv(int64_t x, int64_t d)
+{
+	return x >= 0 ? x / d : -1 - (-x - 1) / d;
+}
+
+static void nack(struct eng *e)
+{
+	e->nacks++;
+	e->flash_nack = e->blk + ENG_MS(320);
+}
+
 /* ---- tempo, grid, snap ---- */
 
-/* Master beat in output frames, Q32.32; 0 = no tempo. */
-static uint64_t beat_q(const struct eng *e)
+/* Beat in output frames, Q32.32, at bpm (Q16.16); 0 = no tempo. */
+static uint64_t beat_of(uint32_t bpm)
 {
-	uint32_t bpm = e->have_song ? e->song.bpm : 0;
-
 	if (!bpm) {
 		return 0;
 	}
 	uint64_t n = (uint64_t)2880000u << 32; /* 60 s x 48 kHz, x 2^16 for bpm Q16.16 */
 	uint64_t q1 = n / bpm, q2 = ((n % bpm) << 16) / bpm;
-	uint64_t b = q1 << 16 | (q2 & 0xFFFFu);
 
-	return e->cfg.speed_q16 == 65536u ? b : (b / e->cfg.speed_q16) << 16;
+	return q1 << 16 | (q2 & 0xFFFFu);
+}
+
+/* Song frames per output frame (Q32.32): gridded songs follow the master tempo, others
+ * play at their native tempo; x the bench speed either way (in the master BPM).
+ */
+static uint64_t ratio(const struct eng *e, const struct eng_song *s)
+{
+	if (e->bpm && s->bpm && (s->tflags & T_GRID)) {
+		return ((uint64_t)e->bpm << 32) / s->bpm;
+	}
+	return (uint64_t)e->cfg.speed_q16 << 16;
+}
+
+static void retempo(struct eng *e)
+{
+	e->beat_q = beat_of(e->bpm);
+	for (int j = 0; j < ENG_SONGS; j++) {
+		if (e->tl[j].used) {
+			e->tl[j].inc_q = ratio(e, &e->tl[j].song);
+		}
+	}
+}
+
+static uint64_t beat_or_nominal(const struct eng *e)
+{
+	return e->beat_q ? e->beat_q : (uint64_t)NOMINAL_BEAT << 32;
 }
 
 /* Grid step (Q32.32 master frames) of division g, from a beat. */
@@ -143,22 +225,21 @@ static uint64_t snap_step(const struct eng *e)
 	return e->cfg.snap_on && e->beat_q ? div_step(e->beat_q, e->cfg.snap_grid) : 0;
 }
 
-/* Fire point (master frame) of a trigger action pressed at master frame raw; *anchor = the
- * grid point it counts as. A press within the late window after a point fires at once.
+/* Fire point (master frame) of an action pressed at master frame raw on a grid of step st
+ * from origin org (Q32.32); *anchor = the grid point it counts as. A press within the late
+ * window (min(late, half a step)) after a point fires at once.
  */
-static int64_t snap(const struct eng *e, int64_t raw, int64_t *anchor)
+static int64_t snap_to(const struct eng *e, int64_t raw, int64_t org, uint64_t st,
+		       int64_t *anchor)
 {
-	uint64_t st = snap_step(e);
-
 	if (!st) {
 		*anchor = raw;
 		return raw;
 	}
-	int64_t w = (int64_t)e->cfg.late_ms * 48;
+	int64_t w = e->cfg.snap_on ? (int64_t)e->cfg.late_ms * 48 : 0;
 	int64_t half = (int64_t)(st >> 33);
-	int64_t x = (int64_t)((uint64_t)raw << 32) - (int64_t)e->g0_q;
-	int64_t k = x >= 0 ? x / (int64_t)st : -1 - (-x - 1) / (int64_t)st;
-	int64_t gq = (int64_t)e->g0_q + k * (int64_t)st;
+	int64_t k = floordiv((int64_t)((uint64_t)raw << 32) - org, (int64_t)st);
+	int64_t gq = org + k * (int64_t)st;
 	int64_t gp = gq >> 32;
 
 	if (raw - gp <= (w < half ? w : half)) {
@@ -167,6 +248,98 @@ static int64_t snap(const struct eng *e, int64_t raw, int64_t *anchor)
 	}
 	*anchor = (gq + (int64_t)st) >> 32;
 	return *anchor;
+}
+
+static int64_t snap(const struct eng *e, int64_t raw, int64_t *anchor)
+{
+	return snap_to(e, raw, e->g0_q, snap_step(e), anchor);
+}
+
+/* Bar grid: a bar point as origin, and the bar step. */
+static int64_t bar_org(const struct eng *e)
+{
+	return e->g0_q - (int64_t)e->g0_k * (int64_t)e->beat_q;
+}
+
+static uint64_t bar_q(const struct eng *e)
+{
+	return e->beat_q * e->bpb;
+}
+
+/* The last bar line at or before master frame m (m itself without a tempo). */
+static int64_t bar_at(const struct eng *e, int64_t m)
+{
+	if (!e->beat_q || !e->started) {
+		return m;
+	}
+	int64_t org = bar_org(e), st = (int64_t)bar_q(e);
+
+	return (org + floordiv((int64_t)((uint64_t)m << 32) - org, st) * st) >> 32;
+}
+
+/* The first bar (or beat) point after master frame m. */
+static int64_t next_point(const struct eng *e, int64_t m, bool bar)
+{
+	int64_t org = bar ? bar_org(e) : e->g0_q, st = (int64_t)(bar ? bar_q(e) : e->beat_q);
+	int64_t k = floordiv((int64_t)((uint64_t)m << 32) - org, st) + 1;
+	int64_t p = (org + k * st) >> 32;
+
+	return p > m ? p : (org + (k + 1) * st) >> 32;
+}
+
+/* Move the grid origin to the last beat point before M. */
+static void grid_rebase(struct eng *e)
+{
+	if (!e->beat_q) {
+		return;
+	}
+	int64_t k = floordiv((int64_t)((uint64_t)e->M << 32) - e->g0_q - 1, (int64_t)e->beat_q);
+
+	e->g0_q += k * (int64_t)e->beat_q;
+	e->g0_k = (uint8_t)(((int64_t)e->g0_k + k % e->bpb + e->bpb) % e->bpb);
+}
+
+/* Lead change glide: one BPM step on every beat point, the grid re-anchored on it. */
+static void tempo_step(struct eng *e)
+{
+	if (!e->bpm_steps || !e->playing || !e->beat_q) {
+		return;
+	}
+	grid_rebase(e);
+	if (e->g0_q + (int64_t)e->beat_q >= (int64_t)((uint64_t)(e->M + ENG_BLOCK) << 32)) {
+		return; /* no beat point in this block */
+	}
+	e->g0_q += (int64_t)e->beat_q;
+	e->g0_k = (uint8_t)((e->g0_k + 1) % e->bpb);
+	e->bpm = (uint32_t)((int64_t)e->bpm + ((int64_t)e->bpm_tgt - (int64_t)e->bpm) / e->bpm_steps);
+	if (--e->bpm_steps == 0) {
+		e->bpm = e->bpm_tgt;
+	}
+	retempo(e);
+}
+
+static void set_lead(struct eng *e, int j, bool glide)
+{
+	const struct eng_song *s = &e->tl[j].song;
+	uint32_t want = (uint32_t)((uint64_t)s->bpm * e->cfg.speed_q16 >> 16);
+
+	e->lead = (int8_t)j;
+	if (want && glide && e->bpm && e->playing && e->started) {
+		grid_rebase(e);
+		e->bpb = s->beats_per_bar;
+		e->g0_k %= e->bpb;
+		e->bpm_tgt = want;
+		e->bpm_steps = (uint8_t)(2 * e->bpb); /* over 2 bars */
+		return;
+	}
+	e->bpb = s->beats_per_bar;
+	e->g0_k %= e->bpb;
+	if (!want) {
+		return; /* no tempo: the master keeps its own */
+	}
+	e->bpm = want;
+	e->bpm_steps = 0;
+	retempo(e);
 }
 
 /* End (output frame) of a layer-switch glide whose first move lands at this block. */
@@ -178,8 +351,9 @@ static uint64_t glide_end(const struct eng *e)
 		return t0 + GLIDE_FLAT; /* no tempo (or no running clock): 100 ms flat */
 	}
 	uint64_t st;
+	bool grid = e->lead >= 0 && (e->tl[e->lead].song.tflags & T_GRID);
 
-	if (e->cfg.snap_on && (e->song.tflags & 0x01u)) {
+	if (e->cfg.snap_on && grid) {
 		st = div_step(e->beat_q, ENG_G16);
 	} else { /* the division closest to 0.1 s */
 		int best = ENG_G16;
@@ -197,29 +371,132 @@ static uint64_t glide_end(const struct eng *e)
 		st = div_step(e->beat_q, best);
 	}
 	int64_t m = e->M + GLIDE_MIN;
-	int64_t x = (int64_t)((uint64_t)m << 32) - (int64_t)e->g0_q;
+	int64_t x = (int64_t)((uint64_t)m << 32) - e->g0_q;
 	int64_t k = x >= 0 ? (x + (int64_t)st - 1) / (int64_t)st : -((-x) / (int64_t)st);
-	int64_t g = ((int64_t)e->g0_q + k * (int64_t)st) >> 32;
+	int64_t g = (e->g0_q + k * (int64_t)st) >> 32;
 
 	if (g < m) { /* rounding of the Q32.32 point: never sooner than 30 ms */
-		g = ((int64_t)e->g0_q + (k + 1) * (int64_t)st) >> 32;
+		g = (e->g0_q + (k + 1) * (int64_t)st) >> 32;
 	}
 	return t0 + (uint64_t)(g - e->M);
 }
 
-/* Loop length in song frames. */
-static int64_t loop_len(const struct eng *e, int ex)
+/* ---- timelines ---- */
+
+/* Song frame of a song's cue point: its downbeat + the cue bar (0 without a tempo). */
+static int64_t cue_start(const struct eng_song *s)
 {
-	uint64_t b = e->beat_q ? e->beat_q : (uint64_t)NOMINAL_BEAT << 32;
+	if (!s->bpm) {
+		return 0;
+	}
+	uint64_t beat = (uint64_t)2880000u * 65536u / s->bpm; /* song frames */
+
+	return (int64_t)s->downbeat + (int64_t)(s->cue * s->beats_per_bar * beat);
+}
+
+/* Song frames for m output frames at a timeline's tempo. */
+static int64_t tl_frames(const struct eng_tl *t, int64_t m)
+{
+	return (int64_t)(((uint64_t)m * (t->inc_q >> 16)) >> 16);
+}
+
+/* Start a song's timeline at master frame `at`, bar-aligned: as if it had started at its
+ * cue point on the last bar line. A running timeline goes on.
+ */
+static void tl_start(struct eng *e, int j, int64_t at)
+{
+	struct eng_tl *t = &e->tl[j];
+
+	if (t->run) {
+		return;
+	}
+	t->S = cue_start(&t->song) + tl_frames(t, at - bar_at(e, at));
+	t->sfrac = 0;
+	t->run = true;
+	t->run_at = at;
+	t->lp = false;
+}
+
+/* Predicted song frame of a timeline at master frame `at` (no loop, nudge). */
+static int64_t tl_pos(const struct eng *e, int j, int64_t at)
+{
+	const struct eng_tl *t = &e->tl[j];
+	int64_t from = e->M > t->run_at ? e->M : t->run_at;
+
+	return t->run && at > from ? t->S + tl_frames(t, at - from) : t->S;
+}
+
+static int tl_find(const struct eng *e, uint32_t lba)
+{
+	for (int j = 0; j < ENG_SONGS; j++) {
+		if (e->tl[j].used && e->tl[j].song.lba == lba) {
+			return j;
+		}
+	}
+	return -1;
+}
+
+static int tl_add(struct eng *e, const struct eng_song *s)
+{
+	for (int j = 0; j < ENG_SONGS; j++) {
+		struct eng_tl *t = &e->tl[j];
+
+		if (!t->used) {
+			memset(t, 0, sizeof(*t));
+			t->song = *s;
+			t->used = true;
+			t->inc_q = ratio(e, s);
+			t->S = cue_start(s);
+			return j;
+		}
+	}
+	return -1;
+}
+
+/* Free the songs nothing refers to any more (lead, cue, a voice, a previous source). */
+static void gc(struct eng *e)
+{
+	bool ref[ENG_SONGS] = {0};
+
+	for (int n = 0; n < ENG_VOICES; n++) {
+		if (e->voice[n].tl >= 0) {
+			ref[e->voice[n].tl] = true;
+		}
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (e->slot[n].ptl >= 0) {
+			ref[e->slot[n].ptl] = true;
+		}
+		if (e->slot[n].rtl >= 0) {
+			ref[e->slot[n].rtl] = true;
+		}
+	}
+	if (e->lead >= 0) {
+		ref[e->lead] = true;
+	}
+	if (e->cue >= 0) {
+		ref[e->cue] = true;
+	}
+	for (int j = 0; j < ENG_SONGS; j++) {
+		if (!ref[j]) {
+			e->tl[j].used = false;
+			e->tl[j].run = false;
+		}
+	}
+}
+
+/* Loop length in a timeline's song frames. */
+static int64_t loop_len(const struct eng *e, const struct eng_tl *t, int ex)
+{
+	uint64_t b = beat_or_nominal(e);
 	uint64_t master = ex >= 0 ? b << ex : b >> -ex;
 
-	/* master frames -> song frames: x speed (ratio) */
-	return (int64_t)(((master >> 16) * (e->inc_q >> 16)) >> 32);
+	return (int64_t)(((master >> 16) * (t->inc_q >> 16)) >> 32);
 }
 
 static int loop_emax(const struct eng *e)
 {
-	int bars4 = 4 * e->song.beats_per_bar, x = 0;
+	int bars4 = 4 * e->bpb, x = 0;
 
 	while ((2 << x) <= bars4) {
 		x++;
@@ -229,19 +506,43 @@ static int loop_emax(const struct eng *e)
 
 /* ---- voices: block cache, fetch, resampler ---- */
 
-static uint64_t voice_inc(const struct eng *e, int n)
-{
-	return e->slot[n].half ? e->inc_q >> 1 : e->inc_q;
-}
-
 static bool aligned(const struct eng *e, int n)
 {
-	return !e->slot[n].rev && !e->slot[n].half;
+	const struct eng_voice *v = &e->voice[n];
+
+	return !e->slot[v->slot].rev && !e->slot[v->slot].half && !v->det;
+}
+
+/* Song frames per output frame of a timeline in this block (with a nudge ramp). */
+static uint64_t tl_inc(const struct eng *e, const struct eng_tl *t)
+{
+	uint64_t inc = t->inc_q;
+
+	return !e->nudge_left ? inc : e->nudge_dir > 0 ? inc + (inc >> 2) : inc - (inc >> 2);
+}
+
+static uint64_t voice_inc(const struct eng *e, int n)
+{
+	const struct eng_voice *v = &e->voice[n];
+	const struct eng_tl *t = &e->tl[v->tl];
+
+	if (v->det) {
+		float a = e->tape_v < 0.0f ? -e->tape_v : e->tape_v;
+		uint64_t inc = e->slot[v->slot].half ? t->inc_q >> 1 : t->inc_q;
+
+		return (inc >> 16) * (uint64_t)(a * 65536.0f);
+	}
+	if (e->slot[v->slot].half) {
+		uint64_t inc = t->inc_q >> 1;
+
+		return !e->nudge_left ? inc : e->nudge_dir > 0 ? inc + (inc >> 2) : inc - (inc >> 2);
+	}
+	return tl_inc(e, t);
 }
 
 static int cache_slot(const struct eng_voice *v, int32_t b)
 {
-	for (int i = 0; i < ENG_CACHE; i++) {
+	for (int i = 0; i < v->ncache; i++) {
 		if (v->tag[i] == b && v->st[i] != ST_EMPTY) {
 			return i;
 		}
@@ -251,7 +552,7 @@ static int cache_slot(const struct eng_voice *v, int32_t b)
 
 static bool fetch(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 {
-	if (f < 0 || f >= (int64_t)e->song.frames) {
+	if (!v->blocks || f < 0 || f >= (int64_t)e->tl[v->tl].song.frames) {
 		x[0] = x[1] = 0.0f;
 		return true;
 	}
@@ -280,7 +581,7 @@ static void under_start(struct eng *e, struct eng_voice *v)
 	if (!v->under) {
 		v->under = true;
 		v->ufd = -1.0f / ENG_BLOCK;
-		if (e->playing) {
+		if (e->playing && !v->fill && !v->det) {
 			e->underruns++;
 			e->flash_under = e->blk + ENG_MS(60);
 		}
@@ -308,18 +609,31 @@ static bool reprime(struct eng *e, struct eng_voice *v, int64_t pos, uint32_t fr
 	return true;
 }
 
+/* Same continuous position, new direction: h[1] = the floor in the new direction. */
+static void turn(struct eng *e, struct eng_voice *v, int8_t dir)
+{
+	int64_t p = (int64_t)((uint64_t)v->ipos << 32) + (int64_t)v->frac * v->dir;
+
+	v->dir = dir;
+	int64_t ip = dir > 0 ? p >> 32 : -((-p) >> 32);
+	uint32_t fr = (uint32_t)((p - (int64_t)((uint64_t)ip << 32)) * dir);
+
+	(void)reprime(e, v, ip, fr);
+}
+
 /* One output sample's advance of a voice (aligned voices wrap with the master loop). */
 static void advance(struct eng *e, int n, uint64_t inc)
 {
 	struct eng_voice *v = &e->voice[n];
+	const struct eng_tl *t = &e->tl[v->tl];
 	uint64_t acc = (uint64_t)v->frac + inc;
 	uint32_t steps = (uint32_t)(acc >> 32);
 
 	v->frac = (uint32_t)acc;
 	while (steps--) {
 		v->ipos += v->dir;
-		if (e->loop_on && aligned(e, n) && v->ipos >= e->lz) {
-			(void)reprime(e, v, v->ipos - (e->lz - e->la), v->frac);
+		if (e->loop_on && t->lp && aligned(e, n) && v->ipos >= t->lz) {
+			(void)reprime(e, v, v->ipos - (t->lz - t->la), v->frac);
 			continue;
 		}
 		if (v->under) {
@@ -348,16 +662,19 @@ static float hermite(float x0, float x1, float x2, float x3, float t)
 static int path(const struct eng *e, int n, int32_t *pb, int max)
 {
 	const struct eng_voice *v = &e->voice[n];
-	bool lp = e->loop_on && aligned(e, n);
+	const struct eng_tl *t = &e->tl[v->tl];
+	bool lp = e->loop_on && t->lp && aligned(e, n);
 	int64_t f = v->ipos - v->dir; /* h[0] */
 	int cnt = 0;
 
+	if (!v->blocks) {
+		return 0;
+	}
 	if (f < 0 && v->dir > 0) {
 		f = 0; /* the song's first frames: h[0] is silence before the start */
 	}
-
 	for (int guard = 0; cnt < max && guard < 2 * max; guard++) {
-		if (f < 0 || f >= (int64_t)e->song.frames) {
+		if (f < 0 || f >= (int64_t)t->song.frames) {
 			break;
 		}
 		int32_t b = (int32_t)(f / ENG_FPB);
@@ -373,8 +690,8 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 		}
 		if (v->dir > 0) {
 			f = ((int64_t)b + 1) * ENG_FPB;
-			if (lp && f >= e->lz) {
-				f = e->la;
+			if (lp && f >= t->lz) {
+				f = t->la;
 			}
 		} else {
 			f = (int64_t)b * ENG_FPB - 1;
@@ -383,27 +700,62 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	return cnt;
 }
 
-/* Jump prefetch while a Track setup is held: the blocks the voice plays right after the
- * drop (the song timeline when it rejoins, else the same place in its new direction).
+/* Ring full enough to sound: the path's first npath - FILL_SLACK blocks are in. The whole
+ * path would be a moving target for a voice that fills while its timeline runs (one block
+ * is always in flight at its front).
+ */
+#define FILL_SLACK 4
+
+static bool ring_ready(const struct eng *e, int n)
+{
+	int32_t pb[ENG_CACHE];
+	const struct eng_voice *v = &e->voice[n];
+	int cnt = path(e, n, pb, v->npath - FILL_SLACK);
+
+	for (int i = 0; i < cnt; i++) {
+		int s = cache_slot(v, pb[i]);
+
+		if (s < 0 || v->st[s] != ST_READY) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* Jump prefetch: where a voice goes next. A Track setup held (the timeline when it rejoins,
+ * else the same place in its new direction); a brake / backspin about to land (the
+ * timeline at the landing).
  */
 static int hint(const struct eng *e, int n, int32_t *pb)
 {
-	const struct eng_slot *s = &e->slot[n];
-	bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
+	const struct eng_voice *v = &e->voice[n];
+	const struct eng_slot *s = &e->slot[v->slot];
+	int64_t base;
+	int dir = 1, cnt = 0;
 
-	if (!s->setup || (rev == s->rev && half == s->half)) {
-		return 0;
+	if (v->det && (e->tape == TAPE_START || e->tape == TAPE_LAND)) {
+		if (s->rev || s->half) {
+			return 0;
+		}
+		int64_t at = e->tape == TAPE_LAND ? e->tape_land
+						  : e->M + (int64_t)(e->tape_T - e->tape_t);
+
+		base = tl_pos(e, v->tl, at);
+	} else {
+		bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
+
+		if (!s->setup || (rev == s->rev && half == s->half)) {
+			return 0;
+		}
+		base = !rev && !half ? e->tl[v->tl].S : v->ipos;
+		dir = rev ? -1 : 1;
 	}
-	bool join = !rev && !half;
-	int64_t base = join ? e->S : e->voice[n].ipos;
-	int dir = rev ? -1 : 1, cnt = 0;
+	static const int8_t ord[ENG_CACHE - 24] = {0, 1, -1, 2}; /* fits beside the path */
 
-	static const int8_t ord[ENG_CACHE - ENG_PATH] = {0, 1, -1, 2}; /* fits beside the path */
-
-	for (int k = 0; k < ENG_CACHE - ENG_PATH; k++) {
+	for (int k = 0; k < ENG_CACHE - 24; k++) {
 		int64_t f = base + (int64_t)ord[k] * dir * ENG_FPB;
 
-		if (f >= 0 && f < (int64_t)e->song.frames) {
+		if (f >= 0 && f < (int64_t)e->tl[v->tl].song.frames) {
 			pb[cnt++] = (int32_t)(f / ENG_FPB);
 		}
 	}
@@ -421,36 +773,40 @@ static bool in_list(const int32_t *pb, int cnt, int32_t b)
 }
 
 /* Earliest deadline first: the voice whose first missing path block comes soonest (in
- * output frames at its speed), then a run of up to ENG_READ_MAX contiguous blocks.
+ * output frames at its speed; a voice held for a switch from its start), then a run of up to
+ * ENG_READ_MAX contiguous blocks. A cued song's header goes when every ring is well filled.
  */
 static void schedule(struct eng *e)
 {
-	int32_t pb[ENG_SLOTS][ENG_CACHE];
-	int cnt[ENG_SLOTS], npath[ENG_SLOTS] = {0};
+	int32_t pb[ENG_VOICES][ENG_CACHE];
+	int cnt[ENG_VOICES], npath[ENG_VOICES] = {0};
 	int best = -1, bk = 0;
 	uint64_t bd = UINT64_MAX;
 
-	if (e->rd.busy || !e->have_song) {
+	if (e->rd.busy) {
 		return;
 	}
-	for (int n = 0; n < ENG_SLOTS; n++) {
+	for (int n = 0; n < ENG_VOICES; n++) {
+		struct eng_voice *v = &e->voice[n];
+
 		cnt[n] = 0;
-		if (!e->voice[n].blocks) {
+		if (v->tl < 0 || !v->blocks) {
 			continue;
 		}
-		npath[n] = cnt[n] = path(e, n, pb[n], ENG_PATH);
+		npath[n] = cnt[n] = path(e, n, pb[n], v->npath);
 		int h = hint(e, n, pb[n] + cnt[n]);
 		int all = cnt[n] + h;
+		uint64_t wait = v->hold && v->start > e->M ? (uint64_t)(v->start - e->M) : 0;
 
 		/* the first missing block of the path, and of the jump prefetch */
 		for (int part = 0; part < 2; part++) {
 			for (int k = part ? cnt[n] : 0; k < (part ? all : cnt[n]); k++) {
-				if (cache_slot(&e->voice[n], pb[n][k]) >= 0) {
+				if (cache_slot(v, pb[n][k]) >= 0) {
 					continue;
 				}
 				uint64_t inc = voice_inc(e, n) >> 16;
 				uint64_t d = part ? (uint64_t)(HINT_AT + k - cnt[n]) * ENG_FPB
-						  : ((uint64_t)k * ENG_FPB << 16) / (inc ? inc : 1);
+						  : wait + ((uint64_t)k * ENG_FPB << 16) / (inc ? inc : 1);
 
 				if (d < bd) {
 					bd = d;
@@ -461,6 +817,14 @@ static void schedule(struct eng *e)
 			}
 		}
 		cnt[n] = all;
+	}
+	if (e->hdr_want >= 0 && (best < 0 || bd > HDR_SLACK)) {
+		e->rd.busy = true;
+		e->rd.voice = RD_HDR;
+		e->rd.n = 1;
+		e->rd.item = e->hdr_want;
+		e->port.read(e->port.ctx, e->items[e->hdr_want].lba, 1, &e->rbuf[0][0]);
+		return;
 	}
 	if (best < 0) {
 		return;
@@ -477,7 +841,7 @@ static void schedule(struct eng *e)
 	/* free cache slots: empty, or ready and off the path (never the decoded block) */
 	int got = 0;
 
-	for (int i = 0; i < ENG_CACHE && got < run; i++) {
+	for (int i = 0; i < v->ncache && got < run; i++) {
 		if (v->st[i] == ST_EMPTY ||
 		    (v->st[i] == ST_READY && !in_list(pb[best], cnt[best], v->tag[i]))) {
 			e->rd.slot[got++] = (uint8_t)i;
@@ -504,13 +868,46 @@ static void schedule(struct eng *e)
 	e->port.read(e->port.ctx, v->lba + (uint32_t)lo, (uint32_t)run, &e->rbuf[0][0]);
 }
 
+static void header_done(struct eng *e, bool ok)
+{
+	struct eng_song s;
+	int32_t i = e->rd.item;
+
+	if (i != e->hdr_want) {
+		return; /* the cue moved on meanwhile */
+	}
+	e->hdr_want = -1;
+	if (!ok || eng_song_parse(e->rbuf[0], e->items[i].lba, e->items[i].blocks, &s) != 0) {
+		nack(e); /* a missing or broken song */
+		return;
+	}
+	int j = tl_add(e, &s);
+
+	if (j < 0) {
+		nack(e);
+		return;
+	}
+	e->cue = (int8_t)j;
+}
+
 static void read_done(struct eng *e, bool ok)
 {
-	struct eng_voice *v = &e->voice[e->rd.voice];
-
 	if (!e->rd.busy) {
 		return;
 	}
+	e->rd.busy = false;
+	e->rd.done = true;
+	e->reads++;
+	e->read_errors += !ok;
+	if (e->rd.voice == RD_HDR) {
+		header_done(e, ok);
+		return;
+	}
+	if (e->rd.voice == RD_DROP) {
+		return;
+	}
+	struct eng_voice *v = &e->voice[e->rd.voice];
+
 	for (int i = 0; i < e->rd.n; i++) {
 		uint8_t s = e->rd.slot[i];
 
@@ -520,42 +917,622 @@ static void read_done(struct eng *e, bool ok)
 		v->st[s] = ok ? ST_READY : ST_EMPTY;
 		v->tag[s] = ok ? v->tag[s] : -1;
 	}
-	e->read_errors += !ok;
-	e->reads++;
-	e->rd.busy = false;
-	e->rd.done = true;
 }
 
-/* Admission: sum of 95 blk/s x speed over the voices <= 0.6 x capacity. */
-static bool admit(const struct eng *e, int n, bool half)
+/* Read rate of a voice at inc (Q32.32), blocks/s Q16. */
+static uint64_t vrate(uint64_t inc_q, bool half)
 {
-	uint64_t sum = 0;
+	return (uint64_t)BLK_PER_S_Q16 * ((half ? inc_q >> 1 : inc_q) >> 16) >> 16;
+}
 
-	for (int i = 0; i < ENG_SLOTS; i++) {
-		if (!e->voice[i].blocks) {
+/* Admission: sum of 95 blk/s x speed over the voices (slot n's at half speed `half`), plus
+ * extra, <= 0.6 x capacity.
+ */
+static bool admit(const struct eng *e, int n, bool half, uint64_t extra)
+{
+	uint64_t sum = extra;
+
+	for (int i = 0; i < ENG_VOICES; i++) {
+		const struct eng_voice *v = &e->voice[i];
+
+		if (v->tl < 0 || !v->blocks) {
 			continue;
 		}
-		bool h = i == n ? half : e->slot[i].half;
-		uint64_t sp = (h ? e->inc_q >> 1 : e->inc_q) >> 16; /* Q16 */
+		bool h = v->slot == n ? half : e->slot[v->slot].half;
 
-		sum += (uint64_t)BLK_PER_S_Q16 * sp >> 16;
+		sum += vrate(e->tl[v->tl].inc_q, h);
 	}
 	return sum * 10 <= (uint64_t)e->capacity * 6 * 65536u;
 }
 
-static void nack(struct eng *e)
+static int voice_alloc(struct eng *e, int slot, int j, int k)
 {
-	e->nacks++;
-	e->flash_nack = e->blk + ENG_MS(320);
+	const struct eng_song *s = &e->tl[j].song;
+	int n = -1;
+
+	for (int i = 0; i < ENG_VOICES && n < 0; i++) {
+		n = e->voice[i].tl < 0 ? i : -1; /* voices 1-4 (long rings) first */
+	}
+	if (n < 0) {
+		return -1;
+	}
+	struct eng_voice *v = &e->voice[n];
+
+	if (e->rd.busy && e->rd.voice == n) {
+		e->rd.voice = RD_DROP;
+	}
+	for (int i = 0; i < ENG_CACHE; i++) {
+		v->tag[i] = -1;
+		v->st[i] = ST_EMPTY;
+	}
+	v->dec_id = -1;
+	v->tl = (int8_t)j;
+	v->stem = (uint8_t)k;
+	v->slot = (uint8_t)slot;
+	v->lba = s->stem[k].lba;
+	v->blocks = s->stem[k].blocks;
+	v->trim = s->stem[k].gain;
+	v->dir = e->slot[slot].rev ? -1 : 1;
+	v->ipos = e->tl[j].S;
+	v->frac = 0;
+	v->under = v->fill = true; /* silent until its ring is full */
+	v->hold = v->det = false;
+	v->uf = v->ufd = 0.0f;
+	return n;
+}
+
+static void voice_free(struct eng *e, int n)
+{
+	if (n < 0) {
+		return;
+	}
+	e->voice[n].tl = -1;
+	e->voice[n].blocks = 0;
+	if (e->rd.busy && e->rd.voice == n) {
+		e->rd.voice = RD_DROP;
+	}
+}
+
+/* A voice starts playing on its timeline now (a switch fires, or a fader leaves 0). */
+static void voice_start(struct eng *e, int n)
+{
+	struct eng_voice *v = &e->voice[n];
+	const struct eng_tl *t = &e->tl[v->tl];
+
+	v->hold = false;
+	v->ipos = t->S;
+	v->frac = t->sfrac;
+	if (ring_ready(e, n) && reprime(e, v, t->S, t->sfrac)) {
+		v->fill = false;
+		v->uf = 1.0f;
+		v->ufd = 0.0f;
+	} else {
+		v->fill = v->under = true;
+	}
+}
+
+/* ---- transitions ---- */
+
+/* The stem of song j that slot n takes: the same role as its stem now, else the slot's. */
+static int stem_for(const struct eng *e, int n, int j)
+{
+	const struct eng_slot *s = &e->slot[n];
+	const struct eng_song *to = &e->tl[j].song;
+	int role = n;
+
+	if (s->va >= 0) {
+		const struct eng_voice *a = &e->voice[s->va];
+
+		role = e->tl[a->tl].song.stem[a->stem].role;
+	}
+	for (int k = 0; k < ENG_SLOTS; k++) {
+		if (to->stem[k].blocks && to->stem[k].role == role) {
+			return k;
+		}
+	}
+	return s->va >= 0 ? e->voice[s->va].stem : n;
+}
+
+/* Where slot n goes in direction d (+1: the cued song, -1: its previous source as it was at
+ * the mix-in entry); false when there is nothing to go to or it is there already.
+ */
+static bool target(const struct eng *e, int n, int d, int *j, int *k)
+{
+	const struct eng_slot *s = &e->slot[n];
+
+	if (d > 0) {
+		if (e->cue < 0) {
+			return false;
+		}
+		*j = e->cue;
+		*k = stem_for(e, n, e->cue);
+	} else {
+		if (s->rtl < 0) {
+			return false;
+		}
+		*j = s->rtl;
+		*k = s->rstem;
+	}
+	return s->va < 0 || e->voice[s->va].tl != *j || e->voice[s->va].stem != *k;
+}
+
+static void pend_add(struct eng *e, uint8_t a, int8_t arg, int64_t at, int64_t anchor)
+{
+	e->pend[e->npend++] = (struct eng_pend){.act = a, .arg = arg, .at = at, .anchor = anchor};
+}
+
+static void unqueue(struct eng *e, uint8_t a, int arg)
+{
+	int k = 0;
+
+	for (int i = 0; i < e->npend; i++) {
+		if (e->pend[i].act != a || (arg >= 0 && e->pend[i].arg != arg)) {
+			e->pend[k++] = e->pend[i];
+		}
+	}
+	e->npend = (uint8_t)k;
+}
+
+/* Slot n's incoming voice starts: its crossfade runs (auto), waits (fader) or cuts. */
+static void voice_go(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+
+	voice_start(e, s->vb);
+	if (s->xown == X_FADER) {
+		return;
+	}
+	if (s->xlen && e->playing) {
+		ramp_to(&s->x, 1.0f, s->xlen);
+	} else {
+		s->x.v = s->x.tgt = 1.0f; /* a cut: completes at the block end */
+		s->x.left = 0;
+	}
+}
+
+/* Switch slot n to (j, k): a second voice now (admission), starting at master frame `at`
+ * (at once when at <= M or stopped), crossfading over len frames.
+ */
+static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_t len,
+			 uint8_t own, bool roll)
+{
+	struct eng_slot *s = &e->slot[n];
+
+	if (s->vb >= 0) {
+		return false;
+	}
+	if (!admit(e, -1, false, vrate(e->tl[j].inc_q, s->half))) {
+		nack(e);
+		return false;
+	}
+	int m = voice_alloc(e, n, j, k);
+
+	if (m < 0) {
+		nack(e);
+		return false;
+	}
+	tl_start(e, j, at > e->M ? at : e->M);
+	s->vb = (int8_t)m;
+	s->x = (struct eng_ramp){0};
+	s->xlen = len;
+	s->xown = own;
+	s->xroll = roll;
+	e->voice[m].ipos = tl_pos(e, j, at);
+	if (at > e->M && e->playing && e->npend < ENG_PEND) {
+		e->voice[m].hold = true;
+		e->voice[m].start = at;
+		pend_add(e, A_SWITCH, (int8_t)n, at, at);
+	} else {
+		voice_go(e, n);
+	}
+	return true;
+}
+
+/* Drop a switch that has not fired yet (its voice is freed). */
+static void cancel_switch(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+
+	if (s->vb >= 0 && e->voice[s->vb].hold) {
+		voice_free(e, s->vb);
+		s->vb = -1;
+		s->xown = X_NONE;
+		unqueue(e, A_SWITCH, n);
+	}
+}
+
+static void lead_check(struct eng *e)
+{
+	int cnt[ENG_SONGS] = {0};
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		int a = e->slot[n].vb >= 0 && !e->voice[e->slot[n].vb].hold ? e->slot[n].vb
+									      : e->slot[n].va;
+
+		if (a >= 0 && ++cnt[e->voice[a].tl] >= 3 && e->voice[a].tl != e->lead) {
+			set_lead(e, e->voice[a].tl, true);
+			return;
+		}
+	}
+}
+
+/* Next slot in the roll: role order of the cued song (rwd: the lead's), skipping slots
+ * moved by hand in this mix-in, busy, or already there. -1 = done.
+ */
+static int roll_next(const struct eng *e)
+{
+	int src = e->rolldir > 0 ? e->cue : e->lead, j, k;
+
+	if (src < 0) {
+		return -1;
+	}
+	uint8_t ro = e->tl[src].song.roll;
+
+	for (int p = 0; p <= ENG_SLOTS; p++) {
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			const struct eng_slot *s = &e->slot[n];
+			int role = s->va >= 0 ? e->tl[e->voice[s->va].tl].song.stem[e->voice[s->va].stem].role
+					      : n;
+
+			if (p < ENG_SLOTS && role != (ro >> (2 * p) & 3)) {
+				continue; /* p == 4: any slot whose role is not in the order */
+			}
+			if (!s->noroll && s->vb < 0 && target(e, n, e->rolldir, &j, &k)) {
+				return n;
+			}
+		}
+	}
+	return -1;
+}
+
+static uint32_t beat_frames(const struct eng *e)
+{
+	return (uint32_t)(beat_or_nominal(e) >> 32);
+}
+
+/* The next roll step: one slot switches at bar `at`, crossfade 1 beat. */
+static void roll_step(struct eng *e, int64_t at)
+{
+	int n = roll_next(e), j, k;
+
+	if (n < 0) {
+		e->roll = ROLL_OFF; /* done */
+		lead_check(e);
+		return;
+	}
+	(void)target(e, n, e->rolldir, &j, &k);
+	if (!sched_switch(e, n, j, k, at, beat_frames(e), X_AUTO, true)) {
+		e->roll = ROLL_OFF;
+		return;
+	}
+	if (!e->voice[e->slot[n].vb].hold) { /* went at once (late window): queue the next */
+		roll_step(e, next_point(e, at, true));
+	}
+}
+
+/* A roll (or take all) continues: parked roll crossfades run on. */
+static void roll_resume(struct eng *e)
+{
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		if (s->vb >= 0 && s->xown == X_PARK && s->xroll) {
+			s->xown = X_AUTO;
+			ramp_to(&s->x, 1.0f, (uint32_t)((1.0f - s->x.v) * (float)s->xlen));
+		}
+	}
+}
+
+/* Rocker up during a roll: the roll pauses, its crossfades park (doubled slots). */
+static void roll_pause(struct eng *e)
+{
+	e->roll = ROLL_OFF;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		if (s->vb >= 0 && s->xroll && e->voice[s->vb].hold) {
+			cancel_switch(e, n);
+		} else if (s->vb >= 0 && s->xroll && s->xown == X_AUTO) {
+			ramp_hold(&s->x);
+			s->xown = X_PARK;
+		}
+	}
+}
+
+static void roll_begin(struct eng *e, uint8_t mode)
+{
+	bool pending = false;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		pending |= e->slot[n].vb >= 0 && e->slot[n].xroll && e->voice[e->slot[n].vb].hold;
+	}
+	e->roll = mode;
+	e->rolldir = e->mixdir;
+	roll_resume(e);
+	if (pending) {
+		return; /* a step is already queued: it chains on */
+	}
+	if (!e->playing || !e->beat_q) { /* no bars: every slot at once (stopped: a cut) */
+		int n;
+
+		while ((n = roll_next(e)) >= 0) {
+			int j, k;
+
+			(void)target(e, n, e->rolldir, &j, &k);
+			if (!sched_switch(e, n, j, k, e->M, e->playing ? beat_frames(e) : 0, X_AUTO,
+					  true)) {
+				break;
+			}
+		}
+		e->roll = ROLL_OFF;
+		lead_check(e);
+		return;
+	}
+	int64_t anchor;
+
+	roll_step(e, snap_to(e, e->M, bar_org(e), bar_q(e), &anchor));
+}
+
+/* Mix-in Track n tap: swap slot n at the next beat (crossfade 1 beat); again mid-fade =
+ * park / resume.
+ */
+static void swap(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+	int j, k;
+
+	if (s->vb >= 0) {
+		if (e->voice[s->vb].hold) {
+			cancel_switch(e, n);
+		} else if (s->xown == X_AUTO) {
+			ramp_hold(&s->x);
+			s->xown = X_PARK;
+		} else {
+			s->xown = X_AUTO;
+			s->xroll = false;
+			ramp_to(&s->x, 1.0f, (uint32_t)((1.0f - s->x.v) * (float)s->xlen));
+		}
+		return;
+	}
+	if (e->mixdir > 0 && e->cue < 0) {
+		nack(e); /* the cued song is missing (or still loading) */
+		return;
+	}
+	if (!target(e, n, e->mixdir, &j, &k)) {
+		return;
+	}
+	int64_t anchor, at = e->beat_q && e->playing ? snap_to(e, e->M, e->g0_q, e->beat_q, &anchor)
+						     : e->M;
+
+	(void)sched_switch(e, n, j, k, at, beat_frames(e), X_AUTO, false);
+}
+
+/* A switch is complete: the incoming voice plays alone, the old source is remembered. */
+static void complete(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+
+	if (s->va >= 0) {
+		s->ptl = e->voice[s->va].tl;
+		s->pstem = e->voice[s->va].stem;
+	}
+	voice_free(e, s->va);
+	s->va = s->vb;
+	s->vb = -1;
+	s->x = (struct eng_ramp){0};
+	s->xown = X_NONE;
+	s->xroll = false;
+	s->xwait = true;
+	e->switches++;
+	gc(e);
+}
+
+/* Mix-in fader n: absolute crossfade with entry pickup by crossing the stored value. */
+static void mix_fader(struct eng *e, int n, uint16_t prev, uint16_t val)
+{
+	struct eng_slot *s = &e->slot[n];
+	int j, k;
+
+	if (s->xdead) {
+		return;
+	}
+	if (s->xwait) {
+		float p = s->x.v * 1023.0f;
+
+		if (!(((float)prev <= p && (float)val >= p) || ((float)prev >= p && (float)val <= p))) {
+			return;
+		}
+		s->xwait = false;
+	}
+	if (s->vb >= 0 && e->voice[s->vb].hold) {
+		cancel_switch(e, n); /* the fader takes the slot off the roll queue */
+	}
+	if (s->vb < 0) {
+		if (val == 0) {
+			return;
+		}
+		if (e->mixdir > 0 && e->cue < 0) {
+			nack(e);
+			s->xdead = true;
+			return;
+		}
+		if (!target(e, n, e->mixdir, &j, &k)) {
+			return;
+		}
+		if (!sched_switch(e, n, j, k, e->M, 0, X_FADER, false)) {
+			s->xdead = true; /* refused: inert until the next mix-in entry */
+			return;
+		}
+	}
+	s->xown = X_FADER;
+	s->xroll = false;
+	ramp_to(&s->x, (float)val / 1023.0f, ENG_BLOCK);
+}
+
+/* Per block end: crossfades that reached 1 complete; a fader back at 0 frees its voice. */
+static void xdone(struct eng *e)
+{
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		if (s->vb < 0 || e->voice[s->vb].hold || s->x.left) {
+			continue;
+		}
+		if (s->x.v >= 1.0f) {
+			complete(e, n);
+		} else if (s->x.v <= 0.0f && s->xown == X_FADER) {
+			voice_free(e, s->vb);
+			s->vb = -1;
+			s->xown = X_NONE;
+			gc(e);
+		}
+	}
+}
+
+/* ---- set list, cue ---- */
+
+static void cue_step(struct eng *e, int d)
+{
+	int i = (int)e->cue_idx + d;
+
+	if (!e->nitems || i < 0 || i >= e->nitems) {
+		nack(e);
+		return;
+	}
+	e->cue_idx = (uint16_t)i;
+	e->show_cue = e->blk + CUE_SHOW;
+	int j = tl_find(e, e->items[i].lba);
+
+	e->cue = (int8_t)j;
+	e->hdr_want = j >= 0 ? -1 : i;
+	gc(e);
+}
+
+/* ---- brake, backspin, nudge ---- */
+
+static void tape_on(struct eng *e, bool spin)
+{
+	if (!e->playing) {
+		return;
+	}
+	e->tape = spin ? TAPE_SPIN : TAPE_BRAKE;
+	e->tape_t = 0;
+	e->tape_T = spin ? SPIN_RAMP : beat_frames(e);
+	e->tape_v0 = e->tape_v;
+	for (int n = 0; n < ENG_VOICES; n++) {
+		if (e->voice[n].tl >= 0 && !e->voice[n].hold) {
+			e->voice[n].det = true;
+		}
+	}
+}
+
+static void tape_off(struct eng *e)
+{
+	if (e->tape == TAPE_BRAKE) {
+		e->tape = TAPE_START; /* tape start: the mirror ramp over half a beat */
+		e->tape_t = 0;
+		e->tape_T = beat_frames(e) / 2;
+		e->tape_v0 = e->tape_v;
+	} else if (e->tape == TAPE_SPIN) {
+		e->tape = TAPE_LAND; /* lands on the next beat */
+		e->tape_land = e->beat_q ? next_point(e, e->M, false) : e->M + ENG_BLOCK;
+	}
+}
+
+/* Voices rejoin the clock: aligned ones at their timeline, the rest where they are. */
+static void tape_land(struct eng *e)
+{
+	for (int n = 0; n < ENG_VOICES; n++) {
+		struct eng_voice *v = &e->voice[n];
+
+		if (v->tl < 0 || !v->det) {
+			continue;
+		}
+		v->det = false;
+		int8_t dir = e->slot[v->slot].rev ? -1 : 1;
+
+		if (aligned(e, n)) {
+			v->dir = dir;
+			v->under = true; /* fade in from the landing */
+			v->uf = 0.0f;
+			if (!reprime(e, v, e->tl[v->tl].S, e->tl[v->tl].sfrac)) {
+				v->fill = true;
+			}
+		} else if (v->dir != dir) {
+			turn(e, v, dir);
+		}
+	}
+	e->tape = TAPE_OFF;
+	e->tape_v = 1.0f;
+}
+
+/* Per block: the tape speed; voices turn with its sign; a fade-out block before landing. */
+static void tape_step(struct eng *e)
+{
+	if (e->tape == TAPE_OFF) {
+		return;
+	}
+	float f = (float)e->tape_t / (float)(e->tape_T ? e->tape_T : 1);
+	bool land = false, fade = false;
+
+	switch (e->tape) {
+	case TAPE_BRAKE:
+		e->tape_v = e->tape_v0 * pow18(1.0f - f);
+		break;
+	case TAPE_START:
+		e->tape_v = e->tape_v0 + (1.0f - e->tape_v0) * pow18(f);
+		land = e->tape_t >= e->tape_T;
+		fade = e->tape_t + ENG_BLOCK >= e->tape_T;
+		break;
+	case TAPE_SPIN:
+		e->tape_v = e->tape_v0 + (-3.0f - e->tape_v0) * clampf(f, 0.0f, 1.0f);
+		break;
+	default: /* TAPE_LAND */
+		land = e->tape_land < e->M + ENG_BLOCK;
+		fade = e->tape_land < e->M + 2 * ENG_BLOCK;
+		break;
+	}
+	e->tape_t += ENG_BLOCK;
+	if (land) {
+		tape_land(e);
+		return;
+	}
+	for (int n = 0; n < ENG_VOICES; n++) {
+		struct eng_voice *v = &e->voice[n];
+
+		if (v->tl < 0 || !v->det) {
+			continue;
+		}
+		int8_t want = (int8_t)((e->slot[v->slot].rev ? -1 : 1) * (e->tape_v < 0.0f ? -1 : 1));
+
+		if (v->dir != want) {
+			turn(e, v, want);
+		}
+		if (fade && !v->under) {
+			v->ufd = -1.0f / ENG_BLOCK;
+		}
+	}
+}
+
+static void nudge(struct eng *e, int dir)
+{
+	if (!e->playing || e->nudge_left) {
+		return;
+	}
+	e->nudge_left = NUDGE_BLOCKS;
+	e->nudge_dir = (int8_t)dir;
+	e->g0_q -= (int64_t)dir * ((int64_t)NUDGE_FRAMES << 32); /* the grid moves with the songs */
 }
 
 /* ---- transport, loop ---- */
 
-static void reprime_aligned(struct eng *e)
+static void reprime_aligned(struct eng *e, int j)
 {
-	for (int n = 0; n < ENG_SLOTS; n++) {
-		if (e->voice[n].blocks && aligned(e, n)) {
-			(void)reprime(e, &e->voice[n], e->S, e->sfrac);
+	for (int n = 0; n < ENG_VOICES; n++) {
+		struct eng_voice *v = &e->voice[n];
+
+		if (v->tl == j && !v->hold && aligned(e, n)) {
+			(void)reprime(e, v, e->tl[j].S, e->tl[j].sfrac);
 		}
 	}
 }
@@ -567,21 +1544,35 @@ static void transport(struct eng *e, bool on)
 	}
 	e->playing = on;
 	ramp_to(&e->tg, on ? 1.0f : 0.0f, ENG_BLOCK);
-	if (on && !e->started) {
-		/* master frame 0 = the timeline here: grid origin = the downbeat's phase */
+	if (on && !e->started && e->lead >= 0) {
+		/* master frame 0 = the lead's timeline here: grid origin = the downbeat's phase */
+		const struct eng_tl *t = &e->tl[e->lead];
+
 		e->started = true;
 		e->M = 0;
+		e->g0_k = 0;
 		if (e->beat_q) {
-			int64_t d = ((int64_t)e->song.downbeat - e->S) * 65536 /
-				    (int64_t)(e->inc_q >> 16);
-			int64_t x = (int64_t)((uint64_t)(d < 0 ? -d : d) << 32) %
-				    (int64_t)e->beat_q;
+			int64_t d = ((int64_t)t->song.downbeat - t->S) * 65536 /
+				    (int64_t)(t->inc_q >> 16);
+			int64_t x = (int64_t)((uint64_t)(d < 0 ? -d : d) << 32) % (int64_t)e->beat_q;
 
-			e->g0_q = (uint64_t)(d < 0 && x ? (int64_t)e->beat_q - x : x);
+			e->g0_q = d < 0 && x ? (int64_t)e->beat_q - x : x;
 		}
 	}
 	if (!on) {
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			cancel_switch(e, n);
+		}
 		e->npend = 0;
+		e->roll = ROLL_OFF;
+		if (e->bpm_steps) { /* a glide in progress lands at once */
+			e->bpm_steps = 0;
+			e->bpm = e->bpm_tgt;
+			retempo(e);
+		}
+		if (e->tape != TAPE_OFF) {
+			tape_land(e);
+		}
 	}
 	if (e->port.playing) {
 		e->port.playing(e->port.ctx, on);
@@ -592,6 +1583,9 @@ static void loop_off(struct eng *e)
 {
 	e->loop_on = false;
 	e->loop_latch = false;
+	for (int j = 0; j < ENG_SONGS; j++) {
+		e->tl[j].lp = false;
+	}
 }
 
 /* Apply a trigger action at the current sample (M = e->M + off). */
@@ -599,11 +1593,27 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 {
 	int64_t m = e->M + off;
 
-	if (a == A_LOOP) {
-		int64_t back = (int64_t)(((uint64_t)(m - anchor) * (e->inc_q >> 16)) >> 16);
+	if (a == A_SWITCH) {
+		struct eng_slot *s = &e->slot[arg];
 
-		e->la = e->S - back;
-		e->lz = e->la + loop_len(e, e->loop_e);
+		if (s->vb >= 0 && e->voice[s->vb].hold) {
+			voice_go(e, arg);
+			if (s->xroll && e->roll != ROLL_OFF) {
+				roll_step(e, next_point(e, m, true)); /* the next step a bar on */
+			}
+		}
+		return;
+	}
+	if (a == A_LOOP) {
+		for (int j = 0; j < ENG_SONGS; j++) {
+			struct eng_tl *t = &e->tl[j];
+
+			if (t->used && t->run && m >= t->run_at) {
+				t->la = t->S - tl_frames(t, m - anchor);
+				t->lz = t->la + loop_len(e, t, e->loop_e);
+				t->lp = true;
+			}
+		}
 		e->loop_on = true;
 		e->flash_fire = e->blk + ENG_MS(40);
 		return;
@@ -616,28 +1626,42 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		}
 		e->loop_e = (int8_t)ex;
 		e->flash_fire = e->blk + ENG_MS(40);
-		if (e->loop_on) {
-			int64_t len = loop_len(e, ex);
+		for (int j = 0; e->loop_on && j < ENG_SONGS; j++) {
+			struct eng_tl *t = &e->tl[j];
+			int64_t len = loop_len(e, t, ex);
 
-			e->lz = e->la + len;
-			if (e->S >= e->lz) {
-				e->S = e->la + (e->S - e->la) % len;
-				reprime_aligned(e);
+			if (!t->used || !t->lp) {
+				continue;
+			}
+			t->lz = t->la + len;
+			if (t->S >= t->lz) {
+				t->S = t->la + (t->S - t->la) % len;
+				reprime_aligned(e, j);
 			}
 		}
 		return;
 	}
-	if (a == A_ROLL && e->loop_on) {
-		int64_t d = (e->lz - e->la) * arg;
+	if (a == A_LROLL && e->loop_on) {
+		for (int j = 0; j < ENG_SONGS; j++) {
+			const struct eng_tl *t = &e->tl[j];
+			int64_t d = (t->lz - t->la) * arg;
 
-		if (e->la + d < 0 || e->lz + d > (int64_t)e->song.frames) {
-			nack(e);
-			return;
+			if (t->used && t->lp && (t->la + d < 0 || t->lz + d > (int64_t)t->song.frames)) {
+				nack(e);
+				return;
+			}
 		}
-		e->la += d;
-		e->lz += d;
-		e->S += d;
-		reprime_aligned(e);
+		for (int j = 0; j < ENG_SONGS; j++) {
+			struct eng_tl *t = &e->tl[j];
+			int64_t d = (t->lz - t->la) * arg;
+
+			if (t->used && t->lp) {
+				t->la += d;
+				t->lz += d;
+				t->S += d;
+				reprime_aligned(e, j);
+			}
+		}
 		e->flash_fire = e->blk + ENG_MS(40);
 	}
 }
@@ -658,19 +1682,7 @@ static void trigger(struct eng *e, uint8_t a, int8_t arg, int64_t raw)
 		act(e, a, arg, anchor, 0);
 		return;
 	}
-	e->pend[e->npend++] = (struct eng_pend){.act = a, .arg = arg, .at = at, .anchor = anchor};
-}
-
-static void unqueue(struct eng *e, uint8_t a)
-{
-	int k = 0;
-
-	for (int i = 0; i < e->npend; i++) {
-		if (e->pend[i].act != a) {
-			e->pend[k++] = e->pend[i];
-		}
-	}
-	e->npend = (uint8_t)k;
+	pend_add(e, a, arg, at, anchor);
 }
 
 /* ---- controls ---- */
@@ -678,7 +1690,7 @@ static void unqueue(struct eng *e, uint8_t a)
 static void update_mutes(struct eng *e)
 {
 	unsigned held = e->keys & TRACKS;
-	int solo = popcount4(held) == 3 ? __builtin_ctz(~held & TRACKS) : -1;
+	int solo = popcount4(held) == 3 && e->ctx == C_TRACK ? __builtin_ctz(~held & TRACKS) : -1;
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
@@ -694,36 +1706,36 @@ static void update_mutes(struct eng *e)
 static void drop(struct eng *e, int n)
 {
 	struct eng_slot *s = &e->slot[n];
-	struct eng_voice *v = &e->voice[n];
 	bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
 
 	s->prev = s->phalf = false;
 	if (rev == s->rev && half == s->half) {
 		return;
 	}
-	if (half != s->half && !admit(e, n, half)) {
+	if (half != s->half && !admit(e, n, half, 0)) {
 		nack(e);
 		return;
 	}
-	bool was = aligned(e, n);
-	/* continuous position, Q32.32 */
-	int64_t p = (int64_t)((uint64_t)v->ipos << 32) + (int64_t)v->frac * v->dir;
-
 	s->rev = rev;
 	s->half = half;
-	v->dir = rev ? -1 : 1;
-	if (!v->blocks) {
-		return;
-	}
-	if (aligned(e, n) && !was) {
-		(void)reprime(e, v, e->S, e->sfrac); /* rejoin the song's timeline */
-		return;
-	}
-	/* same place, new direction: h[1] = floor in the new direction */
-	int64_t ip = v->dir > 0 ? p >> 32 : -((-p) >> 32);
-	uint32_t fr = (uint32_t)((p - (int64_t)((uint64_t)ip << 32)) * v->dir);
+	for (int i = 0; i < 2; i++) {
+		int m = i ? s->vb : s->va;
 
-	(void)reprime(e, v, ip, fr);
+		if (m < 0 || e->voice[m].hold || e->voice[m].det) {
+			if (m >= 0) {
+				e->voice[m].dir = rev ? -1 : 1;
+			}
+			continue;
+		}
+		struct eng_voice *v = &e->voice[m];
+
+		if (aligned(e, m)) { /* rejoin the song's timeline */
+			v->dir = 1;
+			(void)reprime(e, v, e->tl[v->tl].S, e->tl[v->tl].sfrac);
+		} else if (v->dir != (rev ? -1 : 1)) {
+			turn(e, v, rev ? -1 : 1);
+		}
+	}
 }
 
 static void track_key(struct eng *e, int n, bool dn)
@@ -761,6 +1773,8 @@ static void vol_fire(struct eng *e, int up, uint32_t raw)
 		master_step(e, up ? 1 : -1);
 		e->vrep = true;
 		e->vrep_at = raw + VREP_FIRST;
+	} else if (e->ctx == C_FN) {
+		cue_step(e, up ? 1 : -1); /* Function + vol: cue the next / previous item */
 	} else if (e->ctx == C_PLAY) {
 		trigger(e, A_LEN, up ? 1 : -1, e->M - (int64_t)(e->blk - raw) * ENG_BLOCK);
 	} else if (e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
@@ -827,7 +1841,7 @@ static void play_key(struct eng *e, bool dn)
 	if (e->blk - e->kdown[ENG_PLAY] < TAP_BLOCKS) {
 		e->loop_latch = true; /* tap latches (a pending start stays queued) */
 	} else {
-		unqueue(e, A_LOOP); /* hold = momentary: release ends it */
+		unqueue(e, A_LOOP, -1); /* hold = momentary: release ends it */
 		loop_off(e);
 	}
 }
@@ -838,6 +1852,32 @@ static void layer_home(struct eng *e)
 		e->slot[n].wait = true;
 		e->slot[n].glide = false;
 		e->slot[n].fref = e->fpos[n];
+	}
+}
+
+static void mix_enter(struct eng *e, int k)
+{
+	e->mixdir = k == ENG_FWD ? 1 : -1;
+	e->mix_touched = false;
+	e->roll_idle = e->blk;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		e->slot[n].xwait = true;
+		e->slot[n].xdead = false;
+		e->slot[n].noroll = false;
+		e->slot[n].rtl = e->slot[n].ptl;
+		e->slot[n].rstem = e->slot[n].pstem;
+	}
+}
+
+static void mix_leave(struct eng *e)
+{
+	int k = e->kdown[ENG_FWD] > e->kdown[ENG_RWD] ? ENG_FWD : ENG_RWD;
+
+	if (!e->mix_touched && e->blk - e->kdown[k] < TAP_BLOCKS) {
+		nudge(e, e->mixdir); /* a clean rocker tap: phase nudge at the release */
+	}
+	if (e->roll == ROLL_HOLD) {
+		roll_pause(e);
 	}
 }
 
@@ -857,15 +1897,21 @@ static void on_key(struct eng *e, int k, bool dn)
 		if (e->ctx == C_FN && k != ENG_FN) {
 			e->fn_touched = true;
 		}
+		if (e->ctx == C_MIX) {
+			e->mix_touched = true;
+		}
 	}
 	if (dn && e->ctx == C_HOME && (bit & CTX_KEYS)) {
 		e->ctx = k == ENG_FN     ? C_FN
 			 : k == ENG_PLAY ? C_PLAY
 			 : k <= ENG_T4   ? C_TRACK
-					 : C_MIX; /* rocker: mix-in (nothing to cue yet) */
+					 : C_MIX;
 		if (k == ENG_FN) {
 			e->fn_at = e->blk;
 			e->fn_touched = false;
+		}
+		if (e->ctx == C_MIX) {
+			mix_enter(e, k);
 		}
 	}
 	if (k == ENG_VUP || k == ENG_VDN) {
@@ -873,22 +1919,36 @@ static void on_key(struct eng *e, int k, bool dn)
 	} else if (k <= ENG_T4) {
 		if (e->ctx == C_TRACK) {
 			track_key(e, k, dn);
+		} else if (e->ctx == C_MIX && dn) {
+			swap(e, k);
 		}
 	} else if (k == ENG_PLAY) {
 		if (e->ctx == C_PLAY) {
 			play_key(e, dn);
 		} else if (e->ctx == C_FN) {
 			e->stop_at = dn && e->playing ? e->blk + STOP_BLOCKS : 0;
+		} else if (e->ctx == C_MIX && dn) {
+			roll_begin(e, ROLL_TAKE); /* take all */
 		}
-	} else if ((k == ENG_RWD || k == ENG_FWD) && dn && e->ctx == C_PLAY) {
-		trigger(e, A_ROLL, k == ENG_FWD ? 1 : -1, e->M); /* loop roll */
+	} else if (k == ENG_RWD || k == ENG_FWD) {
+		if (dn && e->ctx == C_PLAY) {
+			trigger(e, A_LROLL, k == ENG_FWD ? 1 : -1, e->M); /* loop roll */
+		} else if (dn && e->ctx == C_FN && !(e->keys & ROCKER & ~bit)) {
+			tape_on(e, k == ENG_FWD); /* rwd brake, fwd backspin */
+		} else if (!dn && e->ctx == C_FN && !(e->keys & ROCKER)) {
+			tape_off(e);
+		}
 	}
 	if (!(e->keys & CTX_KEYS) && e->ctx != C_HOME) {
+		if (e->ctx == C_MIX) {
+			mix_leave(e);
+		}
 		if (e->ctx == C_FN || e->ctx == C_MIX) {
 			layer_home(e); /* faders meant something else there */
 		}
 		e->ctx = C_HOME;
 		e->stop_at = 0;
+		update_mutes(e);
 	}
 	if (frozen && !(e->keys & FREEZE_KEYS)) {
 		e->thaw_at = e->blk + 1; /* faders read again: the first catch-up glides 20 ms */
@@ -899,10 +1959,10 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 {
 	struct eng_slot *s = &e->slot[n];
 	float x = (float)val / 1023.0f;
-	bool first = e->fpos[n] == 0xFFFFu;
+	uint16_t prev = e->fpos[n];
 
 	e->fpos[n] = val;
-	if (first) { /* the first reading sets the volume, no glide */
+	if (prev == 0xFFFFu) { /* the first reading sets the volume, no glide */
 		s->vol.v = s->vol.tgt = x;
 		s->vol.left = 0;
 		s->fref = s->ftouch = val;
@@ -912,12 +1972,17 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 		s->ftouch = val; /* a move, not drift: counts as a touch */
 		e->touched_at = e->blk;
 		e->fn_touched |= e->ctx == C_FN;
+		if (e->ctx == C_MIX) {
+			e->mix_touched = true;
+			s->noroll = true; /* moved by hand: off the roll queue */
+		}
 	}
 	if (e->ctx == C_FN) {
 		return; /* flavor macros: a later phase */
 	}
 	if (e->ctx == C_MIX) {
-		return; /* mix-in crossfades: a later phase */
+		mix_fader(e, n, prev, val);
+		return;
 	}
 	if (s->wait) {
 		int d = (int)val - (int)s->fref;
@@ -966,7 +2031,7 @@ static void apply(struct eng *e, const struct eng_ev *ev)
 	}
 }
 
-/* Per-block timers: pair windows, repeats, Function holds. */
+/* Per-block timers: pair windows, repeats, Function holds, the roll's idle bar. */
 static void tick(struct eng *e)
 {
 	for (int up = 0; up < 2; up++) {
@@ -985,6 +2050,11 @@ static void tick(struct eng *e)
 	if (e->stop_at && e->blk >= e->stop_at) {
 		e->stop_at = 0;
 		transport(e, false);
+	}
+	if (e->ctx == C_MIX && e->roll == ROLL_OFF && !e->mix_touched && e->playing && e->beat_q &&
+	    (uint64_t)(e->blk - e->roll_idle) * ENG_BLOCK >= bar_q(e) >> 32) {
+		e->mix_touched = true; /* one roll per untouched bar */
+		roll_begin(e, ROLL_HOLD);
 	}
 	e->off_armed = false;
 	if (e->ctx == C_FN && e->keys == (1u << ENG_FN) && !e->playing && !e->fn_touched) {
@@ -1007,6 +2077,16 @@ static uint16_t duty(float b)
 	return (uint16_t)(clampf(b, 0.0f, 1.0f) * clampf(b, 0.0f, 1.0f) * 1023.0f + 0.5f);
 }
 
+static bool pending_on(const struct eng *e, uint8_t a, int arg)
+{
+	for (int i = 0; i < e->npend; i++) {
+		if (e->pend[i].act == a && (arg < 0 || e->pend[i].arg == arg)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void leds(struct eng *e)
 {
 	uint16_t *L = e->led;
@@ -1019,8 +2099,8 @@ static void leds(struct eng *e)
 		const struct eng_slot *s = &e->slot[n];
 		float b = s->vol.v * s->mute.tgt;
 
-		if (s->rev || s->half) { /* not clean: breathes at 1 Hz */
-			uint32_t p = t % 500;
+		if (s->rev || s->half || (s->vb >= 0 && !e->voice[s->vb].hold)) {
+			uint32_t p = t % 500; /* not clean (or a parked mix): breathes at 1 Hz */
 
 			b *= 0.3f + 0.7f * (float)(p < 250 ? p : 500 - p) / 250.0f;
 		}
@@ -1034,13 +2114,13 @@ static void leds(struct eng *e)
 		L[n] = duty(b);
 	}
 	if (e->playing || e->started) {
-		uint64_t bq = e->beat_q ? e->beat_q : (uint64_t)NOMINAL_BEAT << 32;
-		int64_t x = (int64_t)((uint64_t)e->M << 32) - (int64_t)e->g0_q;
+		uint64_t bq = beat_or_nominal(e);
+		int64_t x = (int64_t)((uint64_t)e->M << 32) - e->g0_q;
 
 		if (x < 0) {
 			x += (int64_t)bq * 64;
 		}
-		beat = (int)((uint64_t)x / bq % e->song.beats_per_bar);
+		beat = (int)(((uint64_t)x / bq + e->g0_k) % e->bpb);
 		beat_phase = (float)((uint64_t)x % bq) / (float)bq;
 	}
 	for (int i = 0; i < 4; i++) {
@@ -1054,8 +2134,7 @@ static void leds(struct eng *e)
 			L[n] = 0; /* macro amount: dry */
 		}
 	} else if (e->ctx == C_PLAY) {
-		int len = e->loop_e <= -2 ? 1 : e->loop_e <= 0 ? 2
-			  : (1 << e->loop_e) <= e->song.beats_per_bar ? 3 : 4;
+		int len = e->loop_e <= -2 ? 1 : e->loop_e <= 0 ? 2 : (1 << e->loop_e) <= e->bpb ? 3 : 4;
 
 		for (int i = 0; i < len; i++) {
 			L[4 + i] = 1023;
@@ -1068,8 +2147,28 @@ static void leds(struct eng *e)
 		L[4] = (s->rev ^ s->prev) ? 1023 : 0;
 		L[5] = (s->half ^ s->phalf) ? 1023 : 0;
 	} else if (e->ctx == C_MIX) {
+		int done = 0, j, k;
+
 		for (int n = 0; n < ENG_SLOTS; n++) {
-			L[n] = duty(0.2f);
+			const struct eng_slot *s = &e->slot[n];
+			bool in = s->vb >= 0 && !e->voice[s->vb].hold;
+			float b = 0.15f + 0.85f * (in ? s->x.v : 0.0f); /* dim = old, bright = new */
+
+			if (s->vb >= 0 && e->voice[s->vb].fill && t % 32 < 16) {
+				b *= 0.2f; /* filling: fast blink */
+			}
+			if (e->cfg.pickup_hint && s->xwait && e->fpos[n] != 0xFFFFu) {
+				int d = (int)e->fpos[n] - (int)(s->x.v * 1023.0f);
+
+				if ((d > 31 || d < -31) && t % 250 < 125) {
+					b *= 0.7f;
+				}
+			}
+			L[n] = duty(b);
+			done += !target(e, n, e->mixdir, &j, &k);
+		}
+		for (int i = 0; i < done; i++) { /* roll progress */
+			L[4 + i] = 1023;
 		}
 	} else if (e->playing) {
 		if (e->loop_on) {
@@ -1085,9 +2184,17 @@ static void leds(struct eng *e)
 		}
 	}
 	/* global states, lowest first */
-	if (e->npend) { /* snap pending: the Play row inverts until the fire flash */
-		for (int i = 0; i < 4; i++) {
+	if (e->npend) { /* snap pending: the action's LED inverts until the fire flash */
+		bool row = pending_on(e, A_LOOP, -1) || pending_on(e, A_LEN, -1) ||
+			   pending_on(e, A_LROLL, -1);
+
+		for (int i = 0; row && i < 4; i++) {
 			L[4 + i] = L[4 + i] ? 0 : duty(0.6f);
+		}
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			if (pending_on(e, A_SWITCH, n)) {
+				L[n] = L[n] ? 0 : duty(0.6f);
+			}
 		}
 	}
 	if ((int32_t)(e->flash_fire - t) > 0) {
@@ -1105,6 +2212,14 @@ static void leds(struct eng *e)
 
 		for (int i = 0; i < 4; i++) { /* bottom up: Play 4 = first quarter */
 			L[7 - i] = duty(clampf(lv - (float)i, 0.0f, 1.0f));
+		}
+	}
+	if ((int32_t)(e->show_cue - t) > 0) { /* Track row = group (binary), Play row = position */
+		unsigned g = e->cue_idx / 4u + 1u;
+
+		for (int i = 0; i < 4; i++) {
+			L[i] = g >> i & 1u ? 1023 : 0;
+			L[4 + i] = (unsigned)i == e->cue_idx % 4u ? 1023 : 0;
 		}
 	}
 	if (e->stop_at) { /* Play row fills over 1 s */
@@ -1145,44 +2260,122 @@ static void soft_limit(float *x)
 	}
 }
 
-static void render_seg(struct eng *e, int s0, int s1, float (*g)[ENG_BLOCK], float *L, float *R,
-		       bool run)
+static void mix_voice(struct eng *e, int n, float g, float *l, float *r, bool run, uint64_t inc)
 {
-	for (int n = 0; n < ENG_SLOTS; n++) {
-		struct eng_voice *v = &e->voice[n];
+	struct eng_voice *v = &e->voice[n];
+	float gg = g * v->trim * v->uf;
 
-		if (!v->blocks) {
-			continue;
-		}
-		uint64_t inc = voice_inc(e, n);
+	if (gg != 0.0f && v->frac == 0) { /* on a source frame (1.0x): exact, cheap */
+		*l += gg * v->h[1][0];
+		*r += gg * v->h[1][1];
+	} else if (gg != 0.0f) {
+		float t = (float)v->frac * (1.0f / 4294967296.0f);
 
-		for (int i = s0; i < s1; i++) {
-			float t = (float)v->frac * (1.0f / 4294967296.0f);
-			float gg = g[n][i] * v->uf;
-
-			if (gg != 0.0f && v->frac == 0) { /* on a source frame (1.0x): exact, cheap */
-				L[i] += gg * v->h[1][0];
-				R[i] += gg * v->h[1][1];
-			} else if (gg != 0.0f) {
-				L[i] += gg * hermite(v->h[0][0], v->h[1][0], v->h[2][0], v->h[3][0], t);
-				R[i] += gg * hermite(v->h[0][1], v->h[1][1], v->h[2][1], v->h[3][1], t);
-			}
-			v->uf = clampf(v->uf + v->ufd, 0.0f, 1.0f);
-			if (run) {
-				advance(e, n, inc);
-			}
-		}
+		*l += gg * hermite(v->h[0][0], v->h[1][0], v->h[2][0], v->h[3][0], t);
+		*r += gg * hermite(v->h[0][1], v->h[1][1], v->h[2][1], v->h[3][1], t);
 	}
-	if (!run) {
-		return;
+	v->uf = clampf(v->uf + v->ufd, 0.0f, 1.0f);
+	if (run) {
+		advance(e, n, inc);
+	}
+}
+
+static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float *mg, bool run)
+{
+	uint64_t vinc[ENG_VOICES], tinc[ENG_SONGS];
+
+	for (int n = 0; n < ENG_VOICES; n++) {
+		vinc[n] = e->voice[n].tl >= 0 ? voice_inc(e, n) : 0;
+	}
+	for (int j = 0; j < ENG_SONGS; j++) {
+		tinc[j] = tl_inc(e, &e->tl[j]);
 	}
 	for (int i = s0; i < s1; i++) {
-		uint64_t acc = (uint64_t)e->sfrac + e->inc_q;
+		float tg = e->tg.v;
 
-		e->sfrac = (uint32_t)acc;
-		e->S += (int64_t)(acc >> 32);
-		if (e->loop_on && e->S >= e->lz) {
-			e->S -= e->lz - e->la;
+		ramp_step(&e->tg);
+		mg[i] = e->master.v * e->master.v;
+		ramp_step(&e->master);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			struct eng_slot *s = &e->slot[n];
+			float g = tg * s->vol.v * s->vol.v * s->mute.v;
+
+			ramp_step(&s->vol);
+			ramp_step(&s->mute);
+			if (s->vb >= 0 && !e->voice[s->vb].hold) {
+				float x = s->x.v;
+
+				ramp_step(&s->x);
+				if (s->va >= 0) {
+					mix_voice(e, s->va, g * eqp(1.0f - x), &L[i], &R[i], run, vinc[s->va]);
+				}
+				mix_voice(e, s->vb, g * eqp(x), &L[i], &R[i], run, vinc[s->vb]);
+			} else if (s->va >= 0) {
+				mix_voice(e, s->va, g, &L[i], &R[i], run, vinc[s->va]);
+			}
+		}
+		if (!run) {
+			continue;
+		}
+		for (int j = 0; j < ENG_SONGS; j++) {
+			struct eng_tl *t = &e->tl[j];
+
+			if (!t->used || !t->run || (e->playing && e->M + i < t->run_at)) {
+				continue;
+			}
+			uint64_t acc = (uint64_t)t->sfrac + tinc[j];
+
+			t->sfrac = (uint32_t)acc;
+			t->S += (int64_t)(acc >> 32);
+			if (e->loop_on && t->lp && t->S >= t->lz) {
+				t->S -= t->lz - t->la;
+			}
+		}
+	}
+}
+
+/* At a block start: new voices whose ring is full, and underrun voices, pick up. */
+static void recover(struct eng *e)
+{
+	for (int n = 0; n < ENG_VOICES; n++) {
+		struct eng_voice *v = &e->voice[n];
+
+		if (v->tl < 0 || v->hold || !v->under) {
+			continue;
+		}
+		if (v->fill) {
+			if (!ring_ready(e, n)) {
+				continue;
+			}
+			v->fill = false;
+		}
+		(void)reprime(e, v, v->ipos, v->frac);
+	}
+}
+
+/* The end of every song that sounds: stop and rewind. */
+static void song_end(struct eng *e)
+{
+	bool any = false, all = true;
+
+	for (int n = 0; n < ENG_VOICES; n++) {
+		const struct eng_voice *v = &e->voice[n];
+
+		if (v->tl >= 0 && !v->hold) {
+			any = true;
+			all &= e->tl[v->tl].S >= (int64_t)e->tl[v->tl].song.frames;
+		}
+	}
+	if (!e->playing || !any || !all) {
+		return;
+	}
+	transport(e, false);
+	loop_off(e);
+	for (int j = 0; j < ENG_SONGS; j++) {
+		if (e->tl[j].used) {
+			e->tl[j].S = 0;
+			e->tl[j].sfrac = 0;
+			reprime_aligned(e, j);
 		}
 	}
 }
@@ -1190,7 +2383,7 @@ static void render_seg(struct eng *e, int s0, int s1, float (*g)[ENG_BLOCK], flo
 void eng_render(struct eng *e, int16_t *out)
 {
 	struct eng_ev ev;
-	float g[ENG_SLOTS][ENG_BLOCK], L[ENG_BLOCK] = {0}, R[ENG_BLOCK] = {0}, mg[ENG_BLOCK];
+	float L[ENG_BLOCK] = {0}, R[ENG_BLOCK] = {0}, mg[ENG_BLOCK];
 
 	while (q_get(&e->qin, &ev)) {
 		apply(e, &ev);
@@ -1199,32 +2392,13 @@ void eng_render(struct eng *e, int16_t *out)
 		apply(e, &ev);
 	}
 	tick(e);
-	for (int n = 0; n < ENG_SLOTS; n++) { /* recover from underruns at a block start */
-		struct eng_voice *v = &e->voice[n];
-
-		if (v->blocks && v->under) {
-			(void)reprime(e, v, v->ipos, v->frac);
-		}
-	}
-	/* per-sample gains: transport x fader^2 x mute x trim; master^2 */
-	for (int i = 0; i < ENG_BLOCK; i++) {
-		float tg = e->tg.v;
-
-		ramp_step(&e->tg);
-		for (int n = 0; n < ENG_SLOTS; n++) {
-			struct eng_slot *s = &e->slot[n];
-
-			g[n][i] = tg * s->vol.v * s->vol.v * s->mute.v * e->voice[n].trim;
-			ramp_step(&s->vol);
-			ramp_step(&s->mute);
-		}
-		mg[i] = e->master.v * e->master.v;
-		ramp_step(&e->master);
-	}
+	tempo_step(e);
+	tape_step(e);
+	recover(e);
 	bool run = e->playing || e->tg.left || e->tg.v > 0.0f;
 	int s0 = 0;
 
-	/* snap: pending actions fire on their grid point, sample-exact, in press order */
+	/* pending actions fire on their point, sample-exact, in press order */
 	while (run && e->playing) {
 		int bi = -1;
 
@@ -1242,13 +2416,16 @@ void eng_render(struct eng *e, int16_t *out)
 		off = off < s0 ? s0 : off;
 		memmove(&e->pend[bi], &e->pend[bi + 1], sizeof(p) * (size_t)(e->npend - bi - 1));
 		e->npend--;
-		render_seg(e, s0, off, g, L, R, true);
+		render_seg(e, s0, off, L, R, mg, true);
 		s0 = off;
 		act(e, p.act, p.arg, p.anchor, off);
 	}
-	render_seg(e, s0, ENG_BLOCK, g, L, R, run);
+	render_seg(e, s0, ENG_BLOCK, L, R, mg, run);
 	if (e->playing) {
 		e->M += ENG_BLOCK;
+	}
+	if (e->nudge_left) {
+		e->nudge_left--;
 	}
 	for (int i = 0; i < ENG_BLOCK; i++) {
 		float l = L[i] * mg[i] * (1.0f / 32768.0f), r = R[i] * mg[i] * (1.0f / 32768.0f);
@@ -1260,14 +2437,8 @@ void eng_render(struct eng *e, int16_t *out)
 		out[2 * i] = (int16_t)(l < 0.0f ? l - 0.5f : l + 0.5f);
 		out[2 * i + 1] = (int16_t)(r < 0.0f ? r - 0.5f : r + 0.5f);
 	}
-	/* song end (no loop): stop and rewind */
-	if (e->playing && e->have_song && e->S >= (int64_t)e->song.frames) {
-		transport(e, false);
-		e->S = 0;
-		e->sfrac = 0;
-		loop_off(e);
-		reprime_aligned(e);
-	}
+	xdone(e);
+	song_end(e);
 	if (e->blk % 4 == 0 || e->rd.done) { /* every 8 ms, and right after a read */
 		e->rd.done = false;
 		schedule(e);
@@ -1292,35 +2463,44 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 	e->cfg = *c;
 	e->port = *p;
 	e->capacity = c->capacity;
-	e->inc_q = (uint64_t)c->speed_q16 << 16;
 	e->mvol = 12;
 	e->master.v = e->master.tgt = 12.0f / MVOL_STEPS;
-	e->song.beats_per_bar = 4;
+	e->bpb = 4;
+	e->lead = e->cue = -1;
+	e->hdr_want = -1;
+	e->tape_v = 1.0f;
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		e->fpos[n] = 0xFFFFu;
 		e->slot[n].mute.v = e->slot[n].mute.tgt = 1.0f;
-		e->voice[n].dir = 1;
-		e->voice[n].dec_id = -1;
-		for (int i = 0; i < ENG_CACHE; i++) {
-			e->voice[n].tag[i] = -1;
-		}
+		e->slot[n].va = e->slot[n].vb = e->slot[n].ptl = e->slot[n].rtl = -1;
+	}
+	for (int n = 0; n < ENG_VOICES; n++) {
+		struct eng_voice *v = &e->voice[n];
+
+		v->blk = n < 4 ? e->cache_a[n] : e->cache_b[n - 4];
+		v->ncache = n < 4 ? ENG_CACHE : ENG_CACHE_B;
+		v->npath = v->ncache - 4;
+		v->tl = -1;
+		v->dir = 1;
 	}
 }
 
 void eng_load(struct eng *e, const struct eng_song *s)
 {
-	e->song = *s;
-	e->have_song = true;
-	e->beat_q = beat_q(e);
-	for (int n = 0; n < ENG_SLOTS; n++) {
-		struct eng_voice *v = &e->voice[n];
+	int j = tl_add(e, s);
 
-		v->lba = s->stem[n].lba;
-		v->blocks = s->stem[n].blocks;
-		v->trim = s->stem[n].gain;
-		v->uf = 1.0f;
-		if (v->blocks) {
-			(void)reprime(e, v, 0, 0); /* underrun until the first blocks arrive */
-		}
+	e->tl[j].S = 0; /* the first song plays from its start */
+	e->tl[j].run = true;
+	e->cue = (int8_t)j;
+	set_lead(e, j, false);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		e->slot[n].va = (int8_t)voice_alloc(e, n, j, n);
 	}
+}
+
+void eng_set_list(struct eng *e, const struct eng_item *items, uint16_t n, uint16_t cur)
+{
+	e->items = items;
+	e->nitems = n;
+	e->cue_idx = cur;
 }

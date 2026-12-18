@@ -12,6 +12,11 @@
  *   state  port.playing() (the exit gate), port.poweroff(), eng.led[] (8 LEDs).
  * Same events in = the same samples out (host test: bit-identical).
  *
+ * Songs: up to 8 voices (2 per slot during a crossfade or a parked mix) play stems of up to
+ * 8 songs at once, each song on its own timeline, tempo-matched to one master beat clock.
+ * The set list (eng_set_list) is a list of song extents; the engine reads a cued song's
+ * header itself, through the same read port.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
 #ifndef SP1LL_ENGINE_H_
@@ -25,9 +30,11 @@
 #define ENG_RATE     48000
 #define ENG_BLOCK    96            /* frames per audio block: 2 ms */
 #define ENG_SLOTS    4
+#define ENG_VOICES   8             /* voices 1-4 have the long rings */
+#define ENG_SONGS    16            /* songs referenced: voices, the cue, previous sources */
 #define ENG_FPB      ADPCM_FRAMES  /* frames per 512 B song block */
-#define ENG_CACHE    28            /* blocks per voice: ring 24 + jump 4 */
-#define ENG_PATH     24            /* blocks kept ahead on a voice's play path */
+#define ENG_CACHE    28            /* blocks per voice 1-4: ring 24 + jump 4 */
+#define ENG_CACHE_B  20            /* voices 5-8: ring 16 + jump 4 */
 #define ENG_READ_MAX 8             /* blocks per read (one CMD18) */
 #define ENG_QLEN     64
 #define ENG_PEND     16            /* snap queue */
@@ -73,13 +80,33 @@ struct eng_cfg {
 	uint32_t capacity;    /* read rate (blocks/s) until the port measures one */
 };
 
+/* One set-list item: a song's extent on the card (its header block, then its stems). */
+struct eng_item {
+	uint32_t lba, blocks;
+};
+
 struct eng_song {
 	uint32_t lba, frames, bpm, downbeat; /* bpm Q16.16, 0 = no tempo */
-	uint8_t beats_per_bar, tflags;
+	uint8_t beats_per_bar, tflags, roll;
+	uint32_t cue;                        /* cue bar (0 = bar 1) */
 	struct {
 		uint32_t lba, blocks; /* absolute; 0 blocks = no stem */
 		float gain;           /* header trim */
+		uint8_t role;
 	} stem[ENG_SLOTS];
+};
+
+/* A song's timeline: all its voices share it (stems stay aligned). */
+struct eng_tl {
+	struct eng_song song;
+	bool used;
+	bool run;         /* started: advances from master frame run_at */
+	bool lp;          /* inside the master loop */
+	int64_t run_at;
+	int64_t S;        /* song frame */
+	uint32_t sfrac;
+	uint64_t inc_q;   /* song frames per output frame, Q32.32 (tempo ratio x speed) */
+	int64_t la, lz;   /* master loop window, song frames */
 };
 
 struct eng_q {
@@ -94,11 +121,15 @@ struct eng_ramp {
 };
 
 struct eng_voice {
-	uint8_t blk[ENG_CACHE][512];
+	uint8_t (*blk)[512];    /* ncache blocks */
+	uint8_t ncache, npath;  /* cache size, blocks kept ahead on the play path */
 	int32_t tag[ENG_CACHE]; /* source block in this slot, -1 = empty */
 	uint8_t st[ENG_CACHE];  /* 0 empty, 1 pending, 2 ready */
 	int16_t dec[ENG_FPB * 2];
 	int32_t dec_id;
+	int8_t tl;      /* song timeline, -1 = free voice */
+	uint8_t stem, slot;
+	int64_t start;  /* master frame a held voice starts on */
 	uint32_t lba, blocks;
 	float trim;
 	int64_t ipos;   /* source frame of h[1] */
@@ -106,6 +137,9 @@ struct eng_voice {
 	float h[4][2];  /* frames ipos - dir .. ipos + 2 dir */
 	int8_t dir;
 	bool under;     /* underrun: fading out, waiting for data */
+	bool fill;      /* new voice: silent until its ring is full (not an underrun) */
+	bool hold;      /* allocated for a switch that has not fired yet */
+	bool det;       /* detached from its timeline (brake, backspin) */
 	float uf;       /* underrun fade gain */
 	float ufd;
 };
@@ -121,6 +155,20 @@ struct eng_slot {
 	bool cut, pre, setup;
 	bool rev, half, prev, phalf; /* state, and toggles pending for the drop */
 	uint32_t tdown;
+
+	/* transitions: voice a plays, b comes in; x = crossfade 0 (a) .. 1 (b), equal power */
+	int8_t va, vb;
+	struct eng_ramp x;
+	uint32_t xlen;        /* auto crossfade: frames for 0 -> 1 */
+	uint8_t xown;         /* X_* in engine.c: who moves x */
+	bool xroll;           /* the crossfade is a roll step (parks when the roll pauses) */
+	bool xwait;           /* mix-in entry pickup: inert until the fader crosses x */
+	bool xdead;           /* mix-in: refused, the fader is inert until the next entry */
+	bool noroll;          /* moved by hand in this mix-in: off the roll queue */
+	int8_t ptl;           /* previous source, -1 = none */
+	uint8_t pstem;
+	int8_t rtl;           /* the rwd target: the previous source at the mix-in entry */
+	uint8_t rstem;
 };
 
 struct eng_pend {
@@ -133,30 +181,52 @@ struct eng_pend {
 struct eng {
 	struct eng_port port;
 	struct eng_cfg cfg;
-	struct eng_song song;
-	bool have_song;
 	struct eng_q qin, qio;
+
+	/* songs, set list, cue */
+	struct eng_tl tl[ENG_SONGS];
+	int8_t lead, cue;       /* timelines, -1 = none */
+	const struct eng_item *items;
+	uint16_t nitems, cue_idx;
+	int32_t hdr_want;       /* set-list item whose header is wanted, -1 = none */
 
 	uint32_t blk;   /* audio blocks rendered */
 	uint64_t T;     /* output frames = blk * ENG_BLOCK */
 	int64_t M;      /* master clock, frames, runs while playing */
-	uint64_t beat_q, g0_q; /* master beat and grid origin, Q32.32 frames */
+	uint32_t bpm;   /* master BPM, Q16.16 (0 = no tempo) */
+	uint64_t beat_q; /* master beat, Q32.32 frames (0 = no tempo) */
+	int64_t g0_q;    /* grid origin (a beat point), Q32.32 master frames */
+	uint8_t g0_k;   /* beat in the bar at the grid origin */
+	uint8_t bpb;    /* beats per bar (the lead's) */
+	uint32_t bpm_tgt;
+	uint8_t bpm_steps; /* lead change: glide steps left, one per beat */
 	bool started;   /* the master grid origin is set */
 
-	/* transport + timeline */
+	/* transport */
 	bool playing;
 	struct eng_ramp tg; /* transport fade */
-	int64_t S;      /* timeline (song frame) */
-	uint32_t sfrac;
-	uint64_t inc_q; /* song frames per output frame, Q32.32 */
 
 	/* master loop */
 	bool loop_on, loop_latch, loop_mom;
 	int8_t loop_e;  /* length = beat * 2^loop_e */
-	int64_t la, lz; /* window [la, lz), song frames */
+
+	/* transitions */
+	int8_t mixdir;  /* mix-in: +1 fwd (toward the cue), -1 rwd (back to previous sources) */
+	bool mix_touched;
+	uint8_t roll;   /* ROLL_* in engine.c */
+	int8_t rolldir;
+	uint32_t roll_idle; /* block the roll's idle bar counts from */
+	uint32_t nudge_left; /* frames of the 20 ms nudge ramp left */
+	int8_t nudge_dir;
+	uint8_t tape;   /* TAPE_* in engine.c: brake / backspin */
+	uint32_t tape_t, tape_T; /* frames into the ramp, ramp length */
+	float tape_v, tape_v0;   /* tape speed (-3 .. 1) */
+	int64_t tape_land;       /* backspin: master frame it lands on */
 
 	struct eng_slot slot[ENG_SLOTS];
-	struct eng_voice voice[ENG_SLOTS];
+	struct eng_voice voice[ENG_VOICES];
+	uint8_t cache_a[4][ENG_CACHE][512];
+	uint8_t cache_b[4][ENG_CACHE_B][512];
 	struct eng_ramp master; /* master volume value (gain = v^2) */
 	uint8_t mvol;           /* 0..16 */
 
@@ -180,24 +250,29 @@ struct eng {
 	uint8_t rbuf[ENG_READ_MAX][512];
 	struct {
 		bool busy, done;
-		uint8_t voice, n;
+		uint8_t voice, n; /* voice RD_HDR: a song header; RD_DROP: voice freed meanwhile */
 		uint8_t slot[ENG_READ_MAX];
+		int32_t item;     /* the header's set-list item */
 	} rd;
 	uint32_t capacity;
 
 	/* stats */
-	uint32_t underruns, read_errors, reads, nacks;
+	uint32_t underruns, read_errors, reads, nacks, switches;
 
 	/* LEDs: Track 1-4, Play 1-4 (top to bottom), duty 0..1023 */
 	uint16_t led[8];
-	uint32_t flash_nack, flash_under, flash_fire, show_vol;
+	uint32_t flash_nack, flash_under, flash_fire, show_vol, show_cue;
 };
 
 /* The defaults (snap on, 1/16, 30 ms late window, pickup hint) for the app to adjust. */
 void eng_cfg_default(struct eng_cfg *c);
 void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p);
-/* Load one song (all 4 slots stream its stems). The faders' first reading sets the volumes. */
+/* Load the first song (lead; slots 1-4 stream its stems 1-4). The faders' first reading
+ * sets the volumes.
+ */
 void eng_load(struct eng *e, const struct eng_song *s);
+/* The set list (kept by the caller, read-only) and the item eng_load() played. */
+void eng_set_list(struct eng *e, const struct eng_item *items, uint16_t n, uint16_t cur);
 bool eng_post_input(struct eng *e, struct eng_ev ev);
 bool eng_post_io(struct eng *e, struct eng_ev ev);
 /* One audio block: ENG_BLOCK interleaved stereo frames. */

@@ -50,12 +50,15 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 	s->downbeat = le32(h + 24);
 	s->beats_per_bar = h[28] ? h[28] : 4;
 	s->tflags = h[31];
+	s->cue = le32(h + 32);
+	s->roll = h[196] ? h[196] : 0xE4u; /* 0 = drums, bass, other, vocals */
 	uint32_t need = (s->frames + ENG_FPB - 1) / ENG_FPB;
 
 	for (int i = 0; i < ENG_SLOTS; i++) {
 		const uint8_t *st = h + 48 + 16 * i;
 		uint32_t start = le32(st), len = le32(st + 4);
 
+		s->stem[i].role = st[8];
 		if (len == 0) {
 			continue; /* no stem: the slot stays silent */
 		}

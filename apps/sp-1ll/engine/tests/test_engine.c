@@ -1,8 +1,11 @@
 /*
- * Host test for the sp-1ll engine core (engine.c): a 4-stem song made here with the ADPCM
- * encoder, a port that answers reads after a set number of audio blocks, and checks for
+ * Host test for the sp-1ll engine core (engine.c): three 4-stem songs made here with the
+ * ADPCM encoder, a port that answers reads after a set number of audio blocks, and checks for
  * mixing, ADPCM streaming, the layer-switch glide landing on 1/16, snap timing and the late
- * window, cut latency in blocks, the vol pair window, stop / exit gate, admission and
+ * window, cut latency in blocks, the vol pair window, stop / exit gate, admission, the beat
+ * clock (tempo ratio, lead change glide), switches landing on the bar sample-exact, take all
+ * in roll order, the roll pausing and resuming, mix-in entry pickup by crossing, swap park /
+ * resume, 8 voices crossfading, nudge, brake and backspin, random fader traces and
  * bit-identical determinism.
  * Run: apps/sp-1ll/engine/tests/run.sh
  *
@@ -11,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "engine.h"
 
 static int fails, checks;
@@ -23,13 +27,17 @@ static int fails, checks;
 		}                                                                         \
 	} while (0)
 
-#define SECS   12
+#define SECS   30
 #define FRAMES (SECS * ENG_RATE)
 #define SBLK   ((FRAMES + ENG_FPB - 1) / ENG_FPB)
-#define LBA0   20000 /* the song's first block on the "card" */
+#define SLEN   (1 + 4 * SBLK) /* blocks per song */
+#define NSONG  3
+#define LBA0   20000 /* the first song's first block on the "card" */
+#define LBA(i) (LBA0 + (i) * SLEN)
 
-static uint8_t img[(1 + 4 * SBLK) * 512];
-static int16_t ref[4][SBLK * ENG_FPB * 2]; /* decoded stems */
+static uint8_t img[NSONG * SLEN * 512];
+static int16_t ref[NSONG][4][SBLK * ENG_FPB * 2]; /* decoded stems */
+static struct eng_item items[NSONG];
 
 static void le32(uint8_t *p, uint32_t v)
 {
@@ -39,21 +47,24 @@ static void le32(uint8_t *p, uint32_t v)
 	p[3] = (uint8_t)(v >> 24);
 }
 
-/* Stem n: a distinct saw per channel, plus noise; then encode and keep the decode. */
-static void make_song(void)
+/* Song i, stem n: a distinct saw per channel, plus noise; then encode and keep the decode.
+ * Songs 0 and 1 at 120 BPM, song 2 at 100; song 1 rolls vocals, other, bass, drums.
+ */
+static void make_song(int i, uint32_t bpm, uint8_t roll)
 {
 	static int16_t pcm[ENG_FPB * 2];
-	uint32_t x = 2463534242u;
-	uint8_t *h = img;
+	uint32_t x = 2463534242u + (uint32_t)i;
+	uint8_t *h = img + (size_t)i * SLEN * 512;
 
 	memcpy(h, "SP1LSNG1", 8);
 	h[8] = 1;
 	le32(h + 12, ENG_RATE);
 	le32(h + 16, FRAMES);
-	le32(h + 20, 120u << 16);
+	le32(h + 20, bpm << 16);
 	le32(h + 24, 0);
 	h[28] = 4;
 	h[31] = 0x01; /* grid */
+	h[196] = roll;
 	for (int n = 0; n < 4; n++) {
 		uint8_t idx[2] = {0, 0};
 
@@ -67,20 +78,28 @@ static void make_song(void)
 				x ^= x << 13;
 				x ^= x >> 17;
 				x ^= x << 5;
-				int s = t < FRAMES ? ((t * (40 + 17 * n)) % 4000 - 2000) * 4 +
+				int s = t < FRAMES ? ((t * (40 + 17 * n + 7 * i)) % 4000 - 2000) * 4 +
 							     (int)(x >> 24) - 128
 						   : 0;
 
 				pcm[2 * f] = (int16_t)s;
 				pcm[2 * f + 1] = (int16_t)(-s / 2);
 			}
-			uint8_t *blk = img + 512 * (1 + n * SBLK + b);
+			uint8_t *blk = h + 512 * (1 + n * SBLK + b);
 
 			adpcm_encode(pcm, blk, idx);
-			adpcm_decode(blk, &ref[n][b * ENG_FPB * 2]);
+			adpcm_decode(blk, &ref[i][n][b * ENG_FPB * 2]);
 		}
 	}
 	le32(h + 508, eng_crc32(h, 508));
+	items[i] = (struct eng_item){.lba = LBA(i), .blocks = SLEN};
+}
+
+static void make_songs(void)
+{
+	make_song(0, 120, 0);
+	make_song(1, 120, 0x1B);
+	make_song(2, 100, 0);
 }
 
 /* The port: one read in flight, answered `lat` blocks later (0 = before the next block). */
@@ -97,8 +116,8 @@ static void p_read(void *ctx, uint32_t lba, uint32_t n, uint8_t *dst)
 {
 	struct tport *p = ctx;
 
-	p->bad += p->busy || n == 0 || n > ENG_READ_MAX || lba < LBA0 + 1 ||
-		  lba + n > LBA0 + 1 + 4 * SBLK;
+	p->bad += p->busy || n == 0 || n > ENG_READ_MAX || lba < LBA0 ||
+		  lba + n > LBA0 + NSONG * SLEN;
 	p->busy = true;
 	p->lba = lba;
 	p->n = n;
@@ -123,26 +142,33 @@ static struct eng E;
 static struct tport P;
 static int16_t out[ENG_BLOCK * 2];
 
-static void setup(int lat, uint32_t speed_q16)
+static void setup_cfg(int lat, const struct eng_cfg *c)
 {
-	struct eng_cfg c;
 	struct eng_song s;
 
-	eng_cfg_default(&c);
-	c.speed_q16 = speed_q16;
 	memset(&P, 0, sizeof(P));
 	P.e = &E;
 	P.lat = lat;
-	eng_init(&E, &c, &(struct eng_port){.ctx = &P, .read = p_read, .playing = p_playing,
-					    .poweroff = p_off});
-	CHECK(eng_song_parse(img, LBA0, 1 + 4 * SBLK, &s) == 0);
+	eng_init(&E, c, &(struct eng_port){.ctx = &P, .read = p_read, .playing = p_playing,
+					   .poweroff = p_off});
+	CHECK(eng_song_parse(img, LBA0, SLEN, &s) == 0);
 	eng_load(&E, &s);
+	eng_set_list(&E, items, NSONG, 0);
+}
+
+static void setup(int lat, uint32_t speed_q16)
+{
+	struct eng_cfg c;
+
+	eng_cfg_default(&c);
+	c.speed_q16 = speed_q16;
+	setup_cfg(lat, &c);
 }
 
 static void step(void)
 {
 	if (P.busy && P.due-- <= 0) {
-		memcpy(P.dst, img + 512 * (P.lba - LBA0), 512 * P.n);
+		memcpy(P.dst, img + 512 * (size_t)(P.lba - LBA0), 512 * P.n);
 		P.busy = false;
 		eng_post_io(&E, (struct eng_ev){.type = ENG_EV_READ, .v = 1});
 	}
@@ -187,13 +213,13 @@ static void test_parse(void)
 	struct eng_song s;
 	static uint8_t bad[512];
 
-	CHECK(eng_song_parse(img, LBA0, 1 + 4 * SBLK, &s) == 0);
+	CHECK(eng_song_parse(img, LBA0, SLEN, &s) == 0);
 	CHECK(s.frames == FRAMES && s.bpm == 120u << 16 && s.stem[3].lba == LBA0 + 1 + 3 * SBLK);
 	CHECK(s.stem[0].gain == 1.0f);
 	memcpy(bad, img, 512);
 	bad[100] ^= 1;
-	CHECK(eng_song_parse(bad, LBA0, 1 + 4 * SBLK, &s) != 0); /* crc */
-	CHECK(eng_song_parse(img, LBA0, 4 * SBLK, &s) != 0);     /* stems past the extent */
+	CHECK(eng_song_parse(bad, LBA0, SLEN, &s) != 0); /* crc */
+	CHECK(eng_song_parse(img, LBA0, SLEN - 1, &s) != 0);     /* stems past the extent */
 }
 
 /* Slot 0 alone, then all four: every frame equals the decoded stems' sum at 1.0x. */
@@ -214,8 +240,8 @@ static void test_mix_stream(void)
 		for (int i = 0; i < ENG_BLOCK; i++) {
 			int f = b * ENG_BLOCK + i;
 
-			bad0 += out[2 * i] != expect((float)ref[0][2 * f]) ||
-				out[2 * i + 1] != expect((float)ref[0][2 * f + 1]);
+			bad0 += out[2 * i] != expect((float)ref[0][0][2 * f]) ||
+				out[2 * i + 1] != expect((float)ref[0][0][2 * f + 1]);
 		}
 	}
 	CHECK(bad0 == 0);
@@ -228,8 +254,8 @@ static void test_mix_stream(void)
 			float l = 0.0f, r = 0.0f;
 
 			for (int n = 0; n < 4; n++) {
-				l += (float)ref[n][2 * f];
-				r += (float)ref[n][2 * f + 1];
+				l += (float)ref[0][n][2 * f];
+				r += (float)ref[0][n][2 * f + 1];
 			}
 			float lm = l * 0.5625f * (1.0f / 32768.0f);
 
@@ -249,11 +275,11 @@ static void test_underrun(void)
 {
 	setup(20, 65536);
 	faders(1023, 1023, 1023, 1023);
-	run(100);
+	run(800); /* the rings fill while stopped */
 	key(ENG_PLAY, true);
 	run(2000);
 	CHECK(E.underruns > 0);
-	CHECK(E.voice[0].ipos == E.S && E.voice[3].ipos == E.S); /* in sync */
+	CHECK(E.voice[0].ipos == E.tl[0].S && E.voice[3].ipos == E.tl[0].S); /* in sync */
 	CHECK(P.bad == 0);
 }
 
@@ -342,20 +368,20 @@ static void test_snap(void)
 		step();
 		if (late == 14) {
 			CHECK(E.loop_on && E.npend == 0);
-			CHECK(E.la == 288000 && E.lz == 288000 + 24000);
+			CHECK(E.tl[0].la == 288000 && E.tl[0].lz == 288000 + 24000);
 		} else {
 			CHECK(!E.loop_on && E.npend == 1);
 			while (!E.loop_on && E.M < 300000) {
 				step();
 			}
-			CHECK(E.loop_on && E.la == 294000 && E.lz == 318000);
+			CHECK(E.loop_on && E.tl[0].la == 294000 && E.tl[0].lz == 318000);
 		}
 		key(ENG_PLAY, false); /* tap: latches */
 		run(2);
 		CHECK(E.loop_on && E.loop_latch);
 		run(30 * 500 / 2); /* 30 loop passes */
-		CHECK(E.S >= E.la && E.S < E.lz);
-		CHECK(E.voice[0].ipos == E.S);
+		CHECK(E.tl[0].S >= E.tl[0].la && E.tl[0].S < E.tl[0].lz);
+		CHECK(E.voice[0].ipos == E.tl[0].S);
 		key(ENG_PLAY, true); /* latched: releases */
 		step();
 		key(ENG_PLAY, false);
@@ -376,7 +402,7 @@ static void test_snap(void)
 	run(30);
 	key(ENG_VUP, false);
 	run(100);
-	CHECK(E.loop_e == 1 && E.lz - E.la == 48000);
+	CHECK(E.loop_e == 1 && E.tl[0].lz - E.tl[0].la == 48000);
 	key(ENG_PLAY, false); /* hold: momentary */
 	step();
 	CHECK(!E.loop_on);
@@ -521,7 +547,7 @@ static void test_setup_speed(void)
 		key(ENG_T3, false);
 		run(500);
 	}
-	CHECK(!E.slot[2].rev && E.voice[2].ipos == E.S);
+	CHECK(!E.slot[2].rev && E.voice[2].ipos == E.tl[0].S);
 	CHECK(E.underruns == 0 && P.bad == 0);
 
 	setup(1, 131072);
@@ -576,9 +602,700 @@ static void test_determinism(void)
 	printf("  determinism: %08x\n", a);
 }
 
+/* ---- phase 3: songs, beat clock, transitions ---- */
+
+static void tap(int k)
+{
+	key(k, true);
+	step();
+	key(k, false);
+	step();
+}
+
+static void play_from_start(void)
+{
+	faders(1023, 1023, 1023, 1023);
+	run(300); /* the rings fill while stopped */
+	key(ENG_PLAY, true);
+	step(); /* M = 0 is this block's first frame */
+	key(ENG_PLAY, false);
+}
+
+static void run_to(int64_t m)
+{
+	while (E.M < m) {
+		step();
+	}
+}
+
+/* Function + vol+ (vol-): cue the next (previous) item; waits for its header. */
+static void cue_next(int d)
+{
+	int k = d > 0 ? ENG_VUP : ENG_VDN;
+
+	key(ENG_FN, true);
+	step();
+	key(k, true);
+	run(3);
+	key(k, false); /* inside the pair window: acts at the release */
+	step();
+	key(ENG_FN, false);
+	step();
+	for (int i = 0; i < 500 && E.cue < 0; i++) {
+		step();
+	}
+}
+
+/* rocker + Play tap: take all. */
+static void take_all(int rocker)
+{
+	key(rocker, true);
+	step();
+	tap(ENG_PLAY);
+	key(rocker, false);
+	step();
+}
+
+static int voices_used(void)
+{
+	int n = 0;
+
+	for (int i = 0; i < ENG_VOICES; i++) {
+		n += E.voice[i].tl >= 0;
+	}
+	return n;
+}
+
+/* Master tempo from the lead, a 100 BPM song at x 1.2, the lead change glide. */
+static void test_beat_clock(void)
+{
+	setup(1, 65536);
+	CHECK(E.bpm == 120u << 16 && E.beat_q >> 32 == 24000 && E.tl[0].inc_q == 1ull << 32);
+	play_from_start();
+	run(500);
+	cue_next(1);
+	cue_next(1);
+	int j = E.cue;
+
+	CHECK(j >= 0 && E.cue_idx == 2 && E.tl[j].song.bpm == 100u << 16);
+	CHECK(E.tl[j].inc_q == 5153960755ull); /* 1.2 x 2^32 */
+	take_all(ENG_FWD);
+	CHECK(E.tl[j].run && E.tl[j].run_at % 96000 == 0 && E.tl[j].run_at > E.M);
+	CHECK(E.tl[j].S == 0); /* its cue point, waiting for the bar */
+	for (int b = 0; b < 6000 && E.lead != j; b++) {
+		step();
+	}
+	CHECK(E.lead == j && E.bpm_steps == 8 && E.bpm == 120u << 16);
+	/* one step per beat point, the grid re-anchored on it, 2 bars, then exactly 100 */
+	uint32_t last = E.bpm;
+	int steps = 0;
+
+	for (int b = 0; b < 5000 && E.bpm_steps; b++) {
+		step();
+		if (E.bpm != last) {
+			CHECK(E.bpm < last);
+			CHECK((E.g0_q >> 32) >= E.M - ENG_BLOCK && (E.g0_q >> 32) < E.M);
+			last = E.bpm;
+			steps++;
+		}
+	}
+	CHECK(steps == 8 && E.bpm == 100u << 16 && E.tl[j].inc_q == 1ull << 32);
+	if (steps != 8 || E.bpm != 100u << 16) {
+		printf("steps %d bpm %u left %d\n", steps, E.bpm, E.bpm_steps);
+	}
+	CHECK(E.beat_q >> 32 == 28800);
+	CHECK(E.tl[0].inc_q == ((uint64_t)(100u << 16) << 32) / (120u << 16));
+	CHECK(E.underruns == 0 && P.bad == 0);
+}
+
+/* Take all: song 1 rolls vocals, other, bass, drums (slots 4, 3, 2, 1), one per bar; each
+ * switch starts sample-exact on its bar; afterwards the mix is song 1's, sample-exact. Also
+ * with 8 ms reads: a voice that fills while its timeline runs still comes in.
+ */
+static void take_all_at(int lat)
+{
+	setup(lat, 65536);
+	play_from_start();
+	run(1300); /* inside bar 2 */
+	cue_next(1);
+	int j = E.cue;
+
+	CHECK(j >= 0 && E.tl[j].song.lba == LBA(1));
+	int64_t press = E.M;
+
+	take_all(ENG_FWD);
+	int order[4] = {-1, -1, -1, -1}, no = 0;
+	int64_t at[4] = {0};
+	bool was[4] = {0};
+
+	for (int b = 0; b < 5000 && no < 4; b++) {
+		int64_t m0 = E.M;
+
+		step();
+		for (int n = 0; n < 4; n++) {
+			struct eng_slot *s = &E.slot[n];
+			bool in = s->vb >= 0 && !E.voice[s->vb].hold;
+
+			if (in && !was[n]) {
+				int64_t bar = E.M / 96000 * 96000; /* the bar inside this block */
+
+				CHECK(bar >= m0 && bar < E.M);
+				CHECK(s->x.left == 24000u - (uint32_t)(E.M - bar));
+				CHECK(E.voice[s->vb].ipos == E.tl[j].S);
+				order[no] = n;
+				at[no++] = bar;
+			}
+			was[n] = in;
+		}
+	}
+	CHECK(no == 4 && order[0] == 3 && order[1] == 2 && order[2] == 1 && order[3] == 0);
+	CHECK(at[0] > press && at[0] - press <= 96000);
+	for (int k = 1; k < 4; k++) {
+		CHECK(at[k] == at[0] + 96000 * k);
+	}
+	CHECK(E.tl[j].S == E.M - at[0]);
+	run_to(at[3] + 24000 + 4 * ENG_BLOCK);
+	int bad = 0;
+
+	for (int b = 0; b < 1500; b++) {
+		int64_t m0 = E.M;
+
+		step();
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			int64_t f = m0 + i - at[0];
+			float l = 0.0f, r = 0.0f;
+
+			for (int n = 0; n < 4; n++) {
+				l += (float)ref[1][n][2 * f];
+				r += (float)ref[1][n][2 * f + 1];
+			}
+			float lm = l * 0.5625f * (1.0f / 32768.0f);
+
+			if (lm > 0.8f || lm < -0.8f) {
+				continue;
+			}
+			bad += out[2 * i] != expect(l) || out[2 * i + 1] != expect(r);
+		}
+	}
+	CHECK(bad == 0);
+	CHECK(E.lead == j && voices_used() == 4 && E.switches == 4);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.slot[n].vb < 0 && E.voice[E.slot[n].va].tl == j && E.slot[n].ptl == 0);
+	}
+	CHECK(E.underruns == 0 && P.bad == 0);
+	/* rwd + Play: back to the previous sources, the same way */
+	take_all(ENG_RWD);
+	run(6500);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.slot[n].vb < 0 && E.tl[E.voice[E.slot[n].va].tl].song.lba == LBA(0));
+	}
+	CHECK(E.tl[E.lead].song.lba == LBA(0) && E.underruns == 0);
+}
+
+static void test_take_all(void)
+{
+	take_all_at(1);
+	take_all_at(4);
+}
+
+/* Mix-in faders: absolute crossfade with entry pickup by crossing the stored blend. */
+static void test_pickup(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	run(200);
+	cue_next(1);
+	int j = E.cue;
+	const float x300 = 300.0f / 1023.0f;
+
+	fader(0, 700);
+	run(100);
+	key(ENG_FWD, true);
+	step();
+	fader(0, 800);
+	step();
+	fader(0, 900);
+	step();
+	CHECK(E.slot[0].vb < 0 && E.slot[0].x.v == 0.0f && E.slot[0].xwait); /* inert */
+	fader(0, 0); /* crosses 0 */
+	step();
+	CHECK(E.slot[0].vb < 0 && !E.slot[0].xwait);
+	fader(0, 300);
+	step();
+	CHECK(E.slot[0].vb >= 0 && E.slot[0].x.v == x300);
+	key(ENG_FWD, false); /* parked: a doubled slot */
+	run(100);
+	CHECK(E.slot[0].vb >= 0 && E.slot[0].x.v == x300);
+	fader(0, 700); /* home: the volume, not the blend */
+	run(100);
+	CHECK(E.slot[0].x.v == x300);
+	key(ENG_FWD, true);
+	step();
+	fader(0, 650);
+	step();
+	CHECK(E.slot[0].x.v == x300);
+	fader(0, 200); /* crosses the stored blend: follows exactly */
+	step();
+	CHECK(E.slot[0].x.v == 200.0f / 1023.0f);
+	fader(0, 1023);
+	run(2);
+	CHECK(E.slot[0].vb < 0 && E.voice[E.slot[0].va].tl == j); /* complete */
+	/* from a fader at the top: bottom, then top completes the swap */
+	fader(1, 1000);
+	step();
+	CHECK(E.slot[1].vb < 0);
+	fader(1, 0);
+	step();
+	fader(1, 1023);
+	run(2);
+	CHECK(E.slot[1].vb < 0 && E.voice[E.slot[1].va].tl == j);
+	key(ENG_FWD, false);
+	run(10);
+	CHECK(E.underruns == 0 && P.bad == 0 && E.nacks == 0);
+}
+
+/* Mix-in Track tap: the swap starts on the next beat; tap again parks, again resumes. */
+static void test_swap(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	cue_next(1);
+	run_to(24000 * 20 + 9600); /* 0.4 beat past a beat */
+	key(ENG_FWD, true);
+	step();
+	tap(ENG_T2);
+	struct eng_slot *s = &E.slot[1];
+
+	CHECK(s->vb >= 0 && E.voice[s->vb].hold && E.voice[s->vb].start == 24000 * 21);
+	CHECK(E.npend == 1 && E.led[1] == 0); /* pending: lit -> off */
+	run_to(24000 * 21 + 960 * 10);
+	CHECK(!E.voice[s->vb].hold && s->x.v > 0.0f && s->x.v < 1.0f);
+	tap(ENG_T2); /* park */
+	float xp = s->x.v;
+
+	run(200);
+	CHECK(s->x.v == xp && s->vb >= 0);
+	tap(ENG_T2); /* resume */
+	run(30);
+	CHECK(s->x.v > xp);
+	for (int b = 0; b < 400 && s->vb >= 0; b++) {
+		step();
+	}
+	CHECK(s->vb < 0 && E.tl[E.voice[s->va].tl].song.lba == LBA(1));
+	key(ENG_FWD, false);
+	run(5);
+	CHECK(E.underruns == 0 && P.bad == 0);
+}
+
+/* The roll: rocker held untouched for a bar starts it on the next bar; letting go parks its
+ * crossfade (a doubled slot) and drops the queued step; holding again continues.
+ */
+static void test_roll(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	cue_next(1);
+	int j = E.cue;
+
+	run_to(96000 + 48000);
+	key(ENG_FWD, true);
+	run(1002); /* one bar untouched */
+	CHECK(E.roll != 0 && E.slot[3].vb >= 0 && E.voice[E.slot[3].vb].start == 96000 * 3);
+	run_to(96000 * 3 + 9600);
+	key(ENG_FWD, false);
+	step();
+	struct eng_slot *s = &E.slot[3];
+	float xp = s->x.v;
+
+	CHECK(E.roll == 0 && s->vb >= 0 && xp > 0.0f && xp < 1.0f && E.npend == 0);
+	run(2000);
+	CHECK(s->x.v == xp && E.slot[2].vb < 0 && voices_used() == 5);
+	key(ENG_FWD, true); /* hold again: a bar later the roll continues */
+	for (int b = 0; b < 8000 && E.lead != j; b++) {
+		step();
+	}
+	CHECK(E.lead == j);
+	run(1000);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.slot[n].vb < 0 && E.voice[E.slot[n].va].tl == j);
+	}
+	key(ENG_FWD, false);
+	run(5);
+	CHECK(E.underruns == 0 && P.bad == 0);
+}
+
+/* 8 voices: four faders crossfading at once never jump and never underrun; over the
+ * measured budget a new voice is refused (nack) and nothing else changes.
+ */
+static void test_eight(void)
+{
+	uint32_t x = 12345;
+
+	setup(1, 65536);
+	play_from_start();
+	cue_next(1);
+	key(ENG_FWD, true);
+	step();
+	faders(0, 0, 0, 0);
+	step();
+	faders(512, 512, 512, 512);
+	run(200);
+	CHECK(voices_used() == 8);
+	float maxstep = 0.0f;
+
+	for (int b = 0; b < 2500; b++) {
+		if (b % 4 == 0) { /* every 8 ms: each fader moves up to 40 counts */
+			for (int n = 0; n < 4; n++) {
+				x ^= x << 13;
+				x ^= x >> 17;
+				x ^= x << 5;
+				int v = (int)E.fpos[n] + (int)(x % 81) - 40;
+
+				fader(n, v < 100 ? 100 : v > 900 ? 900 : v);
+			}
+		}
+		step();
+		for (int n = 0; n < 4; n++) {
+			float d = E.slot[n].x.left ? E.slot[n].x.dv : 0.0f;
+
+			d = d < 0.0f ? -d : d;
+			maxstep = d > maxstep ? d : maxstep;
+		}
+	}
+	CHECK(maxstep <= 40.0f / 1023.0f / 96.0f * 1.001f);
+	CHECK(voices_used() == 8 && E.underruns == 0 && P.bad == 0);
+	key(ENG_FWD, false);
+	printf("  eight: %u reads for 8 voices x 5 s\n", E.reads);
+
+	setup(1, 65536);
+	play_from_start();
+	cue_next(1);
+	eng_post_io(&E, (struct eng_ev){.type = ENG_EV_RATE, .v = 600}); /* 360 blk/s: 3.8 voices */
+	key(ENG_FWD, true);
+	step();
+	fader(0, 0);
+	step();
+	fader(0, 600);
+	step();
+	CHECK(E.nacks == 1 && E.slot[0].vb < 0 && E.slot[0].xdead && voices_used() == 4);
+	fader(0, 900);
+	step();
+	CHECK(E.nacks == 1 && E.slot[0].vb < 0);
+	tap(ENG_PLAY); /* take all: refused too */
+	run(1100);
+	CHECK(E.nacks == 2 && voices_used() == 4);
+	key(ENG_FWD, false);
+	run(10);
+	CHECK(E.underruns == 0);
+}
+
+/* Rocker tap at home: the master grid and the songs move 5 ms over 20 ms; a hold does not. */
+static void test_nudge(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	run(500);
+	int64_t d0 = E.tl[0].S - E.M, g0 = E.g0_q;
+
+	tap(ENG_FWD);
+	run(20);
+	CHECK(E.tl[0].S - E.M == d0 + 240 && E.g0_q == g0 - (240ll << 32));
+	CHECK(E.voice[0].ipos == E.tl[0].S && E.voice[3].ipos == E.tl[0].S);
+	tap(ENG_RWD);
+	run(20);
+	tap(ENG_RWD);
+	run(20);
+	CHECK(E.tl[0].S - E.M == d0 - 240 && E.g0_q == g0 + (240ll << 32));
+	key(ENG_FWD, true);
+	run(150); /* a hold: mix-in, no nudge */
+	key(ENG_FWD, false);
+	run(20);
+	CHECK(E.tl[0].S - E.M == d0 - 240);
+	CHECK(E.underruns == 0);
+}
+
+/* Function + rwd: brake to a stop, release = tape start, the voices rejoin the clock.
+ * Function + fwd: backspin to -3x; the release lands on the next beat.
+ */
+static void test_brake(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	run(1000);
+	key(ENG_FN, true);
+	step();
+	key(ENG_RWD, true);
+	run(300);
+	CHECK(E.tape_v == 0.0f && E.voice[0].det && E.voice[0].ipos < E.tl[0].S);
+	key(ENG_RWD, false);
+	for (int b = 0; b < 400 && E.tape; b++) {
+		step();
+	}
+	CHECK(!E.tape && !E.voice[0].det);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.voice[n].ipos == E.tl[0].S);
+	}
+	key(ENG_FN, false);
+	run(100);
+	key(ENG_FN, true);
+	step();
+	key(ENG_FWD, true);
+	run(100);
+	CHECK(E.tape_v == -3.0f && E.voice[0].dir == -1);
+	key(ENG_FWD, false);
+	step();
+	int64_t land = (E.M / 24000 + 1) * 24000;
+
+	for (int b = 0; b < 400 && E.tape; b++) {
+		int64_t m0 = E.M;
+
+		step();
+		if (!E.tape) {
+			CHECK(land >= m0 && land < E.M);
+		}
+	}
+	CHECK(!E.tape && E.voice[1].dir == 1 && E.voice[1].ipos == E.tl[0].S);
+	key(ENG_FN, false);
+	run(200);
+	CHECK(E.underruns == 0 && P.bad == 0);
+}
+
+/* Snap: a press 29 ms after a 1/16 point fires at once anchored to it, 31 ms waits; at
+ * 180 BPM the 1/32T late window is half a step (666 frames).
+ */
+static void test_late_window(void)
+{
+	for (int late = 1392; late <= 1488; late += 96) {
+		setup(1, 65536);
+		play_from_start();
+		run_to(18000 + late);
+		key(ENG_PLAY, true);
+		step();
+		if (late == 1392) {
+			CHECK(E.loop_on && E.npend == 0 && E.tl[0].la == 18000);
+		} else {
+			CHECK(!E.loop_on && E.npend == 1);
+			while (!E.loop_on) {
+				step();
+			}
+			CHECK(E.tl[0].la == 24000 && E.M - 24000 <= ENG_BLOCK);
+		}
+		key(ENG_PLAY, false);
+	}
+	for (int k = 0; k < 2; k++) {
+		struct eng_cfg c;
+
+		eng_cfg_default(&c);
+		c.speed_q16 = 98304; /* 180 BPM */
+		c.snap_grid = ENG_G32T;
+		setup_cfg(1, &c);
+		play_from_start();
+		run(200);
+		uint64_t st = E.beat_q / 12;
+
+		CHECK(st >> 33 == 666);
+		for (;;) {
+			int64_t kk = (int64_t)(((uint64_t)E.M << 32) / st);
+			int64_t d = E.M - (int64_t)((kk * st) >> 32);
+
+			if (k == 0 ? (d >= 600 && d <= 666) : (d >= 667 && d <= 760)) {
+				break;
+			}
+			step();
+		}
+		key(ENG_PLAY, true);
+		step();
+		CHECK(k == 0 ? E.loop_on && E.npend == 0 : !E.loop_on && E.npend == 1);
+		key(ENG_PLAY, false);
+	}
+}
+
+/* Loop starts pressed at random times land on the 1/16 grid, fired in the block holding the
+ * point (late window: the point before the press).
+ */
+static void test_random_loops(void)
+{
+	uint32_t x = 777;
+	int bad = 0;
+
+	setup(1, 65536);
+	play_from_start();
+	for (int r = 0; r < 200; r++) {
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		if (E.M > 20 * ENG_RATE) { /* stay inside the song */
+			setup(1, 65536);
+			play_from_start();
+		}
+		run(20 + (int)(x % 97));
+		int64_t press = E.M;
+
+		key(ENG_PLAY, true);
+		int64_t m0 = E.M;
+
+		step();
+		for (int g = 0; g < 200 && !E.loop_on; g++) {
+			m0 = E.M;
+			step();
+		}
+		if (!E.loop_on) {
+			printf("loop r=%d press=%lld npend=%d ctx=%d keys=%x latch=%d\n", r, (long long)press,
+			       E.npend, E.ctx, E.keys, E.loop_latch);
+			bad++;
+			break;
+		}
+		int64_t la = E.tl[0].la;
+
+		bad += la % 6000 != 0;
+		bad += la > press ? !(la >= m0 && la < E.M) : press - la > 1440;
+		run(130);
+		key(ENG_PLAY, false); /* a hold: momentary */
+		step();
+		bad += E.loop_on;
+	}
+	CHECK(bad == 0);
+	CHECK(E.underruns == 0);
+}
+
+/* Random context / fader traces at home: once the first move's glide ends the value is the
+ * position, and no per-sample step outside a grid-timed glide exceeds 1 %.
+ */
+static void test_fader_traces(void)
+{
+	static const int ctxkey[5] = {-1, ENG_FN, ENG_FWD, ENG_PLAY, ENG_T3};
+	uint32_t x = 4242;
+	int big = 0, off = 0, rounds = 0;
+
+	setup(1, 65536);
+	play_from_start();
+	for (int tr = 0; tr < 10000; tr++) {
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		int k = ctxkey[x % 5], len = 1 + (int)(x >> 8 & 31);
+		bool frozen = k == ENG_PLAY || k == ENG_T3;
+
+		if (k >= 0) {
+			key(k, true);
+		}
+		for (int b = 0; b < len; b++) {
+			if (!frozen && b % 4 == 0) {
+				int n = (int)(x >> (b & 15) & 3);
+
+				fader(n, (int)((x >> 3) % 1024));
+			}
+			step();
+		}
+		if (k >= 0) {
+			key(k, false);
+			if (k == ENG_PLAY) {
+				tap(ENG_PLAY); /* a latched loop: release it */
+			}
+		}
+		for (int b = 0; b < 120; b++) { /* home: moves every 8 ms, up to 300 counts */
+			if (b % 4 == 0 && b < 60) {
+				int n = (int)(x >> (b & 7) & 3), v = (int)E.fpos[n] + (int)((x >> b % 13) % 601) - 300;
+
+				fader(n, v < 0 ? 0 : v > 1023 ? 1023 : v);
+			}
+			step();
+			for (int n = 0; n < 4; n++) {
+				const struct eng_slot *s = &E.slot[n];
+				bool gl = s->glide && E.T < s->glide_end;
+				float d = s->vol.left ? s->vol.dv : 0.0f;
+
+				big += !gl && (d > 0.01f || d < -0.01f);
+			}
+		}
+		for (int n = 0; n < 4; n++) {
+			const struct eng_slot *s = &E.slot[n];
+
+			if (!s->wait && !s->vol.left) {
+				off += s->vol.v != (float)E.fpos[n] / 1023.0f;
+				rounds++;
+			}
+		}
+	}
+	CHECK(big == 0 && off == 0 && rounds > 10000);
+	printf("  fader traces: 10000, %d settled values checked\n", rounds);
+}
+
+/* Same events -> the same samples: songs, cue, take all, swaps, mix-in faders, brake,
+ * nudge, loops.
+ */
+static uint32_t script_mix(void)
+{
+	uint32_t hsh = 2166136261u, x = 99;
+
+	setup(2, 65536);
+	for (int b = 0; b < 12000; b++) {
+		static const struct {
+			int at, k, dn;
+		} ev[] = {
+			{20, ENG_PLAY, 1}, {21, ENG_PLAY, 0}, {400, ENG_FN, 1}, {402, ENG_VUP, 1},
+			{405, ENG_VUP, 0}, {410, ENG_FN, 0}, {700, ENG_FWD, 1}, {720, ENG_T2, 1},
+			{722, ENG_T2, 0}, {900, ENG_PLAY, 1}, {902, ENG_PLAY, 0}, {950, ENG_FWD, 0},
+			{3000, ENG_FN, 1}, {3010, ENG_RWD, 1}, {3200, ENG_RWD, 0}, {3500, ENG_FN, 0},
+			{4000, ENG_FWD, 1}, {4005, ENG_FWD, 0}, {5000, ENG_PLAY, 1}, {5300, ENG_PLAY, 0},
+			{6000, ENG_RWD, 1}, {9000, ENG_RWD, 0}, {9500, ENG_FN, 1}, {9510, ENG_FWD, 1},
+			{9600, ENG_FWD, 0}, {9700, ENG_FN, 0},
+		};
+		for (size_t i = 0; i < sizeof(ev) / sizeof(ev[0]); i++) {
+			if (ev[i].at == b) {
+				key(ev[i].k, ev[i].dn);
+			}
+		}
+		if (b == 10) {
+			faders(800, 300, 1023, 10);
+		}
+		if (b > 6000 && b < 9000 && b % 4 == 0) {
+			x ^= x << 13;
+			x ^= x >> 17;
+			x ^= x << 5;
+			fader((int)(x & 3), (int)(x >> 8) % 1024);
+		}
+		step();
+		for (int i = 0; i < ENG_BLOCK * 2; i++) {
+			hsh = (hsh ^ (uint16_t)out[i]) * 16777619u;
+		}
+	}
+	return hsh;
+}
+
+static void test_determinism_mix(void)
+{
+	uint32_t a = script_mix(), b = script_mix();
+
+	CHECK(a == b && E.switches > 0);
+	printf("  determinism (transitions): %08x\n", a);
+}
+
+/* Host CPU per block: 8 voices (4 slots parked mid-crossfade). */
+static void bench(void)
+{
+	setup(0, 65536);
+	play_from_start();
+	cue_next(1);
+	key(ENG_FWD, true);
+	step();
+	faders(0, 0, 0, 0);
+	step();
+	faders(512, 512, 512, 512);
+	run(300);
+	key(ENG_FWD, false);
+	CHECK(voices_used() == 8);
+	clock_t t0 = clock();
+
+	run(10000);
+	double us = (double)(clock() - t0) * 1e6 / CLOCKS_PER_SEC / 10000.0;
+
+	printf("  cpu: %.2f us per 2 ms block on this host, 8 voices\n", us);
+}
+
 int main(void)
 {
-	make_song();
+	make_songs();
 	test_parse();
 	test_mix_stream();
 	test_underrun();
@@ -590,6 +1307,19 @@ int main(void)
 	test_admission();
 	test_setup_speed();
 	test_determinism();
+	test_beat_clock();
+	test_take_all();
+	test_pickup();
+	test_swap();
+	test_roll();
+	test_eight();
+	test_nudge();
+	test_brake();
+	test_late_window();
+	test_random_loops();
+	test_fader_traces();
+	test_determinism_mix();
+	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;
 }

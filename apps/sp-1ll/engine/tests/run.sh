@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Host tests for the sp-1ll engine sources (plain C, no Zephyr): the ADPCM codec against
 # the shared vectors, and the Python mirror makes the same vectors. Needs a C compiler.
+# Prints the engine's host CPU per block (the -O3 build).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
@@ -24,6 +25,7 @@ if [ "$(grep determinism "$out/a.txt")" != "$(grep determinism "$out/b.txt")" ];
 	exit 1
 fi
 echo "determinism: -O1 = -O3"
+grep cpu "$out/b.txt"
 cc -std=c11 -Wall -Wextra -Werror -O2 -ffp-contract=off -fno-builtin -c "$here/../engine.c" \
 	-o "$out/e.o"
 if nm "$out/e.o" | grep -E ' U (sinf?|cosf?|powf?|expf?|logf?|sqrtf?|exp2f?|log2f?)$'; then

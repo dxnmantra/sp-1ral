@@ -70,8 +70,13 @@ static const struct adc_dt_spec faders[4] = {
 	FADER(fader1), FADER(fader2), FADER(fader3), FADER(fader4),
 };
 
+static atomic_t eng_up; /* the engine is initialized: the scan may post to it */
+
 static void post_in(struct eng_ev ev)
 {
+	if (!atomic_get(&eng_up)) {
+		return; /* the scan runs from boot; the engine starts after the record is read */
+	}
 	k_spinlock_key_t k = k_spin_lock(&in_lock);
 
 	(void)eng_post_input(&eng, ev);
@@ -231,6 +236,8 @@ static float rail_gain(atomic_val_t keys)
 	return 1.0f + (float)tune.v[SP1LL_T_SAG_K] * 1e-5f * r / ((float)tune.v[SP1LL_T_SAG_A] - r);
 }
 
+static bool relad; /* the record changed the ladders: rebuild them (the scan is stopped) */
+
 static void scan(struct k_work *w)
 {
 	static bool setup;
@@ -259,6 +266,11 @@ static void scan(struct k_work *w)
 			sp1ll_ladder_vol(&lad[1], &tune);
 		}
 	}
+	if (setup && relad) {
+		relad = false;
+		sp1ll_ladder_track(&lad[0], &tune);
+		sp1ll_ladder_vol(&lad[1], &tune);
+	}
 	for (int c = 0; setup && c < 2; c++) {
 		ladder_scan(c, &lad[c]);
 	}
@@ -276,7 +288,7 @@ static void scan(struct k_work *w)
 		raws[i] = 0;
 		got[i] = !adc_sequence_init_dt(&faders[i], &seq) && !adc_read_dt(&faders[i], &seq);
 	}
-	for (int i = 0; settle == settled && i < 4; i++) {
+	for (int i = 0; settle == settled && atomic_get(&eng_up) && i < 4; i++) {
 		if (!got[i]) {
 			continue;
 		}
@@ -588,19 +600,40 @@ static void audio_off(void)
  * from CONFIG_SP1LL_ROCKER_FADERS), then the record over them if it passes. The app only
  * reads it; the installer writes it.
  */
+static void tune_defaults(struct sp1ll_tune *t)
+{
+	sp1ll_tune_default(t);
+	ladder_defaults(t);
+	t->v[SP1LL_T_ROCKER_FADERS] = IS_ENABLED(CONFIG_SP1LL_ROCKER_FADERS);
+}
+
+/* The record over the defaults; the scan already runs on the defaults (the eMMC can take a
+ * while with no card, and the controls never wait for it), so it stops for the swap.
+ */
+static bool no_card;
+
 static int tune_load(void)
 {
 	static uint8_t rec[512];
-	int n;
+	static struct sp1ll_tune t;
+	struct k_work_sync sync;
+	int n, st;
 
-	sp1ll_tune_default(&tune);
-	ladder_defaults(&tune);
-	tune.v[SP1LL_T_ROCKER_FADERS] = IS_ENABLED(CONFIG_SP1LL_ROCKER_FADERS);
-	if (sprl_store_init("sp-1ll")) {
-		return SP1LL_TUNE_NONE; /* no card: no record */
+	tune_defaults(&t);
+	n = sprl_store_init("sp-1ll");
+	if (n) {
+		no_card = n == -EIO; /* its init timed out: find_songs need not wait again */
+		return SP1LL_TUNE_NONE;
 	}
 	n = sprl_store_load(rec, sizeof(rec));
-	return n < 0 ? SP1LL_TUNE_BAD : sp1ll_tune_load(&tune, rec, (size_t)n);
+	st = n < 0 ? SP1LL_TUNE_BAD : sp1ll_tune_load(&t, rec, (size_t)n);
+	if (st != SP1LL_TUNE_NONE) {
+		(void)k_work_cancel_delayable_sync(&scan_work, &sync);
+		tune = t;
+		relad = true;
+		k_work_schedule(&scan_work, K_NO_WAIT);
+	}
+	return st;
 }
 
 int main(void)
@@ -613,7 +646,9 @@ int main(void)
 	DCB->DEMCR |= DCB_DEMCR_TRCENA_Msk;
 	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 #endif
-	sp1ll_diag.tune = tune_load(); /* before the scan: its ladders and periods */
+	tune_defaults(&tune);
+	k_work_schedule(&scan_work, K_NO_WAIT);
+	sp1ll_diag.tune = tune_load();
 	eng_cfg_default(&cfg);
 	sp1ll_tune_cfg(&tune, &cfg);
 	cfg.pair_blocks = CONFIG_SPRL_RESTART_PAIR_MS / 2;
@@ -624,9 +659,9 @@ int main(void)
 	if (sp1ll_diag.tune == SP1LL_TUNE_BAD || sp1ll_diag.tune == SP1LL_TUNE_CLAMPED) {
 		eng_nack(&eng); /* flashes once the audio runs */
 	}
+	atomic_set(&eng_up, 1);
 	sprl_exit_enable(true);
-	k_work_schedule(&scan_work, K_NO_WAIT);
-	sp1ll_diag.song = find_songs(&song); /* bounded, feeds the WDT */
+	sp1ll_diag.song = no_card ? -1 : find_songs(&song); /* bounded, feeds the WDT */
 	if (sp1ll_diag.song >= 0) {
 		(void)sprl_emmc_set_bus((enum sprl_emmc_bus)tune.v[SP1LL_T_EMMC_BUS]);
 		eng_load(&eng, &song);

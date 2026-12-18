@@ -1453,6 +1453,8 @@ static int adm_rows;
 static void adm(int id, int tgt, int cost)
 {
 	int before = eng_fx_cycles(&E), tgt0 = E.fx[id].tgt;
+
+	cost = tgt0 == tgt ? 0 : cost; /* already there: nothing new to admit */
 	bool fits = before + cost <= eng_fx_budget(&E);
 	uint32_t nk = E.nacks;
 	bool ok = eng_fx_latch(&E, id, tgt);
@@ -2140,7 +2142,7 @@ static void test_chance(void)
  * only when the DSP, the chain engine or the cost table changes on purpose (then update it
  * here and say why in the commit).
  */
-#define CHAIN_HASH 0x9928984bu
+#define CHAIN_HASH 0x85e20aa7u
 
 static uint32_t script_chain(void)
 {

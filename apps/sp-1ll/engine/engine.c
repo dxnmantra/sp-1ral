@@ -2581,10 +2581,10 @@ enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
 #define COLOR_DEF {0, 0, 0, 255, 0, 0, 0, 0, 255}     /* drive 1, no wow, no crush, tone open */
 
 const uint16_t eng_cycles[ENG_CY_N] = {
-	[ENG_CY_FILTER] = 65, [ENG_CY_SCOOP] = 70, [ENG_CY_MIDS] = 70, [ENG_CY_COLOR] = 280,
-	[ENG_CY_SPRING] = 305, [ENG_CY_WAH] = 145, [ENG_CY_DUCK] = 50, [ENG_CY_BREP] = 20,
-	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 70, [ENG_CY_LR2] = 135,
-	[ENG_CY_LR4] = 160,
+	[ENG_CY_FILTER] = 55, [ENG_CY_SCOOP] = 55, [ENG_CY_MIDS] = 60, [ENG_CY_COLOR] = 135,
+	[ENG_CY_SPRING] = 195, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 20,
+	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
+	[ENG_CY_LR4] = 120,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */

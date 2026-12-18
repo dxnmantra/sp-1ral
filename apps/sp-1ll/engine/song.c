@@ -99,6 +99,15 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 	s->tflags = h[31];
 	s->cue = le32(h + 32);
 	s->roll = h[196] ? h[196] : 0xE4u; /* 0 = drums, bass, other, vocals */
+	s->key = (uint8_t)((h[29] & 0x80u) | ((h[29] & 15u) < 12 ? h[29] & 15u : 0u));
+	memcpy(s->chord, h + 120, sizeof(s->chord));
+	uint32_t nst = le32(h + 492), nlen = (uint32_t)(h[496] | h[497] << 8);
+
+	if (nst >= 1 && nlen >= 2 && nst < blocks && nlen <= blocks - nst) { /* else no note track */
+		s->notes = nst;
+		s->notes_len = (uint16_t)nlen;
+		s->notes_bits = h[498] & 0x1Fu;
+	}
 	uint32_t need = (s->frames + ENG_FPB - 1) / ENG_FPB;
 
 	for (int i = 0; i < ENG_SLOTS; i++) {

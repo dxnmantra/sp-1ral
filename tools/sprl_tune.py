@@ -110,6 +110,10 @@ FIELDS = (
     ("cy_warp", 10, 0, 1333, "cycles/frame: granular warp off hann"),
     ("cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source"),
     ("grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)"),
+    ("cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones"),
+    ("cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings"),
+    ("cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"),
+    ("cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"),
 )
 N = len(FIELDS)
 I = {f[0]: i for i, f in enumerate(FIELDS)}

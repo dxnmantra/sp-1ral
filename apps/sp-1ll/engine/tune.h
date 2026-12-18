@@ -121,7 +121,11 @@
 	X(CY_GRAIN, "cy_grain", 240, 0, 1333, "cycles/frame: granular, 4 grains")                    \
 	X(CY_WARP, "cy_warp", 10, 0, 1333, "cycles/frame: granular warp off hann")                   \
 	X(CY_GSRC, "cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source")              \
-	X(GRAIN_MONO, "grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)")
+	X(GRAIN_MONO, "grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)")     \
+	X(CY_PAD, "cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones")                       \
+	X(CY_PLUCK, "cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings")               \
+	X(CY_HARM, "cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies")        \
+	X(CY_SARP, "cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio")
 
 #define SP1LL_TUNE_ID(id, name, def, lo, hi, units) SP1LL_T_##id,
 enum sp1ll_tune_id { SP1LL_TUNE_FIELDS(SP1LL_TUNE_ID) SP1LL_TUNE_N };

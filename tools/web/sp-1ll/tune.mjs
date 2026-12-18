@@ -38,13 +38,15 @@ export const FIELDS = [
   ["cy_shift", 245, 0, 1333, "cycles/frame: whammy, one interval"], ["cy_shift2", 165, 0, 1333, "cycles/frame: whammy, a 2nd interval"],
   ["cy_grain", 240, 0, 1333, "cycles/frame: granular, 4 grains"], ["cy_warp", 10, 0, 1333, "cycles/frame: granular warp off hann"], ["cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source"],
   ["grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)"],
+  ["cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones"], ["cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings"],
+  ["cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"], ["cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"],
 ];
 export const N = FIELDS.length;
 export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
 // the page's sections: [title, first field, last field]
 export const GROUPS = [["ladders", "track_mv_1", "pair_mv"], ["faders, scan", "fader_full", "sag_r_rwd"],
   ["cpu", "budget_pct", "cy_lr4"], ["emmc", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"],
-  ["whammy, granular", "cy_shift", "grain_mono"]];
+  ["whammy, granular", "cy_shift", "grain_mono"], ["chords", "cy_pad", "cy_sarp"]];
 export const OK = 0, CLAMPED = 1, BAD = 2, NONE = 3; // tune.h SP1LL_TUNE_*
 export const STATUS = ["ok", "clamped", "bad", "none"];
 const GAP = 20, PAIR_GAP = 80; // tune.c: mV between levels, pair to keys

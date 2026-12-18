@@ -1931,6 +1931,12 @@ static void songs_plain(void)
 		for (int n = 0; n < 4; n++) {
 			song_chain(i, n, NULL);
 		}
+		uint8_t *h = img + (size_t)i * SLEN * 512; /* no chord sound, key C, no note track */
+
+		h[29] = 0;
+		memset(h + 120, 0, 16);
+		memset(h + 492, 0, 8);
+		le32(h + 508, eng_crc32(h, 508));
 	}
 }
 
@@ -2694,6 +2700,552 @@ static void test_determinism_chain(void)
 	printf("  determinism (chains): %08x\n", a);
 }
 
+/* ---- chords ---- */
+
+/* Song i's chord sound (type, params[15]) and key; NULL = none (pad, all defaults). */
+static void song_chord(int i, const uint8_t *c16, uint8_t key_byte)
+{
+	uint8_t *h = img + (size_t)i * SLEN * 512;
+
+	h[29] = key_byte;
+	if (c16) {
+		memcpy(h + 120, c16, 16);
+	} else {
+		memset(h + 120, 0, 16);
+	}
+	le32(h + 508, eng_crc32(h, 508));
+}
+
+static void setup_chords(uint8_t src, uint8_t hold, uint32_t seed)
+{
+	struct eng_cfg c;
+
+	eng_cfg_default(&c);
+	c.cost[ENG_CY_OVERHEAD] = ENG_CPU_FRAME * c.budget_pct / 100 - 1060; /* setup()'s model */
+	c.cost[ENG_CY_VOICE] = c.cost[ENG_CY_RESAMPLE] = c.cost[ENG_CY_XFADE] = c.cost[ENG_CY_CUT] = 90;
+	c.chord_src = src;
+	c.rocker_hold = hold;
+	c.seed = seed;
+	setup_cfg(0, &c);
+}
+
+/* Playing, the slots silent: only the chord sounds. */
+static void chord_start(void)
+{
+	play_from_start();
+	faders(0, 0, 0, 0);
+	run(10);
+}
+
+/* Step until the block that holds master frame m; returns the first nonzero sample's master
+ * frame from there (-1 = none within n blocks).
+ */
+static int64_t onset_from(int64_t m, int n)
+{
+	while (E.M + ENG_BLOCK <= m) {
+		step();
+	}
+	for (int b = 0; b < n; b++) {
+		int64_t m0 = E.M;
+
+		step();
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			if (out[2 * i] != 0) {
+				return m0 + i;
+			}
+		}
+	}
+	return -1;
+}
+
+/* Press at a master frame well between two 1/16 points (past the late window). */
+static void between_points(void)
+{
+	while (E.M % 6000 <= 1600 || E.M % 6000 >= 5000) {
+		step();
+	}
+}
+
+/* A strum: the first tone on the 1/16 point after the press, the rest at the spacing (15 ms),
+ * up = lowest first, down = highest first; the strike before it sounds on its point too.
+ */
+static void test_chord_strum(void)
+{
+	static const uint8_t pluck[16] = {CH_PLUCK};
+
+	songs_plain();
+	song_chord(0, pluck, 0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	between_points();
+	int64_t want = (E.M / 6000 + 1) * 6000;
+
+	key(ENG_T1, true);
+	CHECK(onset_from(want, 4) == want); /* the strike, snapped */
+	CHECK(E.ch.armed && E.ch.on && E.ch.deg == 1);
+	key(ENG_T1, false);
+	run(600);
+	CHECK(ch_silent(&E.ch.dsp));
+	for (int dir = 1; dir >= -1; dir -= 2) {
+		int k = dir > 0 ? ENG_FWD : ENG_RWD;
+
+		run(dir > 0 ? 0 : 600);
+		between_points();
+		want = (E.M / 6000 + 1) * 6000;
+		key(k, true);
+		int64_t on = onset_from(want, 4);
+		uint64_t t_on = E.T - ENG_BLOCK + (uint64_t)(on - (E.M - ENG_BLOCK));
+		int ok = E.ch.dsp.nev >= 3;
+
+		CHECK(on == want);
+		for (int i = 0; ok && i < 3; i++) { /* the queue: the 3 tones still to come */
+			const struct ch_ev *v = &E.ch.dsp.ev[i];
+
+			ok &= v->kind == CH_EV_ON && v->at == t_on + (uint64_t)(i + 1) * 720u &&
+			      v->tone == (dir > 0 ? i + 1 : 2 - i);
+		}
+		CHECK(ok);
+		key(k, false);
+		printf("  strum %s: first tone on the 1/16 point (+0), spacing 720 frames, %s\n",
+		       dir > 0 ? "up" : "down", dir > 0 ? "lowest first" : "highest first");
+	}
+	key(ENG_FN, false);
+	run(400);
+	CHECK(!E.ch.on); /* silent: its cost is back */
+}
+
+/* Rocker hold in chords mode: the chord sustains until the key-up block, the release starts on
+ * that block's first frame (the output differs from a longer hold from its 2nd sample on).
+ */
+static int16_t sus[2][400 * ENG_BLOCK];
+static float sus_e[2]; /* tone 0's envelope after the block before / of the key-up */
+static uint8_t sus_st[2];
+
+static void sus_run(int up_at, int16_t *buf)
+{
+	songs_plain();
+	song_chord(0, NULL, 0); /* pad */
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	step();
+	key(ENG_T1, false);
+	step();
+	key(ENG_FWD, true);
+	for (int b = 0; b < 400; b++) {
+		if (b == up_at) {
+			key(ENG_FWD, false);
+		}
+		step();
+		if (b == up_at - 1 || b == up_at) {
+			sus_e[b - up_at + 1] = E.ch.dsp.t[0].e;
+			sus_st[b - up_at + 1] = E.ch.dsp.t[0].stage;
+		}
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			buf[b * ENG_BLOCK + i] = out[2 * i];
+		}
+	}
+	key(ENG_FN, false);
+	run(10);
+}
+
+static void test_chord_sustain(void)
+{
+	int first = -1;
+
+	sus_run(300, sus[0]);
+	sus_run(200, sus[1]);
+	for (int i = 0; i < 400 * ENG_BLOCK && first < 0; i++) {
+		first = sus[0][i] != sus[1][i] ? i : -1;
+	}
+	CHECK(first > 200 * ENG_BLOCK); /* the same until the key-up block */
+	/* the release ran all of that block's 96 frames: it began on its first frame */
+	CHECK(sus_st[0] == 2 && sus_st[1] == 3 && sus_e[0] == 1.0f &&
+	      sus_e[1] == fx_exp2(-9.965784f / E.ch.dsp.rel * 96.0f));
+	printf("  chords mode: sustain to the key-up block, the release from its first frame\n");
+}
+
+/* Rocker hold in arpeggiator mode: steps on 1/16 points of the master clock from the first one
+ * at or after press + 250 ms, step 2 on; the random pattern the same from the same seed.
+ */
+static uint32_t arp_run(uint32_t seed, int *grid_ok, int *steps)
+{
+	static const uint8_t arp[16] = {CH_PLUCK, [9] = 3 | 1 << 2}; /* random, 2 octaves */
+	uint32_t h = 2166136261u, step0;
+	int64_t press, first = -1, prev = -1;
+
+	songs_plain();
+	song_chord(0, arp, 0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_ARP, seed);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(10);
+	key(ENG_T1, false);
+	run(200);
+	between_points();
+	press = E.M;
+	key(ENG_RWD, true);
+	*grid_ok = 1;
+	*steps = 0;
+	step();
+	step0 = E.ch.astep;
+	for (int b = 0; b < 3000; b++) {
+		int64_t next = E.ch.anext;
+		uint32_t s0 = E.ch.astep;
+
+		step();
+		h = hash_out(h);
+		if (E.ch.astep != s0 && E.ch.arp) {
+			first = first < 0 ? next : first;
+			*grid_ok &= next % 6000 == 0 && (prev < 0 || next - prev == 6000);
+			*grid_ok &= next >= E.M - ENG_BLOCK && next < E.M; /* in the block that played it */
+			prev = next;
+			(*steps)++;
+		}
+	}
+	CHECK(step0 == 1 && first >= press + 12000 && first < press + 12000 + 6000);
+	key(ENG_RWD, false);
+	key(ENG_FN, false);
+	run(400);
+	CHECK(!E.ch.on);
+	return h;
+}
+
+static void test_chord_arp(void)
+{
+	int ok, n, ok2, n2;
+	uint32_t a = arp_run(0x2545F491u, &ok, &n), b = arp_run(0x2545F491u, &ok2, &n2);
+	uint32_t c = arp_run(0x1234567u, &ok2, &n2);
+
+	CHECK(ok && n >= 40);
+	CHECK(a == b);
+	CHECK(a != c);
+	printf("  arpeggiator: %d steps on 1/16 points from the first >= 250 ms, random the same "
+	       "from a seed\n", n);
+}
+
+/* Bend: 0 at the arm until fader 3 moves; then a glide landing on a 1/16 point >= 30 ms on;
+ * 45-55 % exactly 0; stays at the Function release, 0 again at the next arm.
+ */
+static void test_chord_bend(void)
+{
+	songs_plain();
+	song_chord(0, NULL, 0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	fader(2, 1023);
+	step();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(4);
+	CHECK(E.ch.armed && E.ch.dsp.bend == 0.0f);
+	fader(2, 1023);
+	run(2);
+	CHECK(E.ch.dsp.bend == 0.0f); /* not moved */
+	fader(2, 900);
+	step();
+	uint64_t end = E.ch.bend_end, t0 = E.T - ENG_BLOCK;
+	int64_t mend = E.M - ENG_BLOCK + (int64_t)(end - t0);
+
+	CHECK(end >= t0 + 1440 && mend % 6000 == 0 && end < t0 + 1440 + 6000);
+	while (E.T < end) {
+		CHECK(E.ch.dsp.bend <= 2.0f * ((900.0f / 1023.0f) - 0.55f) * (1.0f / 0.45f));
+		step();
+	}
+	step();
+	float want = 2.0f * ((900.0f / 1023.0f) - 0.55f) * (1.0f / 0.45f);
+
+	CHECK(fabsf(E.ch.dsp.bend - want) < 1e-5f);
+	for (int v = 461; v <= 562; v += 101) { /* 45.1 %, 54.9 % */
+		fader(2, v);
+		run(2);
+		CHECK(E.ch.dsp.bend == 0.0f);
+	}
+	fader(2, 0);
+	run(2);
+	CHECK(fabsf(E.ch.dsp.bend + 2.0f) < 1e-5f);
+	fader(2, 1023);
+	run(2);
+	CHECK(fabsf(E.ch.dsp.bend - 2.0f) < 1e-5f);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(20);
+	CHECK(fabsf(E.ch.dsp.bend - 2.0f) < 1e-5f); /* stays through the tail */
+	key(ENG_FN, true);
+	step();
+	key(ENG_T2, true);
+	run(4);
+	CHECK(E.ch.dsp.bend == 0.0f); /* the next arm */
+	key(ENG_T2, false);
+	key(ENG_FN, false);
+	run(10);
+	printf("  bend: 0 at the arm until fader 3 moves, glide to a 1/16 point >= 30 ms, dead zone 0, "
+	       "stays at the release\n");
+}
+
+/* Color (fader 4) and quality (vol-) re-voice; pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7. */
+static void test_chord_keys(void)
+{
+	static const struct { int a, b, deg; } pr[3] = {{ENG_T1, ENG_T2, 5}, {ENG_T3, ENG_T4, 6},
+							 {ENG_T2, ENG_T3, 7}};
+
+	songs_plain();
+	song_chord(0, NULL, 0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	fader(3, 0);
+	step();
+	key(ENG_FN, true);
+	step();
+	for (int i = 0; i < 3; i++) {
+		key(pr[i].a, true);
+		run(5);
+		key(pr[i].b, true);
+		run(70);
+		CHECK(E.ch.deg == pr[i].deg);
+		key(pr[i].a, false);
+		key(pr[i].b, false);
+		run(5);
+	}
+	key(ENG_T1, true);
+	run(70);
+	key(ENG_T1, false);
+	CHECK(E.ch.deg == 1);
+	fader(3, 600); /* 7th zone */
+	run(2);
+	CHECK(E.ch.zone == 1 && E.ch.iv[3] == 11);
+	fader(3, 680); /* 66.5 %: inside the hysteresis, holds */
+	run(2);
+	CHECK(E.ch.zone == 1);
+	fader(3, 1000);
+	run(2);
+	CHECK(E.ch.zone == 2);
+	key(ENG_VDN, true); /* flip: held = momentary */
+	run(2);
+	CHECK(E.ch.iv[1] == 3);
+	run(200);
+	key(ENG_VDN, false);
+	run(2);
+	CHECK(E.ch.iv[1] == 4);
+	key(ENG_VDN, true); /* a tap latches */
+	run(2);
+	key(ENG_VDN, false);
+	run(2);
+	CHECK(E.ch.iv[1] == 3);
+	key(ENG_T4, true); /* until the next degree */
+	run(70);
+	CHECK(E.ch.deg == 4 && E.ch.iv[1] == 9);
+	key(ENG_T4, false);
+	key(ENG_FN, false);
+	run(300);
+	printf("  pairs 5 / 6 / 7, color zones with hysteresis, vol- flip held / latched\n");
+}
+
+/* Chord source: track select (Track n, then Function) and last touched (home faders and Track
+ * taps only) pick slots, Track n flashes twice; song mode = the role's slot; none = nack.
+ */
+static void test_chord_source(void)
+{
+	static const uint8_t harm[16] = {CH_HARM};
+	uint32_t n0;
+
+	songs_plain();
+	song_chord(0, harm, 0);
+	setup_chords(ENG_SRC_TRACK, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	n0 = E.nacks;
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(3);
+	CHECK(E.nacks == n0 + 1 && !E.ch.on); /* no source picked yet */
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(3);
+	key(ENG_T2, true);
+	step();
+	key(ENG_FN, true);
+	step();
+	CHECK(E.ch.src == 1 && E.led[1] == 1023);
+	run(45);
+	CHECK(E.led[1] == 0);
+	run(40);
+	CHECK(E.led[1] == 1023);
+	key(ENG_FN, false);
+	key(ENG_T2, false);
+	run(100);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(5);
+	CHECK(E.ch.on && E.ch.csrc == 1 && E.ctap == 1);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(400);
+
+	setup_chords(ENG_SRC_TOUCH, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	fader(2, 300);
+	step();
+	CHECK(E.ch.src == 2);
+	key(ENG_FN, true);
+	step();
+	fader(0, 600); /* a macro: no */
+	step();
+	CHECK(E.ch.src == 2);
+	key(ENG_FN, false);
+	step();
+	key(ENG_T4, true); /* a Track tap (cut toggle) */
+	step();
+	key(ENG_T4, false);
+	step();
+	CHECK(E.ch.src == 3);
+
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(5);
+	CHECK(E.ch.on && E.ch.csrc == 3); /* vocals */
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(400);
+	printf("  source: track select, last touched (home only), song role; none = nack; Track n "
+	       "flashes twice\n");
+}
+
+/* The note track: the copies follow the source's confident note, hold it for a beat, then
+ * parallel intervals.
+ */
+static void song_notes(int i)
+{
+	uint8_t *h = img + (size_t)i * SLEN * 512, *nt = h + 512 * (SLEN - 3);
+
+	memset(nt, 0, 3 * 512);
+	memcpy(nt, "SP1LNTK1", 8);
+	le32(nt + 8, 512);
+	nt[16 + 4 * 3] = 1; /* vocals: block 1, 1 block */
+	nt[18 + 4 * 3] = 1;
+	for (int k = 0; k < 512; k++) {
+		nt[512 + k] = k < 32 ? (uint8_t)(9 | 7 << 4) : 0x0F; /* A, confident, for 4 s */
+	}
+	le32(h + 492, SLEN - 3);
+	h[496] = 3;
+	h[497] = 0;
+	h[498] = 0x0F;
+	le32(h + 508, eng_crc32(h, 508));
+}
+
+static void test_chord_notes(void)
+{
+	static const uint8_t harm[16] = {CH_HARM};
+
+	make_songs();
+	song_chord(0, harm, 0);
+	song_notes(0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(50);
+	CHECK(E.tl[E.lead].nt.st == 2 && !E.ch.dsp.par && E.ch.dsp.nrel == 9.0f);
+	CHECK(E.ch.dsp.t[0].tgt == 3.0f && E.ch.dsp.t[1].tgt == -5.0f && E.ch.dsp.t[2].tgt == -2.0f);
+	while (E.M < 32 * 6000 + 720 + 12000) { /* the notes end at 4 s: held for a beat */
+		step();
+	}
+	CHECK(!E.ch.dsp.par);
+	while (E.M < 32 * 6000 + 720 + 24000 + 4 * ENG_BLOCK) {
+		step();
+	}
+	CHECK(E.ch.dsp.par && E.ch.dsp.t[1].tgt == 4.0f);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(400);
+	make_songs();
+	printf("  note track: copies on the note's chord tones, held a beat, then parallel\n");
+}
+
+/* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
+ * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
+ */
+#define CHORD_HASH 0xeb8733a4u
+
+static uint32_t script_chords(void)
+{
+	static const uint8_t harm[16] = {CH_HARM, [7] = 10};
+	uint32_t h = 2166136261u;
+
+	songs_plain();
+	song_chord(0, harm, 0);
+	setup_chords(ENG_SRC_TOUCH, ENG_HOLD_ARP, 0x2545F491u);
+	play_from_start();
+	for (int i = 0; i < 3000; i++) {
+		int t = i % 600;
+
+		if (t == 10) {
+			fader(i / 600 % 4, 700 + i % 200); /* last touched */
+		}
+		if (t == 20) {
+			key(ENG_FN, true);
+		}
+		if (t == 30 || t == 200) {
+			key(t == 30 ? ENG_T1 : ENG_T3, true);
+		}
+		if (t == 35) {
+			key(ENG_T2, true); /* the pair: 5 */
+		}
+		if (t == 100 || t == 260) {
+			key(ENG_T1, false);
+			key(ENG_T2, false);
+			key(ENG_T3, false);
+		}
+		if (t == 120 || t == 300) {
+			key(t == 120 ? ENG_FWD : ENG_RWD, true);
+		}
+		if (t == 125 || t == 480) {
+			key(ENG_FWD, false);
+			key(ENG_RWD, false);
+		}
+		if (t >= 130 && t < 400 && t % 23 == 0) {
+			fader(2, (i * 37) % 1024); /* bends */
+		}
+		if (t == 210) {
+			fader(3, 800); /* color */
+		}
+		if (t == 220) {
+			key(ENG_VDN, true);
+		}
+		if (t == 223) {
+			key(ENG_VDN, false);
+		}
+		if (t == 500) {
+			key(ENG_FN, false);
+		}
+		step();
+		h = hash_out(h);
+	}
+	songs_plain();
+	return h;
+}
+
+static void test_determinism_chords(void)
+{
+	uint32_t a = script_chords(), b = script_chords();
+
+	CHECK(a == b);
+	CHECK(CHORD_HASH == 0u || a == CHORD_HASH);
+	printf("  determinism (chords): %08x\n", a);
+}
+
 static void bench(void)
 {
 	setup(0, 65536);
@@ -2762,6 +3314,14 @@ int main(void)
 	test_grain_admission();
 	test_grain_chance();
 	test_determinism_grain();
+	test_chord_strum();
+	test_chord_sustain();
+	test_chord_arp();
+	test_chord_bend();
+	test_chord_keys();
+	test_chord_source();
+	test_chord_notes();
+	test_determinism_chords();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

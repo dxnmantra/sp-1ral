@@ -35,6 +35,17 @@
  * + fwd releases it at the drop; slot n's window writer pauses while the slot is cut.
  * ENG_EV_CPU (the app's block timer over 90 %) fades the newest effect out.
  *
+ * Chords (chord.h has the theory and the sounds): Function + Track n strikes degree n of the
+ * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms), snapped, and arms
+ * the chord keys until Function is released: rocker tap = strum the whole chord (fwd up, rwd
+ * down, the first tone on the grid point, then the song's spacing), rocker hold = the chord
+ * sustains (rocker hold `chords`) or arpeggiates on the arp grid from step 2 (`arpeggiator`),
+ * vol- / vol+ = the song's quality picks (tap latches, hold momentary), fader 4 = color
+ * (triad / 7th / 9th), fader 3 = bend. The chord sound is the lead song's, admitted at a
+ * strike like a latch. The stem sounds (harmonizer, arpeggio) tap the chord source slot's
+ * voices before its gain and read the song's note track, two 512-segment windows per voice
+ * in the chord buffer, loaded through the read port at header priority.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
 #ifndef SP1LL_ENGINE_H_
@@ -44,6 +55,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "adpcm.h"
+#include "chord.h"
 #include "fx.h"
 
 #define ENG_RATE     48000
@@ -72,6 +84,10 @@ enum eng_ev_type {
 			 * bypassed, a = slot, v = node 0-3 (4 = the split); also counted */
 };
 
+/* Chord settings of the set (the start state): the chord source and the rocker hold. */
+enum { ENG_SRC_SONG, ENG_SRC_TRACK, ENG_SRC_TOUCH };
+enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP };
+
 /* Effect instances: the filter one per slot (that slot's chain filter node, which its DJ
  * value drives) + one for the master, tape color and the whammy shifter pools of 2, the rest
  * one each. Chain node
@@ -93,13 +109,15 @@ enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER,
  * that one table. A voice costs VOICE at 1.0x or RESAMPLE, + XFADE - VOICE while it
  * crossfades (a queued switch is admitted when it fires), CUT on a cut slot (not rendered once silent).
  * A shifter costs SHIFT, + SHIFT2 with its 2nd interval; granular GRAIN, + WARP off Hann, +
- * GSRC capturing from another source than its own input.
+ * GSRC capturing from another source than its own input. The chord sound costs PAD, PLUCK,
+ * HARM (3 copies) or SARP (the stem arpeggio) while it sounds; a stem sound's source slot
+ * renders even when cut (a voice's cost, not CUT's).
  */
 enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPRING,
 	      ENG_CY_WAH, ENG_CY_DUCK, ENG_CY_BREP, ENG_CY_LIMIT, ENG_CY_SEND, ENG_CY_BLEND,
 	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
 	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_SHIFT, ENG_CY_SHIFT2, ENG_CY_GRAIN, ENG_CY_WARP,
-	      ENG_CY_GSRC, ENG_CY_N };
+	      ENG_CY_GSRC, ENG_CY_PAD, ENG_CY_PLUCK, ENG_CY_HARM, ENG_CY_SARP, ENG_CY_N };
 extern const uint16_t eng_cycles[ENG_CY_N];
 #define ENG_CPU_FRAME 1333 /* cycles per 48 kHz frame at 64 MHz */
 
@@ -148,6 +166,8 @@ struct eng_cfg {
 	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
 	uint16_t cost[ENG_CY_N]; /* cycles per frame (eng_cycles) */
 	bool grain_mono;      /* granular window: 256 ms mono sum (else 128 ms stereo) */
+	uint8_t chord_src;    /* set setting: ENG_SRC_* (default song) */
+	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems). */
@@ -158,6 +178,11 @@ struct eng_item {
 struct eng_song {
 	uint32_t lba, frames, bpm, downbeat; /* bpm Q16.16, 0 = no tempo */
 	uint8_t beats_per_bar, tflags, roll;
+	uint8_t key;                         /* tonic 0-11, bit 7 minor */
+	uint8_t chord[16];                   /* chord sound: type, params[15] */
+	uint32_t notes;                      /* note track: first block (from the song), 0 = none */
+	uint16_t notes_len;
+	uint8_t notes_bits;                  /* stems analyzed (bits 0-3), bit 4 = 50 ms segments */
 	uint32_t cue;                        /* cue bar (0 = bar 1) */
 	struct {
 		uint32_t lba, blocks; /* absolute; 0 blocks = no stem */
@@ -179,6 +204,11 @@ struct eng_tl {
 	uint32_t sfrac;
 	uint64_t inc_q;   /* song frames per output frame, Q32.32 (tempo ratio x speed) */
 	int64_t la, lz;   /* master loop window, song frames */
+	struct {          /* the note track's header block */
+		uint8_t st;       /* 0 not read, 1 reading, 2 ok, 3 none / bad */
+		int8_t tune;      /* cents against A440 */
+		uint16_t at[4], len[4]; /* per stem: first block in the extent (0 = none), blocks */
+	} nt;
 };
 
 struct eng_q {
@@ -296,6 +326,57 @@ struct eng_inst {
 	uint32_t kleft;      /* blocks of that glide left */
 };
 
+/* The chord context: one Function hold's gestures and the sound they play. */
+struct eng_chord {
+	struct chord dsp;
+	bool on;           /* admitted: the sound costs its cycles until it is silent */
+	uint8_t type;      /* the sound (the lead's at the admission) */
+	uint8_t prm[15];
+	uint32_t seq;      /* latch order (the CPU guard) */
+	bool armed;        /* a degree struck in this Function hold */
+	uint8_t key, deg, zone;
+	int8_t iv[4], hv[3], root;
+	uint8_t vo[4];     /* the voicing, MIDI notes ascending */
+	bool voiced;
+	bool ql[2], qh[2]; /* vol- / vol+ quality: latched (tap), held */
+	uint8_t dkeys;     /* Track keys of the struck degree still down */
+	int8_t dfirst;     /* a degree's Track key a pair may complete, -1 = none */
+	uint32_t dat;      /* its press block */
+	bool cwait;        /* color: holds until fader 4 moves */
+	uint16_t cref;
+	struct eng_ramp bend; /* fader 3 position 0..1 (0.45-0.55 = 0) */
+	bool bwait, bglide;
+	uint64_t bend_end;
+	uint16_t bref;
+	int8_t rk;         /* the rocker key of a strum (armed), -1 */
+	bool rkdead;       /* Function went up first: the rocker does nothing until it is up */
+	uint32_t rk_at;    /* its press block */
+	bool gated;        /* struck tones sound until the keys let go (and gate_min) */
+	uint64_t gate_min; /* output frame */
+	uint8_t arp;       /* 0 off, 1 rocker hold, 2 a stem arpeggio's degree pass */
+	int8_t adir;
+	bool amaster;      /* steps on the master grid (else output frames, Q32.32) */
+	uint32_t astep;    /* the next step (the strum was step 0) */
+	int64_t anext;     /* its master frame, or output frame Q32.32 */
+	uint32_t arng;     /* the random pattern (seeded at init) */
+	int8_t src;        /* track select / last touched: the picked slot, -1 */
+	int8_t csrc;       /* the stem source slot of the sounding chord, -1 */
+	uint8_t lpc;       /* the last confident note (from the key's tonic), its output frame */
+	bool lok;
+	uint64_t lat;
+	uint32_t flash_src; /* Track n of a new source flashes twice: until block */
+	int8_t flash_n;
+};
+
+/* A source voice's note-track windows: 2 blocks of 512 segments of its stem. */
+struct eng_nwin {
+	int8_t vn;         /* the voice, -1 = free */
+	uint32_t song;     /* the song (its header lba) and stem the windows hold */
+	uint8_t stem;
+	int32_t blk[2];    /* block of the stem's track, -1 = empty */
+	uint8_t st[2];     /* 0 empty, 1 reading, 2 ready */
+};
+
 struct eng_pend {
 	uint8_t act; /* enum in engine.c */
 	int8_t arg;
@@ -388,8 +469,14 @@ struct eng {
 	float sb[2][ENG_BLOCK], key[ENG_BLOCK];
 	float cy[2][ENG_BLOCK];            /* a structural fade: the slot's input */
 	float cc[2][FX_ALIGN + ENG_BLOCK]; /* a split's clean path, its taps' room before it */
-	/* render scratch: a slot's gains, crossfade, fader, key pair; tg (one segment) */
-	float rs[6][ENG_BLOCK];
+	/* render scratch: a slot's gains, crossfade, fader, key pair; tg, mute (one segment) */
+	float rs[7][ENG_BLOCK];
+	/* chords */
+	struct eng_chord ch;
+	union ch_buf chb;                  /* the chord buffer: shifter line + note windows, or strings */
+	struct eng_nwin nw[CH_WINS];
+	float csig[ENG_BLOCK];             /* the stem source this block (mono, before gain) */
+	int8_t ctap;                       /* the slot tapped into csig this block, -1 */
 	uint64_t tinc[ENG_SONGS]; /* the running timelines' steps this segment */
 	uint8_t act[ENG_SONGS];
 	int seg_s0, seg_i;        /* the segment's first frame, the voice's current one */

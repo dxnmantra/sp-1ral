@@ -140,6 +140,8 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 		{SP1LL_T_CY_LR4, ENG_CY_LR4},           {SP1LL_T_CY_SHIFT, ENG_CY_SHIFT},
 		{SP1LL_T_CY_SHIFT2, ENG_CY_SHIFT2},     {SP1LL_T_CY_GRAIN, ENG_CY_GRAIN},
 		{SP1LL_T_CY_WARP, ENG_CY_WARP},         {SP1LL_T_CY_GSRC, ENG_CY_GSRC},
+		{SP1LL_T_CY_PAD, ENG_CY_PAD},           {SP1LL_T_CY_PLUCK, ENG_CY_PLUCK},
+		{SP1LL_T_CY_HARM, ENG_CY_HARM},         {SP1LL_T_CY_SARP, ENG_CY_SARP},
 	};
 
 	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {

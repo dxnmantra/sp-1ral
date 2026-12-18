@@ -8,7 +8,7 @@ project(sprl_sp1ll LANGUAGES C)
 
 # The engine is portable C (also built by engine/tests/run.sh): no fused multiply-add, so
 # every target renders the same samples.
-set(engine engine/engine.c engine/fx.c engine/song.c engine/adpcm.c engine/tune.c)
+set(engine engine/engine.c engine/chord.c engine/fx.c engine/song.c engine/adpcm.c engine/tune.c)
 set_source_files_properties(${engine} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_include_directories(app PRIVATE engine)
 target_sources(app PRIVATE src/main.c ${engine})

@@ -21,7 +21,7 @@
 #include "engine.h"
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
-enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN };
+enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM };
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
 enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
@@ -50,6 +50,8 @@ enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
 #define SPIN_RAMP      4800          /* backspin: 1x -> -3x over 100 ms */
 #define RD_HDR         0xFF
 #define RD_DROP        0xFE
+#define RD_NTH         0xFD          /* a note track's header block (rd.item = timeline) */
+#define RD_NOTE        0xFC          /* a note-track window (rd.slot[0] voice, [1] window) */
 #define T_GRID         0x01u
 
 #define TRACKS      0x000Fu
@@ -65,6 +67,18 @@ static void grain_key(struct eng *e, int n, bool fwd);
 static void grain_drop(struct eng *e, int n);
 static void grain_act(struct eng *e, int n);
 static void grain_arrive(struct eng *e);
+static void chord_strike(struct eng *e, int deg, int off);
+static void chord_strum(struct eng *e, int dir, int off);
+static void chord_key(struct eng *e, int k, bool dn);
+static bool chord_rocker(struct eng *e, int k, bool dn);
+static void chord_fn_up(struct eng *e);
+static void chord_vol(struct eng *e, int up, bool dn);
+static bool chord_fader(struct eng *e, int n, uint16_t val);
+static void chord_pick(struct eng *e, int n, int mode);
+static bool note_sched(struct eng *e);
+static void note_done(struct eng *e, bool ok);
+static bool pending_on(const struct eng *e, uint8_t a, int arg);
+static void ramp_adv(struct eng_ramp *r, uint32_t n);
 
 /* ---- queues (one producer each) ---- */
 
@@ -899,6 +913,9 @@ static void schedule(struct eng *e)
 		e->port.read(e->port.ctx, e->items[e->hdr_want].lba, 1, &e->rbuf[0][0]);
 		return;
 	}
+	if ((best < 0 || bd > HDR_SLACK) && note_sched(e)) {
+		return; /* note-track windows: at header priority */
+	}
 	if (best < 0) {
 		return;
 	}
@@ -988,6 +1005,10 @@ static void read_done(struct eng *e, bool ok)
 		return;
 	}
 	if (e->rd.voice == RD_DROP) {
+		return;
+	}
+	if (e->rd.voice == RD_NTH || e->rd.voice == RD_NOTE) {
+		note_done(e, ok);
 		return;
 	}
 	struct eng_voice *v = &e->voice[e->rd.voice];
@@ -1890,6 +1911,14 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		}
 		return;
 	}
+	if (a == A_CHORD) {
+		chord_strike(e, arg, off);
+		return;
+	}
+	if (a == A_STRUM) {
+		chord_strum(e, arg, off);
+		return;
+	}
 	if (a == A_GRAIN) { /* the freeze gesture's recapture, on its grid point */
 		grain_act(e, arg);
 		return;
@@ -1992,7 +2021,7 @@ static void trigger(struct eng *e, uint8_t a, int8_t arg, int64_t raw)
 	int64_t anchor, at;
 
 	if (!e->playing) {
-		if (a == A_LEN) {
+		if (a == A_LEN || a == A_CHORD || a == A_STRUM) {
 			act(e, a, arg, raw, 0);
 		}
 		return;
@@ -2087,6 +2116,7 @@ static void track_key(struct eng *e, int n, bool dn)
 	struct eng_slot *s = &e->slot[n];
 
 	if (dn) {
+		chord_pick(e, n, ENG_SRC_TOUCH);
 		s->pre = s->cut;
 		s->cut = !s->cut;
 		s->tdown = e->blk;
@@ -2284,10 +2314,20 @@ static void on_key(struct eng *e, int k, bool dn)
 			mix_enter(e, k);
 		}
 	}
-	if (k == ENG_VUP || k == ENG_VDN) {
+	if ((k == ENG_VUP || k == ENG_VDN) && e->ctx == C_FN && e->ch.armed) {
+		chord_vol(e, k == ENG_VUP, dn);
+	} else if (k == ENG_VUP || k == ENG_VDN) {
 		vol_key(e, k == ENG_VUP, dn);
+	} else if (k == ENG_FN) {
+		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
+			chord_pick(e, __builtin_ctz(e->keys & TRACKS), ENG_SRC_TRACK); /* source select */
+		} else if (!dn && e->ch.armed) {
+			chord_fn_up(e);
+		}
 	} else if (k <= ENG_T4) {
-		if (e->ctx == C_TRACK) {
+		if (e->ctx == C_FN) {
+			chord_key(e, k, dn);
+		} else if (e->ctx == C_TRACK) {
 			track_key(e, k, dn);
 		} else if (e->ctx == C_MIX && dn) {
 			swap(e, k);
@@ -2306,6 +2346,8 @@ static void on_key(struct eng *e, int k, bool dn)
 			update_mutes(e);
 		} else if (dn && e->ctx == C_PLAY) {
 			trigger(e, A_LROLL, k == ENG_FWD ? 1 : -1, e->M); /* loop roll */
+		} else if (e->ctx == C_FN && chord_rocker(e, k, dn)) {
+			/* armed: strum / hold */
 		} else if (dn && e->ctx == C_FN && !(e->keys & ROCKER & ~bit)) {
 			tape_on(e, k == ENG_FWD); /* rwd brake, fwd backspin */
 		} else if (!dn && e->ctx == C_FN && !(e->keys & ROCKER)) {
@@ -2372,12 +2414,18 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 	}
 	if (val >= s->ftouch + DEADBAND || val + DEADBAND <= s->ftouch) {
 		s->ftouch = val; /* a move, not drift: counts as a touch */
+		if (e->ctx == C_HOME) {
+			chord_pick(e, n, ENG_SRC_TOUCH);
+		}
 		e->touched_at = e->blk;
 		e->fn_touched |= e->ctx == C_FN;
 		if (e->ctx == C_MIX) {
 			e->mix_touched = true;
 			s->noroll = true; /* moved by hand: off the roll queue */
 		}
+	}
+	if (e->ctx == C_FN && chord_fader(e, n, val)) {
+		return; /* armed: fader 3 bend, fader 4 color */
 	}
 	if (e->ctx == C_FN) { /* the slot's flavor macro, absolute */
 		follow(e, &s->mac, &s->mwait, &s->mglide, &s->mglide_end, s->mref, val, ENG_BLOCK);
@@ -2459,6 +2507,747 @@ static void tick(struct eng *e)
 	}
 	if (!e->playing && e->blk - e->touched_at == AUTO_OFF && e->port.poweroff) {
 		e->port.poweroff(e->port.ctx);
+	}
+}
+
+/* ---- chords ---- */
+
+#define GATE_MIN   12000 /* frames: a tone sounds at least as long as a tap (250 ms) */
+#define PAIR_BLOCKS ENG_MS(30)
+#define DIP_FRAMES 240   /* re-voice: a tone dips over 5 ms, then retunes */
+#define STEP_DIP   120   /* stem arpeggio: the dip before a step */
+#define SRC_LAG    720   /* the shifter's mean delay: the note lookup reads this far back */
+
+static const struct eng_song *lead_song(const struct eng *e)
+{
+	return e->lead >= 0 ? &e->tl[e->lead].song : NULL;
+}
+
+static bool ch_stem(int type)
+{
+	return type == CH_HARM || type == CH_ARP;
+}
+
+static int chord_cost(const struct eng *e)
+{
+	static const uint8_t cy[CH_TYPES] = {[CH_PAD] = ENG_CY_PAD, [CH_PLUCK] = ENG_CY_PLUCK,
+					     [CH_HARM] = ENG_CY_HARM, [CH_ARP] = ENG_CY_SARP};
+
+	return e->ch.on ? e->cfg.cost[cy[e->ch.type]] : 0;
+}
+
+/* The voice of slot n that sounds (the incoming one past the middle of a crossfade), -1. */
+static int src_voice(const struct eng *e, int n)
+{
+	const struct eng_slot *s = &e->slot[n];
+
+	if (s->vb >= 0 && !e->voice[s->vb].hold && s->x.v >= 0.5f) {
+		return s->vb;
+	}
+	return s->va;
+}
+
+/* The chord source slot now (the set's mode), -1 = none (a strike nacks). */
+static int chord_source(const struct eng *e)
+{
+	if (e->cfg.chord_src != ENG_SRC_SONG) {
+		return e->ch.src >= 0 && src_voice(e, e->ch.src) >= 0 ? e->ch.src : -1;
+	}
+	const struct eng_song *g = lead_song(e);
+	int role = g && g->chord[12] ? g->chord[12] - 1 : 3; /* vocals */
+
+	for (int n = 0; g && n < ENG_SLOTS; n++) {
+		int v = src_voice(e, n);
+
+		if (v >= 0 && e->voice[v].tl == e->lead && g->stem[e->voice[v].stem].role == role) {
+			return n;
+		}
+	}
+	return -1;
+}
+
+/* A source pick (track select, last touched): Track n flashes twice at a change. */
+static void chord_pick(struct eng *e, int n, int mode)
+{
+	if (e->cfg.chord_src != mode || e->ch.src == n) {
+		return;
+	}
+	e->ch.src = (int8_t)n;
+	e->ch.flash_n = (int8_t)n;
+	e->ch.flash_src = e->blk + ENG_MS(320);
+}
+
+/* The chord from the buttons, voiced (led from the last voicing). */
+static void chord_calc(struct eng *e)
+{
+	struct eng_chord *c = &e->ch;
+	struct ch_q q = {.key = c->key, .deg = c->deg, .zone = c->zone,
+			 .vdn = c->ql[0] != c->qh[0], .vup = c->ql[1] != c->qh[1],
+			 .pdn = c->prm[10], .pup = c->prm[9]};
+	uint8_t vo[4];
+
+	ch_tones(&q, c->iv, c->hv, &c->root);
+	ch_voice(c->iv, c->key & 15, c->prm[5] ? c->prm[5] : 60, c->voiced ? c->vo : NULL, vo);
+	memcpy(c->vo, vo, sizeof(vo));
+	c->voiced = true;
+	c->dsp.root = c->root;
+}
+
+static uint64_t out_at(const struct eng *e, int off)
+{
+	return e->T + (uint64_t)(off < 0 ? 0 : off);
+}
+
+/* Re-voice the sounding chord at output frame at: changed tones dip 5 ms and retune (an
+ * arpeggio takes the new chord at its next step).
+ */
+static void chord_revoice(struct eng *e, uint64_t at)
+{
+	struct eng_chord *c = &e->ch;
+	uint8_t old[4];
+	int8_t oh[3];
+
+	memcpy(old, c->vo, sizeof(old));
+	memcpy(oh, c->hv, sizeof(oh));
+	chord_calc(e);
+	if (!c->on || c->arp || c->type == CH_ARP) {
+		return;
+	}
+	for (int k = 0; k < (c->type == CH_HARM ? 3 : 4); k++) {
+		float nv = c->type == CH_HARM ? (float)c->hv[k] : (float)c->vo[k];
+		bool same = c->type == CH_HARM ? oh[k] == c->hv[k] : old[k] == c->vo[k];
+
+		for (int i = 0; i < c->dsp.nev; i++) { /* a strum's tones still to come */
+			if (c->dsp.ev[i].kind == CH_EV_ON && c->dsp.ev[i].tone == k) {
+				c->dsp.ev[i].v = nv;
+			}
+		}
+		if (!same && c->dsp.t[k].stage && c->type == CH_PLUCK) {
+			ch_post(&c->dsp, at, CH_EV_TUNE, k, nv, 0); /* a string retunes as it rings */
+		} else if (!same && c->dsp.t[k].stage) {
+			ch_post(&c->dsp, at, CH_EV_DIP, k, DIP_FRAMES, 0);
+			ch_post(&c->dsp, at + DIP_FRAMES, CH_EV_TUNE, k, nv, 0);
+		}
+	}
+}
+
+/* The chord sound of the lead song, admitted at a Function hold's first strike (the cap). */
+static bool chord_admit(struct eng *e)
+{
+	struct eng_chord *c = &e->ch;
+	const struct eng_song *g = lead_song(e);
+	int type = g ? g->chord[0] : CH_PAD;
+
+	if (c->on && !ch_silent(&c->dsp)) {
+		type = c->type; /* still sounding: it keeps its sound */
+	}
+	if (type >= CH_TYPES || type == CH_SLICE || type == CH_SAMPLE || type == CH_STREAM) {
+		return false; /* slice / sample: not on the device yet */
+	}
+	int src = ch_stem(type) ? chord_source(e) : -1;
+
+	if (ch_stem(type) && src < 0) {
+		return false;
+	}
+	if (!c->on || c->type != type) {
+		c->on = true;
+		c->type = (uint8_t)type;
+		memcpy(c->prm, g ? g->chord + 1 : (const uint8_t[15]){0}, sizeof(c->prm));
+		ch_load(&c->dsp, &e->chb, type, c->prm);
+		for (int i = 0; i < CH_WINS; i++) {
+			e->nw[i] = (struct eng_nwin){.vn = -1};
+		}
+		c->lok = false;
+		c->dsp.par = true;
+		c->csrc = (int8_t)src;
+		if (!cpu_ok(e)) {
+			c->on = false;
+			c->csrc = -1;
+			return false;
+		}
+		c->seq = ++e->fx_seq;
+	}
+	c->key = g ? g->key : 0;
+	c->csrc = (int8_t)src;
+	return true;
+}
+
+/* Arp rate (chord params byte 7): the step, Q32.32 frames of a beat bq. */
+static uint64_t arp_step(const struct eng *e, uint64_t bq)
+{
+	static const uint8_t num[9] = {1, 16, 8, 4, 2, 1, 1, 1, 1};
+	static const uint8_t den[9] = {4, 1, 1, 1, 1, 1, 2, 4, 8};
+	int r = e->ch.prm[7] & 15u;
+
+	r = r > 8 ? 0 : r;
+	return e->ch.prm[7] & 0x10u ? bq / (3u * den[r]) * (2u * num[r]) : bq / den[r] * num[r];
+}
+
+/* The first arp point at or after master frame m (bar grid origin). */
+static int64_t arp_point(const struct eng *e, int64_t m)
+{
+	int64_t org = bar_org(e), st = (int64_t)arp_step(e, e->beat_q);
+	int64_t k = floordiv((int64_t)((uint64_t)m << 32) - org - 1, st) + 1;
+	int64_t p = (org + k * st) >> 32;
+
+	return p >= m ? p : (org + (k + 1) * st) >> 32;
+}
+
+/* Start an arpeggio at the first step point at or after output frame t (from step 1). */
+static void arp_start(struct eng *e, int kind, int dir, uint64_t t)
+{
+	struct eng_chord *c = &e->ch;
+
+	c->arp = (uint8_t)kind;
+	c->adir = (int8_t)dir;
+	c->astep = 1;
+	c->amaster = e->playing && e->beat_q;
+	if (c->amaster) {
+		c->anext = arp_point(e, e->M + (int64_t)(t - e->T));
+	} else {
+		c->anext = (int64_t)(t << 32);
+	}
+}
+
+static void chord_release(struct eng *e, uint64_t at)
+{
+	for (int k = 0; k < CH_TONES; k++) {
+		if (e->ch.dsp.t[k].stage) {
+			ch_post(&e->ch.dsp, at, CH_EV_OFF, k, 0.0f, 0);
+		}
+	}
+}
+
+/* A degree strike on its grid point (off: frames into this block). */
+static void chord_strike(struct eng *e, int deg, int off)
+{
+	struct eng_chord *c = &e->ch;
+	uint64_t at = out_at(e, off);
+
+	if (!c->on) {
+		return;
+	}
+	c->deg = (uint8_t)deg;
+	c->ql[0] = c->ql[1] = false; /* a latched quality lasts until the next degree */
+	if (c->rk >= 0 && (c->arp || c->dsp.t[0].stage)) {
+		chord_revoice(e, at); /* inside a rocker hold: the held chord / the next step */
+		return;
+	}
+	chord_calc(e);
+	ch_cancel(&c->dsp, 0, at);
+	if (c->type == CH_ARP) { /* a pass from the next grid point, while the degree is held */
+		if (c->dsp.t[0].stage) {
+			ch_post(&c->dsp, at, CH_EV_DIP, 0, STEP_DIP, 0);
+			ch_post(&c->dsp, at + STEP_DIP, CH_EV_TUNE, 0, c->iv[0], 0);
+		} else {
+			ch_post(&c->dsp, at, CH_EV_ON, 0, c->iv[0], 0);
+		}
+		arp_start(e, 2, 1, at + 1);
+	} else {
+		for (int k = 0; k < (c->type == CH_HARM ? 3 : 4); k++) {
+			ch_post(&c->dsp, at, CH_EV_ON, k, c->type == CH_HARM ? c->hv[k] : c->vo[k], 0);
+		}
+	}
+	c->gated = true;
+	c->gate_min = at + GATE_MIN;
+}
+
+/* A whole-chord strum from its grid point: up (dir > 0) lowest first, at the song's spacing. */
+static void chord_strum(struct eng *e, int dir, int off)
+{
+	struct eng_chord *c = &e->ch;
+	uint64_t at = out_at(e, off), sp = (uint64_t)(c->prm[6] ? c->prm[6] : 15) * 48u;
+	int n = c->type == CH_HARM ? 3 : 4;
+
+	if (!c->on || !c->voiced) {
+		return;
+	}
+	ch_cancel(&c->dsp, 0, at);
+	for (int i = 0; i < n; i++) {
+		int k = dir > 0 ? i : n - 1 - i;
+		uint64_t t = at + (uint64_t)i * sp;
+
+		if (c->type == CH_ARP) { /* one pass through the tones, the last one holds */
+			if (i == 0 && !c->dsp.t[0].stage) {
+				ch_post(&c->dsp, t, CH_EV_ON, 0, c->iv[k], 0);
+			} else {
+				ch_post(&c->dsp, t, CH_EV_DIP, 0, STEP_DIP, 0);
+				ch_post(&c->dsp, t + STEP_DIP, CH_EV_TUNE, 0, c->iv[k], 0);
+			}
+		} else {
+			ch_post(&c->dsp, t, CH_EV_ON, k, c->type == CH_HARM ? c->hv[k] : c->vo[k], 0);
+		}
+	}
+	if (c->arp == 2) {
+		c->arp = 0;
+	}
+	c->gated = true;
+}
+
+/* Function + Track n (Function first): a degree, a pair re-voices; Track up. */
+static void chord_key(struct eng *e, int k, bool dn)
+{
+	struct eng_chord *c = &e->ch;
+	static const int8_t pair[4][4] = {{0, 5, 0, 0}, {5, 0, 7, 0}, {0, 7, 0, 6}, {0, 0, 6, 0}};
+
+	if (!dn) {
+		c->dkeys &= (uint8_t)~(1u << k);
+		return;
+	}
+	if (!down(e, ENG_FN)) {
+		return; /* Function went up with a Track key held: nothing until it is back */
+	}
+	if (c->dfirst >= 0 && pair[c->dfirst][k] && e->blk - c->dat <= PAIR_BLOCKS &&
+	    (c->dkeys >> c->dfirst & 1u)) {
+		int deg = pair[c->dfirst][k];
+
+		c->dkeys |= (uint8_t)(1u << k);
+		c->dfirst = -1;
+		for (int i = 0; i < e->npend; i++) { /* the first key's strike not fired yet */
+			if (e->pend[i].act == A_CHORD) {
+				e->pend[i].arg = (int8_t)deg;
+				return;
+			}
+		}
+		c->deg = (uint8_t)deg;
+		chord_revoice(e, e->T);
+		return;
+	}
+	if (!c->armed || !c->on) {
+		if (!chord_admit(e)) {
+			nack(e);
+			return;
+		}
+	} else if (ch_stem(c->type)) {
+		int src = chord_source(e); /* a source change applies from this strike */
+
+		if (src < 0) {
+			nack(e);
+			return;
+		}
+		c->csrc = (int8_t)src;
+	}
+	if (!c->armed) { /* the arm: color triad, bend 0, faders 3 / 4 leave their macros */
+		c->armed = true;
+		c->zone = 0;
+		c->cwait = c->bwait = true;
+		c->bglide = false;
+		c->cref = e->fpos[3];
+		c->bref = e->fpos[2];
+		c->bend = (struct eng_ramp){.v = 0.5f, .tgt = 0.5f};
+		c->voiced = c->voiced && !ch_silent(&c->dsp);
+		ramp_hold(&e->slot[2].mac);
+		ramp_hold(&e->slot[3].mac);
+	}
+	c->dkeys = (uint8_t)(1u << k);
+	c->dfirst = (int8_t)k;
+	c->dat = e->blk;
+	trigger(e, A_CHORD, (int8_t)(k + 1), e->M);
+}
+
+/* The rocker while Function is held: armed = strum / hold, else the tape (false). */
+static bool chord_rocker(struct eng *e, int k, bool dn)
+{
+	struct eng_chord *c = &e->ch;
+	int dir = k == ENG_FWD ? 1 : -1;
+
+	if (!dn) {
+		if (c->rkdead) {
+			c->rkdead = (e->keys & ROCKER) != 0;
+			return true;
+		}
+		if (c->rk != k) {
+			return c->rk >= 0;
+		}
+		c->rk = -1;
+		if (c->arp == 1) {
+			if (c->type == CH_ARP) {
+				chord_release(e, e->T);
+			}
+			c->arp = 0; /* a tap: never took over; a hold: the step's gate ends it */
+		}
+		return true;
+	}
+	if (c->rkdead) {
+		return true;
+	}
+	if (!c->armed || !c->on) {
+		return false;
+	}
+	if (c->rk >= 0) {
+		return true; /* the other rocker key: one strum at a time */
+	}
+	int mode = c->prm[12] ? c->prm[12] - 1 : e->cfg.rocker_hold;
+
+	c->rk = (int8_t)k;
+	c->rk_at = e->blk;
+	c->gate_min = e->T + GATE_MIN;
+	if (mode == ENG_HOLD_ARP) {
+		arp_start(e, 1, dir, e->T + GATE_MIN);
+	}
+	trigger(e, A_STRUM, (int8_t)dir, e->M);
+	return true;
+}
+
+/* Function up: the chord releases (after the keys' gate) and disarms. */
+static void chord_fn_up(struct eng *e)
+{
+	struct eng_chord *c = &e->ch;
+
+	c->armed = false;
+	c->dkeys = 0;
+	c->dfirst = -1;
+	c->rkdead = c->rk >= 0;
+	c->rk = -1;
+	if (c->arp == 1 || (c->arp == 2 && c->type == CH_ARP)) {
+		if (c->type == CH_ARP) {
+			chord_release(e, e->T);
+		}
+		c->arp = 0;
+	}
+}
+
+/* vol- (0) / vol+ (1) while armed: tap latches until the next degree, hold is momentary. */
+static void chord_vol(struct eng *e, int up, bool dn)
+{
+	struct eng_chord *c = &e->ch;
+
+	c->qh[up] = dn;
+	if (!dn && e->blk - e->kdown[up ? ENG_VUP : ENG_VDN] < TAP_BLOCKS) {
+		c->ql[up] = !c->ql[up];
+	}
+	if (c->voiced) {
+		chord_revoice(e, e->T);
+	}
+}
+
+static int zone_of(float x)
+{
+	return x < 1.0f / 3.0f ? 0 : x < 2.0f / 3.0f ? 1 : 2;
+}
+
+/* Faders 3 (bend) and 4 (color) while armed; false = the fader's macro as before. */
+static bool chord_fader(struct eng *e, int n, uint16_t val)
+{
+	struct eng_chord *c = &e->ch;
+	float x = (float)val / 1023.0f;
+
+	if (!c->armed || n < 2) {
+		return false;
+	}
+	if (n == 2) {
+		follow(e, &c->bend, &c->bwait, &c->bglide, &c->bend_end, c->bref, val, ENG_BLOCK);
+		return true;
+	}
+	if (c->cwait) {
+		int d = (int)val - (int)c->cref;
+
+		if (d < DEADBAND && d > -DEADBAND) {
+			return true;
+		}
+		c->cwait = false;
+	} else if (zone_of(x - 0.03f) != zone_of(x + 0.03f)) {
+		return true; /* inside an edge's hysteresis: the zone holds */
+	}
+	if (zone_of(x) != c->zone) {
+		c->zone = (uint8_t)zone_of(x);
+		if (c->voiced) {
+			chord_revoice(e, e->T);
+		}
+	}
+	return true;
+}
+
+/* Fader 3's position as semitones: 0-45 % = -range .. 0, 45-55 % = 0, 55-100 % = 0 .. range. */
+static float bend_st(const struct eng_chord *c, float x)
+{
+	float r = (float)(c->prm[13] ? (c->prm[13] > 24 ? 24 : c->prm[13]) : 2);
+
+	return x < 0.45f ? -r * (0.45f - x) * (1.0f / 0.45f)
+	       : x > 0.55f ? r * (x - 0.55f) * (1.0f / 0.45f)
+			   : 0.0f;
+}
+
+/* ---- note track ---- */
+
+/* The note-track segment of song frame s (-1 = before the first). */
+static int64_t note_seg(const struct eng_song *g, int64_t s)
+{
+	if (!g->bpm || !(g->tflags & T_GRID) || (g->notes_bits & 0x10u)) {
+		return s < 0 ? -1 : s / 2400;
+	}
+	int64_t l16 = (int64_t)(((uint64_t)720000u * 65536u << 16) / g->bpm); /* 1/16, Q16 */
+	int64_t db = (int64_t)g->downbeat << 16;
+
+	return floordiv(((s << 16) - db), l16) + (db + l16 - 1) / l16;
+}
+
+/* The source voice's track: its timeline, stem and window block of song frame s. */
+static bool note_where(const struct eng *e, int vn, int64_t *seg)
+{
+	const struct eng_voice *v = &e->voice[vn];
+
+	if (v->tl < 0) {
+		return false;
+	}
+	const struct eng_tl *t = &e->tl[v->tl];
+
+	if (!t->song.notes || t->nt.st != 2 || !t->nt.at[v->stem] || v->stem >= 4) {
+		return false;
+	}
+	*seg = note_seg(&t->song, v->ipos - (int64_t)SRC_LAG * v->dir);
+	return *seg >= 0 && *seg < (int64_t)t->nt.len[v->stem] * 512;
+}
+
+/* The window pair of voice vn: its own, else the one no source voice holds (a crossfade's
+ * two voices keep theirs).
+ */
+static int nwin(const struct eng *e, int vn)
+{
+	const struct eng_slot *s = e->ch.csrc >= 0 ? &e->slot[e->ch.csrc] : NULL;
+
+	for (int i = 0; i < CH_WINS; i++) {
+		if (e->nw[i].vn == vn) {
+			return i;
+		}
+	}
+	for (int i = 0; i < CH_WINS; i++) {
+		int o = e->nw[i].vn;
+
+		if (o < 0 || !s || (o != s->va && o != s->vb)) {
+			return i;
+		}
+	}
+	return 0;
+}
+
+static bool note_sched(struct eng *e)
+{
+	struct eng_chord *c = &e->ch;
+	int64_t seg;
+
+	if (!c->on || !ch_stem(c->type) || c->csrc < 0) {
+		return false;
+	}
+	int vn = src_voice(e, c->csrc);
+
+	if (vn < 0 || e->voice[vn].tl < 0) {
+		return false;
+	}
+	struct eng_voice *v = &e->voice[vn];
+	struct eng_tl *t = &e->tl[v->tl];
+
+	if (t->song.notes && !t->nt.st) {
+		t->nt.st = 1;
+		e->rd.busy = true;
+		e->rd.voice = RD_NTH;
+		e->rd.n = 1;
+		e->rd.item = v->tl;
+		e->port.read(e->port.ctx, t->song.lba + t->song.notes, 1, &e->rbuf[0][0]);
+		return true;
+	}
+	if (!note_where(e, vn, &seg)) {
+		return false;
+	}
+	int wi = nwin(e, vn);
+	struct eng_nwin *w = &e->nw[wi];
+
+	if (w->vn != vn || w->song != t->song.lba || w->stem != v->stem) {
+		*w = (struct eng_nwin){.vn = (int8_t)vn, .song = t->song.lba, .stem = v->stem,
+				       .blk = {-1, -1}};
+	}
+	for (int d = 0; d < 2; d++) { /* this block, then the next one the voice plays */
+		int32_t b = (int32_t)(seg / 512) + (d ? v->dir : 0);
+		int i;
+
+		if (b < 0 || b >= t->nt.len[v->stem] || (w->blk[0] == b && w->st[0]) ||
+		    (w->blk[1] == b && w->st[1])) {
+			continue;
+		}
+		i = w->blk[0] == (int32_t)(seg / 512) && w->st[0] ? 1 : 0;
+		if (w->st[i] == 1) {
+			return false; /* a read in flight there */
+		}
+		w->blk[i] = b;
+		w->st[i] = 1;
+		e->rd.busy = true;
+		e->rd.voice = RD_NOTE;
+		e->rd.n = 1;
+		e->rd.slot[0] = (uint8_t)wi;
+		e->rd.slot[1] = (uint8_t)i;
+		e->port.read(e->port.ctx, t->song.lba + t->song.notes + t->nt.at[v->stem] + (uint32_t)b, 1,
+			     &e->rbuf[0][0]);
+		return true;
+	}
+	return false;
+}
+
+static void note_done(struct eng *e, bool ok)
+{
+	const uint8_t *b = e->rbuf[0];
+
+	if (e->rd.voice == RD_NTH) {
+		struct eng_tl *t = &e->tl[e->rd.item];
+
+		t->nt.st = 3;
+		if (!ok || memcmp(b, "SP1LNTK1", 8) != 0) {
+			return;
+		}
+		t->nt.tune = (int8_t)b[12];
+		for (int s = 0; s < 4; s++) {
+			uint16_t at = (uint16_t)(b[16 + 4 * s] | b[17 + 4 * s] << 8);
+			uint16_t len = (uint16_t)(b[18 + 4 * s] | b[19 + 4 * s] << 8);
+
+			if (at && (uint32_t)at + len > t->song.notes_len) {
+				return;
+			}
+			t->nt.at[s] = at;
+			t->nt.len[s] = at ? len : 0;
+		}
+		t->nt.st = 2;
+		return;
+	}
+	struct eng_nwin *w = &e->nw[e->rd.slot[0]];
+	int i = e->rd.slot[1];
+
+	if (w->st[i] != 1) {
+		return; /* the windows were reset meanwhile */
+	}
+	if (!ok || !e->ch.on || !ch_stem(e->ch.type)) {
+		w->st[i] = 0;
+		w->blk[i] = -1;
+		return;
+	}
+	memcpy(e->chb.st.win[e->rd.slot[0]][i], b, CH_WIN);
+	w->st[i] = 2;
+}
+
+/* The source's note now: confident -> the copies follow it; else the last one for a beat,
+ * then parallel intervals.
+ */
+static void note_step(struct eng *e)
+{
+	struct eng_chord *c = &e->ch;
+	int vn = c->csrc >= 0 ? src_voice(e, c->csrc) : -1;
+	int thr = c->prm[14] & 7u ? c->prm[14] & 7u : 4;
+	int64_t seg;
+	bool hit = false;
+
+	if (vn >= 0 && !(c->prm[14] & 8u) && note_where(e, vn, &seg)) {
+		int wi = nwin(e, vn);
+		const struct eng_nwin *w = &e->nw[wi];
+
+		for (int i = 0; w->vn == vn && i < 2; i++) {
+			if (w->st[i] == 2 && w->blk[i] == (int32_t)(seg / 512)) {
+				uint8_t x = e->chb.st.win[wi][i][seg % 512];
+
+				if ((x & 15u) < 12 && (x >> 4 & 7u) >= (unsigned)thr) {
+					c->lpc = (uint8_t)(((x & 15u) + 12u - (c->key & 15u)) % 12u);
+					c->lok = hit = true;
+					c->lat = e->T;
+				}
+			}
+		}
+	}
+	if (!hit && c->lok && e->T - c->lat > beat_or_nominal(e) >> 32) {
+		c->lok = false;
+	}
+	c->dsp.nrel = (float)c->lpc;
+	c->dsp.par = !c->lok;
+}
+
+/* Per block, before the render: the arpeggio's steps in this block, the gate, bend, pitch,
+ * the source tap; the sound ends (its cost with it) once silent.
+ */
+static void chord_tick(struct eng *e)
+{
+	struct eng_chord *c = &e->ch;
+
+	e->ctap = -1;
+	if (!c->on) {
+		return;
+	}
+	while (c->arp) {
+		uint64_t t;
+
+		if (c->amaster && !e->playing) {
+			c->amaster = false; /* the clock stopped: on in output frames */
+			c->anext = (int64_t)((e->T + (uint64_t)(c->anext > e->M ? c->anext - e->M : 0)) << 32);
+		}
+		t = c->amaster ? e->T + (uint64_t)(c->anext - e->M) : (uint64_t)c->anext >> 32;
+		if (c->amaster && c->anext < e->M) {
+			t = e->T;
+		}
+		if (t >= e->T + ENG_BLOCK) {
+			break;
+		}
+		int oct = (c->prm[8] >> 2 & 3u) + 1, n = 4 * oct, idx;
+		uint64_t st = arp_step(e, beat_or_nominal(e));
+
+		if (c->arp == 2 && c->astep >= 4 && !c->dkeys) { /* a tap: one pass, then the release */
+			chord_release(e, t);
+			c->arp = 0;
+			break;
+		}
+		if (c->arp == 1 && c->astep == 1 && c->type != CH_ARP) {
+			chord_release(e, t); /* the strum's tones end where the arpeggio takes over */
+			c->gated = false;
+		}
+		idx = ch_arp_idx(c->prm[8] & 3u, c->adir, c->astep, c->arp == 2 ? 4 : n, &c->arng);
+		if (c->type == CH_ARP) {
+			ch_post(&c->dsp, t, CH_EV_DIP, 0, STEP_DIP, 0);
+			ch_post(&c->dsp, t + STEP_DIP, CH_EV_TUNE, 0, c->iv[idx % 4], idx / 4);
+		} else {
+			int k = (int)(c->astep % 4u);
+
+			ch_post(&c->dsp, t, CH_EV_ON, k, c->type == CH_HARM ? c->hv[idx % 3] : c->vo[idx % 4] + 12 * (idx / 4), 0);
+			ch_post(&c->dsp, t + (st >> 33), CH_EV_OFF, k, 0.0f, 0);
+		}
+		c->astep++;
+		if (c->amaster) {
+			c->anext = arp_point(e, c->anext + 1);
+		} else {
+			c->anext += (int64_t)st;
+		}
+	}
+	if (c->gated && !c->dkeys && c->rk < 0 && !c->arp && c->gate_min < e->T + ENG_BLOCK) {
+		chord_release(e, c->gate_min > e->T ? c->gate_min : e->T);
+		c->gated = false;
+	}
+	ramp_adv(&c->bend, ENG_BLOCK);
+	c->dsp.bend = bend_st(c, c->bend.v);
+	if (e->lead >= 0) {
+		const struct eng_tl *t = &e->tl[e->lead];
+
+		c->dsp.base = 1200.0f * fx_log2((float)t->inc_q * (1.0f / 4294967296.0f)) +
+			      (t->nt.st == 2 ? (float)t->nt.tune : 0.0f);
+	}
+	if (ch_stem(c->type)) {
+		note_step(e);
+		e->ctap = c->csrc;
+	}
+}
+
+/* After the voices: the chord's block into the mix. */
+static void chord_mix(struct eng *e, float *L, float *R)
+{
+	struct eng_chord *c = &e->ch;
+	float *y = e->csig; /* the source is in the line first: its buffer takes the chord */
+
+	if (!c->on) {
+		return;
+	}
+	ch_render(&c->dsp, &e->chb, e->csig, y, e->T);
+	for (int i = 0; i < ENG_BLOCK; i++) {
+		float v = y[i] * c->dsp.level;
+
+		L[i] += v;
+		R[i] += v;
+	}
+	if (!c->armed && !c->gated && !c->arp && ch_silent(&c->dsp) && !pending_on(e, A_CHORD, -1) &&
+	    !pending_on(e, A_STRUM, -1)) {
+		c->on = false;
+		c->csrc = -1;
 	}
 }
 
@@ -2634,6 +3423,9 @@ static void leds(struct eng *e)
 			L[4 + i] = done * 4 >= (uint32_t)i * STOP_BLOCKS ? 1023 : 0;
 		}
 	}
+	if ((int32_t)(e->ch.flash_src - t) > 0) { /* a new chord source: its Track flashes twice */
+		L[e->ch.flash_n] = (e->ch.flash_src - t - 1) / ENG_MS(80) % 2 ? 1023 : 0;
+	}
 	if ((int32_t)(e->flash_nack - t) > 0) { /* all 8 double flash */
 		uint32_t p = (e->flash_nack - t) / ENG_MS(80);
 
@@ -2670,7 +3462,8 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
 	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 58, [ENG_CY_RESAMPLE] = 143,
 	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
-	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3,
+	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
+	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 140, [ENG_CY_SARP] = 78,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -2791,7 +3584,7 @@ int eng_fx_cycles(const struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		c += e->slot[n].sc ? e->cfg.cost[e->slot[n].sc] : 0;
 	}
-	return c;
+	return c + chord_cost(e);
 }
 
 /* Voice n's cycles by state (the cost table). A cut slot's voices skip rendering once silent
@@ -2806,8 +3599,8 @@ static int voice_cost(const struct eng *e, int n)
 	if (v->tl < 0 || v->hold) {
 		return 0;
 	}
-	if (s->mute.tgt == 0.0f && !v->br) {
-		return cy[ENG_CY_CUT];
+	if (s->mute.tgt == 0.0f && !v->br && !(e->ch.on && ch_stem(e->ch.type) && e->ch.csrc == v->slot)) {
+		return cy[ENG_CY_CUT]; /* (a stem chord's source renders: its tap is before the cut) */
 	}
 	uint64_t inc = s->half ? e->tl[v->tl].inc_q >> 1 : e->tl[v->tl].inc_q;
 	int c = inc == (uint64_t)1 << 32 && !v->det ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE];
@@ -3190,6 +3983,14 @@ static void cpu_guard(struct eng *e)
 		if (e->fx[id].tgt >= 0 && e->fx[id].on && (best < 0 || e->fx[id].seq > e->fx[best].seq)) {
 			best = id;
 		}
+	}
+	if (e->ch.on && !ch_silent(&e->ch.dsp) && (best < 0 || e->ch.seq > e->fx[best].seq)) {
+		ch_cancel(&e->ch.dsp, 0, 0); /* the chord is the newest: it releases now */
+		chord_release(e, e->T);
+		e->ch.arp = 0;
+		e->ch.gated = false;
+		e->cpu_fades++;
+		return;
 	}
 	if (best >= 0) {
 		e->fx[best].on = false;
@@ -4194,7 +4995,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 {
 	uint64_t vinc[ENG_VOICES];
 	float *g = e->rs[0], *x = e->rs[1], *fv = e->rs[2], *kl = e->rs[3], *kr = e->rs[4];
-	float *tg = e->rs[5];
+	float *tg = e->rs[5], *mu = e->rs[6];
 	int nact = 0;
 
 	for (int n = 0; n < ENG_VOICES; n++) {
@@ -4218,20 +5019,23 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		/* a slot with effects renders apart; the duck's key is its slot pre-fader */
 		float *l = e->fxs >> n & 1u ? e->sl[n][0] : L;
 		float *r = e->fxs >> n & 1u ? e->sl[n][1] : R;
-		bool key = n == e->dkey, xf = s->vb >= 0 && !e->voice[s->vb].hold;
-		bool quiet = s->mute.v == 0.0f && !s->mute.left; /* cut, ramp done: all gains 0 */
+		bool key = n == e->dkey, xf = s->vb >= 0 && !e->voice[s->vb].hold, tap = n == e->ctap;
+		/* cut, ramp done: all gains 0 (a chord source renders on: its tap is before the cut) */
+		bool quiet = s->mute.v == 0.0f && !s->mute.left && !tap;
 
-		if (!key && !xf && !s->vol.left && !s->mute.left) { /* the faders rest */
-			float vv = s->vol.v, mu = s->mute.v;
+		if (!key && !tap && !xf && !s->vol.left && !s->mute.left) { /* the faders rest */
+			float vv = s->vol.v, m0 = s->mute.v;
 
 			for (int i = s0; i < s1; i++) {
-				g[i] = tg[i] * vv * vv * mu; /* this order: bit-exact dry */
+				g[i] = tg[i] * vv * vv * m0; /* this order: bit-exact dry */
 			}
 		} else {
 			for (int i = s0; i < s1; i++) {
 				fv[i] = s->vol.v * s->vol.v;
-				g[i] = key ? tg[i] * s->mute.v
-					   : tg[i] * s->vol.v * s->vol.v * s->mute.v;
+				mu[i] = s->mute.v;
+				g[i] = tap ? tg[i]
+				       : key ? tg[i] * s->mute.v
+					     : tg[i] * s->vol.v * s->vol.v * s->mute.v;
 				ramp_step(&s->vol);
 				ramp_step(&s->mute);
 				if (xf) {
@@ -4240,6 +5044,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 				}
 			}
 		}
+		key |= tap; /* both render pre-fader into kl / kr */
 		if (key) {
 			memset(&kl[s0], 0, sizeof(float) * (size_t)(s1 - s0));
 			memset(&kr[s0], 0, sizeof(float) * (size_t)(s1 - s0));
@@ -4254,7 +5059,20 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 			   !(quiet && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
 			voice_seg(e, s->va, s0, s1, g, x, 0, key ? kl : l, key ? kr : r, run, vinc[s->va]);
 		}
-		if (key) {
+		if (tap) { /* pre-gain: the stem chord's source; the key after the cut */
+			bool dk = n == e->dkey;
+
+			for (int i = s0; i < s1; i++) {
+				float m = 0.5f * (kl[i] + kr[i]);
+
+				l[i] += fv[i] * mu[i] * kl[i];
+				r[i] += fv[i] * mu[i] * kr[i];
+				e->csig[i] = m;
+				if (dk) {
+					e->key[i] = mu[i] * m;
+				}
+			}
+		} else if (key) {
 			for (int i = s0; i < s1; i++) {
 				l[i] += fv[i] * kl[i];
 				r[i] += fv[i] * kr[i];
@@ -4344,6 +5162,7 @@ void eng_render(struct eng *e, int16_t *out)
 		apply(e, &ev);
 	}
 	tick(e);
+	chord_tick(e);
 	tempo_step(e);
 	tape_step(e);
 	recover(e);
@@ -4356,6 +5175,7 @@ void eng_render(struct eng *e, int16_t *out)
 	}
 	memset(e->sb, 0, sizeof(e->sb));
 	memset(e->key, 0, sizeof(e->key));
+	memset(e->csig, 0, sizeof(e->csig));
 	bool run = e->playing || e->tg.left || e->tg.v > 0.0f;
 	int s0 = 0;
 
@@ -4382,6 +5202,7 @@ void eng_render(struct eng *e, int16_t *out)
 		act(e, p.act, p.arg, p.anchor, off);
 	}
 	render_seg(e, s0, ENG_BLOCK, L, R, mg, run);
+	chord_mix(e, L, R);
 	fx_post(e, L, R);
 	if (e->playing) {
 		e->M += ENG_BLOCK;
@@ -4442,6 +5263,14 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 	e->brp.slot = e->brp.v = -1;
 	e->dkey = -1;
 	e->gmove = -1;
+	e->ctap = -1;
+	e->ch.src = e->ch.csrc = e->ch.rk = e->ch.dfirst = -1;
+	for (int i = 0; i < CH_WINS; i++) {
+		e->nw[i].vn = -1;
+	}
+	e->ch.bend.v = e->ch.bend.tgt = 0.5f;
+	e->ch.arng = c->seed ^ 0x6A09E667u;
+	ch_init(&e->ch.dsp, c->seed ^ 0xBB67AE85u);
 	fx_grain_init(&e->grain, c->seed ^ 0x27D4EB2Fu); /* its tables, once */
 	for (int a = 0; a < ENG_ACTS; a++) { /* consumer ids 1-4 */
 		e->rng[a] = c->seed ^ 0x9E3779B9u * (uint32_t)(a + 1);

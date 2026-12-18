@@ -150,6 +150,70 @@ class Formats(unittest.TestCase):
         self.assertLess(err, 8000 ** 2 / 300)   # better than ~25 dB
 
 
+CHAIN_VECTOR = ("0d56125405c810540102030405060708090b0c0d0e0f1011121315161718191a1b"
+                "1c1d1f20212223242526270500efbe")  # also in apps/sp-1ll/engine/tests/test_engine.c
+CHAIN_PRESET = dict(
+    nodes=[dict(type=t, on=on, grid=g, params=[10 * i + j + 1 for j in range(9)])
+           for i, (t, on, g) in enumerate((("color", True, 0), ("filter", False, 1),
+                                          ("space", True, 4), ("auto-wah", False, 5)))],
+    split=1, crossover="lr4", freq=86, blend=200, capture=5, tag=0xBEEF)
+C_CHAIN = r"""
+#include <stdio.h>
+#include "engine.h"
+int main(void)
+{
+	uint8_t r[48], o[48];
+	struct eng_chain c;
+
+	if (fread(r, 1, 48, stdin) != 48) return 2;
+	int custom = eng_chain_parse(r, &c);
+	eng_chain_pack(&c, o);
+	printf("%d ", custom);
+	for (int i = 0; i < 48; i++) printf("%02x", o[i]);
+	printf(" %d %d %d %d %d %d %d\n", c.type[0], c.on, c.xo, c.split, c.blend, c.grid[2], c.tag);
+	return 0;
+}
+"""
+
+
+class Chains(unittest.TestCase):
+    """The chain record (a stem's chain, the form a studio preset is applied in)."""
+
+    def test_vector(self):
+        self.assertEqual(ss.chain_record(CHAIN_PRESET).hex(), CHAIN_VECTOR)
+        self.assertEqual(ss.parse_chain_record(bytes.fromhex(CHAIN_VECTOR)), CHAIN_PRESET)
+        self.assertIsNone(ss.parse_chain_record(bytes(48)))  # the default chain
+
+    def test_preset_through_song(self):
+        """preset -> record -> song header -> parse -> the same preset; other stems default."""
+        song = ss.pack([tone(600)] * 2, bpm=120, chains=[CHAIN_PRESET])
+        h = ss.parse_song_header(song[:512])
+        self.assertEqual(ss.parse_chain_record(h["chain"][0]), CHAIN_PRESET)
+        self.assertIsNone(ss.parse_chain_record(h["chain"][1]))
+        self.assertEqual(h["chain"][0], bytes.fromhex(CHAIN_VECTOR))
+
+    def test_c_agrees(self):
+        """The engine's C parse + pack gives back the same 48 bytes and the same fields."""
+        need_cc(self)
+        rec = ss.chain_record(CHAIN_PRESET)
+        eng = os.path.join(REPO, "apps", "sp-1ll", "engine")
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "t.c")
+            with open(src, "w") as f:
+                f.write(C_CHAIN)
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Werror", "-I" + eng, src,
+                            os.path.join(eng, "song.c"), "-o", os.path.join(d, "t")], check=True)
+            for r in (rec, bytes(48)):
+                out = subprocess.run([os.path.join(d, "t")], input=r, check=True,
+                                     capture_output=True).stdout.decode().split()
+                if r == rec:
+                    self.assertEqual(out[:2], ["1", CHAIN_VECTOR])
+                    self.assertEqual(out[2:], ["2", "5", "2", "1", "200", "4", str(0xBEEF)])
+                else:  # not custom: the default structure (packing makes it custom)
+                    self.assertEqual(out[0], "0")
+                    self.assertEqual(out[2:], ["1", "0", "0", "0", "255", "1", "0"])
+
+
 class Catalog(unittest.TestCase):
     def test_allocate_first_fit_aligned(self):
         self.assertEqual(ss.allocate([], 40, END), 16384)

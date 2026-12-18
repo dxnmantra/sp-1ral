@@ -115,6 +115,49 @@ def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_co
     return bytes(h)
 
 
+# --- chain record (stem effect chain, 48 B); a studio preset is one of these ----------------
+NODE_TYPES = ("empty", "filter", "color", "granular", "space", "auto-wah", "whammy")
+CROSSOVERS = ("off", "lr2", "lr4")
+# chance grid per node: 1/32, 1/16, 1/8, 1/4 beat, 1 beat, 1 bar (0-5)
+KNOBS = 9  # p1-p4, page 2 p5-p8, vol
+
+
+def chain_record(c: dict) -> bytes:
+    """A chain as its 48-byte record. c: nodes (4 dicts: type, on, params[9], grid), split
+    (0 = before node 1 .. 4 = after node 4), crossover, freq (u8, log 40 Hz - 2 kHz), blend
+    (0 clean .. 255 dirty), capture (granular source), tag (u16)."""
+    nodes = (list(c.get("nodes", [])) + [{}] * 4)[:4]
+    r = bytearray(48)
+    r[0] = 1 | CROSSOVERS.index(c.get("crossover", "off")) << 1 | (c.get("split", 0) & 7) << 3
+    r[1] = c.get("freq", 0)
+    for i, n in enumerate(nodes):
+        r[2 + i // 2] |= NODE_TYPES.index(n.get("type", "empty")) << (4 * (i & 1))
+        r[4] |= (1 << i) if n.get("on") else 0
+        r[6 + i // 2] |= (n.get("grid", 1) & 15) << (4 * (i & 1))
+        r[8 + KNOBS * i:8 + KNOBS * (i + 1)] = bytes((list(n.get("params", [])) + [0] * KNOBS)[:KNOBS])
+    r[5] = c.get("blend", 255)
+    r[44] = c.get("capture", 0)
+    struct.pack_into("<H", r, 46, c.get("tag", 0))
+    return bytes(r)
+
+
+def parse_chain_record(r: bytes):
+    """The record as a chain dict (chain_record's form); None = not custom: the default
+    chain (filter > color > granular > space, the effects' default params, all off)."""
+    if not r[0] & 1:
+        return None
+    nodes = []
+    for i in range(4):
+        t = r[2 + i // 2] >> (4 * (i & 1)) & 15
+        g = r[6 + i // 2] >> (4 * (i & 1)) & 15
+        nodes.append(dict(type=NODE_TYPES[t] if t < len(NODE_TYPES) else "empty",
+                          on=bool(r[4] >> i & 1), params=list(r[8 + KNOBS * i:8 + KNOBS * (i + 1)]),
+                          grid=g if g <= 5 else 1))
+    xo = r[0] >> 1 & 3
+    return dict(nodes=nodes, split=min(r[0] >> 3 & 7, 4), crossover=CROSSOVERS[xo if xo < 3 else 0],
+                freq=r[1], blend=r[5], capture=r[44], tag=struct.unpack_from("<H", r, 46)[0])
+
+
 def parse_song_header(h: bytes, blocks: int = None) -> dict:
     """The header as a dict; SongError if it fails the device's check (sprl_song_hdr_ok)."""
     if len(h) < BLOCK:
@@ -358,9 +401,10 @@ def read_wav(path):
 
 
 def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0, key_hand=False,
-         roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT) -> bytes:
+         roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None) -> bytes:
     """stems: interleaved stereo int16 arrays (1-4). bpm 0 = no grid. cue: the bar a cue
-    starts the song at (0 = bar 1). roll: the roll order byte. Returns the song image:
+    starts the song at (0 = bar 1). roll: the roll order byte. chains: per stem a chain dict
+    (chain_record), a 48-byte record or None (the default chain). Returns the song image:
     header block + stems (each padded to the longest)."""
     if not 1 <= len(stems) <= 4:
         raise SongError("want 1 to 4 stems")
@@ -379,7 +423,9 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
     tflags = (T_GRID if bpm else 0) | (T_KEYHAND if key_hand else 0)
     hdr = song_header(frames, ext, bpm=bpm, downbeat=downbeat, beats_per_bar=beats_per_bar,
                       key=key, key_conf=255 if key_hand else 0, tflags=tflags, title=title,
-                      artist=artist, cue=(cue, 0, 0, 0), roll=roll)
+                      artist=artist, cue=(cue, 0, 0, 0), roll=roll,
+                      chain=[chain_record(c) if isinstance(c, dict) else bytes(c or bytes(48))
+                             for c in (chains or [])])
     return hdr + bytes(data)
 
 

@@ -172,7 +172,8 @@ class Sp1llTest(unittest.TestCase):
         s = Sim(SP1LL, d, []).start(script)
         self.addCleanup(s.stop)
         s.wait(lambda e: e.get("t", 0) >= 2000, timeout_sim_ms=2500)
-        return [(e["t"], e["led"], e["pulse"]) for e in s.events if "led" in e]
+        return [(e["t"], e["led"], e["pulse"]) for e in s.events
+                if "led" in e and e["t"] < 2000]
 
     def test_tuning_record(self):
         """The tuning record is read at boot: a reversed LED map mirrors every LED event; a bad

@@ -1,0 +1,508 @@
+/*
+ * Host test for the sp-1ll effect DSP (fx.c), each block alone: the filter modes' responses
+ * (lp / hp corners, scoop depth and its notch, the mids band's level and width), the spring's
+ * decay time and tail, the duck's envelope timing and pump, the tape stop curve's math, then
+ * every effect at extreme settings (finite, bounded, no denormals) and its host cycles per
+ * frame.
+ * Run: apps/sp-1ll/engine/tests/run.sh
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include "fx.h"
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <x86intrin.h>
+#define TICKS() __rdtsc()
+#define TICK_UNIT "host cycles"
+#else
+#define TICKS() ((unsigned long long)clock() * 1000000ull / CLOCKS_PER_SEC)
+#define TICK_UNIT "host us"
+#endif
+
+static int fails, checks;
+#define CHECK(c)                                                                          \
+	do {                                                                              \
+		checks++;                                                                 \
+		if (!(c)) {                                                               \
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);               \
+			fails++;                                                          \
+		}                                                                         \
+	} while (0)
+
+#define N 96
+#define PI2 6.283185307179586
+
+static double db(double x)
+{
+	return 20.0 * log10(x > 1e-12 ? x : 1e-12);
+}
+
+static struct fx_filter F;
+
+/* A filter set up in mode m: center knob f1, f2, scoop width, the DJ value. */
+static void filt(int m, float f1, float f2, float sw, float dj)
+{
+	fx_filter_init(&F);
+	F.mode = (uint8_t)m;
+	F.f1 = f1;
+	F.f2 = f2;
+	F.sw = sw;
+	F.mix = 1.0f;
+	F.dj = dj;
+}
+
+/* Steady-state gain (dB) of the filter at hz: a sine through it, the last half's RMS. */
+static double gain(double hz)
+{
+	static float l[N], r[N];
+	double in = 0.0, out = 0.0;
+	struct fx_filter f = F;
+	int blocks = 1000;
+
+	for (int b = 0; b < blocks; b++) {
+		for (int i = 0; i < N; i++) {
+			l[i] = r[i] = (float)(10000.0 * sin(PI2 * hz * (b * N + i) / 48000.0));
+		}
+		double e = 0.0;
+
+		for (int i = 0; i < N; i++) {
+			e += (double)l[i] * l[i];
+		}
+		fx_filter_set(&f, 0.0f, 1.0f);
+		fx_filter_run(&f, l, r, N);
+		if (b >= blocks / 2) {
+			in += e;
+			for (int i = 0; i < N; i++) {
+				out += (double)l[i] * l[i];
+			}
+		}
+	}
+	return 10.0 * log10(out / in);
+}
+
+/* The band's -3 dB edges below / above the center c (relative to the peak), octaves. */
+static double width(double c, double peak)
+{
+	double lo = c, hi = c;
+
+	while (gain(lo) > peak - 3.0 && lo > 20.0) {
+		lo /= 1.01;
+	}
+	while (gain(hi) > peak - 3.0 && hi < 20000.0) {
+		hi *= 1.01;
+	}
+	return log2(hi / lo);
+}
+
+static void test_lphp(void)
+{
+	/* lp at DJ -0.5: 20 kHz x 2^(-8.966 / 2) = 896 Hz, Q 0.707 (-3 dB at the corner) */
+	filt(FX_LPHP, 0.5f, 0.0f, 0.0f, -0.5f);
+	double fc = 20000.0 * pow(2.0, -8.9657843 * 0.5);
+
+	CHECK(fabs(gain(fc) + 3.0) < 0.5);
+	CHECK(fabs(gain(fc / 8.0)) < 0.2);
+	CHECK(gain(fc * 8.0) < -30.0);
+	/* hp at DJ +0.5: 20 Hz x 2^(8.966 / 2) = 446 Hz */
+	filt(FX_LPHP, 0.5f, 0.0f, 0.0f, 0.5f);
+	fc = 20.0 * pow(2.0, 8.9657843 * 0.5);
+	CHECK(fabs(gain(fc) + 3.0) < 0.5);
+	CHECK(fabs(gain(fc * 8.0)) < 0.2);
+	CHECK(gain(fc / 8.0) < -30.0);
+	/* resonance 0.5: Q 2.83, +9 dB at the corner */
+	filt(FX_LPHP, 0.5f, 0.5f, 0.0f, -0.5f);
+	fc = 20000.0 * pow(2.0, -8.9657843 * 0.5);
+	CHECK(fabs(gain(fc) - db(0.70710678 * 4.0)) < 0.5);
+	/* the center: quiet (skipped, exactly dry) */
+	filt(FX_LPHP, 128.0f / 255.0f, 0.3f, 0.0f, 0.0f);
+	fx_filter_set(&F, 0.0f, 1.0f);
+	fx_filter_set(&F, 0.0f, 1.0f);
+	CHECK(fx_filter_quiet(&F));
+	printf("  filter lp / hp: corners -3 dB +-0.5, resonance, center quiet\n");
+}
+
+static void test_scoop(void)
+{
+	/* depth knob 0.51: -15 dB, at DJ +0.1 the band sits at 200 Hz */
+	filt(FX_SCOOP, 0.5f, 0.51f, 0.5f, 0.1f);
+	double g = gain(200.0);
+
+	printf("  scoop: depth -15 dB knob -> %.2f dB at the center", g);
+	CHECK(fabs(g + 15.0) <= 1.0);
+	CHECK(fabs(gain(20.0)) < 0.5 && fabs(gain(8000.0)) < 0.5);
+	/* the depth knob's bottom zone: a notch */
+	filt(FX_SCOOP, 0.5f, 0.0f, 0.5f, 0.1f);
+	g = gain(200.0);
+	printf(", notch %.1f dB", g);
+	CHECK(g <= -40.0);
+	/* DJ down: the cut deepens to a notch at the bottom, at the node's own center */
+	double c0 = 100.0 * pow(2.0, 6.3219281 * 0.5);
+
+	filt(FX_SCOOP, 0.5f, 0.51f, 0.5f, -0.5f);
+	g = gain(c0);
+	printf(", DJ -0.5 %.2f dB (-12.04)", g);
+	CHECK(fabs(g - db(0.25)) <= 1.0);
+	filt(FX_SCOOP, 0.5f, 0.51f, 0.5f, -1.0f);
+	g = gain(c0);
+	printf(", DJ -1 %.1f dB\n", g);
+	CHECK(g <= -40.0);
+}
+
+static void test_mids(void)
+{
+	/* width knob 0.5: 3 x 0.1^0.5 = 0.949 octaves; DJ +0.1: the band at 200 Hz, full */
+	filt(FX_MIDS, 0.5f, 0.5f, 0.0f, 0.1f);
+	double g = gain(200.0), w = width(200.0, g), want = 3.0 * pow(0.1, 0.5);
+
+	printf("  mids: %.2f dB at the center, width %.3f oct (%.3f)\n", g, w, want);
+	CHECK(fabs(g) <= 0.5);
+	CHECK(fabs(w - want) <= 0.2 * want);
+	filt(FX_MIDS, 0.5f, 0.0f, 0.0f, 0.1f); /* 3 octaves */
+	g = gain(200.0);
+	w = width(200.0, g);
+	CHECK(fabs(g) <= 0.5 && fabs(w - 3.0) <= 0.6);
+}
+
+/* Clicks: a 200 Hz + 1 kHz input through the filter while a change happens at block 50
+ * (spread over its own ramp); the largest second difference there (a step in the signal is a
+ * spike in it, a level or tone change is not) against the steady states'.
+ */
+static float click_eng;
+
+static void click_change(int c, int b)
+{
+	switch (c) {
+	case 0: /* latch: the 20 ms engage fade */
+		click_eng = b < 50 ? 0.0f : b < 60 ? 0.1f * (float)(b - 49) : 1.0f;
+		break;
+	case 1: /* unlatch */
+		click_eng = b < 50 ? 1.0f : b < 60 ? 1.0f - 0.1f * (float)(b - 49) : 0.0f;
+		break;
+	case 2: /* the DJ value through its center */
+		F.dj = b < 50 ? -0.15f : b < 80 ? -0.15f + 0.01f * (float)(b - 49) : 0.15f;
+		break;
+	case 3: /* mode lp/hp -> scoop */
+		F.mode = b < 50 ? FX_LPHP : FX_SCOOP;
+		break;
+	default: /* mode scoop -> mids */
+		F.mode = b < 50 ? FX_SCOOP : FX_MIDS;
+		break;
+	}
+}
+
+static void test_clicks(void)
+{
+	static const char *name[] = {"latch", "unlatch", "center crossing", "lp -> scoop",
+				     "scoop -> mids"};
+	static float l[N], r[N];
+
+	for (int c = 0; c < 5; c++) {
+		double steady = 0.0, change = 0.0;
+		float p1 = 0.0f, p2 = 0.0f;
+
+		filt(c == 4 ? FX_SCOOP : FX_LPHP, 0.5f, 0.3f, 0.5f, -0.4f);
+		click_eng = 1.0f;
+		for (int b = 0; b < 200; b++) {
+			for (int i = 0; i < N; i++) {
+				double t = (b * N + i) / 48000.0;
+
+				l[i] = r[i] = (float)(9000.0 * sin(PI2 * 200.0 * t) + 3000.0 * sin(PI2 * 1000.0 * t));
+			}
+			click_change(c, b);
+			fx_filter_set(&F, 0.0f, click_eng);
+			if (!fx_filter_quiet(&F)) {
+				fx_filter_run(&F, l, r, N);
+			}
+			for (int i = 0; i < N; i++) {
+				double d = fabs((double)l[i] - 2.0 * p1 + p2);
+
+				p2 = p1;
+				p1 = l[i];
+				if (b >= 20 && (b < 49 || b >= 100)) {
+					steady = d > steady ? d : steady;
+				} else if (b >= 49 && b < 100) {
+					change = d > change ? d : change;
+				}
+			}
+		}
+		printf("  click %-15s: 2nd difference %.1f in the change, %.1f steady\n", name[c], change,
+		       steady);
+		CHECK(change <= 1.25 * steady + 1.0);
+	}
+}
+
+/* Spring: an impulse, the wet energy in 50 ms windows; T60 from the decay slope. */
+static void test_spring(void)
+{
+	static struct fx_spring s;
+	static float l[N], r[N];
+	double win[80] = {0};
+	float k[3] = {0.0f, 170.0f / 255.0f, 1.0f};
+	float t60s[3] = {0.5f, 2.0f, 4.0f};
+	uint32_t rng = 99u;
+
+	for (int t = 0; t < 3; t++) {
+		fx_spring_init(&s, 1u, 2u);
+		s.decay = k[t];
+		s.drip = 0.0f;
+		s.wet_only = true;
+		memset(win, 0, sizeof(win));
+		for (int b = 0; b < 80 * 25; b++) {
+			for (int i = 0; i < N; i++) { /* 20 ms of noise at -6 dBFS */
+				l[i] = r[i] = b < 10 ? (float)(fx_rng(&rng) >> 8) * (1.0f / 512.0f) - 16384.0f
+						     : 0.0f;
+			}
+			fx_spring_set(&s, 1.0f);
+			fx_spring_run(&s, l, r, N);
+			for (int i = 0; i < N; i++) {
+				win[b / 25] += (double)l[i] * l[i] + (double)r[i] * r[i];
+			}
+		}
+		/* the slope between windows 4 (0.2 s) and the one 40 dB down or the last */
+		int w1 = 4;
+
+		while (w1 < 79 && 10.0 * log10(win[4] / (win[w1 + 1] + 1e-9)) < 40.0) {
+			w1++;
+		}
+		double slope = 10.0 * log10(win[4] / win[w1]) / ((w1 - 4) * 0.05);
+		double t60 = 60.0 / slope;
+
+		printf("  spring: decay knob %.2f -> T60 %.2f s (%.1f)\n", k[t], t60, t60s[t]);
+		CHECK(fabs(t60 - t60s[t]) <= 0.3 * t60s[t]);
+		CHECK(win[1] > 0.0 && win[2] > 0.0); /* a tail, not just the echo */
+	}
+}
+
+/* Duck: key on at 0, off at 200 ms; the gain's attack and release. */
+static void test_duck(void)
+{
+	static struct fx_duck d;
+	static float l[N], r[N], key[N];
+	double g5 = 0, g150 = 0, g220 = 0, g700 = 0;
+
+	fx_duck_init(&d);
+	d.depth = 0.5f;
+	d.rel = 0.3f; /* 20 x 2^(4.64 x 0.3) = 52 ms */
+	for (int b = 0; b < 400; b++) {
+		for (int i = 0; i < N; i++) {
+			key[i] = b < 100 ? (float)(8000.0 * sin(PI2 * 100.0 * (b * N + i) / 48000.0)) : 0.0f;
+			l[i] = r[i] = 10000.0f;
+		}
+		fx_duck_set(&d, 1.0f);
+		fx_duck_run(&d, key, 0.0f, 0.0f, l, r, N);
+		double g = l[N - 1] / 10000.0;
+
+		g5 = b == 2 ? g : g5;      /* 6 ms */
+		g150 = b == 75 ? g : g150; /* 152 ms */
+		g220 = b == 110 ? g : g220; /* 22 ms after the key stops */
+		g700 = b == 350 ? g : g700;
+	}
+	printf("  duck: gain %.2f at 6 ms, %.2f held, %.2f 22 ms after, %.2f at 500 ms after\n",
+	       g5, g150, g220, g700);
+	CHECK(g5 < 0.55 && g150 < 0.6 && g220 < 0.9 && g700 > 0.99);
+	/* pump: the dip on the beat, gone by the release fraction */
+	fx_duck_init(&d);
+	d.depth = 1.0f;
+	d.rel = 0.5f; /* back by 0.5 of the beat */
+	for (int i = 0; i < N; i++) {
+		l[i] = r[i] = 10000.0f;
+	}
+	fx_duck_set(&d, 1.0f);
+	fx_duck_set(&d, 1.0f);
+	fx_duck_run(&d, NULL, 0.0f, 0.01f, l, r, N);
+	CHECK(l[7] < 100.0f); /* the gain ramps per 8 frames */
+	for (int i = 0; i < N; i++) {
+		l[i] = r[i] = 10000.0f;
+	}
+	fx_duck_run(&d, NULL, 0.6f, 0.61f, l, r, N);
+	CHECK(l[N - 1] == 10000.0f);
+	printf("  duck pump: %.0f on the beat, unity past the release\n", 0.0);
+}
+
+/* The tape stop curve: (1 - t / T)^c, c 1 .. 3 (default 1.8). */
+static void test_pow(void)
+{
+	double worst = 0.0;
+
+	for (int i = 0; i <= 1000; i++) {
+		double x = i / 1000.0;
+
+		for (double c = 1.0; c <= 3.0; c += 0.4) {
+			double e = fabs((double)fx_pow((float)x, (float)c) - pow(x, c));
+
+			worst = e > worst ? e : worst;
+		}
+	}
+	printf("  tape curve: fx_pow worst error %.2g\n", worst);
+	CHECK(worst < 1e-4);
+	CHECK(fx_pow(0.0f, 1.8f) == 0.0f && fx_pow(1.0f, 1.8f) == 1.0f);
+}
+
+/* ---- extremes, denormals, cycles ---- */
+
+static struct fx_color C;
+static struct fx_spring S;
+static struct fx_wah W;
+static struct fx_duck D;
+
+static int bad_val(const float *x, float lim)
+{
+	int bad = 0;
+
+	for (int i = 0; i < N; i++) {
+		bad += !isfinite(x[i]) || fabsf(x[i]) > lim ||
+		       (x[i] != 0.0f && fpclassify(x[i]) == FP_SUBNORMAL);
+	}
+	return bad;
+}
+
+/* Effect id e for blocks: square + noise at full scale, then silence. */
+static int extreme(int e, int blocks, float knob, float lim)
+{
+	static float l[N], r[N], key[N];
+	uint32_t rng = 12345u;
+	int bad = 0;
+
+	fx_filter_init(&F);
+	fx_color_init(&C, 7u);
+	fx_spring_init(&S, 1u, 2u);
+	fx_wah_init(&W);
+	fx_duck_init(&D);
+	F.f1 = F.f2 = F.lfo_d = F.lfo_r = F.sw = knob;
+	F.mix = 1.0f;
+	F.mode = (uint8_t)(e % 3);
+	F.dj = knob > 0.5f ? 1.0f : -1.0f;
+	C.drive = C.wow = C.crush = knob;
+	C.tone = 1.0f - knob;
+	S.decay = S.disp = S.drip = S.tone = knob;
+	W.sens = W.range = W.q = knob;
+	W.mode = knob;
+	D.depth = D.rel = knob;
+	for (int b = 0; b < blocks; b++) {
+		bool on = b < blocks / 2;
+
+		for (int i = 0; i < N; i++) {
+			float z = (float)(fx_rng(&rng) >> 8) * (1.0f / 8388608.0f) - 1.0f;
+
+			l[i] = on ? (((b * N + i) / 40) & 1 ? 32767.0f : -32768.0f) * 0.7f + 9000.0f * z : 0.0f;
+			r[i] = on ? -l[i] : 0.0f;
+			key[i] = l[i];
+		}
+		float lfo = (float)(b % 500) / 500.0f;
+
+		switch (e) {
+		case 0: case 1: case 2:
+			fx_filter_set(&F, lfo, 1.0f);
+			fx_filter_run(&F, l, r, N);
+			break;
+		case 3:
+			fx_color_set(&C, 1.0f);
+			fx_color_run(&C, l, r, N);
+			break;
+		case 4:
+			if (b == blocks / 4) {
+				fx_spring_crash(&S);
+			}
+			fx_spring_set(&S, 1.0f);
+			fx_spring_run(&S, l, r, N);
+			break;
+		case 5:
+			fx_wah_set(&W, lfo, 1.0f);
+			fx_wah_run(&W, l, r, N);
+			break;
+		default:
+			fx_duck_set(&D, 1.0f);
+			fx_duck_run(&D, key, lfo, lfo + 0.002f, l, r, N);
+			break;
+		}
+		bad += bad_val(l, lim) + bad_val(r, lim);
+	}
+	return bad;
+}
+
+static void test_extremes(void)
+{
+	static const char *name[] = {"filter lp/hp", "filter scoop", "filter mids", "color",
+				     "spring", "auto-wah", "duck"};
+	static const float lim[] = {16 * 32768.0f, 4 * 32768.0f, 4 * 32768.0f, 2 * 32768.0f,
+				    2 * 32768.0f, 16 * 32768.0f, 32768.0f};
+	int all = 0;
+
+	for (int e = 0; e < 7; e++) {
+		for (int k = 0; k <= 4; k++) {
+			int bad = extreme(e, 3000, (float)k / 4.0f, lim[e]);
+
+			if (bad) {
+				printf("FAIL extreme %s knob %.2f: %d bad samples\n", name[e], k / 4.0, bad);
+			}
+			CHECK(bad == 0);
+			all++;
+		}
+	}
+	printf("  extremes: %d effect x setting runs, finite, bounded, no denormals\n", all);
+}
+
+static void test_cycles(void)
+{
+	static const char *name[] = {"filter lp/hp", "filter scoop", "filter mids", "color",
+				     "spring", "auto-wah", "duck"};
+	static const int budget[] = {25, 29, 27, 70, 140, 45, 16};
+	static float l[N], r[N], key[N];
+	const int blocks = 20000;
+
+	for (int e = 0; e < 7; e++) {
+		(void)extreme(e, 2, 0.6f, 1e9f); /* set up, mid knobs */
+		for (int i = 0; i < N; i++) {
+			l[i] = r[i] = key[i] = 3000.0f * (float)((i * 37) % 17 - 8);
+		}
+		unsigned long long t0 = TICKS();
+
+		for (int b = 0; b < blocks; b++) {
+			switch (e) {
+			case 0: case 1: case 2:
+				fx_filter_set(&F, 0.3f, 1.0f);
+				fx_filter_run(&F, l, r, N);
+				break;
+			case 3:
+				fx_color_set(&C, 1.0f);
+				fx_color_run(&C, l, r, N);
+				break;
+			case 4:
+				fx_spring_set(&S, 1.0f);
+				fx_spring_run(&S, l, r, N);
+				break;
+			case 5:
+				fx_wah_set(&W, 0.3f, 1.0f);
+				fx_wah_run(&W, l, r, N);
+				break;
+			default:
+				fx_duck_set(&D, 1.0f);
+				fx_duck_run(&D, key, 0.1f, 0.11f, l, r, N);
+				break;
+			}
+		}
+		double per = (double)(TICKS() - t0) / ((double)blocks * N);
+
+		printf("  cpu %-13s %6.1f %s per frame (device budget %d M4 cycles)\n", name[e], per,
+		       TICK_UNIT, budget[e]);
+	}
+}
+
+int main(void)
+{
+	test_lphp();
+	test_scoop();
+	test_mids();
+	test_clicks();
+	test_spring();
+	test_duck();
+	test_pow();
+	test_extremes();
+	test_cycles();
+	printf("test_fx: %d checks, %d failed\n", checks, fails);
+	return fails ? 1 : 0;
+}

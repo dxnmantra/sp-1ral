@@ -2,8 +2,8 @@
  * sp-1ll: a 4-stem song player. This file is the SP-1 / native_sim side of the portable
  * engine (engine/engine.h): the audio thread (I2S to the codecs, or the sim's audio sink),
  * the eMMC owner thread (answers the engine's block reads, read only), the control scan
- * (faders with the rail freeze, LEDs) and the key events. Phase 2: playback of the first
- * song in the catalog.
+ * (faders with the rail freeze and the rocker's sag correction, LEDs) and the key events.
+ * Phase 3: the catalog's songs as the set list, the first one loaded.
  *
  * Threads, highest first: the kit's own (cooperative); audio (main, preempt 0); control
  * (the system workqueue, preempt 2, which also runs adc-keys); eMMC (preempt 3). Each has a
@@ -49,7 +49,7 @@ static struct {
 	uint32_t lba, n;
 	uint8_t *dst;
 } rq;
-static uint32_t song_lo, song_hi; /* the song's extent: every read stays inside */
+static uint32_t song_lo, song_hi; /* the song data: every read stays inside */
 static int ch_audio = -1, ch_ctrl = -1, ch_emmc = -1;
 
 /* Read over SWD or from the emulator; not an interface. */
@@ -135,10 +135,26 @@ INPUT_CALLBACK_DEFINE(NULL, on_key, NULL);
 /* ---- control scan: faders, LEDs (system workqueue, with adc-keys: one SAADC user) ---- */
 
 /* Ladder keys load the fader rail: no fader reads while one is down, and a short settle
- * after. The rocker shares the transport ladder, so it freezes too.
+ * after. The rocker alone is the exception (mix-in faders): its sag is a gain, undone with
+ * Wakes' model true = loaded x (1 + K x X), X = r / (A - r) the ladder load of rwd / fwd
+ * (apps/wakes/src/sp1_controls.c: K 0.0178 from the measured Play load, A 3604, fwd 1216,
+ * rwd 403). A scan the held keys change during is dropped.
  */
 #define LADDER_KEYS (BIT(ENG_T1) | BIT(ENG_T2) | BIT(ENG_T3) | BIT(ENG_T4) | BIT(ENG_PLAY) | \
 		     BIT(ENG_RWD) | BIT(ENG_FWD) | BIT(ENG_VDN) | BIT(ENG_VUP))
+#define SAG_K         0.0178f
+#define SAG_GAIN(r)   (1.0f + SAG_K * (r) / (3604.0f - (r)))
+
+static float rail_gain(atomic_val_t keys)
+{
+	if (!IS_ENABLED(CONFIG_SP1LL_ROCKER_FADERS)) {
+		return keys ? 0.0f : 1.0f;
+	}
+	return !keys ? 1.0f
+	       : keys == BIT(ENG_FWD) ? SAG_GAIN(1216.0f)
+	       : keys == BIT(ENG_RWD) ? SAG_GAIN(403.0f)
+				      : 0.0f; /* 0: not readable */
+}
 
 static void scan(struct k_work *w)
 {
@@ -160,15 +176,29 @@ static void scan(struct k_work *w)
 		}
 		setup = i == 3;
 	}
-	settle = atomic_get(&held) & LADDER_KEYS ? 0 : MIN(settle + 1, SETTLE_TICKS);
-	for (int i = 0; setup && settle == SETTLE_TICKS && i < 4; i++) {
-		int16_t raw = 0;
-		struct adc_sequence seq = {.buffer = &raw, .buffer_size = sizeof(raw)};
+	static atomic_val_t was;
+	atomic_val_t keys = atomic_get(&held) & LADDER_KEYS;
+	float gain = rail_gain(keys);
+	int16_t raws[4];
+	bool got[4] = {false};
 
-		if (adc_sequence_init_dt(&faders[i], &seq) || adc_read_dt(&faders[i], &seq)) {
+	settle = keys != was || gain == 0.0f ? 0 : MIN(settle + 1, SETTLE_TICKS);
+	was = keys;
+	for (int i = 0; setup && settle == SETTLE_TICKS && i < 4; i++) {
+		struct adc_sequence seq = {.buffer = &raws[i], .buffer_size = sizeof(raws[i])};
+
+		raws[i] = 0;
+		got[i] = !adc_sequence_init_dt(&faders[i], &seq) && !adc_read_dt(&faders[i], &seq);
+	}
+	if ((atomic_get(&held) & LADDER_KEYS) != keys) { /* a key moved mid-scan */
+		settle = 0;
+	}
+	for (int i = 0; settle == SETTLE_TICKS && i < 4; i++) {
+		if (!got[i]) {
 			continue;
 		}
-		uint16_t v = (uint16_t)(MIN(MAX(raw, 0), FADER_MAX_RAW) * 1023 / FADER_MAX_RAW);
+		int raw = MIN(MAX((int)((float)raws[i] * gain + 0.5f), 0), FADER_MAX_RAW);
+		uint16_t v = (uint16_t)(raw * 1023 / FADER_MAX_RAW);
 		int d = (int)v - (int)sent[i];
 
 		if (sent[i] == 0xFFFF || d >= 2 || d <= -2 ||
@@ -240,18 +270,24 @@ static void emmc_main(void *a, void *b, void *c)
 K_THREAD_DEFINE(emmc_tid, 2048, emmc_main, NULL, NULL, NULL, K_PRIO_PREEMPT(3), 0,
 		SYS_FOREVER_MS);
 
-/* The first playable song in the newer valid catalog copy (not the jam pool, the set
- * record or hidden). Returns its index, or -1 (no card, no region, no song).
+/* The set list: every playable song in the newer valid catalog copy, in catalog order (not
+ * the jam pool, the set record or hidden); the first whose header passes is loaded. Returns
+ * its index in the list, or -1 (no card, no region, no song).
  */
-static int find_song(struct eng_song *s)
+static struct eng_item items[SPRL_CAT_MAX];
+static uint16_t nitems;
+
+static int find_songs(struct eng_song *s)
 {
 	static uint8_t b[512];
 	uint32_t cap = 0, end, seq = 0;
-	int active = -1, count = 0;
+	int active = -1, count = 0, first = -1;
 
 	if (sprl_emmc_init(&cap) || !(end = sprl_song_data_end(cap))) {
 		return -1;
 	}
+	song_lo = SPRL_SONG_DATA; /* every read stays inside the song data */
+	song_hi = end;
 	for (int c = 0; c < 2; c++) {
 		uint32_t base = SPRL_SONG_CAT + c * SPRL_SONG_CAT_COPY, crc = 0xFFFFFFFFu;
 		struct sprl_cat_hdr h;
@@ -289,24 +325,26 @@ static int find_song(struct eng_song *s)
 		struct sprl_cat_entry e;
 		uint32_t base = SPRL_SONG_CAT + active * SPRL_SONG_CAT_COPY;
 
-		if (sprl_emmc_read(base + 1 + i * SPRL_CAT_ENTRY / 512, b, 1)) {
-			return -1;
+		if (i % (512 / SPRL_CAT_ENTRY) == 0 &&
+		    sprl_emmc_read(base + 1 + i * SPRL_CAT_ENTRY / 512, b, 1)) {
+			break;
 		}
 		memcpy(&e, b + i * SPRL_CAT_ENTRY % 512, sizeof(e));
 		if (!sprl_cat_entry_ok(&e, end) ||
-		    (e.flags & (SPRL_CAT_F_JAM | SPRL_CAT_F_SET | SPRL_CAT_F_HIDDEN)) ||
-		    sprl_emmc_read(e.start, b, 1)) {
+		    (e.flags & (SPRL_CAT_F_JAM | SPRL_CAT_F_SET | SPRL_CAT_F_HIDDEN))) {
 			continue;
 		}
-		if (!sprl_song_hdr_ok((const void *)b, eng_crc32(b, 508), e.len) ||
-		    eng_song_parse(b, e.start, e.len, s)) {
-			continue;
-		}
-		song_lo = e.start + 1;
-		song_hi = e.start + e.len;
-		return i;
+		items[nitems++] = (struct eng_item){.lba = e.start, .blocks = e.len};
 	}
-	return -1;
+	/* the engine reads the other headers itself when they are cued */
+	for (int i = 0; first < 0 && i < nitems; i++) {
+		if (sprl_emmc_read(items[i].lba, b, 1) == 0 &&
+		    sprl_song_hdr_ok((const void *)b, eng_crc32(b, 508), items[i].blocks) &&
+		    eng_song_parse(b, items[i].lba, items[i].blocks, s) == 0) {
+			first = i;
+		}
+	}
+	return first;
 }
 
 /* ---- audio ---- */
@@ -473,9 +511,10 @@ int main(void)
 				    .poweroff = port_poweroff});
 	sprl_exit_enable(true);
 	k_work_schedule(&scan_work, K_NO_WAIT);
-	sp1ll_diag.song = find_song(&song); /* bounded, feeds the WDT */
+	sp1ll_diag.song = find_songs(&song); /* bounded, feeds the WDT */
 	if (sp1ll_diag.song >= 0) {
 		eng_load(&eng, &song);
+		eng_set_list(&eng, items, nitems, (uint16_t)sp1ll_diag.song);
 	} else {
 		sprl_emmc_off(); /* no song: the clock and controls still run, silent */
 	}

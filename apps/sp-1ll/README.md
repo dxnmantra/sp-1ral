@@ -1,21 +1,24 @@
 # sp-1ll
 
-A 4-stem song player for the SP-1. Phase 2: playback. It plays the first song in the
-eMMC song catalog (put there by the installer or `tools/sprl_song.py`): four slots stream
-the song's IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the faders, with cuts,
-a beat-synced master loop and per-slot reverse / half speed.
+A 4-stem song player for the SP-1. Phase 3: transitions. The eMMC song catalog (put there by
+the installer or `tools/sprl_song.py`) is the set list, in catalog order; the first song
+loads. Four slots stream IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the
+faders, with cuts, a beat-synced master loop and per-slot reverse / half speed. Any song in
+the list can be cued and brought in stem by stem on the bar, tempo-matched to one master
+beat clock.
 
 **Status: never run on hardware.** Checked in host tests, on `native_sim` and in the Renode
 gate only. Read only: the write path is not built (`CONFIG_SPRL_EMMC_WRITE=n`) and every
-read is checked to lie inside the chosen song.
+read is checked to lie inside the song data region.
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.1.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.2.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -S sp1ll-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
-tools/sprl_song.py sim-put song.sp1l --sim-dir <dir>
+tools/sprl_song.py pack ... -o next.sp1l --bpm 124 --cue 4 --roll vocals,other,bass,drums
+tools/sprl_song.py sim-put song.sp1l next.sp1l --sim-dir <dir>   # in set-list order
 build/sim-sp-1ll/zephyr/zephyr.exe --sprl-dir=<dir> --sprl-audio=wav
 ```
 
@@ -44,21 +47,48 @@ build/sim-sp-1ll/zephyr/zephyr.exe --sprl-dir=<dir> --sprl-audio=wav
 | play held + rocker | | move the loop back / forward by its length |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
 | function + play 1 s | | stop |
+| function + vol+ / vol- | cue the next / previous song (Track row: its group of 4, Play row: its place in it; 1.5 s) | same |
+| function + rwd held | | brake to a stop; let go: the tape starts again and rejoins the clock |
+| function + fwd held | | backspin; let go: back on the clock at the next beat |
+| rwd / fwd tap | | nudge the phase 5 ms back / forward |
+| fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
 
-After Function (or the rocker) the faders hold their values until moved; a move then glides to
+**Mix-in** (fwd or rwd held). The faders become crossfaders between each slot's song and
+its target: a fader is inert until it crosses the slot's stored blend, then follows it
+exactly (leaving 0 starts the new stem, the top completes it; from a fader at the top, go to
+the bottom, then back to the top). Letting go parks a half-done crossfade (both stems play;
+the slot's volume is the fader again). Inside it:
+
+- **track tap**: swap that slot over one beat, from the next beat; tap again to park / resume.
+- **play tap**: take all, one slot per bar from the next bar, in the song's roll order
+  (default drums, bass, other, vocals).
+- **held 1 bar untouched**: the roll, the same one step per bar; letting go pauses it,
+  holding again continues.
+
+The Track row shows each slot's state (dim: old song, bright: new, fast blink: filling), the
+Play row the roll's progress. A transition the card can't afford (the measured read rate,
+8 voices at most) is refused with a double flash of all 8 LEDs and nothing changes. When the
+slots of one song make up 3 of 4, it leads: the master tempo glides to it over 2 bars. A
+song from the list starts on its cue bar, lined up with the master bar.
+
+After Function (or a mix-in) the faders hold their values until moved; a move then glides to
 the fader, landing on the next 1/16 of the beat at least 30 ms later. The song's end stops and
 rewinds. A read the card can't keep up with fades the slot out and back in, in time.
 
 ## how it is built
 
 - `engine/`: the engine, plain C with no Zephyr (`engine.h` lists its port): beat clock and
-  snap, 4 voices with a 28-block cache each, an earliest-deadline read scheduler with one
+  snap, song timelines, 8 voices (4 with a 28-block cache, 4 with 20), the transitions, an
+  earliest-deadline read scheduler with one
   read of up to 8 blocks in flight, read admission against the measured card rate, the
   controls and the LEDs. Inputs are events applied at a 2 ms block start, so the same events
   give the same samples on every target. `engine/tests/run.sh` runs its host tests.
 - `src/main.c`: the device side. Audio (main thread, I2S to the codecs, or the sim's audio
   sink), the eMMC thread (answers the engine's reads), the control scan on the system
   workqueue (faders every 8 ms, no fader reads while a ladder key is down plus 24 ms, LEDs).
+  rwd or fwd alone is the exception: it sags the fader rail by a known gain, undone with
+  the model of `apps/wakes`. `CONFIG_SP1LL_ROCKER_FADERS=n` freezes the faders under the
+  rocker too, if a device shows a larger error (mix-in then has swaps, take all and the roll).
   Watchdog channels: audio 0.5 s, control 1 s, eMMC 2 s.
 - `src/codecs.c`: the codec setup of `apps/sp66` (MIT, see `NOTICE`).
 - `CONFIG_SP1LL_SPEED_PCT` (bench only): every slot at 50-200 % speed.

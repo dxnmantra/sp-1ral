@@ -9,4 +9,15 @@ config SP1LL_SPEED_PCT
 	  Varispeed for bench and CPU checks: song and beat clock run at this
 	  speed. 100 for normal use.
 
+config SP1LL_ROCKER_FADERS
+	bool "Read the faders while rwd / fwd is held (mix-in)"
+	default y
+	help
+	  The rocker sags the fader rail a little. With this on, the faders are
+	  read under rwd or fwd alone and corrected by Wakes' gain model
+	  (true = loaded x (1 + K x X), K from the measured Play load). Say n
+	  if a device shows a residual above 4 counts: the faders then freeze
+	  under the rocker like under every other ladder key, and mix-in keeps
+	  Track swaps, take all and the roll.
+
 source "Kconfig.zephyr"

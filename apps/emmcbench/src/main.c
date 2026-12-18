@@ -30,7 +30,7 @@
 #include <sprl/emmc.h>
 #include <sprl/sprl.h>
 
-#define VERSION      "0.1.0"
+#define VERSION      "0.1.1"
 #define FIRST        8192u                    /* first readable block */
 #define LIB_BLOCKS   (64u * 1024u * 1024u / 512u)
 #define AREA_BLOCKS  (16u * 1024u * 1024u / 512u)
@@ -133,12 +133,86 @@ static void leds_bits(uint32_t v, uint32_t div)
 	}
 }
 
-static void out(const char *s)
+/*
+ * CSV out, the installer's way: uart_poll_out() on the CDC ACM node with hw-flow-control
+ * (app.overlay), so a full TX FIFO blocks instead of dropping. Only the tx thread calls it;
+ * main hands lines over through txq and never waits more than OUT_WAIT_MS for one, so a host
+ * that holds the port but stops reading cannot stall the bench. No host (DTR low): the line
+ * is dropped at once; the tx thread prints the head again when a host attaches.
+ */
+#define TXQ_LEN     1024
+#define OUT_WAIT_MS 500
+K_MSGQ_DEFINE(txq, 1, TXQ_LEN, 1);
+static char head[320];
+static atomic_t head_set, cur_mode;
+
+static bool host(void)
+{
+	uint32_t dtr = 0;
+
+	return uart_line_ctrl_get(uart, UART_LINE_CTRL_DTR, &dtr) == 0 && dtr;
+}
+
+static void put_str(const char *s)
 {
 	while (*s) {
 		uart_poll_out(uart, *s++);
 	}
-	k_msleep(20); /* let USB drain: no flow control, a full FIFO drops */
+}
+
+static void tx_fn(void *a, void *b, void *c)
+{
+	ARG_UNUSED(a);
+	ARG_UNUSED(b);
+	ARG_UNUSED(c);
+	bool was = false;
+	char ch, line[64];
+
+	for (;;) {
+		bool now = host();
+
+		if (now && !was && atomic_get(&head_set)) {
+			snprintf(line, sizeof(line), "\n# attached mode=%d/%d uptime_s=%u\n",
+				 (int)atomic_get(&cur_mode), nmodes, k_uptime_seconds());
+			put_str(line);
+			put_str(head);
+		}
+		was = now;
+		if (k_msgq_get(&txq, &ch, K_MSEC(100)) == 0) {
+			uart_poll_out(uart, ch);
+		}
+	}
+}
+/* Above main (5) so it drains while main reads, below the audio load (1). */
+K_THREAD_DEFINE(tx_tid, 1024, tx_fn, NULL, NULL, NULL, K_PRIO_PREEMPT(4), 0, 0);
+
+/* Room for n bytes in txq; false if no host or not within give_up. Steps <= 5 ms, WDT fed. */
+static bool wait_room(uint32_t n, int64_t give_up)
+{
+	while (k_msgq_num_free_get(&txq) < n) {
+		if (!host() || k_uptime_get() >= give_up) {
+			return false;
+		}
+		sprl_wdt_feed();
+		if (atomic_get(&stop)) {
+			park();
+		}
+		k_msleep(5);
+	}
+	return host();
+}
+
+/* A whole line or nothing (a cut line would break the host's CSV parse), then let it drain. */
+static void out(const char *s)
+{
+	int64_t give_up = k_uptime_get() + OUT_WAIT_MS;
+
+	if (wait_room(strlen(s), give_up)) {
+		while (*s) {
+			(void)k_msgq_put(&txq, s++, K_NO_WAIT);
+		}
+		(void)wait_room(TXQ_LEN, give_up);
+	}
 }
 
 static const char *const bus_name[] = {"bitbang", "m16", "m32"};
@@ -181,12 +255,7 @@ static void print_line(int i)
 
 static void print_head(void)
 {
-	char line[128];
-
-	snprintf(line, sizeof(line), "# sp-1ral emmcbench %s capacity=%u area=%u mode_sec=%d\n",
-		 VERSION, cap, area, CONFIG_EMMCBENCH_MODE_SEC);
-	out(line);
-	out(COLUMNS);
+	out(head);
 }
 
 /* ---- bench ---- */
@@ -312,7 +381,9 @@ int main(void)
 	int best = 0;
 
 	if (sprl_emmc_init(&cap) || cap <= MIN_CAP) {
-		/* No usable card (the emulator has none): Play 1 blinks fast, nothing else. */
+		/* No usable card (the emulator has none): Play 1 blinks fast, one line on attach. */
+		snprintf(head, sizeof(head), "# sp-1ral emmcbench %s no card\n", VERSION);
+		atomic_set(&head_set, 1);
 		for (bool on = true;; on = !on) {
 			sprl_wdt_feed();
 			if (atomic_get(&stop)) {
@@ -324,8 +395,14 @@ int main(void)
 	}
 	area = cap - LIB_BLOCKS - AREA_BLOCKS;
 	add_modes();
+	snprintf(head, sizeof(head),
+		 "# sp-1ral emmcbench %s capacity=%u area=%u mode_sec=%d\n" COLUMNS, VERSION, cap,
+		 area, CONFIG_EMMCBENCH_MODE_SEC);
+	atomic_set(&head_set, 1);
 	print_head();
+	out("# started\n");
 	for (int i = 0; i < nmodes; i++) {
+		atomic_set(&cur_mode, i + 1);
 		leds_bits(i + 1, 16); /* running: mode number, dim */
 		run_mode(i);
 		print_line(i);

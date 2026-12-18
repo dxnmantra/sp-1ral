@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * emmcbench, like the installer: uart_poll_out() on the CDC ACM node blocks (instead of
+ * dropping bytes) when its TX FIFO is full (zephyr usbd_cdc_acm.c cdc_acm_poll_out,
+ * flow_ctrl). Only the tx thread writes; main never waits on it unbounded (src/main.c).
+ */
+&board_cdc_acm_uart {
+	hw-flow-control;
+};

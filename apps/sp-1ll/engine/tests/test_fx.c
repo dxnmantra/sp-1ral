@@ -522,6 +522,264 @@ static void test_split(void)
 	       "at 20 kHz)\n", worst[2], comb);
 }
 
+/* ---- whammy / harmonizer ---- */
+
+static struct fx_shift H;
+
+/* The knob (u8) whose interval is st semitones. */
+static float st_knob(int st)
+{
+	int u = st >= 0 ? 128 + (int)lround(st * 127.0 / 24.0) : 128 + (int)lround(st * 128.0 / 24.0);
+
+	return (float)u / 255.0f;
+}
+
+/* The frequency of x over n frames from its rising zero crossings (linear interpolation). */
+static double zc_freq(const float *x, int n)
+{
+	double first = -1.0, last = 0.0;
+	int cnt = 0;
+
+	for (int i = 1; i < n; i++) {
+		if (x[i - 1] < 0.0f && x[i] >= 0.0f) {
+			double t = i - 1 + x[i - 1] / (double)(x[i - 1] - x[i]);
+
+			first = first < 0.0 ? t : first;
+			last = t;
+			cnt++;
+		}
+	}
+	return cnt > 1 ? (cnt - 1) * 48000.0 / (last - first) : 0.0;
+}
+
+/* A sine at hz through the shifter at st semitones (shifted only); the last second's pitch. */
+static double shift_cents(int st, double hz)
+{
+	static float y[48000];
+	float l[N], r[N];
+
+	fx_shift_init(&H);
+	H.bend = st_knob(st);
+	H.mix = 0.0f;
+	for (int b = 0; b < 1000; b++) {
+		for (int i = 0; i < N; i++) {
+			l[i] = r[i] = (float)(10000.0 * sin(PI2 * hz * (b * N + i) / 48000.0));
+		}
+		fx_shift_set(&H, 1.0f);
+		fx_shift_run(&H, l, r, N);
+		if (b >= 500) {
+			memcpy(y + (b - 500) * N, l, sizeof(l));
+		}
+	}
+	return 1200.0 * log2(zc_freq(y, 48000) / (hz * pow(2.0, st / 12.0)));
+}
+
+/* Fixed intervals within 5 cents. The tone's period divides the 30 ms window (200 Hz: 6 per
+ * window), so the taps' crossfades add no beating of their own: this measures the shift ratio.
+ * The harmonizer: dry + 2 copies; the glide; the knob mappings.
+ */
+static void test_shift(void)
+{
+	static const int iv[] = {3, 4, 5, 7, 12, -12, -5, 24, -24};
+	double worst = 0.0;
+
+	for (size_t i = 0; i < sizeof(iv) / sizeof(iv[0]); i++) {
+		CHECK(fx_shift_st(st_knob(iv[i])) == (float)iv[i]);
+		double c = shift_cents(iv[i], 200.0);
+
+		worst = fabs(c) > worst ? fabs(c) : worst;
+	}
+	CHECK(worst < 5.0);
+	CHECK(fx_shift_st(128.0f / 255.0f) == 0.0f && fx_shift_iv2(0.0f) == 0);
+	CHECK(fx_shift_iv2(1.0f) == -12 && fx_shift_iv2(4.5f / 7.0f) == 7);
+	/* glide: 0 -> +12 at f2 = 0.25 (250 ms): a one-pole on the semitones */
+	float l[N] = {0}, r[N] = {0};
+
+	fx_shift_init(&H);
+	H.glide = 0.25f;
+	fx_shift_set(&H, 1.0f);
+	H.bend = st_knob(12);
+	for (int b = 0; b < 125; b++) { /* 250 ms */
+		fx_shift_set(&H, 1.0f);
+		fx_shift_run(&H, l, r, N);
+	}
+	CHECK(fabs(H.st - 12.0 * (1.0 - exp(-1.0))) < 0.1);
+	for (int b = 0; b < 2000; b++) {
+		fx_shift_set(&H, 1.0f);
+	}
+	CHECK(H.st == 12.0f);
+	printf("  whammy: 9 fixed intervals within %.2f cents (200 Hz), glide one-pole 250 ms\n", worst);
+}
+
+/* ---- granular ---- */
+
+static struct fx_grain G;
+
+static void grain_knobs(struct fx_grain *g)
+{
+	g->speed = 192.0f / 255.0f; /* 1 */
+	g->pitch = 128.0f / 255.0f;
+	g->size = 0.5f;            /* 20 ms */
+	g->spray = 0.2f;
+	g->warp = 128.0f / 255.0f; /* Hann */
+	g->stretch = 170.0f / 255.0f;
+	g->dens = 1.0f;
+}
+
+/* A sine (hz) block b into l, r. */
+static void sine_blk(float *l, float *r, double hz, int b)
+{
+	for (int i = 0; i < N; i++) {
+		l[i] = (float)(8000.0 * sin(PI2 * hz * (b * N + i) / 48000.0));
+		r[i] = -l[i];
+	}
+}
+
+/* The largest sample step of a block (left), carried over blocks. */
+static float step_max(const float *l, float *prev)
+{
+	float m = 0.0f;
+
+	for (int i = 0; i < N; i++) {
+		m = fabsf(l[i] - *prev) > m ? fabsf(l[i] - *prev) : m;
+		*prev = l[i];
+	}
+	return m;
+}
+
+/* Live, freeze, recapture on a sine: the fill lands exactly one window length after it starts,
+ * no step beyond the held cloud's own; a frozen window keeps its samples; frozen for 10 minutes:
+ * the level holds, finite, no denormals; warp tables; mono; extremes.
+ */
+static void test_grain(void)
+{
+	float l[N], r[N], prev = 0.0f, held = 0.0f, moving = 0.0f;
+	int b = 0, land = -1;
+
+	fx_grain_init(&G, 99u);
+	CHECK(G.tab[1][0] == 0.0f && fabsf(G.tab[1][32] - 1.0f) < 1e-4f && fabsf(G.tab[1][64]) < 1e-4f);
+	CHECK(G.tab[0][1] > 0.9f && G.tab[0][64] == 0.0f && G.tab[2][63] > 0.9f && G.tab[2][0] == 0.0f);
+	grain_knobs(&G);
+	for (; b < 300; b++) { /* live */
+		sine_blk(l, r, 220.0, b);
+		fx_grain_set(&G, 1.0f);
+		fx_grain_write(&G, l, r, N);
+		fx_grain_run(&G, l, r, N);
+	}
+	G.frozen = true;
+	static int16_t keep[FX_GRAIN_WIN];
+
+	memcpy(keep, G.buf, sizeof(keep));
+	for (; b < 600; b++) { /* frozen: the input is another tone, unheard */
+		sine_blk(l, r, 330.0, b);
+		fx_grain_set(&G, 1.0f);
+		fx_grain_run(&G, l, r, N);
+		float m = step_max(l, &prev);
+
+		held = b > 350 && m > held ? m : held;
+	}
+	CHECK(memcmp(keep, G.buf, sizeof(keep)) == 0);
+	fx_grain_recap(&G);
+	int rb = b;
+	uint32_t w0 = G.w;
+
+	for (; b < 900; b++) { /* recapture from the 330 Hz tone */
+		sine_blk(l, r, 330.0, b);
+		fx_grain_set(&G, 1.0f);
+		bool was = G.fill != 0;
+
+		if (was) { /* the engine writes a frozen window no more */
+			fx_grain_write(&G, l, r, N);
+		}
+		if (was && !G.fill) {
+			land = b;
+		}
+		fx_grain_run(&G, l, r, N);
+		float m = step_max(l, &prev);
+
+		moving = m > moving ? m : moving;
+	}
+	CHECK(land == rb + 6144 / N - 1); /* 6,144 frames = 64 blocks from the recapture */
+	CHECK(G.frozen && G.w == w0 && G.xg == 1.0f);
+	/* the held level on the 330 Hz steps: the same tone frozen */
+	float held2 = 0.0f;
+
+	for (; b < 1200; b++) {
+		fx_grain_set(&G, 1.0f);
+		fx_grain_run(&G, l, r, N);
+		float m = step_max(l, &prev);
+
+		held2 = m > held2 ? m : held2;
+	}
+	float lim = (held > held2 ? held : held2) * 1.25f + 50.0f;
+
+	CHECK(moving <= lim);
+	printf("  granular: recapture lands after 6144 frames (block %d), step %.0f moving / %.0f held\n",
+	       land, moving, lim);
+	/* 10 minutes frozen: level of the first vs the last minute, finite, no denormals */
+	double e0 = 0.0, e1 = 0.0;
+	int bad = 0, per_min = 60 * 48000 / N;
+
+	for (int k = 0; k < 10 * per_min; k++) {
+		G.warp = (k / per_min) & 1 ? 0.2f : 128.0f / 255.0f; /* off Hann every other minute */
+		G.warp = k < per_min || k >= 9 * per_min ? 128.0f / 255.0f : G.warp;
+		fx_grain_set(&G, 1.0f);
+		memset(l, 0, sizeof(l));
+		memset(r, 0, sizeof(r));
+		fx_grain_run(&G, l, r, N);
+		bad += bad_val(l, 4 * 32768.0f) + bad_val(r, 4 * 32768.0f);
+		for (int i = 0; i < N; i++) {
+			e0 += k < per_min ? (double)l[i] * l[i] : 0.0;
+			e1 += k >= 9 * per_min ? (double)l[i] * l[i] : 0.0;
+		}
+	}
+	double drift = 10.0 * log10(e1 / e0);
+
+	CHECK(bad == 0 && fabs(drift) < 0.5 && G.c >= 0.0f && G.c < (float)G.n);
+	printf("  granular: 10 min frozen, level drift %+.3f dB, finite, no denormals\n", drift);
+	/* mono: 256 ms, the sum */
+	fx_grain_reset(&G, true);
+	CHECK(G.n == 12288);
+	sine_blk(l, r, 220.0, 0);
+	l[0] = 1000.0f;
+	r[0] = 3000.0f;
+	fx_grain_write(&G, l, r, N);
+	CHECK(G.buf[0] == 2000 && G.buf[12288] == 2000);
+	/* extremes: every knob 0 / 1, square + noise in, live / frozen / recapturing */
+	int ext = 0;
+
+	for (int k = 0; k <= 4; k++) {
+		uint32_t rng = 7u;
+
+		fx_grain_reset(&G, k & 1);
+		G.speed = G.pitch = G.size = G.spray = G.warp = G.stretch = G.dens = (float)k / 4.0f;
+		G.vs = k == 4 ? 0.5f : 1.0f;
+		for (int j = 0; j < 3000; j++) {
+			for (int i = 0; i < N; i++) {
+				float z = (float)(fx_rng(&rng) >> 8) * (1.0f / 8388608.0f) - 1.0f;
+
+				l[i] = (((j * N + i) / 40) & 1 ? 32767.0f : -32768.0f) * 0.7f + 9000.0f * z;
+				r[i] = -l[i];
+			}
+			if (j == 1000) {
+				G.frozen = true;
+			}
+			if (j == 2000) {
+				fx_grain_recap(&G);
+			}
+			fx_grain_set(&G, 1.0f);
+			if (!G.frozen) {
+				fx_grain_write(&G, l, r, N);
+			}
+			fx_grain_run(&G, l, r, N);
+			bad += bad_val(l, 4 * 32768.0f) + bad_val(r, 4 * 32768.0f);
+		}
+		ext++;
+	}
+	CHECK(bad == 0);
+	printf("  granular: %d extreme settings (live, frozen, recapturing), finite, bounded\n", ext);
+}
+
 static void test_cycles(void)
 {
 	static const char *name[] = {"filter lp/hp", "filter scoop", "filter mids", "color",
@@ -573,6 +831,31 @@ static void test_cycles(void)
 		/* the admission costs (M4 estimates) are the engine's one table, eng_cycles */
 		printf("  cpu %-13s %6.1f %s per frame\n", name[e], per, TICK_UNIT);
 	}
+	for (int e = 0; e < 4; e++) { /* whammy 1 / 2 intervals, granular stereo / mono */
+		static const char *gname[] = {"whammy", "whammy 2nd", "granular", "granular mono"};
+
+		fx_shift_init(&H);
+		H.bend = st_knob(7);
+		H.iv2 = e == 1 ? 0.5f : 0.0f;
+		fx_grain_init(&G, 1u);
+		fx_grain_reset(&G, e == 3);
+		grain_knobs(&G);
+		G.warp = 0.3f;
+		unsigned long long t0 = TICKS();
+
+		for (int b = 0; b < blocks; b++) {
+			if (e < 2) {
+				fx_shift_set(&H, 1.0f);
+				fx_shift_run(&H, l, r, N);
+			} else {
+				fx_grain_set(&G, 1.0f);
+				fx_grain_write(&G, l, r, N);
+				fx_grain_run(&G, l, r, N);
+			}
+		}
+		printf("  cpu %-13s %6.1f %s per frame\n", gname[e],
+		       (double)(TICKS() - t0) / ((double)blocks * N), TICK_UNIT);
+	}
 }
 
 int main(void)
@@ -586,6 +869,8 @@ int main(void)
 	test_pow();
 	test_extremes();
 	test_split();
+	test_shift();
+	test_grain();
 	test_cycles();
 	printf("test_fx: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

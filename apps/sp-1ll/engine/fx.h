@@ -126,6 +126,93 @@ void fx_duck_set(struct fx_duck *d, float engage);
 void fx_duck_run(struct fx_duck *d, const float *key, float beat0, float beat1, float *l,
 		 float *r, int n);
 
+/* ---- whammy / harmonizer: a delay-line pitch shifter ----
+ * Two taps 180 deg apart sweep a 30 ms window, Hann crossfaded (the gains sum to 1), Hermite
+ * reads of an int16 stereo line. The second interval is a second tap pair on the same line.
+ */
+#define FX_SHIFT_LINE 1536 /* frames: 32 ms, 6 KiB; + 3 mirrored for the Hermite reads */
+
+struct fx_shift_pair {
+	float ph;   /* window phase 0..1 at the block start */
+	float r;    /* pitch ratio this block */
+};
+
+struct fx_shift {
+	/* knobs: f1 interval / bend (-24..+24 st, 128 = 0), f2 glide (0..1 s), f3 2nd interval
+	 * (off, +3, +4, +5, +7, +12, -12), f4 harmonizer mix (0 = shifted only .. 1 = dry +
+	 * copies)
+	 */
+	float bend, glide, iv2, mix;
+	int16_t line[FX_SHIFT_LINE + 3][2];
+	uint32_t w;
+	float st;   /* the gliding interval, semitones */
+	bool two;   /* the 2nd interval runs */
+	struct fx_shift_pair p[2];
+	float dry, wet;
+	float e0, e1;
+};
+
+void fx_shift_init(struct fx_shift *s);
+void fx_shift_set(struct fx_shift *s, float engage);
+void fx_shift_run(struct fx_shift *s, float *l, float *r, int n);
+/* The knob as semitones: -24..+24, an integer when within 0.1 of one. */
+float fx_shift_st(float k);
+/* f3's zone as semitones, 0 = off. */
+int fx_shift_iv2(float k);
+
+/* ---- granular: 4 grains over a 24 KiB window ----
+ * The window is int16, 128 ms stereo or 256 ms mono (the sum). Grains read at the pitch ratio
+ * over the voice speed, linear interpolation, an envelope morphed from 3 tables by warp; they
+ * spawn around a read center that scans the window at speed x stretch. Every grain stays
+ * inside written audio for its whole life, assuming the writer may stop or run at any time,
+ * so a freeze, a pause or a release never makes a grain cross the write head.
+ * Recapture writes one window length from the seam (the oldest frame); the old grains keep to
+ * the old part still ahead of the write (shortening to fit, down to 5 ms), then the window
+ * freezes and the new grains fade in over 5 ms.
+ */
+#define FX_GRAIN_WIN  12288 /* int16 values: 24 KiB */
+#define FX_GRAIN_N    4
+#define FX_GRAIN_ENV  64
+
+struct fx_grain_v {
+	uint32_t pos, inc; /* Q16.16 window frames */
+	uint32_t left;     /* frames */
+	float ep, dep;     /* envelope phase 0..64 */
+};
+
+struct fx_grain {
+	/* knobs: f1 speed (-2..+2, 192 = 1), f2 pitch (-24..+24 st), f3 size 5..80 ms, f4
+	 * spray 0..48 ms, p2f1 warp, p2f2 stretch (-1..+2, 170 = 1), vol density 1..4
+	 */
+	float speed, pitch, size, spray, warp, stretch, dens;
+	float vs;   /* the voice speed (0.5 at half speed) */
+	bool mono;
+	int16_t buf[FX_GRAIN_WIN + 2]; /* + one mirrored frame */
+	uint32_t n, w;                 /* window frames, write head */
+	uint32_t fill;                 /* recapture: frames left to write */
+	bool frozen;
+	float c;                       /* read center, window frames */
+	struct fx_grain_v g[FX_GRAIN_N];
+	uint32_t next, iv, len, inc;   /* spawn countdown, interval, size, read step (Q16) */
+	uint32_t spray_f, rng;
+	float rate, norm, xg;          /* center scan, density gain, recapture fade-in */
+	float tab[3][FX_GRAIN_ENV + 2]; /* percussive, Hann, swell */
+	float mt[FX_GRAIN_ENV + 2];     /* the morph off Hann */
+	float mw;                       /* warp of mt, -1 = none yet */
+	const float *env;
+	float e0, e1;
+};
+
+/* Tables (once, at boot) and a clean state; reset: a clean state, the tables kept. */
+void fx_grain_init(struct fx_grain *g, uint32_t seed);
+void fx_grain_reset(struct fx_grain *g, bool mono);
+bool fx_grain_hann(float warp); /* the warp knob at Hann (no morph) */
+void fx_grain_set(struct fx_grain *g, float engage);
+/* n frames into the window (live, or a recapture's fill; the fill ends exactly). */
+void fx_grain_write(struct fx_grain *g, const float *l, const float *r, int n);
+void fx_grain_run(struct fx_grain *g, float *l, float *r, int n);
+void fx_grain_recap(struct fx_grain *g);
+
 /* ---- split: clean / dirty paths, optional LR2 / LR4 crossover, clean-path alignment ----
  * out = LP(x) + (1 - b) HP(x) + b chain(HP(x)), or (1 - b) x + b chain(x) with the crossover
  * off. LR2: one SVF at Q 0.5, highs = -HP, so LP + highs = a 1st-order allpass. LR4: two

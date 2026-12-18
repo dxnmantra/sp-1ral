@@ -1,6 +1,6 @@
 # sp-1ll
 
-A 4-stem song player for the SP-1. Phase 5: pitch and granular. The eMMC song catalog (put there by
+A 4-stem song player for the SP-1. Phase 6: chords. The eMMC song catalog (put there by
 the installer or `tools/sprl_song.py`) is the set list, in catalog order; the first song
 loads. Four slots stream IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the
 faders, with cuts, a beat-synced master loop and per-slot reverse / half speed. Any song in
@@ -15,7 +15,7 @@ record below), which only the installer writes.
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.5.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.6.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -86,6 +86,10 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + fwd held | | backspin; let go: back on the clock at the next beat |
 | rwd / fwd tap | | nudge the phase 5 ms back / forward |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
+| function + track n | strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7) | same, snapped to 1/16 |
+| function held, after a strike: rocker | tap: strum (fwd up, rwd down); hold: sustain or arpeggiate | same |
+| function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
+| function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / bend | same |
 
 A cut is immediate (a 2 ms ramp, no click). There is no fade-mute option, by design: fade with
 the fader, then cut.
@@ -187,11 +191,34 @@ After Function (or a mix-in) the faders hold their values until moved; a move th
 the fader, landing on the next 1/16 of the beat at least 30 ms later. The song's end stops and
 rewinds. A read the card can't keep up with fades the slot out and back in, in time.
 
+**Chords.** Function + a Track strikes a chord of the lead song's key, in the sound the song
+names (its header's chord field; none = no chords). The strike arms the chord keys until
+Function is let go. Sounds: pad (2 detuned saws a tone through one filter), pluck (a plucked
+string), and two that play a stem: the harmonizer (the source stem pitch-shifted to the chord
+tones, following the song's note track) and the stem arpeggio (the same shift, one tone at a
+time on the arp grid). The arpeggio runs up, down, up-down or random (from a fixed seed: the
+same session plays the same notes) over 1 .. 4 octaves. The stem source is the song's choice,
+the slot of a held Track (Function pressed while one Track is held), or the last-touched slot;
+its Track flashes when it changes. A chord is admitted like a latch against the CPU cap and
+refused with the double flash when it does not fit. Estimated costs (cycles a frame, a static
+model, to be measured on hardware): pad 216, pluck 155, harmonizer 140, stem arpeggio 78; pad
+and pluck are over their planned 150 / 60, so with stems and effects playing they are refused
+more often until tuned. Slice, sample and streamed-sample sounds are not built: a strike with
+one of them is refused.
+
+**Note track.** An optional extent after the stems: one pitch class and a confidence a 1/16
+beat (or every 50 ms for a song without a grid), plus a cents offset for the whole song. The
+stem sounds read it ahead of the play point; without one they shift by the chord alone.
+
+Left for the studio: writing the note track (a pitch tracker), the chord field and its
+params, the set record for the chord source and rocker defaults, the slice and sample sounds,
+and the project tempo.
+
 ## how it is built
 
 - `engine/`: the engine, plain C with no Zephyr (`engine.h` lists its port): beat clock and
   snap, song timelines, 8 voices (4 with a 28-block cache, 4 with 20), the transitions, the
-  effects (`fx.c`: the DSP and the split; `engine.c`: instances, chains, admission against
+  effects (`fx.c`: the DSP and the split; `chord.c`: chord theory and sounds; `engine.c`: instances, chains, admission against
   one cost table (`eng_cycles`), macros, chance, beat repeat), an
   earliest-deadline read scheduler with one
   read of up to 8 blocks in flight, read admission against the measured card rate, the

@@ -163,12 +163,27 @@ static void setup_cfg(int lat, const struct eng_cfg *c)
 	eng_set_list(&E, items, NSONG, 0);
 }
 
+/* The scripted tests run a flat CPU model, 90 a voice in any state (1,060 - 90 per voice for
+ * the effects), so their effect admissions and hashes do not move with the measured table;
+ * the CPU cap's own tests (setup_cap) run the defaults.
+ */
 static void setup(int lat, uint32_t speed_q16)
 {
 	struct eng_cfg c;
 
 	eng_cfg_default(&c);
 	c.speed_q16 = speed_q16;
+	c.cost[ENG_CY_OVERHEAD] = ENG_CPU_FRAME * c.budget_pct / 100 - 1060;
+	c.cost[ENG_CY_VOICE] = c.cost[ENG_CY_RESAMPLE] = c.cost[ENG_CY_XFADE] = 90;
+	c.cost[ENG_CY_CUT] = 90;
+	setup_cfg(lat, &c);
+}
+
+static void setup_cap(int lat)
+{
+	struct eng_cfg c;
+
+	eng_cfg_default(&c);
 	setup_cfg(lat, &c);
 }
 
@@ -988,9 +1003,9 @@ static void test_eight(void)
 	fader(0, 900);
 	step();
 	CHECK(E.nacks == 1 && E.slot[0].vb < 0);
-	tap(ENG_PLAY); /* take all: refused too */
+	tap(ENG_PLAY); /* take all: refused too, again on each bar it retries */
 	run(1100);
-	CHECK(E.nacks == 2 && voices_used() == 4);
+	CHECK(E.nacks >= 2 && voices_used() == 4);
 	key(ENG_FWD, false);
 	run(10);
 	CHECK(E.underruns == 0);
@@ -1443,6 +1458,144 @@ static void eight_voices(void)
 	run(300);
 	key(ENG_FWD, false);
 	step();
+}
+
+/* ---- the CPU cap (the default cost table) ---- */
+
+static int cap_left(int xf1, int rs, int xfrs, int cut)
+{
+	const uint16_t *cy = eng_cycles;
+	int steady = 4 - xf1 - rs - xfrs - cut; /* slots at 1.0x alone */
+
+	return ENG_CPU_FRAME * 85 / 100 - cy[ENG_CY_OVERHEAD] - steady * cy[ENG_CY_VOICE] -
+	       rs * cy[ENG_CY_RESAMPLE] - cut * cy[ENG_CY_CUT] - xf1 * 2 * cy[ENG_CY_XFADE] -
+	       xfrs * (cy[ENG_CY_XFADE] + cy[ENG_CY_RESAMPLE]);
+}
+
+/* Mute: a cut slot frees its voice once silent, skips rendering, and sounds again bit-exact. */
+static uint32_t cut_run(bool cut, int *stale)
+{
+	uint32_t h = 2166136261u;
+
+	setup_cap(1);
+	play_from_start();
+	run(400);
+	if (cut) {
+		tap(ENG_T4);
+	} else {
+		run(2);
+	}
+	run(1000);
+	*stale = E.slot[3].va >= 0 && E.voice[E.slot[3].va].stale;
+	if (cut) {
+		tap(ENG_T4);
+	} else {
+		run(2);
+	}
+	run(2);
+	for (int b = 0; b < 400; b++) {
+		step();
+		h = hash_out(h);
+	}
+	return h;
+}
+
+static void test_cpu_cap(void)
+{
+	const uint16_t *cy = eng_cycles;
+	int st, st0;
+
+	/* rows: the budget left for effects by voice state */
+	setup_cap(1);
+	play_from_start();
+	run(50);
+	CHECK(eng_fx_budget(&E) == cap_left(0, 0, 0, 0));
+	tap(ENG_T4);
+	CHECK(E.slot[3].cut && eng_fx_budget(&E) == cap_left(0, 0, 0, 1));
+	tap(ENG_T4);
+	CHECK(!E.slot[3].cut && eng_fx_budget(&E) == cap_left(0, 0, 0, 0));
+	/* mix-in by faders to a 1.0x song: two slots crossfade, the third and fourth are refused
+	 * (nack, the slot plays on alone), nothing underruns
+	 */
+	cue_next(1);
+	CHECK(E.tl[E.cue].inc_q == 1ull << 32);
+	key(ENG_FWD, true);
+	step();
+	faders(0, 0, 0, 0);
+	step();
+	uint32_t nk = E.nacks;
+
+	faders(512, 512, 512, 512);
+	run(200);
+	CHECK(E.nacks == nk + 2 && voices_used() == 6);
+	CHECK(E.slot[0].vb >= 0 && E.slot[1].vb >= 0 && E.slot[2].vb < 0 && E.slot[3].vb < 0);
+	CHECK(E.slot[2].xdead && E.slot[3].xdead);
+	CHECK(eng_fx_budget(&E) == cap_left(2, 0, 0, 0) && eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	run(500);
+	CHECK(E.underruns == 0 && P.bad == 0);
+	key(ENG_FWD, false);
+	step();
+
+	/* an un-cut that would break the cap is refused: the slot stays cut (the cap tightened
+	 * through the overhead, as a tuning record would)
+	 */
+	setup_cap(1);
+	play_from_start();
+	run(50);
+	tap(ENG_T4);
+	int left = eng_fx_budget(&E) - eng_fx_cycles(&E);
+
+	E.cfg.cost[ENG_CY_OVERHEAD] += left - (cy[ENG_CY_VOICE] - cy[ENG_CY_CUT]) + 1;
+	nk = E.nacks;
+	tap(ENG_T4);
+	CHECK(E.nacks == nk + 1 && E.slot[3].cut && E.slot[3].mute.tgt == 0.0f);
+	CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	E.cfg.cost[ENG_CY_OVERHEAD]--;
+	tap(ENG_T4);
+	CHECK(E.nacks == nk + 1 && !E.slot[3].cut && E.slot[3].mute.tgt == 1.0f);
+	CHECK(eng_fx_cycles(&E) == eng_fx_budget(&E));
+
+	/* the silent voice is not rendered; when it sounds again the mix is sample-exact */
+	uint32_t a = cut_run(false, &st0), b = cut_run(true, &st);
+
+	CHECK(!st0 && st && a == b);
+
+	/* take all over the cap: each refused step nacks and retries on the next bar; with room
+	 * again it goes on, one slot per bar
+	 */
+	setup_cap(1);
+	play_from_start();
+	run(50);
+	cue_next(1);
+	left = eng_fx_budget(&E) - eng_fx_cycles(&E);
+	E.cfg.cost[ENG_CY_OVERHEAD] += left - (2 * cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]) + 1;
+	nk = E.nacks;
+	take_all(ENG_FWD);
+	run(2100); /* two bars */
+	CHECK(E.nacks >= nk + 2 && voices_used() == 4);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.voice[E.slot[n].va].tl == 0);
+	}
+	E.cfg.cost[ENG_CY_OVERHEAD]--;
+	nk = E.nacks;
+	int64_t t0 = E.M;
+
+	for (int i = 0; i < 6000 && (E.voice[E.slot[0].va].tl == 0 || E.voice[E.slot[1].va].tl == 0 ||
+				     E.voice[E.slot[2].va].tl == 0 || E.voice[E.slot[3].va].tl == 0 ||
+				     voices_used() > 4); i++) {
+		step();
+		CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+		int snd = 0;
+
+		for (int v = 0; v < ENG_VOICES; v++) {
+			snd += E.voice[v].tl >= 0 && !E.voice[v].hold;
+		}
+		CHECK(snd <= 5); /* one slot crossfades at a time (the next one waits, held) */
+	}
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.slot[n].vb < 0 && E.voice[E.slot[n].va].tl != 0);
+	}
+	CHECK(E.nacks == nk && E.M - t0 <= 5 * 96000 && E.underruns == 0 && P.bad == 0);
 }
 
 /* Latch id on tgt: the verdict is the cost table's (cycles + its cost <= budget); a refusal
@@ -2244,6 +2397,7 @@ int main(void)
 	test_fx_bottom();
 	test_fx_roles();
 	test_fx_macro_glide();
+	test_cpu_cap();
 	test_fx_admission();
 	test_fx_tape();
 	test_fx_brep();

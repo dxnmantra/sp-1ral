@@ -21,7 +21,7 @@
 #include "engine.h"
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
-enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP };
+enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL };
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
 enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
@@ -1025,6 +1025,8 @@ static bool admit(const struct eng *e, int n, bool half, uint64_t extra)
 	return sum * 10 <= (uint64_t)e->capacity * 6 * 65536u;
 }
 
+static bool cpu_ok(const struct eng *e);
+
 static int voice_alloc(struct eng *e, int slot, int j, int k)
 {
 	const struct eng_song *s = &e->tl[j].song;
@@ -1056,7 +1058,7 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 	v->ipos = e->tl[j].S;
 	v->frac = 0;
 	v->under = v->fill = true; /* silent until its ring is full */
-	v->hold = v->det = v->br = false;
+	v->hold = v->det = v->br = v->stale = false;
 	v->uf = v->ufd = 0.0f;
 	return n;
 }
@@ -1194,8 +1196,14 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 		nack(e);
 		return false;
 	}
-	tl_start(e, j, at > e->M ? at : e->M);
 	s->vb = (int8_t)m;
+	if (!(at > e->M && e->playing) && !cpu_ok(e)) { /* the CPU cap (queued: when it fires) */
+		voice_free(e, m);
+		s->vb = -1;
+		nack(e);
+		return false;
+	}
+	tl_start(e, j, at > e->M ? at : e->M);
 	s->x = (struct eng_ramp){0};
 	s->xlen = len;
 	s->xown = own;
@@ -1273,6 +1281,18 @@ static uint32_t beat_frames(const struct eng *e)
 	return (uint32_t)(beat_or_nominal(e) >> 32);
 }
 
+/* A refused roll step (CPU, bandwidth): the same step again on the next bar. */
+static void roll_retry(struct eng *e, int64_t at)
+{
+	if (e->playing && e->beat_q && e->npend < ENG_PEND) {
+		int64_t nx = next_point(e, at, true);
+
+		pend_add(e, A_ROLL, 0, nx, nx);
+	} else {
+		e->roll = ROLL_OFF;
+	}
+}
+
 /* The next roll step: one slot switches at bar `at`, crossfade 1 beat. */
 static void roll_step(struct eng *e, int64_t at)
 {
@@ -1285,7 +1305,7 @@ static void roll_step(struct eng *e, int64_t at)
 	}
 	(void)target(e, n, e->rolldir, &j, &k);
 	if (!sched_switch(e, n, j, k, at, beat_frames(e), X_AUTO, true)) {
-		e->roll = ROLL_OFF;
+		roll_retry(e, at);
 		return;
 	}
 	if (!e->voice[e->slot[n].vb].hold) { /* went at once (late window): queue the next */
@@ -1310,6 +1330,7 @@ static void roll_resume(struct eng *e)
 static void roll_pause(struct eng *e)
 {
 	e->roll = ROLL_OFF;
+	unqueue(e, A_ROLL, -1);
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
 
@@ -1329,6 +1350,7 @@ static void roll_begin(struct eng *e, uint8_t mode)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		pending |= e->slot[n].vb >= 0 && e->slot[n].xroll && e->voice[e->slot[n].vb].hold;
 	}
+	unqueue(e, A_ROLL, -1);
 	e->roll = mode;
 	e->rolldir = e->mixdir;
 	roll_resume(e);
@@ -1864,10 +1886,29 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		}
 		return;
 	}
+	if (a == A_ROLL) { /* a refused roll step's retry, on its bar */
+		if (e->roll != ROLL_OFF) {
+			roll_step(e, m);
+		}
+		return;
+	}
 	if (a == A_SWITCH) {
 		struct eng_slot *s = &e->slot[arg];
 
 		if (s->vb >= 0 && e->voice[s->vb].hold) {
+			bool ok, roll = s->xroll;
+
+			e->voice[s->vb].hold = false; /* the CPU cap, with the voices sounding now */
+			ok = cpu_ok(e);
+			e->voice[s->vb].hold = true;
+			if (!ok) {
+				cancel_switch(e, arg);
+				nack(e);
+				if (roll && e->roll != ROLL_OFF) {
+					roll_retry(e, m);
+				}
+				return;
+			}
 			voice_go(e, arg);
 			if (s->xroll && e->roll != ROLL_OFF) {
 				roll_step(e, next_point(e, m, true)); /* the next step a bar on */
@@ -1970,6 +2011,16 @@ static void update_mutes(struct eng *e)
 		struct eng_slot *s = &e->slot[n];
 		float want = n == solo || !(s->cut || s->setup) ? 1.0f : 0.0f;
 
+		if (want > s->mute.tgt) { /* an un-cut takes its voices' cost back: the cap */
+			s->mute.tgt = want;
+			if (!cpu_ok(e)) {
+				s->mute.tgt = 0.0f;
+				s->cut |= n != solo;
+				nack(e);
+				continue;
+			}
+			s->mute.tgt = 0.0f;
+		}
 		if (s->mute.tgt != want) {
 			ramp_to(&s->mute, want, ENG_BLOCK); /* silent by the end of this block */
 		}
@@ -1986,9 +2037,16 @@ static void drop(struct eng *e, int n)
 	if (rev == s->rev && half == s->half) {
 		return;
 	}
-	if (half != s->half && !admit(e, n, half, 0)) {
-		nack(e);
-		return;
+	if (half != s->half) {
+		bool h0 = s->half, ok;
+
+		s->half = half; /* resampling or not: the cap */
+		ok = cpu_ok(e);
+		s->half = h0;
+		if (!ok || !admit(e, n, half, 0)) {
+			nack(e);
+			return;
+		}
 	}
 	s->rev = rev;
 	s->half = half;
@@ -2702,15 +2760,41 @@ int eng_fx_cycles(const struct eng *e)
 	return c;
 }
 
-/* 1,133 (85 %) - 85 per voice - streaming (93 at 4 voices .. 113 at 8): 700 at 4, 340 at 8 */
+/* Voice n's cycles by state (the cost table). A cut slot's voices skip rendering once silent
+ * (voice_skip), so they cost CUT; a queued switch costs nothing until it fires.
+ */
+static int voice_cost(const struct eng *e, int n)
+{
+	const struct eng_voice *v = &e->voice[n];
+	const struct eng_slot *s = &e->slot[v->slot];
+	const uint16_t *cy = e->cfg.cost;
+
+	if (v->tl < 0 || v->hold) {
+		return 0;
+	}
+	if (s->mute.tgt == 0.0f && !v->br) {
+		return cy[ENG_CY_CUT];
+	}
+	uint64_t inc = s->half ? e->tl[v->tl].inc_q >> 1 : e->tl[v->tl].inc_q;
+	int c = inc == (uint64_t)1 << 32 && !v->det ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE];
+
+	return s->vb >= 0 && !e->voice[s->vb].hold ? c + cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE] : c;
+}
+
 int eng_fx_budget(const struct eng *e)
 {
-	int v = 0;
+	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD];
 
 	for (int n = 0; n < ENG_VOICES; n++) {
-		v += e->voice[n].tl >= 0;
+		c -= voice_cost(e, n);
 	}
-	return 1060 - 90 * v;
+	return c;
+}
+
+/* The CPU cap holds (after a tentative change). */
+static bool cpu_ok(const struct eng *e)
+{
+	return eng_fx_cycles(e) <= eng_fx_budget(e);
 }
 
 /* A chain reload's params for an instance that stays engaged: they glide over a beat. */
@@ -3685,6 +3769,12 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 	struct eng_voice *v = &e->voice[vn];
 	int i = s0;
 
+	if (v->stale) { /* sounds again: the history at ipos, as a rendered voice would have it */
+		v->stale = false;
+		if (!v->under) {
+			(void)reprime(e, v, v->ipos, v->frac);
+		}
+	}
 	while (i < s1) {
 		int64_t lo, hi;
 
@@ -3851,6 +3941,33 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 	}
 }
 
+/* A silent voice (its slot cut, the mute ramp done: every gain 0) over n samples: no output,
+ * only the position runs on (the carries of n increments, the loop wrap of an aligned voice),
+ * so the read path stays right; h is filled again when it sounds (bit-exact). Not for a beat
+ * repeat, an underrun or a fading voice (their state moves per sample).
+ */
+static bool voice_skip(struct eng *e, int vn, int n, bool run, uint64_t inc)
+{
+	struct eng_voice *v = &e->voice[vn];
+	const struct eng_tl *t = &e->tl[v->tl];
+
+	if (v->br || v->under || !(v->ufd == 0.0f || (v->uf >= 1.0f && v->ufd > 0.0f))) {
+		return false;
+	}
+	v->stale = true;
+	if (!run) {
+		return true;
+	}
+	uint64_t acc = (uint64_t)v->frac + inc * (uint64_t)n;
+
+	v->frac = (uint32_t)acc;
+	v->ipos += (int64_t)(acc >> 32) * v->dir;
+	while (e->loop_on && t->lp && aligned(e, vn) && v->ipos >= t->lz) {
+		v->ipos -= t->lz - t->la;
+	}
+	return true;
+}
+
 static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float *mg, bool run)
 {
 	uint64_t vinc[ENG_VOICES];
@@ -3880,6 +3997,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		float *l = e->fxs >> n & 1u ? e->sl[n][0] : L;
 		float *r = e->fxs >> n & 1u ? e->sl[n][1] : R;
 		bool key = n == e->dkey, xf = s->vb >= 0 && !e->voice[s->vb].hold;
+		bool quiet = s->mute.v == 0.0f && !s->mute.left; /* cut, ramp done: all gains 0 */
 
 		if (!key && !xf && !s->vol.left && !s->mute.left) { /* the faders rest */
 			float vv = s->vol.v, mu = s->mute.v;
@@ -3905,12 +4023,13 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 			memset(&kr[s0], 0, sizeof(float) * (size_t)(s1 - s0));
 		}
 		/* the slot's voices, a then b */
-		if (xf && s->va >= 0) {
+		if (xf && s->va >= 0 && !(quiet && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
 			voice_seg(e, s->va, s0, s1, g, x, 1, key ? kl : l, key ? kr : r, run, vinc[s->va]);
 		}
-		if (xf) {
+		if (xf && !(quiet && voice_skip(e, s->vb, s1 - s0, run, vinc[s->vb]))) {
 			voice_seg(e, s->vb, s0, s1, g, x, 2, key ? kl : l, key ? kr : r, run, vinc[s->vb]);
-		} else if (s->va >= 0) {
+		} else if (!xf && s->va >= 0 &&
+			   !(quiet && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
 			voice_seg(e, s->va, s0, s1, g, x, 0, key ? kl : l, key ? kr : r, run, vinc[s->va]);
 		}
 		if (key) {

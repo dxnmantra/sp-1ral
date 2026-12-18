@@ -101,8 +101,11 @@ the slot's volume is the fader again). Inside it:
   holding again continues.
 
 The Track row shows each slot's state (dim: old song, bright: new, fast blink: filling), the
-Play row the roll's progress. A transition the card can't afford (the measured read rate,
-8 voices at most) is refused with a double flash of all 8 LEDs and nothing changes. When the
+Play row the roll's progress. A transition the card or the CPU can't afford (the measured
+read rate, 8 voices at most, the CPU cap below) is refused with a double flash of all 8 LEDs
+and nothing changes: mix-in and swap crossfade as many slots as fit (with the default table,
+two at a time from four 1.0x stems), and take all and the roll retry a refused slot on the
+next bar. When the
 slots of one song make up 3 of 4, it leads: the master tempo glides to it over 2 bars. A
 song from the list starts on its cue bar, lined up with the master bar.
 
@@ -122,11 +125,18 @@ The effects: a filter per slot and one for the master (low-pass / high-pass arou
 a scoop that cuts a band, or the mids band alone), tape color (wow and flutter, drive,
 bitcrush, tone; two instances), a spring reverb (on the send bus unless a chain holds it),
 auto-wah, a sidechain duck and the beat repeat. Each has one instance (the filter one per
-slot, color two); what runs at once is
-limited by the CPU budget of the voices playing (8 voices leave the least). An effect that
-does not fit, or is busy on another slot, is refused with the double flash and stays off. If
+slot, color two); what runs at once is limited by the CPU cap. An effect that does not fit,
+or is busy on another slot, is refused with the double flash and stays off. If
 a block ever runs over 90 % of the CPU the newest effect fades out. The tape stop (Function +
 rwd) takes its time and curve from the same knobs (a beat, curve 1.8, by default).
+
+**The CPU cap** (user decision: refuse, never stutter). One model, from the tuning record's
+cost table: the overhead, each voice by state (1.0x, resampling, crossfading; a cut slot's
+voice once it is silent costs next to nothing, it is not rendered), and every engaged effect
+must stay within the budget percent (85 %) of the 1,333 cycles of a frame. A voice start
+(mix-in, swap, take all, the roll), an un-cut, half speed or an effect latch that would go
+over is refused with the double flash, so there is always room for what plays. A cut slot
+keeps its place: its position runs on and it sounds again sample-exact.
 
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
 default: filter > color > granular > space, all off, so the stem plays dry until a macro

@@ -81,16 +81,18 @@ enum { ENG_TGT_MASTER = 4, ENG_TGT_SEND = 5 }; /* targets: slots 0-3, master, se
 enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER, ENG_ACTS };
 #define ENG_KNOBS 9 /* p1-p4, page 2 p5-p8, vol */
 
-/* Admission costs, cycles per 48 kHz frame (the budget is 1,133 at 85 % less the voices):
+/* Admission costs, cycles per 48 kHz frame (1,333 at 64 MHz; the cap is budget_pct of it):
  * measured on the M4 instruction model; re-baseline from the device cycle bench. These are
  * the defaults: the app's tuning record (tune.h) sets eng_cfg.cost, and every admission reads
- * that one table. The overhead and the voice costs are the CPU cap's.
+ * that one table. A voice costs VOICE at 1.0x or RESAMPLE, + XFADE - VOICE while it
+ * crossfades (a queued switch is admitted when it fires), CUT on a cut slot (not rendered once silent).
  */
 enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPRING,
 	      ENG_CY_WAH, ENG_CY_DUCK, ENG_CY_BREP, ENG_CY_LIMIT, ENG_CY_SEND, ENG_CY_BLEND,
 	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
 	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_N };
 extern const uint16_t eng_cycles[ENG_CY_N];
+#define ENG_CPU_FRAME 1333 /* cycles per 48 kHz frame at 64 MHz */
 
 /* A chain record (song header, 48 B; CONTRACTS §12.2) unpacked. */
 struct eng_chain {
@@ -203,6 +205,7 @@ struct eng_voice {
 	bool br;        /* beat repeat: loops the window in eng.brp */
 	float uf;       /* underrun fade gain */
 	float ufd;
+	bool stale;     /* silent (cut): ipos runs on, h is filled again when it sounds */
 };
 
 struct eng_slot {
@@ -448,8 +451,10 @@ bool eng_fx_fire(struct eng *e, int act, int n);
  * structural change through a 20 ms fade of the dirty path. Call between blocks.
  */
 void eng_chain_set(struct eng *e, int n, const uint8_t *rec);
-/* Cycles per frame: what the latched effects cost (+ limiter, send bus), and the budget of
- * the current voice count (1,133 at 85 % less voices and streaming).
+/* Cycles per frame: what the latched effects cost (+ limiter, send bus), and what is left
+ * for them: the cap (budget_pct of 1,333) less the overhead and the voices by state. Every
+ * voice start, un-cut, half speed and latch that would leave fx_cycles > fx_budget is
+ * refused with a nack.
  */
 int eng_fx_cycles(const struct eng *e);
 int eng_fx_budget(const struct eng *e);

@@ -29,9 +29,11 @@
  * post-fader send; a slot without renders straight into the mix as before, so the dry path
  * is bit-identical. Function + a fader plays the slot's flavor macro (the song's macro
  * record, or its role's default). Chance rolls (one seeded xorshift32 per action, rolled on
- * its grid while its effect is engaged) fire spring knocks / crashes and beat repeat
- * retriggers / stutters. ENG_EV_CPU (the app's block timer over 90 %) fades the newest
- * effect out.
+ * its grid while its effect is engaged) fire spring knocks / crashes, beat repeat
+ * retriggers / stutters and granular recaptures / freezes. Track n held + rwd freezes slot n's
+ * granular (or recaptures it once frozen, at the drop; moving the instance there if needed),
+ * + fwd releases it at the drop; slot n's window writer pauses while the slot is cut.
+ * ENG_EV_CPU (the app's block timer over 90 %) fades the newest effect out.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -71,14 +73,18 @@ enum eng_ev_type {
 };
 
 /* Effect instances: the filter one per slot (that slot's chain filter node, which its DJ
- * value drives) + one for the master, tape color a pool of 2, the rest one each. Chain node
+ * value drives) + one for the master, tape color and the whammy shifter pools of 2, the rest
+ * one each. Chain node
  * types (song header chain record): 0 empty, 1 filter, 2 color, 3 granular, 4 space (spring),
  * 5 auto-wah, 6 whammy.
  */
 enum eng_fx_id { ENG_FX_F1, ENG_FX_F2, ENG_FX_F3, ENG_FX_F4, ENG_FX_FM, ENG_FX_COLOR,
-		 ENG_FX_COLOR2, ENG_FX_SPRING, ENG_FX_WAH, ENG_FX_DUCK, ENG_FX_BREP, ENG_FX_N };
+		 ENG_FX_COLOR2, ENG_FX_SPRING, ENG_FX_WAH, ENG_FX_DUCK, ENG_FX_BREP, ENG_FX_SHIFT,
+		 ENG_FX_SHIFT2, ENG_FX_GRAIN, ENG_FX_N };
 enum { ENG_TGT_MASTER = 4, ENG_TGT_SEND = 5 }; /* targets: slots 0-3, master, send bus */
-enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER, ENG_ACTS };
+/* Chance actions; recapture and freeze are granular's (freeze toggles). */
+enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER, ENG_ACT_RECAP,
+		  ENG_ACT_FREEZE, ENG_ACTS };
 #define ENG_KNOBS 9 /* p1-p4, page 2 p5-p8, vol */
 
 /* Admission costs, cycles per 48 kHz frame (1,333 at 64 MHz; the cap is budget_pct of it):
@@ -86,11 +92,14 @@ enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER,
  * the defaults: the app's tuning record (tune.h) sets eng_cfg.cost, and every admission reads
  * that one table. A voice costs VOICE at 1.0x or RESAMPLE, + XFADE - VOICE while it
  * crossfades (a queued switch is admitted when it fires), CUT on a cut slot (not rendered once silent).
+ * A shifter costs SHIFT, + SHIFT2 with its 2nd interval; granular GRAIN, + WARP off Hann, +
+ * GSRC capturing from another source than its own input.
  */
 enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPRING,
 	      ENG_CY_WAH, ENG_CY_DUCK, ENG_CY_BREP, ENG_CY_LIMIT, ENG_CY_SEND, ENG_CY_BLEND,
 	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
-	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_N };
+	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_SHIFT, ENG_CY_SHIFT2, ENG_CY_GRAIN, ENG_CY_WARP,
+	      ENG_CY_GSRC, ENG_CY_N };
 extern const uint16_t eng_cycles[ENG_CY_N];
 #define ENG_CPU_FRAME 1333 /* cycles per 48 kHz frame at 64 MHz */
 
@@ -138,6 +147,7 @@ struct eng_cfg {
 	uint16_t glide_ms;    /* shortest layer-switch glide (30) */
 	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
 	uint16_t cost[ENG_CY_N]; /* cycles per frame (eng_cycles) */
+	bool grain_mono;      /* granular window: 256 ms mono sum (else 128 ms stereo) */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems). */
@@ -218,6 +228,7 @@ struct eng_slot {
 	uint16_t ftouch;      /* last position that counted as a touch */
 	bool cut, pre, setup;
 	bool rev, half, prev, phalf; /* state, and toggles pending for the drop */
+	uint8_t pgr;          /* granular at the drop: 1 recapture, 2 release */
 	uint32_t tdown;
 
 	/* transitions: voice a plays, b comes in; x = crossfade 0 (a) .. 1 (b), equal power */
@@ -351,6 +362,12 @@ struct eng {
 	struct fx_spring spring;
 	struct fx_wah wah;
 	struct fx_duck duck;
+	struct fx_shift shift[2];
+	struct fx_grain grain;
+	uint8_t gcap;      /* granular capture source: 0 its input, 1-4 slot, 5 master */
+	int8_t gmove;      /* the freeze gesture moving granular: the slot it goes to, -1 none */
+	bool grecap;       /* ... and its recapture, due once it is there */
+	bool gwr;          /* the granular window is written this block */
 	struct {
 		int8_t slot, v;  /* the repeating slot and voice, -1 = none */
 		bool stop;       /* released: fades out, then rejoins its timeline */
@@ -441,9 +458,10 @@ bool eng_fx_latch(struct eng *e, int id, int tgt);
  * false = a filter's dearer mode over the budget (nack).
  */
 bool eng_fx_knob(struct eng *e, int id, int p, uint8_t v);
-/* A chance action by hand (the rolls fire them by themselves: page 2 f3 / f4 of the spring and
- * the beat repeat, on their grid): spring knock / crash, beat repeat retrigger / stutter on
- * slot n. false = its effect is not engaged there.
+/* A chance action by hand (the rolls fire them by themselves: page 2 f3 / f4 of the spring,
+ * the beat repeat and granular, on their grid): spring knock / crash, beat repeat retrigger /
+ * stutter on slot n, granular recapture / freeze toggle on target n. false = its effect is not
+ * engaged there.
  */
 bool eng_fx_fire(struct eng *e, int act, int n);
 /* A scene's chain override for slot n (48 B chain record; all zero = the default chain):

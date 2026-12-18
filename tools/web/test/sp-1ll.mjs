@@ -326,8 +326,8 @@ test("f: fields, defaults, pack == sprl_tune.py", () => {
   assert.equal(hexOf(T.pack(T.defaults())), def);
   assert.deepEqual([T.OWNER, T.storeWindow(CAP), T.storeWindow(262144)], [owner, win, 0]);
   assert.equal(win, 7569600);
-  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68]); // every field, in order
-  assert.equal(T.N, 69);
+  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74]); // every field, in order
+  assert.equal(T.N, 75);
 });
 
 test("f: load == sprl_tune.load (ok, clamped, insane, corrupt, short, long, empty)", () => {

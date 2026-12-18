@@ -21,7 +21,7 @@
 #include "engine.h"
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
-enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL };
+enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN };
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
 enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
@@ -61,6 +61,10 @@ enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
 static void br_wrap(struct eng *e, struct eng_voice *v);
 static void br_clear(struct eng *e);
 static void cpu_guard(struct eng *e);
+static void grain_key(struct eng *e, int n, bool fwd);
+static void grain_drop(struct eng *e, int n);
+static void grain_act(struct eng *e, int n);
+static void grain_arrive(struct eng *e);
 
 /* ---- queues (one producer each) ---- */
 
@@ -1886,6 +1890,10 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		}
 		return;
 	}
+	if (a == A_GRAIN) { /* the freeze gesture's recapture, on its grid point */
+		grain_act(e, arg);
+		return;
+	}
 	if (a == A_ROLL) { /* a refused roll step's retry, on its bar */
 		if (e->roll != ROLL_OFF) {
 			roll_step(e, m);
@@ -2033,6 +2041,7 @@ static void drop(struct eng *e, int n)
 	struct eng_slot *s = &e->slot[n];
 	bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
 
+	grain_drop(e, n);
 	s->prev = s->phalf = false;
 	if (rev == s->rev && half == s->half) {
 		return;
@@ -2292,7 +2301,10 @@ static void on_key(struct eng *e, int k, bool dn)
 			roll_begin(e, ROLL_TAKE); /* take all */
 		}
 	} else if (k == ENG_RWD || k == ENG_FWD) {
-		if (dn && e->ctx == C_PLAY) {
+		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
+			grain_key(e, __builtin_ctz(e->keys & TRACKS), k == ENG_FWD); /* freeze / release */
+			update_mutes(e);
+		} else if (dn && e->ctx == C_PLAY) {
 			trigger(e, A_LROLL, k == ENG_FWD ? 1 : -1, e->M); /* loop roll */
 		} else if (dn && e->ctx == C_FN && !(e->keys & ROCKER & ~bit)) {
 			tape_on(e, k == ENG_FWD); /* rwd brake, fwd backspin */
@@ -2474,12 +2486,16 @@ static void leds(struct eng *e)
 	float beat_phase = 0.0f;
 	int beat = 0;
 
+	const struct fx_grain *gr = &e->grain;
+	int gn = e->fx[ENG_FX_GRAIN].tgt; /* the slot granular is on (frozen / filling there) */
+
 	/* Track row: slot levels (default for every context) */
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		const struct eng_slot *s = &e->slot[n];
 		float b = s->vol.v * s->mute.tgt;
 
-		if (s->rev || s->half || (s->vb >= 0 && !e->voice[s->vb].hold) || s->mac.v > MAC_BOTTOM) {
+		if (s->rev || s->half || (s->vb >= 0 && !e->voice[s->vb].hold) || s->mac.v > MAC_BOTTOM ||
+		    (gn == n && (gr->frozen || gr->fill))) {
 			uint32_t p = t % 500; /* not clean (or a parked mix): breathes at 1 Hz */
 
 			b *= 0.3f + 0.7f * (float)(p < 250 ? p : 500 - p) / 250.0f;
@@ -2533,6 +2549,8 @@ static void leds(struct eng *e)
 		L[n] = 0;
 		L[4] = (s->rev ^ s->prev) ? 1023 : 0;
 		L[5] = (s->half ^ s->phalf) ? 1023 : 0;
+		L[6] = gn == n && gr->frozen ? 1023 : 0;
+		L[7] = gn == n && gr->fill && t % 32 < 16 ? 1023 : 0; /* filling: fast blink */
 	} else if (e->ctx == C_MIX) {
 		int done = 0, j, k;
 
@@ -2640,6 +2658,7 @@ enum { NT_EMPTY, NT_FILTER, NT_COLOR, NT_GRAIN, NT_SPACE, NT_WAH, NT_WHAMMY };
 enum { MT_NODE, MT_SLOT, MT_BREP };      /* macro target kinds */
 enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
+#define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 #define FADE     10                      /* dirty-path fade: blocks each way (20 ms) */
 
 #define FILT_DEF  {128, 0, 0, 128, 0, 133, 0, 0, 255} /* lp / hp, off, Q 0.707, LFO 1 bar */
@@ -2650,7 +2669,8 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_SPRING] = 195, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 20,
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
 	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 58, [ENG_CY_RESAMPLE] = 143,
-	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10,
+	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
+	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -2660,6 +2680,9 @@ static const uint8_t fx_def[ENG_FX_N][ENG_KNOBS] = {
 	{128, 128, 128, 0, 0, 0, 0, 0, 255},   /* auto-wah: follower, 50 ms release */
 	{128, 77, 0, 0, 0, 0, 0, 0, 255},      /* duck: depth 1/2, ~130 ms, key slot 1 */
 	{191, 0, 0, 0, 0, 0, 0, 0, 255},       /* beat repeat: 1/4 beat, until released */
+	{191, 64, 0, 0, 0, 0, 0, 0, 255},      /* whammy: +12 st, 250 ms glide, shifted only */
+	{191, 64, 0, 0, 0, 0, 0, 0, 255},
+	{192, 128, 128, 32, 128, 170, 0, 0, 255}, /* granular: speed 1, 20 ms, Hann, stretch 1, 4 */
 };
 
 /* Role default macros, in the song header's macro record format: drums dark -> broken,
@@ -2682,6 +2705,8 @@ static int inst_type(int id)
 	       : id <= ENG_FX_COLOR2 ? NT_COLOR
 	       : id == ENG_FX_SPRING ? NT_SPACE
 	       : id == ENG_FX_WAH ? NT_WAH
+	       : id == ENG_FX_GRAIN ? NT_GRAIN
+	       : id >= ENG_FX_SHIFT ? NT_WHAMMY
 				  : NT_EMPTY;
 }
 
@@ -2696,8 +2721,8 @@ static int inst_node(const struct eng *e, int n, int id)
 	return -1;
 }
 
-/* Node k's instance on slot n: the one it holds, else the one it would take (a free color
- * of the pool first); -1 = none (empty, or granular / whammy: a later phase).
+/* Node k's instance on slot n: the one it holds, else the one it would take (a free one of a
+ * pool first: color, whammy); -1 = none (empty).
  */
 static int node_inst(const struct eng *e, int n, int k)
 {
@@ -2707,18 +2732,20 @@ static int node_inst(const struct eng *e, int n, int k)
 	if (s->ninst[k] >= 0 && e->fx[s->ninst[k]].tgt == n) {
 		return s->ninst[k];
 	}
-	if (t == NT_COLOR) { /* one already on this slot and free of a node, else a free one */
-		for (int id = ENG_FX_COLOR; id <= ENG_FX_COLOR2; id++) {
+	if (t == NT_COLOR || t == NT_WHAMMY) { /* one on this slot free of a node, else a free one */
+		int a = t == NT_COLOR ? ENG_FX_COLOR : ENG_FX_SHIFT;
+
+		for (int id = a; id <= a + 1; id++) {
 			if (e->fx[id].tgt == n && inst_node(e, n, id) < 0) {
 				return id;
 			}
 		}
-		return e->fx[ENG_FX_COLOR].tgt < 0 || e->fx[ENG_FX_COLOR2].tgt >= 0 ? ENG_FX_COLOR
-										 : ENG_FX_COLOR2;
+		return e->fx[a].tgt < 0 || e->fx[a + 1].tgt >= 0 ? a : a + 1;
 	}
 	return t == NT_FILTER ? ENG_FX_F1 + n
 	       : t == NT_SPACE ? ENG_FX_SPRING
 	       : t == NT_WAH   ? ENG_FX_WAH
+	       : t == NT_GRAIN ? ENG_FX_GRAIN
 				  : -1;
 }
 
@@ -2729,6 +2756,13 @@ static int fx_cost(const struct eng *e, int id, const float *k)
 
 		return e->cfg.cost[m == FX_SCOOP ? ENG_CY_SCOOP : m == FX_MIDS ? ENG_CY_MIDS
 									  : ENG_CY_FILTER];
+	}
+	if (id == ENG_FX_SHIFT || id == ENG_FX_SHIFT2) {
+		return e->cfg.cost[ENG_CY_SHIFT] + (fx_shift_iv2(k[2]) ? e->cfg.cost[ENG_CY_SHIFT2] : 0);
+	}
+	if (id == ENG_FX_GRAIN) {
+		return e->cfg.cost[ENG_CY_GRAIN] + (fx_grain_hann(k[4]) ? 0 : e->cfg.cost[ENG_CY_WARP]) +
+		       (e->gcap ? e->cfg.cost[ENG_CY_GSRC] : 0);
 	}
 	return e->cfg.cost[id <= ENG_FX_COLOR2 ? ENG_CY_COLOR
 			  : id == ENG_FX_SPRING ? ENG_CY_SPRING
@@ -2853,6 +2887,11 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	}
 	int extra = tgt == ENG_TGT_SEND && !bus_on(e) ? e->cfg.cost[ENG_CY_SEND] : 0;
 
+	if (id == ENG_FX_GRAIN) { /* the node's capture source (chain record byte 44) */
+		uint8_t c = node >= 0 ? e->slot[tgt].ch[44] : 0;
+
+		e->gcap = c <= 5 ? c : 0;
+	}
 	if (eng_fx_cycles(e) + fx_cost(e, id, k) + extra > eng_fx_budget(e)) {
 		return false;
 	}
@@ -2886,6 +2925,13 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	case ENG_FX_BREP:
 		e->brp.lp[0] = e->brp.lp[1] = 0.0f;
 		break;
+	case ENG_FX_SHIFT:
+	case ENG_FX_SHIFT2:
+		fx_shift_init(&e->shift[id - ENG_FX_SHIFT]);
+		break;
+	case ENG_FX_GRAIN:
+		fx_grain_reset(&e->grain, e->cfg.grain_mono);
+		break;
 	default:
 		fx_filter_init(&e->filt[id]);
 		break;
@@ -2910,16 +2956,18 @@ bool eng_fx_latch(struct eng *e, int id, int tgt)
 	return true;
 }
 
-/* A knob write; an engaged filter switching to a dearer mode is admitted like a latch. */
+/* A knob write; one that makes an engaged effect dearer (a filter mode, a 2nd interval, warp
+ * off Hann) is admitted like a latch.
+ */
 static bool knob_set(struct eng *e, int id, int p, float v)
 {
 	struct eng_inst *x = &e->fx[id];
 
-	if (id <= ENG_FX_FM && p == 4 && x->tgt >= 0) {
+	if (x->tgt >= 0) {
 		float k[ENG_KNOBS];
 
 		memcpy(k, x->k, sizeof(k));
-		k[4] = v;
+		k[p] = v;
 		int more = fx_cost(e, id, k) - fx_cost(e, id, x->k);
 
 		if (more > 0 && eng_fx_cycles(e) + more > eng_fx_budget(e)) {
@@ -2946,7 +2994,22 @@ bool eng_fx_knob(struct eng *e, int id, int p, uint8_t v)
 bool eng_fx_fire(struct eng *e, int act, int n)
 {
 	const struct eng_inst *sp = &e->fx[ENG_FX_SPRING], *br = &e->fx[ENG_FX_BREP];
+	const struct eng_inst *gr = &e->fx[ENG_FX_GRAIN];
 
+	if (act == ENG_ACT_RECAP || act == ENG_ACT_FREEZE) {
+		struct fx_grain *g = &e->grain;
+
+		if (gr->tgt != n || !gr->on) {
+			return false;
+		}
+		if (act == ENG_ACT_RECAP) {
+			fx_grain_recap(g);
+		} else { /* a toggle: frozen (or filling) -> live */
+			g->frozen = !(g->frozen || g->fill);
+			g->fill = 0;
+		}
+		return true;
+	}
 	if (act == ENG_ACT_KNOCK || act == ENG_ACT_CRASH) {
 		if (sp->tgt < 0 || !sp->on) {
 			return false;
@@ -2969,6 +3032,118 @@ bool eng_fx_fire(struct eng *e, int act, int n)
 			act == ENG_ACT_STUTTER);
 }
 
+/* ---- freeze / recapture: Track n held + rwd / fwd ---- */
+
+enum { PG_RECAP = 1, PG_REL };
+
+/* The capture source granular would take on slot n: its node's (chain byte 44), else 0. */
+static uint8_t grain_cap(const struct eng *e, int n)
+{
+	if (e->fx[ENG_FX_GRAIN].tgt == n) {
+		return e->gcap;
+	}
+	for (int k = 0; k < 4; k++) {
+		if (e->slot[n].ntype[k] == NT_GRAIN) {
+			return e->slot[n].ch[44] <= 5 ? e->slot[n].ch[44] : 0;
+		}
+	}
+	return 0;
+}
+
+/* rwd: live on slot n = freeze now (the writer paused at the Track press, so the window is the
+ * one that ended there); frozen = recapture at the drop; elsewhere or bypassed = move here
+ * (20 ms out, then a latch: admission) and recapture at the drop. A master capture starts at the
+ * grid point after the press (the master is not cut). fwd: release at the drop.
+ */
+static void grain_key(struct eng *e, int n, bool fwd)
+{
+	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
+	struct eng_slot *s = &e->slot[n];
+
+	s->setup = true;
+	s->pgr = fwd ? PG_REL : PG_RECAP;
+	if (fwd) {
+		return;
+	}
+	if (x->tgt == n && x->on) {
+		if (!e->grain.frozen && !e->grain.fill) {
+			e->grain.frozen = true;
+			s->pgr = 0;
+		}
+	} else if (x->tgt >= 0) {
+		x->on = false;
+		e->gmove = (int8_t)n;
+		e->grecap = false;
+	} else if (latch(e, ENG_FX_GRAIN, n, BY_FREEZE, -1)) {
+		e->grain.frozen = true; /* empty until the recapture */
+	} else {
+		nack(e);
+		s->pgr = 0;
+	}
+	if (s->pgr == PG_RECAP && grain_cap(e, n) == 5) { /* the master: from the press */
+		s->pgr = 0;
+		if (e->playing) {
+			trigger(e, A_GRAIN, (int8_t)n, e->M);
+		} else {
+			grain_act(e, n);
+		}
+	}
+}
+
+/* At the drop: a recapture from the first grid point after it, or the release (a granular the
+ * freeze engaged bypasses).
+ */
+static void grain_drop(struct eng *e, int n)
+{
+	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
+	uint8_t p = e->slot[n].pgr;
+
+	e->slot[n].pgr = 0;
+	if (p == PG_RECAP) {
+		if (e->playing) {
+			trigger(e, A_GRAIN, (int8_t)n, e->M);
+		} else {
+			grain_act(e, n);
+		}
+	} else if (p == PG_REL) {
+		unqueue(e, A_GRAIN, n);
+		if (e->gmove == n) {
+			e->gmove = -1; /* the move had not landed: it stays out */
+		} else if (x->tgt == n && x->by == BY_FREEZE) {
+			x->on = false;
+		} else if (x->tgt == n) {
+			e->grain.frozen = false;
+			e->grain.fill = 0;
+		}
+	}
+}
+
+static void grain_act(struct eng *e, int n)
+{
+	const struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
+
+	if (x->tgt == n && x->on) {
+		fx_grain_recap(&e->grain);
+	} else if (e->gmove == n) {
+		e->grecap = true; /* once it is there */
+	}
+}
+
+static void grain_arrive(struct eng *e)
+{
+	int n = e->gmove;
+
+	e->gmove = -1;
+	if (!latch(e, ENG_FX_GRAIN, n, BY_FREEZE, -1)) {
+		nack(e);
+	} else if (e->grecap) {
+		fx_grain_recap(&e->grain);
+	} else {
+		e->grain.frozen = true;
+	}
+	e->grecap = false;
+}
+
 /* Chance: each action's own RNG rolls once per grid step while its effect is engaged (at 0 %
  * too, so the stream never depends on the param); under the chance (page 2 f3 / f4) it fires.
  * Grid: the chain node's that holds the effect, else 1/16 beat.
@@ -2976,7 +3151,7 @@ bool eng_fx_fire(struct eng *e, int act, int n)
 static void chance(struct eng *e)
 {
 	static const uint8_t inst[ENG_ACTS] = {ENG_FX_SPRING, ENG_FX_SPRING, ENG_FX_BREP,
-					       ENG_FX_BREP};
+					       ENG_FX_BREP, ENG_FX_GRAIN, ENG_FX_GRAIN};
 	uint64_t beat = beat_or_nominal(e);
 	int64_t org = e->beat_q ? bar_org(e) : 0;
 	int64_t x0 = (int64_t)((uint64_t)e->M << 32) - org, x1 = x0 + ((int64_t)ENG_BLOCK << 32);
@@ -3463,6 +3638,26 @@ static void fx_set(struct eng *e, int id)
 		e->duck.key = k[2];
 		e->duck.mode = k[3];
 		fx_duck_set(&e->duck, eg);
+	} else if (id == ENG_FX_SHIFT || id == ENG_FX_SHIFT2) {
+		struct fx_shift *s = &e->shift[id - ENG_FX_SHIFT];
+
+		s->bend = k[0];
+		s->glide = k[1];
+		s->iv2 = k[2];
+		s->mix = k[3];
+		fx_shift_set(s, eg);
+	} else if (id == ENG_FX_GRAIN) {
+		struct fx_grain *g = &e->grain;
+
+		g->speed = k[0];
+		g->pitch = k[1];
+		g->size = k[2];
+		g->spray = k[3];
+		g->warp = k[4];
+		g->stretch = k[5];
+		g->dens = k[8];
+		g->vs = x->tgt < ENG_SLOTS && e->slot[x->tgt].half ? 0.5f : 1.0f;
+		fx_grain_set(g, eg);
 	} else { /* beat repeat: its low-pass closes an octave per repeat at full */
 		float fc = 20000.0f * fx_exp2(-(float)e->brp.n * k[3]);
 
@@ -3491,6 +3686,13 @@ static void fx_run(struct eng *e, int id, float *l, float *r)
 
 		fx_duck_run(&e->duck, e->duck.mode < 0.5f ? e->key : NULL, clock_phase(e, e->M, beat),
 			    clock_phase(e, e->M + ENG_BLOCK, beat), l, r, ENG_BLOCK);
+	} else if (id == ENG_FX_SHIFT || id == ENG_FX_SHIFT2) {
+		fx_shift_run(&e->shift[id - ENG_FX_SHIFT], l, r, ENG_BLOCK);
+	} else if (id == ENG_FX_GRAIN) {
+		if (e->gwr && !e->gcap) { /* its own input, at the node */
+			fx_grain_write(&e->grain, l, r, ENG_BLOCK);
+		}
+		fx_grain_run(&e->grain, l, r, ENG_BLOCK);
 	} else {
 		float a = e->brp.lpc, w = 0.1f * (float)x->egn;
 
@@ -3572,6 +3774,9 @@ static void fx_control(struct eng *e)
 		if (!x->on && !x->egn) { /* faded out: bypassed */
 			x->tgt = x->by = -1;
 			x->kleft = 0;
+			if (id == ENG_FX_GRAIN && e->gmove >= 0) {
+				grain_arrive(e); /* the freeze gesture's move: in on its new slot */
+			}
 			continue;
 		}
 		x->egn = x->on ? (uint8_t)(x->egn < 10 ? x->egn + 1 : 10) : (uint8_t)(x->egn - 1);
@@ -3593,6 +3798,9 @@ static void fx_control(struct eng *e)
 			e->fxs |= (uint8_t)(1u << n);
 		}
 	}
+	if (e->fx[ENG_FX_GRAIN].tgt >= 0 && e->gcap >= 1 && e->gcap <= 4) {
+		e->fxs |= (uint8_t)(1u << (e->gcap - 1)); /* the source slot apart: its signal is read */
+	}
 	if (e->fx[ENG_FX_DUCK].tgt >= 0 && e->duck.mode < 0.5f) {
 		int z = (int)(e->duck.key * 4.0f);
 
@@ -3608,8 +3816,19 @@ static void fx_control(struct eng *e)
 static void fx_post(struct eng *e, float *L, float *R)
 {
 	static const uint8_t fixed[] = {ENG_FX_DUCK, ENG_FX_FM, ENG_FX_WAH, ENG_FX_COLOR,
-					ENG_FX_COLOR2, ENG_FX_SPRING};
+					ENG_FX_COLOR2, ENG_FX_SHIFT, ENG_FX_SHIFT2, ENG_FX_GRAIN,
+					ENG_FX_SPRING};
+	int gt = e->fx[ENG_FX_GRAIN].tgt;
+	int src = e->gcap == 5 ? -1 : e->gcap ? e->gcap - 1 : gt < ENG_SLOTS ? gt : -1;
 
+	/* the window is written (live, or a fill started by an action this block) unless its source
+	 * slot is cut: writing silence is never useful
+	 */
+	e->gwr = gt >= 0 && (!e->grain.frozen || e->grain.fill) &&
+		 (src < 0 || e->slot[src].mute.tgt > 0.0f);
+	if (e->gwr && e->gcap >= 1 && e->gcap <= 4) { /* a slot's signal, before any chain runs */
+		fx_grain_write(&e->grain, e->sl[e->gcap - 1][0], e->sl[e->gcap - 1][1], ENG_BLOCK);
+	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
 		float *l = e->sl[n][0], *r = e->sl[n][1];
@@ -3682,6 +3901,9 @@ static void fx_post(struct eng *e, float *L, float *R)
 			L[i] += e->sb[0][i];
 			R[i] += e->sb[1][i];
 		}
+	}
+	if (e->gwr && e->gcap == 5) { /* the master sum before the master chain: read from next block */
+		fx_grain_write(&e->grain, L, R, ENG_BLOCK);
 	}
 	for (size_t k = 0; k < sizeof(fixed); k++) {
 		if (e->fx[fixed[k]].tgt == ENG_TGT_MASTER) {
@@ -4219,6 +4441,8 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 	}
 	e->brp.slot = e->brp.v = -1;
 	e->dkey = -1;
+	e->gmove = -1;
+	fx_grain_init(&e->grain, c->seed ^ 0x27D4EB2Fu); /* its tables, once */
 	for (int a = 0; a < ENG_ACTS; a++) { /* consumer ids 1-4 */
 		e->rng[a] = c->seed ^ 0x9E3779B9u * (uint32_t)(a + 1);
 	}

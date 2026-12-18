@@ -137,7 +137,9 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 		{SP1LL_T_CY_WAH, ENG_CY_WAH},           {SP1LL_T_CY_DUCK, ENG_CY_DUCK},
 		{SP1LL_T_CY_BREP, ENG_CY_BREP},         {SP1LL_T_CY_SEND, ENG_CY_SEND},
 		{SP1LL_T_CY_BLEND, ENG_CY_BLEND},       {SP1LL_T_CY_LR2, ENG_CY_LR2},
-		{SP1LL_T_CY_LR4, ENG_CY_LR4},
+		{SP1LL_T_CY_LR4, ENG_CY_LR4},           {SP1LL_T_CY_SHIFT, ENG_CY_SHIFT},
+		{SP1LL_T_CY_SHIFT2, ENG_CY_SHIFT2},     {SP1LL_T_CY_GRAIN, ENG_CY_GRAIN},
+		{SP1LL_T_CY_WARP, ENG_CY_WARP},         {SP1LL_T_CY_GSRC, ENG_CY_GSRC},
 	};
 
 	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
@@ -147,6 +149,7 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 	c->late_ms = (uint8_t)t->v[SP1LL_T_LATE_MS];
 	c->glide_ms = t->v[SP1LL_T_GLIDE_MS];
 	c->capacity = t->v[SP1LL_T_READ_SEED];
+	c->grain_mono = t->v[SP1LL_T_GRAIN_MONO] != 0;
 }
 
 void sp1ll_ladder_track(struct sp1ll_ladder *l, const struct sp1ll_tune *t)

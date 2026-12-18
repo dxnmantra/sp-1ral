@@ -104,6 +104,12 @@ FIELDS = (
     ("led_6", 5, 0, 7, "Play 2 LED output"),
     ("led_7", 6, 0, 7, "Play 3 LED output"),
     ("led_8", 7, 0, 7, "Play 4 (bottom) LED output"),
+    ("cy_shift", 245, 0, 1333, "cycles/frame: whammy, one interval"),
+    ("cy_shift2", 165, 0, 1333, "cycles/frame: whammy, a 2nd interval"),
+    ("cy_grain", 240, 0, 1333, "cycles/frame: granular, 4 grains"),
+    ("cy_warp", 10, 0, 1333, "cycles/frame: granular warp off hann"),
+    ("cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source"),
+    ("grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)"),
 )
 N = len(FIELDS)
 I = {f[0]: i for i, f in enumerate(FIELDS)}

@@ -35,12 +35,16 @@ export const FIELDS = [
   ["led_1", 0, 0, 7, "Track 1 LED output"], ["led_2", 1, 0, 7, "Track 2 LED output"], ["led_3", 2, 0, 7, "Track 3 LED output"],
   ["led_4", 3, 0, 7, "Track 4 LED output"], ["led_5", 4, 0, 7, "Play 1 (top) LED output"], ["led_6", 5, 0, 7, "Play 2 LED output"],
   ["led_7", 6, 0, 7, "Play 3 LED output"], ["led_8", 7, 0, 7, "Play 4 (bottom) LED output"],
+  ["cy_shift", 245, 0, 1333, "cycles/frame: whammy, one interval"], ["cy_shift2", 165, 0, 1333, "cycles/frame: whammy, a 2nd interval"],
+  ["cy_grain", 240, 0, 1333, "cycles/frame: granular, 4 grains"], ["cy_warp", 10, 0, 1333, "cycles/frame: granular warp off hann"], ["cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source"],
+  ["grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)"],
 ];
 export const N = FIELDS.length;
 export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
 // the page's sections: [title, first field, last field]
 export const GROUPS = [["ladders", "track_mv_1", "pair_mv"], ["faders, scan", "fader_full", "sag_r_rwd"],
-  ["cpu", "budget_pct", "cy_lr4"], ["emmc", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"]];
+  ["cpu", "budget_pct", "cy_lr4"], ["emmc", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"],
+  ["whammy, granular", "cy_shift", "grain_mono"]];
 export const OK = 0, CLAMPED = 1, BAD = 2, NONE = 3; // tune.h SP1LL_TUNE_*
 export const STATUS = ["ok", "clamped", "bad", "none"];
 const GAP = 20, PAIR_GAP = 80; // tune.c: mV between levels, pair to keys

@@ -115,7 +115,13 @@
 	X(LED_5, "led_5", 4, 0, 7, "Play 1 (top) LED output")                              \
 	X(LED_6, "led_6", 5, 0, 7, "Play 2 LED output")                                    \
 	X(LED_7, "led_7", 6, 0, 7, "Play 3 LED output")                                    \
-	X(LED_8, "led_8", 7, 0, 7, "Play 4 (bottom) LED output")
+	X(LED_8, "led_8", 7, 0, 7, "Play 4 (bottom) LED output")                                     \
+	X(CY_SHIFT, "cy_shift", 245, 0, 1333, "cycles/frame: whammy, one interval")                  \
+	X(CY_SHIFT2, "cy_shift2", 165, 0, 1333, "cycles/frame: whammy, a 2nd interval")              \
+	X(CY_GRAIN, "cy_grain", 240, 0, 1333, "cycles/frame: granular, 4 grains")                    \
+	X(CY_WARP, "cy_warp", 10, 0, 1333, "cycles/frame: granular warp off hann")                   \
+	X(CY_GSRC, "cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source")              \
+	X(GRAIN_MONO, "grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)")
 
 #define SP1LL_TUNE_ID(id, name, def, lo, hi, units) SP1LL_T_##id,
 enum sp1ll_tune_id { SP1LL_TUNE_FIELDS(SP1LL_TUNE_ID) SP1LL_TUNE_N };

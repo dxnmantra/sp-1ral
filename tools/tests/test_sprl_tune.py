@@ -125,7 +125,7 @@ class CParity(unittest.TestCase):
             v = [rng.randint(max(0, lo - 50), hi + 50) for _, _, lo, hi, _ in st.FIELDS]
             if rng.random() < 0.7:   # mostly sane ladders, so OK/CLAMPED show up too
                 v[:27] = st.defaults()[:27]
-                v[st.I["led_1"]:] = rng.sample(range(8), 8)
+                v[st.I["led_1"]:st.I["led_8"] + 1] = rng.sample(range(8), 8)
             seen.add(self.same(st.pack(v)))
         self.assertTrue({st.CLAMPED, st.BAD} <= seen)
 

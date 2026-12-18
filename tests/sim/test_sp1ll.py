@@ -7,7 +7,8 @@ ladder key, Function power-off and the vol pair restart (stand-in pair level). A
 ends sample-exact on the cued song; loop presses at uneven times land on the 1/16 grid. Flavor
 macros (Function + fader): the drums default darkens and returns to the dry mix sample-exact;
 the vocals default's spring tail outlives the release, then the slot is dry again. A custom
-chain (split, crossover, chance) is heard and renders bit-identically twice."""
+chain (split, crossover, chance) is heard and renders bit-identically twice. A granular freeze
+(Track 1 held + rwd) keeps the window that ended at the Track press, sample-exact."""
 import os
 import shutil
 import struct
@@ -305,6 +306,53 @@ class Sp1llChainTest(unittest.TestCase):
         self.assertGreater(rms(a, 1500 * 48, 4500 * 48), 100)
         self.assertTrue(all(abs(x) < 32767 for x in wet))
 
+
+class Sp1llFreezeTest(unittest.TestCase):
+    """The drums stem's chain is granular alone, on at start (fully wet: the slot sounds only
+    the cloud of its own signal). Track 1 held at 3 s cuts the slot, which pauses the window's
+    writer; rwd at 3.3 s freezes it; Track 1 held to 6.9 s, so up to there the stem is never
+    heard after the press, only the cloud."""
+    CHAIN = dict(nodes=[dict(type="granular", on=True, params=[192, 128, 128, 32, 128, 170, 0, 0, 255]),
+                        dict(type="empty"), dict(type="empty"), dict(type="empty")])
+
+    def render(self, drums, press=True):
+        st = stems()
+        st[0] = drums
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, sprl_song.pack(st, bpm=120, chains=[self.CHAIN]))
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        if press:
+            script += [key(3000, "track_1", True), key(3300, "rwd", True),
+                       key(3400, "rwd", False), key(6900, "track_1", False)]
+        script += Sp1llTest.stop_and_exit(self, 8000)
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script)
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        return wav(d)[:2 * 6800 * 48]  # while Track 1 is held
+
+    def test_freeze_window(self):
+        """The press block P: the first output frame that differs from the same run without
+        the press (the cut's ramp). A drums stem changed from song frame P on renders the
+        same, to the last sample: the window never saw it. One changed 20 ms before P (inside
+        the window; the grains keep clear of its newest ~20 ms) still differs in the frozen
+        cloud 1 s after the press."""
+        base = stems()[0]
+        a, ref = self.render(base), self.render(base, press=False)
+        k = next(i for i, x in enumerate(a) if x) // 2
+        s0 = k - k % BLOCK
+        f = next(i for i, (x, y) in enumerate(zip(a, ref)) if x != y) // 2
+        p = f - f % BLOCK - s0  # song frame of the press block's first frame
+        self.assertTrue(abs(p - 2000 * 48) < 9000, p)
+        after = base[:2 * p] + [1500 - x for x in base[2 * p:]]
+        inside = list(base)
+        inside[2 * (p - 1960):2 * (p - 960)] = [-x for x in base[2 * (p - 1960):2 * (p - 960)]]
+        def diff(x):  # first differing frame, or None
+            return next((i // 2 for i, (u, v) in enumerate(zip(x, a)) if u != v), None)
+        self.assertIsNone(diff(self.render(after)), (f, p))
+        b = self.render(inside)
+        self.assertNotEqual(b[2 * (f + 48000):], a[2 * (f + 48000):], (f, p))
 
 
 class Sp1llSetTest(unittest.TestCase):

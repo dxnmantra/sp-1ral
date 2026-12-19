@@ -105,6 +105,12 @@
     <h2>5 · upload</h2>
     <div class="row"><label for="title">title</label><input id="title" type="text" maxlength="28">
       <label for="artist">artist</label><input id="artist" type="text" maxlength="16"></div>
+    <div class="row"><label for="lofi">lo-fi</label><select id="lofi">
+      <option value="0">off (48 kHz)</option><option value="1">24 kHz</option><option value="2">12 kHz</option></select>
+      <label for="bits">bits</label><select id="bits"><option value="16">16</option><option value="12">12</option><option value="8">8</option></select>
+      <label for="hiss">tape bed</label><input id="hiss" type="number" min="0" max="255" step="1" value="0">
+      <span class="muted">brown noise under the other stem, 0 = off</span></div>
+    <p class="status" id="heavy" hidden></p>
     <div id="first" hidden>
       <p class="banner lasting" role="note"><strong>the first upload overwrites the stock album area for good.</strong>
         the stock album will not play again.</p>

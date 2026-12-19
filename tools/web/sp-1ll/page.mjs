@@ -256,7 +256,8 @@ function packOptions() {
       key_conf: keyHand ? 255 : st.det?.key_conf || 0, tflags,
       roles: mix ? [0] : order.map((s) => s.role), names: mix ? ["mix"] : order.map((s) => G.ROLES[s.role]),
       trims: order.map((s) => Math.round(s.trim * 4)), chord, chains: order.map((s) => s.chain),
-      notes: noteTracks(order, bpm, downbeat, tflags), notes_cents: noteCents(order) },
+      notes: noteTracks(order, bpm, downbeat, tflags), notes_cents: noteCents(order),
+      lofi: +$("lofi").value, bits: +$("bits").value, hiss: Math.max(0, Math.min(255, Math.round(+$("hiss").value) || 0)) },
   };
 }
 
@@ -399,6 +400,7 @@ function showChains() {
   }));
   const w = C.conflicts(st.stems.map((s) => s.chain));
   say("chain-warn", w.join(" "), !!w.length);
+  heavyShow();
 }
 
 function chainEditor(s) {
@@ -1144,6 +1146,7 @@ function update() {
   $("connect").disabled = st.busy || !!st.link;
   const ready = st.stems.length && !stemError() && st.lib && !st.busy && (!first || $("first-ok").checked);
   $("upload").disabled = !ready;
+  heavyShow();
   $("set-upload").disabled = !st.lib || st.busy || (first && !$("first-ok").checked);
   $("item-add").disabled = !songs().length;
   $("jam-add").disabled = !st.jams?.jams.length;
@@ -1156,6 +1159,15 @@ function update() {
   for (const id of ["db-beat-", "db-beat+", "db-ms-", "db-ms+", "bpb"]) $(id).disabled = !st.stems.length || !st.match || !st.bpm;
   if (!st.busy && !$("up-status").classList.contains("error") && !/^uploaded/.test($("up-status").textContent))
     say("up-status", ready ? "ready." : !st.lib ? "connect the installer first." : !st.stems.length ? "load stems first." : first && !$("first-ok").checked ? "acknowledge the warning above first." : "fix the stems first.");
+}
+
+// ---- heavy song (chains.mjs songCost: the device's cost table at the song's start) ---------------
+function heavyShow() {
+  const pre = st.project > 0 && st.match && st.bpm > 0 && st.stretch === "original" && Math.abs(st.project - st.bpm) > 0.005;
+  const order = $("mix").checked ? st.stems.slice(0, 1) : st.stems;
+  const w = order.length ? C.heavyLine(C.songCost(order.map((s) => s.chain), costTable(), { resample: pre, lofi: +$("lofi").value }), costTable()) : "";
+  say("heavy", w, !!w);
+  $("heavy").hidden = !w;
 }
 
 // ---- wiring ------------------------------------------------------------------------------------
@@ -1204,6 +1216,7 @@ $("nt-run").onclick = () => { for (const s of st.stems) s.an = null; runNotes();
 $("preset-export").onclick = presetExport;
 $("preset-import").onchange = (e) => { if (e.target.files[0]) presetImport(e.target.files[0]); e.target.value = ""; };
 $("first-ok").onchange = update;
+$("lofi").onchange = $("hiss").onchange = update;
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
 $("refresh").onclick = () => task("lib-status", "library read", refresh);

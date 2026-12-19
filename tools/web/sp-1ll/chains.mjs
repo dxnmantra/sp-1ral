@@ -65,8 +65,8 @@ const BLK_PER_S_Q16 = 95 * 65536 + 3277; // engine.c: 48000 / 505 blocks a secon
 
 /** The eMMC reads' CPU of n voices at 1.0x, cycles a frame (engine.c read_cost: rd_req_us a request, at most
  *  one per 2 ms block, + rd_blk_us a block). */
-export function readCost(n, cy) {
-  const b = n * BLK_PER_S_Q16, rq = Math.min(b, 500 * 65536);
+export function readCost(n, cy, sh = 0) {
+  const b = n * BLK_PER_S_Q16 / 2 ** sh, rq = Math.min(b / 4, 500 * 65536); // a request per 4 blocks (READ_BATCH)
   return Math.floor(Math.floor((rq * cy.rd_req_us + b * cy.rd_blk_us) * 1333 / 1e6) / 65536);
 }
 
@@ -79,6 +79,23 @@ export function cost(r, v = T.defaults()) {
   const budget = Math.floor(1333 * cy.budget_pct / 100) - cy.cy_overhead;
   const room = (n) => budget - n * cy.cy_voice - readCost(n, cy);
   return { cycles, room4: room(4), room8: room(8) };
+}
+/** A song at its start on the device (engine.c eng_fx_cycles): { model, budget, room } cycles a frame, the
+ *  overhead, its stems' voices (resampling when the device plays it off its tempo) and reads (lo-fi:
+ *  2^lofi fewer) and the chain nodes on at the start. */
+export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0 } = {}) {
+  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length;
+  let model = cy.cy_overhead + n * (resample ? cy.cy_resample : cy.cy_voice) + readCost(n, cy, lofi);
+  for (const r of recs) if (r && !isDefault(r)) model += fromRecord(r).nodes.filter((x) => x.on).reduce((a, x) => a + nodeCost(x, cy), 0);
+  const budget = Math.floor(1333 * cy.budget_pct / 100);
+  return { model, budget, room: budget - model };
+}
+/** The heavy-song warning (lowercase), or "" when beat repeat (the costliest effect) still fits. */
+export function heavyLine(k, v = T.defaults()) {
+  const brep = v[T.I.cy_brep];
+  if (k.room >= brep) return "";
+  return k.room < 0 ? `heavy song: ${k.model} of ${k.budget} cycles a frame at the start. the device will refuse effects and macros and fade chords; try lo-fi, fewer stems or fewer chain nodes on.`
+    : `heavy song: ${k.model} of ${k.budget} cycles a frame at the start, ${k.room} left: beat repeat (${brep}) and big macros will be refused. lo-fi or fewer chain nodes on frees room.`;
 }
 export function costLine(r, v) {
   const k = cost(r, v);

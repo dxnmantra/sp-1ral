@@ -151,7 +151,7 @@ export function parseChainRecord(r) {
 export function songHeader(h) {
   const b = new Uint8Array(BLOCK), d = dv(b);
   b.set(enc.encode(SONG_MAGIC), 0);
-  d.setUint16(8, 1, true); d.setUint16(10, 0, true); d.setUint32(12, RATE, true);
+  d.setUint16(8, 1, true); d.setUint16(10, 0, true); d.setUint32(12, RATE >> (h.lofi || 0), true);
   d.setUint32(16, h.frames, true); d.setUint32(20, q16(h.bpm || 0), true); d.setUint32(24, h.downbeat || 0, true);
   b[28] = h.beats_per_bar ?? 4; b[29] = h.key || 0; b[30] = h.key_conf || 0; b[31] = h.tflags || 0;
   (h.cue || [0, 0, 0, 0]).forEach((c, i) => d.setUint32(32 + 4 * i, c, true));
@@ -166,7 +166,7 @@ export function songHeader(h) {
   (h.macros || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 25), 392 + 25 * i));
   const [ns, nl, nb] = h.notes || [0, 0, 0];
   d.setUint32(492, ns, true); d.setUint16(496, nl, true); b[498] = nb;
-  d.setUint32(500, q16(h.orig_bpm || 0), true);
+  d.setUint32(500, q16(h.orig_bpm || 0), true); b[504] = h.hiss || 0;
   d.setUint32(508, crc32(b.subarray(0, 508)), true);
   return b;
 }
@@ -175,7 +175,7 @@ export function songHeader(h) {
 export function parseSongHeader(b, blocks) {
   if (b.length < BLOCK) throw new Error("short header");
   const d = dv(b);
-  if (ascii(b, 0, 8) !== SONG_MAGIC || d.getUint16(8, true) !== 1 || d.getUint16(10, true) !== 0 || d.getUint32(12, true) !== RATE)
+  if (ascii(b, 0, 8) !== SONG_MAGIC || d.getUint16(8, true) !== 1 || d.getUint16(10, true) !== 0 || ![RATE, RATE / 2, RATE / 4].includes(d.getUint32(12, true)))
     throw new Error("not an sp-1ll song header (magic, version, codec or rate)");
   if (d.getUint32(508, true) !== crc32(b.subarray(0, 508))) throw new Error("song header crc32 mismatch");
   const stems = [];
@@ -193,6 +193,7 @@ export function parseSongHeader(b, blocks) {
     chains: [0, 1, 2, 3].map((i) => b.slice(200 + 48 * i, 248 + 48 * i)),
     macros: [0, 1, 2, 3].map((i) => b.slice(392 + 25 * i, 417 + 25 * i)),
     notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
+    lofi: Math.log2(RATE / d.getUint32(12, true)), hiss: b[504],
     uid: crc32(b.subarray(0, BLOCK)),
   };
 }
@@ -203,8 +204,25 @@ export function parseSongHeader(b, blocks) {
  * 0..). As sprl_song.py pack(): one stem without names is named "mix".
  * o: { title, artist, bpm, downbeat, beats_per_bar, key, key_conf, tflags, roles, names, trims,
  *      cue, roll, chord, chains (per stem a chain record or null), notes (per stem segment bytes or
- *      null: 1/16 beat with a grid, else 50 ms), notes_cents, orig_bpm }
+ *      null: 1/16 beat with a grid, else 50 ms), notes_cents, orig_bpm,
+ *      lofi (0-2: stored at 48 / 24 / 12 kHz, each stored frame held 2^lofi), bits (16 = full; 8-15
+ *      baked in), hiss (0-255: the device's tape bed under the "other" stem) }
  */
+/** Lo-fi: every 2^sh frames averaged into one stored frame (the device holds it 2^sh frames), then
+ *  rounded to `bits`. sh 0, bits 16: x itself. */
+export function lofi(x, sh, bits) {
+  if (!sh && bits >= 16) return x;
+  const n = Math.ceil((x.length >> 1) / (1 << sh)), y = new Int16Array(2 * n), q = 1 << (16 - Math.min(16, bits));
+  for (let k = 0; k < n; k++) {
+    for (let c = 0; c < 2; c++) {
+      let a = 0, m = 0;
+      for (let j = k << sh; j < (k + 1) << sh && j < x.length >> 1; j++, m++) a += x[2 * j + c];
+      y[2 * k + c] = Math.max(-32768, Math.min(32767, Math.round(a / m / q) * q));
+    }
+  }
+  return y;
+}
+
 export function packSong(pcm, o = {}, progress) {
   if (!(pcm.length >= 1 && pcm.length <= 4)) throw new Error("want 1 to 4 stems");
   const frames = Math.max(...pcm.map((s) => s.length >> 1));
@@ -214,7 +232,7 @@ export function packSong(pcm, o = {}, progress) {
   pcm.forEach((s, i) => {
     let x = s;
     if (s.length !== 2 * frames) { x = new Int16Array(2 * frames); x.set(s); }
-    const e = encodeStem(x, progress && ((b, n) => progress(i, b, n)));
+    const e = encodeStem(lofi(x, o.lofi || 0, o.bits || 16), progress && ((b, n) => progress(i, b, n)));
     const n = e.length / BLOCK;
     stems.push({ start: at, len: n, role: (o.roles || [0, 1, 2, 3])[i], trim: (o.trims || [])[i] || 0,
       name: o.names ? o.names[i] : pcm.length > 1 ? ROLES[i] : "mix" });

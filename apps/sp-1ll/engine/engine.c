@@ -493,17 +493,18 @@ static int tl_find(const struct eng *e, uint32_t lba)
 	return -1;
 }
 
-static int tl_add(struct eng *e, const struct eng_song *s)
+/* s: a struct eng_song, or its bytes at any alignment (a read block) */
+static int tl_add(struct eng *e, const void *s)
 {
 	for (int j = 0; j < ENG_SONGS; j++) {
 		struct eng_tl *t = &e->tl[j];
 
 		if (!t->used) {
 			memset(t, 0, sizeof(*t));
-			t->song = *s;
+			memcpy(&t->song, s, sizeof(t->song));
 			t->used = true;
-			t->inc_q = ratio(e, s);
-			t->S = cue_start(s);
+			t->inc_q = ratio(e, &t->song);
+			t->S = cue_start(&t->song);
 			return j;
 		}
 	}
@@ -6519,7 +6520,9 @@ static bool jam_put(struct eng *e, uint8_t code, const uint8_t *pay, int np)
 	int n = uleb(b, J->at - J->last);
 
 	b[n++] = code;
-	memcpy(b + n, pay, (size_t)np);
+	if (np) { /* pay may be NULL */
+		memcpy(b + n, pay, (size_t)np);
+	}
 	if (!jam_w(e, b, n + np)) {
 		return false;
 	}
@@ -6846,8 +6849,12 @@ static void jam_recall(struct eng *e)
 		s->half = p[13] & JF_HALF;
 		s->cut = !(have >> n & 1u) || p[13] & JF_CUT;
 		if (have >> n & 1u) {
-			const struct eng_song *song = (const struct eng_song *)e->rbuf[1 + n];
-			int j = tl_find(e, song->lba);
+			/* rbuf is a byte buffer (no struct alignment): copied, never cast */
+			const uint8_t *song = e->rbuf[1 + n];
+			uint32_t lba;
+
+			memcpy(&lba, song + offsetof(struct eng_song, lba), sizeof(lba));
+			int j = tl_find(e, lba);
 
 			j = j >= 0 ? j : tl_add(e, song);
 			if (j >= 0) {

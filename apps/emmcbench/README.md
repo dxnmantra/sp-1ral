@@ -8,13 +8,19 @@ store and the library are never touched. A card of 128 MiB or less is not benche
 
 ```sh
 sprl build -p always -b sp1 -d build/emmcbench sp-1ral/apps/emmcbench
-tools/sprl_pack.py pack build/emmcbench/zephyr/zephyr.bin -o emmcbench.sprl --name emmcbench --version 0.1.1 --icon 0b10011001
+tools/sprl_pack.py pack build/emmcbench/zephyr/zephyr.bin -o emmcbench.sprl --name emmcbench --version 0.1.2 --icon 0b10011001
 tools/emmcbench.py -o emmcbench.csv          # waits for the report, saves it, prints the decision
 tools/emmcbench.py --parse emmcbench.csv     # offline
 ```
 
 Install it with the installer like any app, start it from the launcher menu, plug USB in and
 run `tools/emmcbench.py`. The whole run takes about an hour.
+
+Quick check (~10 min, 10 s per mode; not the pass criterion, the head says `mode_sec=10`):
+
+```sh
+sprl build -p always -b sp1 -d build/emmcbench-q sp-1ral/apps/emmcbench -- -DCONFIG_EMMCBENCH_MODE_SEC=10
+```
 
 ## way out
 
@@ -53,7 +59,7 @@ the port (DTR); one line per mode while it runs; when done, the whole report (`#
 `end`) every 10 s. With no host attached, lines are dropped and the bench never waits.
 
 ```
-# sp-1ral emmcbench 0.1.1 capacity=<blocks> area=<blocks> mode_sec=60
+# sp-1ral emmcbench 0.1.2 capacity=<blocks> area=<blocks> mode_sec=60
 mode,bus,chunk,streams,load,secs,requests,blocks,blk_s,kb_s,lat_p50_us,lat_p99_us,lat_max_us,crc_errors,timeouts,burst_aborts,fallbacks,read_errors,cpu_pct,cpu_us_per_blk
 ...
 best,<mode>,<blk_s>

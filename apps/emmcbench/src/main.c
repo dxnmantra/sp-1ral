@@ -30,7 +30,7 @@
 #include <sprl/emmc.h>
 #include <sprl/sprl.h>
 
-#define VERSION      "0.1.1"
+#define VERSION      "0.1.2"
 #define FIRST        8192u                    /* first readable block */
 #define LIB_BLOCKS   (64u * 1024u * 1024u / 512u)
 #define AREA_BLOCKS  (16u * 1024u * 1024u / 512u)

@@ -103,6 +103,10 @@ See `apps/template/` for a full app.
     (2600 mV) for the sim and the emulator. `CONFIG_SPRL_RESTART_PAIR_MS` (default 50) is
     the app's pair window: a single vol press waits it before acting, so the pair never
     acts as a single press.
+  - `CONFIG_SPRL_CONSOLE_BOOT` (default n): the kit drains the console every 50 ms; the line
+    `sprl:boot-slot <n> <crc32>` (docs/CONTRACTS.md §2d) -> `sprl_boot_slot(n)`: the exit
+    hook, then the launcher installs and runs slot n. Any app state, never gated. The host
+    side is `tools/sprl_install.py to-installer` (slot 0). The app must not read the console.
   - While the kit draws (exit ack, restart blink, power-off), `sprl_led_set()` returns
     -EBUSY and leaves the LED alone.
   - `CONFIG_SPRL_EMMC` (default n): bit-bang eMMC driver, `sprl/emmc.h`. Read only.

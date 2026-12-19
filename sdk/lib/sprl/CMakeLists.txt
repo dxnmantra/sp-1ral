@@ -2,6 +2,7 @@
 zephyr_library()
 zephyr_library_sources(handoff.c tag.c)
 zephyr_library_sources_ifdef(CONFIG_SPRL_SAFETY safety.c gesture.c)
+zephyr_library_sources_ifdef(CONFIG_SPRL_CONSOLE_BOOT concmd.c)
 zephyr_library_sources_ifdef(CONFIG_SPRL_STORE store.c)
 zephyr_library_sources_ifdef(CONFIG_SPRL_EMMC_WRITE emmc_win.c)
 

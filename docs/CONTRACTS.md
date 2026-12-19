@@ -125,7 +125,32 @@ If the block is invalid (bad magic or bad crc), the reader treats it as empty.
 
 `sprl_exit()` (SDK): GPREGRET2 = 0x5A (always), also write the RAM block with
 `request = OPEN_MENU`, clear RESETREAS, `sys_reboot(SYS_REBOOT_COLD)`. The RAM block is read
-only behind the same soft-reset gate as 2a.
+only behind the same soft-reset gate as 2a. `sprl_boot_slot(n)` (SDK) is the same with
+GPREGRET2 = the BOOT_SLOT code of n and `request = BOOT_SLOT`, `request_arg = n`.
+
+### 2d. Console boot line
+
+An app built with `CONFIG_SPRL_CONSOLE_BOOT` (SDK, opt-in) takes one line on its console (the
+USB CDC ACM port, VID 0x2fe3) and then runs `sprl_boot_slot(n)`: its exit hook, then the
+launcher installs and runs slot n (§2c step 3). No launcher change: it is an ordinary
+BOOT_SLOT request.
+
+```
+sprl:boot-slot <n> <crc>\n
+```
+
+- `<n>`: 0..63, decimal, no leading zeros. `<crc>`: 8 lowercase hex digits of the IEEE
+  CRC-32 (`zlib.crc32`, `crc32_ieee`) of the text before its space, `sprl:boot-slot <n>`.
+  Slot 0 = `sprl:boot-slot 0 02757389`.
+- Ends at `\r` or `\n`; ASCII 0x20..0x7E only; at most 32 bytes. Any other byte, a longer
+  line or any difference (a space, case, a leading zero, the crc) spoils the line up to its
+  end, and nothing happens. Senders write `\n` first, to end whatever came before.
+- The kit polls the console every 50 ms and drains up to 256 bytes a poll (it never stalls the
+  host's writes); any app state, never gated (like the restart gesture). The app must not
+  read the console itself.
+- Host: `tools/sprl_install.py to-installer` (slot 0), or `--from-app` on any installer
+  command. It writes to the tty without changing its settings, so a console logger can hold
+  it open.
 
 ## 3. Image file (`.sprl`) = 256-byte header + raw `zephyr.bin`
 

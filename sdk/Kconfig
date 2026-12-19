@@ -137,6 +137,18 @@ config SPRL_RESTART_PAIR_MS
 	  key has not joined it within this window. The kit itself does not
 	  use it.
 
+config SPRL_CONSOLE_BOOT
+	bool "Console line 'sprl:boot-slot <n> <crc>' -> sprl_boot_slot()"
+	depends on SERIAL
+	help
+	  The kit reads the console (the USB serial port on sp1) every
+	  50 ms and drains it. One exact line, guarded by its own crc32
+	  (docs/CONTRACTS.md §2d), runs sprl_boot_slot(n): the app's exit
+	  hook, then the launcher installs and runs slot n (0 = the
+	  installer). Any app state, like the restart gesture. Lets
+	  `tools/sprl_install.py to-installer` reach the installer with no
+	  key press. The app must not read the console itself.
+
 config SPRL_DEADMAN_MS
 	int "Dead-man: Function hold that stops feeding the WDT (ms)"
 	range 8000 8000 if !SPRL_RESTART_KEY

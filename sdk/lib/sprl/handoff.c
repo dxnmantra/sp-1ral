@@ -47,20 +47,34 @@ __weak void sprl_on_exit(void)
 #define z_sprl_end_thread(what)
 #endif
 
-FUNC_NORETURN void sprl_exit(void)
+static FUNC_NORETURN void leave(uint32_t request, uint32_t arg, uint8_t gpregret2)
 {
 	struct sprl_handoff h;
 
-	z_sprl_end_thread(Z_SPRL_END_EXIT); /* safety.c: returns only on the kit's end thread */
 	z_sprl_run_hook(sprl_on_exit);
 
 	(void)sprl_handoff_read(&h);
-	h.request = SPRL_REQ_OPEN_MENU;
-	h.request_arg = 0;
+	h.request = request;
+	h.request_arg = arg;
 	sprl_handoff_write(&h);
 	/* GPREGRET2 is the primary channel (the RAM block is best effort). */
-	sprl_gpregret2_set(SPRL_GPREGRET2_OPEN_MENU);
+	sprl_gpregret2_set(gpregret2);
 	z_sprl_hw_reboot(Z_SPRL_HW_EXIT);
+}
+
+FUNC_NORETURN void sprl_exit(void)
+{
+	z_sprl_end_thread(Z_SPRL_END_EXIT); /* safety.c: returns only on the kit's end thread */
+	leave(SPRL_REQ_OPEN_MENU, 0, SPRL_GPREGRET2_OPEN_MENU);
+}
+
+FUNC_NORETURN void sprl_boot_slot(uint32_t slot)
+{
+	if (slot >= SPRL_BOOT_SLOTS) {
+		sprl_exit();
+	}
+	z_sprl_end_thread(Z_SPRL_END_BOOT | (int)slot);
+	leave(SPRL_REQ_BOOT_SLOT, slot, sprl_gpregret2_boot_slot(slot));
 }
 
 FUNC_NORETURN void sprl_restart(void)

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Host tests for the app store (store.c, CONTRACTS.md §11), the eMMC write windows +
 # song region bounds (emmc_win.c, sprl/song.h, §12) and the kit's exit / restart gestures
-# (gesture.c) and the eMMC data block CRC table (emmc_crc.h). Needs only a C compiler.
+# (gesture.c), the eMMC data block CRC table (emmc_crc.h) and the console boot line (concmd.c).
+# Needs only a C compiler.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d)
@@ -21,3 +22,7 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
 cc -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
 	"$here/test_emmc_crc.c" -o "$out/crc"
 "$out/crc"
+cc -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined \
+	-I"$here/../debug/tests/shim" -I"$here/../../../../launcher/tests/shim" \
+	-I"$here/../../../include" "$here/test_concmd.c" "$here/../concmd.c" -o "$out/concmd"
+"$out/concmd"

@@ -66,6 +66,13 @@ FUNC_NORETURN void sprl_exit(void);
  */
 FUNC_NORETURN void sprl_restart(void);
 
+/* Back to the launcher, which installs library slot `slot` and runs it: as sprl_exit() (hook,
+ * end deadline, same caller rules), but GPREGRET2 = the slot's BOOT_SLOT code and the RAM
+ * block request = BOOT_SLOT (CONTRACTS §2a). Slot 0 is the installer. A slot >= 64 is
+ * sprl_exit(). CONFIG_SPRL_CONSOLE_BOOT calls it on the console boot line (§2d).
+ */
+FUNC_NORETURN void sprl_boot_slot(uint32_t slot);
+
 /* Gate the Track1+Track4 exit gesture (CONFIG_SPRL_EXIT_GESTURE), e.g. off while an app
  * plays, so a long 1+4 hold is music, not an exit. Off: the hold never arms; a pending hold
  * or a lit acknowledgment is canceled. On while 1+4 are held: the hold starts now. Enabled
@@ -110,6 +117,7 @@ void sprl_on_poweroff(void);
 #define Z_SPRL_END_EXIT     1
 #define Z_SPRL_END_POWEROFF 2
 #define Z_SPRL_END_RESTART  3
+#define Z_SPRL_END_BOOT     0x100 /* | slot */
 void z_sprl_end_thread(int what);
 
 #ifdef __cplusplus

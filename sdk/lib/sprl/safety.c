@@ -419,6 +419,9 @@ static void end_main(void *p1, void *p2, void *p3)
 	if (atomic_get(&end_req) == Z_SPRL_END_RESTART) {
 		sprl_restart();
 	}
+	if (atomic_get(&end_req) & Z_SPRL_END_BOOT) {
+		sprl_boot_slot((uint32_t)atomic_get(&end_req) & 0xFFu);
+	}
 	sprl_exit();
 }
 K_THREAD_DEFINE(sprl_end_tid, CONFIG_SPRL_HOOK_STACK_SIZE, end_main, NULL, NULL, NULL, END_PRIO,
@@ -446,6 +449,46 @@ void z_sprl_end_thread(int what)
 		k_sleep(K_FOREVER);
 	}
 }
+
+/* ---- console boot line (CONFIG_SPRL_CONSOLE_BOOT, CONTRACTS §2d) ----
+ * Polls the console's RX every CON_POLL_MS on the system workqueue (uart_poll_in: the CDC ACM
+ * class, and native_sim's pty, both serve it without an IRQ callback) and drains it, so the
+ * host's writes never stall. A valid line hands sprl_boot_slot() to the end thread and stops
+ * the polling; it never blocks, the WDT timer keeps feeding.
+ */
+#ifdef CONFIG_SPRL_CONSOLE_BOOT
+#include <zephyr/drivers/uart.h>
+#include "concmd.h"
+
+#define CON_POLL_MS 50
+#define CON_MAX     256 /* bytes per poll */
+
+static struct z_sprl_con con_rx;
+
+static void con_poll(struct k_work *w)
+{
+	const struct device *dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
+	unsigned char ch;
+
+	for (int i = 0; i < CON_MAX && uart_poll_in(dev, &ch) == 0; i++) {
+		int slot = z_sprl_con_feed(&con_rx, (char)ch);
+
+		if (slot >= 0) {
+			end_request(Z_SPRL_END_BOOT | slot);
+			return;
+		}
+	}
+	k_work_schedule(k_work_delayable_from_work(w), K_MSEC(CON_POLL_MS));
+}
+static K_WORK_DELAYABLE_DEFINE(con_work, con_poll);
+
+static int con_init(void)
+{
+	k_work_schedule(&con_work, K_MSEC(CON_POLL_MS));
+	return 0;
+}
+SYS_INIT(con_init, APPLICATION, 99);
+#endif
 
 /* ---- buttons ---- */
 

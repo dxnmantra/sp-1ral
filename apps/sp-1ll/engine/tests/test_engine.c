@@ -42,7 +42,8 @@ static int fails, checks;
 #define LBA(i) (LBA0 + (i) * SLEN)
 
 #define SETB   (LBA0 + NSONG * SLEN) /* a set record's blocks after the songs */
-static uint8_t img[(NSONG * SLEN + ENG_SET_BLOCKS) * 512];
+#define JAMB   (SETB + ENG_SET_BLOCKS) /* a jam's blocks 0 (header) and 1 (start state) */
+static uint8_t img[(NSONG * SLEN + ENG_SET_BLOCKS + 2) * 512];
 static int16_t ref[NSONG][4][SBLK * ENG_FPB * 2]; /* decoded stems */
 static struct eng_item items[NSONG];
 static bool sine_mode; /* make_song: stem n a sine at 220 x (n + 1) Hz (the effect sweeps) */
@@ -129,7 +130,7 @@ static void p_read(void *ctx, uint32_t lba, uint32_t n, uint8_t *dst)
 	struct tport *p = ctx;
 
 	p->bad += p->busy || n == 0 || n > ENG_READ_MAX || lba < LBA0 ||
-		  lba + n > SETB + ENG_SET_BLOCKS;
+		  lba + n > JAMB + 2;
 	p->busy = true;
 	p->lba = lba;
 	p->n = n;
@@ -4003,6 +4004,259 @@ static void test_draw_throws(void)
 	printf("  draw: 1,000 random throw traces, never armed\n");
 }
 
+/* ---- jams ---- */
+
+static uint8_t jlog[1 << 20];      /* the log as the app writes it (payload bytes) */
+static uint32_t jlen;
+static uint8_t jst[512];           /* the start state, written at the record start */
+static struct eng_item jitems[NSONG + 1];
+static uint32_t jam_t0;            /* the recorded jam's first block (the unrecorded run's too) */
+
+/* step() with the app's side: the ring drained every block, a stop committed at once. */
+static void jstep(void)
+{
+	step();
+	if (E.jam.mode == ENG_JAM_REC || E.jam.mode == ENG_JAM_RECEND) {
+		jlen += eng_jam_get(&E, jlog + jlen, (uint32_t)(sizeof(jlog) - jlen));
+	}
+	if (E.jam.mode == ENG_JAM_RECEND) {
+		E.jam.done = true;
+	}
+}
+
+static void fn_play_tap(void)
+{
+	key(ENG_FN, true);
+	jstep();
+	key(ENG_PLAY, true);
+	jstep();
+	key(ENG_PLAY, false);
+	jstep();
+	key(ENG_FN, false);
+	jstep();
+}
+
+/* The gestures of the recorded jam, at its block b (posted, applied at the next block). */
+static void jam_gestures(uint32_t b)
+{
+	if (b % 400 == 30 || b % 400 == 40) {
+		key(ENG_T1, b % 400 == 30); /* cut tap */
+	}
+	if (b % 700 == 100 || b % 700 == 105 || b % 700 == 400 || b % 700 == 405) {
+		key(ENG_PLAY, b % 700 == 100 || b % 700 == 400); /* loop latch, then release */
+	}
+	if (b % 53 == 0 && (b < 1490 || b > 1620)) {
+		fader((int)(b / 53) % 4, (int)(b * 37) % 1024);
+	}
+	if (b == 1500 || b == 1610) {
+		key(ENG_FN, b == 1500); /* the flavor macro of slot 2 */
+	}
+	if (b > 1505 && b < 1600 && b % 4 == 0) {
+		fader(1, (int)(b - 1505) * 10);
+	}
+	if (b == 2000 || b == 2008) {
+		key(ENG_FN, b == 2000); /* cue the next song */
+	}
+	if (b == 2002 || b == 2005) {
+		key(ENG_VUP, b == 2002);
+	}
+	if (b == 2600 || b == 2606) {
+		key(ENG_FWD, b == 2600); /* take all */
+	}
+	if (b == 2602 || b == 2604) {
+		key(ENG_PLAY, b == 2602);
+	}
+	if (b == 3300 || b == 3310) {
+		key(ENG_FN, b == 3300); /* a chord strike: the song has no sound (a nack) */
+	}
+	if (b == 3302 || b == 3306) {
+		key(ENG_T3, b == 3302);
+	}
+	if (b == 4500 || b == 4512) {
+		key(ENG_FN, b == 4500); /* Function + Play tap: stop */
+	}
+	if (b == 4502 || b == 4510) {
+		key(ENG_PLAY, b == 4502);
+	}
+}
+
+static uint32_t hash_block(uint32_t h)
+{
+	for (int i = 0; i < ENG_BLOCK * 2; i++) {
+		h = (h ^ (uint16_t)out[i]) * 16777619u;
+	}
+	return h;
+}
+
+/* Record the jam (room = a pool; arm while playing, the next bar starts it). Returns the
+ * hash of what was heard from the start to the end.
+ */
+static uint32_t jam_record(bool arm)
+{
+	uint32_t h = 2166136261u;
+
+	setup(0, 65536);
+	E.jam.blk = jst;
+	E.jam.room = arm;
+	jlen = 0;
+	play_from_start();
+	run(700);
+	fn_play_tap();
+	CHECK(E.jam.mode == (arm ? ENG_JAM_ARMED : ENG_JAM_IDLE));
+	for (int i = 0; i < 2000 && (E.jam.mode == ENG_JAM_ARMED || (!arm && E.blk <= jam_t0)); i++) {
+		jstep();
+	}
+	CHECK(!arm || (E.jam.mode == ENG_JAM_REC && E.jam.at == 1));
+	for (uint32_t b = 1; b < 4600; b++) { /* the jam's block b (its first one has passed) */
+		CHECK(!arm || E.jam.mode != ENG_JAM_REC || E.jam.at == b);
+		jam_gestures(b);
+		jstep();
+		h = hash_block(h);
+	}
+	return h;
+}
+
+static void jam_items(void)
+{
+	memcpy(jitems, items, sizeof(items));
+	jitems[NSONG] = (struct eng_item){.lba = JAMB, .blocks = 2 + jlen / 504 + 1, .kind = ENG_IT_JAM};
+	memcpy(img + 512 * (size_t)(JAMB + 1 - LBA0), jst, 512);
+}
+
+/* Replay it: `pre` blocks of other music first (another history), then take the jam item.
+ * Returns the hash from the replay's first block to 100 blocks after its end.
+ */
+static uint32_t jam_replay(int pre)
+{
+	uint32_t h = 2166136261u, pos = 0;
+	int after = -1;
+
+	setup(0, 65536);
+	E.jam.blk = jst;
+	E.jam.room = true;
+	eng_set_list(&E, jitems, NSONG + 1, 0);
+	if (pre) {
+		play_from_start();
+		run(pre);
+		cue_next(1);
+		take_all(ENG_FWD);
+		run(pre);
+	}
+	CHECK(eng_jam_take(&E, NSONG));
+	for (int b = 0; b < 20000 && after < 100; b++) {
+		if (E.jam.mode == ENG_JAM_FILL || E.jam.mode == ENG_JAM_PLAY) {
+			pos += eng_jam_put(&E, jlog + pos, jlen - pos);
+			E.jam.eof = pos == jlen;
+		}
+		step();
+		after += after >= 0 || (E.jam.mode != ENG_JAM_PLAY && E.jam.mode != ENG_JAM_FILL &&
+					E.jam.mode != ENG_JAM_LOAD && E.jam.ck);
+		if (E.jam.mode == ENG_JAM_PLAY || after >= 0) {
+			h = hash_block(h);
+		}
+	}
+	CHECK(after >= 100);
+	return h;
+}
+
+/* The pass criterion's mechanism on the host: a jam replayed twice (after different
+ * histories) is bit-identical, every checkpoint and snap offset of the live run matches.
+ */
+static void test_jam_replay(void)
+{
+	uint32_t live = jam_record(true), lost = E.jam.lost, n = jlen, dry, a, b;
+
+	jam_t0 = E.jam.blk0;
+	dry = jam_record(false); /* the same gestures from the same block, not recorded */
+	jlen = n;
+
+	CHECK(E.jam.mode == ENG_JAM_IDLE && lost == 0 && jlen > 100);
+	CHECK(jlog[jlen - 1] == ENG_JE_END);
+	CHECK(dry == live); /* recording is transparent */
+	jam_items();
+	a = jam_replay(0);
+	CHECK(E.jam.ck >= 8 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0 && E.jam.late == 0);
+	uint32_t ck = E.jam.ck;
+
+	b = jam_replay(900);
+	CHECK(a == b && E.jam.ck == ck && E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
+	printf("  jam: %u B log, %u checkpoints matched twice, replay %08x %s\n", jlen, ck, a,
+	       a == b ? "=" : "!=");
+}
+
+/* §6.7 log size: a typical and a busy minute (keys + faders as the table), within 2x. */
+static uint32_t jam_minute(int keys_per_s, int faders, int pct, int ev_s)
+{
+	setup(0, 65536);
+	E.jam.blk = jst;
+	E.jam.room = true;
+	jlen = 0;
+	play_from_start();
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode == ENG_JAM_ARMED; i++) {
+		jstep();
+	}
+	int kp = 500 / keys_per_s, fp = 500 / ev_s;
+
+	for (uint32_t b = 0; b < 30000; b++) {
+		if (b % (uint32_t)kp == 0 || b % (uint32_t)kp == 20) {
+			key(ENG_T1 + (int)(b / (uint32_t)kp) % 4, b % (uint32_t)kp == 0);
+		}
+		for (int f = 0; f < faders; f++) { /* moving pct % of each 10 s */
+			if (b % 5000 < (uint32_t)(50 * pct) && b % (uint32_t)fp == (uint32_t)f) {
+				fader(f, 200 + (int)(b % 5000) / 8 + 3 * f);
+			}
+		}
+		jstep();
+	}
+	fn_play_tap();
+	for (int i = 0; i < 10 && E.jam.mode != ENG_JAM_IDLE; i++) {
+		jstep();
+	}
+	return (jlen + 503) / 504 * 512 / 2; /* event blocks per minute (30,000 blocks = 1 min) */
+}
+
+static void test_jam_size(void)
+{
+	uint32_t typ = jam_minute(3, 1, 30, 40), busy = jam_minute(6, 2, 50, 60);
+
+	/* §6.7: ~3.5 + 0.4 KB / min typical, ~12.4 + 1.2 busy */
+	CHECK(typ * 2 >= 3900 && typ <= 2 * 3900);
+	CHECK(busy * 2 >= 13600 && busy <= 2 * 13600);
+	printf("  jam log: typical %u B/min (3,900), busy %u B/min (13,600)\n", typ, busy);
+}
+
+/* A ring nobody drains: events are dropped and counted, the audio never waits. */
+static void test_jam_overflow(void)
+{
+	setup(0, 65536);
+	E.jam.blk = jst;
+	E.jam.room = true;
+	play_from_start();
+	fn_play_tap();
+	run(2000);
+	CHECK(E.jam.mode == ENG_JAM_REC);
+	for (int b = 0; b < 600; b++) {
+		fader(b % 4, (b * 97) % 1024);
+		step();
+	}
+	CHECK(E.jam.lost > 0 && E.jam.mode == ENG_JAM_REC && E.playing);
+	E.jam.room = false;
+	key(ENG_FN, true); /* stop; nobody commits: the next arm nacks while it saves */
+	step();
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_PLAY, false);
+	step();
+	key(ENG_FN, false);
+	step();
+	CHECK(E.jam.mode == ENG_JAM_RECEND);
+	uint32_t nk = E.nacks;
+
+	fn_play_tap();
+	CHECK(E.nacks == nk + 1 && E.jam.mode == ENG_JAM_IDLE); /* jstep committed it meanwhile */
+}
+
 static void bench(void)
 {
 	setup(0, 65536);
@@ -4499,6 +4753,9 @@ int main(int argc, char **argv)
 	test_scene_state();
 	test_role_swap();
 	test_lane_bind_more();
+	test_jam_replay();
+	test_jam_size();
+	test_jam_overflow();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

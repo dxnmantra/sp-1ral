@@ -24,6 +24,7 @@
 #include <sprl/song.h>
 #include <sprl/sprl.h>
 #include <sprl/store.h>
+#include <zephyr/sys/crc.h>
 #include "engine.h"
 #include "tune.h"
 
@@ -97,12 +98,22 @@ static void post_in(struct eng_ev ev)
 
 /* ---- port ---- */
 
+static atomic_t rd_pend; /* a read waits in rq */
+
 static void port_read(void *ctx, uint32_t lba, uint32_t n, uint8_t *dst)
 {
 	ARG_UNUSED(ctx);
 	rq.lba = lba;
 	rq.n = n;
 	rq.dst = dst;
+	atomic_set(&rd_pend, 1);
+	k_sem_give(&rd_go);
+}
+
+/* The jam's mode changed or its ring wants work: wake the eMMC thread. */
+static void port_jam(void *ctx)
+{
+	ARG_UNUSED(ctx);
 	k_sem_give(&rd_go);
 }
 
@@ -373,41 +384,60 @@ static void draws_save(int ms)
 	}
 }
 
+/* The engine's read, if one waits (the jams' writes and reads go between them). */
+static void serve_read(void)
+{
+	static uint32_t blocks, rate;
+	static int64_t busy_us, since;
+
+	if (!rate) {
+		rate = tune.v[SP1LL_T_READ_SEED]; /* the EWMA's seed */
+		since = k_uptime_get();
+	}
+	if (!atomic_cas(&rd_pend, 1, 0)) {
+		return;
+	}
+	int ok = sprl_song_inside(song_lo, song_hi, rq.lba, rq.n);
+	uint32_t t0 = k_cycle_get_32();
+
+	ok = ok && sprl_emmc_read(rq.lba, rq.dst, rq.n) == 0;
+	busy_us += k_cyc_to_us_floor64(k_cycle_get_32() - t0);
+	blocks += rq.n;
+	sp1ll_diag.reads++;
+	sp1ll_diag.read_errors += !ok;
+	(void)eng_post_io(&eng, (struct eng_ev){.type = ENG_EV_READ, .v = (uint16_t)ok});
+	if (k_uptime_get() - since >= RATE_EVERY_MS && busy_us > 0) {
+		/* capacity = blocks per busy second, smoothed (EWMA 1/4) */
+		uint32_t r = (uint32_t)MIN((int64_t)blocks * 1000000 / busy_us, 60000);
+
+		rate = (3 * rate + r) / 4;
+		sp1ll_diag.rate = rate;
+		(void)eng_post_io(&eng, (struct eng_ev){.type = ENG_EV_RATE, .v = (uint16_t)rate});
+		blocks = 0;
+		busy_us = 0;
+		since = k_uptime_get();
+	}
+}
+
+static bool jam_io(void);
+static void jam_finish(void);
+
 static void emmc_main(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a);
 	ARG_UNUSED(b);
 	ARG_UNUSED(c);
-	uint32_t blocks = 0, rate = tune.v[SP1LL_T_READ_SEED]; /* the EWMA's seed */
-	int64_t busy_us = 0, since = k_uptime_get();
 
 	while (!atomic_get(&stopping)) {
 		sprl_wdt_channel_feed(ch_emmc);
 		draws_save(400);
-		if (k_sem_take(&rd_go, K_MSEC(250))) {
-			continue;
-		}
-		int ok = sprl_song_inside(song_lo, song_hi, rq.lba, rq.n);
-		uint32_t t0 = k_cycle_get_32();
-
-		ok = ok && sprl_emmc_read(rq.lba, rq.dst, rq.n) == 0;
-		busy_us += k_cyc_to_us_floor64(k_cycle_get_32() - t0);
-		blocks += rq.n;
-		sp1ll_diag.reads++;
-		sp1ll_diag.read_errors += !ok;
-		(void)eng_post_io(&eng, (struct eng_ev){.type = ENG_EV_READ, .v = (uint16_t)ok});
-		if (k_uptime_get() - since >= RATE_EVERY_MS && busy_us > 0) {
-			/* capacity = blocks per busy second, smoothed (EWMA 1/4) */
-			uint32_t r = (uint32_t)MIN((int64_t)blocks * 1000000 / busy_us, 60000);
-
-			rate = (3 * rate + r) / 4;
-			sp1ll_diag.rate = rate;
-			(void)eng_post_io(&eng, (struct eng_ev){.type = ENG_EV_RATE, .v = (uint16_t)rate});
-			blocks = 0;
-			busy_us = 0;
-			since = k_uptime_get();
+		/* a jam recording or playing: its I/O between the reads, every 2 ms */
+		(void)k_sem_take(&rd_go, K_MSEC(eng.jam.mode >= ENG_JAM_REC ? 2 : 250));
+		serve_read();
+		for (int i = 0; i < 8 && !atomic_get(&rd_pend) && jam_io(); i++) {
 		}
 	}
+	jam_finish(); /* exit, restart, power-off: a recording is committed */
 	draws_save(300); /* exit and power-off come stopped: a draw just made is kept */
 	sprl_emmc_off();
 	k_sem_give(&emmc_down);
@@ -421,7 +451,27 @@ K_THREAD_DEFINE(emmc_tid, 2048, emmc_main, NULL, NULL, NULL, K_PRIO_PREEMPT(3), 
  */
 static struct eng_item items[SPRL_CAT_MAX];
 static uint16_t nitems;
-static uint8_t boot_b[512]; /* boot reads: the catalog, the first header, the set record */
+/* boot reads (the catalog, the first header, the set record); then the jams' block: the start
+ * state the engine writes, the event block being filled or read, the index copy
+ */
+static uint8_t boot_b[512];
+static bool no_card, win_ok; /* no card answered (the store need not wait); windows set */
+
+/* The jam pool (CONTRACTS §12.5): the catalog entry with the jam flag, sized by the studio.
+ * Blocks 0-1 header copies, 2-33 / 34-65 index copies, data from 66. sp-1ll's only write
+ * window in the song data is this extent (the driver's, and pool_wr's own check).
+ */
+#define POOL_IDX  2u
+#define POOL_DATA 66u
+#define POOL_JAMS 256u
+#define POOL_MAGIC "SP1LJPL1"
+#define JAM_MAGIC  "SP1LJAM1"
+static struct {
+	uint32_t lba, len;   /* the extent, 0 = none */
+	uint32_t seq, wp, count, next, icrc;
+	uint8_t act;         /* the active index copy */
+	bool ok;
+} pool;
 
 static uint32_t le32(const uint8_t *p)
 {
@@ -472,6 +522,8 @@ static uint16_t set_list(void)
 			*it = (struct eng_item){.kind = ENG_IT_NONE};
 			if (p[0] == 1 && sprl_song_inside(song_lo, song_hi, start, len)) {
 				*it = (struct eng_item){.lba = start, .blocks = len, .swap = p[1]};
+			} else if (p[0] == 3) { /* a jam by its id: found in the pool later (jam_items) */
+				*it = (struct eng_item){.lba = uid[j] & 0x0FFFFFFFu, .kind = ENG_IT_JAM};
 			} else if (p[0] == 2 && p[1] < nsc && ENG_SET_SCENES + p[1] < set_len) {
 				*it = (struct eng_item){.lba = set_lba + ENG_SET_SCENES + p[1], .blocks = 1,
 							.kind = ENG_IT_SCENE};
@@ -497,7 +549,11 @@ static int find_songs(struct eng_song *s)
 	uint32_t cap = 0, end, seq = 0;
 	int active = -1, count = 0, first = -1;
 
-	if (sprl_emmc_init(&cap) || !(end = sprl_song_data_end(cap))) {
+	if (sprl_emmc_init(&cap)) {
+		no_card = true; /* the store need not wait for it again */
+		return -1;
+	}
+	if (!(end = sprl_song_data_end(cap))) {
 		return -1;
 	}
 	song_lo = SPRL_SONG_DATA; /* every read stays inside the song data */
@@ -550,6 +606,11 @@ static int find_songs(struct eng_song *s)
 				set_lba = e.start; /* the first set record */
 				set_len = e.len;
 			}
+			if (sprl_cat_entry_ok(&e, end) && (e.flags & SPRL_CAT_F_JAM) && !pool.lba &&
+			    e.len > POOL_DATA + 64) {
+				pool.lba = e.start; /* the first jam pool */
+				pool.len = e.len;
+			}
 			if (!sprl_cat_entry_ok(&e, end) ||
 			    (e.flags & (SPRL_CAT_F_JAM | SPRL_CAT_F_SET | SPRL_CAT_F_HIDDEN))) {
 				continue;
@@ -579,6 +640,439 @@ static int find_songs(struct eng_song *s)
 		}
 	}
 	return first;
+}
+
+/* ---- jams: the pool and the log's I/O (eMMC thread; boot) ---- */
+
+static void put32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+	p[3] = (uint8_t)(v >> 24);
+}
+
+static void put16(uint8_t *p, uint16_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+}
+
+static uint32_t ver; /* the engine version a jam is tied to: crc32 of this image */
+
+/* Pool blocks by number in the pool: every write checked against the pool's extent (the
+ * driver's window is the same extent) and the song data.
+ */
+static int pool_rd(uint32_t k, uint8_t *b)
+{
+	return k < pool.len && sprl_song_inside(song_lo, song_hi, pool.lba + k, 1)
+		       ? sprl_emmc_read(pool.lba + k, b, 1)
+		       : -EINVAL;
+}
+
+static int pool_wr(uint32_t k, const uint8_t *b)
+{
+	return k < pool.len && sprl_song_inside(song_lo, song_hi, pool.lba + k, 1) &&
+			       sprl_song_inside(pool.lba, pool.lba + pool.len, pool.lba + k, 1)
+		       ? sprl_emmc_write(pool.lba + k, b, 1)
+		       : -EINVAL;
+}
+
+static bool pool_hdr(const uint8_t *b)
+{
+	return !memcmp(b, POOL_MAGIC, 8) && le32(b + 508) == eng_crc32(b, 508) && le32(b + 12) >= POOL_DATA &&
+	       le32(b + 16) <= POOL_JAMS && b[24] < 2;
+}
+
+static int pool_hdr_write(void)
+{
+	uint8_t *b = boot_b;
+
+	memset(b, 0, 512);
+	memcpy(b, POOL_MAGIC, 8);
+	put32(b + 8, pool.seq);
+	put32(b + 12, pool.wp);
+	put32(b + 16, pool.count);
+	put32(b + 20, pool.next);
+	b[24] = pool.act;
+	put32(b + 28, pool.icrc);
+	put32(b + 508, eng_crc32(b, 508));
+	return pool_wr(pool.seq & 1u, b); /* the copies alternate: the older is written */
+}
+
+/* The newest valid header copy; a pool never formatted (neither valid) is formatted. */
+static void pool_open(void)
+{
+	uint32_t best = 0;
+	bool any = false;
+
+	for (uint32_t c = 0; pool.lba && c < 2; c++) {
+		if (pool_rd(c, boot_b) || !pool_hdr(boot_b)) {
+			continue;
+		}
+		uint32_t s = le32(boot_b + 8);
+
+		if (!any || sprl_cat_newer(s, best)) {
+			any = true;
+			best = s;
+			pool.seq = s;
+			pool.wp = MIN(le32(boot_b + 12), pool.len);
+			pool.count = le32(boot_b + 16);
+			pool.next = le32(boot_b + 20);
+			pool.act = boot_b[24];
+			pool.icrc = le32(boot_b + 28);
+		}
+	}
+	if (pool.lba && !any) {
+		pool.seq = 1;
+		pool.wp = POOL_DATA;
+		pool.count = pool.act = pool.icrc = 0;
+		pool.next = 1;
+		any = pool_hdr_write() == 0;
+	}
+	pool.ok = any;
+}
+
+/* Commit a jam: its index entry into the inactive index copy (the used blocks copied over,
+ * the engine's reads served between them), then the header, seq + 1.
+ */
+static int pool_commit(const uint8_t *ent, uint32_t end)
+{
+	uint32_t k = pool.count, nb = k / 8u + 1u, crc = 0xFFFFFFFFu, left = (k + 1u) * 64u;
+	int rc = 0;
+
+	for (uint32_t i = 0; rc == 0 && i < nb; i++) {
+		uint32_t m = MIN(left, 512u);
+
+		if (i * 8u < k) {
+			rc = pool_rd(POOL_IDX + 32u * pool.act + i, boot_b);
+		} else {
+			memset(boot_b, 0, 512);
+		}
+		if (i == k / 8u) {
+			memset(boot_b + (k % 8u) * 64u, 0, 512u - (k % 8u) * 64u);
+			memcpy(boot_b + (k % 8u) * 64u, ent, 64);
+		}
+		for (uint32_t j = 0; j < m; j++) { /* crc32 chained over the entries */
+			crc ^= boot_b[j];
+			for (int x = 0; x < 8; x++) {
+				crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+			}
+		}
+		left -= m;
+		rc = rc ? rc : pool_wr(POOL_IDX + 32u * (1u - pool.act) + i, boot_b);
+		serve_read();
+	}
+	if (rc) {
+		return rc;
+	}
+	pool.seq++;
+	pool.wp = end;
+	pool.count++;
+	pool.next++;
+	pool.act = 1u - pool.act;
+	pool.icrc = ~crc;
+	return pool_hdr_write();
+}
+
+static void jam_entry(uint8_t *ent, uint32_t id, uint32_t start, uint32_t len, uint8_t flags,
+		      uint32_t dur, uint32_t seed, uint32_t v, uint32_t uid)
+{
+	memset(ent, 0, 64);
+	put32(ent, id);
+	put32(ent + 4, start);
+	put32(ent + 8, len);
+	ent[13] = flags; /* bit 0: recovered after a power cut */
+	put32(ent + 16, dur);
+	put32(ent + 20, seed);
+	put32(ent + 24, v);
+	put32(ent + 28, uid);
+	snprintk((char *)ent + 32, 16, "jam %03u", id % 1000u);
+}
+
+static bool ev_blk_ok(const uint8_t *b, uint32_t id, uint32_t seq)
+{
+	uint16_t n = (uint16_t)(b[6] | b[7] << 8);
+
+	return (uint16_t)(b[0] | b[1] << 8) == (uint16_t)id && (uint16_t)(b[2] | b[3] << 8) == seq &&
+	       n <= 504 && (uint16_t)(b[4] | b[5] << 8) == eng_crc16(b + 8, 504);
+}
+
+/* Boot: a jam left open at the write pointer (power cut, crash) is committed up to its last
+ * valid event block.
+ */
+static void pool_recover(void)
+{
+	uint8_t ent[64];
+	uint32_t k = 0, seed, v, uid;
+
+	if (!pool.ok || pool.count >= POOL_JAMS || pool.wp + 2 > pool.len || pool_rd(pool.wp, boot_b) ||
+	    memcmp(boot_b, JAM_MAGIC, 8) || le32(boot_b + 508) != eng_crc32(boot_b, 508) ||
+	    le32(boot_b + 12) != pool.next) {
+		return;
+	}
+	seed = le32(boot_b + 20);
+	v = le32(boot_b + 16);
+	uid = le32(boot_b + 36);
+	while (pool.wp + 2 + k < pool.len && pool_rd(pool.wp + 2 + k, boot_b) == 0 &&
+	       ev_blk_ok(boot_b, pool.next, k)) {
+		k++;
+		sprl_wdt_channel_feed(ch_ctrl);
+	}
+	jam_entry(ent, pool.next, pool.wp, 2 + k, 1, 0, seed, v, uid);
+	if (pool_commit(ent, pool.wp + 2 + k) == 0) {
+		printk("jam %u recovered: %u event blocks\n", le32(ent), k);
+	}
+}
+
+static void jam_room(void)
+{
+	eng.jam.room = pool.ok && pool.count < POOL_JAMS && pool.wp + 2u + 64u <= pool.len;
+}
+
+/* The jams group after the set list (newest first, this image's only) and the set list's
+ * jam references resolved by id; a jam of another image or not found is stepped over.
+ */
+static void jam_items(void)
+{
+	uint16_t first = nitems;
+
+	for (uint16_t i = 0; i < nitems; i++) {
+		if (items[i].kind == ENG_IT_JAM) {
+			items[i].blocks = 0; /* lba = the id until found */
+		}
+	}
+	for (int32_t k = (int32_t)pool.count - 1; pool.ok && k >= 0; k--) {
+		if ((k % 8 == 7 || k == (int32_t)pool.count - 1) &&
+		    pool_rd(POOL_IDX + 32u * pool.act + (uint32_t)k / 8u, boot_b)) {
+			return;
+		}
+		const uint8_t *p = boot_b + (k % 8) * 64;
+		uint32_t start = le32(p + 4), len = le32(p + 8);
+
+		if (le32(p + 24) != ver || len < 2 || start + len > pool.len) {
+			continue;
+		}
+		struct eng_item it = {.lba = pool.lba + start, .blocks = len, .kind = ENG_IT_JAM};
+
+		for (uint16_t i = 0; i < first; i++) {
+			if (items[i].kind == ENG_IT_JAM && !items[i].blocks && items[i].lba == (le32(p) & 0x0FFFFFFFu)) {
+				items[i] = it;
+			}
+		}
+		if (nitems < SPRL_CAT_MAX) {
+			items[nitems++] = it;
+		}
+	}
+	for (uint16_t i = 0; i < first; i++) {
+		if (items[i].kind == ENG_IT_JAM && !items[i].blocks) {
+			items[i].kind = ENG_IT_NONE;
+		}
+	}
+}
+
+/* The log's writer and reader: one unit of work a call (a block written or read, bytes moved);
+ * true = it did something (call again).
+ */
+static atomic_t jam_new; /* a jam was committed: the audio thread lists it */
+static struct eng_item jam_new_it;
+static struct {
+	uint32_t gen, rgen, done; /* the recording / replay being served, the last committed */
+	uint32_t id, start, seq, used, seed, uid, lost;
+	uint32_t k, n, off, cnt;  /* replay: the next event block, how many, bytes pushed / held */
+	bool reading;
+} jw;
+
+static int ev_flush(void)
+{
+	uint8_t *b = boot_b;
+	int rc = -ENOSPC;
+
+	put16(b, (uint16_t)jw.id);
+	put16(b + 2, (uint16_t)jw.seq);
+	put16(b + 6, (uint16_t)(jw.used - 8));
+	put16(b + 4, eng_crc16(b + 8, 504));
+	if (jw.start + 2 + jw.seq < pool.len) {
+		rc = pool_wr(jw.start + 2 + jw.seq, b);
+	}
+	jw.lost += rc != 0; /* the pool is full (or the write failed): the jam ends there */
+	jw.seq += rc == 0;
+	memset(b, 0, 512);
+	jw.used = 8;
+	return rc;
+}
+
+static bool jam_rec_io(uint8_t mode, uint32_t gen)
+{
+	uint8_t *b = boot_b;
+
+	if (jw.gen != gen) { /* a new recording: its start state is in boot_b */
+		jw.gen = gen;
+		jw.id = pool.next;
+		jw.start = pool.wp;
+		jw.seq = 0;
+		jw.lost = 0;
+		jw.seed = le32(b + 336 + 32);
+		jw.uid = le32(b + 8);
+		for (int n = 1; !jw.uid && n < 4; n++) {
+			jw.uid = le32(b + 8 + 16 * n);
+		}
+		uint32_t uids[4], blk0 = le32(b + 336 + 24);
+
+		for (int n = 0; n < 4; n++) {
+			uids[n] = le32(b + 8 + 16 * n);
+		}
+		jw.lost += pool_wr(jw.start + 1, b) != 0;
+		memset(b, 0, 512);
+		memcpy(b, JAM_MAGIC, 8);
+		b[8] = 1; /* version */
+		put32(b + 12, jw.id);
+		put32(b + 16, ver);
+		put32(b + 20, jw.seed);
+		put32(b + 24, blk0);
+		b[32] = 4;
+		for (int n = 0; n < 4; n++) {
+			put32(b + 36 + 4 * n, uids[n]);
+		}
+		put32(b + 508, eng_crc32(b, 508));
+		jw.lost += pool_wr(jw.start, b) != 0;
+		memset(b, 0, 512);
+		jw.used = 8;
+		return true;
+	}
+	uint32_t n = eng_jam_get(&eng, b + jw.used, 512 - jw.used);
+
+	jw.used += n;
+	if (jw.used == 512) {
+		(void)ev_flush();
+		return true;
+	}
+	if (n || mode != ENG_JAM_RECEND || jw.done == gen) {
+		return n != 0;
+	}
+	/* stopped, drained: the last block, then the commit */
+	uint8_t ent[64];
+	uint32_t dur = eng.jam.at;
+
+	if (jw.used > 8) {
+		(void)ev_flush();
+	}
+	jam_entry(ent, jw.id, jw.start, 2 + jw.seq, 0, dur, jw.seed, ver, jw.uid);
+	int rc = pool_commit(ent, jw.start + 2 + jw.seq);
+
+	jw.done = gen;
+	if (rc == 0) {
+		jam_new_it = (struct eng_item){.lba = pool.lba + jw.start, .blocks = 2 + jw.seq,
+					       .kind = ENG_IT_JAM};
+		atomic_set(&jam_new, 1);
+	}
+	printk("jam %u saved: %u blocks, %u ms, lost %u (ring %u), underruns %u, rc=%d\n", jw.id,
+	       2 + jw.seq, dur * 2, jw.lost, eng.jam.lost, eng.underruns, rc);
+	jam_room();
+	eng.jam.done = true;
+	return false;
+}
+
+static bool jam_play_io(uint32_t gen)
+{
+	uint8_t *b = boot_b;
+
+	if (jw.rgen != gen) { /* a new take: its header (the id), then its event blocks */
+		jw.rgen = gen;
+		jw.k = jw.off = jw.cnt = 0;
+		jw.n = eng.jam.blocks - 2;
+		jw.id = 0;
+		if (sprl_song_inside(song_lo, song_hi, eng.jam.lba, 1) &&
+		    sprl_emmc_read(eng.jam.lba, b, 1) == 0 && !memcmp(b, JAM_MAGIC, 8)) {
+			jw.id = le32(b + 12);
+		} else {
+			jw.n = 0;
+		}
+		return true;
+	}
+	if (eng.jam.eof) {
+		return false;
+	}
+	if (jw.off < jw.cnt) {
+		uint32_t n = eng_jam_put(&eng, b + 8 + jw.off, jw.cnt - jw.off);
+
+		jw.off += n;
+		return n != 0;
+	}
+	if (jw.k >= jw.n) {
+		eng.jam.eof = true;
+		return false;
+	}
+	uint32_t lba = eng.jam.lba + 2 + jw.k;
+
+	if (!sprl_song_inside(song_lo, song_hi, lba, 1) || sprl_emmc_read(lba, b, 1) ||
+	    !ev_blk_ok(b, jw.id, jw.k)) {
+		jw.n = jw.k; /* a bad block: the log ends there */
+		return true;
+	}
+	jw.cnt = (uint32_t)(b[6] | b[7] << 8);
+	jw.off = 0;
+	jw.k++;
+	return true;
+}
+
+static bool jam_io(void)
+{
+	static uint8_t was;
+	uint8_t mode = eng.jam.mode;
+	uint32_t gen = eng.jam.gen;
+
+	atomic_thread_fence(memory_order_acquire);
+	if (was == ENG_JAM_PLAY && mode != ENG_JAM_PLAY) {
+		printk("jam replay: %u checkpoints, %u bad (first at block %u), snaps %u, late %u, "
+		       "underruns %u\n", eng.jam.ck, eng.jam.ck_bad, eng.jam.first_bad,
+		       eng.jam.snap_bad, eng.jam.late, eng.underruns);
+	}
+	was = mode;
+	if (!pool.ok) {
+		return false;
+	}
+	if (mode == ENG_JAM_REC || mode == ENG_JAM_RECEND) {
+		return jam_rec_io(mode, gen);
+	}
+	if (mode == ENG_JAM_FILL || mode == ENG_JAM_PLAY) {
+		return jam_play_io(gen);
+	}
+	return false;
+}
+
+/* The way out while recording: the audio thread has stopped (or is stopping); the end event,
+ * the rest of the log and the commit, bounded.
+ */
+static atomic_t audio_gone;
+
+static void jam_finish(void)
+{
+	if (!pool.ok || eng.jam.mode < ENG_JAM_REC || eng.jam.mode > ENG_JAM_RECEND) {
+		return; /* nothing being recorded */
+	}
+	for (int i = 0; i < 100 && !atomic_get(&audio_gone); i++) {
+		k_msleep(5);
+	}
+	if (!atomic_get(&audio_gone)) {
+		return;
+	}
+	eng_jam_end_now(&eng);
+	for (int i = 0; i < 64 && eng.jam.mode == ENG_JAM_RECEND && !eng.jam.done; i++) {
+		(void)jam_io();
+	}
+}
+
+/* The engine version: crc32 of the image (a jam replays only on the image that made it). */
+static uint32_t image_crc(void)
+{
+#ifdef CONFIG_ARCH_POSIX
+	return 0x53494D31u; /* "SIM1": one sim build at a time */
+#else
+	extern char __rom_region_start[], _flash_used[]; /* the image: start, its length */
+
+	return crc32_ieee((const uint8_t *)__rom_region_start, (size_t)_flash_used);
+#endif
 }
 
 /* ---- audio ---- */
@@ -813,6 +1307,10 @@ static void render(int16_t *out)
 #ifndef CONFIG_ARCH_POSIX
 	uint32_t t0 = DWT->CYCCNT;
 #endif
+	if (atomic_cas(&jam_new, 1, 0) && nitems < SPRL_CAT_MAX) { /* listed at once, at the end */
+		items[nitems++] = jam_new_it;
+		eng_set_list(&eng, items, nitems, eng.cue_idx);
+	}
 	eng_render(&eng, out);
 #ifndef CONFIG_ARCH_POSIX
 	uint32_t cyc = DWT->CYCCNT - t0;
@@ -1047,7 +1545,6 @@ static void tune_defaults(struct sp1ll_tune *t)
 /* The record over the defaults; the scan already runs on the defaults (the eMMC can take a
  * while with no card, and the controls never wait for it), so it stops for the swap.
  */
-static bool no_card;
 
 static int tune_load(void)
 {
@@ -1056,9 +1553,13 @@ static int tune_load(void)
 	int n, st;
 
 	tune_defaults(&t);
-	n = sprl_store_init("sp-1ll");
+	/* the app store's window and the jam pool's: the only blocks sp-1ll writes */
+	n = no_card ? -EIO
+		    : sprl_store_init_win("sp-1ll", pool.lba ? &(const struct sprl_emmc_window){
+								pool.lba, pool.len}
+							 : NULL);
+	win_ok = n == 0;
 	if (n) {
-		no_card = n == -EIO; /* its init timed out: find_songs need not wait again */
 		return SP1LL_TUNE_NONE;
 	}
 	n = sprl_store_load(store_rec, sizeof(store_rec));
@@ -1087,6 +1588,10 @@ int main(void)
 #endif
 	tune_defaults(&tune);
 	k_work_schedule(&scan_work, K_NO_WAIT);
+	ver = image_crc();
+	/* the catalog first: the jam pool's extent is the store's second write window */
+	int first = find_songs(&song); /* bounded, feeds the WDT */
+
 	sp1ll_diag.tune = tune_load();
 	eng_cfg_default(&cfg);
 	sp1ll_tune_cfg(&tune, &cfg);
@@ -1094,13 +1599,20 @@ int main(void)
 	cfg.speed_q16 = CONFIG_SP1LL_SPEED_PCT * 65536u / 100u;
 	eng_init(&eng, &cfg,
 		 &(struct eng_port){.read = port_read, .playing = port_playing,
-				    .poweroff = port_poweroff});
+				    .poweroff = port_poweroff, .jam = port_jam});
+	eng.jam.blk = boot_b; /* the start state goes there; the eMMC thread writes it */
 	if (sp1ll_diag.tune == SP1LL_TUNE_BAD || sp1ll_diag.tune == SP1LL_TUNE_CLAMPED) {
 		eng_nack(&eng); /* flashes once the audio runs */
 	}
 	atomic_set(&eng_up, 1);
 	sprl_exit_enable(true);
-	sp1ll_diag.song = no_card ? -1 : find_songs(&song); /* bounded, feeds the WDT */
+	sp1ll_diag.song = first;
+	if (win_ok && pool.lba) {
+		pool_open();
+		pool_recover(); /* a jam the power cut left open */
+	}
+	jam_items();
+	jam_room();
 	if (sp1ll_diag.song >= 0) {
 		(void)sprl_emmc_set_bus((enum sprl_emmc_bus)tune.v[SP1LL_T_EMMC_BUS]);
 		eng_load(&eng, &song);
@@ -1125,6 +1637,7 @@ int main(void)
 	k_thread_start(emmc_tid);
 
 	(void)run_audio(); /* returns only for the way out (exit, power-off, restart) */
+	atomic_set(&audio_gone, 1); /* the eMMC thread may end a recording now */
 #ifndef CONFIG_ARCH_POSIX
 	audio_off();
 #endif

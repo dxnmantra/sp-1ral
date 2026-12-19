@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# The jam renderer: the host CLI (<out>/sp1ll-render) and the studio's wasm
+# (tools/web/sp-1ll/render.wasm; clang + wasm-ld, freestanding). Same flags as the engine tests'
+# determinism build: -O1 -ffp-contract=off.
+#   build.sh [out dir]   (default: a temp dir; prints the CLI path)
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+eng="$here/../engine"
+out=${1:-$(mktemp -d)}
+src="$eng/engine.c $eng/chord.c $eng/fx.c $eng/song.c $eng/adpcm.c $eng/tune.c $here/render.c"
+cc -std=c11 -D_DEFAULT_SOURCE -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -O1 -ffp-contract=off \
+	-include string.h -I"$eng" -I"$here" $src "$here/cli.c" -o "$out/sp1ll-render"
+clang --target=wasm32 -nostdlib -ffreestanding -mbulk-memory -std=c11 -O1 -ffp-contract=off \
+	-Wall -Wextra -Werror -I"$here/wasm" -I"$eng" -I"$here" -Wl,--no-entry -Wl,--export=sp1ll_render_begin \
+	-Wl,--export=sp1ll_render_next -Wl,--export=sp1ll_render_out -Wl,--export=sp1ll_render_stat \
+	-Wl,--import-undefined \
+	-Wl,--allow-undefined -Wl,-z,stack-size=65536 -Wl,--initial-memory=1048576 \
+	$src -o "$out/render.wasm"
+echo "$out/sp1ll-render"

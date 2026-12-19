@@ -13,6 +13,7 @@ audio stream down the engine runs on: stop and the exit still work."""
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -672,6 +673,163 @@ class Sp1llSetTest(unittest.TestCase):
             la = loop[1]
             self.assertEqual(la % 6000, 0, (t, jumps))  # the loop start: a 1/16 point
             self.assertTrue(abs(la - (p - (loop[0] - loop[1]) + loop[2])) < 9000, (t, jumps))
+
+
+class JamTest(unittest.TestCase):
+    """Jams (CONTRACTS §12.5): a pool the studio made (sim_put_pool), formatted on boot."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.song = sprl_song.pack(stems(12, 0), bpm=120)
+
+    def card(self):
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        sprl_song.sim_put_pool(d, 512)
+        return d
+
+    def run_sim(self, d, script, exit_at):
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + Sp1llTest.stop_and_exit(self, exit_at))
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        with open(os.path.join(d, "sim.log"), errors="replace") as f:
+            return f.read()
+
+    @staticmethod
+    def tap(at):  # Function + Play tap: record / stop
+        return [key(at, "fn", True), key(at + 50, "play", True), key(at + 100, "play", False),
+                key(at + 150, "fn", False)]
+
+    @staticmethod
+    def gestures(t0):  # fader rides and track taps while recording (the bridge holds 32 inputs)
+        out = [{"at": t0 + 400 * i, "fader": 1 + i % 4, "v": 0.3 + 0.1 * i} for i in range(6)]
+        return out + [key(t0 + 500, "track_2", True), key(t0 + 620, "track_2", False),
+                      key(t0 + 1900, "track_3", True), key(t0 + 2000, "track_3", False)]
+
+    def record(self, stop=9000):
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
+        script += self.gestures(4200)
+        return script + (self.tap(stop) if stop else [])
+
+    def test_record_replay(self):
+        """Record a jam (Function + Play taps, faders and track keys between); it is saved and
+        listed; taking it (Function + vol+ cues it, fwd + Play) twice gives bit-identical
+        output, every checkpoint matching; recording costs no underrun."""
+        d = self.card()
+        log = self.run_sim(d, self.record(), 10500)
+        self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
+        _, jams = sprl_song.sim_jams(d)
+        self.assertEqual([(j["id"], j["flags"], j["name"]) for j in jams], [(1, 0, "jam 001")])
+        self.assertGreater(jams[0]["dur"], 2500)  # 5 s+ of 2 ms blocks
+        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        outs = []
+        for _ in range(2):
+            e = tempfile.mkdtemp(prefix="sprl-sim-")
+            self.addCleanup(shutil.rmtree, e, True)
+            shutil.copy(os.path.join(d, "emmc.img"), e)
+            log = self.run_sim(e, take, 13000)
+            m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+            self.assertEqual(len(m), 1, log[-2000:])
+            n = int(m[0].split()[2])
+            self.assertGreaterEqual(n, 5, m)
+            self.assertIn(", 0 bad", m[0])
+            self.assertIn("snaps 0, late 0, underruns 0", m[0])
+            outs.append(wav(e))
+        self.assertGreater(sum(1 for x in outs[0] if x), 48000)
+        self.assertEqual(outs[0], outs[1])
+
+    def test_record_8_voices(self):
+        """Recording through a take-all of a second song (4 crossfades = 8 voices) costs no
+        underrun; the replay re-performs the take, every checkpoint matching."""
+        d = self.card()
+        sprl_song.sim_put(d, sprl_song.pack(stems(12, 1), bpm=120))
+        sprl_tune.sim_put(d, {"read_seed": 2000})  # a card rate that holds 8 voices
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
+        script += [key(4200, "fn", True), key(4300, "vol_up", True), key(4400, "vol_up", False),
+                   key(4500, "fn", False), key(4800, "fwd", True), key(4900, "play", True),
+                   key(4950, "play", False), key(5100, "fwd", False)] + self.tap(14000)
+        log = self.run_sim(d, script, 15500)
+        self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
+        cue2 = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "vol_up", True), key(1400, "vol_up", False), key(1500, "fn", False),
+                key(1800, "fwd", True), key(1900, "play", True), key(1950, "play", False),
+                key(2100, "fwd", False)]
+        log = self.run_sim(d, cue2, 17000)
+        m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+        self.assertEqual(len(m), 1, log[-2000:])
+        self.assertGreaterEqual(int(m[0].split()[2]), 10, m)
+        self.assertIn(", 0 bad", m[0])
+        self.assertIn("snaps 0, late 0, underruns 0", m[0])
+
+    def test_render_cli_wasm(self):
+        """10 jams (2 a session, track taps between): the host CLI renders each with every
+        checkpoint matching, and the studio's wasm render is the same WAV byte for byte."""
+        d = self.card()
+        sprl_song.sim_put(d, sprl_song.pack(stems(12, 1), bpm=120))
+        for r in range(5):
+            script = [key(1000, "play", True), key(1100, "play", False)]
+            for a, bar in ((1300, 3000), (4900, 7000)):  # bars every 2 s from Play
+                t = bar + 300 + 100 * r  # a different gesture each time
+                script += self.tap(a) + [key(t, "track_%d" % (1 + r % 4), True),
+                                         key(t + 150, "track_%d" % (1 + r % 4), False)]
+                script += self.tap(bar + 1600)
+            log = self.run_sim(d, script, 10000)
+            self.assertEqual(log.count(", lost 0 (ring 0), underruns 0, rc=0"), 2, log[-1500:])
+        pe, jams = sprl_song.sim_jams(d)
+        self.assertEqual([j["id"] for j in jams], list(range(1, 11)))
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, True)
+        app = os.path.join(WS, "apps", "sp-1ll", "render")
+        cli = subprocess.run(["sh", os.path.join(app, "build.sh"), out], check=True,
+                             capture_output=True, text=True).stdout.strip()
+        with open(os.path.join(out, "render.wasm"), "rb") as f, \
+                open(os.path.join(WS, "tools", "web", "sp-1ll", "render.wasm"), "rb") as g:
+            self.assertEqual(f.read(), g.read(), "the studio's render.wasm is stale: build.sh")
+        js = os.path.join(WS, "tools", "web", "test", "jam-render.mjs")
+        img = os.path.join(d, "emmc.img")
+        for j in jams:
+            lba = str(pe["start"] + j["start"])
+            a, b = os.path.join(out, "a.wav"), os.path.join(out, "b.wav")
+            r = subprocess.run([cli, img, lba, str(j["len"]), a], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertRegex(r.stdout, r"\d+ checkpoints, 0 bad")
+            subprocess.run(["node", js, img, os.path.join(out, "render.wasm"), lba,
+                            str(j["len"]), b], check=True, capture_output=True)
+            with open(a, "rb") as f, open(b, "rb") as g:
+                x, y = f.read(), g.read()
+            self.assertGreater(len(x), 44 + 4 * 48000, j)
+            self.assertEqual(x, y, j)
+
+    def test_exit_saves(self):
+        """The exit while recording (never stopped) saves the jam first."""
+        d = self.card()
+        log = self.run_sim(d, self.record(stop=None), 9000)
+        self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
+        _, jams = sprl_song.sim_jams(d)
+        self.assertEqual([(j["id"], j["flags"]) for j in jams], [(1, 0)])
+
+    def test_power_cut(self):
+        """The sim killed mid-recording: the next boot commits the jam up to its last written
+        event block (flagged recovered)."""
+        d = self.card()
+        s = Sim(SP1LL, d, []).start(self.record(stop=None))  # never stopped
+        self.addCleanup(s.stop)
+        # the log's checkpoints and rates fill an event block in about a minute
+        self.assertIsNotNone(s.wait(lambda ev: ev.get("t", 0) > 150000, 200000))
+        s.stop()  # the power cut: no commit
+        _, jams = sprl_song.sim_jams(d)
+        self.assertEqual(jams, [])
+        log = self.run_sim(d, [], 1000)
+        self.assertRegex(log, r"jam 1 recovered: [1-9]\d* event blocks")
+        _, jams = sprl_song.sim_jams(d)
+        self.assertEqual([(j["id"], j["flags"]) for j in jams], [(1, 1)])
+        self.assertGreater(jams[0]["len"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

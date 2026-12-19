@@ -1,6 +1,6 @@
 # sp-1ll
 
-A 4-stem song player for the SP-1. Phase 7: the set list and scenes. The set record (made in
+A 4-stem song player for the SP-1. Phase 7: the set list, scenes and jams. The set record (made in
 the studio's performance panel or with `tools/sprl_song.py set`) holds the set list, scenes,
 lanes and settings; without one, the eMMC song catalog is the set list, in catalog order. The
 first song loads. Four slots stream IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the
@@ -10,20 +10,23 @@ beat clock. Each slot plays its stem's effect chain and has a flavor macro (Func
 fader) that plays the effects.
 
 **Status: never run on hardware.** Checked in host tests, on `native_sim` and in the Renode
-gate only. sp-1ll never writes the card: every song read is checked to lie inside the song
-data region, and the only write window it has is its own app store record: the tuning
-record below (only the installer writes it) and, after it, the device draws (written by
-sp-1ll, only while stopped).
+gate only. Every song read is checked to lie inside the song data region. sp-1ll writes two
+places only, its write windows, set once at boot: its own app store record (the tuning record
+below, only the installer writes it, and after it the device draws, written by sp-1ll only
+while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.9.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.10.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
 tools/sprl_song.py pack ... -o next.sp1l --bpm 124 --cue 4 --roll vocals,other,bass,drums
 tools/sprl_song.py sim-put song.sp1l next.sp1l --sim-dir <dir>   # in set-list order
 build/sim-sp-1ll/zephyr/zephyr.exe --sprl-dir=<dir> --sprl-audio=wav
+# jams: render one from a card image (prints its checkpoints); the studio's wasm is the same code
+sh sp-1ral/apps/sp-1ll/render/build.sh <out>   # <out>/sp1ll-render, <out>/render.wasm
+<out>/sp1ll-render <dir>/emmc.img <jam lba> <jam blocks> jam.wav
 ```
 
 ## way out
@@ -318,6 +321,20 @@ only. One scene is in
 RAM at a time (read from the card when cued). A new set drops the device draws made on the
 old one.
 
+**Jams.** Function + Play tapped (under 250 ms) arms a recording: the Play row blinks until
+the next bar where nothing is held, pending or moving, then all 8 LEDs light 300 ms and it
+records (bar 1 of each bar: a double flash). The same tap stops it; it is saved to the jam pool
+(all 8 blink 3 times; no pool, or a full one: a nack). The log holds the inputs (keys with their
+snap offsets, faders, the read rate, the CPU guard's refusals), outcomes (nacks, underruns) and
+a checkpoint of the engine state every second; a start state block is written first. Writes
+run on the eMMC thread between the song reads through a 256 B ring the audio thread fills
+(full: dropped and counted, never waited on). Jams are listed after the set list, newest first
+(this image's only), and the set record can place them; taking a cued jam (fwd + Play) cuts to
+its start state and re-performs it, checking every checkpoint (triple flash on bar 1); live
+input is ignored but the volume and the Function + Play tap. A recording cut by a power loss
+is kept at the next boot up to its last written block. Exit, restart and power-off save a
+recording first. The studio's jams panel makes the pool, lists, downloads and renders jams.
+
 **Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again
 within 300 ms and held. The LEDs sweep up; the faders draw the selected lane's 4 points
 (absolute, each held until moved), Track 1-4 shows the points and a tap selects the lane (it
@@ -344,6 +361,8 @@ writing the tuning record from the installer clears them.
   it sags the fader rail by a known gain, undone with the model of `apps/wakes`.
   `rocker_faders` 0 (or `CONFIG_SP1LL_ROCKER_FADERS=n`) freezes the faders under the rocker
   too, if a device shows a larger error (mix-in then has swaps, take all and the roll).
+- `render/`: the jam renderer: the engine re-performs a jam from a card image (`cli.c`), or
+  in the studio from blocks read over USB (`render.wasm`, freestanding wasm32, same code).
 - `engine/tune.c`: the tuning record, its sanity rules and the ladder decoder (host-tested).
   Watchdog channels: audio 0.5 s, control 1 s, eMMC 2 s.
 - `src/codecs.c`: the codec setup of `apps/sp66` (MIT, see `NOTICE`).

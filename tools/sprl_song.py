@@ -736,6 +736,61 @@ def sim_put_set(sim_dir: str, rec: bytes) -> dict:
         card.close()
 
 
+POOL_DATA, POOL_JAMS = 66, 256  # CONTRACTS §12.5
+
+
+def sim_put_pool(sim_dir: str, blocks: int = 4096) -> dict:
+    """A blank jam pool of `blocks` in <sim_dir>/emmc.img (the device formats it on boot)."""
+    card = ImgCard(sim_dir)
+    try:
+        active, seq, entries = read_catalog(card.read, SIM_BLOCKS)
+        start = allocate(entries, blocks, data_end(SIM_BLOCKS))
+        card.write(start, bytes(2 * BLOCK))  # no header copy: never formatted
+        e = dict(start=start, len=blocks, uid=0, flags=F_JAM, title="jams")
+        commit_catalog(card, entries + [e], active, seq)
+        return e
+    finally:
+        card.close()
+
+
+def pool_jams(read_pool) -> list:
+    """The jams in a pool, oldest first: dicts of the index entry (id, start, len, flags, dur
+    in 2 ms blocks, seed, ver, uid, name). read_pool(k, n) -> n blocks from pool block k."""
+    best = None
+    for c in (0, 1):
+        h = read_pool(c, 1)
+        if h[:8] == b"SP1LJPL1" and zlib.crc32(h[:508]) == struct.unpack_from("<I", h, 508)[0]:
+            seq, wp, count, nxt, act = struct.unpack_from("<5I", h, 8)
+            act = h[24]
+            if best is None or newer(seq, best[0]):
+                best = (seq, count, act, struct.unpack_from("<I", h, 28)[0])
+    if best is None:
+        return []
+    _, count, act, icrc = best
+    raw = read_pool(2 + 32 * act, max(1, -(-count * 64 // BLOCK)))[:count * 64]
+    if count and zlib.crc32(raw) != icrc:
+        raise ValueError("jam index: bad crc")
+    out = []
+    for i in range(count):
+        p = raw[64 * i:64 * i + 64]
+        jid, start, ln = struct.unpack_from("<3I", p)
+        dur, seed, ver, uid = struct.unpack_from("<4I", p, 16)
+        out.append(dict(id=jid, start=start, len=ln, flags=p[13], dur=dur, seed=seed, ver=ver,
+                        uid=uid, name=_untext(p[32:48])))
+    return out
+
+
+def sim_jams(sim_dir: str):
+    """(pool entry, jams) of the sim card's pool, or (None, [])."""
+    card = ImgCard(sim_dir)
+    try:
+        _, _, entries = read_catalog(card.read, SIM_BLOCKS)
+        pe = next((x for x in entries if x["flags"] & F_JAM), None)
+        return pe, pool_jams(lambda k, n: card.read(pe["start"] + k, n)) if pe else []
+    finally:
+        card.close()
+
+
 def roll_byte(order: str) -> int:
     """'vocals,other,bass,drums' -> the roll order byte (position i in bits 2i..2i+1)."""
     names = [n.strip() for n in order.split(",")]

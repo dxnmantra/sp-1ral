@@ -248,6 +248,8 @@ struct eng_port {
 	void (*poweroff)(void *ctx);         /* the app powers off (stopped, Function 4 s) */
 	/* optional: every applied input event with its block (sim traces, tests) */
 	void (*trace)(void *ctx, uint32_t block, const struct eng_ev *ev);
+	/* optional: jam.mode changed, or the ring wants draining / filling (wake the writer) */
+	void (*jam)(void *ctx);
 };
 
 struct eng_cfg {
@@ -274,13 +276,14 @@ struct eng_cfg {
  * cue steps over it). swap: a song's role swap, 2 bits per slot (the role slot n takes), 0 =
  * none.
  */
-enum { ENG_IT_SONG, ENG_IT_SCENE, ENG_IT_NONE };
+enum { ENG_IT_SONG, ENG_IT_SCENE, ENG_IT_NONE, ENG_IT_JAM }; /* a jam: lba = its block 0 */
 struct eng_item {
 	uint32_t lba : 28, kind : 4;
 	uint32_t blocks : 24, swap : 8;
 };
 
 struct eng_song {
+	uint32_t uid;                        /* crc32 of the header block */
 	uint32_t lba, frames, bpm, downbeat; /* bpm Q16.16, 0 = no tempo */
 	uint8_t beats_per_bar, tflags, roll;
 	uint8_t key;                         /* tonic 0-11, bit 7 minor */
@@ -491,10 +494,64 @@ struct eng_pend {
 	int64_t anchor;
 };
 
+/* Jams (CONTRACTS §12.5): a performance log, not audio. A jam is a start state (one block,
+ * the scene layout + the clock and positions, ENG_JST_*) and the input events that followed,
+ * each at its audio block. Recording (Function + Play tap) starts at the first block after the
+ * next bar where nothing is in flight (stopped: the next block): the engine writes the start
+ * state into port.jam_blk, re-seeds its RNGs from the jam seed and logs every key, fader, read
+ * rate and CPU-guard event it applies (+ snap offsets, outcomes, a checkpoint every
+ * ENG_JAM_CK blocks) into a byte ring the app drains to the card (eng_jam_get): a full ring
+ * drops the event and counts it (jam.lost), audio never waits. Replay (a jam item taken from
+ * the set list): a fresh engine, the start state recalled, rings filled, then the log the app
+ * streams in (eng_jam_put) re-performed; live input is ignored but vol + / - and Function +
+ * Play tap (stop). Checkpoints: crc16 over the fixed-point clock and positions, compared.
+ *
+ * Event stream: uleb128 delta (blocks since the previous event) + code + payload:
+ *   0x00-0x13 key (k << 1 | down) + zigzag uleb128 snap offset (snapped block - press block)
+ *   0x14-0x17 fader n, int8 delta        0x18-0x1B fader n, u16 absolute
+ *   0x1C read rate u16   0x1D cpu guard   0x1E nack (outcome)   0x1F underrun (outcome) u8 voice
+ *   0x20 checkpoint u16  0x21 end
+ */
+#define ENG_JAM_RING  256  /* the log's bounded queue (power of 2) */
+#define ENG_JAM_CK    512  /* blocks between checkpoints (~1 s) */
+#define ENG_JST_MAGIC "SP1LJST1"
+enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
+       ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END };
+/* jam.mode: who owns what. The app's eMMC thread drains the ring in REC / RECEND (then commits
+ * and sets jam.done), fills it in FILL / PLAY (jam.lba / blocks, a new jam.gen each take).
+ */
+enum { ENG_JAM_IDLE, ENG_JAM_ARMED, ENG_JAM_REC, ENG_JAM_RECEND, ENG_JAM_LOAD, ENG_JAM_FILL,
+       ENG_JAM_PLAY };
+struct eng_jam {
+	uint8_t ring[ENG_JAM_RING];
+	atomic_uint head, tail;
+	volatile uint8_t mode;
+	volatile bool room;     /* app: the pool takes a jam (else arming nacks) */
+	volatile bool done;     /* app: RECEND committed */
+	volatile bool eof;      /* app: the whole log is in the ring */
+	volatile uint32_t gen;  /* + 1 at each record start and each take */
+	uint8_t *blk;           /* app: 512 B the start state is written to (record start) */
+	uint32_t lba, blocks;   /* the jam taken (its block 0, length) */
+	uint32_t at, last;      /* blocks since the start, block of the last event */
+	uint32_t blk0;          /* engine block of the start */
+	int64_t bar;            /* armed: the bar it starts after (master frame) */
+	int64_t snap;           /* the snapped point a key event queued, INT64_MIN = none */
+	uint32_t seed;          /* RNG root of the jam */
+	uint32_t lost;          /* events dropped (ring full) */
+	uint32_t ck, ck_bad, first_bad, late, snap_bad; /* replay checks: checkpoints compared, ... */
+	uint16_t fv[ENG_SLOTS]; /* the last logged fader values */
+	uint16_t item;          /* the jam item taken */
+	uint8_t lkeys;          /* replay: live Function / Play / vol keys (bits 0-3) */
+	bool run;               /* replay: the recorded transport was playing at the start */
+	bool want;              /* eng_jam_take: take the cued jam once it is read */
+	uint32_t lplay, flash_saved;
+};
+
 struct eng {
 	struct eng_port port;
 	struct eng_cfg cfg;
 	struct eng_q qin, qio;
+	struct eng_jam jam;     /* kept across a replay's fresh start (with everything above) */
 
 	/* songs, set list, cue */
 	struct eng_tl tl[ENG_SONGS];
@@ -718,6 +775,20 @@ void eng_lanes_set(struct eng *e, const uint8_t *set);
  */
 void eng_draws_pack(const struct eng *e, uint8_t *buf);
 bool eng_draws_load(struct eng *e, const uint8_t *buf, uint32_t len);
+
+/* Jams (the app's eMMC thread; struct eng_jam). get: drain up to max logged bytes (REC,
+ * RECEND); put: queue up to n log bytes for the replay (FILL, PLAY); both return the count.
+ * end_now: the app is going away while recording (exit, restart, power-off: the audio thread
+ * has stopped): the end event goes in, RECEND. take: cue set-list item `item` (a jam) and take
+ * it once loaded (the render tools' entry, as a gesture would). arm: Function + Play tap.
+ */
+uint32_t eng_jam_get(struct eng *e, uint8_t *dst, uint32_t max);
+uint32_t eng_jam_put(struct eng *e, const uint8_t *src, uint32_t n);
+void eng_jam_end_now(struct eng *e);
+bool eng_jam_take(struct eng *e, uint16_t item);
+void eng_jam_arm(struct eng *e);
+/* crc16-CCITT (0x1021, init 0xFFFF): checkpoints, event block payloads */
+uint16_t eng_crc16(const uint8_t *p, uint32_t n);
 
 int eng_song_parse(const uint8_t *hdr, uint32_t lba, uint32_t blocks, struct eng_song *s);
 /* Chain record <-> struct. parse: false = not custom (the default chain: c holds its

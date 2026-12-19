@@ -17,6 +17,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <stddef.h>
 #include <string.h>
 #include "engine.h"
 
@@ -52,6 +53,7 @@ enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
 #define RD_DROP        0xFE
 #define RD_NTH         0xFD          /* a note track's header block (rd.item = timeline) */
 #define RD_NOTE        0xFC          /* a note-track window (rd.slot[0] voice, [1] window) */
+#define RD_JAM         0xFB          /* a jam's start state block (a take) */
 #define T_GRID         0x01u
 
 #define TRACKS      0x000Fu
@@ -103,6 +105,18 @@ static void loop_off(struct eng *e);
 static void drop(struct eng *e, int n);
 static int loop_emax(const struct eng *e);
 static uint32_t rd32(const uint8_t *p);
+static void jam_out(struct eng *e, uint8_t code, const uint8_t *pay, int np);
+static void jam_toggle(struct eng *e);
+static bool jam_take(struct eng *e);
+static void transport(struct eng *e, bool on);
+static void set_lead(struct eng *e, int j, bool glide);
+static void retempo(struct eng *e);
+static void chain_load(struct eng *e, int n, const uint8_t *rec);
+static void jam_pre(struct eng *e);
+static void jam_in(struct eng *e, const struct eng_ev *ev);
+static void jam_post(struct eng *e);
+static void jam_tail(struct eng *e);
+static void jam_leds(const struct eng *e, uint16_t *L, int beat, float phase);
 
 /* ---- queues (one producer each) ---- */
 
@@ -204,6 +218,7 @@ static void nack(struct eng *e)
 {
 	e->nacks++;
 	e->flash_nack = e->blk + ENG_MS(320);
+	jam_out(e, ENG_JE_NACK, NULL, 0); /* an outcome: the jam's timeline marks it */
 }
 
 void eng_nack(struct eng *e)
@@ -653,8 +668,11 @@ static void under_start(struct eng *e, struct eng_voice *v)
 		v->under = true;
 		v->ufd = -1.0f / ENG_BLOCK;
 		if (e->playing && !v->fill && !v->det) {
+			uint8_t vn = (uint8_t)(v - e->voice);
+
 			e->underruns++;
 			e->flash_under = e->blk + ENG_MS(60);
+			jam_out(e, ENG_JE_UNDER, &vn, 1);
 		}
 	}
 }
@@ -898,7 +916,15 @@ static void schedule(struct eng *e)
 	int best = -1, bk = 0;
 	uint64_t bd = UINT64_MAX;
 
-	if (e->rd.busy) {
+	if (e->rd.busy || (e->jam.mode == ENG_JAM_LOAD && e->jam.at >= 2)) {
+		return; /* a take: rbuf[0] holds the start state until the next block recalls it */
+	}
+	if (e->jam.mode == ENG_JAM_LOAD) { /* a take: its start state first, before any voice */
+		e->jam.at = 1;
+		e->rd.busy = true;
+		e->rd.voice = RD_JAM;
+		e->rd.n = 1;
+		e->port.read(e->port.ctx, e->jam.lba + 1, 1, &e->rbuf[0][0]);
 		return;
 	}
 	for (int n = 0; n < ENG_VOICES; n++) {
@@ -1011,7 +1037,7 @@ static void header_done(struct eng *e, bool ok)
 		scene_hdr(e, -2 - (int)i, ok);
 		return;
 	}
-	if (e->items[i].kind == ENG_IT_SCENE) {
+	if (e->items[i].kind == ENG_IT_SCENE || e->items[i].kind == ENG_IT_JAM) {
 		scene_done(e, i, ok);
 		return;
 	}
@@ -1046,6 +1072,10 @@ static void read_done(struct eng *e, bool ok)
 		return;
 	}
 	if (e->rd.voice == RD_DROP) {
+		return;
+	}
+	if (e->rd.voice == RD_JAM) {
+		e->jam.at = ok ? 2 : 3; /* LOAD: recalled at the next block start (rbuf[0] kept) */
 		return;
 	}
 	if (e->rd.voice == RD_NTH || e->rd.voice == RD_NOTE) {
@@ -1238,6 +1268,7 @@ static bool target(const struct eng *e, int n, int d, int *j, int *k)
 static void pend_add(struct eng *e, uint8_t a, int8_t arg, int64_t at, int64_t anchor)
 {
 	e->pend[e->npend++] = (struct eng_pend){.act = a, .arg = arg, .at = at, .anchor = anchor};
+	e->jam.snap = at; /* the key event being applied: its snap offset goes in the jam */
 }
 
 static void unqueue(struct eng *e, uint8_t a, int arg)
@@ -1603,7 +1634,8 @@ static void cue_step(struct eng *e, int d)
 	}
 	e->cue_idx = (uint16_t)i;
 	e->show_cue = e->blk + CUE_SHOW;
-	if (e->items[i].kind == ENG_IT_SCENE) {
+	if (e->items[i].kind == ENG_IT_SCENE || e->items[i].kind == ENG_IT_JAM) {
+		/* a jam's start state is a scene block (its block 1): its songs load the same way */
 		e->cue = -1;
 		e->hdr_want = -1;
 		if (e->scn.item != i || e->scn.st == 3) { /* read it (and its songs' headers) */
@@ -1632,7 +1664,8 @@ static bool scene_sched(struct eng *e)
 		e->rd.busy = true;
 		e->rd.voice = RD_HDR;
 		e->rd.n = 1;
-		e->port.read(e->port.ctx, e->items[c->item].lba, 1, &e->rbuf[0][0]);
+		e->port.read(e->port.ctx, e->items[c->item].lba + (e->items[c->item].kind == ENG_IT_JAM),
+			     1, &e->rbuf[0][0]);
 		return true;
 	}
 	while (c->st == 2 && n < ENG_SLOTS && c->s[n].tl != -2) {
@@ -1657,7 +1690,8 @@ static void scene_done(struct eng *e, int32_t i, bool ok)
 	if (i != c->item || c->st != 1) {
 		return;
 	}
-	if (!ok || memcmp(b, "SP1LSCN1", 8) || rd32(b + 508) != eng_crc32(b, 508)) {
+	if (!ok || memcmp(b, e->items[i].kind == ENG_IT_JAM ? ENG_JST_MAGIC : "SP1LSCN1", 8) ||
+	    rd32(b + 508) != eng_crc32(b, 508)) {
 		c->st = 3;
 		nack(e);
 		return;
@@ -2723,6 +2757,15 @@ static void on_key(struct eng *e, int k, bool dn)
 			play_key(e, dn);
 		} else if (e->ctx == C_FN) {
 			e->stop_at = dn && e->playing ? e->blk + STOP_BLOCKS : 0;
+			if (!dn && e->blk - e->kdown[ENG_PLAY] < TAP_BLOCKS) {
+				jam_toggle(e); /* Function + Play tap: record arm / stop */
+			}
+		} else if (e->ctx == C_MIX && dn && e->mixdir > 0 && e->nitems &&
+			   e->items[e->cue_idx].kind == ENG_IT_JAM) {
+			if (!jam_take(e)) { /* a jam: re-performed from its start state */
+				e->refusals++;
+				nack(e);
+			}
 		} else if (e->ctx == C_MIX && dn && e->mixdir > 0 && e->nitems &&
 			   e->items[e->cue_idx].kind == ENG_IT_SCENE) {
 			if (!scene_take(e)) { /* a scene: every slot at the next bar, or nothing */
@@ -3884,6 +3927,7 @@ static void leds(struct eng *e)
 	if ((int32_t)(e->ch.flash_src - t) > 0) { /* a new chord source: its Track flashes twice */
 		L[e->ch.flash_n] = (e->ch.flash_src - t - 1) / ENG_MS(80) % 2 ? 1023 : 0;
 	}
+	jam_leds(e, L, beat, beat_phase);
 	if ((int32_t)(e->flash_nack - t) > 0) { /* all 8 double flash */
 		uint32_t p = (e->flash_nack - t) / ENG_MS(80);
 
@@ -6278,12 +6322,14 @@ void eng_render(struct eng *e, int16_t *out)
 	struct eng_ev ev;
 	float L[ENG_BLOCK] = {0}, R[ENG_BLOCK] = {0}, mg[ENG_BLOCK];
 
+	jam_pre(e); /* a record start sees the state this block begins with; a replay's events */
 	while (q_get(&e->qin, &ev)) {
-		apply(e, &ev);
+		jam_in(e, &ev);
 	}
 	while (q_get(&e->qio, &ev)) {
-		apply(e, &ev);
+		jam_in(e, &ev);
 	}
+	jam_post(e);
 	tick(e);
 	chord_tick(e);
 	tempo_step(e);
@@ -6356,8 +6402,928 @@ void eng_render(struct eng *e, int16_t *out)
 		schedule(e);
 	}
 	leds(e);
+	jam_tail(e);
 	e->blk++;
 	e->T += ENG_BLOCK;
+}
+
+/* ---- jams (engine.h: struct eng_jam) ---- */
+
+/* The start state block (CONTRACTS §12.5): the scene layout (slots, BPM, lead, chains, lanes),
+ * then from JST_EXT the clock and, per slot (JST_SLOT + 28 n), the timeline's position.
+ */
+#define JST_EXT  336
+#define JST_SLOT 388
+enum { JF_REV = 1, JF_HALF = 2, JF_CHAIN = 8, JF_CUT = 16, JF_WAIT = 32 };
+#define JAM_FILL_MAX ENG_MS(3000) /* a take waits this long for the rings, then starts anyway */
+
+static void init_state(struct eng *e);
+static void on_key(struct eng *e, int k, bool dn);
+static void apply(struct eng *e, const struct eng_ev *ev);
+static bool ring_ready(const struct eng *e, int n);
+static void master_step(struct eng *e, int d);
+static void layer_home(struct eng *e);
+static float rnd01(uint32_t *s);
+static void wr32(uint8_t *p, uint32_t v);
+
+static uint16_t crc16_up(uint16_t c, const uint8_t *p, uint32_t n)
+{
+	while (n--) {
+		c ^= (uint16_t)(*p++ << 8);
+		for (int k = 0; k < 8; k++) {
+			c = c & 0x8000u ? (uint16_t)(c << 1 ^ 0x1021u) : (uint16_t)(c << 1);
+		}
+	}
+	return c;
+}
+
+uint16_t eng_crc16(const uint8_t *p, uint32_t n)
+{
+	return crc16_up(0xFFFFu, p, n);
+}
+
+static void wr64(uint8_t *p, uint64_t v)
+{
+	wr32(p, (uint32_t)v);
+	wr32(p + 4, (uint32_t)(v >> 32));
+}
+
+static uint64_t rd64(const uint8_t *p)
+{
+	return rd32(p) | (uint64_t)rd32(p + 4) << 32;
+}
+
+static void wr16(uint8_t *p, uint16_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+}
+
+static uint16_t rd16(const uint8_t *p)
+{
+	return (uint16_t)(p[0] | p[1] << 8);
+}
+
+static uint32_t f2u(float f)
+{
+	uint32_t u;
+
+	memcpy(&u, &f, 4);
+	return u;
+}
+
+static float u2f(uint32_t u)
+{
+	float f;
+
+	memcpy(&f, &u, 4);
+	return f;
+}
+
+static int uleb(uint8_t *b, uint32_t v)
+{
+	int n = 0;
+
+	do {
+		b[n] = (uint8_t)(v & 0x7Fu);
+		v >>= 7;
+		b[n++] |= v ? 0x80u : 0u;
+	} while (v);
+	return n;
+}
+
+/* The log's ring: the audio thread writes while recording (the app drains), the app writes
+ * while a jam plays (the audio thread reads). A full ring drops the event, counted.
+ */
+static bool jam_w(struct eng *e, const uint8_t *b, int n)
+{
+	struct eng_jam *J = &e->jam;
+	unsigned h = atomic_load_explicit(&J->head, memory_order_relaxed);
+	unsigned t = atomic_load_explicit(&J->tail, memory_order_acquire);
+
+	if (ENG_JAM_RING - (h - t) < (unsigned)n) {
+		J->lost++;
+		return false;
+	}
+	for (int i = 0; i < n; i++) {
+		J->ring[(h + (unsigned)i) % ENG_JAM_RING] = b[i];
+	}
+	atomic_store_explicit(&J->head, h + (unsigned)n, memory_order_release);
+	return true;
+}
+
+static bool jam_put(struct eng *e, uint8_t code, const uint8_t *pay, int np)
+{
+	struct eng_jam *J = &e->jam;
+	uint8_t b[16];
+	int n = uleb(b, J->at - J->last);
+
+	b[n++] = code;
+	memcpy(b + n, pay, (size_t)np);
+	if (!jam_w(e, b, n + np)) {
+		return false;
+	}
+	J->last = J->at; /* a dropped event: the next delta still counts from the last written */
+	return true;
+}
+
+static void jam_out(struct eng *e, uint8_t code, const uint8_t *pay, int np)
+{
+	if (e->jam.mode == ENG_JAM_REC) {
+		(void)jam_put(e, code, pay, np);
+	}
+}
+
+static void jam_wake(struct eng *e)
+{
+	if (e->port.jam) {
+		e->port.jam(e->port.ctx);
+	}
+}
+
+/* The checkpoint: crc16 over the fixed-point state that positions depend on (clock, grid,
+ * each slot's sources and their song frames, the lanes' steps), never a float.
+ */
+static uint16_t jam_ck(const struct eng *e)
+{
+	uint8_t b[40];
+	uint16_t c = 0xFFFFu;
+
+	wr32(b, e->jam.at);
+	wr64(b + 4, (uint64_t)e->M);
+	wr32(b + 12, e->bpm);
+	wr64(b + 16, (uint64_t)e->g0_q);
+	b[24] = e->g0_k;
+	b[25] = e->playing;
+	c = crc16_up(c, b, 26);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+
+		for (int w = 0; w < 2; w++) {
+			int vn = w ? s->vb : s->va;
+			const struct eng_voice *v = vn >= 0 ? &e->voice[vn] : NULL;
+			const struct eng_tl *t = v && v->tl >= 0 ? &e->tl[v->tl] : NULL;
+
+			memset(b, 0, 20);
+			if (t) {
+				wr32(b, t->song.uid);
+				wr64(b + 4, (uint64_t)t->S);
+				wr32(b + 12, t->sfrac);
+				b[16] = v->stem;
+				b[17] = (uint8_t)v->dir;
+			}
+			b[18] = (uint8_t)(s->cut | s->rev << 1 | s->half << 2);
+			c = crc16_up(c, b, 20);
+		}
+	}
+	for (int i = 0; i < ENG_LANES; i++) {
+		wr64(b, (uint64_t)e->lane[i].k);
+		c = crc16_up(c, b, 8);
+	}
+	return c;
+}
+
+/* A song's extent as the catalog has it, enough for the header check: its stems and notes. */
+static uint32_t song_extent(const struct eng_song *s)
+{
+	uint32_t end = s->lba + 1;
+
+	for (int k = 0; k < ENG_SLOTS; k++) {
+		uint32_t z = s->stem[k].lba + s->stem[k].blocks;
+
+		end = s->stem[k].blocks && z > end ? z : end;
+	}
+	if (s->notes && s->lba + s->notes + s->notes_len > end) {
+		end = s->lba + s->notes + s->notes_len;
+	}
+	return end - s->lba;
+}
+
+static void jam_capture(const struct eng *e, uint8_t *b)
+{
+	int lead = 255;
+
+	memset(b, 0, 512);
+	memcpy(b, ENG_JST_MAGIC, 8);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+		uint8_t *p = b + 8 + 16 * n, *q = b + JST_SLOT + 28 * n;
+
+		p[13] = (uint8_t)((s->rev ? JF_REV : 0) | (s->half ? JF_HALF : 0) | JF_CHAIN |
+				  (s->cut ? JF_CUT : 0) | (s->wait ? JF_WAIT : 0));
+		if (s->va >= 0 && e->voice[s->va].tl >= 0) {
+			const struct eng_voice *v = &e->voice[s->va];
+			const struct eng_tl *t = &e->tl[v->tl];
+
+			wr32(p, t->song.uid);
+			wr32(p + 4, t->song.lba);
+			wr32(p + 8, song_extent(&t->song));
+			p[12] = v->stem;
+			p[14] = (uint8_t)(clampf(s->mac.v, 0.0f, 1.0f) * 255.0f + 0.5f);
+			wr64(q, (uint64_t)t->S);
+			wr32(q + 8, t->sfrac);
+			lead = v->tl == e->lead && lead == 255 ? n : lead;
+		}
+		wr32(q + 12, f2u(s->vol.v));
+		wr32(q + 16, f2u(s->mac.v));
+		wr16(q + 20, e->fpos[n]);
+		wr16(q + 22, s->fref);
+		wr16(q + 24, s->ftouch);
+		memcpy(b + 80 + 48 * n, s->ch, 48);
+	}
+	wr32(b + 72, e->bpm);
+	b[76] = (uint8_t)lead;
+	b[77] = 1;  /* the loop is off (a quiet start) */
+	b[78] = 15; /* every lane */
+	for (int i = 0; i < ENG_LANES; i++) {
+		memcpy(b + 272 + ENG_LANE_REC * i, e->lane[i].rec, ENG_LANE_REC);
+	}
+	wr64(b + JST_EXT, (uint64_t)e->M);
+	wr64(b + JST_EXT + 8, (uint64_t)e->g0_q);
+	wr64(b + JST_EXT + 16, e->beat_q);
+	wr32(b + JST_EXT + 24, e->blk);
+	wr32(b + JST_EXT + 28, e->tap_bpm);
+	wr32(b + JST_EXT + 32, e->jam.seed);
+	wr32(b + JST_EXT + 36, e->proj);
+	wr16(b + JST_EXT + 40, (uint16_t)(e->capacity > 0xFFFFu ? 0xFFFFu : e->capacity));
+	wr16(b + JST_EXT + 42, e->cue_idx);
+	b[JST_EXT + 44] = e->mvol;
+	b[JST_EXT + 45] = e->g0_k;
+	b[JST_EXT + 46] = e->bpb;
+	b[JST_EXT + 47] = (uint8_t)(e->playing | e->started << 1);
+	b[JST_EXT + 48] = (uint8_t)e->ch.src;
+	wr32(b + 508, eng_crc32(b, 508));
+}
+
+/* Nothing in flight a start state does not hold: no key down, no transition, roll, pending
+ * action, loop, tape, repeat, tempo glide, nudge, draw, chord or granular move.
+ */
+static bool jam_quiet(const struct eng *e)
+{
+	if (e->keys || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF ||
+	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
+	    e->gmove >= 0 || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir) {
+		return false;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (e->slot[n].vb >= 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* The RNG streams from the jam seed: every consumer as eng_init seeds it (the replay's fresh
+ * engine does exactly that), the lanes' random steps drawn again.
+ */
+static void jam_reseed(struct eng *e, uint32_t seed)
+{
+	e->cfg.seed = seed;
+	e->ch.arng = seed ^ 0x6A09E667u;
+	e->ch.dsp.rng = seed ^ 0xBB67AE85u ? seed ^ 0xBB67AE85u : 1u;
+	e->grain.rng = seed ^ 0x27D4EB2Fu;
+	for (int a = 0; a < ENG_ACTS; a++) {
+		e->rng[a] = seed ^ 0x9E3779B9u * (uint32_t)(a + 1);
+	}
+	e->color[0].rng = 0x9E3779B9u; /* as a latch seeds them */
+	e->color[1].rng = 0x7F4A7C15u;
+	e->spring.drng = 0x85EBCA6Bu;
+	e->spring.krng = 0xC2B2AE35u;
+	for (int i = 0; i < ENG_LANES; i++) {
+		struct eng_lane *L = &e->lane[i];
+
+		L->rng = seed ^ 0x85EBCA77u * (uint32_t)(i + 7);
+		L->ra = rnd01(&L->rng);
+		L->rb = rnd01(&L->rng);
+	}
+}
+
+static void jam_start(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+	uint32_t s = e->blk * 0x9E3779B9u ^ (uint32_t)e->M ^ e->cfg.seed;
+
+	J->seed = s ? s : 1u;
+	jam_capture(e, J->blk);
+	jam_reseed(e, J->seed);
+	J->blk0 = e->blk;
+	J->at = J->last = 0;
+	J->lost = 0;
+	memset(J->fv, 0xFF, sizeof(J->fv));
+	atomic_store_explicit(&J->head, 0, memory_order_relaxed);
+	atomic_store_explicit(&J->tail, 0, memory_order_relaxed);
+	J->done = false;
+	J->lplay = e->blk; /* the start: all 8 on 300 ms */
+	atomic_thread_fence(memory_order_release);
+	J->mode = ENG_JAM_REC;
+	J->gen++;
+	jam_wake(e);
+}
+
+static void jam_toggle(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+
+	switch (J->mode) {
+	case ENG_JAM_IDLE:
+		if (!J->room || !J->blk) {
+			nack(e); /* no pool, or it is full */
+			return;
+		}
+		J->mode = ENG_JAM_ARMED;
+		J->bar = e->playing && e->beat_q ? next_point(e, e->M, true) : INT64_MIN;
+		return;
+	case ENG_JAM_ARMED:
+		J->mode = ENG_JAM_IDLE;
+		return;
+	case ENG_JAM_REC:
+		jam_out(e, ENG_JE_END, NULL, 0);
+		J->mode = ENG_JAM_RECEND;
+		jam_wake(e);
+		return;
+	case ENG_JAM_RECEND:
+		nack(e); /* the last one is still being saved */
+		return;
+	default:
+		return; /* a replayed gesture: the log's end stops it, not this */
+	}
+}
+
+/* The cued item is a jam whose start state and songs are read: take it (a recall). */
+static bool jam_take(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+	const struct eng_scene *c = &e->scn;
+	uint16_t i = e->cue_idx;
+
+	if (J->mode != ENG_JAM_IDLE || !e->nitems || e->items[i].kind != ENG_IT_JAM || c->st != 2 ||
+	    c->item != i) {
+		return false;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (c->s[n].tl == -2 || (c->s[n].blocks && c->s[n].tl < 0)) {
+			return false; /* loading, or a song of it is gone */
+		}
+	}
+	J->lba = e->items[i].lba;
+	J->blocks = e->items[i].blocks;
+	J->item = i;
+	J->at = 0;
+	J->mode = ENG_JAM_LOAD;
+	transport(e, false); /* fades out while its start state is read */
+	return true;
+}
+
+/* A take's recall (rbuf[0] = the start state): a fresh engine (everything from tl on but the
+ * read buffer; cfg, the set list and the set's values kept), the songs added again from the
+ * scene's timelines (saved in rbuf[1-4]), positions, volumes, macros, chains, lanes, clock.
+ */
+static void jam_recall(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+	const uint8_t *b = e->rbuf[0];
+	unsigned have = 0;
+
+	if (memcmp(b, ENG_JST_MAGIC, 8) || rd32(b + 508) != eng_crc32(b, 508)) {
+		J->mode = ENG_JAM_IDLE;
+		nack(e);
+		return;
+	}
+	_Static_assert(sizeof(struct eng_song) <= 512, "a song in a read block");
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		int j = e->scn.item == J->item && e->scn.st == 2 ? e->scn.s[n].tl : -1;
+
+		if (j >= 0 && rd32(b + 8 + 16 * n + 8)) {
+			memcpy(e->rbuf[1 + n], &e->tl[j].song, sizeof(struct eng_song));
+			have |= 1u << n;
+		} else if (rd32(b + 8 + 16 * n + 8)) {
+			J->mode = ENG_JAM_IDLE; /* the scene moved on meanwhile */
+			nack(e);
+			return;
+		}
+	}
+	struct eng_cfg cfg = e->cfg;
+	const struct eng_item *items = e->items;
+	uint16_t nitems = e->nitems;
+	uint32_t proj = e->proj, set_id = e->set_id, dseq = e->draw.seq;
+	float trr = e->tr_ratio, trf = e->tr_floor;
+	uint32_t st[9] = {e->underruns, e->read_errors, e->reads, e->nacks, e->switches,
+			  e->cpu_fades, e->fires, e->refusals, e->draw.drawn};
+
+	e->cfg.seed = rd32(b + JST_EXT + 32);
+	cfg.seed = e->cfg.seed;
+	memset((uint8_t *)e + offsetof(struct eng, tl), 0,
+	       offsetof(struct eng, rbuf) - offsetof(struct eng, tl));
+	memset((uint8_t *)e + offsetof(struct eng, rbuf) + sizeof(e->rbuf), 0,
+	       sizeof(*e) - offsetof(struct eng, rbuf) - sizeof(e->rbuf));
+	init_state(e);
+	e->cfg = cfg; /* the set's settings (init's default lanes reset them) */
+	e->items = items;
+	e->nitems = nitems;
+	e->proj = rd32(b + JST_EXT + 36) ? rd32(b + JST_EXT + 36) : proj;
+	e->set_id = set_id;
+	e->tr_ratio = trr;
+	e->tr_floor = trf;
+	e->draw.seq = dseq;
+	e->underruns = st[0];
+	e->read_errors = st[1];
+	e->reads = st[2];
+	e->nacks = st[3];
+	e->switches = st[4];
+	e->cpu_fades = st[5];
+	e->fires = st[6];
+	e->refusals = st[7];
+	e->capacity = rd16(b + JST_EXT + 40) ? rd16(b + JST_EXT + 40) : e->capacity;
+	e->mvol = b[JST_EXT + 44] <= MVOL_STEPS ? b[JST_EXT + 44] : e->mvol;
+	e->master.v = e->master.tgt = (float)e->mvol / MVOL_STEPS;
+	e->tap_bpm = rd32(b + JST_EXT + 28);
+	e->M = (int64_t)rd64(b + JST_EXT);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+		const uint8_t *p = b + 8 + 16 * n, *q = b + JST_SLOT + 28 * n;
+
+		s->rev = p[13] & JF_REV;
+		s->half = p[13] & JF_HALF;
+		s->cut = !(have >> n & 1u) || p[13] & JF_CUT;
+		if (have >> n & 1u) {
+			const struct eng_song *song = (const struct eng_song *)e->rbuf[1 + n];
+			int j = tl_find(e, song->lba);
+
+			j = j >= 0 ? j : tl_add(e, song);
+			if (j >= 0) {
+				struct eng_tl *t = &e->tl[j];
+
+				t->S = (int64_t)rd64(q);
+				t->sfrac = rd32(q + 8);
+				t->run = true;
+				t->run_at = e->M;
+				s->va = (int8_t)voice_alloc(e, n, j, p[12] & 3u);
+				if (s->va >= 0) {
+					e->voice[s->va].frac = t->sfrac;
+				}
+				s->mtl = (int8_t)j;
+				s->mstem = p[12] & 3u;
+				chain_load(e, n, b + 80 + 48 * n);
+			}
+		}
+		s->vol.v = s->vol.tgt = u2f(rd32(q + 12));
+		s->mac.v = s->mac.tgt = u2f(rd32(q + 16));
+		e->fpos[n] = rd16(q + 20);
+		s->fref = rd16(q + 22);
+		s->ftouch = rd16(q + 24);
+		s->wait = p[13] & JF_WAIT;
+	}
+	if (b[76] < ENG_SLOTS && e->slot[b[76]].va >= 0) {
+		set_lead(e, e->voice[e->slot[b[76]].va].tl, false);
+	}
+	if (rd32(b + 72)) {
+		e->bpm = e->bpm_tgt = rd32(b + 72);
+		e->bpm_steps = 0;
+		retempo(e);
+	}
+	e->beat_q = rd64(b + JST_EXT + 16);
+	e->g0_q = (int64_t)rd64(b + JST_EXT + 8);
+	e->g0_k = b[JST_EXT + 45];
+	e->bpb = b[JST_EXT + 46] ? b[JST_EXT + 46] : 4;
+	e->started = b[JST_EXT + 47] >> 1 & 1u;
+	J->run = b[JST_EXT + 47] & 1u;
+	for (int i = 0; i < ENG_LANES; i++) {
+		lane_load(e, i, b + 272 + ENG_LANE_REC * i);
+	}
+	e->draw.drawn = (uint8_t)st[8];
+	e->ch.src = (int8_t)b[JST_EXT + 48];
+	uint16_t cue = rd16(b + JST_EXT + 42);
+
+	if (cue < e->nitems) { /* the cue as it was: its header (or scene) read again */
+		e->cue_idx = cue;
+		if (e->items[cue].kind == ENG_IT_SONG) {
+			int j = tl_find(e, e->items[cue].lba);
+
+			e->cue = (int8_t)j;
+			e->hdr_want = j >= 0 ? -1 : cue;
+		} else if (e->items[cue].kind != ENG_IT_NONE) {
+			e->scn = (struct eng_scene){.item = (int16_t)cue, .st = 1};
+		}
+	}
+	update_mutes(e);
+	J->blk0 = rd32(b + JST_EXT + 24);
+	J->at = J->last = 0;
+	J->ck = J->ck_bad = J->first_bad = J->late = J->snap_bad = 0;
+	memset(J->fv, 0xFF, sizeof(J->fv));
+	J->lkeys = 0;
+	J->eof = false;
+	atomic_store_explicit(&J->head, 0, memory_order_relaxed);
+	atomic_store_explicit(&J->tail, 0, memory_order_relaxed);
+	J->lplay = e->blk; /* the fill's start */
+	atomic_thread_fence(memory_order_release);
+	J->mode = ENG_JAM_FILL;
+	J->gen++;
+	jam_wake(e);
+}
+
+/* The replay ends (its end event, the log's end, Function + Play tap): keys let go, stopped. */
+static void jam_end(struct eng *e)
+{
+	for (int k = 0; k < ENG_KEYS; k++) {
+		if (e->keys >> k & 1u) {
+			on_key(e, k, false);
+		}
+	}
+	e->jam.mode = ENG_JAM_IDLE;
+	transport(e, false);
+	layer_home(e); /* the faders wait for a move: the log's values hold until then */
+}
+
+static unsigned jam_avail(const struct eng *e)
+{
+	return atomic_load_explicit(&e->jam.head, memory_order_acquire) -
+	       atomic_load_explicit(&e->jam.tail, memory_order_relaxed);
+}
+
+static uint8_t jam_byte(const struct eng *e, unsigned i)
+{
+	return e->jam.ring[(atomic_load_explicit(&e->jam.tail, memory_order_relaxed) + i) %
+			   ENG_JAM_RING];
+}
+
+/* uleb128 at byte i of the ring (avail bytes): its length, 0 = incomplete, -1 = bad. */
+static int jam_uleb(const struct eng *e, unsigned i, unsigned avail, uint32_t *v)
+{
+	*v = 0;
+	for (int n = 0; n < 5; n++) {
+		if (i + (unsigned)n >= avail) {
+			return 0;
+		}
+		uint8_t c = jam_byte(e, i + (unsigned)n);
+
+		*v |= (uint32_t)(c & 0x7Fu) << (7 * n);
+		if (!(c & 0x80u)) {
+			return n + 1;
+		}
+	}
+	return -1;
+}
+
+/* A key's snap offset: snapped block - press block (0: none). */
+static uint32_t jam_snapz(const struct eng *e)
+{
+	if (e->jam.snap == INT64_MIN) {
+		return 0;
+	}
+	int32_t o = (int32_t)floordiv(e->jam.snap - e->M, ENG_BLOCK);
+
+	return (uint32_t)o << 1 ^ (uint32_t)(o >> 31);
+}
+
+/* The replay at a block start: every logged event due now, in order. */
+static void jam_play(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+
+	for (;;) {
+		unsigned av = jam_avail(e);
+		uint32_t d, x = 0;
+		int a = jam_uleb(e, 0, av, &d), np = 0;
+		uint8_t code = a > 0 && (unsigned)a < av ? jam_byte(e, (unsigned)a) : 0;
+
+		if (a > 0 && (unsigned)a < av) {
+			np = code < ENG_JE_FDELTA ? jam_uleb(e, (unsigned)a + 1, av, &x)
+			     : code > ENG_JE_END  ? -1
+			     : code == ENG_JE_CPU || code == ENG_JE_NACK || code == ENG_JE_END ? 0
+			     : code < ENG_JE_FABS || code == ENG_JE_UNDER ? 1
+									 : 2;
+			np = np > 0 && (unsigned)(a + 1 + np) > av ? -2 : np;
+			np = code < ENG_JE_FDELTA && np == 0 ? -2 : np;
+		}
+		if (a < 0 || np == -1) {
+			jam_end(e); /* garbled: stop where it is */
+			return;
+		}
+		if (a == 0 || (unsigned)a >= av || np == -2) { /* incomplete: the rest is on its way */
+			if (J->eof) {
+				jam_end(e); /* the log's end (a jam recovered after a power cut has no end) */
+			}
+			return;
+		}
+		if (J->last + d > J->at) {
+			return; /* not due yet */
+		}
+		J->late += J->last + d < J->at;
+		uint8_t pay[2] = {np >= 1 && code >= ENG_JE_FDELTA ? jam_byte(e, (unsigned)a + 1) : 0,
+				  np >= 2 ? jam_byte(e, (unsigned)a + 2) : 0};
+
+		atomic_store_explicit(&J->tail,
+				      atomic_load_explicit(&J->tail, memory_order_relaxed) +
+					      (unsigned)(a + 1 + np),
+				      memory_order_release);
+		J->last += d;
+		struct eng_ev ev = {0};
+
+		if (code < ENG_JE_FDELTA) {
+			ev = (struct eng_ev){.type = ENG_EV_KEY, .a = code >> 1, .v = code & 1u};
+			J->snap = INT64_MIN;
+			apply(e, &ev);
+			J->snap_bad += jam_snapz(e) != x;
+			continue;
+		}
+		if (code < ENG_JE_FABS) {
+			int n = code - ENG_JE_FDELTA;
+
+			J->fv[n] = (uint16_t)(J->fv[n] + (int8_t)pay[0]);
+			ev = (struct eng_ev){.type = ENG_EV_FADER, .a = (uint8_t)n, .v = J->fv[n]};
+		} else if (code < ENG_JE_RATE) {
+			int n = code - ENG_JE_FABS;
+
+			J->fv[n] = (uint16_t)(pay[0] | pay[1] << 8);
+			ev = (struct eng_ev){.type = ENG_EV_FADER, .a = (uint8_t)n, .v = J->fv[n]};
+		} else if (code == ENG_JE_RATE) {
+			ev = (struct eng_ev){.type = ENG_EV_RATE, .v = (uint16_t)(pay[0] | pay[1] << 8)};
+		} else if (code == ENG_JE_CPU) {
+			ev = (struct eng_ev){.type = ENG_EV_CPU};
+		} else if (code == ENG_JE_CK) {
+			J->ck++;
+			if (jam_ck(e) != (uint16_t)(pay[0] | pay[1] << 8)) {
+				J->first_bad = J->ck_bad++ ? J->first_bad : J->at;
+			}
+			continue;
+		} else if (code == ENG_JE_END) {
+			jam_end(e);
+			return;
+		} else {
+			continue; /* outcomes: marks on the jam's timeline, not re-applied */
+		}
+		apply(e, &ev);
+	}
+}
+
+/* Block start, before this block's inputs. */
+static void jam_pre(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+
+	switch (J->mode) {
+	case ENG_JAM_ARMED:
+		if (!e->playing || !e->beat_q || e->M >= J->bar) {
+			if (jam_quiet(e)) {
+				jam_start(e);
+			} else if (e->playing && e->beat_q) {
+				J->bar = next_point(e, e->M, true); /* busy at the bar: the next one */
+			}
+		}
+		return;
+	case ENG_JAM_RECEND:
+		if (J->done) {
+			J->done = false;
+			J->mode = ENG_JAM_IDLE;
+			J->flash_saved = e->blk + ENG_MS(900);
+		}
+		return;
+	case ENG_JAM_LOAD:
+		if (J->at == 2) {
+			jam_recall(e);
+		} else if (J->at == 3) {
+			J->mode = ENG_JAM_IDLE;
+			nack(e);
+		}
+		return;
+	case ENG_JAM_FILL: {
+		bool ok = J->eof || jam_avail(e) >= ENG_JAM_RING / 2;
+
+		for (int n = 0; ok && n < ENG_VOICES; n++) {
+			ok = e->voice[n].tl < 0 || e->voice[n].hold || ring_ready(e, n);
+		}
+		if (!ok && e->blk - J->lplay < JAM_FILL_MAX) {
+			return;
+		}
+		e->blk = J->blk0; /* the clock as it was: block, output frames, the untouched timer */
+		e->T = (uint64_t)J->blk0 * ENG_BLOCK;
+		e->touched_at = J->blk0;
+		J->lplay = J->blk0;
+		if (J->run) {
+			e->playing = true;
+			e->tg.v = e->tg.tgt = 1.0f;
+			e->tg.left = 0;
+			if (e->port.playing) {
+				e->port.playing(e->port.ctx, true);
+			}
+		}
+		J->at = J->last = 0;
+		J->mode = ENG_JAM_PLAY;
+		jam_play(e);
+		return;
+	}
+	case ENG_JAM_PLAY:
+		jam_play(e);
+		return;
+	default:
+		if (J->want && (jam_take(e) || e->scn.st == 3 || e->scn.item != e->cue_idx)) {
+			J->want = false;
+			if (J->mode != ENG_JAM_LOAD) {
+				nack(e); /* a bad start state */
+			}
+		}
+		return;
+	}
+}
+
+/* Live input while a jam plays: vol + / - move the master, Function + Play tap stops; the
+ * CPU guard still protects the audio (counted as a divergence); the rest is ignored.
+ */
+static void jam_live(struct eng *e, const struct eng_ev *ev)
+{
+	struct eng_jam *J = &e->jam;
+	static const int8_t bit[ENG_KEYS] = {[ENG_FN] = 1, [ENG_PLAY] = 2, [ENG_VDN] = 4,
+					     [ENG_VUP] = 8};
+
+	if (ev->type == ENG_EV_CPU) {
+		J->late++;
+		apply(e, ev);
+		return;
+	}
+	if (ev->type != ENG_EV_KEY || ev->a >= ENG_KEYS || !bit[ev->a]) {
+		return;
+	}
+	uint8_t was = J->lkeys;
+
+	J->lkeys = ev->v ? (uint8_t)(was | bit[ev->a]) : (uint8_t)(was & ~bit[ev->a]);
+	if (ev->a == ENG_PLAY && ev->v && (was & 1u)) {
+		J->lplay = e->blk;
+	} else if (ev->a == ENG_PLAY && !ev->v && (was & 3u) == 3u &&
+		   e->blk - J->lplay < TAP_BLOCKS && J->mode == ENG_JAM_PLAY) {
+		jam_end(e);
+	} else if ((ev->a == ENG_VUP || ev->a == ENG_VDN) && ev->v && J->mode == ENG_JAM_PLAY) {
+		master_step(e, ev->a == ENG_VUP ? 1 : -1);
+	}
+}
+
+/* An input or I/O event at the block start: applied, and logged while recording. */
+static void jam_in(struct eng *e, const struct eng_ev *ev)
+{
+	struct eng_jam *J = &e->jam;
+	uint8_t b[6];
+
+	if (ev->type == ENG_EV_READ) {
+		apply(e, ev);
+		return;
+	}
+	if (J->mode >= ENG_JAM_LOAD) {
+		if (ev->type != ENG_EV_RATE) { /* the log's read rate rules the replay */
+			jam_live(e, ev);
+		}
+		return;
+	}
+	J->snap = INT64_MIN;
+	apply(e, ev);
+	if (J->mode != ENG_JAM_REC) {
+		return;
+	}
+	switch (ev->type) {
+	case ENG_EV_KEY:
+		(void)jam_put(e, (uint8_t)(ENG_JE_KEY + (ev->a << 1 | (ev->v != 0))), b,
+			      uleb(b, ev->v ? jam_snapz(e) : 0));
+		break;
+	case ENG_EV_FADER: {
+		int n = ev->a & 3, v = ev->v > 1023 ? 1023 : ev->v, d = v - J->fv[n];
+
+		if (J->fv[n] != 0xFFFFu && d >= -128 && d <= 127) {
+			b[0] = (uint8_t)(int8_t)d;
+			if (jam_put(e, (uint8_t)(ENG_JE_FDELTA + n), b, 1)) {
+				J->fv[n] = (uint16_t)v;
+			}
+		} else {
+			wr16(b, (uint16_t)v);
+			if (jam_put(e, (uint8_t)(ENG_JE_FABS + n), b, 2)) {
+				J->fv[n] = (uint16_t)v;
+			}
+		}
+		break;
+	}
+	case ENG_EV_RATE:
+		wr16(b, ev->v);
+		(void)jam_put(e, ENG_JE_RATE, b, 2);
+		break;
+	case ENG_EV_CPU:
+		(void)jam_put(e, ENG_JE_CPU, NULL, 0);
+		break;
+	default:
+		break;
+	}
+}
+
+/* After this block's inputs: the checkpoint. */
+static void jam_post(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+
+	if (J->mode == ENG_JAM_REC && J->at && J->at % ENG_JAM_CK == 0) {
+		uint8_t b[2];
+
+		wr16(b, jam_ck(e));
+		(void)jam_put(e, ENG_JE_CK, b, 2);
+	}
+}
+
+/* Block end: the jam's block count; the writer woken when there is work. */
+static void jam_tail(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+
+	if (J->mode == ENG_JAM_REC || J->mode == ENG_JAM_PLAY) {
+		J->at++;
+	}
+	if ((J->mode == ENG_JAM_REC && jam_avail(e) >= ENG_JAM_RING / 4) ||
+	    ((J->mode == ENG_JAM_FILL || J->mode == ENG_JAM_PLAY) && !J->eof &&
+	     jam_avail(e) < ENG_JAM_RING / 2 && e->blk % 4 == 0)) {
+		jam_wake(e);
+	}
+}
+
+static void jam_leds(const struct eng *e, uint16_t *L, int beat, float phase)
+{
+	const struct eng_jam *J = &e->jam;
+	uint32_t t = e->blk;
+	int ms = e->beat_q ? (int)(phase * (float)(e->beat_q >> 32) / 48.0f) : 1000;
+	int flashes = J->mode == ENG_JAM_REC ? 2 : J->mode == ENG_JAM_PLAY ? 3 : 0;
+
+	if (J->mode == ENG_JAM_ARMED) { /* the Play row blinks until the bar */
+		for (int i = 4; i < 8; i++) {
+			L[i] = t % ENG_MS(250) < ENG_MS(125) ? 1023 : 0;
+		}
+	}
+	if (flashes && e->playing && beat == 0 && ms < 120 * flashes && ms % 120 < 60) {
+		for (int i = 0; i < 8; i++) {
+			L[i] = 1023; /* bar 1: recording double, playing triple */
+		}
+	}
+	if (J->mode == ENG_JAM_REC && t - J->lplay < ENG_MS(300)) {
+		for (int i = 0; i < 8; i++) {
+			L[i] = 1023; /* the record start */
+		}
+	}
+	if ((int32_t)(J->flash_saved - t) > 0) { /* saved: all 8 blink 3 times */
+		for (int i = 0; i < 8; i++) {
+			L[i] = (J->flash_saved - t - 1) / ENG_MS(150) % 2 ? 1023 : 0;
+		}
+	}
+}
+
+uint32_t eng_jam_get(struct eng *e, uint8_t *dst, uint32_t max)
+{
+	struct eng_jam *J = &e->jam;
+	unsigned t = atomic_load_explicit(&J->tail, memory_order_relaxed);
+	unsigned h = atomic_load_explicit(&J->head, memory_order_acquire);
+	uint32_t n = h - t < max ? h - t : max;
+
+	for (uint32_t i = 0; i < n; i++) {
+		dst[i] = J->ring[(t + i) % ENG_JAM_RING];
+	}
+	atomic_store_explicit(&J->tail, t + n, memory_order_release);
+	return n;
+}
+
+uint32_t eng_jam_put(struct eng *e, const uint8_t *src, uint32_t n)
+{
+	struct eng_jam *J = &e->jam;
+	unsigned h = atomic_load_explicit(&J->head, memory_order_relaxed);
+	unsigned t = atomic_load_explicit(&J->tail, memory_order_acquire);
+	uint32_t room = ENG_JAM_RING - (h - t);
+
+	n = n < room ? n : room;
+	for (uint32_t i = 0; i < n; i++) {
+		J->ring[(h + i) % ENG_JAM_RING] = src[i];
+	}
+	atomic_store_explicit(&J->head, h + n, memory_order_release);
+	return n;
+}
+
+void eng_jam_end_now(struct eng *e)
+{
+	if (e->jam.mode == ENG_JAM_REC) {
+		jam_out(e, ENG_JE_END, NULL, 0);
+		e->jam.mode = ENG_JAM_RECEND;
+	} else if (e->jam.mode == ENG_JAM_ARMED) {
+		e->jam.mode = ENG_JAM_IDLE;
+	}
+}
+
+bool eng_jam_take(struct eng *e, uint16_t item)
+{
+	if (item >= e->nitems || e->items[item].kind != ENG_IT_JAM || e->jam.mode != ENG_JAM_IDLE) {
+		return false;
+	}
+	if (e->cue_idx != item || e->scn.item != item) {
+		e->cue_idx = item;
+		e->cue = -1;
+		e->hdr_want = -1;
+		e->scn = (struct eng_scene){.item = (int16_t)item, .st = 1};
+	}
+	e->jam.want = true;
+	return true;
+}
+
+void eng_jam_arm(struct eng *e)
+{
+	jam_toggle(e);
 }
 
 /* ---- setup ---- */
@@ -6376,6 +7342,14 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 	memset(e, 0, sizeof(*e));
 	e->cfg = *c;
 	e->port = *p;
+	init_state(e);
+}
+
+/* Everything after the queues and the jam, from cfg (eng_init; a jam's fresh start). */
+static void init_state(struct eng *e)
+{
+	const struct eng_cfg *c = &e->cfg;
+
 	e->capacity = c->capacity;
 	e->mvol = 12;
 	e->master.v = e->master.tgt = 12.0f / MVOL_STEPS;

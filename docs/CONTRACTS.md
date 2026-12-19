@@ -1023,7 +1023,7 @@ binding on 4 = that effect on the master, node = its type 1-6); u8 node; u8 para
 level, 1 tone); u8 p1-p4; u8 morph; 3 source bytes; 0.
 
 Blocks 1-8, the set list, 32 items a block (16 B): u8 kind (0 separator, 1 song, 2 scene, 3
-jam: skipped until jams exist), u8 arg (song: role swap, slot n takes the stem of role
+jam: uid = its id in the pool (§12.5); a jam of another image, or not in the pool, is skipped), u8 arg (song: role swap, slot n takes the stem of role
 `arg >> 2n & 3`, 0 = none; scene: its index), u16 0, u32 uid, u32 start, u32 len (a song's
 catalog extent; a song whose header crc is not the uid is skipped).
 
@@ -1035,3 +1035,60 @@ slot (255 = by majority); 77 u8 loop (0 keep, 1 off, 2+ on, a beat x 2^(loop - 7
 override mask; 80 4 chain records (48 B, §12.2) for the slots with flag 8; 272 4 lane records
 (the masked ones replace the set's lanes); 508 u32 crc32 of bytes 0-507. A scene sets no
 volume.
+
+### 12.5 Jam pool
+
+The catalog entry with flag 0x08 (one at a time), title "jams": an extent the studio allocates
+(`jam.mjs` `createPool`, `sprl_song.sim_put_pool`) with its blocks 0-1 zeroed. It is the only
+part of the song data sp-1ll writes: its eMMC write windows are the app store's and this
+extent, set once at boot. sp-1ll formats a pool with no valid header. Block numbers below are
+pool-relative; little endian; crc32 = zlib's; crc16 = CCITT-FALSE (poly 0x1021, init 0xFFFF).
+
+Blocks 0 and 1, the header copies (written alternately, by seq parity; the newer valid one
+counts, seq compared with wrap as §12.1): magic `SP1LJPL1`; 8 u32 seq; 12 u32 write pointer
+(the first free block, >= 66); 16 u32 jam count (<= 256); 20 u32 next jam id; 24 u8 the
+active index copy (0, 1); 28 u32 crc32 of the active index (count x 64 B); 508 u32 crc32 of
+bytes 0-507.
+
+Blocks 2-33 and 34-65, the index copies: 64 B a jam, oldest first: u32 id; u32 start block; u32
+length in blocks; u8 0; u8 flags (bit 0: recovered after a power cut); u16 0; u32 duration
+(2 ms blocks, 0 = unknown); u32 seed; u32 engine version (a jam replays only on the image that
+made it: crc32 of the image, "SIM1" in the sim); u32 the uid of the first song; 32 name, 16 B
+UTF-8 ("jam NNN"); 48-63 0.
+
+Data from block 66, jams back to back (a full pool takes no more). A jam:
+
+- block 0, the header: magic `SP1LJAM1`; 8 u8 version 1; 12 u32 id; 16 u32 engine version; 20
+  u32 seed; 24 u32 the engine's block count at the start; 32 u8 song count (4); 36 4 x u32 song
+  uids (slot order, 0 = empty); 508 u32 crc32 of bytes 0-507.
+- block 1, the start state: the scene layout (§12.4: slots at 8 with their song extents, flags
+  1 reverse, 2 half, 8 chain, 16 cut, 32 waiting; lead 76; loop 77 = 1; lane mask 78 = 15;
+  chains 80; lanes 272) with magic `SP1LJST1` and from 336: i64 master clock (frames); i64 grid
+  origin and i64 beat length (Q32.32 frames); u32 block count at the start; u32 tap tempo; u32
+  seed; u32 project tempo; u16 read rate; u16 cued item; u8 master volume; u8 grid origin kind;
+  u8 beats per bar; u8 flags (1 playing, 2 started); u8 chord source; from 388, per slot 28 B:
+  i64 song position, u32 its fraction, f32 volume, f32 macro, u16 fader, u16 its pickup
+  reference, u16 last touch; 508 u32 crc32 of bytes 0-507.
+- blocks 2.., the log: an 8 B head (u16 jam id, u16 block seq from 0, u16 crc16 of the 504 B
+  payload, u16 bytes used) and up to 504 B of events. The log ends at the first block whose
+  head does not match.
+
+An event is a uleb128 block delta (2 ms blocks since the last event; the first since the
+start), a code and its bytes:
+
+| Code | Event |
+|---|---|
+| 0x00-0x13 | key `code >> 1` (engine key order) down (bit 0) or up; a down carries a zigzag uleb128 snap offset (frames from the press to where it snapped) |
+| 0x14-0x17 | fader n, i8 change |
+| 0x18-0x1B | fader n, u16 position (0-1023) |
+| 0x1C | read rate, u16 blocks/s |
+| 0x1D | the CPU guard refused a voice |
+| 0x1E | a nack (an outcome, checked) |
+| 0x1F | an underrun, u8 voice (an outcome) |
+| 0x20 | checkpoint, u16 crc16 of the engine state (every 512 blocks) |
+| 0x21 | the end |
+
+Recording starts at the first block of a bar where nothing is held, pending or moving (on stop:
+the next block) and re-seeds the engine's random streams from the seed; the replay starts a
+fresh engine from the start state, feeds the log at its block times and compares checkpoints
+and snap offsets. Live input during a replay is ignored but volume and the Function + Play tap.

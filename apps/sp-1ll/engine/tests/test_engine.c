@@ -164,7 +164,7 @@ static void setup_cfg(int lat, const struct eng_cfg *c)
 }
 
 /* The scripted tests run a flat CPU model, 90 a voice in any state (1,060 - 90 per voice for
- * the effects), so their effect admissions and hashes do not move with the measured table;
+ * the effects, reads free, a 1,300 blk/s card), so their effect admissions and hashes do not move with the measured table;
  * the CPU cap's own tests (setup_cap) run the defaults.
  */
 static void setup(int lat, uint32_t speed_q16)
@@ -176,6 +176,8 @@ static void setup(int lat, uint32_t speed_q16)
 	c.cost[ENG_CY_OVERHEAD] = ENG_CPU_FRAME * c.budget_pct / 100 - 1060;
 	c.cost[ENG_CY_VOICE] = c.cost[ENG_CY_RESAMPLE] = c.cost[ENG_CY_XFADE] = 90;
 	c.cost[ENG_CY_CUT] = 90;
+	c.rd_req_us = c.rd_blk_us = 0;
+	c.capacity = 1300; /* 8 voices at 1.0x fit the read rate */
 	setup_cfg(lat, &c);
 }
 
@@ -1462,12 +1464,20 @@ static void eight_voices(void)
 
 /* ---- the CPU cap (the default cost table) ---- */
 
+/* The reads' CPU of nv voices at 1.0x (95 blk/s each, at most 500 requests a second). */
+static int read_cy(int nv)
+{
+	uint64_t b = (uint64_t)nv * (95u * 65536u + 3277u), rq = b < (500ull << 16) ? b : 500ull << 16;
+
+	return (int)((rq * E.cfg.rd_req_us + b * E.cfg.rd_blk_us) * ENG_CPU_FRAME / 1000000u >> 16);
+}
+
 static int cap_left(int xf1, int rs, int xfrs, int cut)
 {
 	const uint16_t *cy = eng_cycles;
 	int steady = 4 - xf1 - rs - xfrs - cut; /* slots at 1.0x alone */
 
-	return ENG_CPU_FRAME * 85 / 100 - cy[ENG_CY_OVERHEAD] - steady * cy[ENG_CY_VOICE] -
+	return ENG_CPU_FRAME * 85 / 100 - cy[ENG_CY_OVERHEAD] - read_cy(4 + xf1 + xfrs) - steady * cy[ENG_CY_VOICE] -
 	       rs * cy[ENG_CY_RESAMPLE] - cut * cy[ENG_CY_CUT] - xf1 * 2 * cy[ENG_CY_XFADE] -
 	       xfrs * (cy[ENG_CY_XFADE] + cy[ENG_CY_RESAMPLE]);
 }
@@ -1514,8 +1524,9 @@ static void test_cpu_cap(void)
 	CHECK(E.slot[3].cut && eng_fx_budget(&E) == cap_left(0, 0, 0, 1));
 	tap(ENG_T4);
 	CHECK(!E.slot[3].cut && eng_fx_budget(&E) == cap_left(0, 0, 0, 0));
-	/* mix-in by faders to a 1.0x song: two slots crossfade, the third and fourth are refused
-	 * (nack, the slot plays on alone), nothing underruns
+	/* mix-in by faders to a 1.0x song: one slot crossfades, the other three are refused
+	 * (nack, the slot plays on alone; a second crossfade's voices and reads are over the cap),
+	 * nothing underruns
 	 */
 	cue_next(1);
 	CHECK(E.tl[E.cue].inc_q == 1ull << 32);
@@ -1527,10 +1538,10 @@ static void test_cpu_cap(void)
 
 	faders(512, 512, 512, 512);
 	run(200);
-	CHECK(E.nacks == nk + 2 && voices_used() == 6);
-	CHECK(E.slot[0].vb >= 0 && E.slot[1].vb >= 0 && E.slot[2].vb < 0 && E.slot[3].vb < 0);
-	CHECK(E.slot[2].xdead && E.slot[3].xdead);
-	CHECK(eng_fx_budget(&E) == cap_left(2, 0, 0, 0) && eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	CHECK(E.nacks == nk + 3 && voices_used() == 5);
+	CHECK(E.slot[0].vb >= 0 && E.slot[1].vb < 0 && E.slot[2].vb < 0 && E.slot[3].vb < 0);
+	CHECK(E.slot[1].xdead && E.slot[2].xdead && E.slot[3].xdead);
+	CHECK(eng_fx_budget(&E) == cap_left(1, 0, 0, 0) && eng_fx_cycles(&E) <= eng_fx_budget(&E));
 	run(500);
 	CHECK(E.underruns == 0 && P.bad == 0);
 	key(ENG_FWD, false);
@@ -1564,11 +1575,13 @@ static void test_cpu_cap(void)
 	 * again it goes on, one slot per bar
 	 */
 	setup_cap(1);
+	E.capacity = 1300; /* the queued slot's reads fit: only the CPU cap refuses */
 	play_from_start();
 	run(50);
 	cue_next(1);
 	left = eng_fx_budget(&E) - eng_fx_cycles(&E);
-	E.cfg.cost[ENG_CY_OVERHEAD] += left - (2 * cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]) + 1;
+	E.cfg.cost[ENG_CY_OVERHEAD] += left - (2 * cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]) -
+				       (read_cy(5) - read_cy(4)) + 1;
 	nk = E.nacks;
 	take_all(ENG_FWD);
 	run(2100); /* two bars */

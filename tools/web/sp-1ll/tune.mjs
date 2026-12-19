@@ -30,7 +30,7 @@ export const FIELDS = [
   ["cy_color", 135, 0, 1333, "cycles/frame"], ["cy_spring", 195, 0, 1333, "cycles/frame"], ["cy_wah", 90, 0, 1333, "cycles/frame"],
   ["cy_duck", 45, 0, 1333, "cycles/frame"], ["cy_brep", 20, 0, 1333, "cycles/frame"], ["cy_send", 8, 0, 1333, "cycles/frame"],
   ["cy_blend", 50, 0, 1333, "cycles/frame"], ["cy_lr2", 100, 0, 1333, "cycles/frame"], ["cy_lr4", 120, 0, 1333, "cycles/frame"],
-  ["emmc_bus", 1, 0, 2, "0 bit-bang, 1 SPIM 16 MHz, 2 SPIM 32 MHz"], ["read_seed", 1300, 100, 4000, "blocks/s until a rate is measured"],
+  ["emmc_bus", 2, 0, 2, "0 bit-bang, 1 SPIM 16 MHz, 2 SPIM 32 MHz"], ["read_seed", 900, 100, 4000, "blocks/s until a rate is measured"],
   ["late_ms", 30, 0, 60, "ms: snap late window"], ["glide_min_ms", 30, 10, 100, "ms: shortest fader glide"],
   ["led_1", 0, 0, 7, "Track 1 LED output"], ["led_2", 1, 0, 7, "Track 2 LED output"], ["led_3", 2, 0, 7, "Track 3 LED output"],
   ["led_4", 3, 0, 7, "Track 4 LED output"], ["led_5", 4, 0, 7, "Play 1 (top) LED output"], ["led_6", 5, 0, 7, "Play 2 LED output"],
@@ -40,13 +40,14 @@ export const FIELDS = [
   ["grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)"],
   ["cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones"], ["cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings"],
   ["cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"], ["cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"],
+  ["rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request"], ["rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block"],
 ];
 export const N = FIELDS.length;
 export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
 // the page's sections: [title, first field, last field]
 export const GROUPS = [["ladders", "track_mv_1", "pair_mv"], ["faders, scan", "fader_full", "sag_r_rwd"],
   ["cpu", "budget_pct", "cy_lr4"], ["emmc", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"],
-  ["whammy, granular", "cy_shift", "grain_mono"], ["chords", "cy_pad", "cy_sarp"]];
+  ["whammy, granular", "cy_shift", "grain_mono"], ["chords", "cy_pad", "cy_sarp"], ["emmc cpu", "rd_req_us", "rd_blk_us"]];
 export const OK = 0, CLAMPED = 1, BAD = 2, NONE = 3; // tune.h SP1LL_TUNE_*
 export const STATUS = ["ok", "clamped", "bad", "none"];
 const GAP = 20, PAIR_GAP = 80; // tune.c: mV between levels, pair to keys

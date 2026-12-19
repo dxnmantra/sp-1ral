@@ -103,8 +103,8 @@
 	X(CY_LR2, "cy_lr2", 100, 0, 1333, "cycles/frame")                                  \
 	X(CY_LR4, "cy_lr4", 120, 0, 1333, "cycles/frame")                                  \
 	/* eMMC */                                                                         \
-	X(EMMC_BUS, "emmc_bus", 1, 0, 2, "0 bit-bang, 1 SPIM 16 MHz, 2 SPIM 32 MHz")       \
-	X(READ_SEED, "read_seed", 1300, 100, 4000, "blocks/s until a rate is measured")  \
+	X(EMMC_BUS, "emmc_bus", 2, 0, 2, "0 bit-bang, 1 SPIM 16 MHz, 2 SPIM 32 MHz")       \
+	X(READ_SEED, "read_seed", 900, 100, 4000, "blocks/s until a rate is measured")  \
 	/* timing, LEDs */                                                                 \
 	X(LATE_MS, "late_ms", 30, 0, 60, "ms: snap late window")                           \
 	X(GLIDE_MS, "glide_min_ms", 30, 10, 100, "ms: shortest fader glide")              \
@@ -125,7 +125,9 @@
 	X(CY_PAD, "cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones")                       \
 	X(CY_PLUCK, "cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings")               \
 	X(CY_HARM, "cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies")        \
-	X(CY_SARP, "cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio")
+	X(CY_SARP, "cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio")                     \
+	X(RD_REQ_US, "rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request")                    \
+	X(RD_BLK_US, "rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block")
 
 #define SP1LL_TUNE_ID(id, name, def, lo, hi, units) SP1LL_T_##id,
 enum sp1ll_tune_id { SP1LL_TUNE_FIELDS(SP1LL_TUNE_ID) SP1LL_TUNE_N };

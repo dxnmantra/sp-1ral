@@ -151,6 +151,8 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 	c->late_ms = (uint8_t)t->v[SP1LL_T_LATE_MS];
 	c->glide_ms = t->v[SP1LL_T_GLIDE_MS];
 	c->capacity = t->v[SP1LL_T_READ_SEED];
+	c->rd_req_us = t->v[SP1LL_T_RD_REQ_US];
+	c->rd_blk_us = t->v[SP1LL_T_RD_BLK_US];
 	c->grain_mono = t->v[SP1LL_T_GRAIN_MONO] != 0;
 }
 

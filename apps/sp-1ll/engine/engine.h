@@ -165,6 +165,8 @@ struct eng_cfg {
 	uint16_t glide_ms;    /* shortest layer-switch glide (30) */
 	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
 	uint16_t cost[ENG_CY_N]; /* cycles per frame (eng_cycles) */
+	uint16_t rd_req_us;   /* eMMC read CPU, us per request (130) ... */
+	uint16_t rd_blk_us;   /* ... + us per 512 B block (120): SPIM, measured */
 	bool grain_mono;      /* granular window: 256 ms mono sum (else 128 ms stereo) */
 	uint8_t chord_src;    /* set setting: ENG_SRC_* (default song) */
 	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
@@ -557,7 +559,8 @@ bool eng_fx_fire(struct eng *e, int act, int n);
  */
 void eng_chain_set(struct eng *e, int n, const uint8_t *rec);
 /* Cycles per frame: what the latched effects cost (+ limiter, send bus), and what is left
- * for them: the cap (budget_pct of 1,333) less the overhead and the voices by state. Every
+ * for them: the cap (budget_pct of 1,333) less the overhead, the voices by state and their
+ * reads' CPU (rd_req_us per request, at most one per audio block, + rd_blk_us per block). Every
  * voice start, un-cut, half speed and latch that would leave fx_cycles > fx_budget is
  * refused with a nack.
  */

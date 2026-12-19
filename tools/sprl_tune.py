@@ -92,8 +92,8 @@ FIELDS = (
     ("cy_blend", 50, 0, 1333, "cycles/frame"),
     ("cy_lr2", 100, 0, 1333, "cycles/frame"),
     ("cy_lr4", 120, 0, 1333, "cycles/frame"),
-    ("emmc_bus", 1, 0, 2, "0 bit-bang, 1 SPIM 16 MHz, 2 SPIM 32 MHz"),
-    ("read_seed", 1300, 100, 4000, "blocks/s until a rate is measured"),
+    ("emmc_bus", 2, 0, 2, "0 bit-bang, 1 SPIM 16 MHz, 2 SPIM 32 MHz"),
+    ("read_seed", 900, 100, 4000, "blocks/s until a rate is measured"),
     ("late_ms", 30, 0, 60, "ms: snap late window"),
     ("glide_min_ms", 30, 10, 100, "ms: shortest fader glide"),
     ("led_1", 0, 0, 7, "Track 1 LED output"),
@@ -114,6 +114,8 @@ FIELDS = (
     ("cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings"),
     ("cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"),
     ("cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"),
+    ("rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request"),
+    ("rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block"),
 )
 N = len(FIELDS)
 I = {f[0]: i for i, f in enumerate(FIELDS)}

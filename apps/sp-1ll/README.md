@@ -51,7 +51,9 @@ and changes without a rebuild. sp-1ll reads it once at boot.
   a ladder key, the rocker's sag model (K, A, r for rwd / fwd) and `rocker_faders` (the
   runtime switch; `CONFIG_SP1LL_ROCKER_FADERS` is its default).
 - **cpu**: the cost table (overhead, a voice by state, each effect) and the budget percent.
-- **emmc**: the bus (bit-bang, SPIM 16 or 32 MHz) and the read rate the admission starts from.
+- **emmc**: the bus (bit-bang, SPIM 16 or 32 MHz; default 32) and the read rate the admission
+  starts from (900 blk/s: single-block reads on SPIM 32 MHz under a 60 % audio load, measured).
+- **emmc cpu**: the reads' CPU, per request and per block (130 + 120 us, measured on SPIM).
 - **timing, leds**: the snap late window, the shortest fader glide, the LED map.
 
 Edit it on the studio's sp-1ll page ("device tuning": read, edit within the ranges, write,
@@ -110,7 +112,7 @@ The Track row shows each slot's state (dim: old song, bright: new, fast blink: f
 Play row the roll's progress. A transition the card or the CPU can't afford (the measured
 read rate, 8 voices at most, the CPU cap below) is refused with a double flash of all 8 LEDs
 and nothing changes: mix-in and swap crossfade as many slots as fit (with the default table,
-two at a time from four 1.0x stems), and take all and the roll retry a refused slot on the
+one at a time from four 1.0x stems), and take all and the roll retry a refused slot on the
 next bar. When the
 slots of one song make up 3 of 4, it leads: the master tempo glides to it over 2 bars. A
 song from the list starts on its cue bar, lined up with the master bar.
@@ -165,8 +167,10 @@ recapture fills; at home, Track n breathes while its slot's window is frozen.
 
 **The CPU cap** (user decision: refuse, never stutter). One model, from the tuning record's
 cost table: the overhead, each voice by state (1.0x, resampling, crossfading; a cut slot's
-voice once it is silent costs next to nothing, it is not rendered), and every engaged effect
-must stay within the budget percent (85 %) of the 1,333 cycles of a frame. A voice start
+voice once it is silent costs next to nothing, it is not rendered), the voices' eMMC reads
+(`rd_req_us` per request, at most one per 2 ms block, + `rd_blk_us` per block: 130 + 120 us
+measured on SPIM; four 1.0x stems read ~9.5 % of the CPU) and every engaged effect must stay
+within the budget percent (85 %) of the 1,333 cycles of a frame. A voice start
 (mix-in, swap, take all, the roll), an un-cut, half speed or an effect latch that would go
 over is refused with the double flash, so there is always room for what plays. A cut slot
 keeps its place: its position runs on and it sounds again sample-exact.

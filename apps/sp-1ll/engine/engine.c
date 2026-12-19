@@ -1030,24 +1030,42 @@ static uint64_t vrate(uint64_t inc_q, bool half)
 	return (uint64_t)BLK_PER_S_Q16 * ((half ? inc_q >> 1 : inc_q) >> 16) >> 16;
 }
 
-/* Admission: sum of 95 blk/s x speed over the voices (slot n's at half speed `half`), plus
- * extra, <= 0.6 x capacity.
+/* The voices' read rate, blocks/s Q16: 95 blk/s x speed each (slot n's at half speed `half`;
+ * held = the queued voices too).
  */
-static bool admit(const struct eng *e, int n, bool half, uint64_t extra)
+static uint64_t read_rate(const struct eng *e, int n, bool half, bool held)
 {
-	uint64_t sum = extra;
+	uint64_t sum = 0;
 
 	for (int i = 0; i < ENG_VOICES; i++) {
 		const struct eng_voice *v = &e->voice[i];
 
-		if (v->tl < 0 || !v->blocks) {
+		if (v->tl < 0 || !v->blocks || (v->hold && !held)) {
 			continue;
 		}
 		bool h = v->slot == n ? half : e->slot[v->slot].half;
 
 		sum += vrate(e->tl[v->tl].inc_q, h);
 	}
-	return sum * 10 <= (uint64_t)e->capacity * 6 * 65536u;
+	return sum;
+}
+
+/* Admission: the read rate plus extra <= 0.6 x capacity. */
+static bool admit(const struct eng *e, int n, bool half, uint64_t extra)
+{
+	return (read_rate(e, n, half, true) + extra) * 10 <= (uint64_t)e->capacity * 6 * 65536u;
+}
+
+/* The reads' CPU, cycles per frame: per request + per block at the read rate (a queued voice
+ * fills its ring once, then waits: free, as its rendering); schedule() issues at most one
+ * request per audio block.
+ */
+static int read_cost(const struct eng *e)
+{
+	uint64_t b = read_rate(e, -1, false, false), rq = (uint64_t)(ENG_RATE / ENG_BLOCK) << 16;
+
+	rq = b < rq ? b : rq;
+	return (int)((rq * e->cfg.rd_req_us + b * e->cfg.rd_blk_us) * ENG_CPU_FRAME / 1000000u >> 16);
 }
 
 static bool cpu_ok(const struct eng *e);
@@ -3610,7 +3628,7 @@ static int voice_cost(const struct eng *e, int n)
 
 int eng_fx_budget(const struct eng *e)
 {
-	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD];
+	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD] - read_cost(e);
 
 	for (int n = 0; n < ENG_VOICES; n++) {
 		c -= voice_cost(e, n);
@@ -5237,8 +5255,8 @@ void eng_cfg_default(struct eng_cfg *c)
 {
 	*c = (struct eng_cfg){.pair_blocks = ENG_MS(50), .snap_on = true, .snap_grid = ENG_G16,
 			      .late_ms = 30, .pickup_hint = true, .speed_q16 = 65536u,
-			      .capacity = 1300, .seed = 0x2545F491u, .glide_ms = 30,
-			      .budget_pct = 85};
+			      .capacity = 900, .seed = 0x2545F491u, .glide_ms = 30,
+			      .budget_pct = 85, .rd_req_us = 130, .rd_blk_us = 120};
 	memcpy(c->cost, eng_cycles, sizeof(c->cost));
 }
 

@@ -56,8 +56,13 @@ enum sprl_status_state {
 
 #define SPRL_ST_LOW      32u  /* 1/8 of full: the launcher's "on" level */
 #define SPRL_ST_FULL     255u
-#define SPRL_ST_STEP_MS  150u /* loading: one Track LED per step */
-#define SPRL_ST_BLINK_MS 300u /* progress: the next LED's on/off half-period */
+/* the breath (loading wave, progress's next LED): up, hold at low, down, dark */
+#define SPRL_ST_UP_MS    700u
+#define SPRL_ST_HOLD_MS  1000u
+#define SPRL_ST_DOWN_MS  700u
+#define SPRL_ST_GAP_MS   300u
+#define SPRL_ST_BREATH_MS (SPRL_ST_UP_MS + SPRL_ST_HOLD_MS + SPRL_ST_DOWN_MS + SPRL_ST_GAP_MS)
+#define SPRL_ST_WAVE_MS  350u /* loading: each Track LED's breath lags the one on its left */
 #define SPRL_ST_READY_MS 400u /* ready: all 8 fade from full to off */
 #define SPRL_ST_ERR_MS   250u /* error: the Play row's on/off half-period */
 #define SPRL_ST_FRAME_MS 25u  /* draw at least this often (the ready fade) */

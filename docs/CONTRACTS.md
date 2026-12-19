@@ -963,7 +963,9 @@ filter, color, granular, space with their default params):
 | 5 | blend (0 clean, 255 effected) |
 | 6 | chance grid, 4 × 4 bits: 0 1/32, 1 1/16, 2 1/8, 3 1/4 beat, 4 1 beat, 5 1 bar |
 | 8 | node params, 4 × 9 u8: page 1 f1-f4, page 2 f1-f4, vol |
-| 44 | granular capture source (0 target, 1-4 slot, 5 master), u8 0, u16 preset tag (display only) |
+| 44 | granular capture source (0 target, 1-4 slot, 5 master), u8 granular texture, u16 preset tag (display only) |
+
+Granular texture (byte 45; 0 = none, the grains as before it), 2 bits each, drawn per grain at its start: bits 0-1 timing jitter of the grain interval (off, ±25, ±50, ±100 %), bits 2-3 spread (per-grain pan ±0.25, ±0.5, ±1 with a level down to -1.2, -2.5, -6 dB), bits 4-5 pitch scatter (±0.3 st, ±3 st, octaves -12 / 0 / +12), bits 6-7 reversed grains (1 in 4, 1 in 2, all). Records written before it hold 0.
 
 **Macro record** (`macro[i]`, stem i's flavor macro, 25 B): byte 0 flags (bit0 custom, 0 =
 the stem role's default, the rest ignored; bit1 springs back to 0 when Function is released,

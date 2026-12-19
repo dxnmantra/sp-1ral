@@ -116,8 +116,8 @@ export const NODE_TYPES = ["empty", "filter", "color", "granular", "space", "aut
 export const CROSSOVERS = ["off", "lr2", "lr4"];
 export const KNOBS = 9; // page 1 f1-f4, page 2 f1-f4, vol
 
-/** A chain { nodes: 4 x { type, on, params[9], grid }, split, crossover, freq, blend, capture, tag }
- *  as its 48-byte record (custom). */
+/** A chain { nodes: 4 x { type, on, params[9], grid }, split, crossover, freq, blend, capture, texture, tag }
+ *  as its 48-byte record (custom). texture: granular's, u8, 2 bits each (TEXTURE in chains.mjs). */
 export function chainRecord(c) {
   const r = new Uint8Array(48), nodes = [...(c.nodes || []), {}, {}, {}, {}].slice(0, 4);
   r[0] = 1 | CROSSOVERS.indexOf(c.crossover || "off") << 1 | ((c.split || 0) & 7) << 3;
@@ -128,7 +128,7 @@ export function chainRecord(c) {
     r[6 + (i >> 1)] |= ((n.grid ?? 1) & 15) << (4 * (i & 1));
     r.set([...(n.params || []), 0, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, KNOBS), 8 + KNOBS * i);
   });
-  r[5] = c.blend ?? 255; r[44] = c.capture || 0;
+  r[5] = c.blend ?? 255; r[44] = c.capture || 0; r[45] = c.texture || 0;
   dv(r).setUint16(46, c.tag || 0, true);
   return r;
 }
@@ -141,7 +141,7 @@ export function parseChainRecord(r) {
     return { type: NODE_TYPES[t] || "empty", on: !!(r[4] >> i & 1), params: [...r.subarray(8 + KNOBS * i, 8 + KNOBS * (i + 1))], grid: g <= 5 ? g : 1 };
   });
   const xo = r[0] >> 1 & 3;
-  return { nodes, split: Math.min(r[0] >> 3 & 7, 4), crossover: CROSSOVERS[xo < 3 ? xo : 0], freq: r[1], blend: r[5], capture: r[44], tag: dv(r).getUint16(46, true) };
+  return { nodes, split: Math.min(r[0] >> 3 & 7, 4), crossover: CROSSOVERS[xo < 3 ? xo : 0], freq: r[1], blend: r[5], capture: r[44], texture: r[45], tag: dv(r).getUint16(46, true) };
 }
 
 // ---- song header (512 B) ---------------------------------------------------------------------

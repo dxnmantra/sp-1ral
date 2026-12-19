@@ -2088,7 +2088,7 @@ static void songs_plain(void)
 static void test_chain_record(void)
 {
 	static const char *hex = "0d56125405c810540102030405060708090b0c0d0e0f1011121315161718191a1b"
-				 "1c1d1f20212223242526270500efbe";
+				 "1c1d1f20212223242526270598efbe";
 	uint8_t want[48], rec[48];
 	struct eng_chain c, d;
 
@@ -2107,6 +2107,7 @@ static void test_chain_record(void)
 	c.xf = 86;
 	c.blend = 200;
 	c.capture = 5;
+	c.gtex = 0x98; /* reversed 1 in 2, pitch +-3 st, spread 1/2 */
 	c.tag = 0xBEEF;
 	for (int k = 0; k < 4; k++) {
 		for (int i = 0; i < ENG_KNOBS; i++) {

@@ -190,7 +190,8 @@ KNOBS = 9  # p1-p4, page 2 p5-p8, vol
 def chain_record(c: dict) -> bytes:
     """A chain as its 48-byte record. c: nodes (4 dicts: type, on, params[9], grid), split
     (0 = before node 1 .. 4 = after node 4), crossover, freq (u8, log 40 Hz - 2 kHz), blend
-    (0 clean .. 255 dirty), capture (granular source), tag (u16)."""
+    (0 clean .. 255 dirty), capture (granular source), texture (granular, u8: 2 bits each,
+    timing jitter, spread, pitch scatter, reversed grains), tag (u16)."""
     nodes = (list(c.get("nodes", [])) + [{}] * 4)[:4]
     r = bytearray(48)
     r[0] = 1 | CROSSOVERS.index(c.get("crossover", "off")) << 1 | (c.get("split", 0) & 7) << 3
@@ -202,6 +203,7 @@ def chain_record(c: dict) -> bytes:
         r[8 + KNOBS * i:8 + KNOBS * (i + 1)] = bytes((list(n.get("params", [])) + [0] * KNOBS)[:KNOBS])
     r[5] = c.get("blend", 255)
     r[44] = c.get("capture", 0)
+    r[45] = c.get("texture", 0)
     struct.pack_into("<H", r, 46, c.get("tag", 0))
     return bytes(r)
 
@@ -220,7 +222,7 @@ def parse_chain_record(r: bytes):
                           grid=g if g <= 5 else 1))
     xo = r[0] >> 1 & 3
     return dict(nodes=nodes, split=min(r[0] >> 3 & 7, 4), crossover=CROSSOVERS[xo if xo < 3 else 0],
-                freq=r[1], blend=r[5], capture=r[44], tag=struct.unpack_from("<H", r, 46)[0])
+                freq=r[1], blend=r[5], capture=r[44], texture=r[45], tag=struct.unpack_from("<H", r, 46)[0])
 
 
 def parse_song_header(h: bytes, blocks: int = None) -> dict:

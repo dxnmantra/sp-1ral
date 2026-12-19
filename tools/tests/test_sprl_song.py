@@ -151,12 +151,12 @@ class Formats(unittest.TestCase):
 
 
 CHAIN_VECTOR = ("0d56125405c810540102030405060708090b0c0d0e0f1011121315161718191a1b"
-                "1c1d1f20212223242526270500efbe")  # also in apps/sp-1ll/engine/tests/test_engine.c
+                "1c1d1f20212223242526270598efbe")  # also in apps/sp-1ll/engine/tests/test_engine.c
 CHAIN_PRESET = dict(
     nodes=[dict(type=t, on=on, grid=g, params=[10 * i + j + 1 for j in range(9)])
            for i, (t, on, g) in enumerate((("color", True, 0), ("filter", False, 1),
                                           ("space", True, 4), ("auto-wah", False, 5)))],
-    split=1, crossover="lr4", freq=86, blend=200, capture=5, tag=0xBEEF)
+    split=1, crossover="lr4", freq=86, blend=200, capture=5, texture=0x98, tag=0xBEEF)
 C_CHAIN = r"""
 #include <stdio.h>
 #include "engine.h"

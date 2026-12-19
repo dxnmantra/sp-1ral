@@ -3,7 +3,8 @@
      the stems' chains as modules), stems in, tempo/downbeat/key detection with overrides, chord sound, note track, chains
      and presets, pre-stretch to a project tempo, ADPCM in a worker, upload (one song, or a folder queue)
      to the song region through the installer (proto 4, ../sprl.js), the song library, and the device
-     tuning record (proto 5, tune.mjs). Serve
+     tuning record (proto 5, tune.mjs). Every panel is a plate in the rack's hardware language (panel.mjs
+     shows the native controls as keys, lit selectors, encoders and knobs). Serve
      tools/web (`sprl web`) and open /sp-1ll/. SPDX-License-Identifier: Apache-2.0 -->
 <html lang="en">
 <head>
@@ -20,221 +21,265 @@
 <p class="banner" id="unsupported" hidden role="alert"><strong>web serial is not available.</strong>
   open this page in a chromium-family desktop browser from <code>http://localhost</code> or an <code>https://</code> host.</p>
 
-<!-- the device zone (rack.mjs): song plate | the sp-1, its faders the stems | the flavor macro -->
+<!-- the device zone: the song rack | the sp-1 (its faders the stems, stems drop onto it) | the device rack -->
 <div class="top">
   <span class="engr" id="song-line">sp-1ll studio</span>
   <span class="engr" id="link-line">no device link</span>
 </div>
-<div class="zone">
-  <section class="plate" aria-label="song and transport">
-    <h2>song <span class="muted mono" id="song-len">no stems</span></h2>
-    <dl id="song-kv"></dl>
-    <div class="row" style="margin-top:16px; gap: 22px; align-items: flex-end;">
-      <button class="k" id="play" type="button" aria-pressed="false"><i></i><b></b><span>play</span></button>
-      <button class="k" id="rec" type="button" aria-pressed="false" aria-label="rec, coming in a later firmware"><i></i><b></b><span>rec</span></button>
-      <span class="engr mono" id="bar">stopped</span>
-    </div>
-    <p class="hint" style="margin-top:14px; font-size: 11.5px;">a fader on the device is its stem's trim here: drag it. play runs the playhead at the song's tempo. recording a fader gesture into a lane: <span class="soon">coming in a later firmware</span>.</p>
-  </section>
+<div class="zone" id="zone">
+  <div class="wing" aria-label="song rack">
+    <section class="plate" aria-label="song and transport">
+      <h2>song <span class="muted mono" id="song-len">no stems</span></h2>
+      <dl id="song-kv"></dl>
+      <div class="keys" style="margin-top:14px">
+        <button class="k" id="play" type="button" aria-pressed="false"><i></i><b></b><span>play</span></button>
+        <button class="k" id="rec" type="button" aria-pressed="false" aria-label="rec, coming in a later firmware"><i></i><b></b><span>rec</span></button>
+        <span class="engr mono" id="bar">stopped</span>
+      </div>
+      <p class="note">a fader on the device is its stem's level (trim): drag it. play runs the playhead at the song's tempo.
+        recording a fader gesture into a lane: <span class="soon">coming in a later firmware</span>.</p>
 
-  <div class="dev" id="dev" role="group" aria-label="sp-1">
-    <img id="devimg" src="../assets/render/home-faders-free.webp" alt="the sp-1, its four faders are the four stems">
+      <h3 class="sub">tempo</h3>
+      <div class="keys">
+        <span class="lcd"><input id="bpm" type="number" min="30" max="300" step="0.01" aria-label="bpm"><em>bpm</em></span>
+        <button class="k" id="tap" type="button"><b></b><span>tap</span></button>
+        <button class="k" id="x2" type="button" aria-label="double the tempo"><b></b><span>x2</span></button>
+        <button class="k" id="half" type="button" aria-label="halve the tempo"><b></b><span>÷2</span></button>
+        <span class="engr mono" id="bpm-src"></span>
+      </div>
+      <div class="keys">
+        <input type="checkbox" id="match" checked><label for="match">tempo match (grid)</label>
+        <span class="lcd small"><input id="bpb" type="number" min="1" max="16" step="1" value="4" aria-label="beats per bar"><em>beats a bar</em></span>
+      </div>
+      <h3 class="sub">downbeat</h3>
+      <div class="keys">
+        <span class="lcd"><output class="mono" id="downbeat">--</output></span>
+        <span class="grp"><button class="k" id="db-beat-" type="button" aria-label="downbeat one beat earlier"><b></b><span>−1 beat</span></button>
+        <button class="k" id="db-beat+" type="button" aria-label="downbeat one beat later"><b></b><span>+1 beat</span></button>
+        <button class="k" id="db-ms-" type="button" aria-label="downbeat 10 ms earlier"><b></b><span>−10 ms</span></button>
+        <button class="k" id="db-ms+" type="button" aria-label="downbeat 10 ms later"><b></b><span>+10 ms</span></button></span>
+      </div>
+      <h3 class="sub">key</h3>
+      <div class="keys"><label for="key" class="sr">key</label><select id="key"></select></div>
+      <p class="note mono" id="key-src"></p>
+      <div id="stretch-row" hidden>
+        <h3 class="sub">stored</h3>
+        <div class="keys"><label for="stretch" class="sr">stored</label><select id="stretch">
+          <option value="original">original</option><option value="stretched">pre-stretched</option></select></div>
+        <p class="note">original: the device resamples, pitch follows the tempo. pre-stretched: to the project tempo, key kept.</p>
+        <p class="note mono" id="stretch-note"></p>
+      </div>
+      <div id="detect-status" class="status" role="status" aria-live="polite">load stems to detect.</div>
+    </section>
   </div>
 
-  <section class="plate" aria-label="flavor macro">
-    <h2><span>macro · <span id="mac-stem">no stem</span></span> <span class="muted mono" id="mac-name"></span></h2>
-    <svg id="mac-big" viewBox="0 0 258 132" aria-hidden="true" style="width:100%; height:auto; display:block; border-radius:4px; background:#120d0a; box-shadow: var(--recess);"></svg>
-    <dl id="mac-legend" class="kv" style="margin-top:10px; font-size:11px;"></dl>
-    <p class="hint" style="margin-top:10px; font-size: 11.5px;">function + the fader moves every target along its curve. the bottom 2 % is the dry stem. click a stem's macro to see it here. each stem plays its role's default; other presets: <span class="soon">coming in a later firmware</span>.</p>
-  </section>
+  <div class="devcol">
+    <div class="dev" id="dev" role="group" aria-label="sp-1">
+      <img id="devimg" src="../assets/render/home-faders-free.webp" alt="the sp-1, its four faders are the four stems">
+    </div>
+    <section class="plate tray" id="drop" aria-label="stems in">
+      <div class="keys">
+        <label for="files">load stems</label><input id="files" type="file" multiple accept="audio/*,.wav,.flac,.mp3,.m4a,.aac,.ogg">
+        <input type="checkbox" id="mix"><label for="mix">one mix, no separation</label>
+        <button id="split" type="button" hidden>split into stems</button>
+      </div>
+      <p class="note">drop 1-4 stems (drums, bass, other, vocals) or one mix here, or a stem onto its column below:
+        wav, flac, mp3, aac/m4a, ogg. a folder dropped here goes to the folder queue.</p>
+      <ul class="list" id="stems" aria-label="stems"></ul>
+      <div id="stem-status" class="status" role="status" aria-live="polite">no stems yet.</div>
+    </section>
+  </div>
+
+  <div class="wing" aria-label="device rack">
+    <section class="plate" aria-label="flavor macro">
+      <h2><span>macro · <span id="mac-stem">no stem</span></span> <span class="muted mono" id="mac-name"></span></h2>
+      <svg id="mac-big" viewBox="0 0 258 132" aria-hidden="true"></svg>
+      <dl id="mac-legend" class="kv"></dl>
+      <p class="note">function + the fader moves every target along its curve. the bottom 2 % is the dry stem. click a stem's macro to see it here. each stem plays its role's default; other presets: <span class="soon">coming in a later firmware</span>.</p>
+    </section>
+    <section class="plate" aria-label="sp-1ll on the device">
+      <h2>sp-1ll on the device</h2>
+      <div class="keys"><button id="connect" type="button">connect installer…</button>
+        <button id="refresh" type="button" hidden>refresh</button></div>
+      <dl class="kv" id="space"></dl>
+      <ul class="list" id="songs" aria-label="songs on the device"></ul>
+      <div id="lib-status" class="status" role="status" aria-live="polite">run the installer (launcher menu → slot 0, 0.5.0 or later), then connect (1209:5370).</div>
+    </section>
+  </div>
 </div>
 
 <svg class="fan" id="fan" aria-hidden="true"></svg>
 <div class="rack" id="rack" aria-label="stem chains"></div>
 <div class="rack-warn"><div id="chain-warn" class="status"></div></div>
 
-<div class="main">
-<div class="col">
-  <section class="panel stack">
-    <h2>sp-1ll on the device</h2>
-    <div class="row"><button id="connect" type="button">connect installer…</button>
-      <button id="refresh" type="button" hidden>refresh</button></div>
-    <dl class="kv" id="space"></dl>
-    <ul class="list" id="songs" aria-label="songs on the device"></ul>
-    <div id="lib-status" class="status" role="status" aria-live="polite">run the installer (launcher menu → slot 0, 0.5.0 or later), then connect (1209:5370).</div>
-  </section>
-  <section class="panel stack">
-    <h2>defaults</h2>
-    <div class="row"><input type="checkbox" id="match-default" checked><label for="match-default">tempo match on for new songs</label></div>
-    <div class="row"><label for="project">project tempo</label><input id="project" type="number" min="0" max="300" step="0.01" value="0">
-      <span class="muted">bpm, 0 = none. gridded songs are stored stretched to it by default.</span></div>
-    <ul class="list" id="stale" aria-label="songs stretched to another tempo"></ul>
-  </section>
-  <section class="panel stack">
-    <h2>chain presets</h2>
-    <p class="muted">kept in this browser. applying one writes its values into the song; editing it later changes no uploaded song.</p>
-    <ul class="list" id="presets" aria-label="chain presets"></ul>
-    <div class="row"><button id="preset-export" type="button">export json</button>
-      <label for="preset-import">import json</label><input id="preset-import" type="file" accept=".json,application/json"></div>
-    <div id="preset-status" class="status" role="status" aria-live="polite"></div>
-  </section>
+<!-- the drawers under the rack: song, performance, tuning -->
+<div class="drawer" aria-label="song drawer">
+  <h2 class="ear">song</h2>
+  <div class="bay">
+    <section class="plate span-all" aria-label="beat grid">
+      <h2>beat grid</h2>
+      <canvas id="wave" width="900" height="120" aria-label="waveform with the beat grid"></canvas>
+    </section>
+
+    <section class="plate span2" aria-label="chords and note track">
+      <h2>chords <span class="muted mono" id="chord-cost"></span></h2>
+      <div class="keys"><label for="chord-type" class="sr">chord sound</label><select id="chord-type">
+        <option value="none">none</option><option value="0">pad</option><option value="1">pluck</option>
+        <option value="3">stem harmonizer</option><option value="4">stem arpeggio</option></select></div>
+      <div id="chord-fields" class="fields"></div>
+      <p class="status" id="chord-warn" hidden></p>
+      <h3 class="sub">note track</h3>
+      <div class="keys"><label for="nt-mode" class="sr">analyze</label><select id="nt-mode">
+        <option value="pitched">pitched stems</option><option value="source">source only</option><option value="off">off</option></select>
+        <label for="nt-thr">confidence</label><input id="nt-thr" type="number" min="1" max="7" step="1" value="4" data-knob="confidence">
+        <button id="nt-run" type="button">re-analyze</button></div>
+      <p class="note">off: parallel intervals.</p>
+      <canvas id="lanes" width="900" height="72" aria-label="note track lanes"></canvas>
+      <div id="nt-status" class="status" role="status" aria-live="polite">load stems to analyze.</div>
+    </section>
+
+    <section class="plate" aria-label="upload">
+      <h2>upload</h2>
+      <div class="tape">
+        <label for="title">title</label><input id="title" type="text" maxlength="28">
+        <label for="artist">artist</label><input id="artist" type="text" maxlength="16">
+      </div>
+      <div class="fields">
+        <div class="keys"><label for="lofi">lo-fi</label><select id="lofi">
+          <option value="0">off</option><option value="1">24k</option><option value="2">12k</option></select></div>
+        <div class="keys"><label for="bits">bits</label><select id="bits"><option value="16">16</option><option value="12">12</option><option value="8">8</option></select></div>
+      </div>
+      <div class="keys">
+        <label for="hiss">tape bed</label><input id="hiss" type="number" min="0" max="255" step="1" value="0" data-knob="tape bed" data-zero="off">
+        <p class="note" style="flex:1; min-width: 0">brown noise under the other stem. the chains above go with the song, in its header.</p>
+      </div>
+      <p class="status" id="heavy" hidden></p>
+      <div id="first" hidden>
+        <p class="banner lasting" role="note"><strong>the first upload overwrites the stock album area for good.</strong>
+          the stock album will not play again.</p>
+        <div class="keys"><input type="checkbox" id="first-ok"><label for="first-ok">i understand: overwrite the stock album area</label></div>
+      </div>
+      <div class="keys"><button id="upload" type="button" disabled>upload to sp-1ll</button></div>
+      <progress id="progress" max="1" value="0" hidden aria-label="upload progress"></progress>
+      <div id="up-status" class="status" role="status" aria-live="polite">connect and load stems first.</div>
+    </section>
+
+    <section class="plate" aria-label="a folder of songs">
+      <h2>a folder of songs</h2>
+      <div class="keys"><label for="folder">load folder</label><input id="folder" type="file" webkitdirectory multiple></div>
+      <p class="note">pick or drop a folder (a flash drive too): stems that share a folder and a name (drums, bass, other, vocals)
+        are one song, every other audio file is one mix. each song runs through the song rack in turn, unattended: detection as found,
+        the tempo default, project tempo, chord sound and lo-fi row as set here, default chains. songs already on the card are skipped.</p>
+      <div class="keys" id="batch-split-row" hidden><input type="checkbox" id="batch-split"><label for="batch-split">split each mix into stems first (one at a time)</label></div>
+      <ul class="list" id="batch" aria-label="songs from the folder"></ul>
+      <div class="keys"><button id="batch-run" type="button" disabled>upload the queue</button>
+        <button id="batch-cancel" type="button" disabled>cancel</button></div>
+      <div id="batch-status" class="status" role="status" aria-live="polite">no folder yet.</div>
+    </section>
+
+    <section class="plate" aria-label="defaults">
+      <h2>defaults</h2>
+      <div class="keys"><input type="checkbox" id="match-default" checked><label for="match-default">tempo match on for new songs</label></div>
+      <div class="keys"><span class="lcd"><input id="project" type="number" min="0" max="300" step="0.01" value="0" aria-label="project tempo"><em>bpm</em></span>
+        <label for="project">project tempo</label></div>
+      <p class="note">0 = none. gridded songs are stored stretched to it by default.</p>
+      <ul class="list" id="stale" aria-label="songs stretched to another tempo"></ul>
+    </section>
+
+    <section class="plate" aria-label="chain presets">
+      <h2>chain presets</h2>
+      <p class="note">kept in this browser. applying one writes its values into the song; editing it later changes no uploaded song.</p>
+      <ul class="list" id="presets" aria-label="chain presets"></ul>
+      <div class="keys"><button id="preset-export" type="button">export json</button>
+        <label for="preset-import">import json</label><input id="preset-import" type="file" accept=".json,application/json"></div>
+      <div id="preset-status" class="status" role="status" aria-live="polite"></div>
+    </section>
+  </div>
 </div>
 
-<div class="col wide">
-  <section class="panel stack">
-    <h2>1 · stems</h2>
-    <p class="muted">drop or pick 1-4 stems (drums, bass, other, vocals) or one mix: wav, flac, mp3, aac/m4a, ogg.</p>
-    <div class="row" id="drop"><label for="files">audio files</label>
-      <input id="files" type="file" multiple accept="audio/*,.wav,.flac,.mp3,.m4a,.aac,.ogg"></div>
-    <ul class="list" id="stems" aria-label="stems"></ul>
-    <div class="row"><input type="checkbox" id="mix"><label for="mix">no separation: one mix</label>
-      <button id="split" type="button" hidden>split into stems</button></div>
-    <div id="stem-status" class="status" role="status" aria-live="polite">no stems yet.</div>
-  </section>
-
-  <section class="panel stack">
-    <h2>2 · tempo, downbeat, key</h2>
-    <canvas id="wave" width="900" height="120" aria-label="waveform with the beat grid"></canvas>
-    <div class="row"><input type="checkbox" id="match" checked><label for="match">tempo match (grid)</label></div>
-    <div class="row"><label for="bpm">bpm</label><input id="bpm" type="number" min="30" max="300" step="0.01">
-      <button id="tap" type="button">tap</button><button id="x2" type="button">x2</button><button id="half" type="button">/2</button>
-      <span class="muted mono" id="bpm-src"></span></div>
-    <div class="row"><span>downbeat</span><span class="mono" id="downbeat">--</span>
-      <button id="db-beat-" type="button" aria-label="downbeat one beat earlier">-1 beat</button>
-      <button id="db-beat+" type="button" aria-label="downbeat one beat later">+1 beat</button>
-      <button id="db-ms-" type="button" aria-label="downbeat 10 ms earlier">-10 ms</button>
-      <button id="db-ms+" type="button" aria-label="downbeat 10 ms later">+10 ms</button></div>
-    <div class="row"><label for="bpb">beats per bar</label><input id="bpb" type="number" min="1" max="16" step="1" value="4"></div>
-    <div class="row"><label for="key">key</label><select id="key"></select><span class="muted mono" id="key-src"></span></div>
-    <div class="row" id="stretch-row" hidden><label for="stretch">stored</label><select id="stretch">
-      <option value="original">original (the device resamples: pitch follows the tempo)</option>
-      <option value="stretched">pre-stretched to the project tempo (key kept)</option></select>
-      <span class="mono" id="stretch-note"></span></div>
-    <div id="detect-status" class="status" role="status" aria-live="polite">load stems to detect.</div>
-  </section>
-
-  <section class="panel stack">
-    <h2>3 · chords</h2>
-    <div class="row"><label for="chord-type">chord sound</label><select id="chord-type">
-      <option value="none">none</option><option value="0">pad</option><option value="1">pluck</option>
-      <option value="3">stem harmonizer</option><option value="4">stem arpeggio</option></select>
-      <span class="muted mono" id="chord-cost"></span></div>
-    <div id="chord-fields"></div>
-    <p class="status" id="chord-warn" hidden></p>
-    <h3>note track</h3>
-    <div class="row"><label for="nt-mode">analyze</label><select id="nt-mode">
-      <option value="pitched">pitched stems</option><option value="source">source only</option><option value="off">off (parallel intervals)</option></select>
-      <label for="nt-thr">confidence</label><input id="nt-thr" type="number" min="1" max="7" step="1" value="4">
-      <button id="nt-run" type="button">re-analyze</button></div>
-    <canvas id="lanes" width="900" height="72" aria-label="note track lanes"></canvas>
-    <div id="nt-status" class="status" role="status" aria-live="polite">load stems to analyze.</div>
-  </section>
-
-  <section class="panel stack">
-    <h2>4 · upload</h2>
-    <p class="muted">the chains above go with the song, in its header.</p>
-    <div class="row"><label for="title">title</label><input id="title" type="text" maxlength="28">
-      <label for="artist">artist</label><input id="artist" type="text" maxlength="16"></div>
-    <div class="row"><label for="lofi">lo-fi</label><select id="lofi">
-      <option value="0">off (48 kHz)</option><option value="1">24 kHz</option><option value="2">12 kHz</option></select>
-      <label for="bits">bits</label><select id="bits"><option value="16">16</option><option value="12">12</option><option value="8">8</option></select>
-      <label for="hiss">tape bed</label><input id="hiss" type="number" min="0" max="255" step="1" value="0">
-      <span class="muted">brown noise under the other stem, 0 = off</span></div>
-    <p class="status" id="heavy" hidden></p>
-    <div id="first" hidden>
-      <p class="banner lasting" role="note"><strong>the first upload overwrites the stock album area for good.</strong>
-        the stock album will not play again.</p>
-      <div class="row"><input type="checkbox" id="first-ok"><label for="first-ok">i understand: overwrite the stock album area</label></div>
-    </div>
-    <div class="row"><button id="upload" type="button" disabled>upload to sp-1ll</button></div>
-    <progress id="progress" max="1" value="0" hidden aria-label="upload progress"></progress>
-    <div id="up-status" class="status" role="status" aria-live="polite">connect and load stems first.</div>
-  </section>
-
-  <section class="panel stack">
-    <h2>5 · a folder of songs</h2>
-    <p class="muted">pick or drop a folder (a flash drive too): stems that share a folder and a name (drums, bass, other, vocals)
-      are one song, every other audio file is one mix. each song runs through 1-4 in turn, unattended: detection as found,
-      the tempo default, project tempo, chord sound and lo-fi row as set here, default chains. songs already on the card are skipped.</p>
-    <div class="row"><label for="folder">folder</label><input id="folder" type="file" webkitdirectory multiple></div>
-    <div class="row" id="batch-split-row" hidden><input type="checkbox" id="batch-split"><label for="batch-split">split each mix into stems first (one at a time)</label></div>
-    <ul class="list" id="batch" aria-label="songs from the folder"></ul>
-    <div class="row"><button id="batch-run" type="button" disabled>upload the queue</button>
-      <button id="batch-cancel" type="button" disabled>cancel</button></div>
-    <div id="batch-status" class="status" role="status" aria-live="polite">no folder yet.</div>
-  </section>
-
-  <section class="panel stack">
-    <h2>performance</h2>
-    <p class="muted">the set sp-1ll plays: settings, 4 lanes, 8 shapes, 16 scenes and the set list (groups of 4, as the cue leds show them). songs come from the device's list; the project tempo above goes with it. one set on the device at a time: uploading replaces it, and device draws made for the old set are dropped. kept in this browser.</p>
-    <h3>settings</h3>
-    <div id="set-settings"></div>
-    <h3>lanes</h3>
-    <ul class="list" id="set-lanes" aria-label="lanes"></ul>
-    <h3>shapes</h3>
-    <p class="muted">4 points, morph, rate. a lane picks one; a scene can swap a lane to one.</p>
-    <ul class="list" id="set-shapes" aria-label="shapes"></ul>
-    <h3>scenes</h3>
-    <p class="muted">taken with take all on the device: the slots roll to the scene one a bar from the next bar. no scene moves a volume.</p>
-    <ul class="list" id="set-scenes" aria-label="scenes"></ul>
-    <div class="row"><button id="scene-add" type="button">add scene</button></div>
-    <h3>set list</h3>
-    <ul class="list" id="set-items" aria-label="set list"></ul>
-    <div class="row"><select id="item-pick" aria-label="song to add"></select><button id="item-add" type="button">add song</button>
-      <button id="sep-add" type="button">add separator</button></div>
-    <div class="row"><select id="jam-pick" aria-label="jam to add"></select><button id="jam-add" type="button">add jam</button></div>
-    <div class="row"><button id="set-export" type="button">export json</button>
-      <label for="set-import">import json</label><input id="set-import" type="file" accept=".json,application/json"></div>
-    <div class="row"><button id="set-upload" type="button" disabled>upload set</button></div>
-    <div id="set-status" class="status" role="status" aria-live="polite">connect the installer to upload the set.</div>
-  </section>
-
-  <section class="panel stack">
-    <h2>jams</h2>
-    <p class="muted">recorded on the device (function + play tap: record, again: stop) into the jam pool, made here once. a jam plays from the set list; here it renders with the device's own engine, as wav (on the songs it started with).</p>
-    <div class="row"><button id="pool-create" type="button" disabled>make the jam pool</button></div>
-    <ul class="list" id="jams" aria-label="jams on the device"></ul>
-    <div id="jam-status" class="status" role="status" aria-live="polite">connect the installer to list the jams.</div>
-  </section>
-
-  <section class="panel stack" id="jam-edit" hidden>
-    <h2 id="je-title">jam editor</h2>
-    <p class="muted">every edit is re-performed by the device's own engine: its outcomes and checkpoints are new, a recording is left out. a gesture moves whole, from a key down to all keys up, with the faders inside it; faders moved with no key held never quantize.</p>
-    <div class="row"><label for="je-bar">from bar</label><input id="je-bar" type="number" min="1" step="1" value="1">
-      <label for="je-bars">bars</label><input id="je-bars" type="number" min="1" max="64" step="1" value="8">
-      <input type="checkbox" id="je-loop"><label for="je-loop">loop</label>
-      <button id="je-play" type="button">play</button><button id="je-stop" type="button">stop</button></div>
-    <ul class="list" id="je-gestures" aria-label="gestures"></ul>
-    <div class="row"><label for="je-grid">grid</label><select id="je-grid">
-        <option value="4">1/4</option><option value="8">1/8</option><option value="16" selected>1/16</option><option value="32">1/32</option>
-        <option value="8t">1/8 triplet</option><option value="16t">1/16 triplet</option></select>
-      <label for="je-strength">strength %</label><input id="je-strength" type="number" min="0" max="100" step="1" value="100">
-      <label for="je-swing">swing %</label><input id="je-swing" type="number" min="50" max="75" step="1" value="50">
-      <button id="je-quantize" type="button">quantize</button></div>
-    <div class="row"><label for="je-beats">beats</label><input id="je-beats" type="number" step="0.25" value="1">
-      <button id="je-move" type="button">move</button><button id="je-dup" type="button">duplicate</button>
-      <button id="je-delete" type="button">delete</button></div>
-    <div class="row"><label for="je-end">end at bar</label><input id="je-end" type="number" min="1" step="1">
-      <button id="je-trim" type="button">trim end</button></div>
-    <div class="row"><button id="je-undo" type="button">undo</button><button id="je-save" type="button">download .sp1ljam</button>
-      <select id="je-export" aria-label="track to export"></select><button id="je-wav" type="button">export wav</button>
-      <button id="je-send" type="button">send back</button><button id="je-close" type="button">close</button></div>
-    <div id="je-warn" class="status error"></div>
-    <div id="je-status" class="status" role="status" aria-live="polite"></div>
-  </section>
-
-  <section class="panel stack">
-    <h2>device tuning</h2>
-    <p class="muted">the values sp-1ll reads at boot from its record on the card. a record that breaks the rules below is ignored and the defaults run; a value out of range is clamped. both blink a nack at boot.</p>
-    <div class="row"><button id="tune-read" type="button" disabled>read from device</button>
-      <button id="tune-write" type="button" disabled>write to device</button>
-      <button id="tune-reset" type="button" disabled>reset to defaults</button></div>
-    <div class="row"><button id="tune-export" type="button">export json</button>
-      <label for="tune-import">import json</label><input id="tune-import" type="file" accept=".json,application/json"></div>
-    <div id="tune-fields"></div>
-    <div id="tune-status" class="status" role="status" aria-live="polite">showing the defaults. connect the installer (0.6.0 or later) to read the record.</div>
-  </section>
+<div class="drawer" aria-label="performance drawer">
+  <h2 class="ear">performance</h2>
+  <p class="note ear-note">the set sp-1ll plays: settings, 4 lanes, 8 shapes, 16 scenes and the set list (groups of 4, as the cue leds show them). songs come from the device's list; the project tempo goes with it. one set on the device at a time: uploading replaces it, and device draws made for the old set are dropped. kept in this browser.</p>
+  <div class="bay">
+    <section class="plate span2" aria-label="set settings">
+      <h2>settings</h2>
+      <div id="set-settings" class="fields"></div>
+    </section>
+    <section class="plate" aria-label="set list">
+      <h2>set list</h2>
+      <ul class="list" id="set-items" aria-label="set list"></ul>
+      <div class="keys"><label for="item-pick" class="sr">song to add</label><select data-enc id="item-pick" aria-label="song to add"></select><button id="item-add" type="button">add song</button>
+        <button id="sep-add" type="button">add separator</button></div>
+      <div class="keys"><label for="jam-pick" class="sr">jam to add</label><select data-enc id="jam-pick" aria-label="jam to add"></select><button id="jam-add" type="button">add jam</button></div>
+      <div class="keys"><button id="set-export" type="button">export json</button>
+        <label for="set-import">import json</label><input id="set-import" type="file" accept=".json,application/json"></div>
+      <div class="keys"><button id="set-upload" type="button" disabled>upload set</button></div>
+      <div id="set-status" class="status" role="status" aria-live="polite">connect the installer to upload the set.</div>
+    </section>
+    <section class="plate span2" aria-label="lanes">
+      <h2>lanes</h2>
+      <ul class="list cards" id="set-lanes" aria-label="lanes"></ul>
+    </section>
+    <section class="plate" aria-label="jams">
+      <h2>jams</h2>
+      <p class="note">recorded on the device (function + play tap: record, again: stop) into the jam pool, made here once. a jam plays from the set list; here it renders with the device's own engine, as wav (on the songs it started with).</p>
+      <div class="keys"><button id="pool-create" type="button" disabled>make the jam pool</button></div>
+      <ul class="list" id="jams" aria-label="jams on the device"></ul>
+      <div id="jam-status" class="status" role="status" aria-live="polite">connect the installer to list the jams.</div>
+    </section>
+    <section class="plate span2" aria-label="shapes">
+      <h2>shapes</h2>
+      <p class="note">4 points, morph, rate. a lane picks one; a scene can swap a lane to one.</p>
+      <ul class="list" id="set-shapes" aria-label="shapes"></ul>
+    </section>
+    <section class="plate span-all" aria-label="scenes">
+      <h2>scenes</h2>
+      <p class="note">taken with take all on the device: the slots roll to the scene one a bar from the next bar. no scene moves a volume.</p>
+      <ul class="list cards" id="set-scenes" aria-label="scenes"></ul>
+      <div class="keys"><button id="scene-add" type="button">add scene</button></div>
+    </section>
+    <section class="plate span-all" id="jam-edit" hidden aria-label="jam editor">
+      <h2 id="je-title">jam editor</h2>
+      <p class="note">every edit is re-performed by the device's own engine: its outcomes and checkpoints are new, a recording is left out. a gesture moves whole, from a key down to all keys up, with the faders inside it; faders moved with no key held never quantize.</p>
+      <div class="keys"><span class="lcd small"><input id="je-bar" type="number" min="1" step="1" value="1" aria-label="from bar"><em>from bar</em></span>
+        <span class="lcd small"><input id="je-bars" type="number" min="1" max="64" step="1" value="8" aria-label="bars"><em>bars</em></span>
+        <input type="checkbox" id="je-loop"><label for="je-loop">loop</label>
+        <button id="je-play" type="button">play</button><button id="je-stop" type="button">stop</button></div>
+      <ul class="list" id="je-gestures" aria-label="gestures"></ul>
+      <div class="keys"><label for="je-grid">grid</label><select id="je-grid">
+          <option value="4">1/4</option><option value="8">1/8</option><option value="16" selected>1/16</option><option value="32">1/32</option>
+          <option value="8t">1/8 triplet</option><option value="16t">1/16 triplet</option></select>
+        <label for="je-strength">strength %</label><input id="je-strength" type="number" min="0" max="100" step="1" value="100" data-knob="strength %">
+        <label for="je-swing">swing %</label><input id="je-swing" type="number" min="50" max="75" step="1" value="50" data-knob="swing %">
+        <button id="je-quantize" type="button">quantize</button></div>
+      <div class="keys"><span class="lcd small"><input id="je-beats" type="number" step="0.25" value="1" aria-label="beats"><em>beats</em></span>
+        <button id="je-move" type="button">move</button><button id="je-dup" type="button">duplicate</button>
+        <button id="je-delete" type="button">delete</button>
+        <span class="lcd small"><input id="je-end" type="number" min="1" step="1" aria-label="end at bar"><em>end at bar</em></span>
+        <button id="je-trim" type="button">trim end</button></div>
+      <div class="keys"><button id="je-undo" type="button">undo</button><button id="je-save" type="button">download .sp1ljam</button>
+        <label for="je-export" class="sr">track to export</label><select data-enc id="je-export" aria-label="track to export"></select><button id="je-wav" type="button">export wav</button>
+        <button id="je-send" type="button">send back</button><button id="je-close" type="button">close</button></div>
+      <div id="je-warn" class="status error"></div>
+      <div id="je-status" class="status" role="status" aria-live="polite"></div>
+    </section>
+  </div>
 </div>
+
+<div class="drawer" aria-label="tuning drawer">
+  <h2 class="ear">device tuning</h2>
+  <div class="bay">
+    <section class="plate span-all" aria-label="device tuning">
+      <p class="note">the values sp-1ll reads at boot from its record on the card. a record that breaks the rules below is ignored and the defaults run; a value out of range is clamped. both blink a nack at boot.</p>
+      <div class="keys"><button id="tune-read" type="button" disabled>read from device</button>
+        <button id="tune-write" type="button" disabled>write to device</button>
+        <button id="tune-reset" type="button" disabled>reset to defaults</button>
+        <button id="tune-export" type="button">export json</button>
+        <label for="tune-import">import json</label><input id="tune-import" type="file" accept=".json,application/json"></div>
+      <div id="tune-status" class="status" role="status" aria-live="polite">showing the defaults. connect the installer (0.6.0 or later) to read the record.</div>
+      <div id="tune-fields" class="fields"></div>
+    </section>
+  </div>
 </div>
 <script src="../sprl.js"></script>
 <script type="module" src="page.mjs"></script>

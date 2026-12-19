@@ -11,6 +11,7 @@ import * as X from "./jamedit.mjs";
 import * as SP from "./split.mjs";
 import * as B from "./batch.mjs";
 import * as RK from "./rack.mjs";
+import { hardware } from "./panel.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -115,7 +116,7 @@ function stemsChanged() {
     const trim = Object.assign(document.createElement("input"), { type: "number", step: "0.25", min: "-32", max: "31.75", value: s.trim, ariaLabel: `trim of ${s.name}, db` });
     trim.onchange = () => { s.trim = Math.max(-32, Math.min(31.75, Math.round(+trim.value * 4) / 4 || 0)); trim.value = s.trim; RK.faders(); };
     const db = Object.assign(document.createElement("span"), { textContent: "db", className: "muted" });
-    const rm = Object.assign(document.createElement("button"), { type: "button", textContent: "remove" });
+    const rm = Object.assign(document.createElement("button"), { type: "button", textContent: "remove", className: "rm" });
     rm.onclick = () => { st.stems.splice(i, 1); stemsChanged(); };
     li.append(name, role, trim, db, rm);
     return li;
@@ -356,8 +357,12 @@ const field = (label, input, hint) => {
   if (hint) row.append(Object.assign(document.createElement("span"), { className: "muted", textContent: hint }));
   return row;
 };
-const num = (v, max, on) => Object.assign(document.createElement("input"), { type: "number", min: 0, max, step: 1, value: v,
-  onchange: (e) => { const x = Math.max(0, Math.min(max, Math.round(+e.target.value) || 0)); e.target.value = x; on(x); } });
+const num = (v, max, on, knob = "") => { // shown as a knob (panel.mjs), named by its field's label unless knob names it
+  const x = Object.assign(document.createElement("input"), { type: "number", min: 0, max, step: 1, value: v,
+    onchange: (e) => { const x = Math.max(0, Math.min(max, Math.round(+e.target.value) || 0)); e.target.value = x; on(x); } });
+  x.dataset.knob = knob;
+  return x;
+};
 const sel = (opts, v, on) => {
   const el = document.createElement("select");
   for (const [k, t] of opts) el.add(new Option(t, k, false, k === v));
@@ -485,8 +490,8 @@ function laneRow(l, i) {
 function shapeRow(s, k) {
   const li = Object.assign(document.createElement("li"), { className: "row" });
   li.append(Object.assign(document.createElement("span"), { className: "mono", textContent: String(k + 1) }),
-    ...s.points.map((p, j) => { const x = num(p, 255, (v) => { s.points[j] = v; saveSet(); }); x.ariaLabel = `shape ${k + 1} point ${j + 1}`; return x; }));
-  const m = num(s.morph, 255, (v) => { s.morph = v; saveSet(); }); m.ariaLabel = `shape ${k + 1} morph`;
+    ...s.points.map((p, j) => { const x = num(p, 255, (v) => { s.points[j] = v; saveSet(); }, `point ${j + 1}`); x.ariaLabel = `shape ${k + 1} point ${j + 1}`; return x; }));
+  const m = num(s.morph, 255, (v) => { s.morph = v; saveSet(); }, "morph"); m.ariaLabel = `shape ${k + 1} morph`;
   const r = sel(RATES.map((t, j) => [j, t]), s.rate, (v) => { s.rate = v; saveSet(); }); r.ariaLabel = `shape ${k + 1} rate`;
   li.append(m, r);
   return li;
@@ -511,9 +516,10 @@ function sceneRow(sc, k) {
     };
     const song = sel([[0, "empty (keeps what plays)"], ...songs().map((e) => [e.uid, e.title || "untitled"])], x.uid, (v) => { x.uid = v; redo(); });
     song.ariaLabel = `scene ${k + 1} slot ${n + 1} song`;
+    song.setAttribute("data-enc", ""); // songs come and go: an encoder, not a row of lights
     const stem = sel(G.ROLES.map((t, j) => [j, t]), x.stem, (v) => { x.stem = v; redo(); });
     stem.ariaLabel = `scene ${k + 1} slot ${n + 1} stem`;
-    const mac = num(x.macro, 255, (v) => { x.macro = v; saveSet(); });
+    const mac = num(x.macro, 255, (v) => { x.macro = v; saveSet(); }, "macro");
     mac.ariaLabel = `scene ${k + 1} slot ${n + 1} macro`;
     const ch = sel([["", "its own chain"], ...allPresets().map((p) => [p.name, p.name])], x.chain, (v) => { x.chain = v; redo(); });
     ch.ariaLabel = `scene ${k + 1} slot ${n + 1} chain`;
@@ -1236,6 +1242,7 @@ function queueCancel() {
 }
 
 // ---- wiring ------------------------------------------------------------------------------------
+hardware();
 tuneFields();
 fillKeys();
 $("tune-read").onclick = tuneRead;
@@ -1251,12 +1258,21 @@ $("tune-import").onchange = (e) => { if (e.target.files[0]) tuneImport(e.target.
 if (!("serial" in navigator)) { $("unsupported").hidden = false; $("connect").disabled = true; }
 const queueBusy = () => st.busy === "folder" && (say("stem-status", "the folder queue is running: cancel it first.", true), true);
 $("files").onchange = (e) => { if (!queueBusy()) addFiles(e.target.files); e.target.value = ""; };
-const drop = document.querySelector(".col.wide");
-drop.addEventListener("dragover", (e) => e.preventDefault());
-drop.addEventListener("drop", async (e) => { // a folder goes to the queue, files to the stems
+// a drop anywhere: a folder goes to the queue, files to the stems; one file on a column's stem replaces that stem in its role
+const drop = document.body;
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("dragging"); });
+drop.addEventListener("dragleave", (e) => { if (!e.relatedTarget) drop.classList.remove("dragging"); });
+drop.addEventListener("drop", async (e) => {
   e.preventDefault();
+  drop.classList.remove("dragging");
   const dirs = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter((x) => x?.isDirectory);
-  if (!dirs.length) { if (!queueBusy()) addFiles(e.dataTransfer.files); return; }
+  if (!dirs.length) {
+    if (queueBusy()) return;
+    const col = e.target.closest?.("#rack .col4"), x = col && !$("mix").checked && slots()[+col.dataset.i];
+    if (x && e.dataTransfer.files.length === 1) { st.stems.splice(st.stems.indexOf(x.s), 1); addFiles(e.dataTransfer.files, [x.role]).catch(() => {}); return; }
+    addFiles(e.dataTransfer.files);
+    return;
+  }
   const entries = [];
   for (const d of dirs) await B.walk(d, entries);
   loadFolder(entries);

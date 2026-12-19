@@ -5,8 +5,11 @@
 .soon { font: 500 9.5px/1.3 Inter, sans-serif; letter-spacing: .06em; color: #8d8276; text-shadow: var(--engrave); }
 
 /* ---- device zone: song plate | render | macro plate ---- */
-.zone { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 36px; padding: 10px 24px 0; }
-.studio .plate { width: 290px; flex: none; padding: 14px 16px; border-radius: 7px; background-color: #221b16; background-image: var(--sheen);
+.zone { display: flex; justify-content: center; align-items: flex-start; gap: 24px; padding: 10px 24px 0; }
+/* a plate: raised, two screws in its top corners */
+.studio .plate { position: relative; min-width: 0; padding: 16px 18px 14px; border-radius: 7px; background-color: #221b16;
+  background-image: radial-gradient(circle at 8px 8px, #6d6258 0 .8px, #3a3029 1.6px, #1c1612 2.6px, rgb(0 0 0 / 0) 3px),
+    radial-gradient(circle at calc(100% - 8px) 8px, #6d6258 0 .8px, #3a3029 1.6px, #1c1612 2.6px, rgb(0 0 0 / 0) 3px), var(--sheen);
   box-shadow: var(--hi), var(--lo), var(--drop-1); }
 .plate h2 { display: flex; justify-content: space-between; align-items: baseline; }
 .plate dl { margin-top: 4px; }
@@ -166,10 +169,8 @@
 .joint .knob .dial > b { inset: 5px; }
 .joint .knob .dial::before { -webkit-mask: radial-gradient(circle, rgb(0 0 0 / 0) 11.5px, #000 12px 13.5px, rgb(0 0 0 / 0) 14px); mask: radial-gradient(circle, rgb(0 0 0 / 0) 11.5px, #000 12px 13.5px, rgb(0 0 0 / 0) 14px); }
 .fork { position: absolute; left: -31px; top: calc(50% - 1px); width: 17px; height: 3px; background: #0e0a07; box-shadow: .6px 1px 0 rgb(var(--light-rgb) / .08); }
-/* this page scrolls as one (theme.css fits wide windows and scrolls each column); the sections sit under the rack */
-.studio.page { height: auto; }
-.studio.page .main { flex: none; flex-wrap: wrap; max-width: 1340px; width: 100%; margin: 0 auto; padding: 16px 24px 32px; }
-.studio.page .main > .col { overflow-y: visible; }
+/* this page scrolls as one (theme.css fits wide windows and scrolls each column) */
+.studio.page { height: auto; padding-bottom: 40px; }
 /* the column's chain sheet: order, types, split, granular source, presets */
 .studio .col4 details.more { margin-top: 6px; padding: 8px 12px; border-radius: 5px; background: #19130f; box-shadow: var(--recess); font-size: 11.5px; }
 .col4 details.more summary { cursor: pointer; }
@@ -177,3 +178,136 @@
 .col4 details.more .row { gap: 6px 8px; }
 .col4 details.more input[type=text] { width: 100%; }
 .col4 details.more .knob { width: auto; min-width: 46px; }
+
+/* ---- the zone's racks: song (left), device (right), the stems tray under the render ---- */
+.wing { flex: 0 1 300px; min-width: 250px; display: flex; flex-direction: column; gap: 18px; }
+.devcol { flex: none; width: 456px; display: flex; flex-direction: column; gap: 14px; }
+#mac-big { width: 100%; height: auto; display: block; border-radius: 4px; background: #120d0a; box-shadow: var(--recess); }
+#mac-legend { margin-top: 10px; font-size: 11px; }
+.dev .lvl { text-align: center; }
+/* a drop target while files are dragged over the page: the amber ring of focus */
+body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--drop-1), 0 0 0 1px rgb(var(--accent-rgb) / .45); }
+
+/* ---- the drawers under the rack: an engraved ear with a groove, plates in a bay ---- */
+.drawer { width: 100%; max-width: 1340px; margin: 30px auto 0; padding: 0 24px; }
+.studio .drawer > .ear { display: flex; align-items: center; gap: 14px; margin: 0 0 14px; font: 500 11px/1 Inter, sans-serif; letter-spacing: .12em;
+  color: #ab9f91; text-shadow: var(--engrave); }
+.drawer > .ear::after { content: ""; flex: 1; height: 3px; border-radius: 2px; background: #0e0a07; box-shadow: .6px 1px 0 rgb(var(--light-rgb) / .08); }
+.drawer > .ear-note { margin: -4px 0 14px; max-width: 110ch; }
+.bay { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; align-items: start; }
+.bay > .span2 { grid-column: span 2; }
+.bay > .span-all { grid-column: 1 / -1; }
+
+/* ---- inside a plate: engraved heads, sub-heads on a groove, small printed notes ---- */
+.studio .plate h2 { font-size: 12.5px; letter-spacing: .03em; text-shadow: var(--engrave); }
+.studio .plate h3.sub { display: flex; align-items: center; gap: 10px; margin: 16px 0 8px; font: 500 10px/1 Inter, sans-serif; letter-spacing: .1em;
+  color: #ab9f91; text-shadow: var(--engrave); }
+.plate h3.sub::after { content: ""; flex: 1; height: 2px; border-radius: 1px; background: #0e0a07; box-shadow: .5px 1px 0 rgb(var(--light-rgb) / .07); }
+.studio .note { margin: 8px 0 0; font: 11px/1.45 Inter, sans-serif; color: #8d8276; }
+.studio .note.mono { font: 10.5px/1.4 var(--mono); }
+.studio .note:empty { display: none; }
+.studio .plate .status { margin-top: 10px; font-size: 11px; }
+.studio .plate .status:empty { display: none; }
+.keys { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0 0; min-width: 0; }
+.studio :is(.keys, .fields, .list, .tape) label { font: 500 10px/1.25 Inter, sans-serif; letter-spacing: .07em; color: #ab9f91; text-shadow: var(--engrave); }
+.studio .plate button:not(.k, .cap, .hw-file, .clr, .macbtn) { min-height: 28px; padding: 4px 11px; font-size: 11.5px; }
+.keys .grp { display: inline-flex; gap: 12px; align-items: center; }
+.k[disabled] { cursor: not-allowed; opacity: .45; }
+.k[disabled]:active > b { box-shadow: var(--bevel-hi), var(--bevel-lo), var(--well); }
+
+/* field rows the page draws (label, control, a printed hint) */
+.studio :is(.fields, .list) .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 8px; min-width: 0; }
+.studio .fields .row > label:first-child { flex: 0 0 104px; }
+.studio :is(.fields, .list li) .row > .muted { flex: 1 1 100%; font: 10.5px/1.35 Inter, sans-serif; color: #8d8276; }
+.studio .fields .row > .muted { padding-left: 114px; }
+
+/* a readout: a recessed strip, the digits in the panel's ink */
+.lcd { display: inline-flex; align-items: baseline; gap: 7px; padding: 6px 10px; border-radius: 4px; background: #120d0a; box-shadow: var(--recess); }
+.studio .lcd :is(input[type=number], output) { all: unset; width: 6.2ch; font: 15px/1 var(--mono); color: #ece4d9; }
+.studio .lcd output { width: auto; min-width: 6.2ch; white-space: nowrap; }
+.studio .lcd.small :is(input[type=number], output) { width: 3.2ch; font-size: 13px; }
+.lcd em { font: 500 9px/1 Inter, sans-serif; font-style: normal; letter-spacing: .07em; color: #8d8276; }
+.studio .lcd input:disabled { color: #6a5d51; }
+.studio input[type=number], .studio .plate input[type=text], .studio .col4 input[type=text] { appearance: textfield; width: 62px; min-height: 26px; padding: 3px 8px;
+  border-radius: 4px; background: #120d0a; box-shadow: var(--recess); color: #ece4d9; font: 12px var(--mono); text-align: right; }
+.studio .plate input[type=text], .studio .col4 input[type=text] { width: 150px; text-align: left; }
+.studio input[type=number]::-webkit-inner-spin-button, .studio input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.studio input:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 1px; }
+
+/* title and artist: written on a cream label strip stuck to the plate */
+.tape { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 10px; padding: 9px 12px; border-radius: 3px;
+  background: linear-gradient(var(--light-angle), #ece7de, #d5cec2); box-shadow: var(--bevel-hi), var(--bevel-lo), var(--drop-1); }
+.studio .tape label { color: #6a5d51; text-shadow: 0 1px 0 rgb(255 250 240 / .6); }
+.studio .plate .tape input[type=text] { all: unset; width: 100%; min-width: 0; padding: 2px 0 1px; font: 14px/1.2 var(--mono); color: #241c16;
+  border-bottom: 1px solid rgb(59 49 41 / .3); }
+.studio .plate .tape input[type=text]:focus-visible { border-bottom-color: rgb(var(--accent-rgb)); }
+
+/* a toggle: a cream key with its LED above */
+.studio input[type=checkbox] { appearance: none; position: relative; flex: none; width: 14px; height: 22px; margin: 12px 4px 0; border-radius: 3px;
+  background: var(--keycap); box-shadow: var(--bevel-hi), var(--bevel-lo), var(--well); cursor: pointer; vertical-align: middle; }
+.studio input[type=checkbox]:checked { background: var(--keycap); box-shadow: var(--bevel-hi), var(--bevel-lo), var(--well); }
+.studio input[type=checkbox]:active { box-shadow: var(--pit), var(--well); }
+.studio input[type=checkbox]::before { content: ""; position: absolute; left: 4px; top: -12px; width: 6px; height: 6px; border-radius: 50%; background: #0b0806;
+  box-shadow: inset calc(var(--light-x) * 1px) calc(var(--light-y) * 1px) 1px rgb(var(--shade-rgb) / .9), calc(var(--light-x) * .6px) calc(var(--light-y) * .6px) 0 rgb(var(--light-rgb) / .14); }
+.studio input[type=checkbox]:checked::before { background: rgb(var(--led-rgb)); box-shadow: 0 0 2px 1px rgb(var(--led-rgb) / .9), 0 0 8px 2px rgb(var(--led-rgb) / .4), 0 0 18px 4px rgb(var(--led-rgb) / .14); }
+.studio input[type=checkbox]:disabled { cursor: not-allowed; opacity: .45; }
+.studio input[type=checkbox]:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 3px; }
+
+/* a select (panel.mjs): lit selectors, or an encoder: two small keys and a readout */
+.choice { flex-wrap: wrap; row-gap: 6px; }
+.studio .choice button[disabled] { cursor: not-allowed; opacity: .45; }
+.studio .list :is(.choice, .enc) button { width: auto; }
+.enc { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
+.enc .ro { min-width: 8ch; max-width: 24ch; padding: 4px 9px; border-radius: 4px; background: #120d0a; box-shadow: var(--recess);
+  font: 12px/1.3 var(--mono); color: #ece4d9; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.studio .enc button.cap { flex: none; width: 20px; height: 18px; min-height: 0; padding: 0; margin: 0 2px; border-radius: 3px; background: var(--keycap);
+  box-shadow: var(--bevel-hi), var(--bevel-lo), var(--well); color: #3b3129; font: 600 12px/18px Inter, sans-serif; text-align: center; }
+.studio .enc button.cap:active { box-shadow: var(--pit), var(--well); }
+.studio .enc button.cap[disabled] { cursor: default; opacity: .35; }
+.hw-sel[hidden] { display: none; }
+
+/* a file key: a cream key with its job printed on it */
+.studio button.hw-file { min-height: 28px; padding: 5px 13px; margin: 0; border-radius: 4px; background: var(--keycap); color: #2e261f;
+  box-shadow: var(--bevel-hi), var(--bevel-lo), var(--well); font: 500 11px/1 Inter, sans-serif; letter-spacing: .05em; }
+.studio button.hw-file:hover { background: var(--keycap); color: #000; }
+.studio button.hw-file:active { box-shadow: var(--pit), var(--well); }
+
+/* lists: rows in a recessed well; their keys are small raised keys */
+.studio .plate .list { gap: 4px; margin-top: 10px; }
+.studio .plate .list:empty { display: none; }
+.studio .plate .list > li { min-width: 0; padding: 7px 10px; border-radius: 4px; background: #19130f; box-shadow: var(--recess); font-size: 11.5px; }
+.studio .plate .list > li.muted { background: none; box-shadow: none; padding: 2px 0; }
+.studio .plate .list li.row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; }
+.studio .plate .list li button:not(.cap, .k) { display: inline-flex; width: auto; min-height: 24px; padding: 3px 9px; margin: 0; font-size: 11px;
+  background-color: #2c241e; background-image: linear-gradient(var(--light-angle), rgb(var(--light-rgb) / .07), rgb(var(--shade-rgb) / .15)); box-shadow: var(--hi), var(--lo), var(--drop-1); }
+.studio .plate .list li .choice button:not(.cap, .k) { background: none; box-shadow: none; padding: 0; min-height: 0; }
+.list.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+.studio .plate .list.cards > li { padding: 10px 12px; }
+
+/* the waveform and the note lanes: drawn into recessed strips */
+.studio :is(#wave, #lanes) { display: block; width: 100%; height: auto; margin-top: 4px; border-radius: 4px; background: #120d0a; box-shadow: var(--recess); }
+.studio #progress { height: 5px; margin-top: 10px; background: #120d0a; box-shadow: var(--recess); }
+.studio #progress::-webkit-progress-bar { background: #120d0a; }
+.studio #progress::-webkit-progress-value { background: linear-gradient(90deg, #6f7a88, rgb(var(--led-rgb))); }
+.studio #first .banner { margin-top: 10px; text-align: left; }
+
+/* device tuning: its groups side by side */
+#tune-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 6px 28px; margin-top: 12px; }
+.studio #tune-fields > section { margin: 0; }
+.studio #tune-fields .row > label { flex: 0 0 116px; }
+
+.studio [hidden] { display: none !important; }
+/* a field shown as a knob: the knob, its printed legend under it */
+.fields { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 14px; }
+.studio .fields .row { flex: 1 1 100%; }
+.studio :is(.fields, .list li) .row:has(> label:first-child + input + .knob) { flex: 0 0 auto; flex-direction: column; align-items: center; width: 92px; gap: 3px; margin-bottom: 12px; }
+.studio :is(.fields, .list li) .row:has(> label:first-child + input + .knob) > .muted { flex: none; padding: 0; text-align: center; font-size: 9.5px; color: #7d7266; }
+.studio .plate .list.cards > li { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 14px; }
+.studio .plate .list.cards > li > .row { flex: 1 1 100%; }
+.studio #tune-fields .row > .muted { flex: 1 1 0; min-width: 0; padding-left: 0; }
+#set-settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); column-gap: 28px; }
+.studio #set-settings .row > label:first-child { flex-basis: 100%; }
+.studio #set-settings .row > .muted { padding-left: 0; }
+.studio .row > input[type=checkbox] + label { flex: 0 1 auto; min-width: auto; }
+#set-scenes.cards { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); }
+.studio .sr { width: 1px !important; height: 1px !important; min-height: 0 !important; min-width: 0 !important; padding: 0 !important; margin: 0 !important; border: 0 !important; }

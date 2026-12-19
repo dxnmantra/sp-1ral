@@ -23,7 +23,7 @@ const hz = (k) => { const f = 40 * 50 ** (k / 255); return f >= 1000 ? `${(f / 1
 
 let ctx = null, R = null, HB = null, dev = null, selMacro = 0, playing = false, t0 = 0, readout = -1;
 const open = new Set(); // columns whose chain sheet is open
-const caps = [], hits = [], trackLeds = [], playLeds = [], laneBoxes = [];
+const caps = [], hits = [], trackLeds = [], playLeds = [], laneBoxes = [], free = [0, 0, 0, 0]; // free: a fader with no stem, 0..1
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, parent, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; parent?.appendChild(e); return e; };
 const X = (x) => (x - R.x0) * R.s, Y = (y) => (y - R.y0) * R.s;
@@ -107,19 +107,25 @@ async function mountDevice() {
     const [lx, ly, lw, lh] = HB[`led_track_${i + 1}`];
     trackLeds[i] = el("div", "o glow", dev); place(trackLeds[i], lx + lw / 2, ly + lh / 2);
     const stem = () => ctx.slots()[i]?.s;
-    const set = (ev) => {
-      const s = stem(); if (!s) return;
-      const r = hit.getBoundingClientRect(), pad = 30 * R.s;
-      ctx.trim(s, dbOf(Math.min(1, Math.max(0, 1 - (ev.clientY - r.top - pad) / (r.height - 2 * pad)))));
+    const set = (ev) => { // with no stem the cap still follows the hand; nothing is written
+      const s = stem(), r = hit.getBoundingClientRect(), pad = 30 * R.s;
+      const v = Math.min(1, Math.max(0, 1 - (ev.clientY - r.top - pad) / (r.height - 2 * pad)));
+      if (s) ctx.trim(s, dbOf(v)); else free[i] = v;
       drawFaders();
     };
-    hit.addEventListener("pointerdown", (ev) => { if (!stem()) return; hit.setPointerCapture(ev.pointerId); readout = i; set(ev); });
+    hit.addEventListener("pointerdown", (ev) => { hit.setPointerCapture(ev.pointerId); readout = i; set(ev); });
     hit.addEventListener("pointermove", (ev) => { if (hit.hasPointerCapture(ev.pointerId)) set(ev); });
     hit.addEventListener("pointerup", () => { readout = -1; drawFaders(); });
     hit.addEventListener("keydown", (ev) => {
       const d = { ArrowUp: 0.25, ArrowDown: -0.25, PageUp: 3, PageDown: -3 }[ev.key], s = stem();
-      if (d && s) { ctx.trim(s, Math.min(31.75, Math.max(-32, s.trim + d))); drawFaders(); ev.preventDefault(); }
+      if (!d) return;
+      if (s) ctx.trim(s, Math.min(31.75, Math.max(-32, s.trim + d))); else free[i] = Math.min(1, Math.max(0, free[i] + d / 63.75));
+      drawFaders(); ev.preventDefault();
     });
+  }
+  { // what the faders are here: printed above the slots
+    const [x1, y1] = HB.fader_1, [x4, , w4] = HB.fader_4, lv = el("div", "o ink lvl", dev, "level · stem trim");
+    lv.id = "fader-legend"; place(lv, x1, y1 - 46, x4 + w4 - x1);
   }
   for (let p = 1; p <= 4; p++) { const [x, y, ww, hh] = HB[`led_play_${p}`]; playLeds.push(el("div", "o glow", dev)); place(playLeds.at(-1), x + ww / 2, y + hh / 2); }
   el("div", "o readout", dev).id = "readout";
@@ -129,13 +135,14 @@ function drawFaders() {
   if (!HB) return;
   const slots = ctx.slots(), ro = $("readout");
   for (let i = 0; i < 4; i++) {
-    const s = slots[i]?.s, [x, y, w, h] = HB[`fader_${i + 1}`], cx = x + w / 2 + 7.5, cy = y + (1 - (s ? fader(s) : 0)) * h;
+    const s = slots[i]?.s, [x, y, w, h] = HB[`fader_${i + 1}`], cx = x + w / 2 + 7.5, cy = y + (1 - (s ? fader(s) : free[i])) * h;
     place(caps[i], cx, cy);
-    hits[i].setAttribute("aria-label", s ? `${slots[i].name} trim` : `fader ${i + 1}, no stem`);
+    caps[i].dataset.v = (s ? fader(s) : free[i]).toFixed(3);
+    hits[i].setAttribute("aria-label", s ? `${slots[i].name} level` : `fader ${i + 1}, no stem`);
     hits[i].setAttribute("aria-valuenow", s ? s.trim : 0);
     hits[i].setAttribute("aria-valuetext", s ? db(s.trim) : "no stem");
     trackLeds[i].classList.toggle("on", !!s);
-    if (readout === i && s) { place(ro, cx, cy); ro.textContent = `${slots[i].name} ${db(s.trim)}`; }
+    if (readout === i) { place(ro, cx, cy); ro.textContent = s ? `${slots[i].name} ${db(s.trim)}` : `fader ${i + 1} · drop a stem here`; }
   }
   ro.hidden = readout < 0;
 }
@@ -305,7 +312,7 @@ function column(i) {
   const nm = el("div", "name", h);
   el("h2", "", nm, x ? x.name : `fader ${i + 1}`);
   const cy = el("span", "mono", nm, `fader ${i + 1} · `);
-  if (!x) { cy.textContent = "no stem"; el("p", "engr", h, "load stems below: one per fader, drums to vocals."); return col; }
+  if (!x) { cy.textContent = "no stem"; el("p", "engr", h, "drop a stem here, or load stems under the device: one per fader, drums to vocals."); return col; }
   el("span", "", cy).id = `cost-${i}`;
   const sw = el("div", "sw", h);
   for (const t of ["24 khz", "mono"]) { const b = key(t, false, () => {}, "", true); b.setAttribute("aria-label", `${x.name} ${t}, ${SOON}`); sw.append(b); }

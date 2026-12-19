@@ -10,7 +10,9 @@
 // card) over a stand-in Web Serial port bridged through this test's server; picked again, it is skipped.
 // The rack: its meter equals chains.mjs admit() for the loaded song, a module's on-at-start toggle is in
 // the header of the song it uploads, a busy refusal shows on the module and the meter, no horizontal
-// overflow at 1440 / 1280 / 1100.
+// overflow at 1440 / 1280 / 1100. The faders move under the pointer with no stem (nothing written) and set a
+// stem's trim with one. The panels: no native select or file input shows, each is drawn as the rack's controls
+// (lit selectors / encoder / key / knob), and every control the page had is still reachable.
 //   node tools/web/test/sp-1ll-browser.mjs
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -157,6 +159,25 @@ try {
     assert.equal(await js(`document.getElementById("connect").disabled`), false);
   });
 
+  const drag = async (i, from, to) => { // fader i from / to a fraction of its slot (0 bottom, 1 top), the readout while held
+    const r = await js(`(() => { const h = document.querySelectorAll("#dev .fhit")[${i}]; h.scrollIntoView({ block: "center" }); const b = h.getBoundingClientRect(); return [b.x + b.width / 2, b.top, b.height]; })()`);
+    const y = (f) => r[1] + 18 + (1 - f) * (r[2] - 36);
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: r[0], y: y(from), button: "left", buttons: 1, clickCount: 1 });
+    for (let k = 1; k <= 6; k++) await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: r[0], y: y(from + (to - from) * k / 6), button: "left", buttons: 1 });
+    const ro = await js(`document.getElementById("readout").textContent`);
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: r[0], y: y(to), button: "left", buttons: 0, clickCount: 1 });
+    return ro;
+  };
+  const capV = (i) => js(`+document.querySelectorAll("#dev .cap")[${i}].dataset.v`);
+
+  await check("a fader with no stem moves under the pointer and writes nothing", async () => {
+    assert.equal(await capV(1), 0);
+    assert.equal(await drag(1, 0.1, 0.8), "fader 2 · drop a stem here");
+    assert.ok(Math.abs(await capV(1) - 0.8) < 0.1, `cap at ${await capV(1)}`);
+    assert.equal(await js(`document.querySelectorAll("#stems li").length`), 0);
+    assert.equal(await js(`document.getElementById("fader-legend").textContent`), "level · stem trim");
+  });
+
   await check("a 44.1 kHz wav: decoded at 48 kHz, role from the name, detection in the worker within 1 %", async () => {
     const { root } = await cdp("DOM.getDocument");
     const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
@@ -183,6 +204,10 @@ try {
     assert.ok(Math.abs(await js(`parseFloat(document.getElementById("downbeat").textContent)`) - d0 - 0.01) < 0.0015);
     await js(`(() => { const s = document.getElementById("key"); s.value = String(9 | 0x80); s.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`document.getElementById("key").selectedOptions[0].textContent`), "a minor");
+    assert.equal(await js(`document.querySelector("#key + .hw-sel .ro").textContent`), "a minor"); // the encoder shows it
+    await js(`document.querySelector("#key + .hw-sel [aria-label='key next']").click()`);
+    assert.equal(await js(`document.getElementById("key").value`), String(10)); // and turns it: a# major
+    assert.equal(await js(`document.querySelector("#key + .hw-sel .ro").textContent`), "a# major");
     await js(`document.getElementById("match").click()`);
     assert.equal(await js(`document.getElementById("db-beat+").disabled`), true);
     assert.match(await js(`document.getElementById("up-status").textContent`), /connect the installer first/);
@@ -211,7 +236,7 @@ try {
     assert.equal(await js(`document.querySelector("#rack .col4 h2").textContent`), "drums");
     const sum = `document.querySelector('#rack .col4[data-i="0"] summary').textContent`;
     assert.equal(await js(sum), "chain · default");
-    assert.equal(await js(`document.querySelectorAll("#rack [aria-label^='drums node'][aria-label$=type]").length`), 4);
+    assert.equal(await js(`document.querySelectorAll("#rack select[aria-label^='drums node'][aria-label$=type]").length`), 4);
     await js(`document.querySelector("[aria-label='drums filter on at start']").click()`);
     assert.equal(await js(sum), "chain · filter > color > granular > space");
     assert.equal(await js(`document.querySelector("[aria-label='drums filter on at start']").getAttribute("aria-pressed")`), "true");
@@ -303,7 +328,7 @@ try {
   });
   await check("the rack: the meter is the cost model, a module toggle is in the uploaded header, a refusal shows", async () => {
     // a fresh song: drums + vocals
-    while (await js(`!!document.querySelector("#stems button")`)) await js(`document.querySelector("#stems button").click()`);
+    while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
     const { root } = await cdp("DOM.getDocument");
     const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
     await cdp("DOM.setFileInputFiles", { nodeId, files: [wav, vox] });
@@ -338,6 +363,39 @@ try {
     assert.match(await js(`document.getElementById("cpu-warn-t").textContent`), /vocals: granular is busy on drums/);
     assert.equal(await js(`document.getElementById("cpu-warn").hidden`), false);
   });
+  await check("a fader with a stem sets its trim", async () => {
+    await drag(0, 0.5, 0.95);
+    const t = +(await js(`document.querySelector("#stems li input[type=number]").value`));
+    assert.ok(t > 20, `drums trim ${t}`);
+    assert.match(await js(`document.querySelector("#dev .fhit").getAttribute("aria-valuetext")`), /^\+\d+\.\d\d db$/);
+  });
+
+  await check("panels: no native select or file input shows, each drawn as ours; every control reachable; lit selectors work", async () => {
+    const bad = await js(`[...document.querySelectorAll("select, input[type=file], input[data-knob]")].filter((e) => { const r = e.getBoundingClientRect();
+      return e.checkVisibility() && (r.width > 1 || r.height > 1); }).map((e) => e.id || e.ariaLabel)`);
+    assert.deepEqual(bad, []);
+    assert.deepEqual(await js(`[...document.querySelectorAll("select")].filter((s) => !s.nextElementSibling?.classList.contains("hw-sel")).map((s) => s.id || s.ariaLabel)`), []);
+    assert.deepEqual(await js(`[...document.querySelectorAll("input[type=file]")].filter((f) => !f.nextElementSibling?.matches("button.hw-file")).map((f) => f.id)`), []);
+    // every control of the old form, by id: shown itself, or through its key / selector / knob (state-hidden ones excepted)
+    const IDS = ["play", "files", "mix", "bpm", "tap", "x2", "half", "match", "db-beat-", "db-beat+", "db-ms-", "db-ms+", "bpb", "key", "stretch",
+      "chord-type", "nt-mode", "nt-thr", "nt-run", "title", "artist", "lofi", "bits", "hiss", "upload", "folder", "batch-run", "batch-cancel",
+      "connect", "match-default", "project", "preset-export", "preset-import", "scene-add", "item-pick", "item-add", "sep-add", "jam-pick", "jam-add",
+      "set-export", "set-import", "set-upload", "pool-create", "tune-read", "tune-write", "tune-reset", "tune-export", "tune-import"];
+    const gone = await js(`${JSON.stringify(IDS)}.filter((id) => { const e = document.getElementById(id); if (!e) return true;
+      const shown = (x) => x && x.checkVisibility() && x.getBoundingClientRect().width > 1;
+      return !(shown(e) || shown(e.nextElementSibling)); })`);
+    assert.deepEqual(gone, []);
+    // a lit selector sets its select: bits 12, then back
+    await js(`[...document.querySelectorAll("#bits + .hw-sel button")].find((b) => b.textContent === "12").click()`);
+    assert.equal(await js(`document.getElementById("bits").value`), "12");
+    assert.equal(await js(`document.querySelector("#bits + .hw-sel [aria-pressed=true]").textContent`), "12");
+    await js(`[...document.querySelectorAll("#bits + .hw-sel button")].find((b) => b.textContent === "16").click()`);
+    // the tape bed knob writes its input
+    await js(`(() => { const k = document.querySelector("#hiss + .knob"); k.focus(); k.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })); })()`);
+    assert.equal(await js(`document.getElementById("hiss").value`), "10");
+    assert.equal(await js(`document.querySelector("#hiss + .knob").getAttribute("aria-valuenow")`), "10");
+  });
+
   await check("no horizontal overflow at 1440, 1280, 1100", async () => {
     for (const W of [1440, 1280, 1100]) {
       await cdp("Emulation.setDeviceMetricsOverride", { width: W, height: 1000, deviceScaleFactor: 1, mobile: false });
@@ -367,5 +425,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (11 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (15 checks)");
 process.exit(fail ? 1 : 0);

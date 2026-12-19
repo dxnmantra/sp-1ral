@@ -824,8 +824,12 @@ class JamTest(unittest.TestCase):
         cli = subprocess.run(["sh", os.path.join(app, "build.sh"), out], check=True,
                              capture_output=True, text=True).stdout.strip()
         wasm = os.path.join(WS, "tools", "web", "sp-1ll", "render.wasm")
-        with open(os.path.join(out, "render.wasm"), "rb") as f, open(wasm, "rb") as g:
-            self.assertEqual(f.read(), g.read(), "the studio's render.wasm is stale: build.sh")
+        fresh = os.path.join(out, "render.wasm")
+        with open(fresh, "rb") as f, open(wasm, "rb") as g:
+            same = f.read() == g.read()
+        # Bytes match on the toolchain that built the committed wasm. Another clang (CI) emits
+        # other bytes for the same sources, so there the fresh build must render the same WAVs.
+        wasms = [wasm] if same else [wasm, fresh]
         js = os.path.join(WS, "tools", "web", "test", "jam-render.mjs")
         img = os.path.join(d, "emmc.img")
         for j in jams:
@@ -834,12 +838,14 @@ class JamTest(unittest.TestCase):
             r = subprocess.run([cli, img, lba, str(j["len"]), a], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertRegex(r.stdout, r"\d+ checkpoints, 0 bad")
-            subprocess.run(["node", js, img, wasm, lba,
-                            str(j["len"]), b], check=True, capture_output=True)
-            with open(a, "rb") as f, open(b, "rb") as g:
-                x, y = f.read(), g.read()
+            with open(a, "rb") as f:
+                x = f.read()
             self.assertGreater(len(x), 44 + 4 * 48000, j)
-            self.assertEqual(x, y, j)
+            for w in wasms:
+                subprocess.run(["node", js, img, w, lba,
+                                str(j["len"]), b], check=True, capture_output=True)
+                with open(b, "rb") as g:
+                    self.assertEqual(x, g.read(), (j, w, "the studio's render.wasm is stale: build.sh"))
 
     def test_master_record(self):
         """The master record on (set record byte 89): the jam carries its recording (index flag

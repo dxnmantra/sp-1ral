@@ -205,6 +205,65 @@ class Sp1llTest(unittest.TestCase):
         raw[-4:] = (zlib.crc32(bytes(raw[:-4])) & 0xFFFFFFFF).to_bytes(4, "little")
         self.assertTrue(flash(self.leds(bytes(raw), script)))
 
+    def test_set_lanes(self):
+        """A set record's lane is read at boot: a 1-bar stepped shape on every slot's volume
+        (beats 1 and 3 down to half the fader, 2 and 4 full) is heard beat by beat."""
+        lane = sprl_song.lane_record("shape", rate=2, depth=-8, bind="vol", slot=4,
+                                     points=(255, 0, 255, 0), morph=0)
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        script += self.stop_and_exit(6000)
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        sprl_song.sim_put_set(d, sprl_song.set_record([lane]))
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script)
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        k = next(i for i, x in enumerate(a) if x) // 2  # song frame 0 = beat 1
+        beat = [rms(a, k + b * 24000 + 4800, k + b * 24000 + 19200) for b in range(8)]
+        for b in range(0, 8, 2):
+            self.assertGreater(beat[b + 1], 3 * beat[b], beat)
+
+    def test_draws_survive(self):
+        """Device draws: Function tap, then held, faders draw lane 1's points; the draw is
+        saved to the app store once it ends (stopped) and is there after a power cycle (the
+        Track LEDs show the same points in the next boot's draw context)."""
+        names = [f"track_{i}" for i in range(1, 5)]
+
+        def draw_leds(s):
+            s.wait(lambda e: e.get("t", 0) >= 2400, timeout_sim_ms=3000)
+            return {n: [p for t, m, p in ((e["t"], e["led"], e["pulse"]) for e in s.events
+                                         if "led" in e) if m == n and t < 2000][-1:]
+                    for n in names}
+
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        enter = [key(500, "fn", True), key(600, "fn", False), key(700, "fn", True)]
+        script = [{"at": 0, "fader": n, "v": 0.5} for n in (1, 2, 3, 4)] + enter
+        script += [{"at": 1000 + 50 * n, "fader": n, "v": v}
+                   for n, v in ((1, 0.2), (2, 0.9), (3, 0.6), (4, 0.0))]
+        script += [key(2000, "fn", False), key(2600, "track_1", True),
+                   key(2600, "track_4", True), key(4200, "track_1", False),
+                   key(4200, "track_4", False)]
+        s = Sim(SP1LL, d, []).start(script)
+        first = draw_leds(s)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        s.stop()
+        w = sprl_tune.SimWindow(d)
+        rec = sprl_tune.record(w.rd())
+        w.close()
+        self.assertEqual((len(rec), rec[8:12]), (56, b"SLD1"))
+        self.assertEqual(sprl_tune.load(rec)[0], sprl_tune.NONE)  # no tuning part: 0 fields
+        s = Sim(SP1LL, d, []).start(enter + [key(2000, "fn", False)])
+        self.addCleanup(s.stop)
+        again = draw_leds(s)
+        self.assertTrue(all(first[n] for n in names), first)
+        self.assertEqual(again, first)
+        self.assertNotEqual(first["track_1"], first["track_2"])
+
     def test_restart_pair(self):
         """vol+ & vol- held 2 s (while playing) restarts: exit, handoff cleared."""
         s, d = self.sim([{"at": 0, "fader": 1, "v": 1.0}, key(500, "play", True),

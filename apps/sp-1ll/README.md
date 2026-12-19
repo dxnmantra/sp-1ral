@@ -1,6 +1,6 @@
 # sp-1ll
 
-A 4-stem song player for the SP-1. Phase 6: chords. The eMMC song catalog (put there by
+A 4-stem song player for the SP-1. Phase 6b: modulation lanes and the draw context. The eMMC song catalog (put there by
 the installer or `tools/sprl_song.py`) is the set list, in catalog order; the first song
 loads. Four slots stream IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the
 faders, with cuts, a beat-synced master loop and per-slot reverse / half speed. Any song in
@@ -10,12 +10,13 @@ fader) that plays the effects.
 
 **Status: never run on hardware.** Checked in host tests, on `native_sim` and in the Renode
 gate only. sp-1ll never writes the card: every song read is checked to lie inside the song
-data region, and the only write window it has is its own app store record (the tuning
-record below), which only the installer writes.
+data region, and the only write window it has is its own app store record: the tuning
+record below (only the installer writes it) and, after it, the device draws (written by
+sp-1ll, only while stopped).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.6.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.7.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -217,8 +218,34 @@ stem sounds read it ahead of the play point; without one they shift by the chord
 The studio's sp-1ll page writes the chord field and its params, the note track (a pitch
 tracker on the pitched stems), each stem's chain (an editor, presets kept in the browser with
 json export / import) and, with a project tempo set there, songs pre-stretched to it (pitch
-kept: they play at 1.0 and in their stored key). Not yet: the set record (chord source, rocker
-default, the project tempo as the device's master), the slice and sample sounds.
+kept: they play at 1.0 and in their stored key). Not yet: the rest of the set record (chord
+source, rocker default, the project tempo as the device's master, scenes) and its editor, the
+slice and sample sounds.
+
+**Modulation lanes.** Four lanes, all running, each a source bound to one parameter:
+- sources: a drawn shape (4 points, morph step .. smooth), a follower (a slot's or the
+  master's peak, -48..0 dBFS, attack / release), random (sample and hold .. glide, fixed seed)
+  or an envelope (on the grid or on a slot's transients: fast vs slow follower, +6 dB over it,
+  above -40 dBFS, 50 ms hold-off; threshold and floor are set-record bytes);
+- rate 4 bars .. 1/32 (+ triplet), bar-locked to the master clock; depth -1..1 in 1/8;
+- bindings: a slot's or all slots' volume, DJ filter, spring send or blend, a flavor macro,
+  or one knob of a node on a slot (filter mode excepted). Every move is ramped (no steps).
+- cost (cycles a frame, admitted like a latch): 2 a lane, +3 for all slots, +3 a followed
+  source; a blend lane on a slot without a split + the blend (50). 4 all-slots lanes following 4 slots = 32.
+  Followers read the voices' decoded frames (every 4th, before gain and inserts).
+
+They come from the set record: the first catalog entry with the set flag, block 0 (format in
+`engine/engine.h`; `tools/sprl_song.py`'s `set_record()` / `sim_put_set()` make one). Without
+one, the 4 lanes are drawn shapes, unbound: drawable, silent.
+
+**Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again
+within 300 ms and held. The LEDs sweep up; the faders draw the selected lane's 4 points
+(absolute, each held until moved), Track 1-4 shows the points and a tap selects the lane (it
+blinks twice), Play shows the playing segment. Rocker tap: rate slower / faster (the Play row
+shows it one of 8, dim others for a triplet). vol-: shape step <-> smooth. vol+: tap tempo (3+
+taps). Let go of Function to leave. Draws are kept in the app store after the tuning record
+once the draw ends while stopped (or at exit), tied to the set record they were made on;
+writing the tuning record from the installer clears them.
 
 ## how it is built
 

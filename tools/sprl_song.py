@@ -256,6 +256,28 @@ def parse_song_header(h: bytes, blocks: int = None) -> dict:
                 orig_bpm=struct.unpack_from("<I", h, 500)[0] / 65536, uid=zlib.crc32(h[:BLOCK]))
 
 
+# --- set record (sp-1ll engine.h: the lanes part; the rest of the record is to come) --------
+LANE_SRC = {"off": 0, "shape": 1, "follow": 2, "random": 3, "env": 4}
+LANE_BIND = {"none": 0, "vol": 1, "dj": 2, "send": 3, "blend": 4, "macro": 5, "node": 6}
+
+
+def lane_record(src="shape", rate=2, triplet=False, depth=0, bind="none", slot=0, node=0,
+                param=0, points=(0, 85, 170, 255), morph=255, f=(0, 0, 0)) -> bytes:
+    """16 B: rate 0-7 = 4 bars .. 1/32, depth -8..8 (1/8 steps), slot 4 = all slots."""
+    if not -8 <= depth <= 8 or not 0 <= rate <= 7 or not 0 <= slot <= 4:
+        raise SongError("lane out of range")
+    return bytes([LANE_SRC[src], rate | (8 if triplet else 0), depth & 0xFF, LANE_BIND[bind],
+                  slot, node, param, *points, morph, *f, 0])
+
+
+def set_record(lanes=(), threshold=12, floor=0) -> bytes:
+    """One 512-byte block: magic, 4 lane records (missing = off), the transient threshold
+    (0.5 dB steps, 0 = +6 dB) and floor (-dBFS, 0 = 40), crc32 at 508."""
+    lanes = list(lanes) + [lane_record("off")] * (4 - len(lanes))
+    b = (b"SP1LSET1" + b"".join(lanes[:4]) + bytes([threshold, floor])).ljust(508, b"\0")
+    return b + struct.pack("<I", zlib.crc32(b))
+
+
 # --- catalog -------------------------------------------------------------------------------
 def cat_entry(e: dict) -> bytes:
     return _ENTRY.pack(e["start"], e["len"], e["uid"], round(e.get("bpm", 0) * 65536),
@@ -565,6 +587,20 @@ def sim_put(sim_dir: str, song: bytes) -> dict:
         start = allocate(entries, len(song) // BLOCK, data_end(SIM_BLOCKS))
         card.write(start, song)
         e = entry_for(song, start)
+        commit_catalog(card, entries + [e], active, seq)
+        return e
+    finally:
+        card.close()
+
+
+def sim_put_set(sim_dir: str, rec: bytes) -> dict:
+    """Place a set record (one block) in <sim_dir>/emmc.img as the catalog's set entry."""
+    card = ImgCard(sim_dir)
+    try:
+        active, seq, entries = read_catalog(card.read, SIM_BLOCKS)
+        start = allocate(entries, 1, data_end(SIM_BLOCKS))
+        card.write(start, rec)
+        e = dict(start=start, len=1, uid=zlib.crc32(rec), flags=F_SET, title="set")
         commit_catalog(card, entries + [e], active, seq)
         return e
     finally:

@@ -51,6 +51,11 @@ static struct {
 } rq;
 static uint32_t song_lo, song_hi; /* the song data: every read stays inside */
 static int ch_audio = -1, ch_ctrl = -1, ch_emmc = -1;
+/* The app store record: the tuning record (kept byte for byte), then the device draws. */
+static uint8_t store_rec[512];
+static size_t store_len, tune_len;
+static bool store_ok;
+static uint32_t set_lba; /* the set record (catalog flag), 0 = none */
 
 /* Read over SWD or from the emulator; not an interface. */
 volatile struct {
@@ -326,6 +331,29 @@ static K_WORK_DELAYABLE_DEFINE(scan_work, scan);
 
 /* ---- eMMC owner: the engine's reads, one in flight ---- */
 
+/* The device draws into the app store once a draw context ends with changes, only while
+ * stopped (one save writes the record whole); the tuning part goes back as it was read. Runs
+ * on this thread, the card's only user once the audio runs.
+ */
+static void draws_save(int ms)
+{
+	static uint32_t saved;
+	uint32_t seq = *(volatile uint32_t *)&eng.draw.seq;
+
+	if (!store_ok || seq == saved || *(volatile bool *)&eng.draw.on ||
+	    *(volatile bool *)&eng.playing) {
+		return;
+	}
+	tune_len = tune_len ? tune_len : sp1ll_tune_empty(store_rec);
+	eng_draws_pack(&eng, store_rec + tune_len);
+	if (*(volatile uint32_t *)&eng.draw.seq != seq || *(volatile bool *)&eng.draw.on) {
+		return; /* drawn meanwhile: the next round */
+	}
+	if (sprl_store_save(store_rec, tune_len + ENG_DRAWS, k_uptime_get() + ms) == 0) {
+		saved = seq;
+	}
+}
+
 static void emmc_main(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a);
@@ -336,6 +364,7 @@ static void emmc_main(void *a, void *b, void *c)
 
 	while (!atomic_get(&stopping)) {
 		sprl_wdt_channel_feed(ch_emmc);
+		draws_save(400);
 		if (k_sem_take(&rd_go, K_MSEC(250))) {
 			continue;
 		}
@@ -360,6 +389,7 @@ static void emmc_main(void *a, void *b, void *c)
 			since = k_uptime_get();
 		}
 	}
+	draws_save(300); /* exit and power-off come stopped: a draw just made is kept */
 	sprl_emmc_off();
 	k_sem_give(&emmc_down);
 }
@@ -372,10 +402,11 @@ K_THREAD_DEFINE(emmc_tid, 2048, emmc_main, NULL, NULL, NULL, K_PRIO_PREEMPT(3), 
  */
 static struct eng_item items[SPRL_CAT_MAX];
 static uint16_t nitems;
+static uint8_t boot_b[512]; /* boot reads: the catalog, the first header, the set record */
 
 static int find_songs(struct eng_song *s)
 {
-	static uint8_t b[512];
+	uint8_t *b = boot_b;
 	uint32_t cap = 0, end, seq = 0;
 	int active = -1, count = 0, first = -1;
 
@@ -426,6 +457,9 @@ static int find_songs(struct eng_song *s)
 			break;
 		}
 		memcpy(&e, b + i * SPRL_CAT_ENTRY % 512, sizeof(e));
+		if (sprl_cat_entry_ok(&e, end) && (e.flags & SPRL_CAT_F_SET) && !set_lba) {
+			set_lba = e.start; /* the first set record: its lanes */
+		}
 		if (!sprl_cat_entry_ok(&e, end) ||
 		    (e.flags & (SPRL_CAT_F_JAM | SPRL_CAT_F_SET | SPRL_CAT_F_HIDDEN))) {
 			continue;
@@ -614,7 +648,6 @@ static bool no_card;
 
 static int tune_load(void)
 {
-	static uint8_t rec[512];
 	static struct sp1ll_tune t;
 	struct k_work_sync sync;
 	int n, st;
@@ -625,8 +658,11 @@ static int tune_load(void)
 		no_card = n == -EIO; /* its init timed out: find_songs need not wait again */
 		return SP1LL_TUNE_NONE;
 	}
-	n = sprl_store_load(rec, sizeof(rec));
-	st = n < 0 ? SP1LL_TUNE_BAD : sp1ll_tune_load(&t, rec, (size_t)n);
+	n = sprl_store_load(store_rec, sizeof(store_rec));
+	store_ok = n >= 0; /* a read error: never written over */
+	store_len = n > 0 ? (size_t)n : 0;
+	tune_len = sp1ll_tune_part(store_rec, store_len);
+	st = n < 0 ? SP1LL_TUNE_BAD : sp1ll_tune_load(&t, store_rec, store_len);
 	if (st != SP1LL_TUNE_NONE) {
 		(void)k_work_cancel_delayable_sync(&scan_work, &sync);
 		tune = t;
@@ -666,8 +702,15 @@ int main(void)
 		(void)sprl_emmc_set_bus((enum sprl_emmc_bus)tune.v[SP1LL_T_EMMC_BUS]);
 		eng_load(&eng, &song);
 		eng_set_list(&eng, items, nitems, (uint16_t)sp1ll_diag.song);
+		if (set_lba && sprl_song_inside(song_lo, song_hi, set_lba, 1) &&
+		    sprl_emmc_read(set_lba, boot_b, 1) == 0) {
+			eng_lanes_set(&eng, boot_b); /* admitted against the first song's voices */
+		}
 	} else {
 		sprl_emmc_off(); /* no song: the clock and controls still run, silent */
+	}
+	if (store_len > tune_len) {
+		(void)eng_draws_load(&eng, store_rec + tune_len, store_len - tune_len);
 	}
 	ch_audio = sprl_wdt_channel_add("audio", 500);
 	ch_emmc = sprl_wdt_channel_add("emmc", 2000);

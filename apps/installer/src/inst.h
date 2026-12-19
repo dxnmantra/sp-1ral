@@ -16,10 +16,11 @@
 #include <sprl/store.h>
 #include "core.h"
 
-#define INST_VERSION  "0.7.0"
-#define INST_PROTO    6u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
+#define INST_VERSION  "0.8.0"
+#define INST_PROTO    7u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
 			  * 4: + SONG_INFO/WRITE/CRC, CAT_WRITE/COMMIT, REGION_READ (0x0D-0x12);
-			  * 5: + STORE_READ/WRITE (0x13-0x14); 6: + STATS (0x15)
+			  * 5: + STORE_READ/WRITE (0x13-0x14); 6: + STATS (0x15);
+			  * 7: two write requests in flight (CONTRACTS §6), STATS cpu flag
 			  */
 #define INST_MAX_DATA 4096u                    /* WRITE payload, bytes */
 #define INST_SONG_MAX 16384u                   /* SONG_WRITE / CAT_WRITE payload, bytes */
@@ -60,6 +61,7 @@ enum {
 #define INST_STATUS_LEN    20u /* STATUS response payload */
 #define INST_SONG_INFO_LEN 24u /* SONG_INFO response payload */
 #define INST_STATS_N       14u /* STATS response: u32 counters in CONTRACTS §6 order */
+#define INST_STATS_X       17u /* ... + 3 CPU counters with flag bit 1 (proto 7) */
 #define INST_MOD_LIST_LEN (SPRL_MOD_SLOTS * (1u + SPRL_MOD_HDR_SIZE)) /* 1455 B */
 
 /* CONTRACTS §6 status codes */
@@ -89,7 +91,7 @@ enum {
 struct inst_io {
 	int (*read)(uint32_t lba, uint8_t *buf, uint32_t n);        /* n 512-byte blocks */
 	int (*write)(uint32_t lba, const uint8_t *buf, uint32_t n); /* only via the guard */
-	void (*stats)(uint32_t v[INST_STATS_N], bool clear);        /* STATS; NULL = all 0 */
+	void (*stats)(uint32_t v[INST_STATS_X], bool clear);        /* STATS; NULL = all 0 */
 };
 
 struct inst {
@@ -142,6 +144,8 @@ uint32_t inst_store_lba(uint32_t cap);
  * (INST_OUT_MAX bytes); returns its length. Otherwise 0.
  */
 size_t inst_rx(struct inst *st, uint8_t byte, uint8_t *out);
+/* The same for n bytes of one frame at once, none of them 0x00 (the caller splits there). */
+void inst_rx_bytes(struct inst *st, const uint8_t *p, size_t n);
 
 /* One decoded request -> one decoded response (resp: INST_RESP_MAX bytes). */
 size_t inst_handle(struct inst *st, const uint8_t *req, size_t n, uint8_t *resp);

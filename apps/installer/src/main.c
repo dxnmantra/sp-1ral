@@ -19,6 +19,7 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/input/input.h>
 #include <zephyr/sys/reboot.h>
+#include <zephyr/sys/ring_buffer.h>
 #include <hal/nrf_power.h>
 #include <sprl/emmc.h>
 #include <sprl/sprl.h>
@@ -32,12 +33,12 @@ static const struct pwm_dt_spec leds[] = {DT_FOREACH_CHILD(DT_PATH(leds), LED_SP
 /* ---- STATS (CONTRACTS §6): where a request's time goes, in k_cycle_get_32() cycles ---- */
 
 #define GAP_MAX_MS 1000 /* longer = a person between commands, not host turnaround */
-#define RX_BATCH   1024 /* request bytes handled per main loop pass */
 
 static struct {
 	uint32_t frames, rx_bytes, write_blocks;
 	uint64_t rx, rx_wait, handle, write, tx, gap;
 } tm;
+static k_thread_runtime_stats_t cpu0, main0; /* CPU counters at the last clear */
 
 static int timed_write(uint32_t lba, const uint8_t *buf, uint32_t n)
 {
@@ -54,20 +55,71 @@ static uint32_t us(uint64_t cyc)
 	return (uint32_t)k_cyc_to_us_floor64(cyc);
 }
 
-static void stats(uint32_t v[INST_STATS_N], bool clear)
+static void stats(uint32_t v[INST_STATS_X], bool clear)
 {
 	struct sprl_emmc_stats e;
+	k_thread_runtime_stats_t cpu, mt;
 
 	sprl_emmc_stats(&e, clear);
-	const uint32_t r[INST_STATS_N] = {
+	(void)k_thread_runtime_stats_all_get(&cpu);
+	(void)k_thread_runtime_stats_get(k_current_get(), &mt);
+	const uint32_t r[INST_STATS_X] = {
 		tm.frames, tm.rx_bytes, us(tm.rx), us(tm.rx_wait), us(tm.handle), us(tm.write),
 		us(e.card_wait_cyc), tm.write_blocks, us(tm.tx), us(tm.gap),
 		e.crc_errors, e.timeouts, e.burst_aborts, e.fallbacks,
+		/* CPU: the main thread, every other thread (ISRs count to the thread they hit), idle */
+		us(mt.total_cycles - main0.total_cycles),
+		us(cpu.total_cycles - cpu0.total_cycles - (mt.total_cycles - main0.total_cycles)),
+		us(cpu.idle_cycles - cpu0.idle_cycles),
 	};
 
 	memcpy(v, r, sizeof(r));
 	if (clear) {
 		tm = (__typeof__(tm)){0};
+		cpu0 = cpu;
+		main0 = mt;
+	}
+}
+
+/* ---- request bytes: the CDC ACM callback (system workqueue) moves them into rx_ring in bulk,
+ * the main loop takes them out a contiguous run at a time. The ring holds the next request
+ * while one runs (CONTRACTS §6, two in flight). Full ring: RX off (USB NAKs) until drained.
+ * One writer (this callback), one reader (main): no lock needed (sys/ring_buffer.h).
+ */
+#define RX_RING 24576 /* > one 16 KiB request on the wire */
+RING_BUF_DECLARE(rx_ring, RX_RING);
+static K_SEM_DEFINE(rx_sem, 0, 1);
+static atomic_t rx_off;
+
+static void uart_cb(const struct device *dev, void *user_data)
+{
+	ARG_UNUSED(user_data);
+	uart_irq_update(dev);
+	if (!uart_irq_rx_ready(dev)) {
+		return;
+	}
+	for (;;) {
+		uint8_t *p;
+		uint32_t room = ring_buf_put_ptr(&rx_ring, &p, 0);
+		int n = room ? uart_fifo_read(dev, p, (int)room) : 0;
+
+		ring_buf_commit(&rx_ring, n > 0 ? (uint32_t)n : 0);
+		if (room == 0) {
+			uart_irq_rx_disable(dev);
+			atomic_set(&rx_off, 1);
+		}
+		if (n <= 0) {
+			break;
+		}
+	}
+	k_sem_give(&rx_sem);
+}
+
+static void rx_finish(uint32_t n)
+{
+	ring_buf_consume(&rx_ring, n);
+	if (atomic_cas(&rx_off, 1, 0)) {
+		uart_irq_rx_enable(uart);
 	}
 }
 
@@ -204,7 +256,6 @@ int main(void)
 			    },
 			    3) == 0;
 	int64_t blink = 0;
-	uint8_t c;
 
 	struct sprl_handoff h;
 
@@ -221,26 +272,15 @@ int main(void)
 	bool in_frame = false, sent = false;
 	uint32_t t_first = 0, t_sent = 0;
 
+	uart_irq_callback_set(uart, uart_cb);
+	uart_irq_rx_enable(uart);
 	for (;;) {
 		sprl_wdt_feed(); /* thread-fed (prj.conf): every wait below is bounded */
 		gestures();
-		/* Up to RX_BATCH frame bytes per pass: the feed and gestures() above read the uptime
-		 * clock, which costs more than handling a byte, and a SONG_WRITE is 16 KiB of bytes.
-		 */
-		int r = 0;
+		uint8_t *p;
+		uint32_t len = ring_buf_get_ptr(&rx_ring, &p, 0);
 
-		for (int k = 0; k < RX_BATCH && (r = uart_poll_in(uart, &c)) == 0 && c != 0; k++) {
-			if (!in_frame) {
-				in_frame = true;
-				t_first = k_cycle_get_32();
-				if (sent && t_first - t_sent < k_ms_to_cyc_ceil32(GAP_MAX_MS)) {
-					tm.gap += t_first - t_sent;
-				}
-			}
-			tm.rx_bytes++;
-			(void)inst_rx(&st, c, out);
-		}
-		if (r != 0) { /* nothing to read */
+		if (len == 0) { /* nothing to read */
 			if (!st.blocks && armed_at < 0 && k_uptime_get() - blink > 100) {
 				static bool on;
 
@@ -248,23 +288,36 @@ int main(void)
 				(void)pwm_set_pulse_dt(&led, on ? led.period / 8 : 0);
 				blink = k_uptime_get();
 			}
-			if (in_frame) { /* the rest of the frame is on its way: look again soon */
-				uint32_t t0 = k_cycle_get_32();
+			uint32_t t0 = k_cycle_get_32();
 
-				k_usleep(100);
+			(void)k_sem_take(&rx_sem, K_MSEC(1)); /* woken by the callback */
+			if (in_frame) {
 				tm.rx_wait += k_cycle_get_32() - t0;
-			} else {
-				k_msleep(1);
 			}
 			continue;
 		}
-		if (c != 0) {
-			continue; /* batch full, mid-frame */
+		/* one frame's bytes at a time, in bulk; its 0x00 ends the run */
+		const uint8_t *z = memchr(p, 0, len);
+		uint32_t k = z ? (uint32_t)(z - p) : len;
+
+		if (k && !in_frame) {
+			in_frame = true;
+			t_first = k_cycle_get_32();
+			if (sent && t_first - t_sent < k_ms_to_cyc_ceil32(GAP_MAX_MS)) {
+				tm.gap += t_first - t_sent;
+			}
 		}
+		inst_rx_bytes(&st, p, k);
+		tm.rx_bytes += k;
+		if (!z) {
+			rx_finish(k);
+			continue;
+		}
+		rx_finish(k + 1); /* the 0x00 too: the ring takes the next request meanwhile */
 		uint32_t t_end = k_cycle_get_32();
 
 		begin_command();
-		size_t n = inst_rx(&st, c, out);
+		size_t n = inst_rx(&st, 0, out);
 
 		atomic_set(&busy, 0);
 		if (n == 0) {

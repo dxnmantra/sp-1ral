@@ -257,6 +257,31 @@ static void test_cobs(void)
 	CHECK(inst_cobs_decode((const uint8_t[]){5, 1, 2}, 3, d) == SIZE_MAX);
 }
 
+/* inst_rx_bytes: a frame fed in runs answers as fed byte by byte; too long = bad packet */
+static void test_rx_bytes(void)
+{
+	static uint8_t big[INST_COBS_MAX(INST_REQ_MAX) + 10];
+	uint8_t pkt[8] = {INST_INFO, 0, 7, 0};
+	size_t e, len, d;
+
+	inst_init(&st, &fio, CAP);
+	put32(pkt + 4, lk_crc32(pkt, 4));
+	e = inst_cobs_encode(pkt, 8, enc);
+	inst_rx_bytes(&st, enc, 3);
+	inst_rx_bytes(&st, enc + 3, e - 3);
+	len = inst_rx(&st, 0, out);
+	d = inst_cobs_decode(out, len, rsp);
+	CHECK(d == 8 + 32 && rsp[0] == (INST_INFO | 0x80) && rsp[1] == INST_OK && rsp[2] == 7);
+	memset(big, 1, sizeof(big));
+	inst_rx_bytes(&st, big, sizeof(big) - 20);
+	inst_rx_bytes(&st, big, 20); /* past the frame buffer */
+	len = inst_rx(&st, 0, out);
+	d = inst_cobs_decode(out, len, rsp);
+	CHECK(d == 8 && rsp[0] == 0x80 && rsp[1] == INST_E_PACKET);
+	len = inst_rx(&st, 0, out); /* and the state is clean again */
+	CHECK(len == 0);
+}
+
 static void test_guard(void)
 {
 	const uint32_t lo = LIB, hi = LIB + 64 * 2048;
@@ -435,7 +460,7 @@ static void test_protocol(void)
 	memcpy(&cap, b + 4, 4);
 	memcpy(&ls, b + 8, 4);
 	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[13] == 15 && b[14] == 0 && b[15] == 0x10);
-	CHECK(INST_PROTO == 6 && !strcmp(INST_VERSION, "0.7.0"));
+	CHECK(INST_PROTO == 7 && !strcmp(INST_VERSION, "0.8.0"));
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
@@ -1458,9 +1483,9 @@ static void test_store(void)
 
 static bool stats_cleared;
 
-static void f_stats(uint32_t v[INST_STATS_N], bool clear)
+static void f_stats(uint32_t v[INST_STATS_X], bool clear)
 {
-	for (uint32_t i = 0; i < INST_STATS_N; i++) {
+	for (uint32_t i = 0; i < INST_STATS_X; i++) {
 		v[i] = 0x01020304u * (i + 1);
 	}
 	stats_cleared = clear;
@@ -1486,6 +1511,11 @@ static void test_stats(void)
 		CHECK(v == 0x01020304u * (i + 1));
 	}
 	CHECK(call(INST_STATS, keep, 4, NULL, NULL) == INST_OK && !stats_cleared);
+	const uint8_t cpu[4] = {2};
+
+	CHECK(call(INST_STATS, cpu, 4, &b, &n) == INST_OK && n == 68 && !stats_cleared);
+	memcpy(&v, b + 64, 4);
+	CHECK(v == 0x01020304u * 17);
 	CHECK(call(INST_STATS, NULL, 0, NULL, NULL) == INST_E_ARG);
 	CHECK(call(INST_STATS, clear, 3, NULL, NULL) == INST_E_ARG);
 	inst_init(&st, &fio, CAP);
@@ -1502,6 +1532,7 @@ int main(void)
 	}
 	test_cobs();
 	test_guard();
+	test_rx_bytes();
 	test_protocol();
 	test_status();
 	test_push();

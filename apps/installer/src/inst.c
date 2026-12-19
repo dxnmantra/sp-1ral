@@ -239,18 +239,20 @@ static int cmd_status(struct inst *st, uint8_t *out, size_t *olen)
 	return INST_OK;
 }
 
-/* u8 clear, 3 pad: the platform's timing counters, cleared after the read if clear != 0. */
+/* u8 flags (bit 0 clear after the read, bit 1 + the CPU counters), 3 pad: the platform's
+ * timing counters.
+ */
 static int cmd_stats(struct inst *st, const uint8_t *a, uint8_t *out, size_t *olen)
 {
-	uint32_t v[INST_STATS_N] = {0};
+	uint32_t v[INST_STATS_X] = {0}, n = a[0] & 2 ? INST_STATS_X : INST_STATS_N;
 
 	if (st->io->stats) {
-		st->io->stats(v, a[0] != 0);
+		st->io->stats(v, a[0] & 1);
 	}
-	for (uint32_t i = 0; i < INST_STATS_N; i++) {
+	for (uint32_t i = 0; i < n; i++) {
 		put32(out + 4 * i, v[i]);
 	}
-	*olen = 4 * INST_STATS_N;
+	*olen = 4 * n;
 	return INST_OK;
 }
 
@@ -767,16 +769,21 @@ size_t inst_handle(struct inst *st, const uint8_t *p, size_t n, uint8_t *r)
 #define FRAME_MAX INST_COBS_MAX(INST_REQ_MAX)
 static uint8_t frame[FRAME_MAX], pkt[FRAME_MAX], resp[INST_RESP_MAX];
 
+void inst_rx_bytes(struct inst *st, const uint8_t *p, size_t n)
+{
+	size_t room = FRAME_MAX - st->rx_len, k = n < room ? n : room;
+
+	memcpy(frame + st->rx_len, p, k);
+	st->rx_len += k;
+	st->rx_overflow |= k < n;
+}
+
 size_t inst_rx(struct inst *st, uint8_t byte, uint8_t *out)
 {
 	size_t n, len;
 
 	if (byte != 0) {
-		if (st->rx_len < FRAME_MAX) {
-			frame[st->rx_len++] = byte;
-		} else {
-			st->rx_overflow = true;
-		}
+		inst_rx_bytes(st, &byte, 1);
 		return 0;
 	}
 	if (st->rx_len == 0 && !st->rx_overflow) {

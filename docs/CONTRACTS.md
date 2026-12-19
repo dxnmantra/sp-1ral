@@ -262,7 +262,9 @@ USB CDC ACM **1209:5370** (pid.codes, requested in pidcodes#1462; 1209:0001 = ap
 product "sp-1ral installer". Host side: `tools/sprl_install.py` (later a WebSerial page).
 Baud and line settings are ignored, and so are the control lines: the device never reads DTR
 or RTS (`apps/installer/src/main.c`; Zephyr's `usbd_cdc_acm.c` doesn't gate TX on DTR), so a host
-need not assert DTR. Request/response, one at a time; the device never sends unsolicited data.
+need not assert DTR. Request/response: one at a time, except that from proto 7 a host may keep
+**two** write requests in flight (below); the device answers every request in order and never
+sends unsolicited data.
 
 **Frame:** COBS(packet) followed by one 0x00. Standard COBS (254-byte blocks). An empty
 frame (0x00 alone) is ignored, so a host can send 0x00 to resync.
@@ -298,7 +300,7 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=6; 5 = installer 0.6.x, no STATS; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x01 | INFO | — | u16 abi, u16 proto (=7; 6 = installer 0.7.x, no request window, STATS without the CPU flag; 5 = installer 0.6.x, no STATS; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
 | 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
@@ -318,9 +320,9 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 | 0x12 | REGION_READ | u32 block, u16 count (1..32) | count × 512 B |
 | 0x13 | STORE_READ | u32 block offset (0..63), u16 count (1..32), offset + count ≤ 64 | count × 512 B |
 | 0x14 | STORE_WRITE | u32 block offset (0..63), data (n × 512 B, n = 1..32), offset + n ≤ 64 | — |
-| 0x15 | STATS | u8 clear, 3 pad | 14 × u32 = 56 B, see below |
+| 0x15 | STATS | u8 flags (bit 0 clear, bit 1 CPU), 3 pad | 14 × u32 = 56 B, 17 × u32 = 68 B with bit 1; see below |
 
-- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.7.0"`), copied
+- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.8.0"`), copied
   into a zeroed 16-byte field, so it is NUL-padded. A host strips trailing NULs and must also
   accept 16 characters with no NUL.
 - **WRITE**: `offset` = byte offset in the slot; multiple of 512, ≥ 512 (block 0 is COMMIT's),
@@ -415,8 +417,9 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
     `tools/sprl_tune.py`, the studio's sp-1ll page). Deleting the record = zeroing both
     header blocks.
 - **STATS** (proto 6, installer 0.7.0+): where the device's time went since boot or the last
-  clear, for tuning transfers; read only, no card needed, no eMMC access. `clear` ≠ 0 zeroes
-  the counters after this read. Times in µs (u32, they wrap), counted per request frame
+  clear, for tuning transfers; read only, no card needed, no eMMC access. Flag bit 0 zeroes
+  the counters after this read (installer 0.7.0 takes any non-zero byte as clear: send bit 1
+  only to proto ≥ 7). Times in µs (u32, they wrap), counted per request frame
   (an empty frame is not one): `frames`, `rx_bytes` (frame bytes with the 0x00), `rx_us`
   (first byte → 0x00), `rx_wait_us` (of rx: asleep with nothing to read, i.e. waiting for the
   host or the wire), `handle_us` (0x00 → response ready: decode, crc32, command), `write_us`
@@ -424,9 +427,24 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   programming, DAT0 busy and CMD13 polls), `write_blocks`, `tx_us` (response out), `gap_us`
   (response sent → next frame's first byte, host turnaround; gaps of 1 s or more are not
   counted), then the driver's retry counters `crc_errors`, `timeouts`, `burst_aborts`,
-  `fallbacks`. An installer before 0.7.0 answers status 2: a host says STATS needs a newer
+  `fallbacks`; with bit 1 (proto 7) three more: `cpu_main_us` (the installer's main thread),
+  `cpu_other_us` (every other thread: USB stack, workqueues, input; an ISR counts to the
+  thread it interrupted), `cpu_idle_us`. With a request window, `rx_us` runs from the first byte
+  the main loop takes of a request (often already buffered) to its 0x00. An installer before 0.7.0 answers status 2: a host says STATS needs a newer
   installer. Earlier commands are unchanged; STATS touches no state but its counters
   (`sprl_install.py stats`, `sprl.js` `stats`).
+
+- **Request window** (proto 7, installer 0.8.0+): the device buffers incoming bytes (24 KiB)
+  while it runs a request, so a host may send the next request before the answer to the
+  previous one: at most **two** requests in flight, and only WRITE, MOD_WRITE, SONG_WRITE and
+  CAT_WRITE. Every other command (COMMIT, MOD_COMMIT, CAT_COMMIT, SONG_CRC, ...) is sent only
+  once every earlier answer has been read and was status 0, so a commit never follows a
+  failed write. Answers come in request order; each request's timeout starts once the answer
+  before it has arrived. After a failed write the host stops: the request still in flight may
+  run (its answer is discarded by seq), which the torn-write rules already cover (the slot's
+  header stays invalid until COMMIT; a song is unused until CAT_COMMIT). A host sends no second
+  request to an installer before proto 7 (`sprl_install.py` and `sprl.js` `Link.send`, window
+  set by `info()`).
 
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
 argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed or ≤ 128 MiB),

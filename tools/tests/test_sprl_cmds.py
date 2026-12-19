@@ -224,7 +224,8 @@ class Serve(unittest.TestCase):
         self.assertIn("A model, not hardware", page)
         self.assertEqual(self.req("GET", "/preview/preview.js").status, 200)
 
-        self.assertEqual(self.events(lambda e: "led" in e)["led"], "play_1")
+        # the status patterns (loading, bar, ready) come first, then the heartbeat on Play 1
+        self.assertEqual(self.events(lambda e: e.get("led") == "play_1")["led"], "play_1")
         self.assertEqual(self.post({"key": "track_2", "down": True}).status, 204)
         self.assertEqual(self.events(lambda e: e.get("input") == 3)["v"], 1)   # INPUT_KEY_2
         self.assertEqual(self.post({"key": "track_2", "down": False}).status, 204)
@@ -328,7 +329,7 @@ class Traces(unittest.TestCase):
         d = tmpdir(self)
         head, body = sprl_sim.load(TRACE)
         for i, l in enumerate(body):
-            if "led" in l and i > 3:
+            if "play_1" in l.get("led", {}) and i > 3:
                 body[i] = dict(l, t=l["t"] + 50)   # one frame 50 ms late
                 break
         path = os.path.join(d, "bad.sprltrace")

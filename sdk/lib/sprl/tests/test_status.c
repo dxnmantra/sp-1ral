@@ -50,58 +50,54 @@ int main(void)
 	CHECK(is(SPRL_ST_OFF, 0, 0, "........", false));
 	CHECK(is(99, 0, 0, "........", false));
 
-	/* the breath: dark at 0, eased up, held at low 700-1700 ms, eased down, dark from 2400 */
-	CHECK(is(SPRL_ST_PROGRESS, 0, 0, "........", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, 350, "?.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, 700, "l.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, 1699, "l.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, 2050, "?.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, 2400, "........", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, SPRL_ST_BREATH_MS + 1000, "l.......", true));
+	/* the breath, one LED (progress 0): dark at 0, eased up, held at full, eased down, dark;
+	 * LED k of the bar runs (7 - k) * 350 ms ahead, so bar LED 0 starts at 7 * 350 = 2450 ms
+	 */
+	const uint32_t t0 = SPRL_ST_BREATH_MS - 7 * SPRL_ST_WAVE_MS; /* bar LED 0 at its phase 0 */
+
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0, "........", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 350, "?.......", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 700, "F.......", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 1699, "F.......", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 2050, "?.......", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 2400, "........", true));
 	for (uint32_t t = 0, prev = 0; t < SPRL_ST_UP_MS + SPRL_ST_HOLD_MS; t += 5) { /* rises */
-		(void)sprl_status_frame(SPRL_ST_PROGRESS, 0, t, L);
-		CHECK(L[0] >= prev && L[0] <= SPRL_ST_LOW);
+		(void)sprl_status_frame(SPRL_ST_PROGRESS, 0, t0 + t, L);
+		CHECK(L[0] >= prev);
 		prev = L[0];
 	}
 
-	/* loading: the breath across the Track row, each LED 350 ms behind its left neighbor */
-	CHECK(is(SPRL_ST_LOADING, 0, 0, "ll?.....", true));
-	CHECK(is(SPRL_ST_LOADING, 0, 700, "?lll....", true));
-	CHECK(is(SPRL_ST_LOADING, 0, 1750, "..??....", true));
-	for (uint32_t t = 0; t < 3000; t += 5) {
-		uint8_t a2[8];
-
-		(void)sprl_status_frame(SPRL_ST_LOADING, 0, t, L);
-		(void)sprl_status_frame(SPRL_ST_LOADING, 0, t + SPRL_ST_WAVE_MS, a2);
-		CHECK(a2[1] == L[0] && a2[2] == L[1] && a2[3] == L[2]); /* moves left to right */
-	}
-
-	/* progress: floor(pct * 8 / 100) steady, Track1..4 then Play4..1 (bottom up);
-	 * the next one breathes (here at its hold, 1000 ms, and dark, 2500 ms)
+	/* bar order Track1..4 then Play4..1; floor(pct * 8 / 100) + 1 LEDs of it animate, every
+	 * one the same breath, each 350 ms behind the one before (a wave along the bar)
 	 */
-	CHECK(is(SPRL_ST_PROGRESS, 12, 1000, "l.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 13, 2500, "l.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 13, 1000, "ll......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 50, 2500, "llll....", true));
-	CHECK(is(SPRL_ST_PROGRESS, 50, 1000, "llll...l", true));
-	CHECK(is(SPRL_ST_PROGRESS, 63, 2500, "llll...l", true));
-	CHECK(is(SPRL_ST_PROGRESS, 63, 1000, "llll..ll", true));
-	CHECK(is(SPRL_ST_PROGRESS, 99, 2500, "llll.lll", true));
-	CHECK(is(SPRL_ST_PROGRESS, 99, 1000, "llllllll", true));
-	CHECK(is(SPRL_ST_PROGRESS, 100, 2500, "llllllll", true));
-	CHECK(is(SPRL_ST_PROGRESS, 1000, 2500, "llllllll", true));
-	/* monotonic: more pct never lights fewer steady LEDs, in bar order */
 	static const int ord[8] = {0, 1, 2, 3, 7, 6, 5, 4};
 
-	for (uint32_t p = 0, prev = 0; p <= 100; p++) {
-		uint32_t n = 0;
+	for (uint32_t p = 0; p <= 100; p++) {
+		uint32_t want = p * 8 / 100 + 1 > 8 ? 8 : p * 8 / 100 + 1;
+		uint8_t ever[8] = {0}, b2[8];
 
-		(void)sprl_status_frame(SPRL_ST_PROGRESS, p, 2500, L);
-		while (n < 8 && L[ord[n]]) {
-			n++;
+		for (uint32_t t = 0; t < SPRL_ST_BREATH_MS; t += 25) {
+			(void)sprl_status_frame(SPRL_ST_PROGRESS, p, t, L);
+			(void)sprl_status_frame(SPRL_ST_PROGRESS, p, t + SPRL_ST_WAVE_MS, b2);
+			for (uint32_t i = 0; i < 8; i++) {
+				ever[i] |= L[i];
+			}
+			for (uint32_t i = 0; i + 1 < want; i++) {
+				CHECK(b2[ord[i + 1]] == L[ord[i]]);
+			}
 		}
-		CHECK(n >= prev && n == p * 8 / 100);
-		prev = n;
+		for (uint32_t i = 0; i < 8; i++) {
+			CHECK((ever[ord[i]] != 0) == (i < want));
+		}
+	}
+
+	/* loading: the same wave along the four Track LEDs, Play row dark */
+	for (uint32_t t = 0; t < 3 * SPRL_ST_BREATH_MS; t += 25) {
+		uint8_t b2[8];
+
+		(void)sprl_status_frame(SPRL_ST_LOADING, 0, t, L);
+		(void)sprl_status_frame(SPRL_ST_PROGRESS, 40, t, b2);
+		CHECK(memcmp(L, b2, 8) == 0 && !(L[4] | L[5] | L[6] | L[7]));
 	}
 
 	/* ready: all 8 full at 0, fading down, over at 400 ms with everything off */
@@ -139,18 +135,11 @@ int main(void)
 		CHECK(got == c);
 	}
 
-	/* no pattern looks like another at any time: loading never lights the Play row or
-	 * goes above low, error always lights a Track LED at full, progress never full
-	 */
+	/* error always lights a Track LED at full, steady (loading and progress never keep one steady) */
 	for (uint32_t t = 0; t < 5000; t += 5) {
 		(void)sprl_status_frame(SPRL_ST_LOADING, 0, t, L);
 		CHECK(!L[4] && !L[5] && !L[6] && !L[7]);
-		CHECK(L[0] <= SPRL_ST_LOW && L[1] <= SPRL_ST_LOW && L[2] <= SPRL_ST_LOW &&
-		      L[3] <= SPRL_ST_LOW && (L[0] | L[1] | L[2] | L[3]));
-		for (uint32_t p = 0; p <= 100; p += 25) {
-			(void)sprl_status_frame(SPRL_ST_PROGRESS, p, t, L);
-			CHECK(memchr(L, SPRL_ST_FULL, 8) == NULL);
-		}
+		CHECK(L[0] | L[1] | L[2] | L[3]);
 		(void)sprl_status_frame(SPRL_ST_ERROR, 1 + t % 15, t, L);
 		CHECK(memchr(L, SPRL_ST_FULL, 4) != NULL);
 	}

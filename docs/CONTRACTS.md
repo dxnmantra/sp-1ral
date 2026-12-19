@@ -1191,22 +1191,21 @@ launcher's normal "on" level.
 
 | State | Pattern | Ends |
 |---|---|---|
-| loading | a breathing wave across the Track row, left to right: each LED breathes (below), 350 ms behind the one on its left; Play row dark | next call |
-| progress `pct` | a low bar: `floor(pct × 8 / 100)` LEDs steady, Track1-4 left to right, then the Play column bottom up (Play4 → Play1); the next LED breathes to show it is alive; 100 = all 8 steady | next call |
+| loading | the progress wave over the four Track LEDs, for as long as it lasts; Play row dark | next call |
+| progress `pct` | a breathing wave along the bar, like a charging light: the bar runs Track1-4 left to right, then the Play column bottom up (Play4 → Play1); `floor(pct × 8 / 100)` LEDs of it plus the next one breathe (below), each 350 ms behind the one before it; the rest dark; 100 = all 8 | next call |
 | ready | all 8 full at once, fading to off over 400 ms | by itself; LEDs off, the app's again |
 | error `code` | Track row = the code in binary at full, steady (Track1 = 8, Track2 = 4, Track3 = 2, Track4 = 1); the Play row blinks full, all four together, 250 ms on, 250 off | next call |
 
-The breath: an eased fade up to low (700 ms), held at low (1 s, what a lit bar LED shows), an
-eased fade down (700 ms), dark (300 ms), again. Low is the peak, so the next LED of the bar
-looks like it lights and lets go.
+The breath: an eased fade up to full (700 ms), held at full (1 s), an eased fade down (700 ms),
+dark (300 ms), again. With one LED lit it is a single LED breathing; with more, the hold
+overlaps between neighbors, so the wave rolls along the lit part of the bar.
 
 They don't collide with the existing displays: the menu's slot view (steady low LEDs, a full
 blinking cursor, a breathing page LED) and page flash (one full LED); the kit's exit
 acknowledgment (all 8 at half, steady), restart countdown (all 8 blinking at 4 Hz) and power-off;
-sp-1ll's nack (all 8 flash twice) and its entry / power-off sweeps (all 8 in turn). Loading never
-lights the Play row, nothing in loading or progress goes above low (the menu's page LED breathes
-up to full, and the menu always has its full cursor), and error keeps its Track LEDs steady while
-only the Play row blinks.
+sp-1ll's nack (all 8 flash twice) and its entry / power-off sweeps (all 8 in turn). Loading and
+progress never keep a LED steady and never blink hard (the menu has steady low LEDs and a blinking
+cursor); error keeps its Track LEDs steady while all four Play LEDs blink together.
 
 **Error codes** 1-15 (anything else shows as 15). 1-6 mean the same everywhere; 7 is reserved;
 8-15 are the app's or mod's own.

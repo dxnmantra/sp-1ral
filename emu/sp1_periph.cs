@@ -365,6 +365,9 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         // Events: RXPTRUPD 1, STOPPED 2, TXPTRUPD 5 (offset 0x104.. -> index (off-0x100)/4).
         public Sp1I2s(IMachine machine) : base(machine) { }
         public int Blocks { get; private set; }
+        // Fault knob: the frame clock stops (a codec that stops clocking LRCK). No TXPTRUPD, and
+        // a STOP never sees STOPPED, until it is cleared.
+        public bool Stalled { get { return stalled; } set { stalled = value; this.Log(LogLevel.Warning, "Stalled={0} {1}", value, Vt()); } }
 
         public override void Reset() { base.Reset(); regs.Clear(); gen++; running = false; }
 
@@ -381,7 +384,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             switch (off)
             {
                 case 0x000: if (v != 0 && (Reg(0x500) & 1) != 0 && !running) { running = true; Tick(++gen, 1); } return;
-                case 0x004: if (v != 0 && running) { running = false; uint g = ++gen; After(BlockUs(), () => { if (g == gen) Fire(2); }); } return;
+                case 0x004: if (v != 0 && running) { running = false; uint g = ++gen; Stopped(g); } return;
                 case 0x500: regs[off] = v; if ((v & 1) == 0) { running = false; gen++; } return;
                 default: regs[off] = v; return;
             }
@@ -394,13 +397,17 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             After(us, () =>
             {
                 if (g != gen) return;
-                Blocks++;
-                Fire(5);
+                if (!stalled) { Blocks++; Fire(5); }
                 Tick(g, BlockUs());
             });
         }
 
-        bool running;
+        void Stopped(uint g)
+        {
+            After(BlockUs(), () => { if (g != gen) return; if (stalled) Stopped(g); else Fire(2); });
+        }
+
+        bool running, stalled;
         uint gen;
     }
 

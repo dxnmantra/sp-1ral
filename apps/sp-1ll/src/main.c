@@ -27,6 +27,9 @@
 #include "tune.h"
 
 #ifdef CONFIG_ARCH_POSIX
+#include <stdlib.h>
+#include <cmdline.h>
+#include <posix_native_task.h>
 #include <sprl/sim.h>
 #else
 #include <soc.h>
@@ -35,7 +38,8 @@
 #endif
 
 #define BLOCK_BYTES   (ENG_BLOCK * 4)
-#define STALL_MS      500
+#define STALL_MS      500  /* no frame clock that long: the stream is down */
+#define RETRY_MS      1000 /* a down stream restarts after 5 ms, doubling up to this */
 #define RATE_EVERY_MS 1000
 
 static struct eng eng;
@@ -61,7 +65,8 @@ static uint32_t set_lba; /* the set record (catalog flag), 0 = none */
 volatile struct {
 	uint32_t blocks, peak_cycles, over_budget, write_errors, reads, read_errors, rate;
 	int status, song;
-	int tune; /* SP1LL_TUNE_OK / _CLAMPED / _BAD / _NONE */
+	int tune;          /* SP1LL_TUNE_OK / _CLAMPED / _BAD / _NONE */
+	uint32_t restarts; /* the stream came back after being down */
 } sp1ll_diag = {.song = -1, .tune = SP1LL_TUNE_NONE};
 
 #define LED(node) PWM_DT_SPEC_GET(DT_NODELABEL(node))
@@ -99,10 +104,21 @@ static void port_read(void *ctx, uint32_t lba, uint32_t n, uint8_t *dst)
 	k_sem_give(&rd_go);
 }
 
+/* The stream is down: the engine runs on (keys, stop, power-off), nothing is heard. Set and
+ * read on the audio thread only, like port_playing.
+ */
+static bool stream_down;
+
 static void port_playing(void *ctx, bool on)
 {
 	ARG_UNUSED(ctx);
-	sprl_exit_enable(!on); /* Track1+4 never exits while playing */
+	sprl_exit_enable(!on || stream_down); /* Track1+4 never exits while playing (heard) */
+}
+
+static void set_down(bool down)
+{
+	stream_down = down;
+	sprl_exit_enable(down || !eng.playing);
 }
 
 static void port_poweroff(void *ctx)
@@ -516,17 +532,46 @@ static void render(int16_t *out)
 
 #ifdef CONFIG_ARCH_POSIX
 
+/* Test hook --sp1ll-stall=from:to (ms of sim time; to 0 = for good): the stream is down
+ * then, as on the device after an underrun or a lost frame clock (silence is written).
+ */
+static char *stall_opt;
+
+static void stall_args(void)
+{
+	static struct args_struct_t opts[] = {
+		{.option = "sp1ll-stall", .name = "from:to", .type = 's', .dest = &stall_opt,
+		 .descript = "test hook: the audio stream is down from..to ms (to 0 = for good)"},
+		ARG_TABLE_ENDMARKER};
+
+	native_add_command_line_opts(opts);
+}
+NATIVE_TASK(stall_args, PRE_BOOT_1, 30);
+
 /* native_sim: one block per 2 ms of simulated time, into --sprl-audio=wav. The sim's
  * kernel tick is coarser (10 ms), so each wake renders the blocks that are due.
  */
 static int run_audio(void)
 {
 	static int16_t out[ENG_BLOCK * 2];
-	int64_t next = k_uptime_get();
+	int64_t next = k_uptime_get(), from = -1, to = 0;
+	char *end = stall_opt;
 
+	if (stall_opt) {
+		from = strtoll(stall_opt, &end, 10);
+		to = *end == ':' ? strtoll(end + 1, NULL, 10) : 0;
+	}
 	while (!atomic_get(&stopping)) {
 		while (next <= k_uptime_get()) {
+			bool down = from >= 0 && next >= from && (!to || next < to);
+
+			if (down != stream_down) {
+				set_down(down);
+			}
 			render(out);
+			if (down) {
+				memset(out, 0, sizeof(out));
+			}
 			sprl_sim_audio(out, ENG_BLOCK);
 			next += 2;
 		}
@@ -573,29 +618,83 @@ static int begin_stream(void)
 	return rc ? rc : i2s_trigger(i2s, I2S_DIR_TX, I2S_TRIGGER_START);
 }
 
+/* The stream stops (an underrun, a write error, no frame clock): dropped, and down until a
+ * restart works.
+ */
+static void stream_stop(int rc)
+{
+	(void)i2s_trigger(i2s, I2S_DIR_TX, I2S_TRIGGER_DROP); /* frees the queued blocks */
+	sp1ll_diag.status = rc;
+	set_down(true);
+}
+
+/* Down: one block every 2 ms rendered and dropped, so the clock, the keys, stop, power-off and
+ * the exit run on; Play blinks after STALL_MS (as long as no restart works).
+ */
+static void render_idle(int64_t since)
+{
+	void *blk;
+
+	if (k_mem_slab_alloc(&tx_slab, &blk, K_NO_WAIT) == 0) {
+		render(blk);
+		k_mem_slab_free(&tx_slab, blk);
+	}
+	for (int i = 4; i < 8 && k_uptime_get() - since > STALL_MS; i++) {
+		eng.led[i] = k_uptime_get_32() % 500 < 250 ? 1023 : 0;
+	}
+	sprl_wdt_channel_feed(ch_audio);
+	k_msleep(2);
+}
+
 /* The codecs clock the I2S (target mode). Their setup runs on the workqueue while silence
- * streams; a codec that fails leaves the stream running (no sound, the controls still work).
+ * streams; a codec that fails leaves no frame clock (no sound, the controls still work). Never
+ * gives up while the app runs: a stream that stops restarts (5 ms, doubling up to RETRY_MS);
+ * a restart can only work once the last stop has seen its STOPPED, which needs the clock.
  */
 static int run_audio(void)
 {
 	int rc = sp1_codecs_power_on();
-	int64_t last = k_uptime_get();
+	int64_t last = k_uptime_get(), retry = 0, since = 0;
+	uint32_t wait = 5;
 
 	if (rc == 0) {
+		k_work_submit(&codec_work);
 		rc = begin_stream();
 	}
 	if (rc) {
-		return rc;
+		stream_stop(rc);
+		since = last;
+		retry = last + wait;
 	}
-	k_work_submit(&codec_work);
 	while (!atomic_get(&stopping)) {
+		int64_t now = k_uptime_get();
 		void *blk;
 
-		sprl_wdt_channel_feed(ch_audio);
-		if (k_uptime_get() - last > STALL_MS) {
-			return -ETIMEDOUT; /* no frame clock */
+		if (stream_down) {
+			if (now >= retry) {
+				rc = begin_stream();
+				if (rc == 0) {
+					set_down(false);
+					sp1ll_diag.restarts++;
+					last = now;
+					wait = 5;
+					continue;
+				}
+				(void)i2s_trigger(i2s, I2S_DIR_TX, I2S_TRIGGER_DROP); /* what it queued */
+				wait = MIN(wait * 2, RETRY_MS);
+				retry = now + wait;
+			}
+			render_idle(since);
+			continue;
 		}
-		if (k_mem_slab_alloc(&tx_slab, &blk, K_MSEC(100))) {
+		sprl_wdt_channel_feed(ch_audio);
+		if (now - last > STALL_MS) { /* no frame clock (or every block stuck) */
+			stream_stop(-ETIMEDOUT);
+			since = now;
+			retry = now + wait;
+			continue;
+		}
+		if (k_mem_slab_alloc(&tx_slab, &blk, K_MSEC(10))) {
 			continue;
 		}
 		render(blk);
@@ -606,12 +705,10 @@ static int run_audio(void)
 		}
 		k_mem_slab_free(&tx_slab, blk);
 		sp1ll_diag.write_errors++;
-		if (rc != -EAGAIN) {
-			(void)i2s_trigger(i2s, I2S_DIR_TX, I2S_TRIGGER_DROP);
-			k_msleep(5);
-			if (begin_stream()) {
-				return -EIO;
-			}
+		if (rc != -EAGAIN) { /* the driver stopped: an underrun */
+			stream_stop(rc);
+			since = now;
+			retry = now + wait;
 		}
 	}
 	return 0;
@@ -716,21 +813,11 @@ int main(void)
 	ch_emmc = sprl_wdt_channel_add("emmc", 2000);
 	k_thread_start(emmc_tid);
 
-	int rc = run_audio();
-
-	sp1ll_diag.status = rc;
+	(void)run_audio(); /* returns only for the way out (exit, power-off, restart) */
 #ifndef CONFIG_ARCH_POSIX
 	audio_off();
 #endif
 	k_sem_give(&audio_down);
-	/* An audio error: blink Play, wait for the way out (exit, power-off, restart). */
-	while (!atomic_get(&stopping)) {
-		for (int i = 4; i < 8; i++) {
-			eng.led[i] = k_uptime_get_32() % 500 < 250 ? 1023 : 0;
-		}
-		sprl_wdt_channel_feed(ch_audio);
-		k_msleep(50);
-	}
 	k_sleep(K_FOREVER);
 	return 0;
 }

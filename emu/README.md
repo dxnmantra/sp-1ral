@@ -73,6 +73,7 @@ Times are virtual.
 | `e-sp66`, `e-wakes`, `e-emmcbench`, `e-sp-1ll` | Track1+Track4 held 2 s, then released | exit (GPREGRET2 <- 0x5A) <= 0.5 s after the release (the exit hook got the audio teardown, not its 1 s timeout), launcher menu, no WDT timeout |
 | `p-sp66`, `p-wakes`, `p-emmcbench`, `p-sp-1ll` | Function held 2.5 s (sp66 shuts down at 1.8 s; wakes: 5 s, its hold is 3 s + a 1.3 s animation; emmcbench: 4 s, the kit's 3 s hold; sp-1ll: 5 s, 3 s + a 1 s animation while stopped), then released | SYSTEM_OFF, no WDT timeout |
 | `g-sp-1ll` | Play (start), Track1+Track4 held 2 s while playing; then Function + Play held 1.2 s (stop), Track1+Track4 held 2 s | no exit during the first hold (the exit is gated while playing); exit <= 0.5 s after the second release; no WDT timeout |
+| `s-sp-1ll` | Play (start), then the I2S frame clock stops for good (`i2s Stalled true`: no TXPTRUPD, a STOP never sees STOPPED); 2 s later Function + Play held 1.2 s (stop), Track1+Track4 held 2 s | exit <= 0.5 s after the release; no WDT timeout (the stream is down: the engine runs on, the exit is open) |
 | `r-sp-1ll` | `gate-sp-1ll-rk` image; Play, then vol+ & vol- held 2.2 s (AIN1 at the stand-in pair level, 2600 mV) | restart: GPREGRET2 <- 0x00 <= 0.5 s after the release, the launcher relaunches the app (0x5B), no WDT timeout |
 
 The model has no codecs: in the sp66 cases `sp1_codecs_start()` returns 0 at once (a CPU hook),

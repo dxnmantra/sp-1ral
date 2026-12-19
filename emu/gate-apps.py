@@ -35,6 +35,10 @@ Cases (times are virtual):
   g-sp-1ll    exit gate: Play (starts), Track1+Track4 held 2 s while playing, released; then
               Function + Play held 1.2 s (stops), Track1+Track4 held 2 s. Pass: no exit during
               the first hold, exit <= 0.5 s after the second release, no WDT timeout.
+  s-sp-1ll    stream down: Play (starts), then the frame clock stops (`i2s Stalled true`) for
+              good; 2 s later Function + Play held 1.2 s (stop), then Track1+Track4 held 2 s.
+              Pass: exit <= 0.5 s after the release, no WDT timeout (the audio thread keeps the
+              engine running while the stream is down, and the exit is open: nothing is heard).
   r-sp-1ll    restart (PREFIX-sp-1ll-rk: -S sprl-volpair-test, a stand-in pair level of 2600 mV
               on AIN1): vol+ & vol- held 2.2 s while playing, released. Pass: GPREGRET2 <- 0x00
               within 0.5 s of the release, the launcher relaunches the app (0x5B), no WDT timeout.
@@ -202,6 +206,24 @@ def build(case, prefix):
         s.run(2.0)
         s.L += ["adc SetMv 0 0", f'echo "@release {s.t:.3f}"']
         s.run(3.0)
+    elif kind == "s":
+        s.run(1.0)
+        s.L.append(f"adc SetMv 0 {PLAY_MV}")  # Play: start
+        s.run(0.2)
+        s.L.append("adc SetMv 0 0")
+        s.run(1.0)
+        s.L.append("i2s Stalled true")
+        s.run(2.0)
+        s.L.append("gpio0 OnGPIO 27 false")  # Function, then Play: stop after 1 s
+        s.run(0.1)
+        s.L.append(f"adc SetMv 0 {PLAY_MV}")
+        s.run(1.2)
+        s.L += ["adc SetMv 0 0", "gpio0 OnGPIO 27 true"]
+        s.run(0.5)
+        s.L.append(f"adc SetMv 0 {T14_MV}")
+        s.run(2.0)
+        s.L += ["adc SetMv 0 0", f'echo "@release {s.t:.3f}"']
+        s.run(3.0)
     elif kind == "r":
         s.run(1.0)
         s.L.append(f"adc SetMv 0 {PLAY_MV}")
@@ -291,7 +313,7 @@ def check(case, log):
             if bl < 25000:
                 fails.append(f"wakes {bl} I2S blocks (want >= 25000)")
             info.append(f"wakes {bl} I2S blocks")
-    elif kind in ("e", "p", "g", "r"):
+    elif kind in ("e", "p", "g", "r", "s"):
         if wdt:
             fails.append(f"WDT timeout at {wdt}")
         if kind == "g":
@@ -310,7 +332,7 @@ def check(case, log):
                 fails.append("launcher did not relaunch the app after the restart")
             else:
                 info.append(f"restart {rs[0] - rel:.3f} s after release, relaunched")
-        elif kind in ("e", "g"):
+        elif kind in ("e", "g", "s"):
             rel = float(re.search(r"@release (\d+\.\d+)", text).group(1))
             ex = [float(x) for x in re.findall(r"GPREGRET2 <- 0x5A " + VT, text)]
             if not ex:
@@ -384,7 +406,7 @@ def main():
                          "c-emmcbench cfn-midi cfn-template cfn-sp66 cfn-wakes cfn-emmcbench "
                          "d-midi d-sp66 d-wakes d-emmcbench e-sp66 e-wakes e-emmcbench p-sp66 "
                          "p-wakes p-emmcbench a-sp-1ll c-sp-1ll cfn-sp-1ll d-sp-1ll e-sp-1ll "
-                         "p-sp-1ll g-sp-1ll r-sp-1ll e-installer p-installer")
+                         "p-sp-1ll g-sp-1ll s-sp-1ll r-sp-1ll e-installer p-installer")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
     cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "a-sp66",
@@ -393,7 +415,7 @@ def main():
                        "cfn-wakes", "cfn-emmcbench", "d-midi", "d-sp66", "d-wakes", "d-emmcbench",
                        "e-sp66", "e-wakes", "e-emmcbench", "p-sp66", "p-wakes", "p-emmcbench",
                        "a-sp-1ll", "c-sp-1ll", "cfn-sp-1ll", "d-sp-1ll", "e-sp-1ll", "p-sp-1ll",
-                       "g-sp-1ll", "r-sp-1ll", "e-installer", "p-installer"]
+                       "g-sp-1ll", "s-sp-1ll", "r-sp-1ll", "e-installer", "p-installer"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

@@ -8,7 +8,8 @@ ends sample-exact on the cued song; loop presses at uneven times land on the 1/1
 macros (Function + fader): the drums default darkens and returns to the dry mix sample-exact;
 the vocals default's spring tail outlives the release, then the slot is dry again. A custom
 chain (split, crossover, chance) is heard and renders bit-identically twice. A granular freeze
-(Track 1 held + rwd) keeps the window that ended at the Track press, sample-exact."""
+(Track 1 held + rwd) keeps the window that ended at the Track press, sample-exact. With the
+audio stream down the engine runs on: stop and the exit still work."""
 import os
 import shutil
 import struct
@@ -136,6 +137,27 @@ class Sp1llTest(unittest.TestCase):
         self.assertEqual(bad(2200 * 48, 3800 * 48, (0, 1, 1, 0)), [])
         # stopped at ~6 s: silence from then on
         self.assertEqual(rms(a, 6300 * 48, len(a) // 2 - 10), 0.0)
+
+    def test_stream_down(self):
+        """The audio stream down while playing (--sp1ll-stall, as after an underrun or a lost
+        frame clock): the engine runs on. Function + Play stops it during the stall (silence
+        once the stream is back), Track1+4 exits; down for good, Track1+4 exits while the
+        engine still plays (nothing is heard, so the gate is open)."""
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        script += self.stop_and_exit(2500)  # stop held 2.5-3.7 s, exit hold 4-5.5 s
+        s, d = self.sim(script, args=("--sprl-audio=wav", "--sp1ll-stall=2000:3900"))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        self.assertGreater(rms(a, 1300 * 48, 1900 * 48), 300)  # playing
+        self.assertEqual(rms(a, 2010 * 48, 3890 * 48), 0.0)  # down
+        self.assertEqual(rms(a, 3950 * 48, len(a) // 2 - 10), 0.0)  # back up: stopped
+        script = [key(1000, "play", True), key(1100, "play", False),
+                  key(3000, "track_1", True), key(3000, "track_4", True),
+                  key(4500, "track_1", False), key(4500, "track_4", False)]
+        s, _ = self.sim(script, args=("--sprl-audio=wav", "--sp1ll-stall=2000:0"))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        self.assertLess(s.now(), 5000)
 
     def test_fader_freeze(self):
         """Fader 1 pulled down while Track 3 is held: no change until the release (+ settle)."""

@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- sp-1ll songs: stems in, tempo/downbeat/key detection with overrides, chord sound, note track, chains
-     and presets, pre-stretch to a project tempo, ADPCM in a worker, upload
+     and presets, pre-stretch to a project tempo, ADPCM in a worker, upload (one song, or a folder queue)
      to the song region through the installer (proto 4, ../sprl.js), the song library, and the device
      tuning record (proto 5, tune.mjs). Serve
      tools/web (`sprl web`) and open /sp-1ll/. SPDX-License-Identifier: Apache-2.0 -->
@@ -120,6 +120,19 @@
     <div class="row"><button id="upload" type="button" disabled>upload to sp-1ll</button></div>
     <progress id="progress" max="1" value="0" hidden aria-label="upload progress"></progress>
     <div id="up-status" class="status" role="status" aria-live="polite">connect and load stems first.</div>
+  </section>
+
+  <section class="panel stack">
+    <h2>6 · a folder of songs</h2>
+    <p class="muted">pick or drop a folder (a flash drive too): stems that share a folder and a name (drums, bass, other, vocals)
+      are one song, every other audio file is one mix. each song runs through 1-5 in turn, unattended: detection as found,
+      the tempo default, project tempo, chord sound and lo-fi row as set here, default chains. songs already on the card are skipped.</p>
+    <div class="row"><label for="folder">folder</label><input id="folder" type="file" webkitdirectory multiple></div>
+    <div class="row" id="batch-split-row" hidden><input type="checkbox" id="batch-split"><label for="batch-split">split each mix into stems first (one at a time)</label></div>
+    <ul class="list" id="batch" aria-label="songs from the folder"></ul>
+    <div class="row"><button id="batch-run" type="button" disabled>upload the queue</button>
+      <button id="batch-cancel" type="button" disabled>cancel</button></div>
+    <div id="batch-status" class="status" role="status" aria-live="polite">no folder yet.</div>
   </section>
 
   <section class="panel stack">

@@ -316,6 +316,17 @@ json export / import) and, with a project tempo set there, songs pre-stretched t
 kept: they play at 1.0 and in their stored key), and the set record (performance panel).
 Not yet: the slice and sample sounds.
 
+**A folder of songs** (the page's section 6; the SP-1 can't read a flash drive itself, so the
+drive goes in the computer): pick or drop a folder. Files named as stems (`drums`, `bass`,
+`other`, `vocals`, alone or after a `name - ` / `name_` prefix) that share a folder and a prefix
+are one song with those roles; every other audio file is one mix (in the desktop studio, a
+tick splits each mix into stems first, one at a time). The queue runs the songs one after
+another unattended through the same steps as one song: detection as found, the tempo default,
+project tempo, chord sound and lo-fi row as set, default chains. Each row shows queued /
+splitting / analyzing / uploading / done / failed and why. A song whose catalog entry (all but
+its place) is on the card already is skipped; a full card stops the queue with the rest queued;
+cancel stops after the current step; "retry failed" runs the failed ones again.
+
 **Modulation lanes.** Four lanes, all running, each a source bound to one parameter:
 - sources: a drawn shape (4 points, morph step .. smooth), a follower (a slot's or the
   master's peak, -48..0 dBFS, attack / release), random (sample and hold .. glide, fixed seed)

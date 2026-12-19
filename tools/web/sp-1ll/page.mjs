@@ -9,6 +9,7 @@ import * as SET from "./set.mjs";
 import * as J from "./jam.mjs";
 import * as X from "./jamedit.mjs";
 import * as SP from "./split.mjs";
+import * as B from "./batch.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -60,6 +61,7 @@ const st = {
   project: 0, stretch: "original", // the project tempo (studio setting), this song stored original / pre-stretched
   chord: null, cp: new Uint8Array(15), // chord sound type (null = none), its params
   ntMode: "pitched", edit: -1, presets: [],
+  queue: [],             // the folder queue (batch.mjs songs)
 };
 
 // ---- stems -------------------------------------------------------------------------------------
@@ -76,21 +78,26 @@ async function to48k(buf) {
   return ctx.startRendering();
 }
 
-async function addFiles(files) {
+/** roles given (the folder queue): those roles, and a file that won't decode throws.
+ *  Resolves once detection and the note track are done. */
+async function addFiles(files, roles) {
   const list = [...files].filter((f) => f.size);
   if (st.stems.length + list.length > 4) return say("stem-status", "at most 4 stems.", true);
   say("stem-status", "decoding…");
   try {
-    for (const f of list) {
+    for (const [i, f] of list.entries()) {
       // decodeAudioData on a 48 kHz context resamples; to48k() covers a browser that doesn't
       const buf = await to48k(await new OfflineAudioContext(2, 1, RATE).decodeAudioData(await f.arrayBuffer()));
-      st.stems.push({ name: f.name, buf, role: guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null, file: f });
+      st.stems.push({ name: f.name, buf, role: roles ? roles[i] : guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null, file: f });
     }
   } catch (e) {
-    return say("stem-status", `can't decode that file: ${e.message || e}`.toLowerCase(), true);
+    const msg = `can't decode ${roles ? list[st.stems.length].name : "that file"}: ${e.message || e}`.toLowerCase();
+    say("stem-status", msg, true);
+    if (roles) throw new Error(msg);
+    return;
   }
   if (!$("title").value && list.length) $("title").value = list[0].name.replace(/\.[^.]+$/, "").replace(/[-_ ]*(drums?|bass|other|vocals?)$/i, "").slice(0, 28);
-  stemsChanged();
+  return stemsChanged();
 }
 
 function stemsChanged() {
@@ -118,12 +125,13 @@ function stemsChanged() {
   const err = stemError();
   const secs = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) / RATE : 0;
   say("stem-status", err || (st.stems.length ? `${st.stems.length} stem${st.stems.length > 1 ? "s" : ""}, ${fmtTime(secs)} at 48 khz.` : "no stems yet."), !!err);
-  if (!err && st.stems.length) runDetect(); else { st.det = null; draw(); }
+  const detected = !err && st.stems.length ? runDetect() : (st.det = null, draw());
   st.stretch = st.project && st.match ? "stretched" : "original";
   st.edit = -1;
   showChains();
-  runNotes();
+  const notes = runNotes();
   update();
+  return Promise.all([detected, notes]);
 }
 
 function stemError() {
@@ -692,37 +700,48 @@ function pcmOf(buf, frames) {
   return out;
 }
 
+/** The loaded song, packed (pre-stretched to the project tempo where it says so): progress 0..0.4. */
+async function packImage(p) {
+  const { order, opts } = packOptions();
+  let bufs = order.map((s) => s.buf);
+  if (st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID) { // pre-stretch to the project tempo
+    const alpha = opts.bpm / st.project;
+    bufs = [];
+    for (const [i, s] of order.entries()) {
+      say("up-status", `stretching ${opts.names[i]} to ${st.project} bpm…`);
+      const ch = [...Array(s.buf.numberOfChannels).keys()].map((c) => s.buf.getChannelData(c).slice());
+      const { channels } = await work({ op: "stretch", channels: ch, alpha, mode: s.role === 0 && !$("mix").checked ? "wsola" : "pv" }, ch.map((x) => x.buffer),
+        (f) => { p.value = 0.2 * (i + f) / order.length; });
+      bufs.push({ length: channels[0].length, numberOfChannels: channels.length, getChannelData: (c) => channels[c] });
+    }
+    Object.assign(opts, { orig_bpm: opts.bpm, bpm: st.project, downbeat: Math.round(opts.downbeat * alpha), tflags: opts.tflags | G.T_STRETCH });
+  }
+  const frames = Math.max(...bufs.map((b) => b.length)); // aligned: every stem padded to the longest
+  const pcm = bufs.map((b) => pcmOf(b, frames));
+  say("up-status", "encoding…");
+  const p0 = p.value;
+  const { image } = await work({ op: "pack", pcm, opts }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
+  return image;
+}
+
+/** Write a packed song to the card: progress 0.4..1. -> its catalog entry. */
+async function sendImage(image, p) {
+  say("up-status", `uploading ${fmtMiB(image.length)}…`);
+  const e = await G.upload(S, st.link, image, (stage, done, total) => {
+    p.value = stage === "write" ? 0.4 + 0.5 * done / total : stage === "verify" ? 0.9 + 0.08 * done / total : 0.98 + 0.02 * done;
+    say("up-status", stage === "write" ? `writing ${fmtMiB(done * 512)} of ${fmtMiB(total * 512)}…` : stage === "verify" ? "verifying…" : "updating the catalog…");
+  });
+  p.value = 1;
+  return e;
+}
+
 async function doUpload() {
   if (!st.link || busyNote("up-status")) return;
   st.busy = "upload"; update();
   const p = $("progress");
   p.hidden = false; p.value = 0;
   try {
-    const { order, opts } = packOptions();
-    let bufs = order.map((s) => s.buf);
-    if (st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID) { // pre-stretch to the project tempo
-      const alpha = opts.bpm / st.project;
-      bufs = [];
-      for (const [i, s] of order.entries()) {
-        say("up-status", `stretching ${opts.names[i]} to ${st.project} bpm…`);
-        const ch = [...Array(s.buf.numberOfChannels).keys()].map((c) => s.buf.getChannelData(c).slice());
-        const { channels } = await work({ op: "stretch", channels: ch, alpha, mode: s.role === 0 && !$("mix").checked ? "wsola" : "pv" }, ch.map((x) => x.buffer),
-          (f) => { p.value = 0.2 * (i + f) / order.length; });
-        bufs.push({ length: channels[0].length, numberOfChannels: channels.length, getChannelData: (c) => channels[c] });
-      }
-      Object.assign(opts, { orig_bpm: opts.bpm, bpm: st.project, downbeat: Math.round(opts.downbeat * alpha), tflags: opts.tflags | G.T_STRETCH });
-    }
-    const frames = Math.max(...bufs.map((b) => b.length)); // aligned: every stem padded to the longest
-    const pcm = bufs.map((b) => pcmOf(b, frames));
-    say("up-status", "encoding…");
-    const p0 = p.value;
-    const { image } = await work({ op: "pack", pcm, opts }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
-    say("up-status", `uploading ${fmtMiB(image.length)}…`);
-    const e = await G.upload(S, st.link, image, (stage, done, total) => {
-      p.value = stage === "write" ? 0.4 + 0.5 * done / total : stage === "verify" ? 0.9 + 0.08 * done / total : 0.98 + 0.02 * done;
-      say("up-status", stage === "write" ? `writing ${fmtMiB(done * 512)} of ${fmtMiB(total * 512)}…` : stage === "verify" ? "verifying…" : "updating the catalog…");
-    });
-    p.value = 1;
+    const e = await sendImage(await packImage(p), p);
     say("up-status", `uploaded "${e.title || "untitled"}" (${fmtMiB(e.len * 512)}).`);
     $("first-ok").checked = false;
     await refresh();
@@ -1153,6 +1172,10 @@ function update() {
   $("connect").disabled = st.busy || !!st.link;
   const ready = st.stems.length && !stemError() && st.lib && !st.busy && (!first || $("first-ok").checked);
   $("upload").disabled = !ready;
+  const todo = st.queue.filter((s) => s.state !== "done" && !s.bad);
+  $("batch-run").disabled = !todo.length || !st.lib || !!st.busy || (first && !$("first-ok").checked);
+  $("batch-run").textContent = todo.length && todo.every((s) => s.state === "failed") ? "retry failed" : "upload the queue";
+  $("batch-cancel").disabled = st.busy !== "folder";
   heavyShow();
   $("set-upload").disabled = !st.lib || st.busy || (first && !$("first-ok").checked);
   $("item-add").disabled = !songs().length;
@@ -1175,6 +1198,81 @@ function heavyShow() {
   const w = order.length ? C.heavyLine(C.songCost(order.map((s) => s.chain), costTable(), { resample: pre, lofi: +$("lofi").value }), costTable()) : "";
   say("heavy", w, !!w);
   $("heavy").hidden = !w;
+  return w;
+}
+
+// ---- a folder of songs (batch.mjs): each one through the steps above, in turn -------------------
+const desktop = location.protocol === "app:";
+let qCancel = false;
+
+function showQueue() {
+  $("batch").replaceChildren(...st.queue.map((s) => {
+    const li = Object.assign(document.createElement("li"), { className: "row" });
+    const what = s.kind === "stems" ? s.files.map((f) => G.ROLES[f.role]).join(", ") : s.split ? "mix, split first" : "mix";
+    const name = Object.assign(document.createElement("span"), { textContent: `${s.name} · ${what}` });
+    const state = Object.assign(document.createElement("span"), { className: s.state === "failed" ? "mono" : "muted mono", textContent: s.why ? `${s.state}: ${s.why}` : s.state });
+    name.dataset.case = state.dataset.case = "";
+    li.append(name, state);
+    return li;
+  }));
+  update();
+}
+
+const splitChoice = () => { for (const s of st.queue) if (s.kind === "mix" && s.state !== "done") s.split = desktop && $("batch-split").checked; };
+
+function loadFolder(entries) {
+  if (st.busy === "folder") return say("batch-status", "still busy (folder): cancel it first.", true);
+  st.queue = B.group(entries);
+  splitChoice();
+  say("batch-status", st.queue.length ? `${st.queue.length} song${st.queue.length === 1 ? "" : "s"} found.` : "no audio files in that folder.", !st.queue.length);
+  showQueue();
+}
+
+/** A device step of the queue: a lost link stops the queue. */
+async function dev(fn) {
+  try { return await fn(); } catch (e) { if (await lost(e)) e.stop = true; throw e; }
+}
+
+async function runQueue() {
+  if (!st.link || busyNote("batch-status")) return;
+  st.busy = "folder"; qCancel = false; update();
+  const p = $("progress");
+  p.hidden = false;
+  say("batch-status", "running…");
+  let out;
+  try {
+    out = await B.run(st.queue, {
+      split: async (s) => {
+        const files = await SP.split(s.files[0].file, (l) => say("stem-status", `splitting ${s.name}: ${l}`.toLowerCase()));
+        return files.map((file, role) => ({ file, role })); // drums, bass, other, vocals
+      },
+      prepare: async (s, files) => { // as a person would: load, detect, the defaults and the lo-fi row above, pack
+        st.stems.length = 0;
+        Object.assign(st, { bpm: 0, bpmHand: false, downbeat: 0, key: "auto", match: $("match-default").checked });
+        $("mix").checked = files.length === 1 && s.kind === "mix";
+        $("title").value = s.name.slice(0, 28);
+        await addFiles(files.map((f) => f.file), files.map((f) => f.role));
+        p.value = 0;
+        return { image: await packImage(p), heavy: heavyShow() };
+      },
+      library: () => dev(() => G.library(S, st.link)),
+      upload: (image) => dev(() => sendImage(image, p)),
+      changed: showQueue,
+      cancelled: () => qCancel,
+    });
+  } finally { st.busy = false; update(); }
+  const n = (f) => st.queue.filter(f).length, failed = n((s) => s.state === "failed");
+  const tally = `${n((s) => s.state === "done" && s.why !== "already on the card")} uploaded, ${n((s) => s.why === "already on the card")} already on the card, ${failed} failed.`;
+  say("batch-status", out === "card full" ? `the card is full: stopped. ${tally} delete songs, then retry.` : out === "cancelled" ? `cancelled. ${tally}`
+    : out === "stopped" ? `the link is gone: connect again, then retry. ${tally}` : tally, out !== "done" || failed > 0);
+  if (n((s) => s.state === "done")) $("first-ok").checked = false;
+  if (st.link) await task("lib-status", "library read", refresh);
+}
+
+function queueCancel() {
+  qCancel = true;
+  if (desktop && st.queue.some((s) => s.state === "splitting")) SP.cancel().catch(() => {});
+  say("batch-status", "cancelling after this step…");
 }
 
 // ---- wiring ------------------------------------------------------------------------------------
@@ -1191,10 +1289,23 @@ $("tune-reset").onclick = () => {
 $("tune-export").onclick = tuneExport;
 $("tune-import").onchange = (e) => { if (e.target.files[0]) tuneImport(e.target.files[0]); e.target.value = ""; };
 if (!("serial" in navigator)) { $("unsupported").hidden = false; $("connect").disabled = true; }
-$("files").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+const queueBusy = () => st.busy === "folder" && (say("stem-status", "the folder queue is running: cancel it first.", true), true);
+$("files").onchange = (e) => { if (!queueBusy()) addFiles(e.target.files); e.target.value = ""; };
 const drop = document.querySelector(".col.wide");
 drop.addEventListener("dragover", (e) => e.preventDefault());
-drop.addEventListener("drop", (e) => { e.preventDefault(); addFiles(e.dataTransfer.files); });
+drop.addEventListener("drop", async (e) => { // a folder goes to the queue, files to the stems
+  e.preventDefault();
+  const dirs = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter((x) => x?.isDirectory);
+  if (!dirs.length) { if (!queueBusy()) addFiles(e.dataTransfer.files); return; }
+  const entries = [];
+  for (const d of dirs) await B.walk(d, entries);
+  loadFolder(entries);
+});
+$("folder").onchange = (e) => { loadFolder([...e.target.files].map((file) => ({ path: file.webkitRelativePath || file.name, file }))); e.target.value = ""; };
+$("batch-split-row").hidden = !desktop;
+$("batch-split").onchange = () => { splitChoice(); showQueue(); };
+$("batch-run").onclick = runQueue;
+$("batch-cancel").onclick = queueCancel;
 $("mix").onchange = stemsChanged;
 // split into stems (split.mjs, desktop studio only): the button turns into cancel while the host runs
 let splitting = false;

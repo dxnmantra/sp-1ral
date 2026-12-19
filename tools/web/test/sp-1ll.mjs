@@ -15,6 +15,8 @@
 // (i) note track: pitch classes on a synthetic melody, tuning, size, the device's segment math
 // (j) pre-stretch: length, pitch kept, a click track re-detects at the new tempo
 // (l) jam pool: made against the real C core; its index read == sprl_song.pool_jams
+// (n) folder queue (batch.mjs): grouping; 10 songs, one failing, retry, re-import skipped, card full
+//     on the smallest card with a song region, cancel, lost link (real C core)
 // Needs: cc and python (the workspace .venv, else python3).
 import { createRequire } from "node:module";
 import { spawn, execFileSync } from "node:child_process";
@@ -445,8 +447,8 @@ test("j: stretch: exact length, pitch kept (pv), clicks re-detect at the new tem
 
 // ---- (e) protocol vs the installer's C core ----------------------------------------------------
 const HOST = execFileSync("sh", [path.join(REPO, "apps/installer/tests/run.sh"), "--host", TMP], { encoding: "utf8" }).trim();
-function harness(state) {
-  const p = spawn(HOST, [state], { stdio: ["pipe", "pipe", "pipe"] });
+function harness(state, cap) { // cap: the card's capacity in blocks (default: the measured one)
+  const p = spawn(HOST, cap ? [state, String(cap)] : [state], { stdio: ["pipe", "pipe", "pipe"] });
   const q = [], waiters = [];
   let ended = false;
   const wake = () => { while (waiters.length) waiters.shift()(); };
@@ -465,8 +467,8 @@ function harness(state) {
     },
   };
 }
-async function session(state) {
-  const h = harness(state);
+async function session(state, cap) {
+  const h = harness(state, cap);
   h.link = new S.Link(h.transport);
   await h.link.resync();
   return h;
@@ -907,6 +909,106 @@ test("n: split into stems: shown only for one unnamed mix in the desktop studio;
   seen.length = 0;
   await SPL.cancel(host([]));
   assert.deepEqual(seen.map((s) => s.slice(0, 2)), [["POST", "/stems-api/cancel"]]);
+});
+
+// ---- (n) folder queue (batch.mjs) against the real C core ---------------------------------------
+const FOLDER = ["box/01 intro/drums.wav", "box/01 intro/bass.wav", "box/01 intro/other.wav", "box/01 intro/vocals.wav",
+  "box/02 song/02 song - drums.flac", "box/02 song/02 song - vocals.flac", "box/flat/a_drums.wav", "box/flat/a_bass.wav",
+  "box/flat/b-drums.wav", "box/flat/b-vocals.wav", "box/03 mix.mp3", "box/04 jam.wav", "box/broken.wav", "box/05 drums take.wav",
+  "box/sub/06 live.flac", "box/sub/07 end.ogg", "box/.DS_Store", "box/._03 mix.mp3", "box/cover.jpg", "box/notes.txt", "box/empty.wav"];
+const folder = () => FOLDER.map((p) => ({ path: p, file: new File(p.endsWith("empty.wav") ? [] : [p], p.split("/").pop()) }));
+const SONGS = ["01 intro", "02 song", "03 mix", "04 jam", "05 drums take", "broken", "a", "b", "06 live", "07 end"];
+/** The page's pipeline stand-in: a song image from synthetic stems (its size from its name); "broken" won't decode. */
+function steps(lib, extra = {}) {
+  const calls = { prepare: 0, upload: 0, split: 0 }, seed = (n) => [...n].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % 40 + 1;
+  return { calls, s: {
+    prepare: async (s, files) => {
+      calls.prepare++;
+      if (s.name === "broken" && !extra.fixed) throw new Error("can't decode broken.wav: EncodingError");
+      return { image: G.packSong(files.map((f, i) => stem(1500 + 700 * files.length, seed(s.name) + i)),
+        { title: s.name, roles: files.map((f) => f.role), names: s.kind === "mix" && files.length === 1 ? ["mix"] : files.map((f) => G.ROLES[f.role]) }), heavy: "" };
+    },
+    split: async (s) => { calls.split++; return G.ROLES.map((r, role) => ({ file: new File([r], `${r}.wav`), role })); },
+    library: () => G.library(S, lib()),
+    upload: async (image) => { calls.upload++; await G.upload(S, lib(), image); },
+    cancelled: () => false, ...extra } };
+}
+
+test("n: group: stem folders and prefixes = songs with roles, loose files = mixes, junk skipped, a doubled role refused", async () => {
+  const BT = await import("../sp-1ll/batch.mjs");
+  const q = BT.group(folder());
+  assert.deepEqual(q.map((s) => s.name).sort(), [...SONGS].sort());
+  const by = Object.fromEntries(q.map((s) => [s.name, s]));
+  assert.deepEqual(by["01 intro"].files.map((f) => f.role).sort(), [0, 1, 2, 3]);
+  assert.deepEqual([by["02 song"].kind, by["02 song"].files.map((f) => f.role).sort()], ["stems", [0, 3]]);
+  assert.deepEqual([by.a.files.map((f) => f.role).sort(), by.b.files.map((f) => f.role).sort()], [[0, 1], [0, 3]]);
+  for (const m of ["03 mix", "04 jam", "05 drums take", "broken", "06 live", "07 end"]) assert.equal(by[m].kind, "mix", m);
+  assert.ok(q.every((s) => s.state === "queued"));
+  // why the queue can't skip by uid alone: every header's crc32 is the same (it ends in its own crc32)
+  assert.equal(G.entryFor(G.packSong([stem(900, 1)], { title: "x" }), 0).uid, G.entryFor(G.packSong([stem(700, 2)], { title: "y" }), 0).uid);
+  const d = BT.group([{ path: "x/k_drums.wav", file: new File(["1"], "k_drums.wav") }, { path: "x/k-drum.wav", file: new File(["2"], "k-drum.wav") }]);
+  assert.deepEqual([d.length, d[0].state, d[0].why, d[0].bad], [1, "failed", "two drums files", true]);
+});
+
+test("n: queue: 10 songs unattended, one fails, retry, re-import skips what is on the card, card full stops cleanly, cancel, lost link", async () => {
+  const BT = await import("../sp-1ll/batch.mjs");
+  let h = await session(path.join(TMP, "n1.state"));
+  try {
+    const q = BT.group(folder()), seen = [], { calls, s } = steps(() => h.link);
+    s.changed = (x) => seen.push(`${x.name}:${x.state}`);
+    assert.equal(await BT.run(q, s), "done");
+    const broken = q.find((x) => x.name === "broken");
+    assert.deepEqual([broken.state, broken.why], ["failed", "can't decode broken.wav: encodingerror"]);
+    assert.equal(q.filter((x) => x.state === "done" && !x.why).length, 9);
+    assert.ok(seen.includes("01 intro:analyzing") && seen.includes("01 intro:uploading") && seen.includes("01 intro:done"));
+    let lib = await G.library(S, h.link);
+    assert.deepEqual(lib.entries.map((e) => e.title).sort(), SONGS.filter((n) => n !== "broken").sort());
+    // retry: only the failed song runs again
+    const r = steps(() => h.link, { fixed: true });
+    assert.equal(await BT.run(q, r.s), "done");
+    assert.deepEqual([broken.state, r.calls.prepare, r.calls.upload], ["done", 1, 1]);
+    // the same folder again: every song is on the card already, nothing written
+    const again = BT.group(folder()), r2 = steps(() => h.link, { fixed: true });
+    assert.equal(await BT.run(again, r2.s), "done");
+    assert.ok(again.every((x) => x.state === "done" && x.why === "already on the card"));
+    assert.deepEqual([r2.calls.prepare, r2.calls.upload, (await G.library(S, h.link)).entries.length], [10, 0, 10]);
+    assert.equal(calls.split, 0);
+  } finally { await end(h); }
+
+  // the smallest card with a song region (36 MiB): a song filling it but 64 blocks, two of 16, then
+  // one of 48 that doesn't fit: 3 done, the 4th "card full", the rest queued, the catalog intact
+  const cap = 262160, room = G.dataEnd(cap) - 16384, q = BT.group(folder());
+  const lens = [room - 65, 15, 15, 47];
+  const blank = (title, n) => { // a header + n stem blocks (the installer checks no audio)
+    const img = new Uint8Array((n + 1) * 512);
+    img.set(G.songHeader({ title, frames: n * 1010, stems: [{ start: 1, len: n, role: 0, name: "mix" }] }));
+    return img;
+  };
+  h = await session(path.join(TMP, "n2.state"), cap);
+  try {
+    const { s } = steps(() => h.link);
+    s.prepare = async (x) => ({ image: blank(x.name, lens[q.indexOf(x)] ?? 15), heavy: "" });
+    assert.equal(await BT.run(q, s), "card full");
+    assert.deepEqual(q.map((x) => x.state), ["done", "done", "done", "failed", ...Array(6).fill("queued")]);
+    assert.match(q[3].why, /^card full: no room for \d+ blocks/);
+    assert.deepEqual((await G.library(S, h.link)).entries.map((e) => e.title), q.slice(0, 3).map((x) => x.name));
+  } finally { await end(h); }
+
+  // cancel after the first song; a lost link stops the queue; a mix marked split goes through split()
+  const c = BT.group(folder()), lib = { entries: [] };
+  let n = 0;
+  const fake = { ...steps(() => null, { fixed: true }).s, library: async () => lib, upload: async () => { n++; }, cancelled: () => n >= 1 };
+  assert.equal(await BT.run(c, fake), "cancelled");
+  assert.deepEqual(c.map((x) => x.state), ["done", ...Array(9).fill("queued")]);
+  const mix = c.find((x) => x.name === "03 mix");
+  mix.split = true;
+  const fk = steps(() => null, { fixed: true });
+  const st2 = { ...fk.s, library: async () => lib, upload: async () => { if (n++ >= 3) throw Object.assign(new Error("device closed the connection"), { stop: true }); }, cancelled: () => false };
+  assert.equal(await BT.run(c, st2), "stopped");
+  assert.equal(fk.calls.split, 1);
+  assert.equal(mix.state, "done");
+  assert.deepEqual(c.filter((x) => x.state === "failed").map((x) => x.why), ["device closed the connection"]);
+  assert.ok(c.some((x) => x.state === "queued"));
 });
 
 // ---- run ---------------------------------------------------------------------------------------

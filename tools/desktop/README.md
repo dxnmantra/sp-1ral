@@ -53,7 +53,8 @@ the window has no sim of its own, so its live parts stay idle here.
   `drums/bass/other/vocals.wav` and printing that folder. Missing: the page says so. The temp
   copy is deleted; the stems stay in that folder and the model weights in the command's own
   cache. Nothing is uploaded or copied anywhere else. Separated stems are for personal use only.
-  In a browser the button doesn't show.
+  In a browser the button doesn't show. The page's folder queue can send each loose mix of a
+  folder through the same route, one at a time (a tick, desktop only).
 
 ## Linux: device access
 

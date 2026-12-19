@@ -5,6 +5,9 @@
 // section shows every field and says why an edit would be refused, all rendered UI
 // text is lowercase, no alert/confirm/prompt. Never opens a window: --headless=new, CDP over
 // --remote-debugging-pipe. No chromium/chrome = skip (FAIL under CI=true).
+// The folder queue: a 10-song folder (stem folders, prefixed stems, loose mixes, one that won't
+// decode) picked through the folder input uploads unattended to the installer's real C core (fake
+// card) over a stand-in Web Serial port bridged through this test's server; picked again, it is skipped.
 //   node tools/web/test/sp-1ll-browser.mjs
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -23,9 +26,34 @@ if (!BIN) {
   process.exit(process.env.CI === "true" ? 1 : 0);
 }
 
+// the installer's C core on a fake card, its bytes over /dev/read and /dev/write (the page's stand-in port)
+const REPO = path.resolve(WEB, "../..");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sprl-sp1ll-b-"));
+const HOST = execFileSync("sh", [path.join(REPO, "apps/installer/tests/run.sh"), "--host", tmp], { encoding: "utf8" }).trim();
+const dev = spawn(HOST, [path.join(tmp, "card.state")], { stdio: ["pipe", "pipe", "ignore"] });
+const devOut = [], devWait = [];
+dev.stdout.on("data", (d) => { devOut.push(d); while (devWait.length) devWait.shift()(); });
+dev.stdin.on("error", () => {});
+function devRoute(req, res) {
+  if (req.url === "/dev/write") {
+    const parts = [];
+    req.on("data", (d) => parts.push(d));
+    req.on("end", () => dev.stdin.write(Buffer.concat(parts), () => res.writeHead(200).end()));
+    return true;
+  }
+  if (req.url === "/dev/read") {
+    let sent = false;
+    const send = () => { if (sent) return; sent = true; res.writeHead(200, { "content-type": "application/octet-stream" }).end(Buffer.concat(devOut.splice(0))); };
+    if (devOut.length) send(); else { setTimeout(send, 300); devWait.push(send); }
+    return true;
+  }
+  return false;
+}
+
 const MIME = { ".html": "text/html", ".mjs": "text/javascript", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
   ".svg": "image/svg+xml", ".woff2": "font/woff2" };
 const server = http.createServer((req, res) => {
+  if (devRoute(req, res)) return;
   let f = path.join(WEB, decodeURIComponent(new URL(req.url, "http://x").pathname));
   if (fs.existsSync(f) && fs.statSync(f).isDirectory()) f = path.join(f, "index.html");
   if (req.method !== "GET" || !f.startsWith(WEB) || !fs.existsSync(f)) return res.writeHead(404).end();
@@ -34,19 +62,30 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 
-// 12 s click track, 44.1 kHz mono 16-bit, 117 bpm
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sprl-sp1ll-b-"));
-const SR = 44100, BPM = 117, n = SR * 12, pcm = Buffer.alloc(2 * n);
-for (let t = 0.2; t < 11.9; t += 60 / BPM) {
-  const s = Math.round(t * SR);
-  for (let k = 0; k < 2000; k++) pcm.writeInt16LE(Math.round(16000 * Math.exp(-k / 280) * Math.sin(2 * Math.PI * 2500 * k / SR)), 2 * (s + k));
+// 44.1 kHz mono 16-bit wavs: a click track at `bpm` (0 = a 220 hz tone)
+const SR = 44100, BPM = 117;
+function wavOf(file, secs, bpm) {
+  const n = SR * secs, pcm = Buffer.alloc(2 * n);
+  if (bpm) for (let t = 0.2; t < secs - 0.1; t += 60 / bpm) {
+    const s = Math.round(t * SR);
+    for (let k = 0; k < 2000 && s + k < n; k++) pcm.writeInt16LE(Math.round(16000 * Math.exp(-k / 280) * Math.sin(2 * Math.PI * 2500 * k / SR)), 2 * (s + k));
+  } else for (let i = 0; i < n; i++) pcm.writeInt16LE(Math.round(9000 * Math.sin(2 * Math.PI * 220 * i / SR)), 2 * i);
+  const hdr = Buffer.alloc(44);
+  hdr.write("RIFF", 0); hdr.writeUInt32LE(36 + pcm.length, 4); hdr.write("WAVEfmt ", 8); hdr.writeUInt32LE(16, 16);
+  hdr.writeUInt16LE(1, 20); hdr.writeUInt16LE(1, 22); hdr.writeUInt32LE(SR, 24); hdr.writeUInt32LE(2 * SR, 28);
+  hdr.writeUInt16LE(2, 32); hdr.writeUInt16LE(16, 34); hdr.write("data", 36); hdr.writeUInt32LE(pcm.length, 40);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, Buffer.concat([hdr, pcm]));
 }
-const hdr = Buffer.alloc(44);
-hdr.write("RIFF", 0); hdr.writeUInt32LE(36 + pcm.length, 4); hdr.write("WAVEfmt ", 8); hdr.writeUInt32LE(16, 16);
-hdr.writeUInt16LE(1, 20); hdr.writeUInt16LE(1, 22); hdr.writeUInt32LE(SR, 24); hdr.writeUInt32LE(2 * SR, 28);
-hdr.writeUInt16LE(2, 32); hdr.writeUInt16LE(16, 34); hdr.write("data", 36); hdr.writeUInt32LE(pcm.length, 40);
 const wav = path.join(tmp, "groove-drums.wav");
-fs.writeFileSync(wav, Buffer.concat([hdr, pcm]));
+wavOf(wav, 12, BPM);
+// the folder: 4 stem songs (3 subfolders, 1 by name prefix), 5 loose mixes, 1 that won't decode = 10 songs
+const FOLDER = path.join(tmp, "drive");
+for (const [i, d] of ["01 alpha", "02 beta", "03 gamma"].entries()) { wavOf(path.join(FOLDER, d, "drums.wav"), 3, 100 + 10 * i); wavOf(path.join(FOLDER, d, "bass.wav"), 3, 0); }
+wavOf(path.join(FOLDER, "loose", "delta - drums.wav"), 3, 128); wavOf(path.join(FOLDER, "loose", "delta - vocals.wav"), 3, 0);
+for (const [i, m] of ["mix one", "mix two", "mix three", "mix four", "mix five"].entries()) wavOf(path.join(FOLDER, `${m}.wav`), 3, 90 + 7 * i);
+fs.writeFileSync(path.join(FOLDER, "broken.wav"), Buffer.from("not audio at all ".repeat(400)));
+fs.writeFileSync(path.join(FOLDER, "notes.txt"), "not a song");
 
 const profile = path.join(tmp, "profile");
 const chrome = spawn(BIN, ["--headless=new", "--remote-debugging-pipe", `--user-data-dir=${profile}`, "--no-first-run",
@@ -94,7 +133,12 @@ try {
   session = (await cdp("Target.attachToTarget", { targetId, flatten: true }, undefined)).sessionId;
   for (const d of ["Page", "Runtime", "Log", "DOM"]) await cdp(`${d}.enable`);
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `window.__dialogs = [];
-    for (const k of ["alert", "confirm", "prompt"]) window[k] = () => { window.__dialogs.push(k); return null; };` });
+    for (const k of ["alert", "confirm", "prompt"]) window[k] = () => { window.__dialogs.push(k); return null; };
+    // a stand-in Web Serial port: the installer's C core behind /dev/read and /dev/write
+    const port = { getInfo: () => ({ usbVendorId: SPRL.USB_VID, usbProductId: SPRL.USB_PID }), open: async () => {}, close: async () => {},
+      readable: new ReadableStream({ async pull(c) { for (;;) { const b = new Uint8Array(await (await fetch("/dev/read")).arrayBuffer()); if (b.length) return c.enqueue(b); } } }),
+      writable: new WritableStream({ write: (b) => fetch("/dev/write", { method: "POST", body: b }).then(() => {}) }) };
+    Object.defineProperty(navigator, "serial", { value: { getPorts: async () => [port], requestPort: async () => port }, configurable: true });` });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/sp-1ll/` });
   await until(`document.readyState === "complete" && document.getElementById("key").options.length === 25`, "page ready");
 
@@ -208,6 +252,39 @@ try {
     assert.equal(await js(`document.getElementById("je-grid").options.length`), 6);
   });
 
+  await check("a folder of 10 songs: grouped, uploaded unattended, the one that won't decode says why; picked again: skipped", async () => {
+    assert.equal(await js(`document.getElementById("batch-split-row").hidden`), true); // split is the desktop studio's
+    await js(`document.getElementById("connect").click()`);
+    await until(`/no song catalog/.test(document.getElementById("lib-status").textContent)`, "connected, empty card");
+    await js(`document.getElementById("first-ok").click()`);
+    const pick = async () => {
+      const { root } = await cdp("DOM.getDocument");
+      const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#folder" });
+      await cdp("DOM.setFileInputFiles", { nodeId, files: [FOLDER] });
+      await js(`document.getElementById("folder").dispatchEvent(new Event("change"))`);
+      await until(`document.querySelectorAll("#batch > li").length === 10`, "10 songs in the queue");
+    };
+    await pick();
+    assert.deepEqual(await js(`[...document.querySelectorAll("#batch > li > span:first-child")].map((s) => s.textContent)`),
+      ["01 alpha · drums, bass", "02 beta · drums, bass", "03 gamma · drums, bass", "broken · mix", "delta · drums, vocals",
+        "mix five · mix", "mix four · mix", "mix one · mix", "mix three · mix", "mix two · mix"]);
+    await until(`!document.getElementById("batch-run").disabled`, "the connect reads to end");
+    await js(`document.getElementById("batch-run").click()`);
+    await until(`/failed\.$/.test(document.getElementById("batch-status").textContent)`, "the queue to finish", 240000);
+    assert.equal(await js(`document.getElementById("batch-status").textContent`), "9 uploaded, 0 already on the card, 1 failed.");
+    const rows = await js(`[...document.querySelectorAll("#batch > li > span:last-child")].map((s) => s.textContent)`);
+    assert.match(rows[3], /^failed: can't decode broken\.wav/);
+    assert.deepEqual(rows.filter((r) => r === "done").length, 9);
+    await until(`document.querySelectorAll("#songs > li").length === 9`, "9 songs listed");
+    assert.match(await js(`document.getElementById("lib-status").textContent`), /^9 songs/);
+    assert.equal(await js(`document.getElementById("batch-run").textContent`), "retry failed");
+    await pick(); // the same folder again: nothing new to write
+    await until(`!document.getElementById("batch-run").disabled`, "the library read to end");
+    await js(`document.getElementById("batch-run").click()`);
+    await until(`/failed\.$/.test(document.getElementById("batch-status").textContent)`, "the second run", 240000);
+    assert.equal(await js(`document.getElementById("batch-status").textContent`), "0 uploaded, 9 already on the card, 1 failed.");
+    assert.equal(await js(`document.querySelectorAll("#songs > li").length`), 9);
+  });
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);
     assert.deepEqual(await js(`window.__dialogs`), []);
@@ -221,8 +298,8 @@ try {
     assert.deepEqual(caps, []);
   });
 } finally {
-  chrome.kill(); server.close();
+  chrome.kill(); server.close(); dev.kill();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (6 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (7 checks)");
 process.exit(fail ? 1 : 0);

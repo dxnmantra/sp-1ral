@@ -4,6 +4,7 @@ tests/sim/run_engine.sh, which builds the engine first; skipped when it isn't bu
 Mods go into the sim's emmc.img with tools/sprl_mod.py; timing uses the bridge's "t"."""
 import hashlib
 import os
+import re
 import shutil
 import struct
 import sys
@@ -31,6 +32,14 @@ def mod(src, perms=("led",), name="test"):
     m = {"name": name, "version": "1", "author": "tests", "api": 1, "icon": 1,
          "permissions": list(perms)}
     return sprl_mod.pack_files(m, [("main.lua", src.encode())])
+
+
+def mod_start_ms(log, name="test"):
+    """Sim time (ms) of the engine's "mod '<name>' ... starting" log line."""
+    m = re.search(r"\[(\d+):(\d+):(\d+)\.(\d+),(\d+)\][^\n]*mod '%s' \(slot \d\) starting"
+                  % re.escape(name), log)
+    h, mi, sec, ms, us = map(int, m.groups())
+    return ((h * 60 + mi) * 60 + sec) * 1000 + ms + us / 1000
 
 
 def leds(s, led):
@@ -226,7 +235,10 @@ class EngineTest(unittest.TestCase):
             "timer.after(10, function() for _ = 1, 2000 do s:find(p) end end)"))
         self.assert_stopped(s, log, "pattern budget exceeded")
         menu = [t for t, d in leds(s, "track_1") if abs(d - MENU) < 0.01]
-        self.assertLessEqual(menu[0], 10 + 2 * TICK)
+        # Menu within 2 ticks of the timer, counted from the mod's start, not from boot: the
+        # sim's eMMC reads take the measured time, so the slot scan and the mod read put the
+        # start ~40 ms in (bit-bang, ~2.1 ms a block).
+        self.assertLessEqual(menu[0], mod_start_ms(log) + 10 + 2 * TICK)
         self.assertLess(time.monotonic() - t0, 10)  # host time: no 0.4 s-per-tick burn
 
     def test_char_class_gmatch(self):

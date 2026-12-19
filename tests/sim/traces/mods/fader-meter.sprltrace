@@ -1,11 +1,11 @@
-{"sprltrace": 1, "app": "engine", "tag_crc32": "992a6e58", "proto": 1, "ms": 3000}
+{"sprltrace": 1, "app": "engine", "tag_crc32": "bf46f2b7", "proto": 1, "ms": 3000}
 {"t": 500, "in": {"fader": 1, "v": 0.5}}
-{"t": 500, "led": {"play_1": 0.5}}
+{"t": 530, "led": {"play_1": 0.5}}
 {"t": 800, "in": {"fader": 2, "v": 0.9}}
-{"t": 800, "led": {"track_2": 1.0, "play_2": 0.9}}
+{"t": 830, "led": {"track_2": 1.0, "play_2": 0.9}}
 {"t": 1200, "in": {"fader": 3, "v": 0.25}}
-{"t": 1200, "led": {"play_3": 0.25}}
+{"t": 1230, "led": {"play_3": 0.25}}
 {"t": 1600, "in": {"fader": 4, "v": 1.0}}
-{"t": 1600, "led": {"track_4": 1.0, "play_4": 1.0}}
+{"t": 1630, "led": {"track_4": 1.0, "play_4": 1.0}}
 {"t": 2200, "in": {"fader": 2, "v": 0.1}}
-{"t": 2200, "led": {"track_2": 0.0, "play_2": 0.1}}
+{"t": 2230, "led": {"track_2": 0.0, "play_2": 0.1}}

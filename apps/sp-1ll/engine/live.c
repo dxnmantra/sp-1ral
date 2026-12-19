@@ -49,23 +49,22 @@ void live_put(struct live_in *in, const int16_t *pcm, unsigned n, uint32_t now)
 	atomic_fetch_sub(&in->busy, 1u);
 }
 
-void live_start(struct live *l, uint8_t (*cache)[ADPCM_BLOCK], int ncache, int16_t *dec, float hz)
+void live_start(struct live *l, int16_t *jb, float hz)
 {
 	struct live_in *in = &l->in;
 	float g = (float)atomic_load(&in->gain) * (1.0f / 65536.0f);
 
 	memset((uint8_t *)l + sizeof(l->in), 0, sizeof(*l) - sizeof(l->in));
-	l->ring = cache;
-	l->nring = ncache - LIVE_JB_BLKS;
-	l->dec = dec;
-	l->dec_f0 = -1;
+	l->jb = jb;
+	l->E = atomic_load(&in->wr); /* empty: the USB side writes nothing yet */
 	l->inc = (uint64_t)1 << 32;
 	l->st = LIVE_WAIT;
 	l->hz = hz;
 	l->fl = LIVE_TARGET;
 	l->g0 = l->g1 = g;
-	atomic_store(&in->rd, atomic_load(&in->wr)); /* empty: the USB side writes nothing yet */
-	atomic_store_explicit(&in->jb, (int16_t *)cache[l->nring], memory_order_release);
+	l->ov = atomic_load(&in->over);
+	atomic_store(&in->rd, (unsigned)l->E);
+	atomic_store_explicit(&in->jb, jb, memory_order_release);
 }
 
 void live_stop(struct live *l)
@@ -104,48 +103,16 @@ bool live_silent(const struct live *l)
 	return l->uf <= 0.0f;
 }
 
-/* Stream frame f into x: from the decoded block, else the ring (up to the write point). */
-static bool fetch(struct live *l, int64_t f, float *x)
+/* Stream frame f into x: written, and not yet handed back to the USB side (rd <= f). */
+static bool fetch(const struct live *l, int64_t f, float *x)
 {
-	if (f >= l->E || f < 0) {
+	if (f >= l->E || f < l->E - (int64_t)LIVE_JB || f < 0) {
 		return false;
 	}
-	int64_t k = f - l->dec_f0;
+	const int16_t *s = l->jb + 2 * ((uint32_t)f & (LIVE_JB - 1u));
 
-	if (l->dec_f0 < 0 || k < 0 || k >= ADPCM_FRAMES) {
-		int64_t f0, cur0 = l->E - l->enc.k; /* the block being written starts here */
-		int slot, back;
-
-		if (l->dec_f0 >= 0 && k >= ADPCM_FRAMES && k < 2 * ADPCM_FRAMES) {
-			f0 = l->dec_f0 + ADPCM_FRAMES; /* the next block: the common case */
-			slot = l->dec_slot + 1 == l->nring ? 0 : l->dec_slot + 1;
-			back = f0 < cur0 ? (int)((cur0 - f0) / ADPCM_FRAMES) : 0;
-		} else {
-			back = f < cur0 ? (int)((cur0 - f + ADPCM_FRAMES - 1) / ADPCM_FRAMES) : 0;
-			f0 = cur0 - (int64_t)back * ADPCM_FRAMES;
-			slot = (l->eslot - back % l->nring + l->nring) % l->nring;
-		}
-		if (back >= l->nring) {
-			return false; /* written over */
-		}
-		if (adpcm_dec_start(&l->ds, l->ring[slot], l->dec) != 0) {
-			return false;
-		}
-		l->dec_f0 = f0;
-		l->dec_slot = slot;
-		k = f - f0;
-	}
-	if (k >= l->ds.k) {
-		int64_t avail = l->E - l->dec_f0;
-
-		adpcm_dec_run(&l->ds, l->ring[l->dec_slot], l->dec,
-			      avail < ADPCM_FRAMES ? (int)avail : ADPCM_FRAMES);
-		if (k >= l->ds.k) {
-			return false;
-		}
-	}
-	x[0] = (float)l->dec[2 * k];
-	x[1] = (float)l->dec[2 * k + 1];
+	x[0] = (float)s[0];
+	x[1] = (float)s[1];
 	return true;
 }
 
@@ -162,22 +129,10 @@ void live_claim(struct live *l, uint32_t now)
 		w = atomic_load_explicit(&in->wr, memory_order_acquire);
 		t2 = atomic_load_explicit(&in->t, memory_order_acquire);
 	} while (t != t2);
-	unsigned r = atomic_load_explicit(&in->rd, memory_order_relaxed), n = w - r;
-	const int16_t *jb = (const int16_t *)l->ring[l->nring];
+	unsigned n = w - (unsigned)l->E, ov = atomic_load(&in->over);
 
 	l->quiet = n ? 0 : l->quiet < 255 ? l->quiet + 1 : 255;
-	while (n) { /* everything that came in: into the ring */
-		unsigned k = r & (LIVE_JB - 1u), run = LIVE_JB - k < n ? LIVE_JB - k : n;
-		int took = adpcm_enc_run(&l->enc, l->ring[l->eslot], jb + 2 * k, (int)run);
-
-		r += (unsigned)took;
-		n -= (unsigned)took;
-		l->E += took;
-		if (l->enc.k == 0) {
-			l->eslot = l->eslot + 1 == l->nring ? 0 : l->eslot + 1;
-		}
-	}
-	atomic_store_explicit(&in->rd, r, memory_order_release);
+	l->E += n;
 
 	/* the fill at the claim: the last packet's frames run on since its stamp */
 	int32_t dt = (int32_t)(now - t);
@@ -190,7 +145,10 @@ void live_claim(struct live *l, uint32_t now)
 		if (l->quiet >= LIVE_QUIET) {
 			l->stops++;
 			to_wait(l);
-		} else if (fill > LIVE_MAXLAG || fill < 8.0f) {
+		} else if (fill > LIVE_MAXLAG || fill < 8.0f || ov != l->ov) {
+			/* out of range, or frames dropped (the buffer was full: the audio side fell
+			 * behind, the reader's frames are old)
+			 */
 			l->resyncs++;
 			to_wait(l);
 		} else {
@@ -203,15 +161,9 @@ void live_claim(struct live *l, uint32_t now)
 		}
 	} else if (l->uf <= 0.0f && l->quiet == 0 && l->E - l->E0 >= LIVE_TARGET) {
 		/* refilled: LIVE_TARGET behind the input, a 2 ms fade in */
-		float h[4][2];
 		int64_t p = l->E - LIVE_TARGET;
-		bool ok = true;
 
-		for (int i = 0; i < 4 && ok; i++) {
-			ok = fetch(l, p + i - 1 < 0 ? 0 : p + i - 1, h[i]);
-		}
-		if (ok) {
-			memcpy(l->h, h, sizeof(h));
+		if (fetch(l, p, l->h[0]) && fetch(l, p + 1, l->h[1])) {
 			l->P = p;
 			l->frac = 0;
 			l->fl = LIVE_TARGET;
@@ -219,15 +171,13 @@ void live_claim(struct live *l, uint32_t now)
 			l->st = LIVE_RUN;
 		}
 	}
-}
+	l->ov = ov;
+	/* the frames before the reader go back to the USB side (waiting: all but the target's) */
+	int64_t keep = l->st == LIVE_RUN || l->uf > 0.0f ? l->P : l->E - LIVE_TARGET - 1;
 
-/* 4-point, 3rd-order Hermite (engine.c's). */
-static inline float hermite(float x0, float x1, float x2, float x3, float t)
-{
-	float c = 0.5f * (x2 - x0), v = x1 - x2, w = c + v;
-	float a = w + v + 0.5f * (x3 - x1), b = w + a;
-
-	return ((a * t - b) * t + c) * t + x1;
+	if (keep > l->E - (int64_t)LIVE_JB && (int32_t)((unsigned)keep - atomic_load(&in->rd)) > 0) {
+		atomic_store_explicit(&in->rd, (unsigned)keep, memory_order_release);
+	}
 }
 
 void live_render(struct live *l, const float *g, float *L, float *R, int n)
@@ -236,6 +186,7 @@ void live_render(struct live *l, const float *g, float *L, float *R, int n)
 		return;
 	}
 	float gs = (l->g1 - l->g0) * (1.0f / BLK_FRAMES);
+	float h0l = l->h[0][0], h0r = l->h[0][1], h1l = l->h[1][0], h1r = l->h[1][1];
 
 	for (int i = 0; i < n; i++) {
 		float gv = l->g0 + gs * (float)(i + 1), a = g[i] * l->uf * gv;
@@ -243,8 +194,8 @@ void live_render(struct live *l, const float *g, float *L, float *R, int n)
 		if (a != 0.0f) {
 			float t = (float)l->frac * (1.0f / 4294967296.0f);
 
-			L[i] += a * hermite(l->h[0][0], l->h[1][0], l->h[2][0], l->h[3][0], t);
-			R[i] += a * hermite(l->h[0][1], l->h[1][1], l->h[2][1], l->h[3][1], t);
+			L[i] += a * (h0l + (h1l - h0l) * t);
+			R[i] += a * (h0r + (h1r - h0r) * t);
 		}
 		l->uf = clampf(l->uf + l->ufd, 0.0f, 1.0f);
 		if (l->st != LIVE_RUN) {
@@ -257,21 +208,21 @@ void live_render(struct live *l, const float *g, float *L, float *R, int n)
 		while (steps--) {
 			float x[2];
 
-			if (!fetch(l, l->P + 3, x)) {
+			if (!fetch(l, l->P + 2, x)) {
 				l->under++;
 				to_wait(l); /* the history holds while it fades */
 				break;
 			}
 			l->P++;
-			l->h[0][0] = l->h[1][0];
-			l->h[0][1] = l->h[1][1];
-			l->h[1][0] = l->h[2][0];
-			l->h[1][1] = l->h[2][1];
-			l->h[2][0] = l->h[3][0];
-			l->h[2][1] = l->h[3][1];
-			l->h[3][0] = x[0];
-			l->h[3][1] = x[1];
+			h0l = h1l;
+			h0r = h1r;
+			h1l = x[0];
+			h1r = x[1];
 		}
 	}
+	l->h[0][0] = h0l;
+	l->h[0][1] = h0r;
+	l->h[1][0] = h1l;
+	l->h[1][1] = h1r;
 	l->g0 += gs * (float)n; /* a segment: the rest of the block ramps on from here */
 }

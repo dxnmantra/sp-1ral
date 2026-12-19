@@ -1583,11 +1583,12 @@ static void render(int16_t *out)
 	rep_block(cyc, sw);
 	sp1ll_diag.peak_cycles = MAX(sp1ll_diag.peak_cycles, cyc);
 	sp1ll_diag.over_budget += cyc > 64000000u / ENG_RATE * ENG_BLOCK;
-	/* the CPU guard: a block over 90 % fades the newest effect (one per 20 ms fade) */
-	static uint32_t guard_at;
+	/* the CPU guard: sustained overload (8 blocks over 90 % on average) fades the newest
+	 * effect, one per 20 ms fade (eng_guard_step); a single slow block is not one
+	 */
+	static struct eng_guard guard;
 
-	if (cyc > 64000000u / ENG_RATE * ENG_BLOCK / 10 * 9 && sp1ll_diag.blocks - guard_at > 10) {
-		guard_at = sp1ll_diag.blocks;
+	if (eng_guard_step(&guard, cyc)) {
 		post_in((struct eng_ev){.type = ENG_EV_CPU});
 	}
 #endif

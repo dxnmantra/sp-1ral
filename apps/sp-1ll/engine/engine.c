@@ -693,7 +693,11 @@ static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 	if (k >= v->ds.k) { /* forward: a run ahead; backward needs the block's start anyway */
 		int k0 = v->ds.k;
 
-		adpcm_dec_run(&v->ds, v->blk[v->dsl], v->dec, v->dir > 0 ? k + 1 + DEC_AHEAD : ENG_FPB);
+		/* a lo-fi stored frame plays 2^sh frames: as far ahead in time, not 2^sh x (the
+		 * 4 stems cross their blocks together: one block's decode peak)
+		 */
+		adpcm_dec_run(&v->ds, v->blk[v->dsl], v->dec,
+			      v->dir > 0 ? k + 1 + (DEC_AHEAD >> v->sh) : ENG_FPB);
 		PROF_DEC(v->ds.k - k0);
 	}
 	x[0] = (float)v->dec[2 * k];
@@ -1240,6 +1244,7 @@ static int read_cost(const struct eng *e)
 }
 
 static bool cpu_ok(const struct eng *e);
+static int cpu_shed(struct eng *e, bool live);
 
 static int voice_alloc(struct eng *e, int slot, int j, int k)
 {
@@ -2064,28 +2069,64 @@ static uint32_t tape_time(const struct eng *e, uint8_t k)
 	return (uint32_t)((float)beat_frames(e) * fx_exp2((float)k / 64.0f - 1.0f));
 }
 
-/* Every voice detaches and resamples: admitted like a latch; refused (a nack), nothing moves. */
+/* The brake works on the whole mix, on the master bus (CONTRACTS: the tuning record's
+ * brake_style; README "Brake"): the speed curve tape_v (1 -> 0 held, back to 1 at the release)
+ * drives one of
+ *   tape   the mix slows to a stop: its blocks are rendered at the source rate (voices detach
+ *          from their timelines and run at 1.0x, so a slowing brake renders fewer of them) and
+ *          resampled once, linear between frames (the slowdown masks it); it lands on the
+ *          timelines as before (each voice fades in at its timeline's frame).
+ *   crush  the mix keeps time; its bits and rate fall with the speed, down to nothing.
+ *   wash   the mix keeps time; it washes out into grains of its last 100-300 ms (granular's
+ *          window as echo out's line: 24 kHz mono), their feedback rising, then fades to nothing.
+ *          With granular engaged (its window taken) the wash plays as crush.
+ * Each style is admitted like a latch at its own cost (ENG_CY_BTAPE + style); refused (a nack),
+ * nothing moves.
+ */
+static bool win_busy(const struct eng *e);
+
 static void tape_on(struct eng *e)
 {
-	unsigned det = 0;
+	uint8_t was = e->tape, st = e->brk.st;
 
 	if (!e->playing) {
 		return;
 	}
-	for (int n = 0; n < ENG_VOICES; n++) {
-		if (e->voice[n].tl >= 0 && !e->voice[n].hold && !e->voice[n].det) {
-			e->voice[n].det = true;
-			det |= 1u << n;
+	if (was == TAPE_OFF) {
+		st = e->cfg.brake < ENG_BRAKE_N ? e->cfg.brake : ENG_BRAKE_TAPE;
+		if (st == ENG_BRAKE_WASH && (e->fx[ENG_FX_GRAIN].tgt >= 0 || e->gmove >= 0)) {
+			st = ENG_BRAKE_CRUSH; /* granular holds the window */
 		}
 	}
+	e->tape = TAPE_BRAKE;
+	uint8_t old = e->brk.st;
+
+	e->brk.st = st;
 	if (!cpu_ok(e)) {
-		for (int n = 0; n < ENG_VOICES; n++) {
-			e->voice[n].det = det >> n & 1u ? false : e->voice[n].det;
-		}
+		e->tape = was;
+		e->brk.st = old;
 		nack(e);
 		return;
 	}
-	e->tape = TAPE_BRAKE;
+	if (was == TAPE_OFF) {
+		e->brk.k = ENG_BLOCK; /* tape: the first output frame renders a source block */
+		e->brk.frac = 0;
+		e->brk.fade = false;
+		e->brk.cn = 0;
+		e->brk.lp = 0.0f;
+		e->brk.wr = st == ENG_BRAKE_WASH && e->echo.st == ECHO_OFF;
+		e->brk.w = e->brk.fill = 0;
+		memset(e->brk.ga, 0, sizeof(e->brk.ga));
+		memset(e->brk.gl, 0, sizeof(e->brk.gl));
+		if (e->brk.wr) {
+			e->gclr = FX_GRAIN_WIN; /* writes from here: older samples read 0 */
+		}
+	}
+	for (int n = 0; st == ENG_BRAKE_TAPE && n < ENG_VOICES; n++) {
+		if (e->voice[n].tl >= 0 && !e->voice[n].hold) {
+			e->voice[n].det = true;
+		}
+	}
 	e->tape_t = 0;
 	e->tape_T = tape_time(e, e->tape_k[0]);
 	e->tape_v0 = e->tape_v;
@@ -2099,6 +2140,14 @@ static void tape_off(struct eng *e)
 		e->tape_t = 0;
 		e->tape_T = tape_time(e, e->tape_k[1]);
 		e->tape_v0 = e->tape_v;
+	}
+}
+
+/* granular's window back: cleared a slice a block (no 24 KiB in one block) */
+static void win_free(struct eng *e)
+{
+	if (!win_busy(e)) {
+		e->gclr = 0;
 	}
 }
 
@@ -2127,9 +2176,15 @@ static void tape_land(struct eng *e)
 	}
 	e->tape = TAPE_OFF;
 	e->tape_v = 1.0f;
+	e->brk.fade = e->brk.wr = false;
+	if (e->brk.st == ENG_BRAKE_WASH) {
+		win_free(e); /* unless echo out still holds it */
+	}
 }
 
-/* Per block: the tape speed; voices turn with its sign; a fade-out block before landing. */
+/* Per block: the speed; tape: voices that started meanwhile detach too, the block before the
+ * landing fades out (on the bus).
+ */
 static void tape_step(struct eng *e)
 {
 	if (e->tape == TAPE_OFF) {
@@ -2137,7 +2192,7 @@ static void tape_step(struct eng *e)
 	}
 	float f = clampf((float)e->tape_t / (float)(e->tape_T ? e->tape_T : 1), 0.0f, 1.0f);
 	float c = 1.0f + 2.0f * (float)e->tape_k[2] / 255.0f; /* curve exponent 1 .. 3 */
-	bool land = false, fade = false;
+	bool land = false;
 
 	switch (e->tape) {
 	case TAPE_BRAKE: /* r(t) = r0 (1 - t / T)^c */
@@ -2146,7 +2201,7 @@ static void tape_step(struct eng *e)
 	default: /* TAPE_START */
 		e->tape_v = e->tape_v0 + (1.0f - e->tape_v0) * fx_pow(f, c);
 		land = e->tape_t >= e->tape_T;
-		fade = e->tape_t + ENG_BLOCK >= e->tape_T;
+		e->brk.fade = e->tape_t + ENG_BLOCK >= e->tape_T;
 		break;
 	}
 	e->tape_t += ENG_BLOCK;
@@ -2154,20 +2209,13 @@ static void tape_step(struct eng *e)
 		tape_land(e);
 		return;
 	}
-	for (int n = 0; n < ENG_VOICES; n++) {
+	for (int n = 0; e->brk.st == ENG_BRAKE_TAPE && n < ENG_VOICES; n++) {
 		struct eng_voice *v = &e->voice[n];
 
-		if (v->tl < 0 || !v->det) {
-			continue;
-		}
-		int8_t want = (int8_t)((e->slot[v->slot].rev ? -1 : 1) * (e->tape_v < 0.0f ? -1 : 1));
-
-		if (v->dir != want) {
-			turn(e, v, want);
-		}
-		if (fade && !v->under) {
-			v->ufd = -1.0f / ENG_BLOCK;
-		}
+		v->det |= v->tl >= 0 && !v->hold;
+	}
+	if (e->brk.st == ENG_BRAKE_WASH && e->brk.wr && e->echo.st != ECHO_OFF) {
+		e->brk.wr = false; /* echo out took the line (it reset it): the wash reads it */
 	}
 }
 
@@ -2212,10 +2260,10 @@ static void echo_on(struct eng *e)
 		nack(e);
 		return;
 	}
-	if (st == ECHO_OFF) {
-		memset(e->grain.buf, 0, sizeof(e->grain.buf));
-		e->echo.w = 0;
+	if (st == ECHO_OFF) { /* no 24 KiB memset in one block: samples not written since read 0 */
+		e->echo.w = e->echo.fill = 0;
 		e->echo.lp = 0.0f;
+		e->gclr = FX_GRAIN_WIN;
 	}
 	e->echo.d = echo_delay(e);
 	e->echo.at = e->beat_q ? next_point(e, e->M, false) : e->M;
@@ -2260,7 +2308,9 @@ static void echo_run(struct eng *e, float *L, float *R)
 	}
 	for (int i = 0; i < ENG_BLOCK; i += 2) { /* a stored sample per 2 frames (ENG_BLOCK even) */
 		uint32_t r = (e->echo.w + ECHO_LINE - e->echo.d) % ECHO_LINE;
-		float y0 = (float)line[r] * 2.0f, y1 = (float)line[(r + 1) % ECHO_LINE] * 2.0f;
+		bool old = e->echo.fill >= e->echo.d; /* r and r + 1 written since the start */
+		float y0 = old ? (float)line[r] * 2.0f : 0.0f;
+		float y1 = old ? (float)line[(r + 1) % ECHO_LINE] * 2.0f : 0.0f;
 		float d0 = e->echo.dry.v, x0, x1, ym = 0.5f * (y0 + y1);
 
 		ramp_step(&e->echo.dry);
@@ -2278,6 +2328,7 @@ static void echo_run(struct eng *e, float *L, float *R)
 
 		line[e->echo.w] = (int16_t)(in > 32767.0f ? 32767 : in < -32768.0f ? -32768 : (int)in);
 		e->echo.w = (uint16_t)((e->echo.w + 1) % ECHO_LINE);
+		e->echo.fill += e->echo.fill < ECHO_LINE;
 		y0 = y0 < 0.0f ? -y0 : y0;
 		pk = y0 > pk ? y0 : pk;
 	}
@@ -2285,7 +2336,7 @@ static void echo_run(struct eng *e, float *L, float *R)
 	e->echo.quiet = pk >= 2.0f ? 0 : e->echo.quiet < 1000 ? (uint16_t)(e->echo.quiet + 1) : 1000;
 	if (e->echo.st == ECHO_TAIL && e->echo.quiet > 2 * e->echo.d / ENG_BLOCK + 2) {
 		e->echo.st = ECHO_OFF;
-		memset(e->grain.buf, 0, sizeof(e->grain.buf)); /* granular's window, empty */
+		win_free(e); /* granular's window, emptied over the next blocks */
 	}
 }
 
@@ -4321,25 +4372,32 @@ enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
 #define FILT_DEF  {128, 0, 0, 128, 0, 133, 0, 0, 255} /* lp / hp, off, Q 0.707, LFO 1 bar */
 #define COLOR_DEF {0, 0, 0, 255, 0, 0, 0, 0, 255}     /* drive 1, no wow, no crush, tone open */
 
-/* U1, 0.16.0, a lo-fi (24 kHz) song, host attached, no audio stream: the render a frame stopped
- * 446-450, 4 stems playing 757 (VOICE 77 each), the brake on them +519 (RESAMPLE = VOICE + 130),
- * chord harm +276 / +315, echo out +67 (ENG_ECHO_CY). OVERHEAD stays: the stopped render's rise
- * from 407 (0.14.0) may be the USB stack's time inside the window (the report's sw= splits it).
+/* U1, 0.16.0 / 0.16.1, a lo-fi (24 kHz) song, host attached, no audio stream: the render a
+ * frame stopped 446-458, 4 stems playing 757-779 while the model said 699: a stopped voice still
+ * renders (~30), so VOICE = (765 - OVERHEAD - reads 48) / 4 = 95 (RESAMPLE, XFADE keep their
+ * offsets: + 130, + 57); chord harm +276 / +315; echo out +67-75 (ENG_ECHO_CY); f1+color 220
+ * and f2+color2 219 (COLOR 135 -> 165); spring with color +383 on the mean (cost line 455):
+ * SPRING 195 -> 260. OVERHEAD stays: the stopped render's rise from 407 (0.14.0) may be the USB
+ * stack's time inside the window (the report's sw= splits it).
+ * 0.16.2 estimates, to re-measure on U1 (cost lines `brake`, `live`): the brake on the master
+ * bus, by style (on top of the mix: tape renders it at most once an output block, and less
+ * as it slows): BTAPE the bus resampler, BCRUSH, BWASH (host model and the M4 listing, with
+ * margin); LIVE a live voice playing the jitter buffer's PCM (linear, no codec): <= a VOICE.
  */
 const uint16_t eng_cycles[ENG_CY_N] = {
-	[ENG_CY_FILTER] = 55, [ENG_CY_SCOOP] = 55, [ENG_CY_MIDS] = 60, [ENG_CY_COLOR] = 135,
-	[ENG_CY_SPRING] = 195, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 390,
+	[ENG_CY_FILTER] = 55, [ENG_CY_SCOOP] = 55, [ENG_CY_MIDS] = 60, [ENG_CY_COLOR] = 165,
+	[ENG_CY_SPRING] = 260, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 390,
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
-	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 78, [ENG_CY_RESAMPLE] = 208,
-	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
+	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 95, [ENG_CY_RESAMPLE] = 225,
+	[ENG_CY_XFADE] = 152, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
 	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
 	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 300, [ENG_CY_SARP] = 78, [ENG_CY_LANE] = 2,
 	[ENG_CY_LBIND] = 1, [ENG_CY_FOLLOW] = 3, [ENG_CY_GSPR] = 20,
 	/* live input: the stock udc_nrf's ISO OUT path (~4 thread wake-ups a 1 ms packet, ~18 % of
-	 * the CPU measured by Ryan Gilmore for ISO IN; OUT unmeasured), and a live voice's encode
-	 * (the greedy encoder, as ENG_MREC_CY) + jitter-buffer copy on top of its RESAMPLE
+	 * the CPU measured by Ryan Gilmore for ISO IN; OUT unmeasured): USB, checked at the cue
 	 */
-	[ENG_CY_USB] = 240, [ENG_CY_LIVE] = 75,
+	[ENG_CY_USB] = 240, [ENG_CY_LIVE] = 80,
+	[ENG_CY_BTAPE] = 60, [ENG_CY_BCRUSH] = 50, [ENG_CY_BWASH] = 130,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -4461,7 +4519,8 @@ int eng_fx_cycles(const struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		c += e->slot[n].sc ? e->cfg.cost[e->slot[n].sc] : 0;
 	}
-	return c + chord_cost(e) + lane_cost(e) + (e->echo.st != ECHO_OFF ? ENG_ECHO_CY : 0);
+	return c + chord_cost(e) + lane_cost(e) + (e->echo.st != ECHO_OFF ? ENG_ECHO_CY : 0) +
+	       (e->tape != TAPE_OFF ? e->cfg.cost[ENG_CY_BTAPE + e->brk.st] : 0);
 }
 
 /* Voice n's cycles by state (the cost table). A cut slot's voices skip rendering once silent
@@ -4480,7 +4539,7 @@ static int voice_cost(const struct eng *e, int n)
 		return cy[ENG_CY_CUT]; /* (a stem chord's source renders: its tap is before the cut) */
 	}
 	uint64_t inc = s->half ? e->tl[v->tl].inc_q >> 1 : e->tl[v->tl].inc_q;
-	int c = inc == (uint64_t)1 << 32 && !v->det ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE];
+	int c = inc == (uint64_t)1 << 32 ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE]; /* a braking voice too */
 
 	return s->vb >= 0 && !e->voice[s->vb].hold ? c + cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE] : c;
 }
@@ -4490,12 +4549,30 @@ int eng_fx_budget(const struct eng *e)
 	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD] - read_cost(e) -
 		(e->jam.ar ? ENG_MREC_CY : 0) -
 		(e->lv.armed && (e->lv.cued || e->lv.vn >= 0) ? e->cfg.cost[ENG_CY_USB] : 0) -
-		(e->lv.vn >= 0 ? e->cfg.cost[ENG_CY_RESAMPLE] + e->cfg.cost[ENG_CY_LIVE] : 0);
+		(e->lv.vn >= 0 ? e->cfg.cost[ENG_CY_LIVE] : 0);
 
 	for (int n = 0; n < ENG_VOICES; n++) {
 		c -= voice_cost(e, n);
 	}
 	return c;
+}
+
+bool eng_guard_step(struct eng_guard *g, uint32_t cyc)
+{
+	const uint32_t lim = (uint32_t)ENG_CPU_FRAME * ENG_BLOCK / 10 * 9 * ENG_GUARD_N;
+	uint32_t *w = &g->win[g->n++ % ENG_GUARD_N];
+
+	g->sum += cyc - *w;
+	*w = cyc;
+	if (g->quiet) {
+		g->quiet--;
+		return false;
+	}
+	if (g->n >= ENG_GUARD_N && g->sum > lim) {
+		g->quiet = 10;
+		return true;
+	}
+	return false;
 }
 
 /* The CPU cap holds (after a tentative change). */
@@ -4561,17 +4638,28 @@ bool eng_live_take(struct eng *e, int n)
 		for (int i = 0; i < ENG_VOICES - 2 && vn < 0; i++) { /* never 7-8 (the master record's) */
 			vn = e->voice[i].tl < 0 ? i : -1;
 		}
-		L->vn = (int8_t)vn;
-		/* the slot's stored voice goes in 5 ms: not counted against the take */
-		if (vn < 0 || eng_fx_cycles(e) > eng_fx_budget(e) + (s->va >= 0 ? voice_cost(e, s->va) : 0)) {
-			L->vn = -1;
+		if (vn < 0) {
 			e->refusals++;
 			nack(e);
 			return false;
 		}
+		L->vn = (int8_t)vn;
+		/* the take replaces the slot's stem (it goes in 5 ms: not counted) at no more than a
+		 * stem's cost; over the budget all the same (the mix was), the guard's order sheds
+		 */
+		int over = eng_fx_cycles(e) - eng_fx_budget(e) - (s->va >= 0 ? voice_cost(e, s->va) : 0);
+
+		while (over > 0) {
+			int c = cpu_shed(e, false);
+
+			if (!c) {
+				break;
+			}
+			over -= c;
+		}
 		struct eng_voice *v = &e->voice[vn];
 
-		live_start(&L->l, v->blk, v->ncache, v->dec, e->cfg.live_hz);
+		live_start(&L->l, (int16_t *)v->blk[v->ncache - LIVE_JB_BLKS], e->cfg.live_hz);
 		L->slot = (int8_t)n;
 	} else {
 		live_fade(&L->l); /* a move: out here, in there */
@@ -4653,8 +4741,8 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	const uint8_t *kb = fx_def[id];
 	float k[ENG_KNOBS];
 
-	if (x->guard || (id == ENG_FX_GRAIN && e->echo.st != ECHO_OFF)) {
-		return false; /* the CPU guard's: out until bypassed; echo out holds granular's window */
+	if (x->guard || (id == ENG_FX_GRAIN && win_busy(e))) {
+		return false; /* the CPU guard's: out until bypassed; echo out / the wash hold its window */
 	}
 	if (tgt < ENG_SLOTS && node < 0 && inst_type(id) != NT_EMPTY) {
 		for (int i = 0; i < 4 && node < 0; i++) {
@@ -4985,13 +5073,14 @@ static void chance(struct eng *e)
 
 static int mt_inst(const struct eng *e, int n, const struct eng_mt *m, int *tgt);
 
-/* The CPU guard: the newest effect fades out (an outcome event). Nothing latches it again
- * while it fades, and a macro that drives it (its node, its send, its beat repeat) leaves it
+/* The CPU guard (and a live take over the budget: cpu_shed without the live slot, until the
+ * cycles it frees cover the excess): the newest effect fades out (an outcome event). Nothing
+ * latches it again while it fades, and a macro that drives it (its node, its send, its beat repeat) leaves it
  * alone until the macro is back at the bottom: the guard is never undone the next block.
  */
-static void cpu_guard(struct eng *e)
+static int cpu_shed(struct eng *e, bool live)
 {
-	int best = -1;
+	int best = -1, c;
 
 	for (int id = 0; id < ENG_FX_N; id++) {
 		if (e->fx[id].tgt >= 0 && e->fx[id].on && (best < 0 || e->fx[id].seq > e->fx[best].seq)) {
@@ -4999,28 +5088,33 @@ static void cpu_guard(struct eng *e)
 		}
 	}
 	if (e->ch.on && !ch_silent(&e->ch.dsp) && (best < 0 || e->ch.seq > e->fx[best].seq)) {
+		c = chord_cost(e);
 		ch_cancel(&e->ch.dsp, 0, 0); /* the chord is the newest: it releases now */
 		chord_release(e, e->T);
 		e->ch.arp = 0;
 		e->ch.gated = false;
 		e->cpu_fades++;
-		return;
+		return c;
 	}
 	if (best < 0) { /* nothing to fade: the brake lands now, else echo out stops, else live goes */
 		if (e->tape) {
+			c = e->cfg.cost[ENG_CY_BTAPE + e->brk.st];
 			tape_land(e);
 		} else if (e->echo.st != ECHO_OFF) {
+			c = ENG_ECHO_CY;
 			e->echo.st = ECHO_OFF;
 			e->echo.dry = (struct eng_ramp){.v = 1.0f, .tgt = 1.0f};
-			memset(e->grain.buf, 0, sizeof(e->grain.buf)); /* granular's window, empty */
-		} else if (e->lv.vn >= 0 && e->lv.to >= 0) {
+			win_free(e); /* granular's window, emptied over the next blocks */
+		} else if (live && e->lv.vn >= 0 && e->lv.to >= 0) {
+			c = e->cfg.cost[ENG_CY_LIVE];
 			live_release(e);
 		} else {
-			return;
+			return 0;
 		}
 		e->cpu_fades++;
-		return;
+		return c > 0 ? c : 1;
 	}
+	c = fx_cost(e, best, e->fx[best].k);
 	e->fx[best].on = false;
 	e->fx[best].guard = true;
 	e->cpu_fades++;
@@ -5033,6 +5127,12 @@ static void cpu_guard(struct eng *e)
 			s->mno |= id == best ? (uint8_t)(1u << i) : 0u;
 		}
 	}
+	return c > 0 ? c : 1;
+}
+
+static void cpu_guard(struct eng *e)
+{
+	(void)cpu_shed(e, true);
 }
 
 /* A chain load left node v (4: the split) of slot n bypassed: nack + an outcome event. */
@@ -6710,6 +6810,46 @@ static void fol_scan(struct eng *e, int n, int vn, int64_t p0)
 
 static const float live_one[ENG_BLOCK] = {[0 ... ENG_BLOCK - 1] = 1.0f};
 
+/* The running timelines (e->act[0 .. nact), their steps in e->tinc) over [s0, s1). */
+static void tl_adv(struct eng *e, int nact, int s0, int s1)
+{
+	for (int k = 0; k < nact; k++) { /* after the voices, as each sample had it */
+		struct eng_tl *t = &e->tl[e->act[k]];
+		uint64_t inc = e->tinc[e->act[k]];
+
+		int i0 = s0;
+
+		if (e->playing && e->M + s0 < t->run_at) { /* starts later in (or after) the segment */
+			i0 = t->run_at - e->M < s1 ? (int)(t->run_at - e->M) : s1;
+		}
+		for (int i = i0; i < s1; i++) {
+			uint64_t acc = (uint64_t)t->sfrac + inc;
+
+			t->sfrac = (uint32_t)acc;
+			t->S += (int64_t)(acc >> 32);
+			if (e->loop_on && t->lp && t->S >= t->lz) {
+				t->S -= t->lz - t->la;
+			}
+		}
+	}
+}
+
+/* The running timelines over [s0, s1) with no audio: a tape brake renders the mix in its own
+ * time (brk.src), while the clock and the timelines keep real time here.
+ */
+static void tl_run(struct eng *e, int s0, int s1)
+{
+	int nact = 0;
+
+	for (int j = 0; j < ENG_SONGS; j++) {
+		if (e->tl[j].used && e->tl[j].run) {
+			e->tinc[j] = tl_inc(e, &e->tl[j]);
+			e->act[nact++] = (uint8_t)j;
+		}
+	}
+	tl_adv(e, nact, s0, s1);
+}
+
 static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float *mg, bool run)
 {
 	uint64_t vinc[ENG_VOICES];
@@ -6829,27 +6969,8 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		}
 	}
 	TAP(ENG_TAP_CHORD, L, R, s0, s1);
-	if (!run) {
-		return;
-	}
-	for (int k = 0; k < nact; k++) { /* after the voices, as each sample had it */
-		struct eng_tl *t = &e->tl[e->act[k]];
-		uint64_t inc = e->tinc[e->act[k]];
-
-		int i0 = s0;
-
-		if (e->playing && e->M + s0 < t->run_at) { /* starts later in (or after) the segment */
-			i0 = t->run_at - e->M < s1 ? (int)(t->run_at - e->M) : s1;
-		}
-		for (int i = i0; i < s1; i++) {
-			uint64_t acc = (uint64_t)t->sfrac + inc;
-
-			t->sfrac = (uint32_t)acc;
-			t->S += (int64_t)(acc >> 32);
-			if (e->loop_on && t->lp && t->S >= t->lz) {
-				t->S -= t->lz - t->la;
-			}
-		}
+	if (run && !e->brk.src) { /* a brake's source block: the timelines keep real time */
+		tl_adv(e, nact, s0, s1);
 	}
 }
 
@@ -6899,10 +7020,259 @@ static void song_end(struct eng *e)
 	}
 }
 
+/* ---- the brake on the master bus (tape_on) ---- */
+
+static bool win_used(const struct eng *e)
+{
+	return e->echo.st != ECHO_OFF || (e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_WASH);
+}
+
+/* granular's window: echo out's line, the wash's, or still being emptied */
+static bool win_busy(const struct eng *e)
+{
+	return win_used(e) || e->gclr < FX_GRAIN_WIN;
+}
+
+#define WIN_SLICE 512 /* values a block: 1 KiB (the whole window in 24 blocks, 48 ms) */
+
+static void win_clear(struct eng *e)
+{
+	if (e->gclr < FX_GRAIN_WIN && !win_used(e)) {
+		int n = FX_GRAIN_WIN - e->gclr < WIN_SLICE ? FX_GRAIN_WIN - e->gclr : WIN_SLICE;
+
+		memset(&e->grain.buf[e->gclr], 0, sizeof(int16_t) * (size_t)n);
+		e->gclr = (uint16_t)(e->gclr + n);
+	}
+}
+
+/* crush: the output's bits and rate fall with the speed; gone at a stop */
+static void crush_run(struct eng *e, int16_t *out)
+{
+	float a = 1.0f - e->tape_v;
+
+	if (a <= 0.0f) {
+		return;
+	}
+	int sh = (int)(a * 14.0f), hold = 1 + (int)(a * a * 31.0f);
+	int32_t mask = ~((1 << sh) - 1);
+	float g = clampf((1.0f - a) * 4.0f, 0.0f, 1.0f);
+	int16_t *h = e->brk.hold[0];
+
+	for (int i = 0; i < ENG_BLOCK; i++) {
+		if (e->brk.cn == 0) {
+			h[0] = (int16_t)(out[2 * i] & mask);
+			h[1] = (int16_t)(out[2 * i + 1] & mask);
+		}
+		e->brk.cn = e->brk.cn + 1 >= hold ? 0 : (uint8_t)(e->brk.cn + 1);
+		out[2 * i] = (int16_t)((float)h[0] * g);
+		out[2 * i + 1] = (int16_t)((float)h[1] * g);
+	}
+}
+
+/* wash: grains of the line (24 kHz mono, stored at half scale as echo out's), each a delay of
+ * 100-300 ms and 50-100 ms long (the second an octave up when there is room), triangle
+ * windows; their sum fed back through a one-pole (rising: 0.3 -> 0.9) while the dry goes
+ * (gone at half the ramp) and the input to the line fades; the wet fades in fast and out over
+ * the ramp's last quarter: nothing at a stop. The line is the wash's own (echo out off: it
+ * writes, older samples read 0) or echo out's (it only reads).
+ */
+#define WASH_LEN  1200 /* stored samples: 50 ms .. 2x */
+#define WASH_BACK 2400 /* 100 ms .. 3x */
+
+static void wash_run(struct eng *e, float *L, float *R)
+{
+	int16_t *line = e->grain.buf;
+	bool wr = e->brk.wr;
+	/* echo out's line: it wrote this block's samples already (one a frame pair) */
+	uint16_t head = wr ? e->brk.w : (uint16_t)((e->echo.w + ECHO_LINE - ENG_BLOCK / 2) % ECHO_LINE);
+	uint16_t fill = wr ? e->brk.fill : e->echo.fill > ENG_BLOCK / 2 ? e->echo.fill - ENG_BLOCK / 2 : 0;
+	float a = 1.0f - e->tape_v;
+	float dry = clampf(1.0f - 2.0f * a, 0.0f, 1.0f), fb = 0.3f + 0.6f * a, in = 1.0f - a;
+	float wg = clampf(3.0f * a, 0.0f, 1.0f) * clampf(4.0f * (1.0f - a), 0.0f, 1.0f);
+
+	for (int i = 0; i < ENG_BLOCK; i += 2) {
+		float wet = 0.0f;
+
+		for (int g = 0; g < 2; g++) {
+			if (e->brk.ga[g] >= e->brk.gl[g]) { /* a new grain */
+				uint32_t h = (uint32_t)(e->M + i + 7919 * g) * 0x9E3779B1u;
+
+				h ^= h >> 15;
+				h *= 0x85EBCA77u;
+				h ^= h >> 13;
+				uint16_t len = (uint16_t)(WASH_LEN + h % WASH_LEN);
+				uint32_t back = WASH_BACK + (h >> 12) % (2 * WASH_BACK);
+
+				back = back < fill ? back : fill;
+				e->brk.ga[g] = 0;
+				e->brk.gl[g] = back > 64 ? len : 0;
+				e->brk.gb[g] = (uint16_t)back;
+				e->brk.gi[g] = 2.0f / (float)len;
+				if (!e->brk.gl[g]) {
+					continue; /* nothing written yet */
+				}
+			}
+			uint16_t age = e->brk.ga[g], len = e->brk.gl[g];
+			bool oct = g == 1 && e->brk.gb[g] > len + 2; /* reads toward the head, never past it */
+			uint32_t at = (uint32_t)head + ECHO_LINE - e->brk.gb[g] + (oct ? age : 0u);
+			float t = (float)age * e->brk.gi[g] - 1.0f;
+
+			at = at >= ECHO_LINE ? at - ECHO_LINE : at; /* < 3 lines: no divide */
+			at = at >= ECHO_LINE ? at - ECHO_LINE : at;
+			wet += (1.0f - (t < 0.0f ? -t : t)) * (float)line[at];
+			e->brk.ga[g] = (uint16_t)(age + 1);
+		}
+		e->brk.lp += 0.5f * (wet - e->brk.lp);
+		if (wr) {
+			float x = 0.25f * (L[i] + R[i] + L[i + 1] + R[i + 1]);
+			float v = 0.5f * in * x + 0.5f * fb * e->brk.lp; /* stored at half scale */
+
+			line[head] = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : (int)v);
+			fill += fill < ECHO_LINE;
+		}
+		float o = 2.0f * wg * wet;
+
+		L[i] = L[i] * dry + o;
+		R[i] = R[i] * dry + o;
+		L[i + 1] = L[i + 1] * dry + o;
+		R[i + 1] = R[i + 1] * dry + o;
+		head = head + 1 == ECHO_LINE ? 0 : (uint16_t)(head + 1);
+	}
+	if (wr) {
+		e->brk.w = head;
+		e->brk.fill = fill;
+	}
+}
+
+/* Pending actions fire on their point, sample-exact, in press order: the segments before them
+ * rendered (seg), or with a tape brake's bus only the timelines run (tl_run).
+ */
+static int pend_run(struct eng *e, float *L, float *R, float *mg, bool audio)
+{
+	int s0 = 0;
+
+	while (e->playing) {
+		int bi = -1;
+
+		for (int i = 0; i < e->npend; i++) {
+			if (e->pend[i].at < e->M + ENG_BLOCK && (bi < 0 || e->pend[i].at < e->pend[bi].at)) {
+				bi = i;
+			}
+		}
+		if (bi < 0) {
+			break;
+		}
+		struct eng_pend p = e->pend[bi];
+		int off = (int)(p.at - e->M); /* e->M = this block's first frame */
+
+		off = off < s0 ? s0 : off;
+		memmove(&e->pend[bi], &e->pend[bi + 1], sizeof(p) * (size_t)(e->npend - bi - 1));
+		e->npend--;
+		if (audio) {
+			render_seg(e, s0, off, L, R, mg, true);
+		} else {
+			tl_run(e, s0, off);
+		}
+		s0 = off;
+		act(e, p.act, p.arg, p.anchor, off);
+	}
+	return s0;
+}
+
+/* A block of the mix into out: the output (rt), or a tape brake's source block (its own time:
+ * no pending action, the timelines hold, brk.src).
+ */
+static void mix(struct eng *e, int16_t *out, bool rt)
+{
+	float L[ENG_BLOCK] = {0}, R[ENG_BLOCK] = {0}, mg[ENG_BLOCK];
+
+	for (int n = 0; n < ENG_SLOTS; n++) { /* only the slots rendering apart read sl[] */
+		if (e->fxs >> n & 1u) {
+			memset(e->sl[n], 0, sizeof(e->sl[n]));
+		}
+	}
+	memset(e->sb, 0, sizeof(e->sb));
+	memset(e->key, 0, sizeof(e->key));
+	memset(e->csig, 0, sizeof(e->csig));
+	bool run = e->playing || e->tg.left || e->tg.v > 0.0f;
+	int s0 = rt && run ? pend_run(e, L, R, mg, true) : 0;
+
+	render_seg(e, s0, ENG_BLOCK, L, R, mg, run);
+	chord_mix(e, L, R);
+	fx_post(e, L, R);
+	for (int i = 0; e->fmask & 16u && i < ENG_BLOCK; i++) { /* the master follower's peak */
+		float a = L[i] < 0.0f ? -L[i] : L[i], b = R[i] < 0.0f ? -R[i] : R[i];
+
+		a = a > b ? a : b;
+		e->fol[4].pk = a > e->fol[4].pk ? a : e->fol[4].pk;
+	}
+	echo_run(e, L, R);
+	if (rt && e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_WASH) {
+		wash_run(e, L, R);
+	}
+	for (int i = 0; i < ENG_BLOCK; i++) {
+		float l = L[i] * mg[i] * (1.0f / 32768.0f), r = R[i] * mg[i] * (1.0f / 32768.0f);
+
+		soft_limit(&l);
+		soft_limit(&r);
+#ifdef SP1LL_TAPS
+		eng_tap[ENG_TAP_OUT][0][i] = l;
+		eng_tap[ENG_TAP_OUT][1][i] = r;
+		eng_tap[ENG_TAP_MG][0][i] = eng_tap[ENG_TAP_MG][1][i] = mg[i];
+#endif
+		l *= 32767.0f;
+		r *= 32767.0f;
+		out[2 * i] = (int16_t)(l < 0.0f ? l - 0.5f : l + 0.5f);
+		out[2 * i + 1] = (int16_t)(r < 0.0f ? r - 0.5f : r + 0.5f);
+	}
+	if (rt && e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_CRUSH) {
+		crush_run(e, out);
+	}
+}
+
+/* tape: the output plays the source blocks at tape_v (Q32 steps through brk.hold; a block is
+ * rendered when the position leaves the last one: at most one an output block), linear
+ * between frames; quiet below 1/16 speed (silence at the stop), the block before the landing
+ * fades out. The timelines and pending actions keep real time.
+ */
+static void tape_bus(struct eng *e, int16_t *out)
+{
+	uint64_t inc = (uint64_t)(e->tape_v * 4294967296.0f);
+	float g = clampf(e->tape_v * 16.0f, 0.0f, 1.0f);
+	float dg = e->brk.fade ? g * (1.0f / ENG_BLOCK) : 0.0f;
+	int s0 = pend_run(e, NULL, NULL, NULL, false);
+
+	if (e->playing) {
+		tl_run(e, s0, ENG_BLOCK);
+	}
+	for (int i = 0; i < ENG_BLOCK; i++) {
+		while (e->brk.k >= ENG_BLOCK) {
+			memcpy(e->brk.prev, e->brk.hold[ENG_BLOCK - 1], sizeof(e->brk.prev));
+			e->brk.src = true;
+			mix(e, e->brk.hold[0], false);
+			e->brk.src = false;
+			e->brk.k = (int16_t)(e->brk.k - ENG_BLOCK);
+		}
+		const int16_t *a = e->brk.k ? e->brk.hold[e->brk.k - 1] : e->brk.prev;
+		const int16_t *b = e->brk.hold[e->brk.k];
+		float t = (float)e->brk.frac * (1.0f / 4294967296.0f);
+
+		g -= dg;
+		for (int c = 0; c < 2; c++) {
+			float y = ((float)a[c] + (float)(b[c] - a[c]) * t) * g;
+
+			out[2 * i + c] = (int16_t)(y < 0.0f ? y - 0.5f : y + 0.5f);
+		}
+		uint64_t acc = (uint64_t)e->brk.frac + inc;
+
+		e->brk.frac = (uint32_t)acc;
+		e->brk.k = (int16_t)(e->brk.k + (int)(acc >> 32));
+	}
+}
+
 void eng_render(struct eng *e, int16_t *out)
 {
 	struct eng_ev ev;
-	float L[ENG_BLOCK] = {0}, R[ENG_BLOCK] = {0}, mg[ENG_BLOCK];
 
 	jam_pre(e); /* a record start sees the state this block begins with; a replay's events */
 	while (q_get(&e->qin, &ev)) {
@@ -6921,69 +7291,18 @@ void eng_render(struct eng *e, int16_t *out)
 	live_step(e);
 	br_step(e);
 	fx_control(e);
-	for (int n = 0; n < ENG_SLOTS; n++) { /* only the slots rendering apart read sl[] */
-		if (e->fxs >> n & 1u) {
-			memset(e->sl[n], 0, sizeof(e->sl[n]));
-		}
+	win_clear(e);
+	if (e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_TAPE) {
+		tape_bus(e, out);
+	} else {
+		mix(e, out, true);
+		memcpy(e->brk.hold[ENG_BLOCK - 1], &out[2 * (ENG_BLOCK - 1)], sizeof(e->brk.prev));
 	}
-	memset(e->sb, 0, sizeof(e->sb));
-	memset(e->key, 0, sizeof(e->key));
-	memset(e->csig, 0, sizeof(e->csig));
-	bool run = e->playing || e->tg.left || e->tg.v > 0.0f;
-	int s0 = 0;
-
-	/* pending actions fire on their point, sample-exact, in press order */
-	while (run && e->playing) {
-		int bi = -1;
-
-		for (int i = 0; i < e->npend; i++) {
-			if (e->pend[i].at < e->M + ENG_BLOCK && (bi < 0 || e->pend[i].at < e->pend[bi].at)) {
-				bi = i;
-			}
-		}
-		if (bi < 0) {
-			break;
-		}
-		struct eng_pend p = e->pend[bi];
-		int off = (int)(p.at - e->M); /* e->M = this block's first frame */
-
-		off = off < s0 ? s0 : off;
-		memmove(&e->pend[bi], &e->pend[bi + 1], sizeof(p) * (size_t)(e->npend - bi - 1));
-		e->npend--;
-		render_seg(e, s0, off, L, R, mg, true);
-		s0 = off;
-		act(e, p.act, p.arg, p.anchor, off);
-	}
-	render_seg(e, s0, ENG_BLOCK, L, R, mg, run);
-	chord_mix(e, L, R);
-	fx_post(e, L, R);
-	for (int i = 0; e->fmask & 16u && i < ENG_BLOCK; i++) { /* the master follower's peak */
-		float a = L[i] < 0.0f ? -L[i] : L[i], b = R[i] < 0.0f ? -R[i] : R[i];
-
-		a = a > b ? a : b;
-		e->fol[4].pk = a > e->fol[4].pk ? a : e->fol[4].pk;
-	}
-	echo_run(e, L, R);
 	if (e->playing) {
 		e->M += ENG_BLOCK;
 	}
 	if (e->nudge_left) {
 		e->nudge_left--;
-	}
-	for (int i = 0; i < ENG_BLOCK; i++) {
-		float l = L[i] * mg[i] * (1.0f / 32768.0f), r = R[i] * mg[i] * (1.0f / 32768.0f);
-
-		soft_limit(&l);
-		soft_limit(&r);
-#ifdef SP1LL_TAPS
-		eng_tap[ENG_TAP_OUT][0][i] = l;
-		eng_tap[ENG_TAP_OUT][1][i] = r;
-		eng_tap[ENG_TAP_MG][0][i] = eng_tap[ENG_TAP_MG][1][i] = mg[i];
-#endif
-		l *= 32767.0f;
-		r *= 32767.0f;
-		out[2 * i] = (int16_t)(l < 0.0f ? l - 0.5f : l + 0.5f);
-		out[2 * i + 1] = (int16_t)(r < 0.0f ? r - 0.5f : r + 0.5f);
 	}
 	if (e->jam.ar == 2 && jam_rec(e)) {
 		mrec_block(e, out); /* the master record: what was heard */
@@ -8224,7 +8543,7 @@ void eng_cfg_default(struct eng_cfg *c)
 			      .late_ms = 30, .pickup_hint = true, .speed_q16 = 65536u,
 			      .capacity = 900, .seed = 0x2545F491u, .glide_ms = 30, .mac_pickup = 20,
 			      .budget_pct = 85, .rd_req_us = 130, .rd_blk_us = 120,
-			      .live_hz = 64e6f};
+			      .live_hz = 64e6f, .brake = ENG_BRAKE_TAPE};
 	memcpy(c->cost, eng_cycles, sizeof(c->cost));
 }
 
@@ -8251,6 +8570,7 @@ static void init_state(struct eng *e)
 	e->hdr_want = -1;
 	e->scn.item = -1;
 	e->lchg = -1.0f;
+	e->gclr = FX_GRAIN_WIN; /* empty */
 	e->tape_v = 1.0f;
 	e->tape_k[0] = 128; /* stop: 2 beats */
 	e->tape_k[1] = 0;   /* start: half a beat */

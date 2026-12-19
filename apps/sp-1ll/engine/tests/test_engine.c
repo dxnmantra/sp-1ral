@@ -1136,6 +1136,7 @@ static void test_brake(void)
 		step();
 	}
 	CHECK(!E.echo.st);
+	run(30); /* the window is emptied a slice a block */
 	int nz = 0;
 
 	for (int i = 0; i < FX_GRAIN_WIN; i++) {
@@ -1148,7 +1149,7 @@ static void test_brake(void)
 	tape_normal("after echo out");
 }
 
-/* Brake / backspin over the budget (every voice resampling does not fit): refused with a
+/* Brake / echo out over the budget (the brake's bus cost does not fit): refused with a
  * nack, nothing detaches; the release changes nothing; the voices stay on their timeline.
  */
 static void test_brake_refused(void)
@@ -1156,7 +1157,7 @@ static void test_brake_refused(void)
 	struct eng_cfg c;
 
 	eng_cfg_default(&c);
-	c.cost[ENG_CY_RESAMPLE] = 400;
+	c.cost[ENG_CY_BTAPE] = 1333;
 	c.rd_req_us = c.rd_blk_us = 0;
 	c.capacity = 1300;
 	setup_cfg(1, &c);
@@ -1181,7 +1182,7 @@ static void test_brake_refused(void)
 		tape_normal(k == ENG_RWD ? "brake refused" : "echo refused");
 	}
 	CHECK(E.underruns == 0 && P.bad == 0);
-	printf("  brake / echo out: admitted (every voice resamples / ENG_ECHO_CY), refused over the budget\n");
+	printf("  brake / echo out: admitted (ENG_CY_BTAPE / ENG_ECHO_CY), refused over the budget\n");
 }
 
 /* Snap: a press 29 ms after a 1/16 point fires at once anchored to it, 31 ms waits; at
@@ -2922,7 +2923,7 @@ static void test_grain_texture(void)
  * only when the DSP, the chain engine or the cost table changes on purpose (then update it
  * here and say why in the commit).
  */
-#define CHAIN_HASH 0x89bef929u
+#define CHAIN_HASH 0xceff1263u /* 0.16.2: color 165, spring 260, voice 95 (U1) */
 
 static uint32_t script_chain(void)
 {
@@ -3579,7 +3580,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0x6199396au /* harm 300 (U1): 6 of the script's brake / echo presses refused */
+#define CHORD_HASH 0xb915032fu /* 0.16.2: the brake on the master bus, the U1 cost table */
 
 static uint32_t script_chords(void)
 {
@@ -4831,38 +4832,148 @@ static void test_lofi(void)
 	make_song(0, 120, 0);
 }
 
-/* U1, 4 lo-fi stems, echo out, then the brake: the render measured 787 + 519 of 1,333 cycles a
- * frame and the device reset. On the measured table the brake does not fit there: refused with
- * a nack, nothing detaches; the echo still runs.
+/* U1 (0.16.0), 4 lo-fi stems, echo out, then the brake: the per-voice brake measured 787 + 519
+ * of 1,333 cycles a frame and the device reset; 0.16.1 refused it. On the master bus every style
+ * fits there on the measured table (all three admitted next to 4 playing stems and echo out),
+ * and each: the model within the budget while it runs; silent at the stop (the last 100
+ * blocks of the hold all zero); no click going in or landing (no step over the music's own
+ * largest, x 1.5 + 600); its state finite; it lands on the timelines.
  */
-static void test_lofi_echo_brake(void)
+static int max_step(int16_t *last)
 {
+	int m = 0;
+
+	for (int i = 0; i < ENG_BLOCK; i++) {
+		for (int c = 0; c < 2; c++) {
+			int d = out[2 * i + c] - last[c];
+
+			d = d < 0 ? -d : d;
+			m = d > m ? d : m;
+			last[c] = out[2 * i + c];
+		}
+	}
+	return m;
+}
+
+static void brake_style(int st, bool echo)
+{
+	static const char *nm[] = {"tape", "crush", "wash"};
+	int16_t last[2] = {0, 0};
+	int mus = 0, edge = 0, room = 1 << 30;
+	bool quiet = true;
+
 	lofi_sh = 1;
 	make_song(0, 120, 0);
 	setup_cap(1);
+	E.cfg.brake = (uint8_t)st;
 	play_from_start();
-	run(1000);
+	for (int b = 0; b < 1000; b++) {
+		step();
+		int m = max_step(last);
+
+		mus = b > 100 && m > mus ? m : mus;
+	}
 	key(ENG_FN, true);
 	step();
-	key(ENG_FWD, true);
-	run(20);
-	key(ENG_FWD, false);
-	step();
-	CHECK(E.echo.st != 0);
+	if (echo) {
+		key(ENG_FWD, true);
+		run(20);
+		key(ENG_FWD, false);
+		step();
+		CHECK(E.echo.st != 0);
+	}
+	(void)max_step(last);
 	uint32_t nk = E.nacks;
 
 	key(ENG_RWD, true);
-	run(50);
-	CHECK(!E.tape && E.nacks == nk + 1);
-	for (int n = 0; n < ENG_VOICES; n++) {
-		CHECK(!E.voice[n].det);
+	for (int b = 0; b < 700; b++) { /* the stop (2 beats: 500 blocks), then held */
+		step();
+		int m = max_step(last);
+
+		edge = b < 4 && m > edge ? m : edge;
+		room = eng_fx_budget(&E) - eng_fx_cycles(&E) < room ? eng_fx_budget(&E) - eng_fx_cycles(&E) : room;
+		for (int i = 0; b >= 600 && i < 2 * ENG_BLOCK; i++) {
+			quiet &= out[i] == 0;
+		}
+		CHECK(isfinite(E.brk.lp) && isfinite(E.tape_v));
 	}
+	CHECK(E.tape && E.brk.st == st && E.nacks == nk && E.tape_v == 0.0f);
+	CHECK(room >= 0 && quiet);
 	key(ENG_RWD, false);
+	for (int b = 0; b < 400 && E.tape; b++) {
+		step();
+		(void)max_step(last); /* the way back: crush steps on purpose */
+	}
+	CHECK(!E.tape);
+	for (int b = 0; b < 4; b++) { /* the landing */
+		step();
+		int m = max_step(last);
+
+		edge = m > edge ? m : edge;
+	}
+	CHECK(edge <= mus * 3 / 2 + 600);
 	key(ENG_FN, false);
 	run(200);
 	CHECK(E.underruns == 0 && P.bad == 0);
+	printf("  brake %s%s, 4 lo-fi stems: admitted, %d cycles/frame to spare at the worst, silent at "
+	       "the stop, steps %d (music %d)\n", nm[st], echo ? " + echo out" : "", room, edge, mus);
 	lofi_sh = 0;
 	make_song(0, 120, 0);
+}
+
+static void test_lofi_echo_brake(void)
+{
+	for (int st = 0; st < ENG_BRAKE_N; st++) {
+		brake_style(st, false);
+		brake_style(st, true);
+	}
+	/* an unknown style (a newer record's) plays tape */
+	lofi_sh = 1;
+	make_song(0, 120, 0);
+	setup_cap(1);
+	E.cfg.brake = 9;
+	play_from_start();
+	run(200);
+	key(ENG_FN, true);
+	step();
+	key(ENG_RWD, true);
+	run(5);
+	CHECK(E.tape && E.brk.st == ENG_BRAKE_TAPE);
+	key(ENG_RWD, false);
+	key(ENG_FN, false);
+	run(400);
+	CHECK(!E.tape);
+	lofi_sh = 0;
+	make_song(0, 120, 0);
+}
+
+/* The app's guard trigger (eng_guard_step, cycles a block): U1's single peaks of 1,300 a frame
+ * and 1,500 in a mean of ~950 (the eMMC, interrupts) fire nothing; a sustained 1,250 fires, then waits 10
+ * blocks before firing again.
+ */
+static void test_guard_trigger(void)
+{
+	struct eng_guard g = {0};
+	int fired = 0;
+
+	for (int b = 0; b < 5000; b++) {
+		uint32_t f = b % 3 == 0 ? 1300 : b % 7 == 0 ? 1500 : 650; /* a peak every 3rd block */
+
+		fired += eng_guard_step(&g, f * ENG_BLOCK);
+	}
+	CHECK(fired == 0);
+	memset(&g, 0, sizeof(g));
+	int first = -1;
+
+	for (int b = 0; b < 100; b++) {
+		if (eng_guard_step(&g, 1250u * ENG_BLOCK)) {
+			fired++;
+			first = first < 0 ? b : first;
+		}
+	}
+	CHECK(first == ENG_GUARD_N - 1 && fired == 1 + (100 - ENG_GUARD_N) / 11);
+	printf("  cpu guard trigger: single peaks of 1,300-1,500 (mean ~950) fire nothing; a sustained "
+	       "1,250 fires after %d blocks, %d times in 100\n", first + 1, fired);
 }
 
 /* The CPU guard with no effect or chord to fade: the brake lands at once, then echo out stops
@@ -5554,10 +5665,11 @@ static void live_cue(int d)
 }
 
 /* Admission (the measured table): an open stream is armed when the mix fits (retried each
- * second); it is received (the USB's 240) only once cued, and the cue is refused over the budget;
- * a live voice next to 3 other playing stems does not fit, the take does once one is cut. The
- * live slot heard through its fader with the transport stopped too; host stop; release
- * by a switch.
+ * second); it is received (the USB's 240) only once cued, and the cue is refused over the budget.
+ * The take replaces the slot's stem at no more than its cost: next to 3 other playing stems it
+ * fits; over the budget all the same (a live voice costed high here, echo out running) it sheds
+ * in the guard's order (echo out stops) instead of refusing. The live slot heard through its
+ * fader with the transport stopped too; host stop; release by a switch.
  */
 static uint32_t live_session(bool chk)
 {
@@ -5599,34 +5711,37 @@ static uint32_t live_session(bool chk)
 		CHECK(E.lv.cued && E.nacks == nk + 2);
 		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) == room - E.cfg.cost[ENG_CY_USB]);
 	}
-	/* take it into slot 2 (its own stem goes): refused next to 3 other playing stems, admitted
-	 * with one of them cut
+	/* echo out runs (Function + fwd), and the live voice is costed so that the take does not
+	 * fit: it sheds echo out (a guard fade) and takes slot 2 (its own stem goes)
 	 */
-	int old = E.slot[1].va;
+	int old = E.slot[1].va, room0 = room - E.cfg.cost[ENG_CY_USB]; /* cued, 4 stems */
+	uint16_t lc = E.cfg.cost[ENG_CY_LIVE];
 
-	nk = E.nacks;
-	mix_tap(ENG_T2);
-	if (chk) {
-		CHECK(E.lv.vn < 0 && E.nacks == nk + 1 && E.slot[1].va == old);
-	}
-	key(ENG_T1, true); /* cut slot 1 (a tap) */
-	lrun(2, true);
-	key(ENG_T1, false);
-	lrun(10, true);
+	key(ENG_FN, true);
+	lstep(true);
+	key(ENG_FWD, true);
+	lrun(5, true);
+	key(ENG_FWD, false);
+	key(ENG_FN, false);
+	lrun(5, true);
 	room = eng_fx_budget(&E) - eng_fx_cycles(&E);
-	if (chk) {
-		CHECK(E.slot[0].cut && !E.slot[1].cut);
-	}
+	E.cfg.cost[ENG_CY_LIVE] = (uint16_t)(room + E.cfg.cost[ENG_CY_VOICE] + 1);
+	nk = E.nacks;
+	uint32_t fades = E.cpu_fades;
+
 	mix_tap(ENG_T2);
 	if (chk) {
+		CHECK(E.echo.st == 0 && E.cpu_fades == fades + 1 && E.nacks == nk);
 		CHECK(E.lv.vn >= 0 && E.lv.slot == 1 && E.lv.drop == old && E.voice[old].tl >= 0);
-		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) <=
-		      room - E.cfg.cost[ENG_CY_RESAMPLE] - E.cfg.cost[ENG_CY_LIVE]);
 	}
+	E.cfg.cost[ENG_CY_LIVE] = lc;
+	room = eng_fx_budget(&E) - eng_fx_cycles(&E); /* the stem still fading: both counted */
 	lrun(20, true);
-	if (chk) {
+	if (chk) { /* next to 3 other playing stems: the stem's VOICE (and its reads) back */
 		CHECK(E.lv.drop < 0 && E.slot[1].va < 0 && E.voice[old].tl < 0);
 		CHECK(E.lv.l.st == LIVE_RUN && E.lv.l.uf == 1.0f && E.underruns == 0);
+		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) >= room + E.cfg.cost[ENG_CY_VOICE]);
+		CHECK(E.cfg.cost[ENG_CY_LIVE] <= E.cfg.cost[ENG_CY_VOICE] && room >= 0);
 	}
 	E.thawn = 0; /* no fader moved under the mix-in's keys (as no_thaw) */
 	faders(0, 1023, 0, 0); /* the live slot alone */
@@ -5639,7 +5754,7 @@ static uint32_t live_session(bool chk)
 
 	fader(1, 1023);
 	lrun(30, true);
-	if (chk) { /* 10000 x 0.5625 / sqrt 2 ~ 3977 (the ADPCM and the resampler a little off) */
+	if (chk) { /* 10000 x 0.5625 / sqrt 2 ~ 3977 (the interpolation a little off) */
 		printf("  live: slot 2 rms %.0f, fader down %.0f, e %.1f ppm\n", on, off, E.lv.l.e * 1e6);
 		CHECK(on > 3600.0 && on < 4300.0 && off < 1.0);
 	}
@@ -5697,7 +5812,7 @@ static uint32_t live_session(bool chk)
 	if (chk) {
 		CHECK(E.lv.vn < 0 && E.lv.slot < 0 && E.slot[1].va >= 0);
 		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) ==
-		      room + E.cfg.cost[ENG_CY_USB] + E.cfg.cost[ENG_CY_VOICE] - E.cfg.cost[ENG_CY_CUT]);
+		      room0 + E.cfg.cost[ENG_CY_USB] + E.cfg.cost[ENG_CY_VOICE] - E.cfg.cost[ENG_CY_CUT]);
 	}
 	lofi_sh = 0;
 	make_song(0, 120, 0);
@@ -5747,6 +5862,7 @@ int main(int argc, char **argv)
 	test_triple_taps();
 	test_lofi();
 	test_lofi_echo_brake();
+	test_guard_trigger();
 	test_guard_tape_echo();
 	test_fx_admission();
 	test_fx_tape();

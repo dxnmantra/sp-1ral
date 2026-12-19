@@ -89,15 +89,15 @@
 	/* CPU: cycles per 48 kHz frame (1,333 at 64 MHz) */                               \
 	X(BUDGET_PCT, "budget_pct", 85, 50, 95, "% of the CPU")                            \
 	X(CY_OVERHEAD, "cy_overhead", 339, 0, 1333, "cycles/frame")                        \
-	X(CY_VOICE, "cy_voice", 78, 0, 1333, "cycles/frame: a voice at 1.0x")             \
-	X(CY_RESAMPLE, "cy_resample", 208, 0, 1333, "cycles/frame: a resampling voice")   \
-	X(CY_XFADE, "cy_xfade", 135, 0, 1333, "cycles/frame: a crossfading voice at 1.0x") \
+	X(CY_VOICE, "cy_voice", 95, 0, 1333, "cycles/frame: a voice at 1.0x")             \
+	X(CY_RESAMPLE, "cy_resample", 225, 0, 1333, "cycles/frame: a resampling voice")   \
+	X(CY_XFADE, "cy_xfade", 152, 0, 1333, "cycles/frame: a crossfading voice at 1.0x") \
 	X(CY_CUT, "cy_cut", 10, 0, 1333, "cycles/frame: a voice cut to silence")          \
 	X(CY_FILTER, "cy_filter", 55, 0, 1333, "cycles/frame")                             \
 	X(CY_SCOOP, "cy_scoop", 55, 0, 1333, "cycles/frame")                               \
 	X(CY_MIDS, "cy_mids", 60, 0, 1333, "cycles/frame")                                 \
-	X(CY_COLOR, "cy_color", 135, 0, 1333, "cycles/frame")                              \
-	X(CY_SPRING, "cy_spring", 195, 0, 1333, "cycles/frame")                            \
+	X(CY_COLOR, "cy_color", 165, 0, 1333, "cycles/frame")                              \
+	X(CY_SPRING, "cy_spring", 260, 0, 1333, "cycles/frame")                            \
 	X(CY_WAH, "cy_wah", 90, 0, 1333, "cycles/frame")                                   \
 	X(CY_DUCK, "cy_duck", 45, 0, 1333, "cycles/frame")                                 \
 	X(CY_BREP, "cy_brep", 390, 0, 1333, "cycles/frame: beat repeat")                   \
@@ -131,7 +131,12 @@
 	X(CY_SARP, "cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio")                     \
 	X(RD_REQ_US, "rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request")                    \
 	X(RD_BLK_US, "rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block")            \
-	X(MAC_PICKUP, "mac_pickup", 20, 2, 200, "of 1023: a Function macro waits for this move")
+	X(MAC_PICKUP, "mac_pickup", 20, 2, 200, "of 1023: a Function macro waits for this move")  \
+	/* the brake (Function + rwd): its sound on the master bus, each style's cost; 0.16.2 */  \
+	X(CY_BTAPE, "cy_brake_tape", 60, 0, 1333, "cycles/frame: brake, tape (the bus resampler)") \
+	X(CY_BCRUSH, "cy_brake_crush", 50, 0, 1333, "cycles/frame: brake, crush")                 \
+	X(CY_BWASH, "cy_brake_wash", 130, 0, 1333, "cycles/frame: brake, wash")                    \
+	X(BRAKE_STYLE, "brake_style", 0, 0, 15, "0 tape, 1 crush, 2 wash (others: tape)")
 
 #define SP1LL_TUNE_ID(id, name, def, lo, hi, units) SP1LL_T_##id,
 enum sp1ll_tune_id { SP1LL_TUNE_FIELDS(SP1LL_TUNE_ID) SP1LL_TUNE_N };

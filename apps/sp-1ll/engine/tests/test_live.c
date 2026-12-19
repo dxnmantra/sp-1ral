@@ -3,8 +3,8 @@
  * every millisecond of its own clock (drifting against the device's), stamped with a device
  * counter; the device claims and renders 96-frame blocks every 2 ms with timing jitter.
  *
- *   exact     packets stamped at the claims, no drift: the output is the greedy ADPCM stream
- *             decoded, LIVE_TARGET frames late, sample for sample (ring encode + partial decode)
+ *   exact     packets stamped at the claims, no drift: the output is the input PCM,
+ *             LIVE_TARGET frames late, sample for sample (no codec in the path)
  *   drift     +-100 / 250 ppm hosts with jitter: the ratio settles within 30 s, its 1 s means
  *             stay within +-5 ppm of their mean for the next 60 s, the fill inside 4 +- 1 ms,
  *             no underrun / resync, no click (sample step bound on a 1 kHz sine)
@@ -32,10 +32,8 @@ static int fails;
 #define TPF   64.0                 /* counter ticks per device frame */
 #define HZ    (48000.0 * TPF)
 #define BLK   96
-#define NRING 24
 
-static uint8_t cache[NRING + LIVE_JB_BLKS][ADPCM_BLOCK];
-static int16_t dec[ADPCM_FRAMES * 2];
+static int16_t jbuf[2 * LIVE_JB];
 static struct live lv;
 
 static uint32_t rng = 1;
@@ -75,7 +73,7 @@ static void simulate(struct run *r, bool exact)
 
 	memset(&lv, 0, sizeof(lv));
 	atomic_store(&lv.in.gain, 65536u);
-	live_start(&lv, cache, NRING + LIVE_JB_BLKS, dec, (float)HZ);
+	live_start(&lv, jbuf, (float)HZ);
 	for (int i = 0; i < BLK; i++) {
 		g[i] = 1.0f;
 	}
@@ -170,17 +168,14 @@ static void simulate(struct run *r, bool exact)
 }
 
 /* Packets stamped at the claims, no drift: the fill sits on the target, the ratio stays 1, so
- * every output frame is a decoded frame: the greedy encoder's stream, LIVE_TARGET late.
+ * every output frame is an input frame, LIVE_TARGET late.
  */
 static void test_exact(void)
 {
 	enum { N = 48000 };
-	static int16_t in[2 * N], ref[2 * N];
-	static uint8_t blk[ADPCM_BLOCK];
+	static int16_t in[2 * N];
 	static float L[BLK], R[BLK], g[BLK];
-	struct adpcm_enc enc = {0};
-	int16_t d[ADPCM_FRAMES * 2];
-	int pos = 0, bad = 0, first = -1;
+	int bad = 0, first = -1;
 
 	for (int i = 0; i < N; i++) {
 		int16_t s = (int16_t)lrint(9000.0 * sin(i * 0.031) + 3000.0 * sin(i * 0.47));
@@ -188,19 +183,9 @@ static void test_exact(void)
 		in[2 * i] = s;
 		in[2 * i + 1] = (int16_t)(s / 3 - 2000);
 	}
-	for (int i = 0; i < N;) { /* the reference: one greedy stream, whole blocks decoded */
-		int n = adpcm_enc_run(&enc, blk, in + 2 * i, N - i);
-
-		i += n;
-		if (enc.k == 0) {
-			adpcm_decode(blk, d);
-			memcpy(ref + 2 * pos, d, sizeof(d));
-			pos += ADPCM_FRAMES;
-		}
-	}
 	memset(&lv, 0, sizeof(lv));
 	atomic_store(&lv.in.gain, 65536u);
-	live_start(&lv, cache, NRING + LIVE_JB_BLKS, dec, (float)HZ);
+	live_start(&lv, jbuf, (float)HZ);
 	for (int i = 0; i < BLK; i++) {
 		g[i] = 1.0f;
 	}
@@ -229,8 +214,8 @@ static void test_exact(void)
 			 * one block
 			 */
 			int k = out - (LIVE_TARGET - BLK);
-			if (k >= 0 && k < pos && ((int16_t)L[i] != ref[2 * k] ||
-						  (int16_t)R[i] != ref[2 * k + 1])) {
+			if (k >= 0 && k < N && ((int16_t)L[i] != in[2 * k] ||
+						(int16_t)R[i] != in[2 * k + 1])) {
 				bad++;
 			}
 		}
@@ -254,7 +239,7 @@ static void test_idle(void)
 		live_put(&lv.in, pcm, 48, 0);
 	}
 	CHECK(atomic_load(&lv.in.idle) == 480 && atomic_load(&lv.in.over) == 0);
-	live_start(&lv, cache, NRING + LIVE_JB_BLKS, dec, (float)HZ);
+	live_start(&lv, jbuf, (float)HZ);
 	live_put(&lv.in, pcm, 48, 0);
 	CHECK(atomic_load(&lv.in.idle) == 480 && atomic_load(&lv.in.over) == 0 &&
 	      atomic_load(&lv.in.wr) == 48);

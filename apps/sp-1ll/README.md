@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.16.1 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.16.2 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -72,6 +72,7 @@ and changes without a rebuild. sp-1ll reads it once at boot.
 - **timing, leds**: the snap late window, the shortest fader glide, the LED map.
 - **macros**: `mac_pickup`, how far a fader must move (of 1023, default 20, well above the
   scan's noise) before its flavor macro wakes under Function.
+- **brake**: each brake style's cost and `brake_style` (0 tape, 1 crush, 2 wash; below).
 
 Edit it on the studio's sp-1ll page ("device tuning": read, edit within the ranges, write,
 reset to defaults, JSON export / import) or with `tools/sprl_tune.py`, both through the
@@ -103,7 +104,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + fader | the slot's flavor macro (absolute) | same |
 | function + play 1 s | | stop |
 | function + vol+ / vol- | cue the next / previous song (Track row: its group of 4, Play row: its place in it; 1.5 s) | same |
-| function + rwd held | | brake to a stop over 2 beats; let go: the tape starts again and rejoins the clock |
+| function + rwd held | | brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock |
 | function + fwd held | | echo out: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out |
 | rwd / fwd tap | | nudge the phase 5 ms back / forward |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
@@ -217,15 +218,18 @@ voice once it is silent costs next to nothing, it is not rendered), the voices' 
 (`rd_req_us` per request, one per 4 blocks (steady voices are read 4 blocks at a time), + `rd_blk_us` per block: 130 + 120 us
 measured on SPIM; four 1.0x stems read ~5.8 % of the CPU) and every engaged effect must stay
 within the budget percent (85 %) of the 1,333 cycles of a frame. A voice start
-(mix-in, swap, take all, the roll), an un-cut, half speed, an effect latch, a brake (every voice resamples while the tape runs) or an echo out that
-would go over is refused with the
-double flash, so there is always room for what plays; a refused brake leaves the voices on
-their timeline at 1.0x. A cut slot keeps its place: its position runs on and it sounds again
+(mix-in, swap, take all, the roll), an un-cut, half speed, an effect latch, a brake (its
+style's `cy_brake_*`) or an echo out that would go over is refused with the double flash, so
+there is always room for what plays; a refused brake leaves the voices on their timeline at
+1.0x. A cut slot keeps its place: its position runs on and it sounds again
 sample-exact. The beat repeat is costed at 390 (its voice re-reads the window at every
 repeat; measured on an emulated Cortex-M4, to be replaced by the device's own number).
 
-The model is a guess until measured; the device checks it: a block that takes over 90 % of
-its 2 ms fades the newest effect out (the CPU guard). What the guard takes stays out: no
+The model is a guess until measured; the device checks it: when the last 8 blocks took over
+90 % of their 2 ms on average, the newest effect fades out (the CPU guard; then not again for
+20 ms). A single slow block (an eMMC read, interrupts: U1 shows peaks of 1,200-1,500 a frame
+in a mean of 800) is not an overload: the I2S queue holds 4 blocks. 0.16.1 acted on single
+blocks over 90 % and faded effects the moment they were engaged. What the guard takes stays out: no
 latch takes it while it fades, and a macro that engaged it (or drives its send or its beat
 repeat) leaves it alone until the macro has been back to its bottom.
 
@@ -280,8 +284,10 @@ second), `open` (not cued: nothing is received), `cued` (received and dropped, c
 fewer blocks and decodes 2 or 4 times fewer frames (host model, 4 stems: decode 131 -> 65 /
 32 cycles a frame; reads ~77 -> ~38 / ~19); its voices are costed as 1.0x voices. The tape
 bed is ~12 cycles a frame on one voice and is not in the model. On U1 (0.16.0, 24 kHz) a lo-fi
-voice measured 77 a frame playing and 207 resampling (the brake): the cost table's `cy_voice`
-and `cy_resample` since 0.16.1. Firmware before 0.14.0 refuses a
+voice measured 77 a frame over a stopped one and 207 resampling; a stopped voice still renders
+(~30), so the model, which costs a voice the same stopped or playing, said 699 where U1
+measured 765 playing: `cy_voice` is 95 since 0.16.2 (`cy_resample` 225, `cy_xfade` 152 keep
+their offsets). Firmware before 0.14.0 refuses a
 lo-fi song (its rate check) rather than play it wrong.
 
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
@@ -437,6 +443,35 @@ track: slots 1-4 (each after its chain), chord, send return, master fx (the mix 
 rest). `send back` writes the edited jam into the pool as a new jam (installer 0.10.0 or
 later), listed as `edited`; the original stays.
 
+**Brake.** Function + rwd held slows the whole mix to a stop over 2 beats (the tape knobs:
+stop time, start time, curve); let go, it comes back over half a beat and lands on the clock
+(each stem fades in at its timeline's frame, as if the song had run on). It works on the
+master bus, after the chains, echo out and the master effects, in one of three sounds (the
+tuning record's `brake_style`; records before 0.16.2 have no such field and play tape):
+
+- `0` tape (default): the mix slows down, its pitch falling with the speed, to silence. Its
+  blocks are rendered at the source rate (the stems run on at 1.0x, detached from the clock,
+  so a slowing brake renders fewer blocks) and resampled once on the bus, linear between
+  frames: at 1/2 speed the interpolation's softness is masked by the slowdown; quiet below
+  1/16 speed.
+- `1` crush: the mix keeps time; its bits (16 -> 2) and its rate (a sample held up to 32
+  frames) fall with the speed, and it fades out over the last quarter: nothing at the stop.
+- `2` wash: the mix keeps time; it washes out into grains of its last 100-300 ms (two
+  triangle grains of 50-100 ms, one an octave up, in granular's window as a 24 kHz mono line)
+  whose feedback rises from 0.3 to 0.9 while the dry goes (gone at half the ramp), then fades
+  out over the last quarter. With echo out running the wash reads echo out's line instead of
+  writing its own. With granular engaged (its window taken) it plays as crush. Values above 2
+  are kept for later styles; this firmware plays them as tape.
+
+Each style is admitted like a latch at its own cost: `cy_brake_tape` 60, `cy_brake_crush` 50,
+`cy_brake_wash` 130 cycles a frame on top of the mix (estimates from the host model and the M4
+listing with margin; re-measure with the `cost brake` line: a 4-stem lo-fi song at mean ~765
+leaves room for all three, echo out included). Bit-depth reduction alone would not cut the
+brake's CPU (the work is per frame, not per bit): crush is a sound, not a saving. 0.16.1's brake
+resampled every voice with 4-point Hermite on the per-voice loop (+130 a voice: +519 on U1 for 4
+lo-fi stems, refused with a nack on the measured table); on the bus it is one linear resampler
+for the whole mix.
+
 **USB audio in.** sp-1ll is a USB sound card (one stereo input, 48 kHz 16-bit) and a USB-MIDI
 device beside its console, same ID as before (2fe3:0004; the console's port name is unchanged).
 Pick `sp-1ll` as the audio output on a phone or computer; the host's stream becomes a live
@@ -446,13 +481,15 @@ voice fading out. The live slot plays through its
 fader, chain and the master; it sounds while the transport is stopped too. A take onto another
 slot moves it; a song taken into its slot releases it.
 The host's volume keys set the input's gain (1 dB steps, mute). A clock loop follows the host's
-48 kHz (a jitter buffer of 4 ms, the stream's own decoder in the slot's voice cache), so
-latency is about 10 ms; when the host stops sending the slot fades out and waits, and comes
+48 kHz (the reader plays the jitter buffer's PCM 4 ms behind the input, linear between
+frames: the ratio stays within 500 ppm of 1; no codec), so latency is about 5 ms; when the host stops sending the slot fades out and waits, and comes
 back on the next packet. The host's packets are received only once `live` is cued or taken (an
 open stream that is not cued costs nothing). Receiving costs about 240 cycles a frame on the USB
-stack, checked at the cue (no room: a nack); the live voice costs a resampling voice plus 75,
-checked at the take, the slot's own stem not counted. With a lo-fi song and the measured costs a
-take next to 3 other playing stems does not fit: cut one first (a Track tap). While a stream is
+stack, checked at the cue (no room: a nack). The take replaces the slot's stem at no more than
+its cost (`ENG_CY_LIVE` 80, an estimate: re-measure with the `cost live` line; a stem is 95), so
+it fits next to 3 other playing stems. If the mix is over the budget all the same, the take
+sheds in the CPU guard's order (the newest effect or chord, then the brake, then echo out)
+instead of refusing; only no free voice for its buffer is a nack. While a stream is
 open the console prints a `usb ...` line a second beside the `cpu` line (CPU report). Jams do not record the live input (a replay
 releases it); MIDI in is received but not yet used.
 

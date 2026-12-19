@@ -24,10 +24,10 @@ export const FIELDS = [
   ["sag_a", 3604, 2000, 4095, "raw counts: ladder divider A"], ["sag_r_fwd", 1216, 0, 3500, "raw counts: fwd load r"],
   ["sag_r_rwd", 403, 0, 3500, "raw counts: rwd load r"],
   ["budget_pct", 85, 50, 95, "% of the CPU"], ["cy_overhead", 339, 0, 1333, "cycles/frame"],
-  ["cy_voice", 78, 0, 1333, "cycles/frame: a voice at 1.0x"], ["cy_resample", 208, 0, 1333, "cycles/frame: a resampling voice"],
-  ["cy_xfade", 135, 0, 1333, "cycles/frame: a crossfading voice at 1.0x"], ["cy_cut", 10, 0, 1333, "cycles/frame: a voice cut to silence"],
+  ["cy_voice", 95, 0, 1333, "cycles/frame: a voice at 1.0x"], ["cy_resample", 225, 0, 1333, "cycles/frame: a resampling voice"],
+  ["cy_xfade", 152, 0, 1333, "cycles/frame: a crossfading voice at 1.0x"], ["cy_cut", 10, 0, 1333, "cycles/frame: a voice cut to silence"],
   ["cy_filter", 55, 0, 1333, "cycles/frame"], ["cy_scoop", 55, 0, 1333, "cycles/frame"], ["cy_mids", 60, 0, 1333, "cycles/frame"],
-  ["cy_color", 135, 0, 1333, "cycles/frame"], ["cy_spring", 195, 0, 1333, "cycles/frame"], ["cy_wah", 90, 0, 1333, "cycles/frame"],
+  ["cy_color", 165, 0, 1333, "cycles/frame"], ["cy_spring", 260, 0, 1333, "cycles/frame"], ["cy_wah", 90, 0, 1333, "cycles/frame"],
   ["cy_duck", 45, 0, 1333, "cycles/frame"], ["cy_brep", 390, 0, 1333, "cycles/frame: beat repeat"], ["cy_send", 8, 0, 1333, "cycles/frame"],
   ["cy_blend", 50, 0, 1333, "cycles/frame"], ["cy_lr2", 100, 0, 1333, "cycles/frame"], ["cy_lr4", 120, 0, 1333, "cycles/frame"],
   ["emmc_bus", 2, 0, 2, "0 bit-bang, 1 SPIM 16 MHz, 2 SPIM 32 MHz"], ["read_seed", 900, 100, 4000, "blocks/s until a rate is measured"],
@@ -42,6 +42,8 @@ export const FIELDS = [
   ["cy_harm", 300, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"], ["cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"],
   ["rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request"], ["rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block"],
   ["mac_pickup", 20, 2, 200, "of 1023: a Function macro waits for this move"],
+  ["cy_brake_tape", 60, 0, 1333, "cycles/frame: brake, tape (the bus resampler)"], ["cy_brake_crush", 50, 0, 1333, "cycles/frame: brake, crush"],
+  ["cy_brake_wash", 130, 0, 1333, "cycles/frame: brake, wash"], ["brake_style", 0, 0, 15, "0 tape, 1 crush, 2 wash (others: tape)"],
 ];
 export const N = FIELDS.length;
 export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
@@ -49,7 +51,7 @@ export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
 export const GROUPS = [["ladders", "track_mv_1", "pair_mv"], ["faders, scan", "fader_full", "sag_r_rwd"],
   ["cpu", "budget_pct", "cy_lr4"], ["emmc", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"],
   ["whammy, granular", "cy_shift", "grain_mono"], ["chords", "cy_pad", "cy_sarp"], ["emmc cpu", "rd_req_us", "rd_blk_us"],
-  ["macros", "mac_pickup", "mac_pickup"]];
+  ["macros", "mac_pickup", "mac_pickup"], ["brake", "cy_brake_tape", "brake_style"]];
 export const OK = 0, CLAMPED = 1, BAD = 2, NONE = 3; // tune.h SP1LL_TUNE_*
 export const STATUS = ["ok", "clamped", "bad", "none"];
 const GAP = 20, PAIR_GAP = 80; // tune.c: mV between levels, pair to keys

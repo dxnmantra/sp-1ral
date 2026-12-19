@@ -39,11 +39,13 @@
  * retriggers / stutters and granular recaptures / freezes. Track n held + rwd freezes slot n's
  * granular (or recaptures it once frozen, at the drop; moving the instance there if needed),
  * + fwd releases it at the drop; slot n's window writer pauses while the slot is cut.
- * ENG_EV_CPU (the app's block timer over 90 %) fades the newest effect out; the macro that
- * engaged it leaves it alone until it is back at the bottom; with no effect or chord to fade it
- * lands the brake at once, else stops echo out, else releases the live slot. The brake is
- * admitted like a latch (every voice resamples), echo out too (ENG_ECHO_CY): over the budget they
- * are refused with a nack.
+ * ENG_EV_CPU (the app's guard: 8 blocks over 90 % on average, eng_guard_step) fades the newest
+ * effect out; the macro that engaged it leaves it alone until it is back at the bottom; with no
+ * effect or chord to fade it lands the brake at once, else stops echo out, else releases the
+ * live slot. The brake works on the master bus in one of three sounds (tape / crush / wash,
+ * eng_cfg.brake; engine.c tape_on) and is admitted like a latch at its style's cost
+ * (ENG_CY_BTAPE + style), echo out too (ENG_ECHO_CY): over the budget they are refused with a
+ * nack.
  *
  * Chords (chord.h has the theory and the sounds): Function + Track n strikes degree n of the
  * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms), snapped, and arms
@@ -134,7 +136,13 @@ enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPR
 	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
 	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_SHIFT, ENG_CY_SHIFT2, ENG_CY_GRAIN, ENG_CY_WARP,
 	      ENG_CY_GSRC, ENG_CY_PAD, ENG_CY_PLUCK, ENG_CY_HARM, ENG_CY_SARP, ENG_CY_LANE,
-	      ENG_CY_LBIND, ENG_CY_FOLLOW, ENG_CY_GSPR, ENG_CY_USB, ENG_CY_LIVE, ENG_CY_N };
+	      ENG_CY_LBIND, ENG_CY_FOLLOW, ENG_CY_GSPR, ENG_CY_USB, ENG_CY_LIVE,
+	      ENG_CY_BTAPE, ENG_CY_BCRUSH, ENG_CY_BWASH, /* the brake, by style (ENG_BRAKE_*) */
+	      ENG_CY_N };
+/* The brake's sound (eng_cfg.brake, the tuning record's brake_style): the whole mix on the
+ * master bus. Values only append; an unknown one plays tape.
+ */
+enum { ENG_BRAKE_TAPE, ENG_BRAKE_CRUSH, ENG_BRAKE_WASH, ENG_BRAKE_N };
 extern const uint16_t eng_cycles[ENG_CY_N];
 #define ENG_CPU_FRAME 1333 /* cycles per 48 kHz frame at 64 MHz */
 
@@ -278,6 +286,7 @@ struct eng_cfg {
 	bool mrec;            /* set setting: a jam records the master audio too (default off) */
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
+	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems), a scene
@@ -573,7 +582,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  3u
+#define ENG_PLAY_VER  4u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END };
 /* jam.mode: who owns what. The app's eMMC thread drains the ring in REC / RECEND (then commits
@@ -627,8 +636,11 @@ struct eng_jam {
  * cues the live entry ("usb 1-2", before song 1): admitted when the stream's CPU (ENG_CY_USB,
  * the stock USB driver's thread wake-ups) fits, else a nack; the app receives packets only while
  * cued or taken (otherwise the driver never wakes for them). A mix-in Track n tap then takes it
- * into slot n: a free voice (1-6) lends its cache (ring + jitter buffer) and costs RESAMPLE +
- * ENG_CY_LIVE (the slot's stored voice not counted), the slot's stored voice fades out (5 ms). Taken again into another slot it moves (a 2 ms dip). Any
+ * into slot n: a free voice (1-6) lends 4 cache blocks (the jitter buffer, played directly:
+ * no codec) and the live voice costs ENG_CY_LIVE (<= a VOICE: it replaces the slot's stem, whose
+ * cost is not counted), the slot's stored voice fades out (5 ms). Over the budget all the same
+ * (the mix already was), the take sheds in the CPU guard's order instead of refusing (no free
+ * voice: a nack). Taken again into another slot it moves (a 2 ms dip). Any
  * switch into the slot (a mix-in, a roll, a scene) releases it (2 ms fade). A live slot sounds
  * whether the transport runs or not: fader, cut, chain and sends as a stored slot. Host stop:
  * the slot fades and waits. Jams do not capture it yet (a replay start releases it).
@@ -690,10 +702,26 @@ struct eng {
 	uint8_t tape;   /* TAPE_* in engine.c: the brake and its start */
 	uint32_t tape_t, tape_T; /* frames into the ramp, ramp length */
 	float tape_v, tape_v0;   /* tape speed (0 .. 1) */
+	struct {                 /* the brake on the master bus (engine.c: brake) */
+		uint8_t st;          /* ENG_BRAKE_* while the tape is not off */
+		bool src;            /* rendering a source block (tape): the timelines hold */
+		bool fade;           /* tape: the block before the landing fades out */
+		bool wr;             /* wash: it writes granular's window (echo out is off) */
+		uint8_t cn;          /* crush: frames the held sample has been held */
+		int16_t k;           /* tape: the source frame in hold (ENG_BLOCK: none yet) */
+		uint32_t frac;       /* tape: the position's fraction */
+		int16_t hold[ENG_BLOCK][2]; /* tape: the last source block; crush: [0] the held one */
+		int16_t prev[2];     /* tape: the frame before hold[0]; else the last output frame */
+		uint16_t w, fill;    /* wash: write index, stored samples written (24 kHz mono) */
+		uint16_t gb[2], ga[2], gl[2]; /* wash: grain delay, age, length (stored samples) */
+		float gi[2];         /* wash: 2 / grain length */
+		float lp;            /* wash: the feedback's low-pass */
+	} brk;
 	struct {                 /* echo out: a dub delay in granular's window (engine.c) */
 		uint8_t st;          /* ECHO_* in engine.c */
 		uint16_t w, d;       /* write index, delay (stored samples, 24 kHz) */
 		uint16_t quiet;      /* tail blocks silent */
+		uint16_t fill;       /* stored samples written since the start (older ones read 0) */
 		int64_t at;          /* master frame of the dry cut / return */
 		float lp;            /* the loop's low-pass */
 		struct eng_ramp dry;
@@ -721,6 +749,7 @@ struct eng {
 	struct fx_grain grain;
 	uint8_t gcap;      /* granular capture source: 0 its input, 1-4 slot, 5 master */
 	int8_t gmove;      /* the freeze gesture moving granular: the slot it goes to, -1 none */
+	uint16_t gclr;     /* granular's window cleared up to here (FX_GRAIN_WIN: empty), a slice a block */
 	bool grecap;       /* ... and its recapture, due once it is there */
 	bool gwr;          /* the granular window is written this block */
 	struct {
@@ -874,6 +903,17 @@ void eng_chain_set(struct eng *e, int n, const uint8_t *rec);
  */
 int eng_fx_cycles(const struct eng *e);
 int eng_fx_budget(const struct eng *e);
+/* The app's CPU guard trigger, once a block with the block's cycles: true = post ENG_EV_CPU.
+ * Sustained overload only: the mean of the last ENG_GUARD_N blocks over 90 % of a block, then
+ * not again for 10 blocks (a fade's time). A single slow block is harmless (the I2S queue
+ * holds 4 blocks); 0.16.1 fired on single peaks (1,200-1,500 a frame on eMMC reads) and faded
+ * effects the owner engaged.
+ */
+#define ENG_GUARD_N 8
+struct eng_guard {
+	uint32_t win[ENG_GUARD_N], sum, n, quiet;
+};
+bool eng_guard_step(struct eng_guard *g, uint32_t cyc);
 /* A mix-in Track n tap with the live entry cued (struct eng_live); false = refused (nack).
  * Call between blocks.
  */

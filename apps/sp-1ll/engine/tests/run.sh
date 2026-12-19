@@ -15,14 +15,14 @@ cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O1 -fsanitize=address,undef
 python3 "$here/gen_vectors.py" --check
 # The engine core: no libm, no fused multiply-add (bit-identical on every target).
 src="$here/../engine.c $here/../chord.c $here/../fx.c $here/../song.c $here/../adpcm.c $here/../live.c"
-# Live input (USB audio in): drift loop, jitter, ring encode + partial decode, host stop.
+# Live input (USB audio in): drift loop, jitter, the jitter buffer read directly, host stop.
 cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -ffp-contract=off \
 	-fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/.." "$here/test_live.c" \
-	"$here/../live.c" "$here/../adpcm.c" -o "$out/live" -lm
+	"$here/../live.c" -o "$out/live" -lm
 "$out/live" > "$out/la.txt"
 cat "$out/la.txt"
 cc -std=c11 -D_DEFAULT_SOURCE -O3 -ffp-contract=off -I"$here/.." "$here/test_live.c" "$here/../live.c" \
-	"$here/../adpcm.c" -o "$out/live3" -lm
+	-o "$out/live3" -lm
 if [ "$("$out/live3" | grep determinism)" != "$(grep determinism "$out/la.txt")" ]; then
 	echo "FAIL: live -O1 and -O3 differ"
 	exit 1

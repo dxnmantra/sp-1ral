@@ -340,9 +340,9 @@ test("h: granular texture: fields in byte 45, built-in presets valid and importa
     eqBytes(C.apply(back[i]), r, p.name);
     assert.equal(c.nodes[0].type, "granular");
     assert.ok(c.nodes[0].on && r[45] === p.chain.texture && r[45] !== 0, p.name);
-    // fits at the start of a lo-fi song with 4 stems (U1's measured voices; at 48 kHz the
-    // granular-heavy two need a stem fewer)
-    assert.ok(C.songCost([r, null, null, null], undefined, { lofi: 1 }).room >= 0, p.name);
+    // fits at the start of a lo-fi song (U1's measured table, 0.16.2): the light two with 4
+    // stems, the granular-heavy two (spread, a 2nd source) with 2
+    assert.ok(C.songCost(i < 2 ? [r, null] : [r, null, null, null], undefined, { lofi: 1 }).room >= 0, p.name);
   });
   const old = JSON.parse(C.exportJson([C.BUILTIN[0]]));
   delete old.presets[0].chain.texture;
@@ -351,13 +351,15 @@ test("h: granular texture: fields in byte 45, built-in presets valid and importa
 });
 test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, bits, tape bed byte", () => {
   const plain = C.songCost([null, null, null, null]);
-  assert.deepEqual(plain, { model: 339 + 4 * 78 + 77, budget: 1133, room: 405 });
-  assert.equal(C.heavyLine(plain), "");
+  assert.deepEqual(plain, { model: 339 + 4 * 95 + 77, budget: 1133, room: 337 });
+  // U1's measured table: beat repeat (390) no longer fits next to 4 plain stems; with 3 it does
+  assert.ok(/, 337 left: beat repeat \(390\)/.test(C.heavyLine(plain)));
+  assert.equal(C.heavyLine(C.songCost([null, null, null])), "");
   const def = C.apply({ name: "d", chain: C.defaultChain() }), on = C.defaultChain();
   on.nodes.forEach((n) => { n.on = true; });
   const heavy = C.songCost([C.apply({ name: "o", chain: on }), def, def, def], undefined, { resample: true });
   assert.ok(heavy.room < 0 && /^heavy song: \d+ of 1133 cycles a frame at the start\. the device will refuse/.test(C.heavyLine(heavy)));
-  assert.ok(C.songCost([null, null, null, null], undefined, { lofi: 1 }).room === 405 + 77 - 38);
+  assert.ok(C.songCost([null, null, null, null], undefined, { lofi: 1 }).room === 337 + 77 - 38);
   const x = new Int16Array(2 * 1010);
   for (let i = 0; i < x.length; i++) x[i] = (i * 2654435761 >>> 16) - 32768;
   const y = G.lofi(x, 1, 8);
@@ -373,10 +375,10 @@ test("h: cost line, summary, single-instance warnings", () => {
   const def = C.apply({ name: "d", chain: C.defaultChain() });
   assert.equal(C.summary(new Uint8Array(48)), "default");
   assert.equal(C.summary(def), "filter > color > granular > space");
-  assert.equal(C.costLine(def), "625 / 405 at 4 voices; does not fit at 8");
+  assert.equal(C.costLine(def), "720 / 337 at 4 voices; does not fit at 8");
   const split = C.defaultChain(); split.split = 2; split.crossover = "lr4"; split.nodes[2] = C.node(); split.nodes[3] = C.node();
   assert.equal(C.summary(C.apply({ name: "s", chain: split })), "filter > color |");
-  assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 135 + 120, room4: 405, room8: 16 });
+  assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 165 + 120, room4: 337, room8: -120 });
   const g = C.defaultChain(); g.nodes[2].on = true;
   const rec = C.apply({ name: "g", chain: g });
   assert.equal(C.conflicts([rec, new Uint8Array(48), rec, new Uint8Array(48)]).length, 1);
@@ -588,8 +590,8 @@ test("f: fields, defaults, pack == sprl_tune.py", () => {
   assert.equal(hexOf(T.pack(T.defaults())), def);
   assert.deepEqual([T.OWNER, T.storeWindow(CAP), T.storeWindow(262144)], [owner, win, 0]);
   assert.equal(win, 7569600);
-  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74, 75, 78, 79, 80, 81, 81]); // every field, in order
-  assert.equal(T.N, 82);
+  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74, 75, 78, 79, 80, 81, 81, 82, 85]); // every field, in order
+  assert.equal(T.N, 86);
 });
 
 test("f: load == sprl_tune.load (ok, clamped, insane, corrupt, short, long, empty)", () => {

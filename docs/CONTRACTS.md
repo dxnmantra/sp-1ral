@@ -890,6 +890,25 @@ nothing else uses. It is an extension: no earlier block, command or field change
 - **Time**: a save takes one block write per 512 data bytes + 1 (`SPRL_EMMC_WRITE_BLOCK_MAX_MS`
   each at worst, §6); `sprl_store_save()` starts no block after the caller's deadline.
 
+### 11.1 sp-1ll's record (the tuning record)
+
+sp-1ll's store data is its tuning record, then its device draws (written by the app itself).
+The record, little-endian: u16 version (1), u16 count, count × u16 fields, u32 crc32 (zlib)
+of everything before it; 4 + 2 × count + 4 bytes. The fields' order, defaults, ranges and
+units are `apps/sp-1ll/engine/tune.h` (`SP1LL_TUNE_FIELDS`), mirrored by `tools/sprl_tune.py`
+and the studio's `tools/web/sp-1ll/tune.mjs`. Fields only append: a shorter record takes the
+defaults for the rest, a longer one's extra fields are ignored; a field outside its range is
+clamped. Appended in sp-1ll 0.16.2 (count 82 → 86):
+
+| Field | Name | Default | Range | Meaning |
+|---|---|---|---|---|
+| 82 | `cy_brake_tape` | 60 | 0-1333 | cycles a frame: the brake, tape |
+| 83 | `cy_brake_crush` | 50 | 0-1333 | cycles a frame: the brake, crush |
+| 84 | `cy_brake_wash` | 130 | 0-1333 | cycles a frame: the brake, wash |
+| 85 | `brake_style` | 0 | 0-15 | the brake's sound: 0 tape, 1 crush, 2 wash; 3-15 kept for later styles (played as tape until then) |
+
+A record written before 0.16.2 (82 fields) reads as `brake_style` 0, tape: the brake it had.
+
 ## 12. sp-1ll song region (`sprl/song.h`)
 
 sp-1ll songs live on the eMMC below the §9 mod area, in what was the stock album area (the

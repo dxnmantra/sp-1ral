@@ -9,7 +9,7 @@ the list can be cued and brought in stem by stem on the bar, tempo-matched to on
 beat clock. Each slot plays its stem's effect chain and has a flavor macro (Function + its
 fader) that plays the effects.
 
-Inspired by [STEM TAPE](https://stemtape.com) and chattock's
+Inspired by Mounir Sakho's [STEM TAPE](https://stemtape.com) and chattock's
 [sp1-tape-looper](https://github.com/chattock/sp1-tape-looper): thank you both.
 
 **Status: never run on hardware.** Checked in host tests, on `native_sim` and in the Renode

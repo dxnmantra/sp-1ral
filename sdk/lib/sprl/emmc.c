@@ -89,6 +89,11 @@
  * the bit-banged clock is inlined. The launcher (no SPIM) keeps crc16_itu_t and the
  * out-of-line clock.
  *
+ * CPU while writing: the TX DMA stays polled (above; nrfx_spim.c works around anomaly 198 by
+ * writing the undocumented 0x40000E00 for the DMA's RAM blocks, this driver relies on the
+ * CRC layer instead). The card's busy after a block reads the clock every 64 bus clocks and
+ * sleeps a tick per poll once it lasts (busy_wait); CMD13 polls sleep 125 us between tries.
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
@@ -439,7 +444,7 @@ static int read_burst(uint32_t lba, uint8_t *buf, uint32_t n)
  * keep polling). Any other state: -EIO. An R1 error flag seen on the way is reported
  * (-EIO) once the card is back in TRAN. Wall-clock bounded by end, WDT fed (command()).
  */
-static int wait_tran(int64_t end)
+static int wait_tran_poll(int64_t end)
 {
 	uint8_t resp[6];
 	int err = 0;
@@ -463,22 +468,51 @@ static int wait_tran(int64_t end)
 		if (k_uptime_get() > end) {
 			return -ETIMEDOUT;
 		}
-		k_busy_wait(125);
+		k_usleep(125); /* the card programs on its own: nothing to clock */
 	}
 }
 
-/* While the card holds DAT0 low (programming), then 8 clocks. */
+static int wait_tran(int64_t end)
+{
+	uint32_t t0 = k_cycle_get_32();
+	int err = wait_tran_poll(end);
+
+	stats.card_wait_cyc += k_cycle_get_32() - t0;
+	return err;
+}
+
+/* While the card holds DAT0 low (programming), then 8 clocks. The clock and the WDT are read
+ * every 64 bus clocks, not every clock; a card still busy after BUSY_SPIN_CLKS clocks is polled
+ * once per tick with the clock stopped (as the read path's start bit hunt), so a long program
+ * costs no CPU. NO SOURCE IN THE REPO that an e-MMC programs on with CLK stopped during busy
+ * (JESD84 from memory); the next poll clocks it again either way, and the deadline holds.
+ */
+#define BUSY_SPIN_CLKS 1024 /* ~0.3 ms of fast clocks before sleeping */
+
 static int busy_wait(int64_t end)
 {
-	while (!(clk() & DAT)) {
+	uint32_t t0 = k_cycle_get_32();
+	int err = 0;
+
+	for (uint32_t n = 1; !(clk() & DAT); n++) {
+		if (n % 64 != 0) {
+			continue;
+		}
 		sprl_wdt_feed();
 		if (k_uptime_get() > end) {
 			stats.timeouts++;
-			return -ETIMEDOUT;
+			err = -ETIMEDOUT;
+			break;
+		}
+		if (n >= BUSY_SPIN_CLKS) {
+			k_usleep(1); /* one tick */
 		}
 	}
-	clks(8);
-	return 0;
+	stats.card_wait_cyc += k_cycle_get_32() - t0;
+	if (!err) {
+		clks(8);
+	}
+	return err;
 }
 
 /* One data block out (after CMD24, or inside a CMD25 burst): Nwr, start bit, data, CRC16,

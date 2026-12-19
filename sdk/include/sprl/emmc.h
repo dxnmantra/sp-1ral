@@ -48,13 +48,15 @@ int sprl_emmc_set_bus(enum sprl_emmc_bus bus);
 
 /* Counters since init (or the last clear): data CRC mismatches and timeouts (each is a
  * retry), failed bursts that were stopped and finished block by block, and tries that fell
- * back to the bit-banged data path.
+ * back to the bit-banged data path. card_wait_cyc: hardware cycles (k_cycle_get_32) spent
+ * waiting for a written card to finish (DAT0 busy and CMD13 polls).
  */
 struct sprl_emmc_stats {
 	uint32_t crc_errors;
 	uint32_t timeouts;
 	uint32_t burst_aborts;
 	uint32_t fallbacks;
+	uint32_t card_wait_cyc;
 };
 void sprl_emmc_stats(struct sprl_emmc_stats *s, bool clear);
 

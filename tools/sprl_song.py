@@ -6,6 +6,8 @@
   sprl_song.py check song.sp1l
   sprl_song.py sim-put song.sp1l --sim-dir DIR      # into the sim's emmc.img + its catalog
   sprl_song.py sim-ls --sim-dir DIR
+  sprl_song.py set set.json -o set.sp1lset           # the studio's set json -> a set record
+  sprl_song.py sim-put-set set.sp1lset --sim-dir DIR
 
 A .sp1l file is a song as it lies on the eMMC: header block, then the stems as IMA-ADPCM
 blocks (505 frames each). Stems are 48 kHz WAV (16/24/32-bit PCM, mono or stereo), in role
@@ -258,26 +260,148 @@ def parse_song_header(h: bytes, blocks: int = None) -> dict:
                 orig_bpm=struct.unpack_from("<I", h, 500)[0] / 65536, uid=zlib.crc32(h[:BLOCK]))
 
 
-# --- set record (sp-1ll engine.h: the lanes part; the rest of the record is to come) --------
+# --- set record (CONTRACTS §12.4; sp-1ll engine.h) ------------------------------------------
 LANE_SRC = {"off": 0, "shape": 1, "follow": 2, "random": 3, "env": 4}
-LANE_BIND = {"none": 0, "vol": 1, "dj": 2, "send": 3, "blend": 4, "macro": 5, "node": 6}
+LANE_BIND = {"none": 0, "vol": 1, "dj": 2, "send": 3, "blend": 4, "macro": 5, "node": 6,
+             "chord": 7}
+SET_MAGIC, SCENE_MAGIC = b"SP1LSET1", b"SP1LSCN1"
+SET_ITEMS, SET_SCENES, SCENES, SET_ITEM_MAX = 1, 9, 16, 256
+ITEM_KINDS = {"none": 0, "song": 1, "scene": 2, "jam": 3}
+GRIDS = ("1/4", "1/8", "1/16", "1/32", "1/4t", "1/8t", "1/16t", "1/32t")
+SF_REV, SF_HALF, SF_KEEP, SF_CHAIN = 1, 2, 4, 8
 
 
 def lane_record(src="shape", rate=2, triplet=False, depth=0, bind="none", slot=0, node=0,
                 param=0, points=(0, 85, 170, 255), morph=255, f=(0, 0, 0)) -> bytes:
-    """16 B: rate 0-7 = 4 bars .. 1/32, depth -8..8 (1/8 steps), slot 4 = all slots."""
+    """16 B: rate 0-7 = 4 bars .. 1/32, depth -8..8 (1/8 steps), slot 4 = all slots (a node
+    binding on 4: that effect on the master, node = its type 1-6); chord: param 0 level, 1 tone."""
     if not -8 <= depth <= 8 or not 0 <= rate <= 7 or not 0 <= slot <= 4:
         raise SongError("lane out of range")
     return bytes([LANE_SRC[src], rate | (8 if triplet else 0), depth & 0xFF, LANE_BIND[bind],
                   slot, node, param, *points, morph, *f, 0])
 
 
-def set_record(lanes=(), threshold=12, floor=0) -> bytes:
-    """One 512-byte block: magic, 4 lane records (missing = off), the transient threshold
-    (0.5 dB steps, 0 = +6 dB) and floor (-dBFS, 0 = 40), crc32 at 508."""
+def shape_record(points=(0, 85, 170, 255), morph=255, rate=2, triplet=False) -> bytes:
+    """A saved shape, 8 B: p1-p4, morph, rate (bit 3 triplet), 0, 0."""
+    return bytes([*points, morph, rate | (8 if triplet else 0), 0, 0])
+
+
+def _tri(v):  # a setting: None = the device's own (0), True / first = 1, False / second = 2
+    return 0 if v is None else 1 if v else 2
+
+
+def settings_bytes(s=None) -> bytes:
+    """Bytes 74-91 of block 0. Every key optional (absent = the device's own value)."""
+    s = s or {}
+    b = bytearray(18)
+    b[0] = _tri(s.get("snap"))
+    b[1] = GRIDS.index(s["grid"]) + 1 if s.get("grid") else 0
+    b[2] = int(s.get("late_ms", 0))
+    b[3] = {None: 0, "chords": 1, "arpeggiator": 2}[s.get("rocker_hold")]
+    b[4] = {None: 0, "song": 1, "track select": 2, "last touched": 3}[s.get("chord_source")]
+    b[5] = _tri(s.get("pickup_hint"))
+    b[6:10] = struct.pack("<I", round(s.get("project_bpm", 0) * 65536))
+    b[10] = {None: 0, "stereo": 1, "mono": 2}[s.get("capture")]
+    b[11] = int(s.get("nudge_ms", 0))
+    b[12] = int(s.get("led_pct", 0))
+    b[13] = {None: 0, "tap": 1, "track": 2}[s.get("live_tempo")]
+    b[14] = _tri(s.get("charge_from_host"))
+    b[15] = _tri(s.get("master_record"))
+    b[16] = (key_byte(s["live_key"]) | 0x40) if s.get("live_key") else 0
+    return bytes(b)
+
+
+def set_item(kind="song", uid=0, start=0, len=0, swap=None, scene=0) -> bytes:
+    """A set-list item, 16 B: kind, arg (song: role swap, 2 bits per slot, 0 = none; scene:
+    its index), 0, 0, u32 uid, u32 start, u32 len (a song's catalog extent)."""
+    arg = scene if kind == "scene" else (sum(ROLES.index(r) << (2 * i) for i, r in enumerate(swap))
+                                         if swap else 0)
+    return struct.pack("<BBHIII", ITEM_KINDS[kind], arg, 0, uid, start, len)
+
+
+def scene_record(slots, bpm=0.0, lead=None, loop=0, lanes=(None,) * 4) -> bytes:
+    """One block. slots: 4 dicts {uid, start, len (a song's extent; len 0 = empty), stem,
+    reverse, half, keep, macro, chain (48 B or None = the stem's own)}; lead slot (None = by
+    majority); loop 0 keep, 1 off, 2+ on (a beat x 2^(loop - 7)); lanes: 4 lane records or None."""
+    b = bytearray(512)
+    b[0:8] = SCENE_MAGIC
+    for n, s in enumerate(slots):
+        fl = (SF_REV if s.get("reverse") else 0) | (SF_HALF if s.get("half") else 0) | \
+            (SF_KEEP if s.get("keep") else 0) | (SF_CHAIN if s.get("chain") else 0)
+        struct.pack_into("<IIIBBBB", b, 8 + 16 * n, s.get("uid", 0), s.get("start", 0),
+                         s.get("len", 0), s.get("stem", n), fl, s.get("macro", 0), 0)
+        if s.get("chain"):
+            b[80 + 48 * n:128 + 48 * n] = s["chain"]
+    struct.pack_into("<IBBBB", b, 72, round(bpm * 65536), 255 if lead is None else lead, loop,
+                     sum(1 << i for i, x in enumerate(lanes) if x), 0)
+    for i, x in enumerate(lanes):
+        if x:
+            b[272 + 16 * i:288 + 16 * i] = x
+    b[508:] = struct.pack("<I", zlib.crc32(bytes(b[:508])))
+    return bytes(b)
+
+
+def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=(),
+               scenes=()) -> bytes:
+    """The set record: block 0 (magic, 4 lane records (missing = off), the transient threshold
+    (0.5 dB steps, 0 = +6 dB) and floor (-dBFS, 0 = 40), settings, counts, 8 shapes, the
+    items' crc32, crc32 at 508), then the set list (items: set_item bytes) from block 1 and
+    the scenes (scene_record bytes) from block 9. No items and no scenes: one block."""
+    if len(items) > SET_ITEM_MAX or len(scenes) > SCENES or len(shapes) > 8:
+        raise SongError("set: at most 256 items, 16 scenes, 8 shapes")
     lanes = list(lanes) + [lane_record("off")] * (4 - len(lanes))
-    b = (b"SP1LSET1" + b"".join(lanes[:4]) + bytes([threshold, floor])).ljust(508, b"\0")
-    return b + struct.pack("<I", zlib.crc32(b))
+    raw = b"".join(items)
+    b = bytearray((SET_MAGIC + b"".join(lanes[:4]) + bytes([threshold, floor])).ljust(508, b"\0"))
+    b[74:92] = settings_bytes(settings)
+    struct.pack_into("<HB", b, 92, len(items), len(scenes))
+    for i, s in enumerate(shapes):
+        b[96 + 8 * i:104 + 8 * i] = s
+    struct.pack_into("<I", b, 160, zlib.crc32(raw))
+    out = bytes(b) + struct.pack("<I", zlib.crc32(bytes(b)))
+    if not items and not scenes:
+        return out
+    blocks = -(-len(raw) // BLOCK) * BLOCK
+    out += raw.ljust(blocks, b"\0")
+    if scenes:
+        out = out.ljust(SET_SCENES * BLOCK, b"\0") + b"".join(scenes)
+    return out
+
+
+def set_from_json(d: dict) -> bytes:
+    """The studio's set json (tools/web/sp-1ll/set.mjs) -> the record, byte for byte."""
+    lane = lambda x: lane_record(**{k: (tuple(v) if isinstance(v, list) else v) for k, v in x.items()})  # noqa: E731
+    scenes = []
+    for sc in d.get("scenes", []):
+        slots = [dict(s, chain=bytes.fromhex(s["chain"]) if s.get("chain") else None)
+                 for s in sc["slots"]]
+        scenes.append(scene_record(slots, sc.get("bpm", 0), sc.get("lead"), sc.get("loop", 0),
+                                   [lane(x) if x else None for x in sc.get("lanes", [None] * 4)]))
+    return set_record([lane(x) for x in d.get("lanes", [])], d.get("threshold", 12),
+                      d.get("floor", 0), d.get("settings"),
+                      [shape_record(tuple(s["points"]), s["morph"], s["rate"], s.get("triplet", False))
+                       for s in d.get("shapes", [])],
+                      [set_item(**i) for i in d.get("items", [])], scenes)
+
+
+def parse_set_record(r: bytes) -> dict:
+    """Counts, project tempo, the items and the scenes' slots (checks: magic, crcs)."""
+    if r[:8] != SET_MAGIC or struct.unpack_from("<I", r, 508)[0] != zlib.crc32(r[:508]):
+        raise SongError("set record: bad magic or crc")
+    n, ns = struct.unpack_from("<HB", r, 92)
+    raw = r[BLOCK:BLOCK + 16 * n]
+    if struct.unpack_from("<I", r, 160)[0] != zlib.crc32(raw):
+        raise SongError("set record: bad items crc")
+    items = [dict(zip(("kind", "arg", "uid", "start", "len"),
+                      struct.unpack_from("<BBxxIII", raw, 16 * i))) for i in range(n)]
+    scenes = []
+    for k in range(ns):
+        s = r[(SET_SCENES + k) * BLOCK:(SET_SCENES + k + 1) * BLOCK]
+        if s[:8] != SCENE_MAGIC or struct.unpack_from("<I", s, 508)[0] != zlib.crc32(s[:508]):
+            raise SongError(f"set record: scene {k + 1} bad")
+        scenes.append([dict(zip(("uid", "start", "len", "stem", "flags", "macro"),
+                                struct.unpack_from("<IIIBBB", s, 8 + 16 * i))) for i in range(4)])
+    return dict(items=items, scenes=scenes, project_bpm=struct.unpack_from("<I", r, 80)[0] / 65536,
+                shapes=[r[96 + 8 * i:104 + 8 * i] for i in range(8)])
 
 
 # --- catalog -------------------------------------------------------------------------------
@@ -596,13 +720,16 @@ def sim_put(sim_dir: str, song: bytes) -> dict:
 
 
 def sim_put_set(sim_dir: str, rec: bytes) -> dict:
-    """Place a set record (one block) in <sim_dir>/emmc.img as the catalog's set entry."""
+    """Place a set record in <sim_dir>/emmc.img as the catalog's set entry (an older set entry
+    goes: one set at a time)."""
     card = ImgCard(sim_dir)
     try:
         active, seq, entries = read_catalog(card.read, SIM_BLOCKS)
-        start = allocate(entries, 1, data_end(SIM_BLOCKS))
+        start = allocate(entries, len(rec) // BLOCK, data_end(SIM_BLOCKS))  # the old set kept
         card.write(start, rec)
-        e = dict(start=start, len=1, uid=zlib.crc32(rec), flags=F_SET, title="set")
+        entries = [x for x in entries if not x["flags"] & F_SET]
+        e = dict(start=start, len=len(rec) // BLOCK, uid=zlib.crc32(rec[:BLOCK]), flags=F_SET,
+                 title="set")
         commit_catalog(card, entries + [e], active, seq)
         return e
     finally:
@@ -643,9 +770,30 @@ def main(argv=None) -> int:
     s.add_argument("--sim-dir", required=True)
     s2 = sub.add_parser("sim-ls", help="list the catalog of a sim dir's emmc.img")
     s2.add_argument("--sim-dir", required=True)
+    s3 = sub.add_parser("set", help="the studio's set json -> a set record (.sp1lset)")
+    s3.add_argument("json")
+    s3.add_argument("-o", "--output", required=True)
+    s4 = sub.add_parser("sim-put-set", help="write a .sp1lset into a sim dir as its set entry")
+    s4.add_argument("set")
+    s4.add_argument("--sim-dir", required=True)
     a = ap.parse_args(argv)
     try:
-        if a.cmd == "pack":
+        if a.cmd == "set":
+            import json
+            with open(a.json) as f:
+                rec = set_from_json(json.load(f))
+            p = parse_set_record(rec)
+            with open(a.output, "wb") as f:
+                f.write(rec)
+            print(f"wrote {a.output}: {len(rec) // BLOCK} blocks, {len(p['items'])} items, "
+                  f"{len(p['scenes'])} scenes")
+        elif a.cmd == "sim-put-set":
+            with open(a.set, "rb") as f:
+                rec = f.read()
+            parse_set_record(rec) if len(rec) > BLOCK else None
+            e = sim_put_set(a.sim_dir, rec)
+            print(f"{a.set} -> {a.sim_dir}/emmc.img block {e['start']} (+{e['len']})")
+        elif a.cmd == "pack":
             if len(a.wav) > 4:
                 raise SongError("at most 4 stems")
             song = pack([read_wav(w) for w in a.wav], title=a.title, artist=a.artist,
@@ -690,7 +838,7 @@ def main(argv=None) -> int:
                     print(f"stem {i + 1}       {st['name']} ({ROLES[st['role']] if st['role'] < 4 else st['role']}) "
                           f"block {st['start']} +{st['len']}")
             print(f"uid          {h['uid']:08x}\nOK")
-    except (SongError, OSError, wave.Error, EOFError, ValueError) as e:
+    except (SongError, OSError, wave.Error, EOFError, ValueError, KeyError, TypeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return 0

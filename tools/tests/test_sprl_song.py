@@ -314,6 +314,83 @@ class Catalog(unittest.TestCase):
         self.assertIsNone(ss.read_catalog(read, CAP + 2048)[0])   # another card's bounds
 
 
+SET_JSON = {
+    "settings": {"snap": False, "grid": "1/8t", "late_ms": 12, "rocker_hold": "arpeggiator",
+                 "chord_source": "last touched", "pickup_hint": True, "project_bpm": 110.5,
+                 "capture": "mono", "live_key": "F#m"},
+    "lanes": [{"src": "shape", "rate": 4, "depth": -3, "bind": "chord", "param": 1,
+               "points": [1, 2, 3, 4], "morph": 9}],
+    "shapes": [{"points": [10 * i, 1, 2, 3], "morph": i, "rate": i % 8, "triplet": i == 3}
+               for i in range(8)],
+    "items": [{"kind": "song", "uid": 0x1234, "start": 16384, "len": 99,
+               "swap": ["vocals", "other", "bass", "drums"]},
+              {"kind": "none"}, {"kind": "scene", "scene": 15}],
+    "scenes": [{"slots": [{"uid": k, "start": 16384, "len": 99, "stem": 3, "reverse": True,
+                           "macro": 7, "chain": "01" + "00" * 47},
+                          {"keep": True}, {}, {"half": True}],
+                "bpm": 128, "lead": 0, "loop": 8,
+                "lanes": [None, {"src": "random", "depth": 2, "bind": "vol", "slot": 4}, None, None]}
+               for k in range(16)],
+}
+
+
+class SetRecord(unittest.TestCase):
+    def test_layout(self):
+        r = ss.set_from_json(SET_JSON)
+        self.assertEqual(len(r), (ss.SET_SCENES + 16) * 512)
+        b0 = r[:512]
+        self.assertEqual(b0[74:80], bytes([2, 6, 12, 2, 3, 1]))
+        self.assertEqual(struct.unpack_from("<I", b0, 80)[0], round(110.5 * 65536))
+        self.assertEqual(b0[84], 2)
+        self.assertEqual(b0[90], 0x40 | 0x80 | 6)
+        self.assertEqual(struct.unpack_from("<HB", b0, 92), (3, 16))
+        self.assertEqual(b0[8:24], bytes([1, 4, 0xFD, 7, 0, 0, 1, 1, 2, 3, 4, 9, 0, 0, 0, 0]))
+        self.assertEqual(b0[96 + 3 * 8:104 + 3 * 8], bytes([30, 1, 2, 3, 3, 3 | 8, 0, 0]))
+        self.assertEqual(r[512:528], struct.pack("<BBHIII", 1, 0x1B, 0, 0x1234, 16384, 99))
+        self.assertEqual(r[544], 2)
+        self.assertEqual(r[545], 15)
+        s = r[(ss.SET_SCENES + 5) * 512:(ss.SET_SCENES + 6) * 512]
+        self.assertEqual(s[:8], b"SP1LSCN1")
+        self.assertEqual(struct.unpack_from("<IIIBBB", s, 8), (5, 16384, 99, 3, 1 | 8, 7))
+        self.assertEqual(s[8 + 16 + 13], 4)              # keep
+        self.assertEqual(s[8 + 48 + 13], 2)              # half
+        self.assertEqual(struct.unpack_from("<IBBB", s, 72), (128 << 16, 0, 8, 2))
+        self.assertEqual(s[80], 1)
+        self.assertEqual(s[272 + 16:272 + 20], bytes([3, 2, 2, 1]))
+        p = ss.parse_set_record(r)
+        self.assertEqual((len(p["items"]), len(p["scenes"]), p["project_bpm"]), (3, 16, 110.5))
+        self.assertEqual(p["scenes"][15][0]["uid"], 15)
+        bad = bytearray(r)
+        bad[520] ^= 1                                    # an item byte: the items crc
+        with self.assertRaises(ss.SongError):
+            ss.parse_set_record(bytes(bad))
+        self.assertEqual(len(ss.set_record()), 512)       # lanes only: one block, as before
+
+    def test_sim_put_set_replaces(self):
+        with tempfile.TemporaryDirectory() as d:
+            ss.sim_put(d, song(title="one"))
+            ss.sim_put_set(d, ss.set_record())
+            e = ss.sim_put_set(d, ss.set_from_json(SET_JSON))
+            card = ss.ImgCard(d)
+            try:
+                _, _, es = ss.read_catalog(card.read, CAP)
+            finally:
+                card.close()
+            sets = [x for x in es if x["flags"] & ss.F_SET]
+            self.assertEqual([(x["start"], x["len"]) for x in sets], [(e["start"], 25)])
+
+    def test_cli_set(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            j, o = os.path.join(d, "set.json"), os.path.join(d, "set.sp1lset")
+            with open(j, "w") as f:
+                json.dump(SET_JSON, f)
+            self.assertEqual(ss.main(["set", j, "-o", o]), 0)
+            with open(o, "rb") as f:
+                self.assertEqual(f.read(), ss.set_from_json(SET_JSON))
+            self.assertEqual(ss.main(["sim-put-set", o, "--sim-dir", d]), 0)
+
+
 class SimImage(unittest.TestCase):
     def test_sim_put_twice_and_list(self):
         with tempfile.TemporaryDirectory() as d:

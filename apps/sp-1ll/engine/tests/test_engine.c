@@ -41,7 +41,8 @@ static int fails, checks;
 #define LBA0   20000 /* the first song's first block on the "card" */
 #define LBA(i) (LBA0 + (i) * SLEN)
 
-static uint8_t img[NSONG * SLEN * 512];
+#define SETB   (LBA0 + NSONG * SLEN) /* a set record's blocks after the songs */
+static uint8_t img[(NSONG * SLEN + ENG_SET_BLOCKS) * 512];
 static int16_t ref[NSONG][4][SBLK * ENG_FPB * 2]; /* decoded stems */
 static struct eng_item items[NSONG];
 static bool sine_mode; /* make_song: stem n a sine at 220 x (n + 1) Hz (the effect sweeps) */
@@ -128,7 +129,7 @@ static void p_read(void *ctx, uint32_t lba, uint32_t n, uint8_t *dst)
 	struct tport *p = ctx;
 
 	p->bad += p->busy || n == 0 || n > ENG_READ_MAX || lba < LBA0 ||
-		  lba + n > LBA0 + NSONG * SLEN;
+		  lba + n > SETB + ENG_SET_BLOCKS;
 	p->busy = true;
 	p->lba = lba;
 	p->n = n;
@@ -4051,6 +4052,379 @@ static void bench(void)
 	       t[0] > t[1] ? 48.0 * (t[2] - t[0]) / (t[0] - t[1]) : 0.0);
 }
 
+/* ---- phase 7: the set record, the set list, scenes ---- */
+
+static struct eng_item sit[24];
+
+static uint32_t song_uid(int i)
+{
+	return eng_crc32(img + (size_t)i * SLEN * 512, 512);
+}
+
+/* Scene k in the set area: per slot song (-1 keep, -2 a song that is gone), stem, flags, macro. */
+static void scene_make(int k, const int *song, const int *stem, const uint8_t *fl,
+		       const uint8_t *mac, uint32_t bpm, uint8_t lead, uint8_t loop, uint8_t lmask,
+		       const uint8_t *lanes, const uint8_t *chains)
+{
+	uint8_t *b = img + 512 * (size_t)(SETB - LBA0 + ENG_SET_SCENES + k);
+
+	memset(b, 0, 512);
+	memcpy(b, "SP1LSCN1", 8);
+	for (int n = 0; n < 4; n++) {
+		uint8_t *p = b + 8 + 16 * n;
+		int s = song[n];
+
+		le32(p, s >= 0 ? song_uid(s) : s == -2 ? 0xDEADBEEFu : 0);
+		le32(p + 4, s >= 0 ? LBA(s) : s == -2 ? LBA(0) : 0);
+		le32(p + 8, s >= 0 || s == -2 ? SLEN : 0);
+		p[12] = (uint8_t)stem[n];
+		p[13] = (uint8_t)(fl ? fl[n] : 0) | (s == -1 ? ENG_SF_KEEP : 0) |
+			(chains && s >= 0 ? ENG_SF_CHAIN : 0);
+		p[14] = mac ? mac[n] : 0;
+	}
+	le32(b + 72, bpm);
+	b[76] = lead;
+	b[77] = loop;
+	b[78] = lmask;
+	if (chains) {
+		memcpy(b + 80, chains, 4 * 48);
+	}
+	if (lanes) {
+		memcpy(b + 272, lanes, 4 * ENG_LANE_REC);
+	}
+	le32(b + 508, eng_crc32(b, 508));
+}
+
+/* The set list: song 0, then scenes 0 .. n - 1. */
+static void scene_list(int n)
+{
+	sit[0] = (struct eng_item){.lba = LBA(0), .blocks = SLEN};
+	for (int k = 0; k < n; k++) {
+		sit[1 + k] = (struct eng_item){.lba = SETB + ENG_SET_SCENES + k, .blocks = 1,
+					       .kind = ENG_IT_SCENE};
+	}
+	eng_set_list(&E, sit, (uint16_t)(1 + n), 0);
+}
+
+/* Function + vol+: the next item; waits until a cued scene and its songs' headers are read. */
+static void cue_scene(void)
+{
+	key(ENG_FN, true);
+	step();
+	key(ENG_VUP, true);
+	run(3);
+	key(ENG_VUP, false);
+	step();
+	key(ENG_FN, false);
+	step();
+	for (int i = 0; i < 500; i++) {
+		bool busy = E.scn.st == 1;
+
+		for (int n = 0; n < 4; n++) {
+			busy |= E.scn.st == 2 && E.scn.s[n].tl == -2;
+		}
+		if (!busy) {
+			break;
+		}
+		step();
+	}
+}
+
+static int slot_song(int n)
+{
+	int v = E.slot[n].va;
+
+	return v < 0 ? -1 : (int)((E.tl[E.voice[v].tl].song.lba - LBA0) / SLEN);
+}
+
+/* Settings, project tempo: the record's values replace the device's; 0 keeps them; the
+ * project tempo is the master, a lead change and a scene's bpm do not move it.
+ */
+static void test_set_settings(void)
+{
+	setup(1, 65536);
+	memset(setrec, 0, sizeof(setrec));
+	eng_lanes_set(&E, set_seal()); /* all 0: the device's own */
+	CHECK(E.cfg.snap_on && E.cfg.snap_grid == ENG_G16 && E.cfg.late_ms == 30 &&
+	      E.cfg.pickup_hint && E.cfg.chord_src == ENG_SRC_SONG &&
+	      E.cfg.rocker_hold == ENG_HOLD_CHORDS && !E.cfg.grain_mono && E.proj == 0 &&
+	      E.bpm == 120u << 16);
+	setrec[74] = 2;
+	setrec[75] = 1 + ENG_G8T;
+	setrec[76] = 12;
+	setrec[77] = 1 + ENG_HOLD_ARP;
+	setrec[78] = 1 + ENG_SRC_TOUCH;
+	setrec[79] = 2;
+	le32(setrec + 80, 110u << 16);
+	setrec[84] = 2;
+	eng_lanes_set(&E, set_seal());
+	CHECK(!E.cfg.snap_on && E.cfg.snap_grid == ENG_G8T && E.cfg.late_ms == 12 &&
+	      !E.cfg.pickup_hint && E.cfg.chord_src == ENG_SRC_TOUCH &&
+	      E.cfg.rocker_hold == ENG_HOLD_ARP && E.cfg.grain_mono && E.proj == 110u << 16);
+	CHECK(E.bpm == 110u << 16); /* the master at once */
+	/* a lead change (song 2 at 100 BPM taken) keeps the project tempo */
+	setrec[74] = 0;
+	eng_lanes_set(&E, set_seal());
+	play_from_start();
+	run(500);
+	cue_next(1);
+	cue_next(1);
+	CHECK(E.cue >= 0 && E.tl[E.cue].song.lba == LBA(2));
+	take_all(ENG_FWD);
+	run(6000);
+	CHECK(E.lead >= 0 && E.tl[E.lead].song.lba == LBA(2) && E.bpm == 110u << 16);
+	/* a scene's bpm under it: ignored */
+	static const int song[4] = {0, 0, 0, 0}, stem[4] = {0, 1, 2, 3};
+
+	scene_make(0, song, stem, NULL, NULL, 90u << 16, 0, 0, 0, NULL, NULL);
+	scene_list(1);
+	cue_scene();
+	take_all(ENG_FWD);
+	run(3000);
+	CHECK(slot_song(0) == 0 && E.tap_bpm == 0 && E.bpm == 110u << 16);
+}
+
+/* 16 scenes + 8 shapes: each recall puts every slot on its scene's song and stem (stopped: at
+ * once; playing: on the next bar), its lane override is the saved shape, its macro position
+ * and reverse / half speed apply; no volume moves.
+ */
+static void test_scenes(void)
+{
+	uint8_t shape[8][8], lanes[4 * ENG_LANE_REC];
+
+	setup(0, 65536);
+	E.capacity = 2000; /* 8 voices, song 2 at 1.2x: no read refusals here */
+	for (int s = 0; s < 8; s++) {
+		for (int i = 0; i < 4; i++) {
+			shape[s][i] = (uint8_t)(31 * s + 50 * i);
+		}
+		shape[s][4] = (uint8_t)(s * 36);
+		shape[s][5] = (uint8_t)(s & 7);
+	}
+	for (int k = 0; k < 16; k++) {
+		int song[4], stem[4];
+		uint8_t fl[4] = {0}, mac[4];
+		const uint8_t *sh = shape[k % 8];
+
+		for (int n = 0; n < 4; n++) {
+			song[n] = (k + n) % 3;
+			stem[n] = (k + 2 * n) % 4;
+			mac[n] = (uint8_t)((k + n) % 5); /* inside the bottom zone: nothing engages */
+		}
+		fl[k % 4] = ENG_SF_HALF;
+		memset(lanes, 0, sizeof(lanes));
+		memcpy(lanes + ENG_LANE_REC * (k % 4),
+		       LANE(ENG_LS_SHAPE, sh[5], 2, ENG_LB_VOL, (uint8_t)(k % 4), 0, 0, sh[0], sh[1],
+			    sh[2], sh[3], sh[4], 0, 0, 0),
+		       ENG_LANE_REC);
+		scene_make(k, song, stem, fl, mac, 0, 255, 0, (uint8_t)(1u << (k % 4)), lanes, NULL);
+	}
+	scene_list(16);
+	faders(1023, 700, 400, 100);
+	run(300);
+	float vol[4];
+
+	for (int n = 0; n < 4; n++) {
+		vol[n] = E.slot[n].vol.tgt;
+	}
+	int ok = 0;
+
+	for (int k = 0; k < 16; k++) {
+		cue_scene();
+		CHECK(E.cue_idx == 1 + k && E.scn.st == 2 && E.scn.item == 1 + k);
+		take_all(ENG_FWD);
+		run(20);
+		bool good = true;
+
+		for (int n = 0; n < 4; n++) {
+			int v = E.slot[n].va;
+
+			good &= slot_song(n) == (k + n) % 3 && E.voice[v].stem == (k + 2 * n) % 4 &&
+				E.slot[n].half == (n == k % 4) && E.slot[n].vol.tgt == vol[n] &&
+				E.slot[n].mac.tgt == (float)((k + n) % 5) * (1.0f / 255.0f);
+		}
+		const uint8_t *r = E.lane[k % 4].rec, *sh = shape[k % 8];
+
+		good &= E.lane[k % 4].on && !memcmp(r + 7, sh, 5) && r[1] == sh[5];
+		ok += good;
+	}
+	CHECK(ok == 16);
+	printf("  scenes: %d of 16 recalled (song, stem, half speed, macro, lane shape; volumes kept)\n", ok);
+	/* playing: the slots roll to the scene one a bar from the next bar */
+	play_from_start();
+	for (int n = 0; n < 4; n++) {
+		vol[n] = E.slot[n].vol.tgt; /* play_from_start's faders */
+	}
+	run(1300); /* inside bar 2 (bar = 96,000 frames at 120 BPM) */
+	E.cue_idx = 0;
+	cue_scene();
+	take_all(ENG_FWD);
+	int fired[5] = {0};
+
+	for (int b = 1; b <= 4; b++) { /* bars 2 .. 5: switches sounding after each bar line */
+		bool early = false;
+
+		while (E.M + ENG_BLOCK <= (b + 1) * 96000) {
+			step();
+			for (int n = 0; n < 4; n++) {
+				early |= E.slot[n].vb >= 0 && !E.voice[E.slot[n].vb].hold &&
+					 E.M < (b + 1) * 96000 && E.M >= b * 96000 + 24000 + ENG_BLOCK;
+			}
+		}
+		step();
+		for (int n = 0; n < 4; n++) {
+			fired[b] += E.slot[n].vb >= 0 && !E.voice[E.slot[n].vb].hold;
+		}
+		CHECK(!early);
+	}
+	run(13000);
+	bool all = true;
+
+	for (int n = 0; n < 4; n++) {
+		all &= slot_song(n) == n % 3 && E.voice[E.slot[n].va].stem == (2 * n) % 4 &&
+		       E.slot[n].vol.tgt == vol[n];
+	}
+	CHECK(fired[1] == 1 && fired[2] == 1 && fired[3] == 1 && fired[4] == 1 && all);
+}
+
+/* A scene with 4 differing sources over the read budget: refused (nack), nothing changes: the
+ * same samples as no take at all.
+ */
+static uint32_t scene_refusal_run(bool refused, uint32_t *nacks)
+{
+	struct eng_cfg c;
+	static const int other[4] = {1, 1, 1, 1}, stem[4] = {0, 1, 2, 3};
+	uint32_t h = 2166136261u;
+
+	eng_cfg_default(&c);
+	c.cost[ENG_CY_OVERHEAD] = ENG_CPU_FRAME * c.budget_pct / 100 - 1060;
+	c.cost[ENG_CY_VOICE] = c.cost[ENG_CY_RESAMPLE] = c.cost[ENG_CY_XFADE] = c.cost[ENG_CY_CUT] = 90;
+	c.rd_req_us = c.rd_blk_us = 0;
+	c.capacity = 700; /* 4 voices fit (380 of 420 blk/s), 8 do not */
+	setup_cfg(0, &c);
+	scene_make(0, other, stem, NULL, NULL, 0, 255, 0, 0, NULL, NULL);
+	scene_list(1);
+	play_from_start();
+	run(600);
+	cue_scene();
+	int pend = E.npend, used = voices_used();
+
+	if (refused) {
+		take_all(ENG_FWD);
+	} else {
+		run(4); /* the same blocks, no take */
+	}
+	CHECK(E.npend == pend && voices_used() == used);
+	for (int b = 0; b < 2500; b++) {
+		step();
+		h = hash_out(h);
+	}
+	*nacks = E.nacks;
+	return h;
+}
+
+static void test_scene_refused(void)
+{
+	uint32_t na, nb, a = scene_refusal_run(true, &na), b = scene_refusal_run(false, &nb);
+
+	CHECK(a == b && na == nb + 1);
+	for (int n = 0; n < 4; n++) {
+		CHECK(slot_song(n) == 0);
+	}
+}
+
+/* Scene state: a chain override loads when the new stem takes the slot, an empty / missing
+ * song cuts its slot, reverse, the master loop, the lead and the scene's bpm (no project tempo).
+ */
+static void test_scene_state(void)
+{
+	static const int song[4] = {1, -2, 1, -1}, stem[4] = {3, 0, 0, 0};
+	static const uint8_t fl[4] = {ENG_SF_REV, 0, 0, 0}, mac[4] = {0, 0, 0, 0};
+	uint8_t chains[4 * 48] = {0};
+
+	setup(0, 65536);
+	rec_make(chains, 2, 1, 0, 0, 1, 0, 0, 255);
+	scene_make(0, song, stem, fl, mac, 126u << 16, 2, 7 + 1, 0, NULL, chains);
+	scene_list(1);
+	play_from_start();
+	run(600);
+	cue_scene();
+	CHECK(E.scn.s[1].tl == -3 && E.scn.s[3].tl == -1 && E.scn.s[0].tl >= 0);
+	take_all(ENG_FWD);
+	run_to(4 * 96000); /* slots 0 and 2 roll on bars 1 and 2, 1-beat crossfades */
+	CHECK(slot_song(0) == 1 && E.voice[E.slot[0].va].stem == 3 && E.slot[0].rev);
+	CHECK(E.slot[1].cut && slot_song(1) == 0 && !E.slot[3].cut && slot_song(3) == 0);
+	CHECK(E.slot[0].ntype[0] == 2 && E.slot[0].ntype[1] == 1); /* the override: color > filter */
+	CHECK(E.slot[2].ntype[0] == 1 && E.slot[2].ntype[1] == 2); /* the stem's own (default) */
+	CHECK(E.loop_on && E.loop_e == 1 && E.tap_bpm == 126u << 16 && E.lead >= 0 &&
+	      E.tl[E.lead].song.lba == LBA(1));
+	CHECK(E.scn.pend == 0);
+}
+
+/* A role-swap item: slot n takes the role the item names. */
+static void test_role_swap(void)
+{
+	setup(0, 65536);
+	sit[0] = (struct eng_item){.lba = LBA(0), .blocks = SLEN};
+	sit[1] = (struct eng_item){.kind = ENG_IT_NONE}; /* a separator: stepped over */
+	sit[2] = (struct eng_item){.lba = LBA(2), .blocks = SLEN, .swap = 0x1B}; /* 3 2 1 0 */
+	eng_set_list(&E, sit, 3, 0);
+	E.capacity = 2000; /* song 2 at 1.2x next to song 0 */
+	faders(1023, 1023, 1023, 1023);
+	run(300);
+	cue_next(1);
+	CHECK(E.cue_idx == 2 && E.cue >= 0);
+	take_all(ENG_FWD);
+	run(50);
+	for (int n = 0; n < 4; n++) {
+		CHECK(slot_song(n) == 2 && E.voice[E.slot[n].va].stem == 3 - n);
+	}
+}
+
+/* Lane bindings: the chord level (ramped, no step at a block edge beyond the lane's own) and
+ * the master ("all") effect param: the effect latches on the master, one binding's cost.
+ */
+static void test_lane_bind_more(void)
+{
+	setup_cap(0);
+	int c0 = eng_fx_cycles(&E);
+
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_SHAPE, 4, -8, ENG_LB_NODE, 4, 1, 0, 0, 255, 0, 255, 255, 0, 0, 0));
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.lane[0].on && E.fx[ENG_FX_FM].tgt == ENG_TGT_MASTER);
+	CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_LANE] +
+	      E.cfg.cost[ENG_CY_FILTER]); /* the lane + the master filter, no all-slots bindings */
+	play_from_start();
+	run(50);
+	CHECK(E.nlk == 1 && E.lk[0].id == ENG_FX_FM);
+	/* the chord level: a pad struck, a 1/4 square lane on its level */
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 1);
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_SHAPE, 4, -8, ENG_LB_CHORD, 0, 0, 0, 0, 255, 0, 255, 255, 0, 0, 0));
+	set_lane(1, LANE(ENG_LS_SHAPE, 5, 4, ENG_LB_CHORD, 0, 0, 1, 0, 255, 0, 255, 0, 0, 0, 0));
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.lane[0].on && E.lane[1].on);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	tap(ENG_T1);
+	float lo = 1.0f, hi = 0.0f;
+
+	for (int b = 0; b < 600; b++) {
+		step();
+		if (E.ch.on) {
+			float g = E.lchg;
+
+			lo = g >= 0.0f && g < lo ? g : lo;
+			hi = g > hi ? g : hi;
+		}
+	}
+	key(ENG_FN, false);
+	CHECK(E.ch.on && hi > lo + 0.3f && E.ltone);
+	printf("  chord level lane: gain %.2f .. %.2f\n", (double)lo, (double)hi);
+}
+
 int main(int argc, char **argv)
 {
 	make_songs();
@@ -4119,6 +4493,12 @@ int main(int argc, char **argv)
 	test_lane_sources();
 	test_draw();
 	test_draw_throws();
+	test_set_settings();
+	test_scenes();
+	test_scene_refused();
+	test_scene_state();
+	test_role_swap();
+	test_lane_bind_more();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

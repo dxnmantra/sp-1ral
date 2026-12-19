@@ -21,7 +21,7 @@
 #include "engine.h"
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
-enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM };
+enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE };
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
 enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
@@ -87,6 +87,22 @@ static void draw_leave(struct eng *e);
 static void draw_key(struct eng *e, int k);
 static void draw_edit(struct eng *e);
 static void tap_tempo(struct eng *e, uint32_t raw);
+static bool scene_sched(struct eng *e);
+static void scene_done(struct eng *e, int32_t i, bool ok);
+static void scene_hdr(struct eng *e, int n, bool ok);
+static bool scene_take(struct eng *e);
+static void scene_apply(struct eng *e, int64_t anchor, int off);
+static void scene_slot(struct eng *e, int n);
+static void scene_fire(struct eng *e, int n);
+static bool scene_cued(const struct eng *e);
+static bool scene_src(const struct eng *e, int n, int *j, int *k);
+static void lane_load(struct eng *e, int i, const uint8_t *r);
+static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off);
+static void update_mutes(struct eng *e);
+static void loop_off(struct eng *e);
+static void drop(struct eng *e, int n);
+static int loop_emax(const struct eng *e);
+static uint32_t rd32(const uint8_t *p);
 
 /* ---- queues (one producer each) ---- */
 
@@ -346,9 +362,9 @@ static void tempo_step(struct eng *e)
 static void set_lead(struct eng *e, int j, bool glide)
 {
 	const struct eng_song *s = &e->tl[j].song;
-	uint32_t want = (uint32_t)((uint64_t)s->bpm * e->cfg.speed_q16 >> 16);
+	uint32_t want = (uint32_t)((uint64_t)(e->proj ? e->proj : s->bpm) * e->cfg.speed_q16 >> 16);
 
-	want = e->tap_bpm && want ? e->tap_bpm : want; /* a tapped tempo holds over the lead's */
+	want = e->tap_bpm && want ? e->tap_bpm : want; /* a tapped, a project tempo hold over it */
 	e->lead = (int8_t)j;
 	if (want && glide && e->bpm && e->playing && e->started) {
 		grid_rebase(e);
@@ -499,6 +515,11 @@ static void gc(struct eng *e)
 	}
 	if (e->lead >= 0) {
 		ref[e->lead] = true;
+	}
+	for (int n = 0; e->scn.st == 2 && e->scn.item == e->cue_idx && n < ENG_SLOTS; n++) {
+		if (e->scn.s[n].tl >= 0) {
+			ref[e->scn.s[n].tl] = true; /* the cued scene's songs */
+		}
 	}
 	if (e->cue >= 0) {
 		ref[e->cue] = true;
@@ -922,6 +943,9 @@ static void schedule(struct eng *e)
 		e->port.read(e->port.ctx, e->items[e->hdr_want].lba, 1, &e->rbuf[0][0]);
 		return;
 	}
+	if ((best < 0 || bd > HDR_SLACK) && scene_sched(e)) {
+		return; /* the cued scene and its songs' headers */
+	}
 	if ((best < 0 || bd > HDR_SLACK) && note_sched(e)) {
 		return; /* note-track windows: at header priority */
 	}
@@ -983,6 +1007,14 @@ static void header_done(struct eng *e, bool ok)
 	struct eng_song s;
 	int32_t i = e->rd.item;
 
+	if (i <= -2) {
+		scene_hdr(e, -2 - (int)i, ok);
+		return;
+	}
+	if (e->items[i].kind == ENG_IT_SCENE) {
+		scene_done(e, i, ok);
+		return;
+	}
 	if (i != e->hdr_want) {
 		return; /* the cue moved on meanwhile */
 	}
@@ -1178,11 +1210,21 @@ static bool target(const struct eng *e, int n, int d, int *j, int *k)
 	const struct eng_slot *s = &e->slot[n];
 
 	if (d > 0) {
+		if (scene_cued(e)) {
+			return scene_src(e, n, j, k); /* the scene's source for slot n */
+		}
 		if (e->cue < 0) {
 			return false;
 		}
+		unsigned sw = e->nitems ? e->items[e->cue_idx].swap : 0u;
+
 		*j = e->cue;
 		*k = stem_for(e, n, e->cue);
+		for (int m = 0; sw && m < ENG_SLOTS; m++) { /* a role swap: the role slot n takes */
+			const struct eng_song *to = &e->tl[e->cue].song;
+
+			*k = to->stem[m].blocks && to->stem[m].role == (sw >> (2 * n) & 3u) ? m : *k;
+		}
 	} else {
 		if (s->rtl < 0) {
 			return false;
@@ -1304,7 +1346,7 @@ static void lead_check(struct eng *e)
  */
 static int roll_next(const struct eng *e)
 {
-	int src = e->rolldir > 0 ? e->cue : e->lead, j, k;
+	int src = e->rolldir > 0 && e->cue >= 0 ? e->cue : e->lead, j, k; /* a scene: the lead's */
 
 	if (src < 0) {
 		return -1;
@@ -1451,7 +1493,7 @@ static void swap(struct eng *e, int n)
 		}
 		return;
 	}
-	if (e->mixdir > 0 && e->cue < 0) {
+	if (e->mixdir > 0 && e->cue < 0 && !scene_cued(e)) {
 		nack(e); /* the cued song is missing (or still loading) */
 		return;
 	}
@@ -1508,7 +1550,7 @@ static void mix_fader(struct eng *e, int n, uint16_t prev, uint16_t val)
 		if (val == 0) {
 			return;
 		}
-		if (e->mixdir > 0 && e->cue < 0) {
+		if (e->mixdir > 0 && e->cue < 0 && !scene_cued(e)) {
 			nack(e);
 			s->xdead = true;
 			return;
@@ -1552,17 +1594,298 @@ static void cue_step(struct eng *e, int d)
 {
 	int i = (int)e->cue_idx + d;
 
+	while (i >= 0 && i < e->nitems && e->items[i].kind == ENG_IT_NONE) {
+		i += d; /* separators, jams (not played yet), songs that are gone */
+	}
 	if (!e->nitems || i < 0 || i >= e->nitems) {
 		nack(e);
 		return;
 	}
 	e->cue_idx = (uint16_t)i;
 	e->show_cue = e->blk + CUE_SHOW;
+	if (e->items[i].kind == ENG_IT_SCENE) {
+		e->cue = -1;
+		e->hdr_want = -1;
+		if (e->scn.item != i || e->scn.st == 3) { /* read it (and its songs' headers) */
+			e->scn = (struct eng_scene){.item = (int16_t)i, .st = 1};
+		}
+		gc(e);
+		return;
+	}
 	int j = tl_find(e, e->items[i].lba);
 
 	e->cue = (int8_t)j;
 	e->hdr_want = j >= 0 ? -1 : i;
 	gc(e);
+}
+
+/* ---- scenes ---- */
+
+/* The cued scene's reads at header priority: its block, then its songs' headers. */
+static bool scene_sched(struct eng *e)
+{
+	struct eng_scene *c = &e->scn;
+	int n = 0;
+
+	if (c->st == 1) {
+		e->rd.item = c->item;
+		e->rd.busy = true;
+		e->rd.voice = RD_HDR;
+		e->rd.n = 1;
+		e->port.read(e->port.ctx, e->items[c->item].lba, 1, &e->rbuf[0][0]);
+		return true;
+	}
+	while (c->st == 2 && n < ENG_SLOTS && c->s[n].tl != -2) {
+		n++;
+	}
+	if (c->st != 2 || n == ENG_SLOTS) {
+		return false;
+	}
+	e->rd.item = -2 - n;
+	e->rd.busy = true;
+	e->rd.voice = RD_HDR;
+	e->rd.n = 1;
+	e->port.read(e->port.ctx, c->s[n].lba, 1, &e->rbuf[0][0]);
+	return true;
+}
+
+static void scene_done(struct eng *e, int32_t i, bool ok)
+{
+	struct eng_scene *c = &e->scn;
+	const uint8_t *b = e->rbuf[0];
+
+	if (i != c->item || c->st != 1) {
+		return;
+	}
+	if (!ok || memcmp(b, "SP1LSCN1", 8) || rd32(b + 508) != eng_crc32(b, 508)) {
+		c->st = 3;
+		nack(e);
+		return;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const uint8_t *p = b + 8 + 16 * n;
+
+		c->s[n].uid = rd32(p);
+		c->s[n].lba = rd32(p + 4);
+		c->s[n].blocks = rd32(p + 8);
+		c->s[n].stem = p[12] & 3u;
+		c->s[n].flags = p[13];
+		c->s[n].mac = p[14];
+		c->s[n].tl = p[13] & ENG_SF_KEEP ? -1 : !c->s[n].blocks ? -3 : -2;
+	}
+	c->bpm = rd32(b + 72);
+	c->lead = b[76];
+	c->loop = b[77];
+	c->lmask = b[78] & 15u;
+	memcpy(c->chain, b + 80, sizeof(c->chain));
+	memcpy(c->lane, b + 272, sizeof(c->lane));
+	c->pend = 0;
+	c->st = 2;
+}
+
+/* A scene song's header: its uid (crc32 of the block) must match, else the slot is empty. */
+static void scene_hdr(struct eng *e, int n, bool ok)
+{
+	struct eng_scene *c = &e->scn;
+	struct eng_song s;
+	int j = -1;
+
+	if (c->st != 2 || n >= ENG_SLOTS || c->s[n].tl != -2) {
+		return; /* another scene meanwhile */
+	}
+	if (ok && eng_crc32(e->rbuf[0], 512) == c->s[n].uid &&
+	    eng_song_parse(e->rbuf[0], c->s[n].lba, c->s[n].blocks, &s) == 0 &&
+	    s.stem[c->s[n].stem].blocks) {
+		j = tl_find(e, c->s[n].lba); /* playing already: the same timeline */
+		j = j >= 0 ? j : tl_add(e, &s);
+	}
+	c->s[n].tl = (int8_t)(j >= 0 ? j : -3);
+}
+
+/* Where slot n goes for the cued scene: false = it stays (keep, empty, already there). */
+static bool scene_src(const struct eng *e, int n, int *j, int *k)
+{
+	const struct eng_scene *c = &e->scn;
+	const struct eng_slot *s = &e->slot[n];
+
+	if (c->s[n].tl < 0) {
+		return false;
+	}
+	*j = c->s[n].tl;
+	*k = c->s[n].stem;
+	return s->va < 0 || e->voice[s->va].tl != *j || e->voice[s->va].stem != *k;
+}
+
+/* The cued item is a loaded scene. */
+static bool scene_cued(const struct eng *e)
+{
+	return e->nitems && e->items[e->cue_idx].kind == ENG_IT_SCENE && e->scn.st == 2 &&
+	       e->scn.item == e->cue_idx;
+}
+
+/* A scene's end state (every slot on its source, the kept ones as they are) plus the dearest
+ * single crossfade of its roll fit the read rate and the CPU cap (the cost table's model).
+ */
+static bool scene_fits(const struct eng *e)
+{
+	const uint16_t *cy = e->cfg.cost;
+	uint64_t rate = 0, xr = 0, rq = (uint64_t)(ENG_RATE / ENG_BLOCK) << 16;
+	int cyc = 0, xc = 0, j, k;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+		bool sw = scene_src(e, n, &j, &k), half = s->half;
+		uint64_t inc, old = s->va >= 0 ? e->tl[e->voice[s->va].tl].inc_q : 0;
+
+		if (sw) {
+			inc = e->tl[j].inc_q;
+			half = (e->scn.s[n].flags & ENG_SF_HALF) != 0;
+		} else if (s->va >= 0) {
+			inc = old;
+		} else {
+			continue;
+		}
+		inc = half ? inc >> 1 : inc;
+		int vc = inc == (uint64_t)1 << 32 ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE];
+
+		rate += vrate(inc, false);
+		cyc += vc;
+		if (sw && s->va >= 0) { /* its step: both voices crossfading */
+			uint64_t o = s->half ? old >> 1 : old;
+			int oc = o == (uint64_t)1 << 32 ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE];
+
+			xr = vrate(o, false) > xr ? vrate(o, false) : xr;
+			xc = oc + 2 * (cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]) > xc
+				     ? oc + 2 * (cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE])
+				     : xc;
+		}
+	}
+	rate += xr;
+	rq = rate < rq ? rate : rq;
+	int rc = (int)((rq * e->cfg.rd_req_us + rate * e->cfg.rd_blk_us) * ENG_CPU_FRAME / 1000000u >> 16);
+	int budget = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - cy[ENG_CY_OVERHEAD] - rc - cyc - xc;
+
+	return rate * 10 <= (uint64_t)e->capacity * 6 * 65536u && eng_fx_cycles(e) <= budget;
+}
+
+/* Take all on a cued scene: its slots roll to their sources from the next bar, one a bar in
+ * the lead's roll order (stopped: all at once), each with its reverse / half speed when its
+ * switch fires, its chain and macro once the new stem takes the slot; the rest of the scene
+ * at the first bar (scene_apply). Admitted whole (scene_fits): refused, nothing changes.
+ */
+static bool scene_take(struct eng *e)
+{
+	struct eng_scene *c = &e->scn;
+	int j, k;
+	bool ok = scene_cued(e) && e->npend + 2 <= ENG_PEND;
+	int64_t at = e->M, anchor;
+
+	for (int n = 0; ok && n < ENG_SLOTS; n++) {
+		ok = c->s[n].tl != -2 && e->slot[n].vb < 0; /* loading, or a slot mid-switch */
+	}
+	if (!ok || !scene_fits(e)) {
+		return false;
+	}
+	c->fire = c->pend = 0;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		c->fire |= scene_src(e, n, &j, &k) ? (uint8_t)(1u << n) : 0u;
+	}
+	if (e->playing && e->beat_q) {
+		at = snap_to(e, e->M, bar_org(e), bar_q(e), &anchor);
+	}
+	roll_begin(e, ROLL_TAKE);
+	if (at > e->M && e->playing) {
+		pend_add(e, A_SCENE, 0, at, at);
+	} else {
+		scene_apply(e, e->M, 0);
+	}
+	return true;
+}
+
+/* Slot n's scene switch fires: its reverse / half speed (as a drop), its lead; its chain and
+ * macro wait for the new stem.
+ */
+static void scene_fire(struct eng *e, int n)
+{
+	struct eng_scene *c = &e->scn;
+	struct eng_slot *s = &e->slot[n];
+	uint8_t f = c->s[n].flags;
+
+	c->fire &= (uint8_t)~(1u << n);
+	c->pend |= (uint8_t)(1u << n);
+	s->prev = !!(f & ENG_SF_REV) != s->rev;
+	s->phalf = !!(f & ENG_SF_HALF) != s->half;
+	drop(e, n);
+	if (c->lead == n) {
+		set_lead(e, c->s[n].tl, true);
+	}
+}
+
+/* A slot the scene leaves on its stem: its chain override and macro position now. */
+static void scene_slot(struct eng *e, int n)
+{
+	if (e->scn.s[n].flags & ENG_SF_CHAIN) {
+		eng_chain_set(e, n, e->scn.chain[n]);
+	}
+	ramp_to(&e->slot[n].mac, (float)e->scn.s[n].mac * (1.0f / 255.0f), beat_frames(e));
+}
+
+/* The scene's state at its first bar: a slot already on its stem takes its reverse / half
+ * speed, chain and macro now, an empty one is cut (stopped: the switches made at once fire
+ * here); the master loop, bpm (none under a project tempo), lead, lane overrides. Never a
+ * volume.
+ */
+static void scene_apply(struct eng *e, int64_t anchor, int off)
+{
+	struct eng_scene *c = &e->scn;
+	bool cut = false;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+		uint8_t f = c->s[n].flags;
+
+		if (c->fire >> n & 1u) {
+			if (s->vb >= 0 && !e->voice[s->vb].hold) {
+				scene_fire(e, n); /* went at once (stopped) */
+			}
+			continue; /* else when its roll step fires */
+		}
+		if (f & ENG_SF_KEEP) {
+			continue;
+		}
+		if (c->s[n].tl == -3) { /* empty, or its song is gone */
+			cut |= !s->cut;
+			s->cut = true;
+			continue;
+		}
+		s->prev = !!(f & ENG_SF_REV) != s->rev;
+		s->phalf = !!(f & ENG_SF_HALF) != s->half;
+		drop(e, n);
+		scene_slot(e, n);
+		if (c->lead == n) {
+			set_lead(e, c->s[n].tl, true);
+		}
+	}
+	if (cut) {
+		update_mutes(e);
+	}
+	if (c->loop == 1) {
+		loop_off(e);
+	} else if (c->loop >= 2) {
+		int ex = (int)c->loop - 7, mx = loop_emax(e);
+
+		e->loop_e = (int8_t)(ex < -5 ? -5 : ex > mx ? mx : ex);
+		act(e, A_LOOP, 0, anchor, off);
+	}
+	if (c->bpm && !e->proj && e->lead >= 0) {
+		e->tap_bpm = c->bpm; /* holds over the lead's, like a tap */
+		set_lead(e, e->lead, true);
+	}
+	for (int i = 0; i < ENG_LANES; i++) {
+		if (c->lmask >> i & 1u) {
+			lane_load(e, i, c->lane[i]);
+		}
+	}
 }
 
 /* ---- brake, backspin, nudge ---- */
@@ -1953,6 +2276,10 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		chord_strike(e, arg, off);
 		return;
 	}
+	if (a == A_SCENE) { /* after its slots' switches (queued first, same frame) */
+		scene_apply(e, anchor, off);
+		return;
+	}
 	if (a == A_STRUM) {
 		chord_strum(e, arg, off);
 		return;
@@ -1985,6 +2312,9 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 				return;
 			}
 			voice_go(e, arg);
+			if (e->scn.fire >> arg & 1u && e->voice[s->vb].tl == e->scn.s[arg].tl) {
+				scene_fire(e, arg); /* a scene's slot: its speed, direction, lead */
+			}
 			if (s->xroll && e->roll != ROLL_OFF) {
 				roll_step(e, next_point(e, m, true)); /* the next step a bar on */
 			}
@@ -2393,6 +2723,12 @@ static void on_key(struct eng *e, int k, bool dn)
 			play_key(e, dn);
 		} else if (e->ctx == C_FN) {
 			e->stop_at = dn && e->playing ? e->blk + STOP_BLOCKS : 0;
+		} else if (e->ctx == C_MIX && dn && e->mixdir > 0 && e->nitems &&
+			   e->items[e->cue_idx].kind == ENG_IT_SCENE) {
+			if (!scene_take(e)) { /* a scene: every slot at the next bar, or nothing */
+				e->refusals++;
+				nack(e);
+			}
 		} else if (e->ctx == C_MIX && dn) {
 			roll_begin(e, ROLL_TAKE); /* take all */
 		}
@@ -3312,12 +3648,31 @@ static void chord_mix(struct eng *e, float *L, float *R)
 	if (!c->on) {
 		return;
 	}
-	ch_render(&c->dsp, &e->chb, e->csig, y, e->T);
-	for (int i = 0; i < ENG_BLOCK; i++) {
-		float v = y[i] * c->dsp.level;
+	if (e->lch[1] != 0.0f || e->ltone) { /* a tone lane: the filter from the tone param */
+		float t = (float)(c->prm[0] ? c->prm[0] : 128) * (1.0f / 255.0f) + e->lch[1];
 
-		L[i] += v;
-		R[i] += v;
+		c->dsp.cut = 150.0f * fx_exp2(clampf(t, 0.0f, 1.0f) * 7.0f);
+		e->ltone = e->lch[1] != 0.0f;
+	}
+	ch_render(&c->dsp, &e->chb, e->csig, y, e->T);
+	if (e->lch[0] != 0.0f || e->lchg >= 0.0f) { /* a level lane: ramped over the block */
+		float g1 = clampf(c->dsp.level + e->lch[0], 0.0f, 1.0f);
+		float g0 = e->lchg >= 0.0f ? e->lchg : c->dsp.level, dg = (g1 - g0) * (1.0f / ENG_BLOCK);
+
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			float v = y[i] * (g0 + dg * (float)(i + 1));
+
+			L[i] += v;
+			R[i] += v;
+		}
+		e->lchg = e->lch[0] != 0.0f ? g1 : -1.0f;
+	} else {
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			float v = y[i] * c->dsp.level;
+
+			L[i] += v;
+			R[i] += v;
+		}
 	}
 	if (!c->armed && !c->gated && !c->arp && ch_silent(&c->dsp) && !pending_on(e, A_CHORD, -1) &&
 	    !pending_on(e, A_STRUM, -1)) {
@@ -4405,7 +4760,15 @@ static void mac_step(struct eng *e, int n)
 		s->mtl = src;
 		s->mstem = stem;
 		s->nmt = 0; /* inert until the chain is in */
-		chain_load(e, n, src >= 0 ? e->tl[src].song.stem[stem].chain : none);
+		/* a scene's stem: its chain override and macro position */
+		bool sc = e->scn.pend >> n & 1u && e->scn.s[n].tl == src && e->scn.s[n].stem == stem;
+
+		e->scn.pend &= sc ? (uint8_t)~(1u << n) : 0xFFu;
+		chain_load(e, n, sc && e->scn.s[n].flags & ENG_SF_CHAIN ? e->scn.chain[n]
+				 : src >= 0 ? e->tl[src].song.stem[stem].chain : none);
+		if (sc) {
+			ramp_to(&s->mac, (float)e->scn.s[n].mac * (1.0f / 255.0f), beat_frames(e));
+		}
 	}
 	ramp_adv(&s->mac, ENG_BLOCK);
 	float mv = e->lmac[n] != 0.0f ? clampf(s->mac.v + e->lmac[n], 0.0f, 1.0f) : s->mac.v;
@@ -4750,9 +5113,19 @@ static bool lane_valid(const uint8_t *r)
 	int8_t d = (int8_t)r[2];
 
 	return r[0] >= ENG_LS_SHAPE && r[0] <= ENG_LS_ENV && d != 0 && d >= -8 && d <= 8 &&
-	       r[3] >= ENG_LB_VOL && r[3] <= ENG_LB_NODE &&
-	       (r[4] < ENG_SLOTS || (r[4] == ENG_SLOTS && r[3] <= ENG_LB_BLEND)) && r[5] < 4 &&
-	       r[6] < ENG_KNOBS;
+	       r[3] >= ENG_LB_VOL && r[3] <= ENG_LB_CHORD &&
+	       (r[4] < ENG_SLOTS || (r[4] == ENG_SLOTS && r[3] <= ENG_LB_BLEND) ||
+		(r[4] == ENG_SLOTS && r[3] == ENG_LB_NODE && r[5] >= 1 && r[5] <= 6)) &&
+	       (r[5] < 4 || r[4] == ENG_SLOTS) && r[6] < (r[3] == ENG_LB_CHORD ? 2 : ENG_KNOBS);
+}
+
+/* A master node binding's instance: the effect of node type t (1-6) on the master. */
+static int lane_master(uint8_t t)
+{
+	static const int8_t id[7] = {-1, ENG_FX_FM, ENG_FX_COLOR, ENG_FX_GRAIN, ENG_FX_SPRING,
+				     ENG_FX_WAH, ENG_FX_SHIFT};
+
+	return t <= 6 ? id[t] : -1;
 }
 
 /* Cycles per frame of the lanes that run (eng_fx_cycles). */
@@ -4768,7 +5141,8 @@ static int lane_cost(const struct eng *e)
 		if (!e->lane[i].on) {
 			continue;
 		}
-		c += cy[ENG_CY_LANE] + (r[4] == ENG_SLOTS ? 3 * cy[ENG_CY_LBIND] : 0);
+		c += cy[ENG_CY_LANE] +
+		     (r[4] == ENG_SLOTS && r[3] != ENG_LB_NODE ? 3 * cy[ENG_CY_LBIND] : 0);
 		bl |= r[3] == ENG_LB_BLEND ? (r[4] == ENG_SLOTS ? 15u : 1u << r[4]) : 0u;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) { /* a blend on a slot with no split runs the split */
@@ -4809,6 +5183,9 @@ static bool lane_latch(struct eng *e, const uint8_t *r)
 	if (r[3] == ENG_LB_SEND) {
 		return latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1);
 	}
+	if (r[3] == ENG_LB_NODE && r[4] == ENG_SLOTS) { /* "all": that effect on the master */
+		return lane_master(r[5]) >= 0 && latch(e, lane_master(r[5]), ENG_TGT_MASTER, -1, -1);
+	}
 	for (int n = a; r[3] == ENG_LB_DJ && n <= b; n++) {
 		bool was = e->fx[ENG_FX_F1 + n].tgt == n;
 
@@ -4829,6 +5206,24 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 	uint8_t tr = ok ? set[72] : 0, fl = ok ? set[73] : 0;
 
 	e->set_id = ok ? rd32(set + 508) : 0;
+	if (ok) { /* the settings: 0 keeps the device's own */
+		struct eng_cfg *c = &e->cfg;
+		uint32_t proj = rd32(set + 80);
+
+		c->snap_on = set[74] ? set[74] == 1 : c->snap_on;
+		c->snap_grid = set[75] && set[75] <= ENG_GRIDS ? (uint8_t)(set[75] - 1) : c->snap_grid;
+		c->late_ms = set[76] ? set[76] : c->late_ms;
+		c->rocker_hold = set[77] == 1 || set[77] == 2 ? (uint8_t)(set[77] - 1) : c->rocker_hold;
+		c->chord_src = set[78] && set[78] <= 3 ? (uint8_t)(set[78] - 1) : c->chord_src;
+		c->pickup_hint = set[79] ? set[79] == 1 : c->pickup_hint;
+		c->grain_mono = set[84] ? set[84] == 2 : c->grain_mono;
+		if (proj != e->proj) {
+			e->proj = proj; /* the master: every gridded song plays at it */
+			if (e->lead >= 0) {
+				set_lead(e, e->lead, false);
+			}
+		}
+	}
 	e->tr_ratio = fx_exp2((float)(tr ? tr : 12) * 0.5f / 6.0205999f);
 	e->tr_floor = 32768.0f * fx_exp2(-(float)(fl ? fl : 40) / 6.0205999f);
 	e->fmask = 0;
@@ -4855,6 +5250,41 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 			e->refusals++;
 			nack(e);
 		}
+	}
+}
+
+/* A scene's lane override: lane i takes record r (the device draw on it is dropped), admitted
+ * like a latch (refused: the lane stays off, nack).
+ */
+static void lane_load(struct eng *e, int i, const uint8_t *r)
+{
+	struct eng_lane *L = &e->lane[i];
+	uint8_t fm = 0;
+
+	L->on = false;
+	memcpy(L->rec, r, ENG_LANE_REC);
+	lane_reset(e, i);
+	e->draw.drawn &= (uint8_t)~(1u << i);
+	for (int k = 0; k < ENG_LANES; k++) { /* the followed sources of the lanes that run */
+		const uint8_t *q = e->lane[k].rec;
+		int z = zone5(q[12]);
+
+		if (e->lane[k].on || (k == i && lane_valid(q))) {
+			fm |= q[0] == ENG_LS_FOLLOW ? 1u << z : q[0] == ENG_LS_ENV && z ? 1u << (z - 1) : 0u;
+		}
+	}
+	if (!lane_valid(r)) {
+		return;
+	}
+	uint8_t was = e->fmask;
+
+	e->fmask = fm;
+	L->on = true;
+	if (!cpu_ok(e) || !lane_latch(e, r)) {
+		L->on = false;
+		e->fmask = was;
+		e->refusals++;
+		nack(e);
 	}
 }
 
@@ -4986,6 +5416,7 @@ static void lanes_apply(struct eng *e)
 	float lv[ENG_SLOTS] = {0};
 
 	e->nlk = 0;
+	e->lch[0] = e->lch[1] = 0.0f;
 	for (int i = 0; i < ENG_LANES; i++) {
 		struct eng_lane *L = &e->lane[i];
 		const uint8_t *r = L->rec;
@@ -4994,6 +5425,21 @@ static void lanes_apply(struct eng *e)
 		float off = lane_off(L);
 
 		if (!L->on || L->idle) {
+			continue;
+		}
+		if (r[3] == ENG_LB_CHORD) { /* the chord sound's level / tone */
+			e->lch[r[6] & 1u] += off;
+			continue;
+		}
+		if (r[3] == ENG_LB_NODE && r[4] == ENG_SLOTS) { /* that effect on the master */
+			int id = lane_master(r[5]);
+
+			if (id >= 0 && e->fx[id].tgt == ENG_TGT_MASTER && e->fx[id].on &&
+			    !(r[5] == 1 && r[6] == 4)) {
+				e->lk[e->nlk].id = (int8_t)id;
+				e->lk[e->nlk].p = (int8_t)r[6];
+				e->lk[e->nlk++].off = off;
+			}
 			continue;
 		}
 		for (int n = a; n <= b; n++) {
@@ -5936,6 +6382,8 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 	e->bpb = 4;
 	e->lead = e->cue = -1;
 	e->hdr_want = -1;
+	e->scn.item = -1;
+	e->lchg = -1.0f;
 	e->tape_v = 1.0f;
 	e->tape_k[0] = 64;  /* stop: a beat */
 	e->tape_k[1] = 0;   /* start: half a beat */

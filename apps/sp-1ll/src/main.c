@@ -3,7 +3,8 @@
  * engine (engine/engine.h): the audio thread (I2S to the codecs, or the sim's audio sink),
  * the eMMC owner thread (answers the engine's block reads, read only), the control scan
  * (the two key ladders, faders with the rail freeze and the rocker's sag correction, LEDs) and
- * the Function key. The catalog's songs are the set list, the first one loaded. Every value
+ * the Function key. The set record's list (its songs checked against their uids) is the set
+ * list, else the catalog's songs; the first song is loaded. Every value
  * that depends on the hardware comes from the tuning record (engine/tune.h) in the app store,
  * read once at boot: a bad record runs the compiled defaults and nacks.
  *
@@ -59,7 +60,8 @@ static int ch_audio = -1, ch_ctrl = -1, ch_emmc = -1;
 static uint8_t store_rec[512];
 static size_t store_len, tune_len;
 static bool store_ok;
-static uint32_t set_lba; /* the set record (catalog flag), 0 = none */
+static uint32_t set_lba, set_len; /* the set record (catalog flag), 0 = none */
+static bool draws_stale; /* the store holds draws of another set: cleared by the first save */
 
 /* Read over SWD or from the emulator; not an interface. */
 volatile struct {
@@ -356,7 +358,7 @@ static void draws_save(int ms)
 	static uint32_t saved;
 	uint32_t seq = *(volatile uint32_t *)&eng.draw.seq;
 
-	if (!store_ok || seq == saved || *(volatile bool *)&eng.draw.on ||
+	if (!store_ok || (seq == saved && !draws_stale) || *(volatile bool *)&eng.draw.on ||
 	    *(volatile bool *)&eng.playing) {
 		return;
 	}
@@ -367,6 +369,7 @@ static void draws_save(int ms)
 	}
 	if (sprl_store_save(store_rec, tune_len + ENG_DRAWS, k_uptime_get() + ms) == 0) {
 		saved = seq;
+		draws_stale = false;
 	}
 }
 
@@ -420,6 +423,74 @@ static struct eng_item items[SPRL_CAT_MAX];
 static uint16_t nitems;
 static uint8_t boot_b[512]; /* boot reads: the catalog, the first header, the set record */
 
+static uint32_t le32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* The set record's set list (CONTRACTS §12.4: blocks 1-8, 16 B an item): songs by extent,
+ * each header read and its crc32 checked against the item's uid (a song gone or replaced is
+ * stepped over), scenes (a block of the record), separators and jams (stepped over). Returns
+ * the items, 0 = none or a bad list (the catalog order stays).
+ */
+static uint16_t set_list(void)
+{
+	uint8_t *b = boot_b;
+	uint32_t crc = 0xFFFFFFFFu, want;
+	uint16_t n;
+	uint8_t nsc;
+
+	if (sprl_emmc_read(set_lba, b, 1) || memcmp(b, ENG_SET_MAGIC, 8) ||
+	    le32(b + 508) != eng_crc32(b, 508)) {
+		return 0;
+	}
+	n = (uint16_t)(b[92] | b[93] << 8);
+	nsc = MIN(b[94], ENG_SCENES);
+	want = le32(b + 160);
+	if (!n || n > SPRL_CAT_MAX || set_len < ENG_SET_ITEMS + (n + 31u) / 32u) {
+		return 0;
+	}
+	for (uint32_t k = 0; k < (n + 31u) / 32u; k++) {
+		uint32_t uid[32], m = MIN(32u, n - 32u * k);
+
+		sprl_wdt_channel_feed(ch_ctrl);
+		if (sprl_emmc_read(set_lba + ENG_SET_ITEMS + k, b, 1)) {
+			return 0;
+		}
+		for (uint32_t j = 0; j < m * 16u; j++) { /* crc32 chained over the items */
+			crc ^= b[j];
+			for (int x = 0; x < 8; x++) {
+				crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+			}
+		}
+		for (uint32_t j = 0; j < m; j++) {
+			const uint8_t *p = b + 16 * j;
+			uint32_t start = le32(p + 8), len = le32(p + 12);
+			struct eng_item *it = &items[32 * k + j];
+
+			uid[j] = le32(p + 4);
+			*it = (struct eng_item){.kind = ENG_IT_NONE};
+			if (p[0] == 1 && sprl_song_inside(song_lo, song_hi, start, len)) {
+				*it = (struct eng_item){.lba = start, .blocks = len, .swap = p[1]};
+			} else if (p[0] == 2 && p[1] < nsc && ENG_SET_SCENES + p[1] < set_len) {
+				*it = (struct eng_item){.lba = set_lba + ENG_SET_SCENES + p[1], .blocks = 1,
+							.kind = ENG_IT_SCENE};
+			}
+		}
+		for (uint32_t j = 0; j < m; j++) {
+			struct eng_item *it = &items[32 * k + j];
+
+			if (it->kind == ENG_IT_SONG &&
+			    (sprl_emmc_read(it->lba, b, 1) ||
+			     !sprl_song_hdr_ok((const void *)b, eng_crc32(b, 508), it->blocks) ||
+			     eng_crc32(b, 512) != uid[j])) {
+				it->kind = ENG_IT_NONE;
+			}
+		}
+	}
+	return ~crc == want ? n : 0;
+}
+
 static int find_songs(struct eng_song *s)
 {
 	uint8_t *b = boot_b;
@@ -464,27 +535,44 @@ static int find_songs(struct eng_song *s)
 			count = h.count;
 		}
 	}
-	for (int i = 0; active >= 0 && i < count; i++) {
-		struct sprl_cat_entry e;
-		uint32_t base = SPRL_SONG_CAT + active * SPRL_SONG_CAT_COPY;
+	for (int pass = 0; active >= 0 && pass < 2; pass++) {
+		nitems = 0;
+		for (int i = 0; i < count; i++) {
+			struct sprl_cat_entry e;
+			uint32_t base = SPRL_SONG_CAT + active * SPRL_SONG_CAT_COPY;
 
-		if (i % (512 / SPRL_CAT_ENTRY) == 0 &&
-		    sprl_emmc_read(base + 1 + i * SPRL_CAT_ENTRY / 512, b, 1)) {
+			if (i % (512 / SPRL_CAT_ENTRY) == 0 &&
+			    sprl_emmc_read(base + 1 + i * SPRL_CAT_ENTRY / 512, b, 1)) {
+				break;
+			}
+			memcpy(&e, b + i * SPRL_CAT_ENTRY % 512, sizeof(e));
+			if (sprl_cat_entry_ok(&e, end) && (e.flags & SPRL_CAT_F_SET) && !set_lba) {
+				set_lba = e.start; /* the first set record */
+				set_len = e.len;
+			}
+			if (!sprl_cat_entry_ok(&e, end) ||
+			    (e.flags & (SPRL_CAT_F_JAM | SPRL_CAT_F_SET | SPRL_CAT_F_HIDDEN))) {
+				continue;
+			}
+			items[nitems++] = (struct eng_item){.lba = e.start, .blocks = e.len};
+		}
+		if (pass || !set_lba) {
 			break;
 		}
-		memcpy(&e, b + i * SPRL_CAT_ENTRY % 512, sizeof(e));
-		if (sprl_cat_entry_ok(&e, end) && (e.flags & SPRL_CAT_F_SET) && !set_lba) {
-			set_lba = e.start; /* the first set record: its lanes */
+		uint16_t n = set_list(); /* a set list replaces the catalog order */
+		bool song = false;
+
+		for (int i = 0; i < n; i++) {
+			song |= items[i].kind == ENG_IT_SONG;
 		}
-		if (!sprl_cat_entry_ok(&e, end) ||
-		    (e.flags & (SPRL_CAT_F_JAM | SPRL_CAT_F_SET | SPRL_CAT_F_HIDDEN))) {
-			continue;
-		}
-		items[nitems++] = (struct eng_item){.lba = e.start, .blocks = e.len};
+		if (song) {
+			nitems = n;
+			break;
+		} /* else: none usable (items written over): the catalog order again */
 	}
 	/* the engine reads the other headers itself when they are cued */
 	for (int i = 0; first < 0 && i < nitems; i++) {
-		if (sprl_emmc_read(items[i].lba, b, 1) == 0 &&
+		if (items[i].kind == ENG_IT_SONG && sprl_emmc_read(items[i].lba, b, 1) == 0 &&
 		    sprl_song_hdr_ok((const void *)b, eng_crc32(b, 508), items[i].blocks) &&
 		    eng_song_parse(b, items[i].lba, items[i].blocks, s) == 0) {
 			first = i;
@@ -1025,7 +1113,12 @@ int main(void)
 		sprl_emmc_off(); /* no song: the clock and controls still run, silent */
 	}
 	if (store_len > tune_len) {
-		(void)eng_draws_load(&eng, store_rec + tune_len, store_len - tune_len);
+		const uint8_t *d = store_rec + tune_len;
+
+		(void)eng_draws_load(&eng, d, store_len - tune_len);
+		/* draws of another set (a new one was uploaded): cleared by the first save */
+		draws_stale = store_len >= tune_len + ENG_DRAWS && !memcmp(d, "SLD1", 4) &&
+			      le32(d + 4) != eng.set_id;
 	}
 	ch_audio = sprl_wdt_channel_add("audio", 500);
 	ch_emmc = sprl_wdt_channel_add("emmc", 2000);

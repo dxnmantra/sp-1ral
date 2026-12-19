@@ -14,8 +14,9 @@
  *
  * Songs: up to 8 voices (2 per slot during a crossfade or a parked mix) play stems of up to
  * 8 songs at once, each song on its own timeline, tempo-matched to one master beat clock.
- * The set list (eng_set_list) is a list of song extents; the engine reads a cued song's
- * header itself, through the same read port.
+ * The set list (eng_set_list) is a list of items: song extents (with a role swap), scenes
+ * (a block of the set record) and separators; the engine reads a cued song's header, or a
+ * cued scene and its songs' headers, itself, through the same read port.
  *
  * Lanes: 4 modulation lanes from the set record (eng_lanes_set), stepped at each block start
  * like the macros, bar-locked to the master clock, admitted against the same budget; the draw
@@ -150,16 +151,25 @@ struct eng_ev {
 	uint16_t v;
 };
 
-/* Modulation lanes: 4, all running, from the set record (block 0 of the catalog entry with
- * the set flag; Phase 7 adds the rest of the record):
+/* The set record (CONTRACTS §12.4): the catalog entry with the set flag, up to 25 blocks, read
+ * only. Block 0:
  *   0  magic "SP1LSET1"
  *   8  4 lane records x 16 B (below)
  *   72 transient threshold, 0.5 dB steps above the slow follower (0 = 12: +6 dB)
  *   73 transient floor, -dBFS (0 = 40)
+ *   74 settings, 0 = the device's own value: snap (1 on, 2 off), snap grid (1 + ENG_G*), late
+ *      window ms, rocker hold (1 + ENG_HOLD_*), chord source (1 + ENG_SRC_*), pickup hint (1 on,
+ *      2 off); 80 u32 project tempo (Q16.16, 0 = none: the lead's); 84 capture (1 stereo, 2
+ *      mono); 85-91 settings of later phases (written, not read yet)
+ *   92 u16 set-list items, 94 u8 scenes, 95 0; 96 8 saved shapes x 8 B (p1-p4, morph, rate,
+ *      0, 0: the studio's library; a scene's lane override carries its shape inline)
+ *   160 u32 crc32 of the set-list items (blocks 1-8, items x 16 B)
  *   508 crc32 of bytes 0-507
+ * Blocks 1-8: the set list (main.c resolves it into eng_items), blocks 9-24: scenes (below).
  * A lane record: src (ENG_LS_*), rate (bits 0-2: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/16,
  * 1/32; bit 3 triplet), depth (int8, 1/8 steps, -8..8, 0 = off), bind (ENG_LB_*), slot (0-3,
- * 4 = all slots: volume, DJ, send, blend only), node (0-3), param (knob 0-8), p1-p4 (the
+ * 4 = all slots: volume, DJ, send, blend; a node binding on 4 = that effect on the master,
+ * node = its type 1-6), node (0-3), param (knob 0-8; chord: 0 level, 1 tone), p1-p4 (the
  * shape), morph (0 step .. 255 smooth), f2-f4 (source params), 0.
  *   follower  f2 source (5 zones: slot 1-4, master), f3 attack 2-200 ms, f4 release 10 ms-2 s
  *   random    f2 smooth (0 sample and hold .. 255 a glide over the whole step)
@@ -173,7 +183,35 @@ struct eng_ev {
 #define ENG_DRAWS     48 /* the device draws record: "SLD1", u32 set id, 4 x 8 B, u32 crc32 */
 enum { ENG_LS_OFF, ENG_LS_SHAPE, ENG_LS_FOLLOW, ENG_LS_RANDOM, ENG_LS_ENV };
 enum { ENG_LB_NONE, ENG_LB_VOL, ENG_LB_DJ, ENG_LB_SEND, ENG_LB_BLEND, ENG_LB_MACRO,
-       ENG_LB_NODE };
+       ENG_LB_NODE, ENG_LB_CHORD };
+#define ENG_SET_ITEMS  1  /* first block of the set list, 32 items a block */
+#define ENG_SET_SCENES 9  /* first scene block */
+#define ENG_SCENES     16
+#define ENG_SET_BLOCKS (ENG_SET_SCENES + ENG_SCENES)
+
+/* A scene (one block, CONTRACTS §12.4): magic "SP1LSCN1"; 8: 4 slots x 16 B {u32 uid, u32
+ * start, u32 len (the song's catalog extent; len 0 = empty), u8 stem, u8 flags (ENG_SF_*), u8
+ * macro position, 0}; 72 u32 bpm (Q16.16, 0 = keep; ignored under a project tempo); 76 u8 lead
+ * slot (255 = by majority), u8 loop (0 keep, 1 off, 2+ = on, a beat x 2^(loop - 7)), u8 lane
+ * mask, 0; 80 4 chain records (48 B); 272 4 lane records; 508 crc32. Recall = take all on the
+ * cued scene: every slot at the next bar. A missing song (uid) cuts its slot. No volume.
+ */
+enum { ENG_SF_REV = 1, ENG_SF_HALF = 2, ENG_SF_KEEP = 4, ENG_SF_CHAIN = 8 };
+struct eng_scene {
+	int16_t item;      /* the set-list item held, -1 = none */
+	uint8_t st;        /* 0 none, 1 wanted, 2 ok, 3 bad */
+	uint8_t fire;      /* slots whose switch in the take's roll has not fired yet (bits) */
+	uint8_t pend;      /* slots whose chain + macro wait for the new stem (bits) */
+	uint8_t lead, loop, lmask;
+	uint32_t bpm;
+	struct {
+		uint32_t lba, blocks, uid;
+		uint8_t stem, flags, mac;
+		int8_t tl;     /* its timeline; -1 none (keep), -2 header wanted, -3 missing */
+	} s[ENG_SLOTS];
+	uint8_t chain[ENG_SLOTS][48];
+	uint8_t lane[ENG_LANES][ENG_LANE_REC];
+};
 
 struct eng_lane {
 	uint8_t rec[ENG_LANE_REC]; /* the set's record, with the device draws over it */
@@ -231,9 +269,15 @@ struct eng_cfg {
 	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
 };
 
-/* One set-list item: a song's extent on the card (its header block, then its stems). */
+/* One set-list item: a song's extent on the card (its header block, then its stems), a scene
+ * block (blocks 1), or nothing (a separator, a jam until they play, a song that is gone: the
+ * cue steps over it). swap: a song's role swap, 2 bits per slot (the role slot n takes), 0 =
+ * none.
+ */
+enum { ENG_IT_SONG, ENG_IT_SCENE, ENG_IT_NONE };
 struct eng_item {
-	uint32_t lba, blocks;
+	uint32_t lba : 28, kind : 4;
+	uint32_t blocks : 24, swap : 8;
 };
 
 struct eng_song {
@@ -573,6 +617,11 @@ struct eng {
 		uint16_t pref[4];
 	} draw;
 	uint32_t tap_bpm;         /* tapped master BPM (Q16.16), 0 = none: over the lead's */
+	uint32_t proj;            /* the set's project tempo (Q16.16), 0 = none: over the lead's */
+	float lch[2];             /* the lanes' offsets on the chord level / tone this block */
+	float lchg;               /* the chord gain at the last block end (-1 = none yet) */
+	bool ltone;               /* a tone lane moved the chord filter: restore it once off */
+	struct eng_scene scn;     /* the cued scene (one at a time) */
 
 	/* controls */
 	uint16_t keys;
@@ -658,9 +707,10 @@ void eng_chain_set(struct eng *e, int n, const uint8_t *rec);
 int eng_fx_cycles(const struct eng *e);
 int eng_fx_budget(const struct eng *e);
 
-/* The lanes of a set record's block 0 (NULL or a bad block: the defaults), admitted in order
- * like latches after the first song is loaded (a refused lane stays off, nack); call between
- * blocks. A DJ binding latches the slot's filter, a send binding the spring on the send bus.
+/* A set record's block 0 (NULL or a bad block: the defaults): its settings, then its lanes,
+ * admitted in order like latches after the first song is loaded (a refused lane stays off,
+ * nack); call between blocks. A DJ binding latches the slot's filter, a send binding the
+ * spring on the send bus, a master node binding that effect on the master.
  */
 void eng_lanes_set(struct eng *e, const uint8_t *set);
 /* The device draws (points, morph, rate of the lanes drawn) <-> ENG_DRAWS bytes. load: only

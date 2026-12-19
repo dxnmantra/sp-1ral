@@ -45,6 +45,7 @@ static uint8_t img[NSONG * SLEN * 512];
 static int16_t ref[NSONG][4][SBLK * ENG_FPB * 2]; /* decoded stems */
 static struct eng_item items[NSONG];
 static bool sine_mode; /* make_song: stem n a sine at 220 x (n + 1) Hz (the effect sweeps) */
+static bool kick_mode; /* make_song: stem 0 a 60 Hz kick (100 ms) on every beat, else silent */
 
 static void le32(uint8_t *p, uint32_t v)
 {
@@ -85,7 +86,10 @@ static void make_song(int i, uint32_t bpm, uint8_t roll)
 				x ^= x << 13;
 				x ^= x >> 17;
 				x ^= x << 5;
+				int kt = t % (int)(ENG_RATE * 60 / bpm);
 				int s = t >= FRAMES ? 0
+					: kick_mode && n == 0 ? (kt < 4800 ? (int)(12000.0 * (1.0 - kt / 4800.0) *
+						sin(6.283185307179586 * 60.0 * kt / ENG_RATE)) : 0)
 					: sine_mode ? (int)(8000.0 * sin(6.283185307179586 * 220.0 * (n + 1) * t / ENG_RATE))
 						    : ((t * (40 + 17 * n + 7 * i)) % 4000 - 2000) * 4 + (int)(x >> 24) - 128;
 
@@ -3386,6 +3390,450 @@ static void test_determinism_chords(void)
 	printf("  determinism (chords): %08x\n", a);
 }
 
+/* ---- phase 6b: modulation lanes, the draw context ---- */
+
+static uint8_t setrec[512];
+
+static void set_lane(int i, const uint8_t *r)
+{
+	memcpy(setrec + 8 + ENG_LANE_REC * i, r, ENG_LANE_REC);
+}
+
+static const uint8_t *set_seal(void)
+{
+	memcpy(setrec, ENG_SET_MAGIC, 8);
+	le32(setrec + 508, eng_crc32(setrec, 508));
+	return setrec;
+}
+
+#define LANE(src, rate, depth, bind, slot, node, prm, p1, p2, p3, p4, morph, f2, f3, f4)   \
+	((const uint8_t[ENG_LANE_REC]){src, rate, (uint8_t)(depth), bind, slot, node, prm, p1, p2, \
+				       p3, p4, morph, f2, f3, f4, 0})
+
+/* The record: parse, defaults, validity, the cost model, refusal, the device draws record. */
+static void test_lane_record(void)
+{
+	uint8_t d[ENG_DRAWS];
+	int c0, c1;
+
+	setup_cap(0);
+	c0 = eng_fx_cycles(&E);
+	memset(setrec, 0, sizeof(setrec));
+	for (int i = 0; i < 4; i++) { /* follower on slot i + 1, all slots' volume, depth -1/2 */
+		set_lane(i, LANE(ENG_LS_FOLLOW, 0, -4, ENG_LB_VOL, 4, 0, 0, 0, 0, 0, 0, 0,
+				 (uint8_t)(i * 52 + 10), 0, 100));
+	}
+	eng_lanes_set(&E, set_seal());
+	c1 = eng_fx_cycles(&E);
+	CHECK(E.fmask == 15 && E.lane[0].on && E.lane[3].on && E.set_id == eng_crc32(setrec, 508));
+	CHECK(c1 - c0 == 32 && c1 - c0 <= 45); /* 4 x (2 + 3) + 4 followers x 3 */
+	printf("  lanes: 4 all-slots lanes following 4 slots = %d cycles/frame (the model)\n", c1 - c0);
+	setrec[100] ^= 1; /* a bad crc: the defaults, unbound */
+	eng_lanes_set(&E, setrec);
+	CHECK(E.set_id == 0 && E.fmask == 0 && !E.lane[0].on && E.lane[2].rec[0] == ENG_LS_SHAPE);
+	CHECK(eng_fx_cycles(&E) == c0);
+	memset(setrec, 0, sizeof(setrec)); /* not valid: depth 0, 9; all slots on a node */
+	set_lane(0, LANE(ENG_LS_SHAPE, 2, 0, ENG_LB_VOL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+	set_lane(1, LANE(ENG_LS_SHAPE, 2, 9, ENG_LB_VOL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+	set_lane(2, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_NODE, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+	set_lane(3, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_VOL, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+	eng_lanes_set(&E, set_seal());
+	CHECK(!E.lane[0].on && !E.lane[1].on && !E.lane[2].on && E.lane[3].on);
+	/* no room: refused like a latch (nack), the rest still admitted in order */
+	uint32_t rf = E.refusals;
+
+	E.cfg.cost[ENG_CY_LANE] = (uint16_t)(eng_fx_budget(&E) - c0 + 1);
+	eng_lanes_set(&E, setrec);
+	CHECK(!E.lane[3].on && E.refusals == rf + 1 && E.flash_nack > E.blk);
+	E.cfg.cost[ENG_CY_LANE] = 2;
+	/* the draws: only for the same set */
+	eng_lanes_set(&E, NULL);
+	E.lane[2].rec[7] = 77;
+	E.lane[2].rec[1] = 5;
+	E.draw.drawn = 4;
+	eng_draws_pack(&E, d);
+	eng_lanes_set(&E, NULL);
+	CHECK(E.lane[2].rec[7] == 0 && E.draw.drawn == 0);
+	CHECK(eng_draws_load(&E, d, sizeof(d)) && E.lane[2].rec[7] == 77 && E.lane[2].rec[1] == 5);
+	CHECK(E.lane[1].rec[7] == 0 && E.draw.drawn == 4);
+	eng_lanes_set(&E, setrec); /* another set: not applied */
+	CHECK(!eng_draws_load(&E, d, sizeof(d)) && E.lane[2].rec[7] == 0);
+	eng_lanes_set(&E, NULL);
+	d[9] ^= 1;
+	CHECK(!eng_draws_load(&E, d, sizeof(d)));
+}
+
+/* 30 min at 120 BPM with the master loop on: a 1-bar and a 1/32-triplet step lane give the
+ * exact segment of the bar-line phase on every block, and p1 on every bar line.
+ */
+static void test_lane_phase(void)
+{
+	int bad = 0, bars = 0;
+
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_VOL, 1, 0, 0, 10, 80, 160, 240, 0, 0, 0, 0));
+	set_lane(1, LANE(ENG_LS_SHAPE, 15, 8, ENG_LB_VOL, 2, 0, 0, 10, 80, 160, 240, 0, 0, 0, 0));
+	setup(0, 65536);
+	eng_lanes_set(&E, set_seal());
+	play_from_start();
+	for (int k = ENG_T1; k <= ENG_T4; k++) {
+		tap(k); /* cut: the voices idle, the clock runs */
+	}
+	tap(ENG_PLAY); /* a latched 1-beat loop: the songs never end */
+	CHECK(E.loop_on && E.beat_q == (uint64_t)24000 << 32);
+	int64_t org = E.g0_q - (int64_t)E.g0_k * (int64_t)E.beat_q;
+
+	for (int b = 0; b < 30 * 60 * 500; b++) {
+		int64_t m = E.M; /* the block's first frame: its lanes ran on it */
+
+		step();
+		for (int i = 0; i < 2; i++) {
+			int64_t per = i ? (int64_t)(E.beat_q / 8 / 3 * 2) : (int64_t)(E.beat_q * 4);
+			int64_t x = (int64_t)((uint64_t)m << 32) - org, r = x % per;
+			int seg = (int)(r * 4 / per);
+			int64_t edge = r * 4 - seg * per; /* distance past the segment start, x 4 */
+			float want = (float)E.lane[i].rec[7 + seg] * (1.0f / 255.0f);
+
+			if (E.lane[i].v != want && edge > (4ll << 32) && per - edge > (4ll << 32)) {
+				bad++;
+			}
+			if (m % 96000 == 0 && E.lane[i].v != E.lane[i].rec[7] * (1.0f / 255.0f)) {
+				bad++;
+			}
+		}
+		bars += m % 96000 == 0;
+	}
+	CHECK(bad == 0 && bars == 30 * 30 && E.playing);
+	printf("  lanes: phase bar-locked over 30 min (%d bars, %d off)\n", bars, bad);
+}
+
+/* A stepped lane on slot volume: the gain moves over a block, never in a step. */
+static void test_lane_zipper(void)
+{
+	bool sm = sine_mode;
+	int maxd[2] = {0, 0}, moves = 0;
+
+	sine_mode = true;
+	make_songs();
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_SHAPE, 6, -8, ENG_LB_VOL, 0, 0, 0, 255, 0, 255, 0, 0, 0, 0, 0));
+	set_seal();
+	for (int pass = 0; pass < 2; pass++) {
+		setup(0, 65536);
+		if (pass) {
+			eng_lanes_set(&E, setrec);
+		}
+		faders(1023, 0, 0, 0);
+		run(300);
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		run(20);
+		int prev = out[2 * (ENG_BLOCK - 1)];
+		float tg = E.slot[0].lvol.tgt;
+
+		for (int b = 0; b < 3000; b++) {
+			step();
+			for (int i = 0; i < ENG_BLOCK; i++) {
+				int dl = out[2 * i] - prev;
+
+				maxd[pass] = dl < 0 ? (-dl > maxd[pass] ? -dl : maxd[pass]) : dl > maxd[pass] ? dl : maxd[pass];
+				prev = out[2 * i];
+			}
+			moves += E.slot[0].lvol.tgt != tg && (E.slot[0].lvol.tgt - tg > 0.9f || tg - E.slot[0].lvol.tgt > 0.9f);
+			tg = E.slot[0].lvol.tgt;
+		}
+	}
+	CHECK(moves > 100 && maxd[1] <= maxd[0] + 60);
+	printf("  lanes: stepped volume lane, largest sample step %d (dry %d), %d jumps ramped\n",
+	       maxd[1], maxd[0], moves);
+	sine_mode = sm;
+	make_songs();
+}
+
+/* A follower on slot 1 (kicks) bound to all slots' volume, depth -1/2: slots 2-4 duck within
+ * 1 block of each kick and are back before the next; slot 1 never moves, bit for bit. One
+ * transient per kick.
+ */
+static void test_lane_follower(void)
+{
+	bool sm = sine_mode;
+	uint32_t h[2] = {2166136261u, 2166136261u};
+	int kicks = 0, late = 0, held = 0, moved = 0, trig = 0;
+
+	sine_mode = false;
+	kick_mode = true;
+	make_songs();
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_FOLLOW, 0, -4, ENG_LB_VOL, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 60));
+	set_seal();
+	for (int pass = 0; pass < 2; pass++) { /* slot 1 alone: dry = with the lane */
+		setup(0, 65536);
+		if (pass) {
+			eng_lanes_set(&E, setrec);
+		}
+		faders(1023, 0, 0, 0);
+		run(300);
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		for (int b = 0; b < 3000; b++) {
+			step();
+			h[pass] = hash_out(h[pass]);
+		}
+	}
+	CHECK(h[0] == h[1]);
+	setup(0, 65536);
+	eng_lanes_set(&E, setrec);
+	play_from_start();
+	for (int b = 0; b < 25 * 500; b++) {
+		int64_t m = E.M;
+		bool before = E.slot[1].lvol.v > -0.02f && E.slot[3].lvol.v > -0.02f;
+
+		step();
+		trig += E.fol[0].trig;
+		moved += E.slot[0].lvol.v != 0.0f || E.slot[0].lvol.tgt != 0.0f;
+		if (m % 24000 == 0 && m > 0) { /* this block held the kick's onset */
+			kicks++;
+			held += before;
+			step(); /* the next one ducks */
+			trig += E.fol[0].trig;
+			for (int n = 1; n < 4; n++) {
+				late += E.slot[n].lvol.v > -0.1f;
+			}
+		}
+	}
+	CHECK(kicks >= 45 && late == 0 && held == kicks && moved == 0 && trig == kicks + 1);
+	printf("  lanes: follower duck on %d kicks, late %d, slot 1 moved %d, transients %d\n", kicks,
+	       late, moved, trig);
+	kick_mode = false;
+	sine_mode = sm;
+	make_songs();
+}
+
+/* Random (steps, the seed), envelope (one attack per grid step), the macro, a node param,
+ * DJ, send and blend bindings.
+ */
+static uint32_t random_run(uint32_t seed)
+{
+	struct eng_cfg c;
+	uint32_t h = 2166136261u;
+	float v = -1.0f;
+	int changes = 0;
+
+	eng_cfg_default(&c);
+	c.seed = seed;
+	setup_cfg(0, &c);
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_RANDOM, 6, 8, ENG_LB_VOL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+	eng_lanes_set(&E, set_seal());
+	play_from_start();
+	for (int b = 0; b < 3000; b++) {
+		step();
+		int64_t m = E.M - ENG_BLOCK; /* the block's first frame */
+
+		if (E.lane[0].v != v) { /* sample and hold: only on a 1/16 step */
+			changes++;
+			CHECK(v < 0.0f || m / 6000 != (m - ENG_BLOCK) / 6000);
+		}
+		v = E.lane[0].v;
+		memcpy(&h, &v, 4);
+		h = h * 16777619u ^ (uint32_t)b;
+	}
+	CHECK(changes > 40 && changes <= 49);
+	return h;
+}
+
+static void test_lane_sources(void)
+{
+	uint32_t a = random_run(1), b = random_run(1), c = random_run(2);
+	int attacks = 0;
+	uint8_t est = 0;
+
+	CHECK(a == b && a != c);
+	/* envelope on the 1/4 grid: one attack per beat */
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_ENV, 4, 8, ENG_LB_VOL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 60));
+	setup(0, 65536);
+	eng_lanes_set(&E, set_seal());
+	play_from_start();
+	for (int i = 0; i < 2500; i++) { /* 5 s = 10 beats */
+		step();
+		attacks += E.lane[0].est == 1 && est != 1;
+		est = E.lane[0].est;
+	}
+	CHECK(attacks == 10);
+	/* bindings: macro, granular size (node 3 of the default chain), DJ, send, blend */
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_MACRO, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0));
+	set_lane(1, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_NODE, 1, 2, 2, 255, 255, 255, 255, 0, 0, 0, 0));
+	set_lane(2, LANE(ENG_LS_SHAPE, 2, -8, ENG_LB_DJ, 2, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0));
+	set_lane(3, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_SEND, 3, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0));
+	setup(0, 65536);
+	play_from_start();
+	run(10);
+	int c0 = eng_fx_cycles(&E);
+
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.lane[0].on && E.lane[1].on && E.lane[2].on && E.lane[3].on);
+	CHECK(E.fx[ENG_FX_F3].tgt == 2 && E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 1));
+	run(20);
+	CHECK(E.slot[0].mout && E.nlk == 1 && E.lk[0].id == ENG_FX_GRAIN && E.lk[0].p == 2);
+	CHECK(E.grain.size == (E.fx[ENG_FX_GRAIN].k[2] + 0.5f > 1.0f ? 1.0f : E.fx[ENG_FX_GRAIN].k[2] + 0.5f));
+	CHECK(E.slot[2].dj == -1.0f && E.slot[3].send == 0.5f);
+	CHECK(eng_fx_cycles(&E) > c0);
+	/* blend on a slot without a split: the lane charges the split */
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_SHAPE, 2, -8, ENG_LB_BLEND, 1, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0));
+	setup(0, 65536);
+	c0 = eng_fx_cycles(&E);
+	eng_lanes_set(&E, set_seal());
+	run(5);
+	CHECK(eng_fx_cycles(&E) - c0 == 2 + E.cfg.cost[ENG_CY_BLEND] && E.slot[1].blend == 0.5f);
+}
+
+/* Function tap, then press within 300 ms: draw. */
+static void draw_in(void)
+{
+	key(ENG_FN, true);
+	run(20);
+	key(ENG_FN, false);
+	run(50);
+	key(ENG_FN, true);
+	step();
+}
+
+static uint16_t duty01(float b)
+{
+	return (uint16_t)(b * b * 1023.0f + 0.5f);
+}
+
+/* Draw: points absolute (held until moved, then landed), lane select, rate, morph, tap tempo,
+ * LEDs, the edit count for the save; no power-off while held; leaving keeps the shape.
+ */
+static void test_draw(void)
+{
+	setup(0, 65536);
+	faders(500, 500, 500, 500);
+	run(50);
+	draw_in();
+	CHECK(E.draw.on && E.draw.sel == 0 && E.ctx == 1);
+	run(2);
+	CHECK(E.led[7] == 0 && E.led[0] == 0); /* the sweep starts */
+	run(76);
+	CHECK(E.led[0] == duty01(0.0f) && E.led[3] == duty01(1.0f) && E.led[1] == duty01(85.0f / 255.0f));
+	fader(0, 501); /* inside the deadband: held */
+	run(5);
+	CHECK(E.lane[0].rec[7] == 0);
+	fader(0, 900);
+	run(80);
+	CHECK(E.lane[0].rec[7] == (uint8_t)(900.0f / 1023.0f * 255.0f + 0.5f));
+	tap(ENG_T2);
+	run(5);
+	CHECK(E.draw.sel == 1 && E.lane[1].rec[7] == 0); /* fader 1 at 900: held */
+	uint8_t r = E.lane[1].rec[1];
+
+	tap(ENG_FWD);
+	CHECK((E.lane[1].rec[1] & 7) == (r & 7) + 1 && E.led[(r & 7) + 1] == 1023 && E.led[0] == 0);
+	tap(ENG_RWD);
+	tap(ENG_RWD);
+	CHECK((E.lane[1].rec[1] & 7) == (r & 7) - 1);
+	key(ENG_VDN, true);
+	run(3);
+	key(ENG_VDN, false);
+	step();
+	CHECK(E.lane[1].rec[11] == 0); /* smooth -> step */
+	for (int i = 0; i < 4; i++) { /* taps 400 ms apart: 150 BPM */
+		key(ENG_VUP, true);
+		run(3);
+		key(ENG_VUP, false);
+		run(197);
+	}
+	CHECK(E.tap_bpm == 150u << 16 && E.bpm == 150u << 16);
+	CHECK(E.draw.seq == 0);
+	key(ENG_FN, false);
+	step();
+	CHECK(!E.draw.on && E.draw.seq == 1 && E.draw.drawn == 3 && E.lane[1].rec[11] == 0);
+	draw_in(); /* held 4.5 s while stopped: no power-off; no edit, no save */
+	run(ENG_MS(4500));
+	key(ENG_FN, false);
+	step();
+	CHECK(P.offs == 0 && E.draw.seq == 1 && E.bpm == 150u << 16);
+}
+
+/* Draw only from a clean tap then a press within 300 ms: never from a throw (1,000 random
+ * traces of Function presses with a fader move each, at random times), nor a long tap, a late
+ * press or a fader move between.
+ */
+static void test_draw_throws(void)
+{
+	uint32_t x = 12345u;
+	int on = 0;
+	uint16_t fv[4] = {500, 500, 500, 500};
+
+	setup(0, 65536);
+	faders(500, 500, 500, 500);
+	run(10);
+	for (int t = 0; t < 1000; t++) {
+		for (int p = 0; p < 6; p++) {
+			int gap, hold, at, n;
+
+			x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+			gap = 1 + (int)(x % 150u);
+			hold = 1 + (int)(x >> 8) % 120;
+			at = (int)(x >> 16) % hold;
+			n = (int)(x >> 28) & 3;
+			for (int b = 0; b < gap; b++) {
+				on += E.draw.on;
+				step();
+			}
+			key(ENG_FN, true);
+			for (int b = 0; b < hold; b++) {
+				if (b == at) { /* the throw: a fader move past the deadband */
+					fv[n] = (uint16_t)((fv[n] + 8 + (x >> 4) % 500u) % 1024u);
+					fader(n, fv[n]);
+				}
+				on += E.draw.on;
+				step();
+			}
+			key(ENG_FN, false);
+		}
+	}
+	CHECK(on == 0);
+	/* the controls: clean tap + press = draw; long tap, late press, fader between = not */
+	run(200);
+	draw_in();
+	CHECK(E.draw.on);
+	key(ENG_FN, false);
+	run(200);
+	key(ENG_FN, true); /* a 260 ms tap */
+	run(130);
+	key(ENG_FN, false);
+	run(10);
+	key(ENG_FN, true);
+	step();
+	CHECK(!E.draw.on);
+	key(ENG_FN, false);
+	run(200);
+	tap(ENG_FN); /* pressed again 320 ms later */
+	run(160);
+	key(ENG_FN, true);
+	step();
+	CHECK(!E.draw.on);
+	key(ENG_FN, false);
+	run(200);
+	tap(ENG_FN); /* a fader moved between */
+	fader(2, 900);
+	run(10);
+	key(ENG_FN, true);
+	step();
+	CHECK(!E.draw.on);
+	key(ENG_FN, false);
+	run(200);
+	printf("  draw: 1,000 random throw traces, never armed\n");
+}
+
 static void bench(void)
 {
 	setup(0, 65536);
@@ -3405,6 +3853,34 @@ static void bench(void)
 	double us = (double)(clock() - t0) * 1e6 / CLOCKS_PER_SEC / 10000.0;
 
 	printf("  cpu: %.2f us per 2 ms block on this host, 8 voices\n", us);
+
+	/* 4 all-slots follower lanes on 4 slots, scaled by one 1.0x voice against a cut one (the
+	 * table: 58 - 10 cycles)
+	 */
+	double t[3];
+
+	for (int i = 0; i < 3; i++) {
+		setup(0, 65536);
+		play_from_start();
+		if (i == 1) {
+			tap(ENG_T4);
+		}
+		if (i == 2) {
+			memset(setrec, 0, sizeof(setrec));
+			for (int l = 0; l < 4; l++) {
+				set_lane(l, LANE(ENG_LS_FOLLOW, 0, -4, ENG_LB_VOL, 4, 0, 0, 0, 0, 0, 0, 0,
+						 (uint8_t)(l * 52 + 10), 0, 100));
+			}
+			eng_lanes_set(&E, set_seal());
+		}
+		run(50);
+		t0 = clock();
+		run(5000);
+		t[i] = (double)(clock() - t0);
+	}
+	printf("  cpu lanes: 4 follower lanes %.3f us per block, a voice %.3f: ~%.0f cycles/frame\n",
+	       (t[2] - t[0]) * 1e6 / CLOCKS_PER_SEC / 5000.0, (t[0] - t[1]) * 1e6 / CLOCKS_PER_SEC / 5000.0,
+	       t[0] > t[1] ? 48.0 * (t[2] - t[0]) / (t[0] - t[1]) : 0.0);
 }
 
 int main(int argc, char **argv)
@@ -3464,6 +3940,13 @@ int main(int argc, char **argv)
 	test_chord_notes_modes();
 	test_studio_song(argc > 1 ? argv[1] : "vectors");
 	test_determinism_chords();
+	test_lane_record();
+	test_lane_phase();
+	test_lane_zipper();
+	test_lane_follower();
+	test_lane_sources();
+	test_draw();
+	test_draw_throws();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

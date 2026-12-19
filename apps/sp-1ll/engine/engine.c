@@ -79,6 +79,14 @@ static bool note_sched(struct eng *e);
 static void note_done(struct eng *e, bool ok);
 static bool pending_on(const struct eng *e, uint8_t a, int arg);
 static void ramp_adv(struct eng_ramp *r, uint32_t n);
+static float knob(const struct eng *e, int id, int p);
+static uint64_t lane_per(const struct eng *e, uint8_t rate);
+static int lane_cost(const struct eng *e);
+static void draw_enter(struct eng *e);
+static void draw_leave(struct eng *e);
+static void draw_key(struct eng *e, int k);
+static void draw_edit(struct eng *e);
+static void tap_tempo(struct eng *e, uint32_t raw);
 
 /* ---- queues (one producer each) ---- */
 
@@ -340,6 +348,7 @@ static void set_lead(struct eng *e, int j, bool glide)
 	const struct eng_song *s = &e->tl[j].song;
 	uint32_t want = (uint32_t)((uint64_t)s->bpm * e->cfg.speed_q16 >> 16);
 
+	want = e->tap_bpm && want ? e->tap_bpm : want; /* a tapped tempo holds over the lead's */
 	e->lead = (int8_t)j;
 	if (want && glide && e->bpm && e->playing && e->started) {
 		grid_rebase(e);
@@ -2165,6 +2174,13 @@ static void vol_fire(struct eng *e, int up, uint32_t raw)
 		master_step(e, up ? 1 : -1);
 		e->vrep = true;
 		e->vrep_at = raw + VREP_FIRST;
+	} else if (e->ctx == C_FN && e->draw.on && up) {
+		tap_tempo(e, raw);
+	} else if (e->ctx == C_FN && e->draw.on) { /* vol-: the shape's morph, step <-> smooth */
+		uint8_t *m = &e->lane[e->draw.sel].rec[11];
+
+		*m = *m >= 128 ? 0 : 255;
+		draw_edit(e);
 	} else if (e->ctx == C_FN) {
 		cue_step(e, up ? 1 : -1); /* Function + vol: cue the next / previous item */
 	} else if (e->ctx == C_PLAY) {
@@ -2311,6 +2327,9 @@ static void on_key(struct eng *e, int k, bool dn)
 	e->touched_at = e->blk;
 	if (dn) {
 		e->kdown[k] = e->blk;
+		if (k != ENG_FN) {
+			e->draw.arm = 0; /* draw enters only from a clean tap and a press, nothing between */
+		}
 		if (e->ctx == C_FN && k != ENG_FN) {
 			e->fn_touched = true;
 		}
@@ -2327,6 +2346,10 @@ static void on_key(struct eng *e, int k, bool dn)
 			e->fn_at = e->blk;
 			e->fn_touched = false;
 			fn_enter(e);
+			if (e->draw.arm && e->blk <= e->draw.arm) {
+				draw_enter(e); /* a clean Function tap, then this press: draw */
+			}
+			e->draw.arm = 0;
 		}
 		if (e->ctx == C_MIX) {
 			mix_enter(e, k);
@@ -2343,7 +2366,11 @@ static void on_key(struct eng *e, int k, bool dn)
 			chord_fn_up(e);
 		}
 	} else if (k <= ENG_T4) {
-		if (e->ctx == C_FN) {
+		if (e->ctx == C_FN && e->draw.on) {
+			if (dn) {
+				draw_key(e, k); /* select lane n */
+			}
+		} else if (e->ctx == C_FN) {
 			chord_key(e, k, dn);
 		} else if (e->ctx == C_TRACK) {
 			track_key(e, k, dn);
@@ -2364,6 +2391,12 @@ static void on_key(struct eng *e, int k, bool dn)
 			update_mutes(e);
 		} else if (dn && e->ctx == C_PLAY) {
 			trigger(e, A_LROLL, k == ENG_FWD ? 1 : -1, e->M); /* loop roll */
+		} else if (e->ctx == C_FN && e->draw.on) {
+			if (dn) {
+				draw_key(e, k); /* the lane rate */
+			} else {
+				e->draw.show_rate = e->blk + ENG_MS(1000);
+			}
 		} else if (e->ctx == C_FN && chord_rocker(e, k, dn)) {
 			/* armed: strum / hold */
 		} else if (dn && e->ctx == C_FN && !(e->keys & ROCKER & ~bit)) {
@@ -2378,6 +2411,11 @@ static void on_key(struct eng *e, int k, bool dn)
 		}
 		if (e->ctx == C_FN) {
 			fn_leave(e);
+			if (e->draw.on) {
+				draw_leave(e);
+			} else if (k == ENG_FN && e->blk - e->fn_at < TAP_BLOCKS && !e->fn_touched) {
+				e->draw.arm = e->blk + ENG_MS(300); /* a clean tap: a press by then draws */
+			}
 		}
 		if (e->ctx == C_FN || e->ctx == C_MIX) {
 			layer_home(e); /* faders meant something else there */
@@ -2437,10 +2475,16 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 		}
 		e->touched_at = e->blk;
 		e->fn_touched |= e->ctx == C_FN;
+		e->draw.arm = 0; /* a throw moves a fader: never draw */
 		if (e->ctx == C_MIX) {
 			e->mix_touched = true;
 			s->noroll = true; /* moved by hand: off the roll queue */
 		}
+	}
+	if (e->ctx == C_FN && e->draw.on) { /* point n of the selected lane, absolute */
+		follow(e, &e->draw.p[n], &e->draw.pw[n], &e->draw.pg[n], &e->draw.pend[n],
+		       e->draw.pref[n], val, ENG_BLOCK);
+		return;
 	}
 	if (e->ctx == C_FN && chord_fader(e, n, val)) {
 		return; /* armed: fader 3 bend, fader 4 color */
@@ -3299,7 +3343,7 @@ static void leds(struct eng *e)
 	/* Track row: slot levels (default for every context) */
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		const struct eng_slot *s = &e->slot[n];
-		float b = s->vol.v * s->mute.tgt;
+		float b = clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f) * s->mute.tgt; /* base + lanes */
 
 		if (s->rev || s->half || (s->vb >= 0 && !e->voice[s->vb].hold) || s->mac.v > MAC_BOTTOM ||
 		    (gn == n && (gr->frozen || gr->fill))) {
@@ -3329,7 +3373,35 @@ static void leds(struct eng *e)
 	for (int i = 0; i < 4; i++) {
 		L[4 + i] = 0;
 	}
-	if (e->ctx == C_FN) {
+	if (e->ctx == C_FN && e->draw.on) { /* Track n = point n, Play k = segment k playing */
+		const uint8_t *r = e->lane[e->draw.sel].rec;
+		int64_t per = (int64_t)lane_per(e, r[1]);
+		int64_t x = (int64_t)((uint64_t)e->M << 32) - (e->beat_q ? bar_org(e) : 0);
+		uint32_t up = t - e->draw.at;
+
+		for (int n = 0; n < 4; n++) {
+			L[n] = duty((float)r[7 + n] / 255.0f);
+		}
+		L[4 + (x - floordiv(x, per) * per) * 4 / per] = 1023;
+		if ((int32_t)(e->draw.flash - t) > 0) { /* the selected lane blinks twice */
+			L[e->draw.sel] = (e->draw.flash - t - 1) / ENG_MS(80) % 2 ? 1023 : 0;
+		}
+		if ((int32_t)(e->draw.tap_flash - t) > 0) {
+			for (int i = 0; i < 4; i++) {
+				L[4 + i] = 1023;
+			}
+		}
+		if (e->keys & ROCKER || (int32_t)(e->draw.show_rate - t) > 0) { /* the rate: one of 8 */
+			for (int i = 0; i < 8; i++) {
+				L[i] = (unsigned)i == (r[1] & 7u) ? 1023 : r[1] & 8u ? duty(0.22f) : 0;
+			}
+		}
+		if (up < ENG_MS(150)) { /* entry: all 8 sweep up once, Play 4 first */
+			for (int i = 0; i < 8; i++) {
+				L[i] = (uint32_t)(i < 4 ? 4 + i : 7 - i) < (up + 1) * 8 / ENG_MS(150) ? 1023 : 0;
+			}
+		}
+	} else if (e->ctx == C_FN) {
 		for (int i = 0; i < 4; i++) {
 			L[4 + i] = e->playing && beat % 4 == i ? 1023 : duty(0.15f);
 		}
@@ -3481,7 +3553,8 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 58, [ENG_CY_RESAMPLE] = 143,
 	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
 	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
-	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 140, [ENG_CY_SARP] = 78,
+	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 140, [ENG_CY_SARP] = 78, [ENG_CY_LANE] = 2,
+	[ENG_CY_LBIND] = 1, [ENG_CY_FOLLOW] = 3,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -3602,7 +3675,7 @@ int eng_fx_cycles(const struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		c += e->slot[n].sc ? e->cfg.cost[e->slot[n].sc] : 0;
 	}
-	return c + chord_cost(e);
+	return c + chord_cost(e) + lane_cost(e);
 }
 
 /* Voice n's cycles by state (the cost table). A cut slot's voices skip rendering once silent
@@ -3980,7 +4053,7 @@ static void chance(struct eng *e)
 		g = k >= 0 ? e->slot[x->tgt].ngrid[k] : g;
 		int64_t st = (int64_t)(g == 5 ? beat * e->bpb : g == 4 ? beat : beat >> (5 - g));
 		int64_t cnt = floordiv(x1 - 1, st) - floordiv(x0 - 1, st);
-		float c = x->k[6 + (a & 1)];
+		float c = knob(e, inst[a], 6 + (a & 1));
 
 		for (; cnt > 0; cnt--) {
 			uint32_t u = fx_rng(&e->rng[a]);
@@ -4301,7 +4374,7 @@ static void mac_step(struct eng *e, int n)
 		chain_load(e, n, src >= 0 ? e->tl[src].song.stem[stem].chain : none);
 	}
 	ramp_adv(&s->mac, ENG_BLOCK);
-	float mv = s->mac.v;
+	float mv = e->lmac[n] != 0.0f ? clampf(s->mac.v + e->lmac[n], 0.0f, 1.0f) : s->mac.v;
 	bool out = mv > MAC_BOTTOM, brz = false;
 
 	if (out != s->mout) {
@@ -4402,9 +4475,18 @@ static void fx_set(struct eng *e, int id)
 {
 	struct eng_inst *x = &e->fx[id];
 	const float *k = x->k;
-	float eg = 0.1f * (float)x->egn;
+	float eg = 0.1f * (float)x->egn, kl[ENG_KNOBS];
 	uint64_t beat = beat_or_nominal(e);
 
+	for (int i = 0; i < e->nlk; i++) { /* a lane moves one of its knobs this block */
+		if (e->lk[i].id == id) {
+			for (int p = 0; p < ENG_KNOBS; p++) {
+				kl[p] = knob(e, id, p);
+			}
+			k = kl;
+			break;
+		}
+	}
 	x->quiet = false;
 	if (id <= ENG_FX_FM) {
 		struct fx_filter *f = &e->filt[id];
@@ -4558,6 +4640,490 @@ static void chain_step(struct eng *e, int n)
 	s->sp.d = (uint8_t)(d < FX_ALIGN ? d : FX_ALIGN - 1);
 }
 
+/* ---- modulation lanes ---- */
+
+/* No set record: 4 shape lanes (1 bar, a smooth ramp), unbound. */
+static const uint8_t lane_def[ENG_LANE_REC] = {ENG_LS_SHAPE, 2, 0, ENG_LB_NONE, 0, 0, 0,
+					       0, 85, 170, 255, 255};
+
+static uint32_t rd32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void wr32(uint8_t *p, uint32_t v)
+{
+	for (int i = 0; i < 4; i++) {
+		p[i] = (uint8_t)(v >> (8 * i));
+	}
+}
+
+static int zone5(uint8_t f)
+{
+	return f * 5 / 256;
+}
+
+/* One-pole coefficient per 2 ms block for a time constant of ms (0: at once). */
+static float pole(float ms)
+{
+	return ms > 0.0f ? 1.0f - fx_exp2(-2.8853901f / ms) : 1.0f;
+}
+
+/* A lane's period, Q32.32 master frames: 4 bars, 2 bars, 1 bar, 1/2 .. 1/32 note; triplet 2/3. */
+static uint64_t lane_per(const struct eng *e, uint8_t rate)
+{
+	uint64_t beat = beat_or_nominal(e), bar = beat * e->bpb;
+	int i = rate & 7;
+	uint64_t p = i <= 2 ? bar << (2 - i) : beat << 1 >> (i - 3);
+
+	return rate & 8u ? p / 3 * 2 : p;
+}
+
+static float rnd01(uint32_t *s)
+{
+	return (float)(fx_rng(s) >> 8) * (1.0f / 16777216.0f);
+}
+
+/* The drawn cycle at phase ph: step (each point a quarter) crossfaded by the morph to the
+ * periodic Hermite through the 4 points.
+ */
+static float lane_shape(const uint8_t *r, float ph)
+{
+	float q = ph * 4.0f, p[4];
+	int i = (int)q & 3;
+	float t = q - (float)(int)q;
+
+	for (int j = 0; j < 4; j++) {
+		p[j] = (float)r[7 + j] * (1.0f / 255.0f);
+	}
+	float sm = hermite(p[(i + 3) & 3], p[i], p[(i + 1) & 3], p[(i + 2) & 3], t);
+
+	return clampf(p[i] + (float)r[11] * (1.0f / 255.0f) * (sm - p[i]), 0.0f, 1.0f);
+}
+
+/* The lane's offset on its binding: base + depth x (source - 0.5) x range, follower and
+ * envelope depth x source x range (0 = no change). Range 1, the DJ value's 2 (-1..1).
+ */
+static float lane_off(const struct eng_lane *L)
+{
+	float d = (float)(int8_t)L->rec[2] * 0.125f * (L->rec[3] == ENG_LB_DJ ? 2.0f : 1.0f);
+
+	return L->rec[0] == ENG_LS_FOLLOW || L->rec[0] == ENG_LS_ENV ? d * L->v : d * (L->v - 0.5f);
+}
+
+static bool lane_valid(const uint8_t *r)
+{
+	int8_t d = (int8_t)r[2];
+
+	return r[0] >= ENG_LS_SHAPE && r[0] <= ENG_LS_ENV && d != 0 && d >= -8 && d <= 8 &&
+	       r[3] >= ENG_LB_VOL && r[3] <= ENG_LB_NODE &&
+	       (r[4] < ENG_SLOTS || (r[4] == ENG_SLOTS && r[3] <= ENG_LB_BLEND)) && r[5] < 4 &&
+	       r[6] < ENG_KNOBS;
+}
+
+/* Cycles per frame of the lanes that run (eng_fx_cycles). */
+static int lane_cost(const struct eng *e)
+{
+	const uint16_t *cy = e->cfg.cost;
+	unsigned bl = 0;
+	int c = __builtin_popcount(e->fmask) * cy[ENG_CY_FOLLOW];
+
+	for (int i = 0; i < ENG_LANES; i++) {
+		const uint8_t *r = e->lane[i].rec;
+
+		if (!e->lane[i].on) {
+			continue;
+		}
+		c += cy[ENG_CY_LANE] + (r[4] == ENG_SLOTS ? 3 * cy[ENG_CY_LBIND] : 0);
+		bl |= r[3] == ENG_LB_BLEND ? (r[4] == ENG_SLOTS ? 15u : 1u << r[4]) : 0u;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) { /* a blend on a slot with no split runs the split */
+		c += bl >> n & 1u && !e->slot[n].sc ? cy[ENG_CY_BLEND] : 0;
+	}
+	return c;
+}
+
+/* The runtime state from the record (attack / release, the random stream). */
+static void lane_reset(struct eng *e, int i)
+{
+	struct eng_lane *L = &e->lane[i];
+	const uint8_t *r = L->rec;
+	float a = (float)r[13] * (1.0f / 255.0f), d = (float)r[14] * (1.0f / 255.0f);
+
+	if (r[0] == ENG_LS_FOLLOW) { /* attack 2-200 ms, release 10 ms-2 s, time constants */
+		L->ca = pole(2.0f * fx_exp2(6.643856f * a));
+		L->cr = pole(10.0f * fx_exp2(7.643856f * d));
+	} else { /* envelope: 0 -> 1 in 0-500 ms, down to 1 % in 10 ms-4 s */
+		L->ca = pole(500.0f * a * a / 1.6094379f);
+		L->cr = 1.0f - pole(10.0f * fx_exp2(8.643856f * d) / 4.6051702f);
+	}
+	L->rng = e->cfg.seed ^ 0x85EBCA77u * (uint32_t)(i + 7); /* consumer ids 7-10 */
+	L->ra = rnd01(&L->rng);
+	L->rb = rnd01(&L->rng);
+	L->v = L->env = 0.0f;
+	L->est = 0;
+	L->idle = false;
+	L->k = INT64_MIN;
+}
+
+/* What a binding needs latched: the slots' DJ filters, the spring on the send bus. */
+static bool lane_latch(struct eng *e, const uint8_t *r)
+{
+	int a = r[4] < ENG_SLOTS ? r[4] : 0, b = r[4] < ENG_SLOTS ? r[4] : ENG_SLOTS - 1;
+	unsigned got = 0;
+
+	if (r[3] == ENG_LB_SEND) {
+		return latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1);
+	}
+	for (int n = a; r[3] == ENG_LB_DJ && n <= b; n++) {
+		bool was = e->fx[ENG_FX_F1 + n].tgt == n;
+
+		if (!latch(e, ENG_FX_F1 + n, n, -1, -1)) {
+			for (int m = a; m < n; m++) { /* let go of what this lane latched */
+				e->fx[ENG_FX_F1 + m].on = !(got >> m & 1u);
+			}
+			return false;
+		}
+		got |= was ? 0u : 1u << n;
+	}
+	return true;
+}
+
+void eng_lanes_set(struct eng *e, const uint8_t *set)
+{
+	bool ok = set && !memcmp(set, ENG_SET_MAGIC, 8) && rd32(set + 508) == eng_crc32(set, 508);
+	uint8_t tr = ok ? set[72] : 0, fl = ok ? set[73] : 0;
+
+	e->set_id = ok ? rd32(set + 508) : 0;
+	e->tr_ratio = fx_exp2((float)(tr ? tr : 12) * 0.5f / 6.0205999f);
+	e->tr_floor = 32768.0f * fx_exp2(-(float)(fl ? fl : 40) / 6.0205999f);
+	e->fmask = 0;
+	e->draw.drawn = 0;
+	for (int i = 0; i < ENG_LANES; i++) {
+		e->lane[i].on = false;
+		memcpy(e->lane[i].rec, ok ? set + 8 + ENG_LANE_REC * i : lane_def, ENG_LANE_REC);
+		lane_reset(e, i);
+	}
+	for (int i = 0; i < ENG_LANES; i++) { /* admitted in order, like latches */
+		struct eng_lane *L = &e->lane[i];
+		const uint8_t *r = L->rec;
+		uint8_t fm = e->fmask;
+		int z = zone5(r[12]);
+
+		if (!lane_valid(r)) {
+			continue;
+		}
+		e->fmask |= r[0] == ENG_LS_FOLLOW ? 1u << z : r[0] == ENG_LS_ENV && z ? 1u << (z - 1) : 0u;
+		L->on = true;
+		if (!cpu_ok(e) || !lane_latch(e, r)) {
+			L->on = false;
+			e->fmask = fm;
+			e->refusals++;
+			nack(e);
+		}
+	}
+}
+
+void eng_draws_pack(const struct eng *e, uint8_t *b)
+{
+	memset(b, 0, ENG_DRAWS);
+	memcpy(b, "SLD1", 4);
+	wr32(b + 4, e->set_id);
+	for (int i = 0; i < ENG_LANES; i++) {
+		uint8_t *d = b + 8 + 8 * i;
+		const uint8_t *r = e->lane[i].rec;
+
+		memcpy(d, r + 7, 5); /* p1-p4, morph */
+		d[5] = r[1];
+		d[6] = (uint8_t)(e->draw.drawn >> i & 1u);
+	}
+	wr32(b + 40, eng_crc32(b, 40));
+}
+
+bool eng_draws_load(struct eng *e, const uint8_t *b, uint32_t len)
+{
+	bool any = false;
+
+	if (len < ENG_DRAWS || memcmp(b, "SLD1", 4) || rd32(b + 40) != eng_crc32(b, 40) ||
+	    rd32(b + 4) != e->set_id) {
+		return false;
+	}
+	for (int i = 0; i < ENG_LANES; i++) {
+		const uint8_t *d = b + 8 + 8 * i;
+		uint8_t *r = e->lane[i].rec;
+
+		if (d[6] & 1u) {
+			memcpy(r + 7, d, 5);
+			r[1] = d[5] & 15u;
+			e->draw.drawn |= (uint8_t)(1u << i);
+			any = true;
+		}
+	}
+	return any;
+}
+
+/* Once per block, before the macros: the followers take the last block's peaks; each lane's
+ * source value at the master clock (phase from the bar line, Q32.32: bar-locked however long
+ * it runs); the macro offsets.
+ */
+static void lanes_step(struct eng *e)
+{
+	int64_t x = (int64_t)((uint64_t)e->M << 32) - (e->beat_q ? bar_org(e) : 0);
+
+	for (int s = 0; s < 5; s++) {
+		struct eng_fol *f = &e->fol[s];
+
+		if (!(e->fmask >> s & 1u)) {
+			continue;
+		}
+		f->lvl = f->pk > 0.0f ? clampf(1.0f + 0.12542916f * (fx_log2(f->pk) - 15.0f), 0.0f, 1.0f)
+				      : 0.0f;
+		f->fast += 0.63212056f * (f->pk - f->fast); /* 2 ms */
+		f->trig = f->fast > e->tr_ratio * f->slow && f->fast > e->tr_floor &&
+			  (int32_t)(e->blk - f->hold) >= 0;
+		f->slow += 0.019801327f * (f->pk - f->slow); /* 100 ms */
+		f->hold = f->trig ? e->blk + ENG_MS(50) : f->hold;
+		f->pk = 0.0f;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		e->lmac[n] = 0.0f;
+	}
+	for (int i = 0; i < ENG_LANES; i++) {
+		struct eng_lane *L = &e->lane[i];
+		const uint8_t *r = L->rec;
+
+		if (!L->on) {
+			continue;
+		}
+		int64_t per = (int64_t)lane_per(e, r[1]), k = floordiv(x, per);
+		float ph = (float)(uint64_t)((x - k * per) >> 16) / (float)(uint64_t)(per >> 16);
+		bool step = L->k != INT64_MIN && k > L->k;
+		int z = zone5(r[12]);
+
+		if (r[0] == ENG_LS_SHAPE) {
+			L->v = lane_shape(r, ph);
+		} else if (r[0] == ENG_LS_FOLLOW) {
+			float t = e->fol[z].lvl;
+
+			L->env += (t - L->env) * (t > L->env ? L->ca : L->cr);
+			L->v = L->env;
+		} else if (r[0] == ENG_LS_RANDOM) { /* rolled every step: the stream never shifts */
+			for (int64_t c = step ? k - L->k : 0; c > 0 && c > k - L->k - 8; c--) {
+				L->ra = L->rb;
+				L->rb = rnd01(&L->rng);
+			}
+			float s = (float)r[12] * (1.0f / 255.0f);
+			float t = s > 0.0f ? clampf((ph - 1.0f + s) / s, 0.0f, 1.0f) : 0.0f;
+
+			/* simplified: smoothstep for the cosine glide (within 1 %), libm-free */
+			L->v = L->ra + (L->rb - L->ra) * t * t * (3.0f - 2.0f * t);
+		} else {
+			if (z ? e->fol[z - 1].trig : step) {
+				L->est = 1; /* (re)trigger: the attack from the current value */
+			}
+			if (L->est == 1) {
+				L->env += (1.25f - L->env) * L->ca;
+				if (L->env >= 1.0f) {
+					L->env = 1.0f;
+					L->est = 2;
+				}
+			} else if (L->est == 2) {
+				L->env *= L->cr;
+				if (L->env < 1e-4f) {
+					L->env = 0.0f;
+					L->est = 0;
+				}
+			}
+			L->v = L->env;
+		}
+		L->k = k;
+		if (r[3] == ENG_LB_MACRO) {
+			e->lmac[r[4]] += lane_off(L);
+		}
+	}
+}
+
+/* After the macros: the offsets on their bindings (base = what the fader or macro set). A
+ * follower lane on all slots skips its source; an effect param binding idles while its node's
+ * instance is not on that slot.
+ */
+static void lanes_apply(struct eng *e)
+{
+	float lv[ENG_SLOTS] = {0};
+
+	e->nlk = 0;
+	for (int i = 0; i < ENG_LANES; i++) {
+		struct eng_lane *L = &e->lane[i];
+		const uint8_t *r = L->rec;
+		int a = r[4] < ENG_SLOTS ? r[4] : 0, b = r[4] < ENG_SLOTS ? r[4] : ENG_SLOTS - 1;
+		int skip = r[0] == ENG_LS_FOLLOW ? zone5(r[12]) : -1;
+		float off = lane_off(L);
+
+		if (!L->on || L->idle) {
+			continue;
+		}
+		for (int n = a; n <= b; n++) {
+			struct eng_slot *s = &e->slot[n];
+
+			if (n == skip && r[4] == ENG_SLOTS) {
+				continue;
+			}
+			if (r[3] == ENG_LB_VOL) {
+				lv[n] += off;
+			} else if (r[3] == ENG_LB_DJ) {
+				s->dj = clampf(s->dj + off, -1.0f, 1.0f);
+			} else if (r[3] == ENG_LB_BLEND) {
+				s->blend = clampf(s->blend + off, 0.0f, 1.0f);
+			} else if (r[3] == ENG_LB_SEND) {
+				const struct eng_inst *x = &e->fx[ENG_FX_SPRING];
+				float v = clampf(s->send + off, 0.0f, 1.0f);
+
+				if (v > 0.0f && !(x->tgt == ENG_TGT_SEND && x->on) &&
+				    !latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1)) {
+					L->idle = true; /* the bus idled meanwhile, now refused */
+					nack(e);
+					break;
+				}
+				s->send = v;
+			} else if (r[3] == ENG_LB_NODE) {
+				int id = s->ninst[r[5]];
+
+				if (id >= 0 && e->fx[id].tgt == n && e->fx[id].on &&
+				    !(inst_type(id) == NT_FILTER && r[6] == 4)) { /* a mode never moves */
+					e->lk[e->nlk].id = (int8_t)id;
+					e->lk[e->nlk].p = (int8_t)r[6];
+					e->lk[e->nlk++].off = off;
+				}
+			}
+		}
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (lv[n] != e->slot[n].lvol.tgt) {
+			ramp_to(&e->slot[n].lvol, lv[n], ENG_BLOCK);
+		}
+	}
+}
+
+/* Instance id's knob p as the lanes move it this block. */
+static float knob(const struct eng *e, int id, int p)
+{
+	float v = e->fx[id].k[p];
+
+	for (int i = 0; i < e->nlk; i++) {
+		v = e->lk[i].id == id && e->lk[i].p == p ? clampf(v + e->lk[i].off, 0.0f, 1.0f) : v;
+	}
+	return v;
+}
+
+/* ---- the draw context: Function tap, then hold ---- */
+
+/* The selected lane's points become the faders' values, each held until its fader moves. */
+static void draw_points(struct eng *e)
+{
+	const uint8_t *r = e->lane[e->draw.sel].rec;
+
+	for (int n = 0; n < 4; n++) {
+		e->draw.p[n] = (struct eng_ramp){.v = (float)r[7 + n] / 255.0f, .tgt = (float)r[7 + n] / 255.0f};
+		e->draw.pw[n] = true;
+		e->draw.pg[n] = false;
+		e->draw.pref[n] = e->fpos[n];
+	}
+}
+
+static void draw_edit(struct eng *e)
+{
+	e->draw.edit = true;
+	e->draw.drawn |= (uint8_t)(1u << e->draw.sel);
+}
+
+static void draw_enter(struct eng *e)
+{
+	e->draw.on = true;
+	e->draw.at = e->blk;
+	e->draw.edit = false;
+	e->draw.flash = e->blk + ENG_MS(320);
+	e->fn_touched = true; /* entry disarms power-off */
+	draw_points(e);
+}
+
+static void draw_leave(struct eng *e)
+{
+	e->draw.on = false;
+	if (e->draw.edit) {
+		e->draw.seq++; /* release keeps the shape; the app saves it */
+	}
+}
+
+/* A key pressed in draw: Track n selects lane n, the rocker steps the rate. */
+static void draw_key(struct eng *e, int k)
+{
+	uint8_t *r = e->lane[e->draw.sel].rec;
+
+	if (k <= ENG_T4) {
+		e->draw.sel = (uint8_t)k;
+		e->draw.flash = e->blk + ENG_MS(320);
+		draw_points(e);
+	} else if (k == ENG_RWD || k == ENG_FWD) {
+		int i = (r[1] & 7) + (k == ENG_FWD ? 1 : -1); /* rwd slower, fwd faster */
+
+		if (i >= 0 && i <= 7) {
+			r[1] = (uint8_t)((r[1] & ~7u) | (unsigned)i);
+			draw_edit(e);
+		}
+	}
+}
+
+/* vol+ in draw: 3+ taps set the master BPM (the mean of the last 4 intervals, 2 s timeout),
+ * over the lead's; it glides there on the next beat.
+ * Simplified: the BPM only; the last tap setting the beat phase waits for live input (Phase 9).
+ */
+static void tap_tempo(struct eng *e, uint32_t raw)
+{
+	uint32_t *t = e->draw.tap;
+
+	if (e->draw.ntap && raw - t[e->draw.ntap - 1] > ENG_MS(2000)) {
+		e->draw.ntap = 0;
+	}
+	if (e->draw.ntap == 5) {
+		memmove(t, t + 1, 4 * sizeof(*t));
+		e->draw.ntap = 4;
+	}
+	t[e->draw.ntap++] = raw;
+	e->draw.tap_flash = e->blk + ENG_MS(80);
+	if (e->draw.ntap < 3 || raw == t[0]) {
+		return;
+	}
+	uint64_t bpm = (uint64_t)30000u * 65536u * (e->draw.ntap - 1u) / (raw - t[0]);
+
+	bpm = bpm < 40u << 16 ? 40u << 16 : bpm > 300u << 16 ? 300u << 16 : bpm;
+	e->tap_bpm = (uint32_t)bpm;
+	if (e->playing && e->started && e->bpm) {
+		grid_rebase(e);
+		e->bpm_tgt = e->tap_bpm;
+		e->bpm_steps = 1;
+	} else {
+		e->bpm = e->tap_bpm;
+		e->bpm_steps = 0;
+		retempo(e);
+	}
+}
+
+/* Per block in draw: the points follow their faders. */
+static void draw_step(struct eng *e)
+{
+	uint8_t *r = e->lane[e->draw.sel].rec;
+
+	for (int n = 0; e->draw.on && n < 4; n++) {
+		ramp_adv(&e->draw.p[n], ENG_BLOCK);
+		uint8_t v = (uint8_t)(e->draw.p[n].v * 255.0f + 0.5f);
+
+		if (!e->draw.pw[n] && v != r[7 + n]) {
+			r[7 + n] = v;
+			draw_edit(e);
+		}
+	}
+}
+
 /* Before a block: macros, chains, engage fades, knob glides, chance, the DSP settings; which
  * slots render apart.
  */
@@ -4565,10 +5131,13 @@ static void fx_control(struct eng *e)
 {
 	struct eng_inst *sp = &e->fx[ENG_FX_SPRING], *br = &e->fx[ENG_FX_BREP];
 
+	draw_step(e);
+	lanes_step(e);
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		mac_step(e, n);
 		chain_step(e, n);
 	}
+	lanes_apply(e);
 	if (sp->tgt == ENG_TGT_SEND && sp->on) { /* the send bus spring idles once silent */
 		bool feed = false;
 
@@ -5009,6 +5578,38 @@ static bool voice_skip(struct eng *e, int vn, int n, bool run, uint64_t inc)
 	return true;
 }
 
+/* A follower's peak, before slot gain and inserts: the source frames voice vn played since p0
+ * (its decoded block's part), every 4th, x its trim.
+ * Simplified: 1 frame in 4 and the stems' own peaks (no crossfade law): a few % of the cost of a
+ * pre-gain render pass; a hi-hat's peak may read low (Q27's test set says if that matters).
+ */
+static void fol_scan(struct eng *e, int n, int vn, int64_t p0)
+{
+	const struct eng_voice *v = vn >= 0 ? &e->voice[vn] : NULL;
+	int64_t f0, a, b;
+	int pk = 0;
+
+	if (!v || v->tl < 0 || v->dec_id < 0) {
+		return;
+	}
+	f0 = (int64_t)v->dec_id * ENG_FPB;
+	a = p0 < v->ipos ? p0 : v->ipos;
+	b = p0 < v->ipos ? v->ipos : p0;
+	a = a > f0 ? a : f0;
+	b = b < f0 + ENG_FPB ? b : f0 + ENG_FPB;
+	for (int64_t f = a; f < b; f += 4) {
+		int l = v->dec[2 * (f - f0)], r = v->dec[2 * (f - f0) + 1];
+
+		l = l < 0 ? -l : l;
+		r = r < 0 ? -r : r;
+		l = l > r ? l : r;
+		pk = l > pk ? l : pk;
+	}
+	float p = (float)pk * v->trim;
+
+	e->fol[n].pk = p > e->fol[n].pk ? p : e->fol[n].pk;
+}
+
 static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float *mg, bool run)
 {
 	uint64_t vinc[ENG_VOICES];
@@ -5041,20 +5642,38 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		/* cut, ramp done: all gains 0 (a chord source renders on: its tap is before the cut) */
 		bool quiet = s->mute.v == 0.0f && !s->mute.left && !tap;
 
-		if (!key && !tap && !xf && !s->vol.left && !s->mute.left) { /* the faders rest */
-			float vv = s->vol.v, m0 = s->mute.v;
+		if (!key && !tap && !xf && !s->vol.left && !s->lvol.left && !s->mute.left) {
+			/* the faders rest (a lane's volume offset, if any, rests too) */
+			float vv = s->lvol.v != 0.0f ? clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f) : s->vol.v;
+			float m0 = s->mute.v;
 
 			for (int i = s0; i < s1; i++) {
 				g[i] = tg[i] * vv * vv * m0; /* this order: bit-exact dry */
 			}
+		} else if (!key && !tap && !xf && !s->vol.left && !s->mute.left) {
+			/* only a lane moves the volume: the gain ramps linearly over its block */
+			float a = clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f), m0 = s->mute.v;
+
+			ramp_adv(&s->lvol, (uint32_t)(s1 - s0));
+			float b = clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f), g0 = a * a * m0;
+			float dg = (b * b * m0 - g0) / (float)(s1 - s0);
+
+			for (int i = s0; i < s1; i++) {
+				g0 += dg;
+				g[i] = tg[i] * g0;
+			}
 		} else {
 			for (int i = s0; i < s1; i++) {
-				fv[i] = s->vol.v * s->vol.v;
+				float vv = s->lvol.v != 0.0f ? clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f)
+							     : s->vol.v;
+
+				fv[i] = vv * vv;
 				mu[i] = s->mute.v;
 				g[i] = tap ? tg[i]
 				       : key ? tg[i] * s->mute.v
-					     : tg[i] * s->vol.v * s->vol.v * s->mute.v;
+					     : tg[i] * vv * vv * s->mute.v;
 				ramp_step(&s->vol);
+				ramp_step(&s->lvol);
 				ramp_step(&s->mute);
 				if (xf) {
 					x[i] = s->x.v;
@@ -5063,6 +5682,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 			}
 		}
 		key |= tap; /* both render pre-fader into kl / kr */
+		int64_t pa = s->va >= 0 ? e->voice[s->va].ipos : 0, pb = s->vb >= 0 ? e->voice[s->vb].ipos : 0;
 		if (key) {
 			memset(&kl[s0], 0, sizeof(float) * (size_t)(s1 - s0));
 			memset(&kr[s0], 0, sizeof(float) * (size_t)(s1 - s0));
@@ -5096,6 +5716,10 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 				r[i] += fv[i] * kr[i];
 				e->key[i] = 0.5f * (kl[i] + kr[i]);
 			}
+		}
+		if (e->fmask >> n & 1u && !quiet) { /* a lane follows the slot (a cut one reads 0) */
+			fol_scan(e, n, s->va, pa);
+			fol_scan(e, n, xf ? s->vb : -1, pb);
 		}
 	}
 	if (!run) {
@@ -5222,6 +5846,12 @@ void eng_render(struct eng *e, int16_t *out)
 	render_seg(e, s0, ENG_BLOCK, L, R, mg, run);
 	chord_mix(e, L, R);
 	fx_post(e, L, R);
+	for (int i = 0; e->fmask & 16u && i < ENG_BLOCK; i++) { /* the master follower's peak */
+		float a = L[i] < 0.0f ? -L[i] : L[i], b = R[i] < 0.0f ? -R[i] : R[i];
+
+		a = a > b ? a : b;
+		e->fol[4].pk = a > e->fol[4].pk ? a : e->fol[4].pk;
+	}
 	if (e->playing) {
 		e->M += ENG_BLOCK;
 	}
@@ -5313,6 +5943,7 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 		v->tl = -1;
 		v->dir = 1;
 	}
+	eng_lanes_set(e, NULL); /* the default lanes: unbound, drawable */
 }
 
 void eng_load(struct eng *e, const struct eng_song *s)

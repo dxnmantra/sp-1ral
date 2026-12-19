@@ -17,6 +17,11 @@
  * The set list (eng_set_list) is a list of song extents; the engine reads a cued song's
  * header itself, through the same read port.
  *
+ * Lanes: 4 modulation lanes from the set record (eng_lanes_set), stepped at each block start
+ * like the macros, bar-locked to the master clock, admitted against the same budget; the draw
+ * context (Function tap, then held) edits them on the device (eng_draws_pack / _load: the
+ * app's store bytes).
+ *
  * Effects (fx.h has the DSP): one instance each (a filter per slot + one more), latched on a
  * slot, the master or (spring) the send bus, admitted against the cycle budget of the voices
  * playing (eng_fx_budget). Each slot plays its stem's chain (the song header's chain record,
@@ -111,13 +116,16 @@ enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER,
  * A shifter costs SHIFT, + SHIFT2 with its 2nd interval; granular GRAIN, + WARP off Hann, +
  * GSRC capturing from another source than its own input. The chord sound costs PAD, PLUCK,
  * HARM (3 copies) or SARP (the stem arpeggio) while it sounds; a stem sound's source slot
- * renders even when cut (a voice's cost, not CUT's).
+ * renders even when cut (a voice's cost, not CUT's). A modulation lane costs LANE, + LBIND per
+ * extra binding (an all-slots lane has 4), + FOLLOW per followed source (shared), + BLEND for a
+ * blend binding on a slot whose chain has no split.
  */
 enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPRING,
 	      ENG_CY_WAH, ENG_CY_DUCK, ENG_CY_BREP, ENG_CY_LIMIT, ENG_CY_SEND, ENG_CY_BLEND,
 	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
 	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_SHIFT, ENG_CY_SHIFT2, ENG_CY_GRAIN, ENG_CY_WARP,
-	      ENG_CY_GSRC, ENG_CY_PAD, ENG_CY_PLUCK, ENG_CY_HARM, ENG_CY_SARP, ENG_CY_N };
+	      ENG_CY_GSRC, ENG_CY_PAD, ENG_CY_PLUCK, ENG_CY_HARM, ENG_CY_SARP, ENG_CY_LANE,
+	      ENG_CY_LBIND, ENG_CY_FOLLOW, ENG_CY_N };
 extern const uint16_t eng_cycles[ENG_CY_N];
 #define ENG_CPU_FRAME 1333 /* cycles per 48 kHz frame at 64 MHz */
 
@@ -136,6 +144,53 @@ struct eng_chain {
 struct eng_ev {
 	uint8_t type, a;
 	uint16_t v;
+};
+
+/* Modulation lanes: 4, all running, from the set record (block 0 of the catalog entry with
+ * the set flag; Phase 7 adds the rest of the record):
+ *   0  magic "SP1LSET1"
+ *   8  4 lane records x 16 B (below)
+ *   72 transient threshold, 0.5 dB steps above the slow follower (0 = 12: +6 dB)
+ *   73 transient floor, -dBFS (0 = 40)
+ *   508 crc32 of bytes 0-507
+ * A lane record: src (ENG_LS_*), rate (bits 0-2: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/16,
+ * 1/32; bit 3 triplet), depth (int8, 1/8 steps, -8..8, 0 = off), bind (ENG_LB_*), slot (0-3,
+ * 4 = all slots: volume, DJ, send, blend only), node (0-3), param (knob 0-8), p1-p4 (the
+ * shape), morph (0 step .. 255 smooth), f2-f4 (source params), 0.
+ *   follower  f2 source (5 zones: slot 1-4, master), f3 attack 2-200 ms, f4 release 10 ms-2 s
+ *   random    f2 smooth (0 sample and hold .. 255 a glide over the whole step)
+ *   envelope  f2 trigger (5 zones: grid, transient on slot 1-4), f3 attack 0-500 ms, f4 decay
+ *             10 ms-4 s
+ * No set record (or a bad one): 4 shape lanes, unbound (drawable, silent).
+ */
+#define ENG_LANES     4
+#define ENG_LANE_REC  16
+#define ENG_SET_MAGIC "SP1LSET1"
+#define ENG_DRAWS     48 /* the device draws record: "SLD1", u32 set id, 4 x 8 B, u32 crc32 */
+enum { ENG_LS_OFF, ENG_LS_SHAPE, ENG_LS_FOLLOW, ENG_LS_RANDOM, ENG_LS_ENV };
+enum { ENG_LB_NONE, ENG_LB_VOL, ENG_LB_DJ, ENG_LB_SEND, ENG_LB_BLEND, ENG_LB_MACRO,
+       ENG_LB_NODE };
+
+struct eng_lane {
+	uint8_t rec[ENG_LANE_REC]; /* the set's record, with the device draws over it */
+	bool on;                   /* admitted and bound */
+	bool idle;                 /* refused a relatch (the send bus): inert until reloaded */
+	float v;                   /* source value 0..1 this block */
+	float env;                 /* follower / envelope state */
+	float ca, cr;              /* one-pole coefficients per block: attack, release / decay */
+	uint8_t est;               /* envelope: 0 idle, 1 attack, 2 decay */
+	float ra, rb;              /* random: this step's value, the next one */
+	uint32_t rng;
+	int64_t k;                 /* the step index of the last block */
+};
+
+/* A followed source: slot 1-4 or the master. */
+struct eng_fol {
+	float pk;           /* this block's peak (sample units, before slot gain and inserts) */
+	float lvl;          /* the last block's peak, -48..0 dBFS -> 0..1 */
+	float fast, slow;   /* the transient detector's one-poles (linear) */
+	uint32_t hold;      /* hold-off: no trigger before this block */
+	bool trig;          /* a transient in the last block */
 };
 
 /* Snap grids: master clock divisions (beat, 1/8, 1/16, 1/32 and their triplets). */
@@ -252,6 +307,7 @@ struct eng_voice {
 
 struct eng_slot {
 	struct eng_ramp vol;  /* fader value 0..1 (gain = v^2) */
+	struct eng_ramp lvol; /* the lanes' offset on it, ramped per block */
 	struct eng_ramp mute; /* 1 = audible */
 	bool wait;            /* layer switch: hold until the fader moves */
 	bool glide;           /* gliding to the next grid point */
@@ -483,6 +539,36 @@ struct eng {
 	uint8_t act[ENG_SONGS];
 	int seg_s0, seg_i;        /* the segment's first frame, the voice's current one */
 
+	/* modulation lanes */
+	struct eng_lane lane[ENG_LANES];
+	struct eng_fol fol[5];    /* slot 1-4, master */
+	uint8_t fmask;            /* the followed sources (bits) */
+	float tr_ratio, tr_floor; /* transient: fast > ratio x slow and > floor (sample units) */
+	uint32_t set_id;          /* crc32 of the set record, 0 = none */
+	struct {                  /* node param bindings this block: instance, knob, offset */
+		int8_t id, p;
+		float off;
+	} lk[ENG_LANES];
+	uint8_t nlk;
+	float lmac[ENG_SLOTS];    /* the lanes' offset on each flavor macro this block */
+	struct {                  /* the draw context (Function tap, then hold) */
+		bool on;
+		uint8_t sel;      /* the selected lane */
+		uint8_t drawn;    /* lanes the device has drawn (bits) */
+		bool edit;        /* this draw changed a lane */
+		uint32_t arm;     /* after a clean Function tap: a press until this block enters */
+		uint32_t at;      /* entry block (the sweep) */
+		uint32_t flash, show_rate, tap_flash;
+		uint32_t seq;     /* + 1 when a draw context ends with changes (the app saves) */
+		uint32_t tap[5];  /* tap tempo: press blocks, newest last */
+		uint8_t ntap;
+		struct eng_ramp p[4];
+		bool pw[4], pg[4];
+		uint64_t pend[4];
+		uint16_t pref[4];
+	} draw;
+	uint32_t tap_bpm;         /* tapped master BPM (Q16.16), 0 = none: over the lead's */
+
 	/* controls */
 	uint16_t keys;
 	uint32_t kdown[ENG_KEYS];
@@ -566,6 +652,17 @@ void eng_chain_set(struct eng *e, int n, const uint8_t *rec);
  */
 int eng_fx_cycles(const struct eng *e);
 int eng_fx_budget(const struct eng *e);
+
+/* The lanes of a set record's block 0 (NULL or a bad block: the defaults), admitted in order
+ * like latches after the first song is loaded (a refused lane stays off, nack); call between
+ * blocks. A DJ binding latches the slot's filter, a send binding the spring on the send bus.
+ */
+void eng_lanes_set(struct eng *e, const uint8_t *set);
+/* The device draws (points, morph, rate of the lanes drawn) <-> ENG_DRAWS bytes. load: only
+ * a record of this set (its id) applies; false = none applied.
+ */
+void eng_draws_pack(const struct eng *e, uint8_t *buf);
+bool eng_draws_load(struct eng *e, const uint8_t *buf, uint32_t len);
 
 int eng_song_parse(const uint8_t *hdr, uint32_t lba, uint32_t blocks, struct eng_song *s);
 /* Chain record <-> struct. parse: false = not custom (the default chain: c holds its

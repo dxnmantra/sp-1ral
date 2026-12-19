@@ -66,9 +66,9 @@
  *   - multi-block: CMD23 (count) + CMD18, one end bit per block, 16 clocks after the
  *     burst, no CMD12 after a good burst [emmc_read_blocks_raw]; CMD25 + per-block data +
  *     CMD12 + busy wait [emmc_write_blocks]
- *   - nRF52840 anomaly 198 (SPIM3 TX can be corrupted by CPU access to the same RAM block):
- *     covered by the CRC layer, as the looper notes: the card rejects a corrupted block and
- *     it is retried
+ *   - nRF52840 errata 198 (SPIM3 TX can be corrupted by CPU or other EasyDMA access to the
+ *     same RAM block): nrfx_spim.c's register workaround around every TX DMA (spim_xfer); the
+ *     looper relied on the CRC layer alone, which on hardware cost retries under USB traffic
  * Changes from the looper: wall-clock bounds and WDT feeding from this driver (the DMA wait
  * is bounded too), the last try of every block bit-banged (the proven path), a failed burst
  * stopped and finished block by block, no HPI / cache / async paths. UNVERIFIED on our SDK
@@ -89,9 +89,8 @@
  * the bit-banged clock is inlined. The launcher (no SPIM) keeps crc16_itu_t and the
  * out-of-line clock.
  *
- * CPU while writing: the TX DMA stays polled (above; nrfx_spim.c works around anomaly 198 by
- * writing the undocumented 0x40000E00 for the DMA's RAM blocks, this driver relies on the
- * CRC layer instead). The card's busy after a block reads the clock every 64 bus clocks and
+ * CPU while writing: the TX DMA stays polled, with nrfx_spim.c's errata 198 workaround (the
+ * undocumented 0x40000E00 set for the DMA's RAM blocks). The card's busy after a block reads the clock every 64 bus clocks and
  * sleeps a tick per poll once it lasts (busy_wait); CMD13 polls sleep 125 us between tries.
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -189,6 +188,20 @@ static bool spim_xfer(const uint8_t *tx, uint32_t txn, uint8_t *rx, uint32_t rxn
 		k_sem_reset(&spim_end);
 		NRF_SPIM3->INTENSET = SPIM_INTENSET_END_Msk;
 	}
+	/* nRF52840 errata 198 (SPIM3 TX data corrupted when the CPU or another EasyDMA, e.g.
+	 * USBD, touches the TX buffer's RAM block during the transfer): nrfx_spim.c's workaround,
+	 * the TX buffer's RAM blocks set in 0x40000E00 for the transfer, the old value restored.
+	 * RAM0..7 = 8 KiB blocks (bits 0..7), RAM8 from 0x20010000 = bit 8.
+	 */
+	volatile uint32_t *const a198 = (volatile uint32_t *)0x40000E00;
+	const uint32_t a198_old = tx ? *a198 : 0;
+
+	if (tx) {
+		uint32_t s = (uint32_t)tx, e = s + txn - 1;
+
+		*a198 = (s >= 0x20010000u ? BIT(8) : BIT((s >> 13) & 7)) |
+			(e >= 0x20010000u ? BIT(8) : BIT((e >> 13) & 7));
+	}
 	NRF_SPIM3->TASKS_START = 1;
 
 	bool done;
@@ -213,6 +226,9 @@ static bool spim_xfer(const uint8_t *tx, uint32_t txn, uint8_t *rx, uint32_t rxn
 	}
 	NRF_SPIM3->EVENTS_END = 0;
 	NRF_SPIM3->ENABLE = 0;
+	if (tx) {
+		*a198 = a198_old;
+	}
 	return done;
 }
 #endif

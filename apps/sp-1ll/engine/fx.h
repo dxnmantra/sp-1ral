@@ -166,63 +166,78 @@ float fx_shift_st(float k);
 /* f3's zone as semitones, 0 = off. */
 int fx_shift_iv2(float k);
 
-/* ---- granular: 4 grains over a 24 KiB window ----
- * The window is int16, 128 ms stereo or 256 ms mono (the sum). Grains read at the pitch ratio
- * over the voice speed, linear interpolation, an envelope morphed from 3 tables by warp; they
- * spawn around a read center that scans the window at speed x stretch. Every grain stays
- * inside written audio for its whole life, assuming the writer may stop or run at any time,
- * so a freeze, a pause or a release never makes a grain cross the write head.
- * Recapture writes one window length from the seam (the oldest frame); the old grains keep to
- * the old part still ahead of the write (shortening to fit, down to 5 ms), then the window
- * freezes and the new grains fade in over 5 ms.
- * Texture (chain byte 45), 2 bits each, drawn per grain at its spawn and kept for its life:
- * bits 0-1 timing jitter of the spawn interval (off, +-25, 50, 100 %), 2-3 spread (pan +-0.25,
- * 0.5, 1 with a level down to -1.2, -2.5, -6 dB; L + R = 2 x level), 4-5 pitch scatter
- * (+-0.3 st, +-3 st, octaves -12 / 0 / +12), 6-7 reversed grains (1 in 4, 1 in 2, all).
- * Texture 0 draws nothing extra: the same samples as without it.
+/* ---- granular: a cloud of up to 8 Hann grains over a 1 s mono window, with feedback ----
+ * The window is 24 kHz mono at any engine rate (at 48 kHz a frame pair is averaged), stored as
+ * 8-bit mu-law (G.711 companding) in the same 24 KiB the int16 window used to take: 24,576
+ * samples, 1.02 s. The trade: ~38 dB SNR and a 12 kHz band, for 8x the memory and no extra
+ * RAM. Grains always overlap (a new one every size / 4, jittered by spread), each a Hann
+ * envelope over its life, reading at the pitch ratio with linear interpolation, panned by
+ * spread (equal power), spawned around a read center that scans the window at speed.
+ * Feedback: the grains' mono sum, through a resonant SVF (tone), goes back into the window with
+ * the next block's input, soft-saturated before encoding, so the cloud keeps evolving after the
+ * input stops. Feedback at its top is a freeze hold: the window takes no input, the cloud
+ * loops over what it holds.
+ * Every grain stays inside written audio for its whole life, so a freeze, a pause or a release
+ * never makes a grain cross the write head: while the writer runs a grain may start close
+ * behind it (the whole window to choose from), 10 ms of travel kept in reserve; once the
+ * writer stops, a grain that would reach the head fades out early, inside that reserve.
+ * Recapture writes one window length from the seam (the oldest sample), input only; the old
+ * grains keep to the old part still ahead of the write (shortening to fit, down to 5 ms), then
+ * the window freezes and the new grains fade in over 5 ms.
+ * Texture (chain byte 45), extras on top of the knobs, 2 bits each, drawn per grain at its
+ * spawn: bits 0-1 timing jitter of the spawn interval (+25, 50, 100 %), 2-3 pan spread (+0.25,
+ * 0.5, 1 with a level down to -1.2, -2.5, -6 dB), 4-5 pitch scatter (+-0.3 st, +-3 st, octaves
+ * -12 / 0 / +12), 6-7 reversed grains (1 in 4, 1 in 2, all). Texture 0 adds nothing.
  */
-#define FX_GRAIN_WIN  12288 /* int16 values: 24 KiB */
-#define FX_GRAIN_N    4
-#define FX_GRAIN_ENV  64
+#define FX_GRAIN_WIN  12288 /* int16 values: 24 KiB, shared (engine.c's echo line) */
+#define FX_GRAIN_LEN  24576 /* window samples: the same bytes as mu-law, 1.02 s at 24 kHz */
+#define FX_GRAIN_N    8
+#define FX_GRAIN_BLK  48    /* window samples a 2 ms block */
 
 struct fx_grain_v {
-	uint32_t pos, inc; /* Q16.16 window frames */
+	uint32_t pos, inc; /* Q16.16 window samples, the step per engine frame */
 	uint32_t left;     /* frames */
 	float ep, dep;     /* envelope phase 0..64 */
-	float gl, gr;      /* the grain's gains (spread), 1 = centered */
+	float gl, gr;      /* pan gains, 1 = centered */
 	bool rev;          /* plays its span backward */
 };
 
 struct fx_grain {
-	/* knobs: f1 speed (-2..+2, 192 = 1), f2 pitch (-24..+24 st), f3 size 5..80 ms, f4
-	 * spray 0..48 ms, p2f1 warp, p2f2 stretch (-1..+2, 170 = 1), vol density 1..4
+	/* knobs: f1 speed (-2..+2, 192 = 1), f2 pitch (-24..+24 st), f3 size 10 ms..1 s, f4 spread
+	 * (position spray up to the whole window, timing jitter +-50 %, pan; pitch scatter from 0.4
+	 * up to +-0.6 st, octave-up shimmer from 0.8, up to 40 % of the grains),
+	 * p2f1 feedback (0..0.95, >= 0.97 freeze hold), p2f2 tone (resonant low-pass below 128,
+	 * high-pass above), vol mix (dry .. wet, equal power)
 	 */
-	float speed, pitch, size, spray, warp, stretch, dens;
+	float speed, pitch, size, spread, fb, tone, mix;
 	float vs;   /* the voice speed (0.5 at half speed) */
-	bool mono;
 	uint8_t tex;                   /* texture (above) */
-	int16_t buf[FX_GRAIN_WIN + 2]; /* + one mirrored frame */
-	uint32_t n, w;                 /* window frames, write head */
-	uint32_t fill;                 /* recapture: frames left to write */
 	bool frozen;
-	float c;                       /* read center, window frames */
+	bool hold;                     /* feedback at its top: no input written */
+	bool wrote;                    /* the writer ran since the last run */
+	uint8_t nfb;                   /* fbk samples waiting for the next write */
+	int16_t buf[FX_GRAIN_WIN + 2]; /* as bytes: FX_GRAIN_LEN mu-law + sample 0 mirrored */
+	uint32_t w;                    /* write head, window samples */
+	uint32_t fill;                 /* recapture: samples left to write */
+	float c;                       /* read center, window samples */
 	struct fx_grain_v g[FX_GRAIN_N];
-	uint32_t next, iv, len, inc;   /* spawn countdown, interval, size, read step (Q16) */
-	uint32_t spray_f, rng;
-	float rate, norm, xg;          /* center scan, density gain, recapture fade-in */
-	float tab[3][FX_GRAIN_ENV + 2]; /* percussive, Hann, swell */
-	float mt[FX_GRAIN_ENV + 2];     /* the morph off Hann */
-	float mw;                       /* warp of mt, -1 = none yet */
-	const float *env;
+	uint32_t next, iv, len, inc;   /* spawn countdown, interval, size (frames), step (Q16) */
+	uint32_t rng;
+	float rate, norm, xg;          /* center scan, overlap gain, recapture fade-in */
+	float fbg, fm[3];              /* feedback gain; the filter's output mix x, bp, lp */
+	float a1, a2, a3, ic1, ic2;    /* the loop's SVF */
+	float fbk[FX_GRAIN_BLK];       /* the last block's feedback, written with the next input */
+	float dry, wet;
 	float e0, e1;
 };
 
-/* Tables (once, at boot) and a clean state; reset: a clean state, the tables kept. */
+/* A clean state (init: + the rng seed). */
 void fx_grain_init(struct fx_grain *g, uint32_t seed);
-void fx_grain_reset(struct fx_grain *g, bool mono);
-bool fx_grain_hann(float warp); /* the warp knob at Hann (no morph) */
+void fx_grain_reset(struct fx_grain *g);
 void fx_grain_set(struct fx_grain *g, float engage);
-/* n frames into the window (live, or a recapture's fill; the fill ends exactly). */
+/* n frames into the window (live with the feedback, or a recapture's fill, input only; the fill
+ * ends exactly). Writes nothing at a freeze hold, outside a fill.
+ */
 void fx_grain_write(struct fx_grain *g, const float *l, const float *r, int n);
 void fx_grain_run(struct fx_grain *g, float *l, float *r, int n);
 void fx_grain_recap(struct fx_grain *g);

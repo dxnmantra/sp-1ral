@@ -2520,7 +2520,7 @@ static void test_chance(void)
 
 /* ---- pitch + granular (phase 5) ---- */
 
-#define WIN_BLOCKS (FX_GRAIN_WIN / 2 / ENG_BLOCK) /* the stereo window: 6,144 frames, 64 blocks */
+#define WIN_BLOCKS (FX_GRAIN_LEN / FX_GRAIN_BLK) /* the window: 24,576 samples, 512 blocks */
 
 static void setup_snap(bool snap)
 {
@@ -2561,7 +2561,7 @@ static void test_freeze(void)
 	uint32_t w0 = E.grain.w;
 
 	step();
-	CHECK(E.grain.w == (w0 + ENG_BLOCK) % 6144); /* live up to the press */
+	CHECK(E.grain.w == (w0 + FX_GRAIN_BLK) % FX_GRAIN_LEN); /* live up to the press */
 	memcpy(win, E.grain.buf, sizeof(win));
 	w0 = E.grain.w;
 	key(ENG_T1, true);
@@ -2619,13 +2619,13 @@ static void test_freeze(void)
 	bool late = drop - gp <= 30 * 48;
 	int64_t point = late ? drop : gp + 6000;
 
-	CHECK(late == (E.grain.fill && E.grain.fill < 6144)); /* late: fires at once */
+	CHECK(late == (E.grain.fill && E.grain.fill < FX_GRAIN_LEN)); /* late: fires at once */
 	start = late ? 0 : -1;
-	for (int b = 1; b < 200 && land < 0; b++) {
+	for (int b = 1; b < WIN_BLOCKS + 100 && land < 0; b++) {
 		int64_t m = E.M;
 
 		step();
-		if (start < 0 && E.grain.fill && E.grain.fill < 6144) {
+		if (start < 0 && E.grain.fill && E.grain.fill < FX_GRAIN_LEN) {
 			start = b;
 			CHECK(m <= point && point < m + ENG_BLOCK); /* the block of the grid point */
 		}
@@ -2641,7 +2641,7 @@ static void test_freeze(void)
 	run(12);
 	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && E.underruns == 0);
 	printf("  freeze from bypassed: latched, recaptured from the grid point after the drop, "
-	       "lands 64 blocks on, released = bypassed\n");
+	       "lands 512 blocks on, released = bypassed\n");
 }
 
 /* A master capture (chain byte 44 = 5), snap off: the recapture of the mix lands one window
@@ -2678,7 +2678,7 @@ static void test_recapture_master(void)
 	prev = out[2 * (ENG_BLOCK - 1)];
 	key(ENG_RWD, false);
 	move = 0;
-	for (int b = 1; b < 80; b++) {
+	for (int b = 1; b < WIN_BLOCKS + 16; b++) {
 		int d = dmax_run(1, &prev);
 
 		move = d > move ? d : move;
@@ -2695,7 +2695,7 @@ static void test_recapture_master(void)
 	key(ENG_T1, false);
 	run(20);
 	CHECK(E.grain.frozen && E.underruns == 0);
-	printf("  recapture of the mix: lands %d frames after the press (window 6144), step %d moving "
+	printf("  recapture of the mix: lands %d frames after the press (a 1.02 s window), step %d moving "
 	       "/ %d held\n", (land + 1) * ENG_BLOCK, move, lim);
 	sine_mode = false;
 	make_songs();
@@ -2809,12 +2809,12 @@ static void test_grain_chance(void)
 	printf("  granular chances: freeze toggles / recaptures on every 1/16 step at 100 %%\n");
 }
 
-/* Freeze, recapture (master), whammy with a 2nd interval and a bend glide, granular off Hann,
+/* Freeze, recapture (master), whammy with a 2nd interval and a bend glide, granular feedback,
  * under a scripted session: the same samples every run and at -O3; pinned like CHAIN_HASH.
  */
-#define GRAIN_HASH 0xd1f1b00fu
+#define GRAIN_HASH 0xe0efacb4u
 /* The same session with every texture field at its top on both granular chains. */
-#define GTEX_HASH 0x9495d90fu
+#define GTEX_HASH 0x256ab3f5u
 
 static uint32_t script_grain(uint8_t tex)
 {
@@ -2825,7 +2825,7 @@ static uint32_t script_grain(uint8_t tex)
 	songs_plain();
 	rec_make(a, T_FILTER, T_GRAIN, T_EMPTY, T_WHAMMY, 0x0, 4, 0, 255);
 	eng_chain_parse(a, &ch);
-	ch.param[1][4] = 60; /* warp toward percussive */
+	ch.param[1][4] = 60; /* feedback 0.24 */
 	ch.param[3][2] = 200; /* whammy 2nd interval +12 */
 	ch.param[3][3] = 128; /* harmonizer mix */
 	ch.gtex = tex;
@@ -2883,7 +2883,7 @@ static void test_determinism_grain(void)
 }
 
 /* Texture: chain byte 45 reaches granular at its latch (0 when the freeze gesture brings it to a
- * slot without a granular node); spread on a mono window costs GSPR, nowhere else.
+ * slot without a granular node); it costs nothing extra (the window is always mono).
  */
 static void test_grain_texture(void)
 {
@@ -2907,15 +2907,14 @@ static void test_grain_texture(void)
 		int c0 = eng_fx_cycles(&E);
 
 		CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.grain.tex == 0x0D);
-		CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN] + (mono ? E.cfg.cost[ENG_CY_GSPR] : 0));
+		CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN]);
 	}
 	setup(1, 65536); /* slot 1 keeps the texture chain, slot 2 the default chain: texture 0 */
 	play_from_start();
 	run(2);
 	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 1) && E.grain.tex == 0);
 	songs_plain();
-	printf("  granular texture: chain byte 45 at the latch, spread on a mono window costs %d\n",
-	       eng_cycles[ENG_CY_GSPR]);
+	printf("  granular texture: chain byte 45 at the latch, no extra cost\n");
 }
 
 /* A song with custom chains (split + LR4, color pool of 2, a spring with chance) under a

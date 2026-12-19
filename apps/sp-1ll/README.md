@@ -16,7 +16,7 @@ sp-1ll, only while stopped).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.7.1 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.8.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -155,6 +155,23 @@ density (1 .. 4 grains). Page 2: f1 warp (the grain shape: percussive, smooth, s
 stretch (-1 .. +2, scales the speed), f3 / f4 the chance of a recapture / a freeze on the
 node's grid. The window takes the node's own input, or (the chain's capture source) another
 slot or the master mix.
+
+**Texture** (the chain's, set in the studio; a scene's chain carries its own): four per-grain
+choices, each drawn when a grain starts and kept for its life, so every grain has its own
+place, level and pitch rather than a glide.
+- grain timing: regular, or each interval ±25 / 50 / 100 % at random (same density). Regular
+  grains are an amplitude modulation at the grain rate, heard as a tone; jitter breaks it.
+- grain spread: each grain panned at random (±0.25 / 0.5 / 1) with a little level variation
+  (down to -1.2 / -2.5 / -6 dB); the mono sum keeps no pan. On the 256 ms mono window the
+  grains become stereo (20 cycles a frame more).
+- grain pitch: each grain ±0.3 st (a shimmer), ±3 st (a cloud of tones), or an octave down,
+  none or up, around the pitch knob.
+- reversed grains: 1 in 4, 1 in 2 or all grains play their span backward. The speed knob moves
+  the read point; this turns the grains around: speed -1 with forward grains is not the same.
+
+The studio's preset picker has four granular chains from the granular lessons: grain cloud,
+drone wall (freeze a sustained moment first), percussive grains and grain stretch. For
+movement, bind a lane to size, spray or speed at depth 1/8 and raise it.
 
 - **Freeze** (Track n held + rwd): the window stops being written. Holding a Track cuts its
   slot, and a cut slot's window is not written either, so the freeze keeps exactly the window

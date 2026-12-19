@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: Apache-2.0
+// sp-1ll's device zone and rack: the song plate, the rendered SP-1 (its faders = the stems' trims, the cpu
+// meter at the song's start from chains.mjs admit(), printed on the face), the flavor macro plate, and one
+// column per fader: the stem's macro, the set lanes bound to its slot, its chain as modules (on at start,
+// params, filter mode, split / crossover / blend) written into the stem's 48 B record. The page (page.mjs)
+// owns the state and hands it in through init(ctx); draw() redraws from it.
+import * as C from "./chains.mjs";
+import * as T from "./tune.mjs";
+import { chainRecord, CROSSOVERS } from "./song.mjs";
+import { loadManifest } from "../assets/device.mjs";
+
+const SOON = "coming in a later firmware";
+const LABEL = { space: "spring", color: "tape color" };
+const label = (t) => LABEL[t] || t;
+const RATE_BARS = [4, 2, 1, 1 / 2, 1 / 4, 1 / 8, 1 / 16, 1 / 32]; // set lane / shape rates
+const pct = (k) => `${Math.round(k / 2.55)}%`;
+// shown values where the engine's scale is documented (chains.mjs BUILTIN, fx.c fx_split_hz); else % of the knob
+const FMT = {
+  granular: [(k) => ((k - 128) / 64).toFixed(1), (k) => `${Math.round((k - 128) * 12 / 64)} st`, (k) => `${Math.round(5 * 2 ** (4 * k / 255))} ms`,
+    (k) => `${Math.round(48 * k / 255)} ms`, , , , , (k) => `${1 + Math.round(3 * k / 255)}`],
+};
+const hz = (k) => { const f = 40 * 50 ** (k / 255); return f >= 1000 ? `${(f / 1000).toFixed(1)} khz` : `${Math.round(f)} hz`; };
+
+let ctx = null, R = null, HB = null, dev = null, selMacro = 0, playing = false, t0 = 0, readout = -1;
+const open = new Set(); // columns whose chain sheet is open
+const caps = [], hits = [], trackLeds = [], playLeds = [], laneBoxes = [];
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, parent, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; parent?.appendChild(e); return e; };
+const X = (x) => (x - R.x0) * R.s, Y = (y) => (y - R.y0) * R.s;
+const place = (e, x, y, w, h) => Object.assign(e.style, { left: X(x) + "px", top: Y(y) + "px", ...(w != null && { width: w * R.s + "px" }), ...(h != null && { height: h * R.s + "px" }) });
+const curvePath = (pts, W, H, pad = 2) => pts.map(([x, y], j) => `${j ? "L" : "M"}${(pad + x * (W - 2 * pad)).toFixed(1)} ${(H - pad - y * (H - 2 * pad)).toFixed(1)}`).join(" ");
+const fader = (s) => Math.min(1, Math.max(0, (s.trim + 32) / 63.75)); // the trim, -32 .. +31.75 db
+const dbOf = (v) => Math.round((v * 63.75 - 32) * 4) / 4;
+const record = (c) => chainRecord({ ...c, tag: 0 }); // an edit drops the preset tag
+const db = (t) => `${t >= 0 ? "+" : ""}${t.toFixed(2)} db`;
+
+// ---- controls: a key with its LED (toggle), a knob (continuous), a lit selector (choice) ----
+function key(text, on, cb, cls = "", disabled = false) {
+  const b = el("button", `k ${cls}`); b.type = "button";
+  b.append(el("i"), el("b"));
+  if (text) el("span", "", b, text);
+  b.setAttribute("aria-pressed", on);
+  if (disabled) b.setAttribute("aria-disabled", "true");
+  b.addEventListener("click", () => { if (!disabled) cb(!on); });
+  return b;
+}
+/** k: 0..255 (a record byte); fmt shows it; onv(k) while it moves. */
+function knob(name, k, onv, fmt = pct) {
+  const w = el("div", "knob"); w.tabIndex = 0; w.setAttribute("role", "slider"); w.setAttribute("aria-label", name);
+  w.setAttribute("aria-valuemin", 0); w.setAttribute("aria-valuemax", 255);
+  el("div", "dial", w).append(el("b"));
+  el("span", "", w, name);
+  const val = el("em", "", w);
+  const draw = () => { w.style.setProperty("--v", k / 255); val.textContent = fmt(k); w.setAttribute("aria-valuenow", k); };
+  const set = (x) => { x = Math.min(255, Math.max(0, Math.round(x))); if (x !== k) { k = x; draw(); onv(k); } };
+  let y0 = 0, k0 = 0;
+  w.addEventListener("pointerdown", (e) => { w.setPointerCapture(e.pointerId); y0 = e.clientY; k0 = k; });
+  w.addEventListener("pointermove", (e) => { if (w.hasPointerCapture(e.pointerId)) set(k0 + (y0 - e.clientY) * 255 / 150); });
+  w.addEventListener("keydown", (e) => { const d = { ArrowUp: 5, ArrowRight: 5, ArrowDown: -5, ArrowLeft: -5, PageUp: 32, PageDown: -32 }[e.key]; if (d) { set(k + d); e.preventDefault(); } });
+  draw();
+  return w;
+}
+function choice(opts, i, cb, name) {
+  const w = el("span", "choice"); w.setAttribute("role", "group"); w.setAttribute("aria-label", name);
+  opts.forEach((o, j) => { const b = el("button", "", w, o); b.type = "button"; b.setAttribute("aria-pressed", j === i); b.addEventListener("click", () => cb(j)); });
+  return w;
+}
+const select = (opts, v, cb, name) => {
+  const s = el("select"); s.ariaLabel = name;
+  for (const [k, t] of opts) s.add(new Option(t, k, false, k === v));
+  s.onchange = () => cb(isNaN(+s.value) || s.value === "" ? s.value : +s.value);
+  return s;
+};
+const button = (t, fn, name) => { const b = el("button", "", null, t); b.type = "button"; b.onclick = fn; if (name) b.ariaLabel = name; return b; };
+
+// ---- the device zone ----
+async function mountDevice() {
+  dev = $("dev");
+  const m = await loadManifest();
+  const [w, h] = m?.size || [960, 1344];
+  R = { s: 0.6, x0: 110, y0: 170, w, h };
+  HB = m?.home_boxes || null;
+  const img = $("devimg");
+  Object.assign(img.style, { width: R.w * R.s + "px", height: R.h * R.s + "px", left: -R.x0 * R.s + "px", top: -R.y0 * R.s + "px" });
+  // the cpu meter and the brake style, printed on the device
+  const meter = el("div", "o ink meter", dev); meter.id = "meter";
+  place(meter, 168, 300, 470);
+  const hd = el("div", "", meter); hd.style.cssText = "display:flex; justify-content:space-between";
+  el("span", "", hd, "cpu at song start"); el("span", "mono", hd).id = "cpu-num";
+  const holes = el("div", "holes", meter); holes.id = "holes";
+  for (let i = 0; i < 24; i++) el("i", "", holes);
+  el("div", "stems mono", meter).id = "cpu-stems";
+  const warn = el("div", "warn", meter); warn.id = "cpu-warn"; warn.hidden = true;
+  el("i", "", warn); el("span", "", warn).id = "cpu-warn-t";
+  const brk = el("div", "o ink brake", dev); brk.id = "brake";
+  place(brk, 704, 505);
+  el("span", "", brk, "brake");
+  for (const b of ["tape", "crush", "wash"]) { const x = el("button", "", brk, b); x.type = "button"; x.disabled = true; x.setAttribute("aria-pressed", b === "tape"); }
+  el("span", "soon", brk, SOON);
+  if (!HB) return;
+  for (let i = 0; i < 4; i++) {
+    caps[i] = el("div", "o cap", dev);
+    const [x, y, , hh] = HB[`fader_${i + 1}`], cx = x + HB[`fader_${i + 1}`][2] / 2 + 7.5; // the knob face sits left of the slot center
+    const hit = el("div", "o fhit", dev); hits[i] = hit;
+    place(hit, cx - 26, y - 30, 52, hh + 60);
+    hit.tabIndex = 0; hit.setAttribute("role", "slider"); hit.setAttribute("aria-valuemin", -32); hit.setAttribute("aria-valuemax", 31.75);
+    const [lx, ly, lw, lh] = HB[`led_track_${i + 1}`];
+    trackLeds[i] = el("div", "o glow", dev); place(trackLeds[i], lx + lw / 2, ly + lh / 2);
+    const stem = () => ctx.slots()[i]?.s;
+    const set = (ev) => {
+      const s = stem(); if (!s) return;
+      const r = hit.getBoundingClientRect(), pad = 30 * R.s;
+      ctx.trim(s, dbOf(Math.min(1, Math.max(0, 1 - (ev.clientY - r.top - pad) / (r.height - 2 * pad)))));
+      drawFaders();
+    };
+    hit.addEventListener("pointerdown", (ev) => { if (!stem()) return; hit.setPointerCapture(ev.pointerId); readout = i; set(ev); });
+    hit.addEventListener("pointermove", (ev) => { if (hit.hasPointerCapture(ev.pointerId)) set(ev); });
+    hit.addEventListener("pointerup", () => { readout = -1; drawFaders(); });
+    hit.addEventListener("keydown", (ev) => {
+      const d = { ArrowUp: 0.25, ArrowDown: -0.25, PageUp: 3, PageDown: -3 }[ev.key], s = stem();
+      if (d && s) { ctx.trim(s, Math.min(31.75, Math.max(-32, s.trim + d))); drawFaders(); ev.preventDefault(); }
+    });
+  }
+  for (let p = 1; p <= 4; p++) { const [x, y, ww, hh] = HB[`led_play_${p}`]; playLeds.push(el("div", "o glow", dev)); place(playLeds.at(-1), x + ww / 2, y + hh / 2); }
+  el("div", "o readout", dev).id = "readout";
+}
+
+function drawFaders() {
+  if (!HB) return;
+  const slots = ctx.slots(), ro = $("readout");
+  for (let i = 0; i < 4; i++) {
+    const s = slots[i]?.s, [x, y, w, h] = HB[`fader_${i + 1}`], cx = x + w / 2 + 7.5, cy = y + (1 - (s ? fader(s) : 0)) * h;
+    place(caps[i], cx, cy);
+    hits[i].setAttribute("aria-label", s ? `${slots[i].name} trim` : `fader ${i + 1}, no stem`);
+    hits[i].setAttribute("aria-valuenow", s ? s.trim : 0);
+    hits[i].setAttribute("aria-valuetext", s ? db(s.trim) : "no stem");
+    trackLeds[i].classList.toggle("on", !!s);
+    if (readout === i && s) { place(ro, cx, cy); ro.textContent = `${slots[i].name} ${db(s.trim)}`; }
+  }
+  ro.hidden = readout < 0;
+}
+
+// ---- the cpu meter: the song's start as the device admits it ----
+let adm = null;
+function drawCpu() {
+  const slots = ctx.slots(), v = ctx.cost();
+  adm = C.admit(slots.map((x) => x.s.chain), v, { ...ctx.opts(), names: slots.map((x) => x.name) });
+  const a = adm, lit = slots.length ? Math.min(24, Math.round(24 * a.model / a.budget)) : 0, want = Math.min(24, Math.round(24 * a.wanted / a.budget));
+  $("holes").querySelectorAll("i").forEach((h, i) => { h.className = i < lit ? "on" : i < want ? "over" : ""; });
+  const num = $("cpu-num");
+  num.replaceChildren(el("b", "", null, slots.length ? String(a.model) : "0"), ` / ${a.budget} · ${slots.length ? a.room : a.budget} left`);
+  num.dataset.model = slots.length ? a.model : 0;
+  $("cpu-stems").replaceChildren(...[`base ${slots.length ? a.base : 0}`, ...[0, 1, 2, 3].map((i) => (slots[i] ? `${slots[i].name} ${a.per[i]}` : `${i + 1} ·`))].map((t) => el("span", "", null, t)));
+  const lines = [];
+  slots.forEach((x, i) => {
+    a.nodes[i].forEach((n) => { if (n.state === "refused") lines.push(`${x.name}: ${n.why}`); });
+    if (a.split[i].state === "refused") lines.push(`${x.name} split: ${a.split[i].why}`);
+  });
+  const brep = v[T.I.cy_brep];
+  if (slots.length && !lines.length && a.room < brep) lines.push(`${a.room} left: beat repeat (${brep}) and big macros will be refused`);
+  $("cpu-warn").hidden = !lines.length;
+  $("cpu-warn-t").textContent = lines.slice(0, 2).join(" · ");
+  for (const c of document.querySelectorAll("[data-cost]")) {
+    const [i, k] = c.dataset.cost.split(" ").map(Number), n = a.nodes[i]?.[k];
+    if (n) c.textContent = `${n.cost} cy`;
+  }
+  slots.forEach((_, i) => { const c = $(`cost-${i}`); if (c) c.textContent = `${a.per[i]} cy`; });
+}
+
+// ---- the plates: song and macro ----
+function drawSong() {
+  const g = ctx.song(), slots = ctx.slots();
+  const kv = $("song-kv");
+  kv.replaceChildren();
+  for (const [k, v] of [["title", g.title || "untitled"], ["tempo", g.bpm ? `${g.bpm.toFixed(2)} bpm` : "--"], ["key", g.key], ["stems", slots.map((x) => x.name).join(" · ") || "none yet"]]) {
+    kv.append(el("dt", "", null, k));
+    const d = el("dd", "", kv, v); if (k === "title") d.dataset.case = "";
+  }
+  $("song-len").textContent = g.secs ? g.len : "no stems";
+  const line = $("song-line");
+  line.replaceChildren("sp-1ll studio · ", el("b", "", null, g.title || "untitled"), ` · ${g.bpm ? `${Math.round(g.bpm)} bpm` : "no tempo"} · ${g.key} · ${slots.length} stem${slots.length === 1 ? "" : "s"}`);
+  line.querySelector("b").dataset.case = "";
+}
+
+function macroOf(i) {
+  const x = ctx.slots()[i];
+  return x ? C.macroTargets(C.MAC_DEF[x.role < 4 ? x.role : 2], C.fromRecord(x.s.chain)) : [];
+}
+const SHADES = [0.75, 0.5, 0.32, 0.2];
+function drawBigMacro() {
+  const slots = ctx.slots(), x = slots[selMacro], W = 258, H = 132;
+  $("mac-stem").textContent = x ? x.name : "no stem";
+  $("mac-name").textContent = x ? "default" : "";
+  let g = "";
+  for (let b = 1; b < 4; b++) g += `<line x1="${b * W / 4}" x2="${b * W / 4}" y1="0" y2="${H}" stroke="rgb(255 238 214 / .06)"/>`;
+  g += `<rect x="0" y="0" width="${0.02 * W}" height="${H}" fill="rgb(255 238 214 / .05)"/>`;
+  const t = macroOf(selMacro);
+  t.forEach((m, j) => { g += `<path d="${curvePath(m.pts, W, H, 6)}" fill="none" stroke="rgb(255 238 214 / ${SHADES[j]})" stroke-width="1.6"/>`; });
+  $("mac-big").innerHTML = g;
+  const lg = $("mac-legend");
+  lg.replaceChildren();
+  t.forEach((m, j) => {
+    const dt = el("dt", "", lg);
+    dt.innerHTML = `<svg width="18" height="6" aria-hidden="true"><line x1="0" x2="18" y1="3" y2="3" stroke="rgb(255 238 214 / ${SHADES[j]})" stroke-width="1.6"/></svg>`;
+    el("dd", "", lg, m.label).style.fontFamily = "Inter, sans-serif";
+  });
+  for (const b of document.querySelectorAll(".macbtn")) b.setAttribute("aria-pressed", +b.dataset.i === selMacro);
+}
+
+// ---- the rack ----
+function editChain(s, f) { const c = C.fromRecord(s.chain); f(c); ctx.setChain(s, c); }
+
+/** A knob's writer: param j of node k into the stem's record (no rebuild: the meter follows). */
+const write = (s, k, j) => (v) => { const cc = C.fromRecord(s.chain); cc.nodes[k].params[j] = v; s.chain = record(cc); drawCpu(); ctx.edited(); };
+const page2 = (n) => [4, 5, 6, 7].filter((j) => C.PARAMS[n.type][j] && !(n.type === "filter" && j === 4)); // filter p2 f1 = its mode
+
+function moduleOf(i, x, c, k) {
+  const n = c.nodes[k], a = adm.nodes[i][k], st = a.state, s = x.s;
+  const m = el("div", `mod ${st === "on" ? "" : "off"}`); m.dataset.node = k;
+  el("i", "screw l", m); el("i", "screw r", m);
+  const mh = el("div", "mh", m);
+  const on = key("", n.on, (v) => editChain(s, (cc) => { cc.nodes[k].on = v; }), `flat${st === "refused" ? " refused" : ""}`);
+  on.setAttribute("aria-label", `${x.name} ${label(n.type)} on at start`);
+  mh.append(on);
+  el("h3", "", mh, label(n.type));
+  el("span", "mono", mh, `${a.cost} cy`).dataset.cost = `${i} ${k}`;
+  const ks = el("div", "knobs", m);
+  for (const j of [0, 1, 2, 3, 8]) if (C.PARAMS[n.type][j]) ks.append(knob(C.PARAMS[n.type][j], n.params[j], write(s, k, j), FMT[n.type]?.[j] || pct));
+  const f = el("div", "foot", m);
+  if (n.type === "filter") f.append(choice(C.FILTER_MODES, Math.min(2, n.params[4]), (v) => editChain(s, (cc) => { cc.nodes[k].params[4] = v; }), `${x.name} filter mode`));
+  else el("span", "engr", f, n.on ? "on at start" : "off at start");
+  const bk = key("bake", false, () => {}, "flat", true);
+  bk.setAttribute("aria-label", `bake, ${SOON}`);
+  f.append(bk);
+  if (st === "refused") el("div", "note", m, a.why);
+  return m;
+}
+
+function sheet(i, x, c) { // the chain sheet: everything the modules don't show
+  const s = x.s, d = el("details", "more"); d.open = open.has(i);
+  d.ontoggle = () => (d.open ? open.add(i) : open.delete(i));
+  const tag = !C.isDefault(s.chain) && (s.chain[46] | s.chain[47] << 8), p = tag && ctx.presets().find((q) => C.crc16(q.name) === tag);
+  const sum = el("summary", "", d, `chain · ${C.summary(s.chain)}${p ? ` (${p.name})` : ""}`); sum.dataset.case = "";
+  el("p", "muted mono", d, C.costLine(s.chain, ctx.cost()));
+  c.nodes.forEach((n, k) => {
+    const row = el("div", "row", d);
+    el("span", "mono", row, String(k + 1));
+    row.append(select(C.NODE_TYPES.map((t) => [t, t]), n.type, (t) => editChain(s, (cc) => { cc.nodes[k] = C.node(t, n.on && t !== "empty"); }), `${x.name} node ${k + 1} type`));
+    const mv = (dd) => { const b = button(dd < 0 ? "<" : ">", () => editChain(s, (cc) => { [cc.nodes[k], cc.nodes[k + dd]] = [cc.nodes[k + dd], cc.nodes[k]]; }), `${x.name} move node ${k + 1} ${dd < 0 ? "earlier" : "later"}`); b.disabled = k + dd < 0 || k + dd > 3; return b; };
+    row.append(mv(-1), mv(1));
+    if (C.hasChance(n.type)) row.append(select(C.GRIDS.map((t, g) => [g, t]), n.grid, (v) => editChain(s, (cc) => { cc.nodes[k].grid = v; }), `${x.name} node ${k + 1} chance grid`));
+    if (page2(n).length) {
+      const ks = el("div", "row knobs", d); ks.setAttribute("aria-label", `${x.name} node ${k + 1} page 2`);
+      for (const j of page2(n)) ks.append(knob(C.PARAMS[n.type][j], n.params[j], write(s, k, j)));
+    }
+  });
+  const sp = el("div", "row", d);
+  el("span", "", sp, "split");
+  sp.append(select([0, 1, 2, 3, 4].map((k) => [k, k < 4 ? `before node ${k + 1}` : "none (after node 4)"]), c.split, (v) => editChain(s, (cc) => { cc.split = v; }), `${x.name} split`));
+  if (c.nodes.some((n) => n.type === "granular")) {
+    const cap = el("div", "row", d);
+    el("span", "", cap, "capture");
+    cap.append(select(C.CAPTURES.map((t, m) => [m, t]), c.capture, (v) => editChain(s, (cc) => { cc.capture = v; }), `${x.name} capture source`));
+    for (const [name, sh, steps] of C.TEXTURE) {
+      const r = el("div", "row", d);
+      el("span", "", r, name);
+      r.append(select(steps.map((t, m) => [m, t]), C.texField(c.texture, sh), (v) => editChain(s, (cc) => { cc.texture = C.texSet(cc.texture, sh, v); }), `${x.name} ${name}`));
+    }
+  }
+  const pr = el("div", "row", d);
+  const name = el("input"); Object.assign(name, { type: "text", maxLength: 40, placeholder: "preset name" }); name.ariaLabel = `${x.name} preset name`;
+  pr.append(button("reset to default", () => ctx.resetChain(s), `${x.name} reset to default`), name,
+    button("save as preset", async () => { const q = await ctx.savePreset(name.value, s.chain); if (q) ctx.applyPreset(q, [s]); }, `${x.name} save as preset`));
+  const pa = el("div", "row", d);
+  const pick = select([["", "preset…"], ...ctx.presets().map((q) => [q.name, q.name])], "", () => {}, `${x.name} preset to apply`);
+  const applyTo = (all) => { const q = ctx.presets().find((y) => y.name === pick.value); if (q) ctx.applyPreset(q, all ? ctx.slots().map((y) => y.s) : [s]); };
+  pa.append(pick, button("apply to this stem", () => applyTo(false), `${x.name} apply to this stem`), button("apply to all stems", () => applyTo(true), `${x.name} apply to all stems`));
+  return d;
+}
+
+function laneFor(i) { // the set lanes that drive this slot (or all slots)
+  return (ctx.set()?.lanes || []).map((l, j) => ({ l, j })).filter(({ l }) => l.src !== "off" && (l.slot === i || l.slot === 4));
+}
+function drawLane(i) {
+  const box = laneBoxes[i]; if (!box) return;
+  const W = 300, H = 44, found = laneFor(i)[0];
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">`;
+  for (let b = 1; b < 4; b++) s += `<line class="grid" x1="${b * W / 4}" x2="${b * W / 4}" y1="0" y2="${H}"/>`;
+  if (found?.l.src === "shape") {
+    const l = found.l, cyc = Math.min(32, 4 / RATE_BARS[l.rate & 7]), inv = l.depth < 0, pts = [];
+    for (let c = 0; c < cyc; c++) for (let q = 0; q < 4; q++) pts.push([(c + q / 4) / cyc, (inv ? 255 - l.points[q] : l.points[q]) / 255]);
+    pts.push([1, (inv ? 255 - l.points[0] : l.points[0]) / 255]);
+    const d = curvePath(pts, W, H, 3);
+    s += `<path class="fill" d="${d} L${W - 3} ${H} L3 ${H} Z"/><path class="curve" d="${d}"/>`;
+  }
+  s += `<line class="head-line" x1="-9" x2="-9" y1="0" y2="${H}"/></svg>`;
+  box.innerHTML = s;
+  if (!found) el("span", "engr empty", box, `no lane on fader ${i + 1}: add one under performance`);
+  else if (found.l.src !== "shape") el("span", "engr empty", box, `${found.l.src}, follows the device`);
+}
+
+function column(i) {
+  const slots = ctx.slots(), x = slots[i], col = el("div", "col4"); col.dataset.i = i;
+  const h = el("div", "head", col);
+  const nm = el("div", "name", h);
+  el("h2", "", nm, x ? x.name : `fader ${i + 1}`);
+  const cy = el("span", "mono", nm, `fader ${i + 1} · `);
+  if (!x) { cy.textContent = "no stem"; el("p", "engr", h, "load stems below: one per fader, drums to vocals."); return col; }
+  el("span", "", cy).id = `cost-${i}`;
+  const sw = el("div", "sw", h);
+  for (const t of ["24 khz", "mono"]) { const b = key(t, false, () => {}, "", true); b.setAttribute("aria-label", `${x.name} ${t}, ${SOON}`); sw.append(b); }
+  el("span", "soon", sw, `24 khz, mono, bake: ${SOON}`);
+  const m = el("button", "macbtn macro", h); m.type = "button"; m.style.display = "grid"; m.dataset.i = i;
+  m.setAttribute("aria-label", `${x.name} macro: show it`);
+  el("span", "engr", m, "macro");
+  m.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true">${macroOf(i).map((t) => `<path d="${curvePath(t.pts, 120, 30)}"/>`).join("")}</svg>`);
+  el("b", "", el("span", "engr", m)).textContent = "default";
+  m.addEventListener("click", () => { selMacro = i; drawBigMacro(); });
+  const lane = el("div", "lane", h), lf = laneFor(i)[0];
+  const cap = el("div", "cap", lane);
+  el("span", "engr", cap, lf ? `lane ${lf.j + 1} · ${lf.l.src} → ${lf.l.bind}` : "lane · none");
+  if (lf) { const clr = el("button", "clr", cap, "clear"); clr.type = "button"; clr.ariaLabel = `clear lane ${lf.j + 1}`; clr.onclick = () => { lf.l.src = "off"; ctx.setChanged(); }; }
+  laneBoxes[i] = el("div", "", lane);
+  drawLane(i);
+  // the signal path
+  const c = C.fromRecord(x.s.chain), path = el("div", "path", col), rows = [];
+  const term = (t, cls) => { const r = el("div", `row4 term ${cls}`, path); el("span", "engr", r, t); rows.push(r); };
+  term(`${x.name} in`, "first");
+  const custom = !C.isDefault(x.s.chain), split = custom && c.split < 4;
+  for (let k = 0; k < 4; k++) {
+    if (split && k === c.split) {
+      const r = el("div", "row4", path); rows.push(r); r.dataset.split = "start"; el("i", "fork", r);
+      const j = el("div", "joint", r); el("span", "engr", j, "split · clean path runs beside");
+      j.append(choice(CROSSOVERS, CROSSOVERS.indexOf(c.crossover), (v) => editChain(x.s, (cc) => { cc.crossover = CROSSOVERS[v]; }), `${x.name} crossover`));
+    }
+    if (c.nodes[k].type === "empty") continue;
+    const r = el("div", "row4", path); rows.push(r);
+    r.append(moduleOf(i, x, c, k));
+  }
+  if (split) {
+    const r = el("div", "row4", path); rows.push(r); r.dataset.split = "end"; el("i", "fork", r);
+    const j = el("div", "joint", r);
+    el("span", "engr", j, "blend");
+    const sv = (f) => (v) => { const cc = C.fromRecord(x.s.chain); f(cc, v); x.s.chain = record(cc); drawCpu(); ctx.edited(); };
+    j.append(knob("clean ↔ dirty", c.blend, sv((cc, v) => { cc.blend = v; })));
+    if (c.crossover !== "off") j.append(knob("crossover", c.freq, sv((cc, v) => { cc.freq = v; }), hz));
+    if (adm.split[i].state === "refused") el("div", "note", j, `${adm.split[i].why}: all dirty`);
+  }
+  term("to the mix", "last");
+  let inSplit = false;
+  for (const r of rows) {
+    if (r.dataset.split === "start") { inSplit = true; r.classList.add("two", "split-start"); continue; }
+    if (r.dataset.split === "end") { r.classList.add("two", "split-end"); inSplit = false; continue; }
+    if (inSplit) r.classList.add("two");
+  }
+  col.append(sheet(i, x, c));
+  return col;
+}
+
+function drawFan() {
+  const fan = $("fan"), rack = $("rack");
+  if (!HB) return;
+  const fr = fan.getBoundingClientRect(), dr = dev.getBoundingClientRect();
+  fan.setAttribute("viewBox", `0 0 ${fr.width} ${fr.height}`);
+  let s = "";
+  [...rack.children].forEach((c, i) => {
+    const [x, , w] = HB[`track_${i + 1}`];
+    const x1 = dr.left - fr.left + X(x + w / 2), y1 = -2, cr = c.getBoundingClientRect(), x2 = cr.left - fr.left + 40, y2 = fr.height + 2;
+    const d = `M${x1} ${y1} C${x1} ${y1 + 40} ${x2} ${y2 - 40} ${x2} ${y2}`;
+    s += `<path d="${d}"/><path class="lip" d="${d}"/>`;
+  });
+  fan.innerHTML = s;
+}
+
+/** Redraw everything from the page's state. */
+export function draw() {
+  if (!ctx || !R) return;
+  const slots = ctx.slots();
+  if (selMacro >= slots.length) selMacro = 0;
+  drawCpu();
+  $("rack").replaceChildren(...[0, 1, 2, 3].map(column));
+  drawCpu();
+  drawSong(); drawFaders(); drawBigMacro(); drawFan();
+  const w = C.conflicts(slots.map((x) => x.s.chain));
+  const cw = $("chain-warn");
+  cw.textContent = w.join(" "); cw.classList.toggle("error", !!w.length);
+}
+/** The meter alone (an edit that changes no structure). */
+export const meter = () => ctx && R && drawCpu();
+export const faders = () => ctx && R && drawFaders();
+/** The admission the meter shows (tests). */
+export const admission = () => adm;
+
+// ---- the clock: a visual playhead at the song's tempo (play LEDs on the beat, lanes); no audio ----
+function tick() {
+  const bpm = ctx.song().bpm || 120, loop = 4 * 4 * 60000 / bpm, ph = playing ? ((performance.now() - t0) % loop) / loop : 0;
+  const beat = Math.floor(ph * 16);
+  playLeds.forEach((l, i) => l.classList.toggle("on", playing && i === beat % 4));
+  $("bar").textContent = playing ? `bar ${Math.floor(beat / 4) + 1} · beat ${beat % 4 + 1}` : "stopped";
+  for (const l of document.querySelectorAll(".lane .head-line")) { const x = playing ? ph * 300 : -9; l.setAttribute("x1", x); l.setAttribute("x2", x); }
+  requestAnimationFrame(tick);
+}
+
+export async function init(c) {
+  ctx = c;
+  await mountDevice();
+  const play = $("play"), rec = $("rec");
+  play.onclick = () => { playing = !playing; t0 = performance.now(); play.setAttribute("aria-pressed", playing); };
+  rec.setAttribute("aria-disabled", "true");
+  addEventListener("resize", drawFan);
+  draw();
+  requestAnimationFrame(tick);
+}

@@ -1,5 +1,6 @@
 <!doctype html>
-<!-- sp-1ll songs: stems in, tempo/downbeat/key detection with overrides, chord sound, note track, chains
+<!-- sp-1ll songs: the device zone and the rack (rack.mjs: trims on the faders, the cpu meter at the song's start,
+     the stems' chains as modules), stems in, tempo/downbeat/key detection with overrides, chord sound, note track, chains
      and presets, pre-stretch to a project tempo, ADPCM in a worker, upload (one song, or a folder queue)
      to the song region through the installer (proto 4, ../sprl.js), the song library, and the device
      tuning record (proto 5, tune.mjs). Serve
@@ -10,13 +11,47 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>sp-1ll songs</title>
 <link rel="stylesheet" href="../assets/theme.css">
+<link rel="stylesheet" href="rack.css">
 </head>
-<body class="studio">
+<body class="studio page">
 <nav class="tabs" aria-label="areas">
   <a href="../device/">01 device</a><a href="../editors/">02 mods</a><a href="../preview/">03 preview</a><span aria-current="page">[sp-1ll]</span>
 </nav>
 <p class="banner" id="unsupported" hidden role="alert"><strong>web serial is not available.</strong>
   open this page in a chromium-family desktop browser from <code>http://localhost</code> or an <code>https://</code> host.</p>
+
+<!-- the device zone (rack.mjs): song plate | the sp-1, its faders the stems | the flavor macro -->
+<div class="top">
+  <span class="engr" id="song-line">sp-1ll studio</span>
+  <span class="engr" id="link-line">no device link</span>
+</div>
+<div class="zone">
+  <section class="plate" aria-label="song and transport">
+    <h2>song <span class="muted mono" id="song-len">no stems</span></h2>
+    <dl id="song-kv"></dl>
+    <div class="row" style="margin-top:16px; gap: 22px; align-items: flex-end;">
+      <button class="k" id="play" type="button" aria-pressed="false"><i></i><b></b><span>play</span></button>
+      <button class="k" id="rec" type="button" aria-pressed="false" aria-label="rec, coming in a later firmware"><i></i><b></b><span>rec</span></button>
+      <span class="engr mono" id="bar">stopped</span>
+    </div>
+    <p class="hint" style="margin-top:14px; font-size: 11.5px;">a fader on the device is its stem's trim here: drag it. play runs the playhead at the song's tempo. recording a fader gesture into a lane: <span class="soon">coming in a later firmware</span>.</p>
+  </section>
+
+  <div class="dev" id="dev" role="group" aria-label="sp-1">
+    <img id="devimg" src="../assets/render/home-faders-free.webp" alt="the sp-1, its four faders are the four stems">
+  </div>
+
+  <section class="plate" aria-label="flavor macro">
+    <h2><span>macro · <span id="mac-stem">no stem</span></span> <span class="muted mono" id="mac-name"></span></h2>
+    <svg id="mac-big" viewBox="0 0 258 132" aria-hidden="true" style="width:100%; height:auto; display:block; border-radius:4px; background:#120d0a; box-shadow: var(--recess);"></svg>
+    <dl id="mac-legend" class="kv" style="margin-top:10px; font-size:11px;"></dl>
+    <p class="hint" style="margin-top:10px; font-size: 11.5px;">function + the fader moves every target along its curve. the bottom 2 % is the dry stem. click a stem's macro to see it here. each stem plays its role's default; other presets: <span class="soon">coming in a later firmware</span>.</p>
+  </section>
+</div>
+
+<svg class="fan" id="fan" aria-hidden="true"></svg>
+<div class="rack" id="rack" aria-label="stem chains"></div>
+<div class="rack-warn"><div id="chain-warn" class="status"></div></div>
 
 <div class="main">
 <div class="col">
@@ -96,14 +131,8 @@
   </section>
 
   <section class="panel stack">
-    <h2>4 · chains</h2>
-    <p class="muted">a chain per stem. click one to edit it here.</p>
-    <ul class="list" id="chains" aria-label="stem chains"></ul>
-    <div id="chain-warn" class="status"></div>
-  </section>
-
-  <section class="panel stack">
-    <h2>5 · upload</h2>
+    <h2>4 · upload</h2>
+    <p class="muted">the chains above go with the song, in its header.</p>
     <div class="row"><label for="title">title</label><input id="title" type="text" maxlength="28">
       <label for="artist">artist</label><input id="artist" type="text" maxlength="16"></div>
     <div class="row"><label for="lofi">lo-fi</label><select id="lofi">
@@ -123,9 +152,9 @@
   </section>
 
   <section class="panel stack">
-    <h2>6 · a folder of songs</h2>
+    <h2>5 · a folder of songs</h2>
     <p class="muted">pick or drop a folder (a flash drive too): stems that share a folder and a name (drums, bass, other, vocals)
-      are one song, every other audio file is one mix. each song runs through 1-5 in turn, unattended: detection as found,
+      are one song, every other audio file is one mix. each song runs through 1-4 in turn, unattended: detection as found,
       the tempo default, project tempo, chord sound and lo-fi row as set here, default chains. songs already on the card are skipped.</p>
     <div class="row"><label for="folder">folder</label><input id="folder" type="file" webkitdirectory multiple></div>
     <div class="row" id="batch-split-row" hidden><input type="checkbox" id="batch-split"><label for="batch-split">split each mix into stems first (one at a time)</label></div>

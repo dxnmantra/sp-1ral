@@ -10,6 +10,7 @@ import * as J from "./jam.mjs";
 import * as X from "./jamedit.mjs";
 import * as SP from "./split.mjs";
 import * as B from "./batch.mjs";
+import * as RK from "./rack.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -60,7 +61,7 @@ const st = {
   tune: false,          // the installer reaches the tuning record (proto 5)
   project: 0, stretch: "original", // the project tempo (studio setting), this song stored original / pre-stretched
   chord: null, cp: new Uint8Array(15), // chord sound type (null = none), its params
-  ntMode: "pitched", edit: -1, presets: [],
+  ntMode: "pitched", presets: [],
   queue: [],             // the folder queue (batch.mjs songs)
 };
 
@@ -112,7 +113,7 @@ function stemsChanged() {
     role.onchange = () => { s.role = +role.value; s.an = null; stemsChanged(); };
     role.hidden = $("mix").checked;
     const trim = Object.assign(document.createElement("input"), { type: "number", step: "0.25", min: "-32", max: "31.75", value: s.trim, ariaLabel: `trim of ${s.name}, db` });
-    trim.onchange = () => { s.trim = Math.max(-32, Math.min(31.75, Math.round(+trim.value * 4) / 4 || 0)); trim.value = s.trim; };
+    trim.onchange = () => { s.trim = Math.max(-32, Math.min(31.75, Math.round(+trim.value * 4) / 4 || 0)); trim.value = s.trim; RK.faders(); };
     const db = Object.assign(document.createElement("span"), { textContent: "db", className: "muted" });
     const rm = Object.assign(document.createElement("button"), { type: "button", textContent: "remove" });
     rm.onclick = () => { st.stems.splice(i, 1); stemsChanged(); };
@@ -127,7 +128,6 @@ function stemsChanged() {
   say("stem-status", err || (st.stems.length ? `${st.stems.length} stem${st.stems.length > 1 ? "s" : ""}, ${fmtTime(secs)} at 48 khz.` : "no stems yet."), !!err);
   const detected = !err && st.stems.length ? runDetect() : (st.det = null, draw());
   st.stretch = st.project && st.match ? "stretched" : "original";
-  st.edit = -1;
   showChains();
   const notes = runNotes();
   update();
@@ -197,6 +197,7 @@ function show() {
   $("stretch-note").classList.toggle("error", pre && st.stretch !== "original" && Math.abs(pct) > 15);
   draw();
   drawLanes();
+  RK.draw();
   update();
 }
 
@@ -395,68 +396,25 @@ const costTable = () => (T.problem(tuneValues()) ? T.defaults() : tuneValues());
 function chainOf(s) { return C.fromRecord(s.chain); }
 function setChain(s, c, tag = 0) { s.chain = G.chainRecord({ ...c, tag }); showChains(); }
 
-function showChains() {
-  const ul = $("chains"), mix = $("mix").checked;
-  ul.replaceChildren(...st.stems.map((s, i) => {
-    const li = Object.assign(document.createElement("li"), { className: "stack" }), row = Object.assign(document.createElement("div"), { className: "row" });
-    const tag = !C.isDefault(s.chain) && (s.chain[46] | s.chain[47] << 8), p = tag && allPresets().find((x) => C.crc16(x.name) === tag);
-    const b = Object.assign(document.createElement("button"), { type: "button", textContent: C.summary(s.chain) + (p ? ` (${p.name})` : ""), ariaExpanded: String(st.edit === i) });
-    b.onclick = () => { st.edit = st.edit === i ? -1 : i; showChains(); };
-    row.append(Object.assign(document.createElement("span"), { textContent: mix ? "mix" : G.ROLES[s.role] }), b,
-      Object.assign(document.createElement("span"), { className: "muted mono", textContent: C.costLine(s.chain, costTable()) }));
-    li.append(row);
-    if (st.edit === i) li.append(chainEditor(s));
-    return li;
-  }));
-  const w = C.conflicts(st.stems.map((s) => s.chain));
-  say("chain-warn", w.join(" "), !!w.length);
-  heavyShow();
-}
+function showChains() { RK.draw(); heavyShow(); }
 
-function chainEditor(s) {
-  const c = chainOf(s), box = Object.assign(document.createElement("div"), { className: "stack" }), redo = () => setChain(s, c);
-  c.nodes.forEach((n, k) => {
-    const cell = Object.assign(document.createElement("section"), { className: "stack" });
-    const head = Object.assign(document.createElement("div"), { className: "row" });
-    const type = sel(C.NODE_TYPES.map((t) => [t, t]), n.type, (t) => { c.nodes[k] = C.node(t, n.on && t !== "empty"); redo(); });
-    type.ariaLabel = `node ${k + 1} type`;
-    const on = Object.assign(document.createElement("input"), { type: "checkbox", checked: n.on, id: `node-on-${k}`, onchange: (e) => { n.on = e.target.checked; redo(); } });
-    const mv = (d) => Object.assign(document.createElement("button"), { type: "button", textContent: d < 0 ? "<" : ">", ariaLabel: `move node ${k + 1} ${d < 0 ? "earlier" : "later"}`,
-      disabled: k + d < 0 || k + d > 3, onclick: () => { [c.nodes[k], c.nodes[k + d]] = [c.nodes[k + d], c.nodes[k]]; redo(); } });
-    head.append(Object.assign(document.createElement("span"), { className: "mono", textContent: String(k + 1) }), type, on,
-      Object.assign(document.createElement("label"), { htmlFor: on.id, textContent: "on at start" }), mv(-1), mv(1));
-    cell.append(head);
-    C.PARAMS[n.type].forEach((name, j) => {
-      if (!name) return;
-      const input = n.type === "filter" && j === 4 ? sel(C.FILTER_MODES.map((t, m) => [m, t]), Math.min(2, n.params[4]), (v) => { n.params[4] = v; redo(); })
-        : num(n.params[j], 255, (v) => { n.params[j] = v; redo(); });
-      cell.append(field(`${j < 4 ? "p1" : j < 8 ? "p2" : ""} ${name}`.trim(), input, j < 8 ? `f${j % 4 + 1}` : ""));
-    });
-    if (C.hasChance(n.type)) cell.append(field("chance grid", sel(C.GRIDS.map((t, m) => [m, t]), n.grid, (v) => { n.grid = v; redo(); })));
-    box.append(cell);
-  });
-  const xo = sel(["off", "lr2", "lr4"].map((t) => [t, t]), c.crossover, (v) => { c.crossover = v; redo(); });
-  box.append(field("split", num(c.split, 4, (v) => { c.split = v; redo(); }), "0 = before node 1 .. 4 = after node 4 (no split)"),
-    field("crossover", xo), field("crossover freq", num(c.freq, 255, (v) => { c.freq = v; redo(); }), "40 hz .. 2 khz, log"),
-    field("blend", num(c.blend, 255, (v) => { c.blend = v; redo(); }), "0 clean .. 255 dirty"));
-  if (c.nodes.some((n) => n.type === "granular")) {
-    box.append(field("capture source", sel(C.CAPTURES.map((t, m) => [m, t]), c.capture, (v) => { c.capture = v; redo(); })));
-    for (const [name, sh, steps] of C.TEXTURE) box.append(field(name, sel(steps.map((t, m) => [m, t]), C.texField(c.texture, sh), (v) => { c.texture = C.texSet(c.texture, sh, v); redo(); })));
-  }
-  const row = Object.assign(document.createElement("div"), { className: "row" });
-  const name = Object.assign(document.createElement("input"), { type: "text", maxLength: 40, placeholder: "preset name", ariaLabel: "preset name" });
-  const btn = (t, fn) => Object.assign(document.createElement("button"), { type: "button", textContent: t, onclick: fn });
-  row.append(btn("reset to default", () => { s.chain = new Uint8Array(48); showChains(); }), name, btn("save as preset", async () => { // the stem then carries the preset's tag
-    const p = await savePreset(name.value, s.chain);
-    if (p) { s.chain = C.apply(p); showChains(); }
-  }));
-  const pick = sel([["", "preset…"], ...allPresets().map((p) => [p.name, p.name])], "", () => {});
-  pick.ariaLabel = "preset to apply";
-  const applyTo = (all) => { const p = allPresets().find((x) => x.name === pick.value); if (!p) return; for (const x of all ? st.stems : [s]) x.chain = C.apply(p); showChains(); };
-  const row2 = Object.assign(document.createElement("div"), { className: "row" });
-  row2.append(pick, btn("apply to this stem", () => applyTo(false)), btn("apply to all stems", () => applyTo(true)));
-  box.append(row, row2);
-  return box;
+/** The rack's slots: the stems in the order they are packed (slot = fader), each with its role and name. */
+function slots() {
+  const mix = $("mix").checked;
+  return mix ? st.stems.slice(0, 1).map((s) => ({ s, role: 0, name: "mix" }))
+    : st.stems.slice().sort((a, b) => a.role - b.role).map((s) => ({ s, role: s.role, name: G.ROLES[s.role] }));
+}
+const resampled = () => st.project > 0 && st.match && st.bpm > 0 && st.stretch === "original" && Math.abs(st.project - st.bpm) > 0.005;
+const applyPreset = (p, stems) => { for (const x of stems) x.chain = C.apply(p); showChains(); };
+function songInfo() {
+  const secs = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) / RATE : 0;
+  const key = st.key !== "auto" ? keyLabel(+st.key) : st.det ? keyLabel(st.det.key) : "--";
+  return { title: $("title").value, bpm: st.bpm, key, secs, len: fmtTime(secs) };
+}
+function setTrim(s, v) {
+  s.trim = v;
+  const i = st.stems.indexOf(s), input = $("stems").children[i]?.querySelector("input[type=number]");
+  if (input) input.value = s.trim;
 }
 
 // ---- performance: the set record (set.mjs; CONTRACTS §12.4) ------------------------------------------------
@@ -611,6 +569,7 @@ function showSet() {
   $("set-items").replaceChildren(...s.items.map(itemRow));
   $("scene-add").disabled = s.scenes.length >= SET.SCENES;
   $("item-pick").replaceChildren(...[["", "add a song…"], ...songs().map((e) => [e.uid, e.title || "untitled"])].map(([v, t]) => new Option(t, v)));
+  RK.draw(); // the lanes bound to each fader
   update();
 }
 
@@ -1169,6 +1128,7 @@ function update() {
   $("first").hidden = !first;
   $("refresh").hidden = !st.link;
   $("connect").textContent = st.link ? "connected" : "connect installer…";
+  $("link-line").textContent = st.link ? "installer connected" : "no device link";
   $("connect").disabled = st.busy || !!st.link;
   const ready = st.stems.length && !stemError() && st.lib && !st.busy && (!first || $("first-ok").checked);
   $("upload").disabled = !ready;
@@ -1193,9 +1153,9 @@ function update() {
 
 // ---- heavy song (chains.mjs songCost: the device's cost table at the song's start) ---------------
 function heavyShow() {
-  const pre = st.project > 0 && st.match && st.bpm > 0 && st.stretch === "original" && Math.abs(st.project - st.bpm) > 0.005;
   const order = $("mix").checked ? st.stems.slice(0, 1) : st.stems;
-  const w = order.length ? C.heavyLine(C.songCost(order.map((s) => s.chain), costTable(), { resample: pre, lofi: +$("lofi").value }), costTable()) : "";
+  const w = order.length ? C.heavyLine(C.songCost(order.map((s) => s.chain), costTable(), { resample: resampled(), lofi: +$("lofi").value }), costTable()) : "";
+  RK.meter();
   say("heavy", w, !!w);
   $("heavy").hidden = !w;
   return w;
@@ -1364,6 +1324,10 @@ $("pool-create").onclick = async () => { await poolCreate(); if (st.link) await 
 $("set-export").onclick = setExport;
 $("set-import").onchange = (e) => { if (e.target.files[0]) setImport(e.target.files[0]); e.target.value = ""; };
 setting("set").then((v) => { if (v && Array.isArray(v.lanes)) st.set = { ...set0(), ...v }; showSet(); }).catch(() => showSet());
+$("title").oninput = () => RK.draw();
+RK.init({ slots, cost: costTable, opts: () => ({ resample: resampled(), lofi: +$("lofi").value }), set: () => st.set, setChanged,
+  setChain: (s, c) => setChain(s, c), resetChain: (s) => { s.chain = new Uint8Array(48); showChains(); }, presets: allPresets,
+  savePreset, applyPreset, song: songInfo, trim: setTrim, edited: heavyShow });
 chordFields();
 loadPresets();
 Promise.all([setting("tempoMatch"), setting("projectTempo")]).then(([v, pt]) => {

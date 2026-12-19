@@ -16,6 +16,7 @@
 // (j) pre-stretch: length, pitch kept, a click track re-detects at the new tempo
 // (l) jam pool: made against the real C core; its index read == sprl_song.pool_jams
 // (n) folder queue (batch.mjs): grouping; 10 songs, one failing, retry, re-import skipped, card full
+// (o) the rack's meter (chains.mjs admit): songCost when nothing is refused, busy / no-room refusals, the split; mac_def
 //     on the smallest card with a song region, cancel, lost link (real C core)
 // Needs: cc and python (the workspace .venv, else python3).
 import { createRequire } from "node:module";
@@ -878,6 +879,39 @@ test("m: the studio's playback version is the engine's; an edited jam is stamped
 });
 
 // (n) split into stems (split.mjs) against a fake desktop host: the button's rule, progress, the 4 stems, errors
+test("o: admit (the rack's meter): songCost when nothing is refused; busy and no-room refusals in slot order; the split admitted first; MAC_DEF == engine.c mac_def", () => {
+  const zero = new Uint8Array(48), on = (types, extra = {}) => G.chainRecord({ ...C.defaultChain(), ...extra,
+    nodes: [0, 1, 2, 3].map((k) => (types[k] ? C.node(types[k], true) : C.node())) });
+  const a = on(["filter", "color"]), b = on(["filter"]);
+  const k = C.admit([a, b, zero, zero]);
+  assert.equal(k.model, C.songCost([a, b, zero, zero]).model);
+  assert.deepEqual(k.per, [55 + 135, 55, 0, 0]);
+  assert.equal(k.room, k.budget - k.model);
+  // granular on two slots: the first takes the one instance
+  const g = on(["granular"]), r = C.admit([g, g], T.defaults(), { names: ["drums", "vocals"] });
+  assert.deepEqual([r.nodes[0][0].state, r.nodes[1][0].state], ["on", "refused"]);
+  assert.equal(r.nodes[1][0].why, "granular is busy on drums: stays off");
+  assert.equal(r.wanted, r.model + 240);
+  // color has two instances; a 3rd is busy
+  const c3 = C.admit([on(["color"]), on(["color"]), on(["color"])]);
+  assert.deepEqual(c3.nodes.map((n) => n[0].state), ["on", "on", "refused"]);
+  // no room: the budget never passes
+  const v = T.defaults(); v[T.I.budget_pct] = 50;
+  const full = C.admit([on(["granular", "space", "color", "filter"]), on(["whammy", "auto-wah"])], v);
+  assert.ok(full.model <= full.budget && full.nodes.flat().some((n) => n.state === "refused" && /^no room: /.test(n.why)));
+  // a split (blend < 255) costs cy_blend, admitted before the node at the split
+  const s = C.admit([on(["filter", "color"], { split: 1, blend: 128 })]);
+  assert.deepEqual(s.split[0], { state: "on", cost: 50, why: "" });
+  assert.equal(s.per[0], 55 + 50 + 135);
+  // the default macros, byte for byte
+  const src = fs.readFileSync(path.join(REPO, "apps/sp-1ll/engine/engine.c"), "utf8");
+  const m = src.match(/mac_def\[4\]\[25\] = \{([^;]*)\};/)[1].match(/\{[^}]*\}/g).map((r) => r.slice(1, -1).split(",").map((x) => Number(x.trim())));
+  assert.deepEqual(m, C.MAC_DEF);
+  const t = C.macroTargets(C.MAC_DEF[0], C.defaultChain());
+  assert.deepEqual(t.map((x) => x.label), ["dj filter", "filter resonance", "tape color drive", "beat repeat"]); // README: low-pass, resonance, drive, beat repeat
+  assert.ok(t.every((x) => x.pts.length === 33 && x.pts[0][1] >= 0 && x.pts[32][1] <= 1));
+});
+
 test("n: split into stems: shown only for one unnamed mix in the desktop studio; progress, 4 stems by role, errors", async () => {
   const SPL = await import("../sp-1ll/split.mjs");
   const one = (name) => [{ name, file: new File(["x"], name) }];

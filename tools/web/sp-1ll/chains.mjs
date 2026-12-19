@@ -90,6 +90,72 @@ export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0 } 
   const budget = Math.floor(1333 * cy.budget_pct / 100);
   return { model, budget, room: budget - model };
 }
+/** The song's start as the device admits it (engine.c chain_apply, slot by slot, each slot's split then
+ *  its on-at-start nodes in chain order): an instance busy on an earlier slot (one each, color and whammy
+ *  two, the filter one per slot) or a cost over the budget is refused and stays off. ->
+ *  { base, model, wanted, budget, room, per (cycles a slot), nodes[slot][k] ({ state: "" empty | "off" |
+ *  "on" | "refused", cost, why }), split[slot] (same, state "" = no split) }. model = songCost's when nothing
+ *  is refused, no record splits and no slot holds an instance twice. */
+export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, names = [] } = {}) {
+  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length;
+  const base = cy.cy_overhead + n * (resample ? cy.cy_resample : cy.cy_voice) + readCost(n, cy, lofi);
+  const budget = Math.floor(1333 * cy.budget_pct / 100), held = {}, POOL = { color: 2, whammy: 2 };
+  let model = base, wanted = base;
+  const per = recs.map(() => 0), nodes = recs.map(() => []), split = recs.map(() => ({ state: "", cost: 0, why: "" }));
+  const take = (s, cost) => {
+    wanted += cost;
+    if (model + cost > budget) return { state: "refused", cost, why: `no room: ${cost} wanted, ${budget - model} left` };
+    model += cost; per[s] += cost;
+    return { state: "on", cost, why: "" };
+  };
+  recs.forEach((r, s) => {
+    const c = fromRecord(r || new Uint8Array(48)), custom = r && !isDefault(r);
+    const sc = c.crossover === "lr4" ? cy.cy_lr4 : c.crossover === "lr2" ? cy.cy_lr2 : c.blend < 255 ? cy.cy_blend : 0;
+    for (let k = 0; k <= 4; k++) {
+      if (custom && k === c.split && sc) split[s] = take(s, sc);
+      if (k === 4) break;
+      const x = c.nodes[k], cost = nodeCost(x, cy);
+      if (x.type === "empty") { nodes[s][k] = { state: "", cost: 0, why: "" }; continue; }
+      if (!custom || !x.on) { nodes[s][k] = { state: "off", cost, why: "" }; continue; }
+      const h = held[x.type === "filter" ? `filter ${s}` : x.type] ||= []; // the filter: one per slot
+      if (h.includes(s) && !POOL[x.type]) { nodes[s][k] = { state: "on", cost: 0, why: "" }; continue; } // its instance, taken again
+      if (h.length >= (POOL[x.type] || 1)) {
+        wanted += cost;
+        nodes[s][k] = { state: "refused", cost, why: `${x.type} is busy on ${names[h[0]] || `stem ${h[0] + 1}`}: stays off` };
+        continue;
+      }
+      nodes[s][k] = take(s, cost);
+      if (nodes[s][k].state === "on") h.push(s);
+    }
+  });
+  return { base, model, wanted, budget, room: budget - model, per, nodes, split };
+}
+
+// ---- flavor macros: the per-role defaults (engine.c mac_def), a 25 B record each --------------------------
+export const MAC_DEF = [
+  [0x00, 0x48, 1, 0, 179, 128, 41, 0x04, 0, 102, 204, 38, 115, 0x01, 2, 64, 255, 0, 165, 0x80, 4, 217, 255, 191, 64],
+  [0x00, 0x48, 1, 0, 204, 128, 31, 0x01, 0, 0, 255, 0, 128, 0x05, 0, 128, 255, 0, 77, 0x44, 2, 179, 255, 0, 51],
+  [0x00, 0x40, 2, 0, 179, 0, 230, 0x16, 0, 77, 255, 170, 85, 0x44, 2, 77, 255, 0, 153, 0x05, 0, 153, 255, 0, 102],
+  [0x02, 0x40, 2, 0, 179, 0, 217, 0x16, 0, 77, 255, 170, 102, 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201],
+];
+const SLOT_PARAMS = ["blend", "spring send", "dj filter"];
+const mcurve = (c, t) => (c === 2 ? t * t : c === 3 ? Math.sqrt(t) : c === 4 ? Math.min(1, Math.floor(t * 4) / 3) : c === 5 ? Math.min(1, Math.floor(t * 8) / 7) : t);
+/** A macro record's targets (engine.c mac_load) as { label, pts: [[fader, amount 0..1], ...] } over 33 points;
+ *  node targets named from chain c (fromRecord). */
+export function macroTargets(rec, c) {
+  const out = [];
+  for (let i = 0; i < 4; i++) {
+    const b = rec.slice(1 + 6 * i, 7 + 6 * i), kind = b[0] >> 6, par = b[0] >> 2 & 15, t0 = b[2] / 255;
+    const t1 = (!b[2] && !b[3] ? 255 : b[3]) / 255, curve = b[1] & 7;
+    if (kind === 3 || t1 <= t0 || curve > 5 || (kind === 0 && par >= 9) || (kind === 1 && par > 2)) continue;
+    const node = c.nodes[b[0] & 3], label = kind === 2 ? "beat repeat" : kind === 1 ? SLOT_PARAMS[par]
+      : `${node.type === "space" ? "spring" : node.type === "color" ? "tape color" : node.type} ${PARAMS[node.type][par] || `param ${par + 1}`}`;
+    const pts = Array.from({ length: 33 }, (_, j) => { const x = j / 32; return [x, mcurve(curve, Math.min(1, Math.max(0, (x - t0) / (t1 - t0))))]; });
+    out.push({ label, pts });
+  }
+  return out;
+}
+
 /** The heavy-song warning (lowercase), or "" when beat repeat (the costliest effect) still fits. */
 export function heavyLine(k, v = T.defaults()) {
   const brep = v[T.I.cy_brep];

@@ -8,6 +8,9 @@
 // The folder queue: a 10-song folder (stem folders, prefixed stems, loose mixes, one that won't
 // decode) picked through the folder input uploads unattended to the installer's real C core (fake
 // card) over a stand-in Web Serial port bridged through this test's server; picked again, it is skipped.
+// The rack: its meter equals chains.mjs admit() for the loaded song, a module's on-at-start toggle is in
+// the header of the song it uploads, a busy refusal shows on the module and the meter, no horizontal
+// overflow at 1440 / 1280 / 1100.
 //   node tools/web/test/sp-1ll-browser.mjs
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -17,6 +20,8 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import * as TUNE from "../sp-1ll/tune.mjs";
+import * as C from "../sp-1ll/chains.mjs";
+import * as G from "../sp-1ll/song.mjs";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const has = (b) => { try { execFileSync("which", [b], { stdio: "ignore" }); return true; } catch { return false; } };
@@ -77,8 +82,8 @@ function wavOf(file, secs, bpm) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, Buffer.concat([hdr, pcm]));
 }
-const wav = path.join(tmp, "groove-drums.wav");
-wavOf(wav, 12, BPM);
+const wav = path.join(tmp, "groove-drums.wav"), vox = path.join(tmp, "groove-vocals.wav");
+wavOf(wav, 12, BPM); wavOf(vox, 12, 0);
 // the folder: 4 stem songs (3 subfolders, 1 by name prefix), 5 loose mixes, 1 that won't decode = 10 songs
 const FOLDER = path.join(tmp, "drive");
 for (const [i, d] of ["01 alpha", "02 beta", "03 gamma"].entries()) { wavOf(path.join(FOLDER, d, "drums.wav"), 3, 100 + 10 * i); wavOf(path.join(FOLDER, d, "bass.wav"), 3, 0); }
@@ -89,7 +94,7 @@ fs.writeFileSync(path.join(FOLDER, "notes.txt"), "not a song");
 
 const profile = path.join(tmp, "profile");
 const chrome = spawn(BIN, ["--headless=new", "--remote-debugging-pipe", `--user-data-dir=${profile}`, "--no-first-run",
-  "--no-default-browser-check", "--mute-audio", "--window-size=1400,1000", ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"],
+  "--no-default-browser-check", "--mute-audio", "--ignore-gpu-blocklist", "--enable-gpu", "--window-size=1400,1000", ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"],
 { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
 const [, , , toChrome, fromChrome] = chrome.stdio;
 const pending = new Map(), events = [];
@@ -134,6 +139,10 @@ try {
   for (const d of ["Page", "Runtime", "Log", "DOM"]) await cdp(`${d}.enable`);
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `window.__dialogs = [];
     for (const k of ["alert", "confirm", "prompt"]) window[k] = () => { window.__dialogs.push(k); return null; };
+    // the packed songs' headers (block 0 of each image the worker returns)
+    window.__packed = [];
+    const W0 = window.Worker;
+    window.Worker = class extends W0 { set onmessage(f) { super.onmessage = (e) => { if (e.data?.image) window.__packed.push(e.data.image.slice(0, 512)); f(e); }; } get onmessage() { return super.onmessage; } };
     // a stand-in Web Serial port: the installer's C core behind /dev/read and /dev/write
     const port = { getInfo: () => ({ usbVendorId: SPRL.USB_VID, usbProductId: SPRL.USB_PID }), open: async () => {}, close: async () => {},
       readable: new ReadableStream({ async pull(c) { for (;;) { const b = new Uint8Array(await (await fetch("/dev/read")).arrayBuffer()); if (b.length) return c.enqueue(b); } } }),
@@ -197,25 +206,32 @@ try {
     assert.match(await js(`document.getElementById("chord-cost").textContent`), /^300 cycles/);
     assert.ok(await js(`[...document.querySelectorAll("#chord-fields label")].some((l) => l.textContent === "source")`));
     await until(`/nothing to analyze/.test(document.getElementById("nt-status").textContent)`, "note track status"); // a drums stem only
-    assert.equal(await js(`document.querySelectorAll("#chains > li").length`), 1);
-    assert.equal(await js(`document.querySelector("#chains button").textContent`), "default");
-    await js(`document.querySelector("#chains button").click()`);
-    assert.equal(await js(`document.querySelectorAll("#chains select[aria-label$=type]").length`), 4);
-    await js(`document.getElementById("node-on-0").click()`);
-    assert.equal(await js(`document.querySelector("#chains button").textContent`), "filter > color > granular > space");
-    await js(`(() => { const n = document.querySelector("#chains input[aria-label='preset name']"); n.value = "dark"; [...document.querySelectorAll("#chains button")].find((b) => b.textContent === "save as preset").click(); })()`);
+    // the rack: a column per fader, the loaded stem's chain as modules, the rest of the chain on its sheet
+    assert.equal(await js(`document.querySelectorAll("#rack .col4").length`), 4);
+    assert.equal(await js(`document.querySelector("#rack .col4 h2").textContent`), "drums");
+    const sum = `document.querySelector('#rack .col4[data-i="0"] summary').textContent`;
+    assert.equal(await js(sum), "chain · default");
+    assert.equal(await js(`document.querySelectorAll("#rack [aria-label^='drums node'][aria-label$=type]").length`), 4);
+    await js(`document.querySelector("[aria-label='drums filter on at start']").click()`);
+    assert.equal(await js(sum), "chain · filter > color > granular > space");
+    assert.equal(await js(`document.querySelector("[aria-label='drums filter on at start']").getAttribute("aria-pressed")`), "true");
+    await js(`(() => { document.querySelector("[aria-label='drums preset name']").value = "dark"; document.querySelector("[aria-label='drums save as preset']").click(); })()`);
     await until(`/saved "dark"/.test(document.getElementById("preset-status").textContent)`, "preset saved");
     assert.equal(await js(`document.querySelector("#presets li span").textContent`), "dark");
-    assert.match(await js(`document.querySelector("#chains button").textContent`), /\(dark\)$/); // tagged: it is the preset's record
+    await until(`/\\(dark\\)$/.test(${sum})`, "tagged: it is the preset's record");
     // a built-in granular preset: its texture shows in the 4 per-grain selects, and they edit it
-    await js(`(() => { const p = document.querySelector("#chains select[aria-label='preset to apply']"); p.value = "drone wall"; p.dispatchEvent(new Event("change"));
-      [...document.querySelectorAll("#chains button")].find((b) => b.textContent === "apply to this stem").click(); })()`);
-    assert.equal(await js(`document.querySelector("#chains button").textContent`), "granular > space (drone wall)");
-    const tex = `(n) => document.getElementById([...document.querySelectorAll("#chains label")].find((l) => l.textContent === n).htmlFor)`;
+    await js(`(() => { const p = document.querySelector("[aria-label='drums preset to apply']"); p.value = "drone wall"; p.dispatchEvent(new Event("change"));
+      document.querySelector("[aria-label='drums apply to this stem']").click(); })()`);
+    assert.equal(await js(sum), "chain · granular > space (drone wall)");
+    const tex = `(n) => document.querySelector("[aria-label='drums " + n + "']")`;
     assert.deepEqual(await js(`["grain timing", "grain spread", "grain pitch", "reversed grains"].map((n) => (${tex})(n).value)`), ["3", "2", "0", "1"]);
     await js(`(() => { const s = (${tex})("reversed grains"); s.value = "3"; s.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`(${tex})("reversed grains").value`), "3");
-    assert.equal(await js(`document.querySelector("#chains button").textContent`), "granular > space"); // edited: no longer the preset's record
+    assert.equal(await js(sum), "chain · granular > space"); // edited: no longer the preset's record
+    // features the firmware lacks are shown, disabled, with the note
+    for (const l of ["drums 24 khz, coming in a later firmware", "drums mono, coming in a later firmware", "bake, coming in a later firmware"])
+      assert.equal(await js(`document.querySelector("[aria-label='${l}']").getAttribute("aria-disabled")`), "true", l);
+    assert.equal(await js(`[...document.querySelectorAll("#brake button")].every((b) => b.disabled)`), true);
     await js(`document.getElementById("match").click()`); // tempo match back on
     await js(`(() => { const i = document.getElementById("project"); i.value = "126"; i.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`document.getElementById("stretch-row").hidden`), false);
@@ -285,6 +301,56 @@ try {
     assert.equal(await js(`document.getElementById("batch-status").textContent`), "0 uploaded, 9 already on the card, 1 failed.");
     assert.equal(await js(`document.querySelectorAll("#songs > li").length`), 9);
   });
+  await check("the rack: the meter is the cost model, a module toggle is in the uploaded header, a refusal shows", async () => {
+    // a fresh song: drums + vocals
+    while (await js(`!!document.querySelector("#stems button")`)) await js(`document.querySelector("#stems button").click()`);
+    const { root } = await cdp("DOM.getDocument");
+    const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
+    await cdp("DOM.setFileInputFiles", { nodeId, files: [wav, vox] });
+    await js(`document.getElementById("files").dispatchEvent(new Event("change"))`);
+    await until(`/^2 stems/.test(document.getElementById("stem-status").textContent) && document.querySelectorAll("[aria-label='vocals filter on at start']").length`, "2 stems in the rack");
+    const model = async () => +(await js(`document.getElementById("cpu-num").dataset.model`));
+    const want = (recs) => C.admit(recs, TUNE.defaults(), { lofi: 0, resample: false });
+    const zero = new Uint8Array(48);
+    assert.equal(await model(), want([zero, zero]).model);
+    await js(`document.querySelector("[aria-label='drums filter on at start']").click()`);
+    const c = C.fromRecord(zero); c.nodes[0].on = true;
+    const rec = G.chainRecord({ ...c, tag: 0 });
+    assert.equal(await model(), want([rec, zero]).model);
+    assert.equal(await model(), C.songCost([rec, zero]).model); // nothing refused, no split: the heavy-song model too
+    assert.equal(await js(`document.getElementById("cpu-num").textContent`), `${want([rec, zero]).model} / ${want([rec, zero]).budget} · ${want([rec, zero]).room} left`);
+    // upload: the toggle is in the song header the worker packed
+    await until(`!document.getElementById("upload").disabled`, "upload ready");
+    const n0 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`/^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded", 60000);
+    const hdr = Uint8Array.from(await js(`[...window.__packed[${n0}]]`));
+    const h = G.parseSongHeader(hdr);
+    assert.deepEqual([...h.chains[0]], [...rec]);
+    assert.deepEqual([...h.chains[1]], [...zero]);
+    // a refusal: granular on both stems, the one instance goes to drums (slot 1 first); vocals' stays off, shown as refused
+    await js(`(() => { const p = document.querySelector("[aria-label='drums preset to apply']"); p.value = "grain cloud"; p.dispatchEvent(new Event("change"));
+      document.querySelector("[aria-label='drums apply to all stems']").click(); })()`);
+    const g = C.apply(C.BUILTIN[0]);
+    assert.equal(await model(), want([g, g]).model);
+    assert.ok(await js(`document.querySelector('.col4[data-i="1"] .k.refused') !== null`), "a refused led");
+    assert.match(await js(`document.querySelector('.col4[data-i="1"] .mod .note').textContent`), /^granular is busy on drums: stays off$/);
+    assert.match(await js(`document.getElementById("cpu-warn-t").textContent`), /vocals: granular is busy on drums/);
+    assert.equal(await js(`document.getElementById("cpu-warn").hidden`), false);
+  });
+  await check("no horizontal overflow at 1440, 1280, 1100", async () => {
+    for (const W of [1440, 1280, 1100]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: W, height: 1000, deviceScaleFactor: 1, mobile: false });
+      await sleep(200);
+      const over = await js(`(() => { const iw = document.documentElement.clientWidth, out = [];
+        for (const e of document.querySelectorAll("body *")) { const r = e.getBoundingClientRect();
+          if (r.width && e.checkVisibility() && !e.closest(".dev") && (r.right > iw + 0.5 || r.left < -0.5)) out.push(e.tagName + "." + e.className); }
+        if (document.documentElement.scrollWidth > iw) out.push("scrollWidth " + document.documentElement.scrollWidth);
+        return out.slice(0, 5); })()`);
+      assert.deepEqual(over, [], `at ${W}`);
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+  });
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);
     assert.deepEqual(await js(`window.__dialogs`), []);
@@ -301,5 +367,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (7 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (11 checks)");
 process.exit(fail ? 1 : 0);

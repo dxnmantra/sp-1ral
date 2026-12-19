@@ -5,6 +5,7 @@ without it, FAILS when env CI is set."""
 import json
 import os
 import re
+import select
 import shutil
 import struct
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -406,6 +408,83 @@ class Simulated(unittest.TestCase):
         self.assertEqual(self.tool("push", "--yes-untested", out, "--slot", "3").returncode, 0)
         self.assertRegex(self.tool("ls").stdout.splitlines()[3], r"^ 3  midi  0\.1  ")
         self.assertIn("GPREGRET2=0x83", self.tool("boot", "--slot", "3").stderr)
+
+
+class ToInstaller(unittest.TestCase):
+    """to-installer on a fake port list and a pty as the app's console (no device): the boot
+    line is the one the SDK parser takes (sdk/lib/sprl/tests/test_concmd.c), it reaches the
+    "device" while a logger holds the tty open, and the installer port is waited for."""
+
+    def setUp(self):
+        self.master, self.slave = os.openpty()   # master = the device side
+        self.addCleanup(os.close, self.master)
+        self.addCleanup(os.close, self.slave)
+        self.path = os.ttyname(self.slave)
+
+    def ports(self, *seq):
+        """comports() returning seq[0], seq[1], ... (the last one for good)."""
+        calls = []
+
+        def comports():
+            calls.append(1)
+            return [SimpleNamespace(device=d, vid=v, pid=p) for d, v, p in seq[min(len(calls), len(seq)) - 1]]
+        return comports
+
+    def read_master(self):
+        out = b""
+        while select.select([self.master], [], [], 0.2)[0]:
+            out += os.read(self.master, 4096)
+        return out
+
+    def test_boot_line(self):
+        self.assertEqual(si.boot_line(0), b"\nsprl:boot-slot 0 02757389\n")
+        self.assertEqual(si.boot_line(63), b"\nsprl:boot-slot 63 afee67ea\n")
+
+    def test_sends_and_waits_with_a_logger_open(self):
+        import termios
+        import tty
+        logger = os.open(self.path, os.O_RDONLY | os.O_NOCTTY)   # e.g. `sprl log`
+        self.addCleanup(os.close, logger)
+        tty.setraw(logger)
+        before = termios.tcgetattr(logger)
+        app = [(self.path, 0x2fe3, 0x0004), ("/dev/ttyS0", 0x1234, 1)]
+        inst = [("/dev/ttyACM7", 0x1209, 0x5370)]
+        sleeps = []
+        port = si.to_installer(comports=self.ports(app, app, app, app, inst), sleep=sleeps.append)
+        self.assertEqual(port, "/dev/ttyACM7")
+        self.assertEqual(len(sleeps), 3)
+        self.assertEqual(self.read_master(), si.boot_line(0))   # raw: no \r added
+        self.assertEqual(termios.tcgetattr(logger), before)
+        os.write(self.master, b"CPU 12%\r\n")   # the logger still reads the device
+        self.assertEqual(os.read(logger, 64), b"CPU 12%\r\n")
+
+    def test_installer_already_up(self):
+        inst = [("/dev/ttyACM7", 0x1209, 0x5370), (self.path, 0x2fe3, 4)]
+        self.assertEqual(si.to_installer(comports=self.ports(inst)), "/dev/ttyACM7")
+        self.assertEqual(self.read_master(), b"")   # nothing sent
+
+    def test_errors(self):
+        with self.assertRaisesRegex(si.InstallError, "no app console"):
+            si.to_installer(comports=self.ports([("/dev/ttyS0", 0x1234, 1)]))
+        two = [(self.path, 0x2fe3, 4), ("/dev/ttyACM9", 0x2fe3, 5)]
+        with self.assertRaisesRegex(si.InstallError, "more than one app console"):
+            si.to_installer(comports=self.ports(two))
+        self.assertEqual(self.read_master(), b"")
+        with self.assertRaisesRegex(si.InstallError, "no installer .* within 1 s"):
+            si.to_installer(timeout=1, comports=self.ports([(self.path, 0x2fe3, 4)]),
+                            sleep=lambda s: None)
+        self.assertEqual(self.read_master().replace(b"\r\n", b"\n"), si.boot_line(0))
+
+    def test_explicit_app_port(self):
+        inst = [("/dev/ttyACM7", 0x1209, 0x5370)]
+        port = si.to_installer(self.path, comports=self.ports([], inst), sleep=lambda s: None)
+        self.assertEqual(port, "/dev/ttyACM7")
+        self.assertEqual(self.read_master().replace(b"\r\n", b"\n"), si.boot_line(0))
+
+    def test_cli_refuses_dry_run(self):
+        r = run("--dry-run", "to-installer")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no app console", r.stderr)
 
 
 if __name__ == "__main__":

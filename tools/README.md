@@ -114,6 +114,8 @@ tools/sprl_install.py stats [--clear]            # transfer timing: USB, eMMC, c
 tools/sprl_install.py push app.sprl --slot 3     # chunked WRITE (4 KB), then COMMIT
 tools/sprl_install.py rm --slot 3                # invalidate the header
 tools/sprl_install.py boot --slot 3              # GPREGRET2 = 0x83, launcher installs slot 3
+tools/sprl_install.py to-installer               # running app's console (2fe3:*) -> installer (CONTRACTS §2d)
+tools/sprl_install.py --from-app push app.sprl --slot 3   # to-installer first if no installer is up
 tools/sprl_install.py mod ls                     # 15 mod slots (installer 0.4.0+)
 tools/sprl_install.py mod push blink.sprlmod --slot 0   # MOD_WRITE chunks, then MOD_COMMIT
 tools/sprl_install.py mod rm --slot 0

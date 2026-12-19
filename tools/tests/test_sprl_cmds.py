@@ -140,7 +140,7 @@ class Install(unittest.TestCase):
         on a fake eMMC."""
         state = os.path.join(tmpdir(self), "card.img")
         ports = []
-        fake = lambda port=None: (ports.append(port), si.open_sim(state))[1]
+        fake = lambda port=None, from_app=False: (ports.append(port), si.open_sim(state))[1]
         with mock.patch.object(si, "open_serial", fake), redirect_stdout(io.StringIO()), \
                 mock.patch("sys.stderr", io.StringIO()):
             # untested image (not in verified.json): refused until --yes-untested

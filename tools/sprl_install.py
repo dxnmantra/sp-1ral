@@ -10,11 +10,13 @@
                                               # (--yes-untested: not in tools/web/assets/verified.json)
   sprl_install.py rm --slot 3
   sprl_install.py boot --slot 3               # the launcher installs slot 3 and runs it
+  sprl_install.py to-installer                # running app (console 2fe3:*) -> installer
+  sprl_install.py --from-app push app.sprl --slot 3   # the same first, if no installer is up
   sprl_install.py mod ls                      # the 15 mod slots (installer 0.4.0+)
   sprl_install.py mod push blink.sprlmod --slot 0
   sprl_install.py mod rm --slot 0
 
-Protocol: docs/CONTRACTS.md §6. Slot 0 holds the installer by convention (§4). Mods (§9) go
+Protocol: docs/CONTRACTS.md §6 (to-installer: the console boot line, §2d). Slot 0 holds the installer by convention (§4). Mods (§9) go
 into the mod slots below the library; the engine (apps/engine) runs them.
 
 Untested images need --yes-untested (verified.json); mods don't. A mod is Lua text run by the
@@ -39,6 +41,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 import zlib
 
@@ -48,6 +51,7 @@ import sprl_mod  # noqa: E402
 import sprl_song  # noqa: E402
 
 USB_VID, USB_PID = 0x1209, 0x5370   # apps/installer/prj.conf (pid.codes, pidcodes#1462)
+APP_VID = 0x2fe3   # the apps' console (Zephyr's CDC ACM serial backend), e.g. sp-1ll 2fe3:0004
 INFO, LIST, WRITE, COMMIT, ERASE, BOOT, EXIT, STAT = range(1, 9)   # CONTRACTS §6 (8 = STATUS)
 MOD_LIST, MOD_WRITE, MOD_COMMIT, MOD_ERASE = range(9, 13)          # proto 3 (installer 0.4.0)
 MOD_SLOTS, MOD_HDR = sprl_mod.SLOTS, sprl_mod.HEADER_SIZE           # 15, 96
@@ -86,6 +90,62 @@ def boot_slot_code(slot):
 
 class InstallError(Exception):
     pass
+
+
+def boot_line(slot=0):
+    """CONTRACTS §2d console boot line, with a newline first (ends whatever came before)."""
+    body = f"sprl:boot-slot {slot}"
+    return f"\n{body} {zlib.crc32(body.encode()):08x}\n".encode()
+
+
+def usb_ports(vid, pid=None, comports=None):
+    """Sorted devices of the host's USB serial ports with that VID (and PID)."""
+    if comports is None:
+        try:
+            from serial.tools.list_ports import comports
+        except ImportError:
+            raise InstallError("pyserial is missing: uv pip install pyserial") from None
+    return sorted(p.device for p in comports() if p.vid == vid and pid in (None, p.pid))
+
+
+def send_line(path, data):
+    """Write without touching the tty's settings or taking it over, so a console logger that
+    has it open keeps reading."""
+    fd = os.open(path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        if os.write(fd, data) != len(data):
+            raise InstallError(f"{path}: short write")
+        if os.isatty(fd):
+            try:
+                termios.tcdrain(fd)
+            except termios.error:   # the device already went (it reboots on the line)
+                pass
+    finally:
+        os.close(fd)
+
+
+def to_installer(app_port=None, timeout=30.0, comports=None, sleep=time.sleep):
+    """Send the app console (VID 2fe3) the boot line for slot 0, wait for the installer to
+    enumerate; returns its port. An installer already up is returned as it is."""
+    hits = usb_ports(USB_VID, USB_PID, comports)
+    if hits:
+        return hits[0]
+    if app_port is None:
+        apps = usb_ports(APP_VID, comports=comports)
+        if not apps:
+            raise InstallError(f"no app console found ({APP_VID:04x}:*) and no installer")
+        if len(apps) > 1:
+            raise InstallError(f"more than one app console: {apps}; pass --app-port")
+        app_port = apps[0]
+    send_line(app_port, boot_line(0))
+    for _ in range(max(1, round(timeout / 0.25))):
+        sleep(0.25)
+        hits = usb_ports(USB_VID, USB_PID, comports)
+        if hits:
+            return hits[0]
+    raise InstallError(f"sent the boot line to {app_port}, but no installer ({USB_VID:04x}:"
+                       f"{USB_PID:04x}) came up within {timeout:g} s. An app without "
+                       "CONFIG_SPRL_CONSOLE_BOOT ignores it: use the launcher menu (slot 0)")
 
 
 def cobs_encode(data: bytes) -> bytes:
@@ -284,21 +344,33 @@ def open_sim(state=None):
     return link, close
 
 
-def open_serial(port=None):
+def open_serial(port=None, from_app=False):
     try:
         import serial
-        from serial.tools import list_ports
     except ImportError:
         raise InstallError("pyserial is missing: uv pip install pyserial") from None
     if port is None:
-        hits = [p.device for p in list_ports.comports() if (p.vid, p.pid) == (USB_VID, USB_PID)]
+        hits = usb_ports(USB_VID, USB_PID)
+        if not hits and from_app:
+            hits = [to_installer()]
+            print(f"installer up at {hits[0]}", file=sys.stderr)
         if not hits:
-            raise InstallError(f"no installer found ({USB_VID:04x}:{USB_PID:04x}). Boot the "
-                               "installer from the launcher menu (slot 0), or pass --port")
+            apps = usb_ports(APP_VID)
+            raise InstallError(f"no installer found ({USB_VID:04x}:{USB_PID:04x}). " +
+                               (f"An app console is up ({', '.join(apps)}): pass --from-app to "
+                                "switch it to the installer, or run to-installer" if apps else
+                                "Boot the installer from the launcher menu (slot 0), or pass --port"))
         if len(hits) > 1:
             raise InstallError(f"more than one installer: {hits}; pass --port")
         port = hits[0]
-    s = serial.Serial(port, 115200, timeout=0.2)   # baud is ignored by CDC ACM
+    for tries in range(12):   # a fresh port: udev may not have set its permissions yet
+        try:
+            s = serial.Serial(port, 115200, timeout=0.2)   # baud is ignored by CDC ACM
+            break
+        except OSError:
+            if not from_app or tries == 11:
+                raise
+            time.sleep(0.25)
     s.reset_input_buffer()
     link = Link(s.write, s.read)
     try:
@@ -599,7 +671,13 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true",
                     help="no hardware: the installer's C core on a fake eMMC")
     ap.add_argument("--sim-state", help="--dry-run: file that keeps the fake library between runs")
+    ap.add_argument("--from-app", action="store_true",
+                    help="no installer up but an app console (2fe3:*) is: run to-installer first")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    ti = sub.add_parser("to-installer", help="tell the running app over its console to boot the "
+                        "installer (slot 0); wait for it to enumerate")
+    ti.add_argument("--app-port", help=f"app console (default: find {APP_VID:04x}:*)")
+    ti.add_argument("--timeout", type=float, default=30.0, help="seconds to wait (default 30)")
     sub.add_parser("info", help="installer version, eMMC size, library start")
     sub.add_parser("ls", help=f"list the {SLOTS} library slots")
     sub.add_parser("status", help="last reset cause, booted slot, launcher slot, flash wear")
@@ -636,8 +714,13 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.sim_state and not a.dry_run:
         ap.error("--sim-state needs --dry-run")
+    if a.dry_run and (a.from_app or a.cmd == "to-installer"):
+        ap.error("--dry-run has no app console")
     close = None
     try:
+        if a.cmd == "to-installer":
+            print(f"installer up at {to_installer(a.app_port, a.timeout)}")
+            return 0
         blob = None
         if a.cmd == "mod" and a.mod_cmd == "push":
             with open(a.mod, "rb") as f:
@@ -662,7 +745,7 @@ def main(argv=None) -> int:
                     print("error: untested image; pass --yes-untested to install it anyway",
                           file=sys.stderr)
                     return 1
-        link, close = open_sim(a.sim_state) if a.dry_run else open_serial(a.port)
+        link, close = open_sim(a.sim_state) if a.dry_run else open_serial(a.port, a.from_app)
         if a.cmd == "info":
             for k, v in info(link).items():
                 print(f"{k:16} {v}")

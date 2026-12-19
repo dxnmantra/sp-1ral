@@ -12,6 +12,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/pwm.h>
@@ -28,9 +29,52 @@ static const struct pwm_dt_spec led = PWM_DT_SPEC_GET(DT_ALIAS(led0)); /* Play 1
 #define LED_SPEC(n) PWM_DT_SPEC_GET(n),
 static const struct pwm_dt_spec leds[] = {DT_FOREACH_CHILD(DT_PATH(leds), LED_SPEC)};
 
+/* ---- STATS (CONTRACTS §6): where a request's time goes, in k_cycle_get_32() cycles ---- */
+
+#define GAP_MAX_MS 1000 /* longer = a person between commands, not host turnaround */
+#define RX_BATCH   1024 /* request bytes handled per main loop pass */
+
+static struct {
+	uint32_t frames, rx_bytes, write_blocks;
+	uint64_t rx, rx_wait, handle, write, tx, gap;
+} tm;
+
+static int timed_write(uint32_t lba, const uint8_t *buf, uint32_t n)
+{
+	uint32_t t0 = k_cycle_get_32();
+	int err = sprl_emmc_write(lba, buf, n);
+
+	tm.write += k_cycle_get_32() - t0;
+	tm.write_blocks += n;
+	return err;
+}
+
+static uint32_t us(uint64_t cyc)
+{
+	return (uint32_t)k_cyc_to_us_floor64(cyc);
+}
+
+static void stats(uint32_t v[INST_STATS_N], bool clear)
+{
+	struct sprl_emmc_stats e;
+
+	sprl_emmc_stats(&e, clear);
+	const uint32_t r[INST_STATS_N] = {
+		tm.frames, tm.rx_bytes, us(tm.rx), us(tm.rx_wait), us(tm.handle), us(tm.write),
+		us(e.card_wait_cyc), tm.write_blocks, us(tm.tx), us(tm.gap),
+		e.crc_errors, e.timeouts, e.burst_aborts, e.fallbacks,
+	};
+
+	memcpy(v, r, sizeof(r));
+	if (clear) {
+		tm = (__typeof__(tm)){0};
+	}
+}
+
 static const struct inst_io io = {
 	.read = sprl_emmc_read,
-	.write = sprl_emmc_write, /* inst.c put() guard, then the driver's write window */
+	.write = timed_write, /* inst.c put() guard, then the driver's write window */
+	.stats = stats,
 };
 static struct inst st;
 static uint8_t out[INST_OUT_MAX];
@@ -174,10 +218,29 @@ int main(void)
 	st.lstate = (const struct sprl_lstate *)SPRL_LSTATE_ADDR;
 	(void)pwm_set_pulse_dt(&led, led.period / 8);
 
+	bool in_frame = false, sent = false;
+	uint32_t t_first = 0, t_sent = 0;
+
 	for (;;) {
 		sprl_wdt_feed(); /* thread-fed (prj.conf): every wait below is bounded */
 		gestures();
-		if (uart_poll_in(uart, &c) != 0) {
+		/* Up to RX_BATCH frame bytes per pass: the feed and gestures() above read the uptime
+		 * clock, which costs more than handling a byte, and a SONG_WRITE is 16 KiB of bytes.
+		 */
+		int r = 0;
+
+		for (int k = 0; k < RX_BATCH && (r = uart_poll_in(uart, &c)) == 0 && c != 0; k++) {
+			if (!in_frame) {
+				in_frame = true;
+				t_first = k_cycle_get_32();
+				if (sent && t_first - t_sent < k_ms_to_cyc_ceil32(GAP_MAX_MS)) {
+					tm.gap += t_first - t_sent;
+				}
+			}
+			tm.rx_bytes++;
+			(void)inst_rx(&st, c, out);
+		}
+		if (r != 0) { /* nothing to read */
 			if (!st.blocks && armed_at < 0 && k_uptime_get() - blink > 100) {
 				static bool on;
 
@@ -185,26 +248,50 @@ int main(void)
 				(void)pwm_set_pulse_dt(&led, on ? led.period / 8 : 0);
 				blink = k_uptime_get();
 			}
-			k_msleep(1);
+			if (in_frame) { /* the rest of the frame is on its way: look again soon */
+				uint32_t t0 = k_cycle_get_32();
+
+				k_usleep(100);
+				tm.rx_wait += k_cycle_get_32() - t0;
+			} else {
+				k_msleep(1);
+			}
 			continue;
 		}
-		if (c == 0) {
-			begin_command();
+		if (c != 0) {
+			continue; /* batch full, mid-frame */
 		}
+		uint32_t t_end = k_cycle_get_32();
+
+		begin_command();
 		size_t n = inst_rx(&st, c, out);
 
 		atomic_set(&busy, 0);
 		if (n == 0) {
-			continue;
+			continue; /* empty frame (resync) */
 		}
+		uint32_t t_resp = k_cycle_get_32();
+
+		if (in_frame) {
+			tm.frames++;
+			tm.rx_bytes++; /* the 0x00 */
+			tm.rx += t_end - t_first;
+		}
+		tm.handle += t_resp - t_end;
 		/* uart_poll_out blocks while the TX FIFO is full (hw-flow-control, overlay). A
 		 * host that stops reading stops this loop, so the WDT resets the device.
 		 */
 		for (size_t i = 0; i < n; i++) {
-			sprl_wdt_feed();
+			if (i % 256 == 0) {
+				sprl_wdt_feed();
+			}
 			uart_poll_out(uart, out[i]);
 		}
 		uart_poll_out(uart, 0);
+		t_sent = k_cycle_get_32();
+		tm.tx += t_sent - t_resp;
+		sent = true;
+		in_frame = false;
 		if (st.reboot || st.exit) {
 			k_msleep(200); /* let the response leave before USB drops */
 			if (st.exit) {

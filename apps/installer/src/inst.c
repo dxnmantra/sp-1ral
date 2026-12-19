@@ -239,6 +239,21 @@ static int cmd_status(struct inst *st, uint8_t *out, size_t *olen)
 	return INST_OK;
 }
 
+/* u8 clear, 3 pad: the platform's timing counters, cleared after the read if clear != 0. */
+static int cmd_stats(struct inst *st, const uint8_t *a, uint8_t *out, size_t *olen)
+{
+	uint32_t v[INST_STATS_N] = {0};
+
+	if (st->io->stats) {
+		st->io->stats(v, a[0] != 0);
+	}
+	for (uint32_t i = 0; i < INST_STATS_N; i++) {
+		put32(out + 4 * i, v[i]);
+	}
+	*olen = 4 * INST_STATS_N;
+	return INST_OK;
+}
+
 static int cmd_list(struct inst *st, uint8_t *out, size_t *olen)
 {
 	for (uint32_t s = 0; s < LK_SLOTS; s++, out += 1 + SPRL_IMG_HDR_SIZE) {
@@ -666,6 +681,9 @@ static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, ui
 	}
 	if (cmd == INST_STATUS) { /* no card needed, like INFO */
 		return n ? INST_E_ARG : cmd_status(st, out, olen);
+	}
+	if (cmd == INST_STATS) { /* no card needed, like INFO */
+		return n == 4 ? cmd_stats(st, a, out, olen) : INST_E_ARG;
 	}
 	if (cmd < INST_INFO || cmd > INST_STORE_WRITE) {
 		return INST_E_CMD;

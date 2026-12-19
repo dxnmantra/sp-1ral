@@ -180,8 +180,8 @@ class Simulated(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("capacity_blocks  7733248", r.stdout)
         self.assertIn(f"lib_start        {7733248 - 131072}", r.stdout)
-        self.assertIn("version          0.6.0", r.stdout)
-        self.assertIn("proto            5", r.stdout)
+        self.assertIn("version          0.7.0", r.stdout)
+        self.assertIn("proto            6", r.stdout)
 
     def test_push_ls_boot_rm(self):
         r = self.tool("push", "--yes-untested",self.sprl, "--slot", "3")
@@ -254,6 +254,13 @@ class Simulated(unittest.TestCase):
         self.assertFalse(os.path.exists(self.state))   # simulator never started
         self.assertNotEqual(run("--dry-run", "rm", "--slot", "64").returncode, 0)
         self.assertNotEqual(run("--sim-state", self.state, "ls").returncode, 0)
+
+    def test_stats(self):
+        """STATS on the harness: no timing hook there, so every counter is 0."""
+        r = self.tool("stats", "--clear")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        self.assertEqual(lines[:len(si.STATS_FIELDS)], [f"{k:16} 0" for k in si.STATS_FIELDS])
 
     def test_status(self):
         """STATUS on the harness: host.c's fixed device (slot 0 after SREQ, lstate 7 swaps)."""

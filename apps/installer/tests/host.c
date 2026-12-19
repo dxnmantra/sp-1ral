@@ -111,7 +111,7 @@ static int h_write(uint32_t lba, const uint8_t *b, uint32_t n)
 
 int main(int argc, char **argv)
 {
-	static const struct inst_io io = {h_read, h_write};
+	static const struct inst_io io = {h_read, h_write, NULL}; /* STATS: all 0 */
 	static struct inst st;
 	static uint8_t out[INST_OUT_MAX];
 	int c;

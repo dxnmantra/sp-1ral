@@ -149,9 +149,11 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   const state = path.join(TMP, "card-e2e.img");
   let h = await session(state);
   const inf = await S.info(h.link);
-  assert.deepEqual(inf, { abi: 1, proto: 5, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.6.0" });
+  assert.deepEqual(inf, { abi: 1, proto: 6, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.7.0" });
   // STATUS: host.c's fixed device (slot 0 after a soft reset, lstate with 7 swaps)
   assert.deepEqual(await S.status(h.link), { boot_reason: 4, image_slot: 0, selected_slot: 0, swap_count: 7, lstate_valid: true, handoff_valid: true });
+  // STATS: host.c has no timing hook, so every counter is 0
+  assert.deepEqual(await S.stats(h.link, true), Object.fromEntries(S.STATS_FIELDS.map((k) => [k, 0])));
   const seen = [];
   await S.push(h.link, midi, 3, (d, t) => seen.push([d, t]));
   assert.ok(seen.length > 2 && seen.every(([d], i) => i === 0 || d >= seen[i - 1][0]));

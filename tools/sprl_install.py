@@ -5,6 +5,7 @@
   sprl_install.py info
   sprl_install.py ls
   sprl_install.py status                      # last reset, booted slot, flash wear (installer 0.3.0+)
+  sprl_install.py stats [--clear]             # transfer timing since the last clear (0.7.0+)
   sprl_install.py push app.sprl --slot 3      # chunked WRITE, then COMMIT (header last)
                                               # (--yes-untested: not in tools/web/assets/verified.json)
   sprl_install.py rm --slot 3
@@ -54,6 +55,10 @@ SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ = range(13, 
 SONG_MAX, CRC_MAX, READ_MAX = 16384, 4096, 32   # bytes per SONG/CAT_WRITE, blocks per CRC/READ
 STORE_READ, STORE_WRITE = 0x13, 0x14   # proto 5 (installer 0.6.0): sp-1ll's app-store window
 STORE_BLOCKS = 64
+STATS = 0x15   # proto 6 (installer 0.7.0): transfer timing counters
+STATS_FIELDS = ("frames", "rx_bytes", "rx_us", "rx_wait_us", "handle_us", "write_us", "card_us",
+                "write_blocks", "tx_us", "gap_us", "crc_errors", "timeouts", "burst_aborts",
+                "fallbacks")   # CONTRACTS §6 STATS, in order
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
           9: "slot is empty", 10: "no valid app tag"}
@@ -310,6 +315,34 @@ def status_lines(s):
                                     if ls else "unknown (no launcher state)")]
 
 
+def stats(link, clear=False):
+    """STATS (0x15, installer 0.7.0+): where the device's time went since the last clear."""
+    try:
+        body = link.call(STATS, struct.pack("<B3x", 1 if clear else 0))
+    except InstallError as e:
+        if "unknown command" in str(e):
+            raise InstallError("this installer has no STATS command; update the installer "
+                               "(0.7.0 or later) to see this") from None
+        raise
+    if len(body) != 4 * len(STATS_FIELDS):
+        raise InstallError(f"STATS payload is {len(body)} bytes, expected {4 * len(STATS_FIELDS)}")
+    return dict(zip(STATS_FIELDS, struct.unpack(f"<{len(STATS_FIELDS)}I", body)))
+
+
+def stats_lines(s):
+    """STATS dict -> the lines `stats` prints: totals, then per request."""
+    n = max(1, s["frames"])
+    busy = s["rx_us"] + s["handle_us"] + s["tx_us"] + s["gap_us"]
+    out = [f"{k:16} {v}" for k, v in s.items()]
+    out.append(f"per request      rx {s['rx_us'] / n / 1000:.2f} ms (waiting {s['rx_wait_us'] / n / 1000:.2f}), "
+               f"handle {s['handle_us'] / n / 1000:.2f} (eMMC write {s['write_us'] / n / 1000:.2f}, "
+               f"card {s['card_us'] / n / 1000:.2f}), tx {s['tx_us'] / n / 1000:.2f}, "
+               f"host gap {s['gap_us'] / n / 1000:.2f}")
+    if busy:
+        out.append(f"request bytes    {s['rx_bytes'] / busy * 1e6 / 1000:.0f} KB/s over the counted time")
+    return out
+
+
 def listing(link):
     body = link.call(LIST)
     if len(body) != SLOTS * 257:   # e.g. an installer built for the old 32-slot library
@@ -504,6 +537,8 @@ def main(argv=None) -> int:
     sub.add_parser("info", help="installer version, eMMC size, library start")
     sub.add_parser("ls", help=f"list the {SLOTS} library slots")
     sub.add_parser("status", help="last reset cause, booted slot, launcher slot, flash wear")
+    st = sub.add_parser("stats", help="transfer timing counters since the last clear (installer 0.7.0+)")
+    st.add_argument("--clear", action="store_true", help="clear them after reading")
     slot = argparse.ArgumentParser(add_help=False)
     slot.add_argument("--slot", type=int, required=True, choices=range(SLOTS),
                       metavar=f"0..{SLOTS - 1}")
@@ -567,6 +602,8 @@ def main(argv=None) -> int:
                 print(f"{k:16} {v}")
         elif a.cmd == "status":
             print("\n".join(status_lines(status(link))))
+        elif a.cmd == "stats":
+            print("\n".join(stats_lines(stats(link, a.clear))))
         elif a.cmd == "ls":
             for s, e in enumerate(listing(link)):
                 print(f"{s:2}  -" if e is None else

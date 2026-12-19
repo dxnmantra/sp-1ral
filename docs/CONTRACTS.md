@@ -298,7 +298,7 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=5; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x01 | INFO | — | u16 abi, u16 proto (=6; 5 = installer 0.6.x, no STATS; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
 | 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
@@ -318,8 +318,9 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 | 0x12 | REGION_READ | u32 block, u16 count (1..32) | count × 512 B |
 | 0x13 | STORE_READ | u32 block offset (0..63), u16 count (1..32), offset + count ≤ 64 | count × 512 B |
 | 0x14 | STORE_WRITE | u32 block offset (0..63), data (n × 512 B, n = 1..32), offset + n ≤ 64 | — |
+| 0x15 | STATS | u8 clear, 3 pad | 14 × u32 = 56 B, see below |
 
-- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.6.0"`), copied
+- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.7.0"`), copied
   into a zeroed 16-byte field, so it is NUL-padded. A host strips trailing NULs and must also
   accept 16 characters with no NUL.
 - **WRITE**: `offset` = byte offset in the slot; multiple of 512, ≥ 512 (block 0 is COMMIT's),
@@ -413,6 +414,19 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
     does (§11: the copy not holding the newest record, data first, header last, seq + 1;
     `tools/sprl_tune.py`, the studio's sp-1ll page). Deleting the record = zeroing both
     header blocks.
+- **STATS** (proto 6, installer 0.7.0+): where the device's time went since boot or the last
+  clear, for tuning transfers; read only, no card needed, no eMMC access. `clear` ≠ 0 zeroes
+  the counters after this read. Times in µs (u32, they wrap), counted per request frame
+  (an empty frame is not one): `frames`, `rx_bytes` (frame bytes with the 0x00), `rx_us`
+  (first byte → 0x00), `rx_wait_us` (of rx: asleep with nothing to read, i.e. waiting for the
+  host or the wire), `handle_us` (0x00 → response ready: decode, crc32, command), `write_us`
+  (of handle: in the eMMC driver's write), `card_us` (of write: waiting for the card to finish
+  programming, DAT0 busy and CMD13 polls), `write_blocks`, `tx_us` (response out), `gap_us`
+  (response sent → next frame's first byte, host turnaround; gaps of 1 s or more are not
+  counted), then the driver's retry counters `crc_errors`, `timeouts`, `burst_aborts`,
+  `fallbacks`. An installer before 0.7.0 answers status 2: a host says STATS needs a newer
+  installer. Earlier commands are unchanged; STATS touches no state but its counters
+  (`sprl_install.py stats`, `sprl.js` `stats`).
 
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
 argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed or ≤ 128 MiB),
@@ -463,7 +477,7 @@ block by block, and the last try of every block is bit-banged. Every block stays
 | REGION_READ | 32 × 0.8 = 25.6 s |
 | STORE_READ | 32 × 0.8 = 25.6 s |
 | STORE_WRITE (a failed burst, then block by block) | 2 × n × 1.5 s (≤ 96 s) |
-| INFO, STATUS, BOOT, EXIT | ≤ 0.8 s |
+| INFO, STATUS, STATS, BOOT, EXIT | ≤ 0.8 s |
 
 A healthy card is far faster; the bounds are for a card that times out every try. The
 installer's main thread feeds the WDT (~5 s): a host that stops reading mid-response ends in

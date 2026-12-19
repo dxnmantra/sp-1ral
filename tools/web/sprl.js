@@ -28,6 +28,10 @@
   const CAT_BLOCKS = 33;   // catalog copy: header block + 32 entry blocks
   // proto 5 (installer 0.6.0+): sp-1ll's app-store window (CONTRACTS §11), its tuning record
   const STORE_READ = 0x13, STORE_WRITE = 0x14, STORE_BLOCKS = 64;
+  // proto 6 (installer 0.7.0+): transfer timing counters, in CONTRACTS §6 order (sprl_install.py STATS_FIELDS)
+  const STATS = 0x15;
+  const STATS_FIELDS = ["frames", "rx_bytes", "rx_us", "rx_wait_us", "handle_us", "write_us", "card_us",
+    "write_blocks", "tx_us", "gap_us", "crc_errors", "timeouts", "burst_aborts", "fallbacks"];
   const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35
     1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
     5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
@@ -516,6 +520,14 @@
   const storeWrite = (link, offset, data) =>
     link.call(STORE_WRITE, concat(u32(offset), data), timeoutFor(STORE_WRITE, blocksOf(data)));
 
+  /** STATS (installer 0.7.0+): where the device's time went since the last clear (CONTRACTS §6).
+   *  An older installer rejects it with status 2 (unknown command): the error's .status. */
+  async function stats(link, clear = false) {
+    const r = await link.call(STATS, new Uint8Array([clear ? 1 : 0, 0, 0, 0]));
+    if (r.length !== 4 * STATS_FIELDS.length) throw new InstallError(`STATS payload is ${r.length} bytes, expected ${4 * STATS_FIELDS.length}`);
+    return Object.fromEntries(STATS_FIELDS.map((k, i) => [k, dv(r).getUint32(4 * i, true)]));
+  }
+
   const modErase = async (link, slot) => link.call(MOD_ERASE, modArg(slot));
   const erase = (link, slot) => link.call(ERASE, slotArg(slot));
   const boot = (link, slot) => link.call(BOOT, slotArg(slot));
@@ -557,6 +569,7 @@
     SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ, SONG_MAX, CRC_MAX, READ_MAX,
     needSongs, songInfo, songWrite, songCrc, catWrite, catCommit, regionRead,
     STORE_READ, STORE_WRITE, STORE_BLOCKS, needStore, storeRead, storeWrite,
+    STATS, STATS_FIELDS, stats,
   };
   if (typeof module === "object" && module.exports) module.exports = SPRL;
   else root.SPRL = SPRL;

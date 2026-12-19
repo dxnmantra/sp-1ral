@@ -16,10 +16,10 @@
 #include <sprl/store.h>
 #include "core.h"
 
-#define INST_VERSION  "0.6.0"
-#define INST_PROTO    5u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
+#define INST_VERSION  "0.7.0"
+#define INST_PROTO    6u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
 			  * 4: + SONG_INFO/WRITE/CRC, CAT_WRITE/COMMIT, REGION_READ (0x0D-0x12);
-			  * 5: + STORE_READ/WRITE (0x13-0x14)
+			  * 5: + STORE_READ/WRITE (0x13-0x14); 6: + STATS (0x15)
 			  */
 #define INST_MAX_DATA 4096u                    /* WRITE payload, bytes */
 #define INST_SONG_MAX 16384u                   /* SONG_WRITE / CAT_WRITE payload, bytes */
@@ -49,6 +49,7 @@ enum {
 	INST_REGION_READ = 0x12,
 	INST_STORE_READ = 0x13, /* sp-1ll's app-store window (CONTRACTS §11), proto 5 */
 	INST_STORE_WRITE = 0x14,
+	INST_STATS = 0x15, /* transfer timing counters (CONTRACTS §6), proto 6 */
 };
 
 /* The one app-store window the installer reaches: sp-1ll's (its tuning record). Owner =
@@ -58,6 +59,7 @@ enum {
 
 #define INST_STATUS_LEN    20u /* STATUS response payload */
 #define INST_SONG_INFO_LEN 24u /* SONG_INFO response payload */
+#define INST_STATS_N       14u /* STATS response: u32 counters in CONTRACTS §6 order */
 #define INST_MOD_LIST_LEN (SPRL_MOD_SLOTS * (1u + SPRL_MOD_HDR_SIZE)) /* 1455 B */
 
 /* CONTRACTS §6 status codes */
@@ -87,6 +89,7 @@ enum {
 struct inst_io {
 	int (*read)(uint32_t lba, uint8_t *buf, uint32_t n);        /* n 512-byte blocks */
 	int (*write)(uint32_t lba, const uint8_t *buf, uint32_t n); /* only via the guard */
+	void (*stats)(uint32_t v[INST_STATS_N], bool clear);        /* STATS; NULL = all 0 */
 };
 
 struct inst {

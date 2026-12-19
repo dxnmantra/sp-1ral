@@ -104,7 +104,7 @@ static int f_write(uint32_t lba, const uint8_t *b, uint32_t n)
 	return fault && fail_mode != DROP ? -EIO : 0;
 }
 
-static const struct inst_io fio = {f_read, f_write};
+static const struct inst_io fio = {f_read, f_write, NULL};
 static struct inst st;
 
 /* ---- client side: build a request, feed it byte by byte, decode the response ---- */
@@ -435,11 +435,11 @@ static void test_protocol(void)
 	memcpy(&cap, b + 4, 4);
 	memcpy(&ls, b + 8, 4);
 	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[13] == 15 && b[14] == 0 && b[15] == 0x10);
-	CHECK(INST_PROTO == 5 && !strcmp(INST_VERSION, "0.6.0"));
+	CHECK(INST_PROTO == 6 && !strcmp(INST_VERSION, "0.7.0"));
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
-	CHECK(call(0x15, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past STORE_WRITE */
+	CHECK(call(0x16, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past STATS */
 	CHECK(call(0x7F, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(slot_cmd(INST_ERASE, 64) == INST_E_ARG);
 	CHECK(slot_cmd(INST_BOOT, 255) == INST_E_ARG);
@@ -1454,6 +1454,43 @@ static void test_store(void)
 	}
 }
 
+/* ---- STATS (proto 6): the platform's counters, in order; no card needed ---- */
+
+static bool stats_cleared;
+
+static void f_stats(uint32_t v[INST_STATS_N], bool clear)
+{
+	for (uint32_t i = 0; i < INST_STATS_N; i++) {
+		v[i] = 0x01020304u * (i + 1);
+	}
+	stats_cleared = clear;
+}
+
+static void test_stats(void)
+{
+	static const struct inst_io sio = {f_read, f_write, f_stats};
+	const uint8_t keep[4] = {0}, clear[4] = {1};
+	uint8_t *b;
+	size_t n;
+	uint32_t v;
+
+	inst_init(&st, &fio, 0); /* no hook: all zero */
+	CHECK(call(INST_STATS, keep, 4, &b, &n) == INST_OK && n == 4 * INST_STATS_N);
+	for (size_t i = 0; i < n; i++) {
+		CHECK(b[i] == 0);
+	}
+	inst_init(&st, &sio, 0);
+	CHECK(call(INST_STATS, clear, 4, &b, &n) == INST_OK && n == 56 && stats_cleared);
+	for (uint32_t i = 0; i < INST_STATS_N; i++) {
+		memcpy(&v, b + 4 * i, 4);
+		CHECK(v == 0x01020304u * (i + 1));
+	}
+	CHECK(call(INST_STATS, keep, 4, NULL, NULL) == INST_OK && !stats_cleared);
+	CHECK(call(INST_STATS, NULL, 0, NULL, NULL) == INST_E_ARG);
+	CHECK(call(INST_STATS, clear, 3, NULL, NULL) == INST_E_ARG);
+	inst_init(&st, &fio, CAP);
+}
+
 int main(void)
 {
 	lib = calloc(LK_LIB_BLOCKS, LK_BLOCK);
@@ -1473,6 +1510,7 @@ int main(void)
 	test_mods();
 	test_songs();
 	test_store();
+	test_stats();
 	printf("%s (%d checks, %d failures)\n", fails ? "FAIL" : "PASS", checks, fails);
 	free(lib);
 	free(mods);

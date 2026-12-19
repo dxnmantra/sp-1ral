@@ -6,7 +6,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
+#include <zephyr/kernel.h>
 #include <zephyr/sys/util.h>
+#include <posix_board_if.h>
 #include <sprl/emmc.h>
 #include "../emmc_win.h"
 #include "sprl_sim_bottom.h"
@@ -22,21 +24,46 @@ static int blocks_io(uint32_t lba, void *buf, uint32_t n, int write)
 		       : 0;
 }
 
+/* Read timing per bus, us, fitted to a real unit's bench (current driver, no load): a request
+ * of n blocks takes req + n x blk, of which cpu_req + n x cpu_blk is CPU (charged with
+ * posix_cpu_hold) and the rest the DMA wait (a busy wait: the sim's 10 ms tick can't sleep
+ * 300 us; on hardware the thread sleeps). Within ~5 % at 1-8 blocks per request; bit-bang is
+ * one block per command, all CPU but the card's wait.
+ */
+static const struct {
+	uint16_t req, blk, cpu_req, cpu_blk;
+} timing[] = {
+	[SPRL_EMMC_BITBANG] = {0, 2100, 0, 2032},
+	[SPRL_EMMC_M16] = {200, 400, 130, 120},
+	[SPRL_EMMC_M32] = {130, 280, 130, 120},
+};
+static enum sprl_emmc_bus bus;
+
 int sprl_emmc_init(uint32_t *blocks)
 {
+	bus = IS_ENABLED(CONFIG_SPRL_EMMC_SPIM) ? SPRL_EMMC_M16 : SPRL_EMMC_BITBANG; /* as emmc.c */
 	*blocks = SPRL_SIM_EMMC_BLOCKS;
 	return 0;
 }
 
 int sprl_emmc_read(uint32_t lba, uint8_t *buf, uint32_t n)
 {
+	uint32_t t = timing[bus].req + n * timing[bus].blk;
+	uint32_t cpu = timing[bus].cpu_req + n * timing[bus].cpu_blk;
+
+	posix_cpu_hold(cpu);
+	k_busy_wait(t - cpu);
 	return blocks_io(lba, buf, n, 0);
 }
 
-/* The sim card has no bus: every data path reads the image the same way. */
-int sprl_emmc_set_bus(enum sprl_emmc_bus bus)
+/* The sim card's bus only sets the read timing. */
+int sprl_emmc_set_bus(enum sprl_emmc_bus bus_)
 {
-	return bus == SPRL_EMMC_BITBANG || IS_ENABLED(CONFIG_SPRL_EMMC_SPIM) ? 0 : -ENOTSUP;
+	if (bus_ != SPRL_EMMC_BITBANG && !IS_ENABLED(CONFIG_SPRL_EMMC_SPIM)) {
+		return -ENOTSUP;
+	}
+	bus = bus_;
+	return 0;
 }
 
 void sprl_emmc_stats(struct sprl_emmc_stats *s, bool clear)

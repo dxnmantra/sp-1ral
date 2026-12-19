@@ -11,8 +11,9 @@ macro reset
     sysbus LoadBinary $app 0x30000
     cpu VectorTableOffset 0x0
     gpio0 OnGPIO 27 true
-    # TE bootloader stand-in: the ~5 s WDT (ignored by the model while it already runs)
-    sysbus WriteDoubleWord 0x40010504 163839
+    # TE bootloader stand-in: the WDT as read on a real unit, CRV 163840 (5.000 s), RR0 only
+    # (ignored by the model while it already runs)
+    sysbus WriteDoubleWord 0x40010504 163840
     sysbus WriteDoubleWord 0x40010508 1
     sysbus WriteDoubleWord 0x4001050C 1
     sysbus WriteDoubleWord 0x40010000 1

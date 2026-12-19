@@ -14,6 +14,8 @@
 #define LN2_1 1.44269504f /* 1 / ln 2 */
 #define PI    3.14159265f
 
+uint8_t fx_hs;
+
 /* ---- math ---- */
 
 static float u2f(uint32_t u)

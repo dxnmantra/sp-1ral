@@ -15,6 +15,12 @@
 #include <stdint.h>
 
 #define FX_RATE 48000.0f
+/* The engine's rate shift this block: 0 = 48 kHz, 1 = 24 kHz (a lo-fi mix, engine.c eng_hs).
+ * The engine sets it before a block's effects; every fx_*_set / fx_*_run derives its times and
+ * coefficients from FX_FS, so an effect sounds the same at either rate.
+ */
+extern uint8_t fx_hs;
+#define FX_FS (FX_RATE / (float)(1 << fx_hs))
 
 /* ---- math ---- */
 float fx_exp2(float x);

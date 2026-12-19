@@ -133,10 +133,19 @@
     <ul class="list" id="set-items" aria-label="set list"></ul>
     <div class="row"><select id="item-pick" aria-label="song to add"></select><button id="item-add" type="button">add song</button>
       <button id="sep-add" type="button">add separator</button></div>
+    <div class="row"><select id="jam-pick" aria-label="jam to add"></select><button id="jam-add" type="button">add jam</button></div>
     <div class="row"><button id="set-export" type="button">export json</button>
       <label for="set-import">import json</label><input id="set-import" type="file" accept=".json,application/json"></div>
     <div class="row"><button id="set-upload" type="button" disabled>upload set</button></div>
     <div id="set-status" class="status" role="status" aria-live="polite">connect the installer to upload the set.</div>
+  </section>
+
+  <section class="panel stack">
+    <h2>jams</h2>
+    <p class="muted">recorded on the device (function + play tap: record, again: stop) into the jam pool, made here once. a jam plays from the set list; here it renders with the device's own engine, as wav (on the songs it started with).</p>
+    <div class="row"><button id="pool-create" type="button" disabled>make the jam pool</button></div>
+    <ul class="list" id="jams" aria-label="jams on the device"></ul>
+    <div id="jam-status" class="status" role="status" aria-live="polite">connect the installer to list the jams.</div>
   </section>
 
   <section class="panel stack">

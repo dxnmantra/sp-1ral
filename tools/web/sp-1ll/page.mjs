@@ -6,6 +6,7 @@ import * as T from "./tune.mjs";
 import * as C from "./chains.mjs";
 import * as N from "./notes.mjs";
 import * as SET from "./set.mjs";
+import * as J from "./jam.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -483,7 +484,7 @@ function setJson() {
       lanes: sc.lanes.map((k, i) => (k < 0 ? null : { ...s.lanes[i], ...s.shapes[k] })),
     })),
     items: s.items.map((it) => (it.kind === "song" ? { kind: "song", ...ref(it.uid), swap: it.swap }
-      : it.kind === "scene" ? { kind: "scene", scene: it.scene } : { kind: "none" })),
+      : it.kind === "scene" ? { kind: "scene", scene: it.scene } : it.kind === "jam" ? { kind: "jam", uid: it.id } : { kind: "none" })),
   };
 }
 
@@ -560,7 +561,7 @@ function sceneRow(sc, k) {
 
 function itemRow(it, i) {
   const li = Object.assign(document.createElement("li"), { className: "row" }), redo = setChanged, items = st.set.items;
-  const t = Object.assign(document.createElement("span"), { textContent: `${Math.floor(i / 4) + 1}.${i % 4 + 1} · ${it.kind === "song" ? songName(it.uid) : it.kind === "scene" ? `scene ${it.scene + 1}` : "separator"}` });
+  const t = Object.assign(document.createElement("span"), { textContent: `${Math.floor(i / 4) + 1}.${i % 4 + 1} · ${it.kind === "song" ? songName(it.uid) : it.kind === "scene" ? `scene ${it.scene + 1}` : it.kind === "jam" ? `jam ${String(it.id).padStart(3, "0")}` : "separator"}` });
   t.dataset.case = "";
   li.append(t);
   if (it.kind === "song") G.ROLES.forEach((_, n) => {
@@ -858,7 +859,7 @@ function showLib() {
     const li = document.createElement("li");
     li.className = "row";
     const t = document.createElement("span");
-    t.textContent = e.flags & G.F_SET ? `the set · ${e.len} blocks` : `${e.title || "untitled"}${e.artist ? " · " + e.artist : ""} · ${e.flags & G.F_NOGRID ? (e.bpm ? `${e.bpm.toFixed(1)} bpm, no grid` : "no grid") : `${e.bpm.toFixed(1)} bpm`} · ${G.keyName(e.key)} · ${fmtTime(e.duration)} · ${fmtMiB(e.len * 512)}`;
+    t.textContent = e.flags & G.F_SET ? `the set · ${e.len} blocks` : e.flags & G.F_JAM ? `the jam pool · ${fmtMiB(e.len * 512)}` : `${e.title || "untitled"}${e.artist ? " · " + e.artist : ""} · ${e.flags & G.F_NOGRID ? (e.bpm ? `${e.bpm.toFixed(1)} bpm, no grid` : "no grid") : `${e.bpm.toFixed(1)} bpm`} · ${G.keyName(e.key)} · ${fmtTime(e.duration)} · ${fmtMiB(e.len * 512)}`;
     t.dataset.case = "";
     const del = Object.assign(document.createElement("button"), { type: "button", textContent: "delete" });
     del.onclick = async () => {
@@ -875,7 +876,67 @@ function showLib() {
   }));
   showStale();
   showSet();
+  showJams();
 }
+
+// ---- jams (jam.mjs) ------------------------------------------------------------------------------
+async function jamRun(what, fn) {
+  if (st.busy || !st.link) return;
+  st.busy = true; update();
+  try { await fn(); } catch (e) {
+    say("jam-status", `${what} failed: ${e.message}.`.toLowerCase(), true);
+  } finally { st.busy = false; update(); }
+}
+
+const save = (name, bytes, type) => {
+  const a = Object.assign(document.createElement("a"), { download: name, href: URL.createObjectURL(new Blob([bytes], { type })) });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+async function showJams() {
+  $("jams").replaceChildren();
+  st.jams = null;
+  if (!st.lib || !st.link) return update();
+  try {
+    st.jams = await J.jams(S, st.link);
+  } catch (e) {
+    say("jam-status", `can't read the jams: ${e.message}.`.toLowerCase(), true);
+    return update();
+  }
+  const { pool, jams, read } = st.jams;
+  say("jam-status", !pool ? "no jam pool on this card: make it to record jams." : jams.length ? `${jams.length} jam${jams.length === 1 ? "" : "s"} in the pool (${fmtMiB(pool.len * 512)}).` : "the pool is empty (sp-1ll formats it at its next start).");
+  $("jams").replaceChildren(...[...jams].reverse().map((j) => {
+    const li = Object.assign(document.createElement("li"), { className: "row" }), t = document.createElement("span");
+    const lba = pool.start + j.start;
+    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)} · ${fmtMiB(j.len * 512)}`;
+    t.dataset.case = "";
+    const dl = Object.assign(document.createElement("button"), { type: "button", textContent: "download" });
+    dl.onclick = () => jamRun("download", async () => {
+      save(`sp-1ll-${j.name.replace(/ /g, "-")}.sp1ljam`, await read(lba, j.len), "application/octet-stream");
+    });
+    const wav = Object.assign(document.createElement("button"), { type: "button", textContent: "render wav" });
+    wav.onclick = () => jamRun("render", async () => {
+      say("jam-status", `reading ${j.name} and its songs…`);
+      const blocks = await J.jamBlocks(read, lba, j.len);
+      say("jam-status", `rendering ${j.name}…`);
+      const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer();
+      const { pcm, stats } = await J.renderJam(wasm, blocks, lba, j.len);
+      save(`sp-1ll-${j.name.replace(/ /g, "-")}.wav`, J.wavBytes(pcm), "audio/wav");
+      say("jam-status", stats.bad ? `rendered, but ${stats.bad} of ${stats.checkpoints} checkpoints differ from the device's (it stepped the set list, or another tuning): the wav drifts from the first at ${fmtTime(stats.firstBad * 0.002)}.`
+        : `rendered: ${stats.checkpoints} checkpoints match the device's.`, !!stats.bad);
+    });
+    li.append(t, dl, wav);
+    return li;
+  }));
+  $("jam-pick").replaceChildren(...[["", "add a jam…"], ...[...jams].reverse().map((j) => [j.id, j.name])].map(([v, t]) => new Option(t, v)));
+  update();
+}
+
+const poolCreate = () => jamRun("making the pool", async () => {
+  await J.createPool(S, st.link);
+  say("jam-status", "jam pool made: sp-1ll records from its next start.");
+});
 
 /** Pre-stretched songs on the device whose stretch tempo is not the project tempo. */
 function showStale() {
@@ -899,6 +960,8 @@ function update() {
   $("upload").disabled = !ready;
   $("set-upload").disabled = !st.lib || st.busy || (first && !$("first-ok").checked);
   $("item-add").disabled = !songs().length;
+  $("jam-add").disabled = !st.jams?.jams.length;
+  $("pool-create").disabled = !st.jams || !!st.jams.pool || st.busy;
   const tuneReady = !!st.link && st.tune && !st.busy;
   $("tune-read").disabled = $("tune-reset").disabled = !tuneReady;
   $("tune-write").disabled = !tuneReady || !!T.problem(tuneValues());
@@ -961,7 +1024,9 @@ $("refresh").onclick = refresh;
 $("scene-add").onclick = () => { st.set.scenes.push({ slots: [0, 1, 2, 3].map(slot0), bpm: 0, lead: -1, loop: 0, lanes: [-1, -1, -1, -1] }); setChanged(); };
 $("item-add").onclick = () => { const uid = +$("item-pick").value; if (uid) { st.set.items.push({ kind: "song", uid }); setChanged(); } };
 $("sep-add").onclick = () => { st.set.items.push({ kind: "none" }); setChanged(); };
+$("jam-add").onclick = () => { const id = +$("jam-pick").value; if (id) { st.set.items.push({ kind: "jam", id }); setChanged(); } };
 $("set-upload").onclick = setUpload;
+$("pool-create").onclick = async () => { await poolCreate(); await refresh(); };
 $("set-export").onclick = setExport;
 $("set-import").onchange = (e) => { if (e.target.files[0]) setImport(e.target.files[0]); e.target.value = ""; };
 setting("set").then((v) => { if (v && Array.isArray(v.lanes)) st.set = { ...set0(), ...v }; showSet(); }).catch(() => showSet());

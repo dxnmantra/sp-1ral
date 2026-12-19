@@ -197,6 +197,13 @@ try {
     assert.equal(await js(`document.querySelectorAll("#set-items > li").length`), 1);
   });
 
+  await check("jams: the panel; making the pool and adding a jam need a link and a pool", async () => {
+    assert.equal(await js(`document.getElementById("pool-create").disabled`), true);
+    assert.equal(await js(`document.getElementById("jam-add").disabled`), true);
+    assert.equal(await js(`document.querySelectorAll("#jams > li").length`), 0);
+    assert.match(await js(`document.getElementById("jam-status").textContent`), /connect the installer/);
+  });
+
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);
     assert.deepEqual(await js(`window.__dialogs`), []);

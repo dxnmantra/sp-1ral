@@ -14,6 +14,7 @@
 // (h) chain presets: save -> export -> import -> apply byte-identical, cost line, warnings
 // (i) note track: pitch classes on a synthetic melody, tuning, size, the device's segment math
 // (j) pre-stretch: length, pitch kept, a click track re-detects at the new tempo
+// (l) jam pool: made against the real C core; its index read == sprl_song.pool_jams
 // Needs: cc and python (the workspace .venv, else python3).
 import { createRequire } from "node:module";
 import { spawn, execFileSync } from "node:child_process";
@@ -28,6 +29,7 @@ import * as D from "../sp-1ll/detect.mjs";
 import * as T from "../sp-1ll/tune.mjs";
 import * as C from "../sp-1ll/chains.mjs";
 import * as N from "../sp-1ll/notes.mjs";
+import * as J from "../sp-1ll/jam.mjs";
 import * as Z from "../sp-1ll/stretch.mjs";
 import * as SETM from "../sp-1ll/set.mjs";
 
@@ -705,6 +707,46 @@ test("e: a set uploads as the catalog's set entry; a second replaces it", async 
     assert.deepEqual(lib.entries.map((e) => e.title), ["a", "set"]);
     eqBytes(await S.regionRead(h.link, e2.start, 25), r2, "read back");
   } finally { await end(h); }
+});
+
+test("l: jam pool: createPool makes one blank F_JAM extent; a formatted index lists == sprl_song.pool_jams", async () => {
+  const h = await session(path.join(TMP, "l-pool.state"));
+  try {
+    await G.upload(S, h.link, G.packSong([stem(3000, 1)], { title: "a" }));
+    const pe = await J.createPool(S, h.link, 4096);
+    await assert.rejects(J.createPool(S, h.link, 4096), /has a jam pool/);
+    let r = await J.jams(S, h.link);
+    assert.deepEqual([r.pool.start, r.pool.len, r.pool.flags, r.jams], [pe.start, 4096, G.F_JAM, []]);
+    eqBytes(await S.regionRead(h.link, pe.start, 2), new Uint8Array(1024), "blank headers");
+    // as the device formats and commits: header copy 1 (seq 2), index copy 1 (2 entries)
+    const idx = new Uint8Array(512), hd = new Uint8Array(512), d = new DataView(idx.buffer), e = new DataView(hd.buffer);
+    for (const [i, id, start, len, fl, dur] of [[0, 1, 66, 9, 0, 3000], [1, 2, 75, 4, 1, 0]]) {
+      d.setUint32(64 * i, id, true); d.setUint32(64 * i + 4, start, true); d.setUint32(64 * i + 8, len, true);
+      idx[64 * i + 13] = fl; d.setUint32(64 * i + 16, dur, true); d.setUint32(64 * i + 20, 77 + i, true);
+      d.setUint32(64 * i + 24, 0x53494D31, true); d.setUint32(64 * i + 28, 0xABC, true);
+      idx.set(new TextEncoder().encode(`jam 00${id}`), 64 * i + 32);
+    }
+    hd.set(new TextEncoder().encode("SP1LJPL1"));
+    e.setUint32(8, 2, true); e.setUint32(12, 79, true); e.setUint32(16, 2, true); e.setUint32(20, 3, true);
+    hd[24] = 1; e.setUint32(28, G.crc32(idx.subarray(0, 128)), true); e.setUint32(508, G.crc32(hd.subarray(0, 508)), true);
+    await S.songWrite(h.link, pe.start + 1, hd);
+    await S.songWrite(h.link, pe.start + 34, idx);
+    r = await J.jams(S, h.link);
+    const blocks = await S.regionRead(h.link, pe.start, 32);
+    const more = await S.regionRead(h.link, pe.start + 32, 3);
+    const raw = Buffer.concat([Buffer.from(blocks), Buffer.from(more)]).toString("hex");
+    const want = JSON.parse(py(`import json, sprl_song as s
+b = bytes.fromhex(sys.argv[1])
+sys.stdout.write(json.dumps(s.pool_jams(lambda k, n: b[512 * k:512 * (k + n)])))`, raw));
+    assert.deepEqual(r.jams, want);
+    assert.deepEqual(r.jams.map((j) => [j.id, j.name, j.flags, j.dur]), [[1, "jam 001", 0, 3000], [2, "jam 002", 1, 0]]);
+  } finally { await end(h); }
+});
+
+test("l: wavBytes: a 16-bit stereo 48 kHz header", () => {
+  const w = J.wavBytes(new Int16Array([1, -1, 2, -2])), d = new DataView(w.buffer);
+  assert.equal(w.length, 52);
+  assert.deepEqual([d.getUint32(24, true), d.getUint16(22, true), d.getUint32(40, true), d.getInt16(46, true)], [48000, 2, 8, -1]);
 });
 
 // ---- run ---------------------------------------------------------------------------------------

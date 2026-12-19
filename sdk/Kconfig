@@ -184,6 +184,8 @@ config SPRL_EMMC_SPIM
 	  Clocks the 512-byte data phases with SPIM3 + EasyDMA at 16 MHz
 	  (default after init) or 32 MHz (sprl_emmc_set_bus()); commands,
 	  start-bit hunts, CRC status tokens and busy waits stay bit-banged.
+	  A read sleeps on the SPIM3 interrupt during each block's DMA (the
+	  driver is then for threads only, never ISRs).
 	  Multi-block reads are CMD23 + CMD18, writes CMD25 + CMD12. Every
 	  block is still CRC16-checked, and the last try of a block always
 	  uses the bit-banged path. Ported from chattock/sp1-tape-looper

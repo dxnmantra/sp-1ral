@@ -58,7 +58,8 @@
  *     disabled between transfers, so the pins fall back to their GPIO latches and the
  *     bit-banged phases go on unchanged [looper spim_data_init, spim_xfer]
  *   - read: the start bit is hunted bit-banged; then 512 data bytes + CRC16 are exactly
- *     byte-aligned: one RX DMA of 514 bytes, then the end bit by hand [read_data_block]
+ *     byte-aligned: RX DMA of the 512 data bytes, then of the 2 CRC bytes, then the end bit
+ *     by hand [read_data_block; the looper does one 514-byte DMA]
  *   - write: one TX DMA of 0xFF (Nwr) | 0xFE (7 idle bits + start bit) | 512 data | CRC16,
  *     ending on the CRC's last bit, the end bit by hand, then the CRC status token and busy
  *     bit-banged as before [write_data_block]
@@ -73,7 +74,20 @@
  * stopped and finished block by block, no HPI / cache / async paths. UNVERIFIED on our SDK
  * on hardware: apps/emmcbench measures it.
  *
- * Timeouts are wall-clock (k_uptime), not clock counts: slow mode makes a clock ~2 us.
+ * Timeouts are wall-clock (k_uptime), not clock counts: slow mode makes a clock ~2 us. The
+ * bit-banged waits read the clock every 64 bus clocks, not every clock (a k_uptime_get() costs
+ * more than a clock).
+ *
+ * CPU while reading (CONFIG_SPRL_EMMC_SPIM): the calling thread sleeps on the SPIM3 END
+ * interrupt during a block's 512-byte RX DMA, so lower-priority threads run. The 2 CRC bytes
+ * follow in a short polled DMA (0.5 us of wire: a sleep would cost more), so the data lands in
+ * the caller's buffer without a copy. TX stays polled (anomaly 198: a sleeping CPU lets other
+ * threads touch RAM during the DMA). A start bit the card has not sent after SPIN_CLKS
+ * clocks is polled once per tick, the clock stopped, so a slow card costs no CPU. The start
+ * bit hunt stays bit by bit: a burst's next block may follow the end bit at once, so a byte
+ * wide DMA hunt would clock away data. The block CRC uses a 512-byte RAM table (emmc_crc.h),
+ * the bit-banged clock is inlined. The launcher (no SPIM) keeps crc16_itu_t and the
+ * out-of-line clock.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -104,6 +118,16 @@
 #define INIT_MS     1500 /* CMD1 until the card reports ready */
 #define TOKEN_CLKS  32  /* write: end bit -> CRC status start bit (bound) */
 #define TRIES       3    /* per data block (timeout or CRC mismatch) */
+#define SPIN_CLKS   128  /* start bit hunt: clocks polled before it sleeps between polls */
+
+#ifdef CONFIG_SPRL_EMMC_SPIM
+#include "emmc_crc.h"
+#define BLK_CRC(b) emmc_crc(b, SPRL_EMMC_BLOCK)
+#define BB_INLINE  ALWAYS_INLINE /* ~0.3 us a bit-banged clock, not ~1 us */
+#else
+#define BLK_CRC(b) crc16_itu_t(0, b, SPRL_EMMC_BLOCK)
+#define BB_INLINE  inline
+#endif
 
 static const struct gpio_dt_spec supply = GPIO_DT_SPEC_GET(DT_NODELABEL(emmc), supply_gpios);
 static const struct gpio_dt_spec rst = GPIO_DT_SPEC_GET(DT_NODELABEL(emmc), reset_gpios);
@@ -123,14 +147,29 @@ static inline bool use_spim(int t)
 #define SPIM_M32    0x14000000u
 #define SPIM_NC     0xFFFFFFFFu /* PSEL disconnected */
 #define SPIM_MAX_US 5000u       /* 516 bytes take 258 us at 16 MHz */
-static uint8_t dma[2 + SPRL_EMMC_BLOCK + 2] __aligned(4);
+#define SPIM_PRIO   5           /* END only wakes the reader */
+#ifdef CONFIG_SPRL_EMMC_WRITE
+static uint8_t dma[2 + SPRL_EMMC_BLOCK + 2] __aligned(4); /* TX: Nwr, start, data, CRC */
+#endif
+static uint8_t crc_rx[2];
 static bool spim_ready; /* SPIM3 set up by init (the emulator has no SPIM3: untouched before) */
+static K_SEM_DEFINE(spim_end, 0, 1);
+
+static void spim_isr(const void *arg)
+{
+	ARG_UNUSED(arg);
+	NRF_SPIM3->INTENCLR = SPIM_INTENCLR_END_Msk; /* the thread reads and clears the event */
+	k_sem_give(&spim_end);
+}
 
 /* One DMA transfer with DAT0 attached as MOSI (tx) or MISO (rx). Bounded: a transfer that
- * does not end in SPIM_MAX_US is stopped.
+ * does not end in SPIM_MAX_US is stopped. A read of more than 8 bytes sleeps on the END
+ * interrupt; TX and short reads poll (see the top of the file).
  */
 static bool spim_xfer(const uint8_t *tx, uint32_t txn, uint8_t *rx, uint32_t rxn)
 {
+	bool irq = !tx && rxn > 8;
+
 	NRF_SPIM3->PSEL.MOSI = tx ? PIN_DAT0 : SPIM_NC;
 	NRF_SPIM3->PSEL.MISO = rx ? PIN_DAT0 : SPIM_NC;
 	NRF_SPIM3->FREQUENCY = bus == SPRL_EMMC_M32 ? SPIM_M32 : SPIM_M16;
@@ -141,12 +180,23 @@ static bool spim_xfer(const uint8_t *tx, uint32_t txn, uint8_t *rx, uint32_t rxn
 	NRF_SPIM3->RXD.MAXCNT = rx ? rxn : 0;
 	NRF_SPIM3->EVENTS_END = 0;
 	NRF_SPIM3->EVENTS_STOPPED = 0;
+	if (irq) {
+		k_sem_reset(&spim_end);
+		NRF_SPIM3->INTENSET = SPIM_INTENSET_END_Msk;
+	}
 	NRF_SPIM3->TASKS_START = 1;
 
-	uint32_t t0 = k_cycle_get_32(), lim = k_us_to_cyc_ceil32(SPIM_MAX_US);
 	bool done;
 
-	while (!(done = NRF_SPIM3->EVENTS_END) && k_cycle_get_32() - t0 <= lim) {
+	if (irq) {
+		(void)k_sem_take(&spim_end, K_USEC(SPIM_MAX_US));
+		NRF_SPIM3->INTENCLR = SPIM_INTENCLR_END_Msk;
+		done = false; /* decided by the event below */
+	} else {
+		uint32_t t0 = k_cycle_get_32(), lim = k_us_to_cyc_ceil32(SPIM_MAX_US);
+
+		while (!(done = NRF_SPIM3->EVENTS_END) && k_cycle_get_32() - t0 <= lim) {
+		}
 	}
 	if (!done && !NRF_SPIM3->EVENTS_END) { /* re-read: preempted past lim after the end */
 		NRF_SPIM3->TASKS_STOP = 1;
@@ -184,7 +234,7 @@ void sprl_emmc_stats(struct sprl_emmc_stats *s, bool clear)
 	}
 }
 
-static inline void half(void)
+static BB_INLINE void half(void)
 {
 	if (fast) {
 		__NOP(); __NOP(); __NOP(); __NOP();
@@ -194,7 +244,7 @@ static inline void half(void)
 }
 
 /* one clock; returns the line state sampled while CLK is high */
-static inline uint32_t clk(void)
+static BB_INLINE uint32_t clk(void)
 {
 	NRF_P0->OUTSET = CLK;
 	half();
@@ -254,8 +304,8 @@ static int command(uint8_t idx, uint32_t arg, uint8_t *resp, int resp_bits)
 	pin_dir(PIN_CMD, false);
 	int64_t end = k_uptime_get() + RESP_MS;
 
-	while (clk() & CMD) {
-		if (k_uptime_get() > end) {
+	for (uint32_t n = 1; clk() & CMD; n++) {
+		if (n % 64 == 0 && k_uptime_get() > end) {
 			pin_dir(PIN_CMD, true);
 			return -ETIMEDOUT;
 		}
@@ -287,22 +337,28 @@ static int data_block(uint8_t *buf, bool spim, int trail)
 	int err;
 
 	sprl_wdt_feed(); /* a burst sends one command for up to n blocks */
-	while (clk() & DAT) {
+	for (uint32_t n = 1; clk() & DAT; n++) {
+		if (n % 64 != 0) {
+			continue;
+		}
 		if (k_uptime_get() > end) {
 			clks(16);
 			stats.timeouts++;
 			return -ETIMEDOUT;
 		}
+		if (n >= SPIN_CLKS) {
+			k_usleep(1); /* one tick, clock stopped: the card keeps preparing the data */
+		}
 	}
 #ifdef CONFIG_SPRL_EMMC_SPIM
 	if (spim) {
-		if (!spim_xfer(NULL, 0, dma, SPRL_EMMC_BLOCK + 2)) {
+		/* data straight into buf (a read buffer is RAM), then the CRC */
+		if (!spim_xfer(NULL, 0, buf, SPRL_EMMC_BLOCK) || !spim_xfer(NULL, 0, crc_rx, 2)) {
 			clks(16);
 			stats.timeouts++;
 			return -ETIMEDOUT;
 		}
-		memcpy(buf, dma, SPRL_EMMC_BLOCK);
-		crc = (uint16_t)(dma[SPRL_EMMC_BLOCK] << 8 | dma[SPRL_EMMC_BLOCK + 1]);
+		crc = (uint16_t)(crc_rx[0] << 8 | crc_rx[1]);
 	} else
 #endif
 	{
@@ -320,7 +376,7 @@ static int data_block(uint8_t *buf, bool spim, int trail)
 		}
 	}
 	clks(1 + trail); /* end bit */
-	err = crc16_itu_t(0, buf, SPRL_EMMC_BLOCK) == crc ? 0 : -EILSEQ;
+	err = BLK_CRC(buf) == crc ? 0 : -EILSEQ;
 	if (err) {
 		stats.crc_errors++;
 	}
@@ -430,7 +486,7 @@ static int busy_wait(int64_t end)
  */
 static int data_out(const uint8_t *buf, bool spim, int64_t end)
 {
-	uint16_t crc = crc16_itu_t(0, buf, SPRL_EMMC_BLOCK);
+	uint16_t crc = BLK_CRC(buf);
 	int i, st = 0;
 
 	pin_dir(PIN_DAT0, true); /* high */
@@ -528,6 +584,9 @@ int sprl_emmc_init(uint32_t *blocks)
 	}
 	fast = false;
 	bus = SPRL_EMMC_BITBANG; /* identification and EXT_CSD: bit-banged */
+#ifdef CONFIG_SPRL_EMMC_SPIM
+	emmc_crc_init(); /* before the EXT_CSD read's CRC */
+#endif
 	(void)gpio_pin_configure_dt(&supply, GPIO_OUTPUT_ACTIVE);
 	(void)gpio_pin_configure_dt(&rst, GPIO_OUTPUT_ACTIVE); /* reset asserted */
 	k_msleep(1);
@@ -573,6 +632,9 @@ int sprl_emmc_init(uint32_t *blocks)
 	NRF_SPIM3->PSEL.CSN = SPIM_NC;
 	NRF_SPIM3->CONFIG = 0; /* MSB first, CPOL 0, CPHA 0 */
 	NRF_SPIM3->ORC = 0xFF;
+	NRF_SPIM3->INTENCLR = 0xFFFFFFFFu;
+	IRQ_CONNECT(SPIM3_IRQn, SPIM_PRIO, spim_isr, NULL, 0);
+	irq_enable(SPIM3_IRQn);
 	spim_ready = true;
 	bus = SPRL_EMMC_M16;
 #endif

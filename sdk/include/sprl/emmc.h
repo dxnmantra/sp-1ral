@@ -5,7 +5,8 @@
  * Used by the launcher (read), the installer (read + write) and apps. Apps must never write
  * the image library (CONTRACTS §4).
  *
- * Every wait is wall-clock bounded and feeds the WDT. Not thread-safe: one caller.
+ * Every wait is wall-clock bounded and feeds the WDT. Not thread-safe: one caller. Thread
+ * context only, never an ISR: long waits sleep (the SPIM3 DMA, a slow data start bit).
  *
  * SPDX-License-Identifier: Apache-2.0
  */

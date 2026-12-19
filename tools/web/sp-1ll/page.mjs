@@ -586,7 +586,9 @@ function showSet() {
     field("chord source", sel([["", "device default"], ["song", "song"], ["track select", "track select"], ["last touched", "last touched"]], s.settings.chord_source || "",
       (v) => { s.settings.chord_source = v || undefined; saveSet(); })),
     field("pickup hint", sel(TRI, triOf(s.settings.pickup_hint), (v) => { s.settings.pickup_hint = triGet(v); saveSet(); })),
-    field("capture", sel([["", "device default"], ["stereo", "stereo"], ["mono", "mono"]], s.settings.capture || "", (v) => { s.settings.capture = v || undefined; saveSet(); })));
+    field("capture", sel([["", "device default"], ["stereo", "stereo"], ["mono", "mono"]], s.settings.capture || "", (v) => { s.settings.capture = v || undefined; saveSet(); })),
+    field("master record", sel(TRI, triOf(s.settings.master_record), (v) => { s.settings.master_record = triGet(v); saveSet(); }),
+      "a jam records what is heard too: max 6 voices, ~175 MB an hour; default off"));
   $("set-lanes").replaceChildren(...s.lanes.map(laneRow));
   $("set-shapes").replaceChildren(...s.shapes.map(shapeRow));
   $("set-scenes").replaceChildren(...s.scenes.map(sceneRow));
@@ -909,11 +911,12 @@ async function showJams() {
   $("jams").replaceChildren(...[...jams].reverse().map((j) => {
     const li = Object.assign(document.createElement("li"), { className: "row" }), t = document.createElement("span");
     const lba = pool.start + j.start;
-    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)} · ${fmtMiB(j.len * 512)}`;
+    const audio = !!(j.flags & J.J_AUDIO), file = `sp-1ll-${j.name.replace(/ /g, "-")}`;
+    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)}${audio ? " · recording" : ""} · ${fmtMiB(j.len * 512)}`;
     t.dataset.case = "";
     const dl = Object.assign(document.createElement("button"), { type: "button", textContent: "download" });
     dl.onclick = () => jamRun("download", async () => {
-      save(`sp-1ll-${j.name.replace(/ /g, "-")}.sp1ljam`, await read(lba, j.len), "application/octet-stream");
+      save(`${file}.sp1ljam`, await read(lba, j.len), "application/octet-stream");
     });
     const wav = Object.assign(document.createElement("button"), { type: "button", textContent: "render wav" });
     wav.onclick = () => jamRun("render", async () => {
@@ -921,12 +924,27 @@ async function showJams() {
       const blocks = await J.jamBlocks(read, lba, j.len);
       say("jam-status", `rendering ${j.name}…`);
       const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer();
-      const { pcm, stats } = await J.renderJam(wasm, blocks, lba, j.len);
-      save(`sp-1ll-${j.name.replace(/ /g, "-")}.wav`, J.wavBytes(pcm), "audio/wav");
-      say("jam-status", stats.bad ? `rendered, but ${stats.bad} of ${stats.checkpoints} checkpoints differ from the device's (it stepped the set list, or another tuning): the wav drifts from the first at ${fmtTime(stats.firstBad * 0.002)}.`
-        : `rendered: ${stats.checkpoints} checkpoints match the device's.`, !!stats.bad);
+      const { pcm, adpcm, stats } = await J.renderJam(wasm, blocks, lba, j.len);
+      save(`${file}.wav`, J.wavBytes(pcm), "audio/wav");
+      let same = "";
+      if (audio) { // the device's recording against the render, through the same encoder
+        const d = J.firstDiff(J.jamAudio((i) => blocks.get(lba + i), j.len), adpcm);
+        same = d < 0 ? " the recording is the render, byte for byte." : ` the recording differs from the render from ${fmtTime(d * 505 / 48000)}.`;
+      }
+      say("jam-status", (stats.bad ? `rendered, but ${stats.bad} of ${stats.checkpoints} checkpoints differ from the device's (it stepped the set list, or another tuning): the wav drifts from the first at ${fmtTime(stats.firstBad * 0.002)}.`
+        : `rendered: ${stats.checkpoints} checkpoints match the device's.`) + same, !!stats.bad);
     });
     li.append(t, dl, wav);
+    if (audio) {
+      const rec = Object.assign(document.createElement("button"), { type: "button", textContent: "recording wav" });
+      rec.onclick = () => jamRun("recording", async () => {
+        say("jam-status", `reading ${j.name}'s recording…`);
+        const b = await read(lba, j.len), a = J.jamAudio((i) => b.subarray(i * 512, (i + 1) * 512), j.len);
+        save(`${file}-recording.wav`, J.wavBytes(J.recordingPcm(a, j.dur * 96)), "audio/wav");
+        say("jam-status", `${j.name}: ${fmtTime(a.length / 512 * 505 / 48000)} recorded.`);
+      });
+      li.append(rec);
+    }
     return li;
   }));
   $("jam-pick").replaceChildren(...[["", "add a jam…"], ...[...jams].reverse().map((j) => [j.id, j.name])].map(([v, t]) => new Option(t, v)));

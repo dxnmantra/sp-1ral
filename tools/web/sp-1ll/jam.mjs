@@ -3,6 +3,9 @@
 // engine built for wasm (render.wasm, from apps/sp-1ll/render/build.sh). No DOM: the page and
 // the node tests import it.
 import { BLOCK, CAT_MAX, F_JAM, allocate, commitCatalog, crc32, library } from "./song.mjs";
+import { FRAMES, decodeBlock } from "./adpcm.mjs";
+
+export const J_AUDIO = 2; // index entry flags: bit 0 recovered, bit 1 master audio
 
 export const POOL_DATA = 66, POOL_JAMS = 256, POOL_DEFAULT = 65536; // 32 MiB, ~8 h of jams
 const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -72,7 +75,52 @@ export async function jamBlocks(read, lba, len) {
   return blocks;
 }
 
-/** Render a jam: { pcm (Int16Array, stereo 48 kHz), stats }. wasm = render.wasm's bytes,
+/** A jam's master recording: its audio blocks (Uint8Array, 512 B each, in order), from the
+ * jam's blocks (get(i) -> block i of the jam, 512 B). Each log block's head names the audio
+ * blocks after it (u16 at 6, bits 9-15); the log ends at the first head that does not match. */
+export function jamAudio(get, len) {
+  const id = dv(get(0)).getUint32(12, true) & 0xFFFF, parts = [];
+  for (let p = 2, k = 0; p < len; k++) {
+    const h = get(p), d = dv(h), n = d.getUint16(6, true) >> 9;
+    if (d.getUint16(0, true) !== id || d.getUint16(2, true) !== (k & 0xFFFF) || (d.getUint16(6, true) & 0x1FF) > 504 || p + 1 + n > len) break;
+    for (let i = 1; i <= n; i++) parts.push(get(p + i));
+    p += 1 + n;
+  }
+  const out = new Uint8Array(parts.length * BLOCK);
+  parts.forEach((b, i) => out.set(b, i * BLOCK));
+  return out;
+}
+
+/** The recording as stereo 48 kHz int16: each block decoded, the blocks the device dropped (u16
+ * at bytes 3 + 7 of the block after them) as silence; `frames` > 0 trims to the jam's length. */
+export function recordingPcm(audio, frames = 0) {
+  const n = audio.length / BLOCK;
+  let total = 0;
+  for (let i = 0; i < n; i++) total += (1 + (audio[i * BLOCK + 3] | audio[i * BLOCK + 7] << 8)) * FRAMES;
+  const pcm = new Int16Array(2 * total);
+  for (let i = 0, f = 0; i < n; i++) {
+    const b = audio.subarray(i * BLOCK, (i + 1) * BLOCK);
+    f += (b[3] | b[7] << 8) * FRAMES;
+    decodeBlock(b, pcm.subarray(2 * f, 2 * (f + FRAMES)));
+    f += FRAMES;
+  }
+  return frames > 0 && frames < total ? pcm.subarray(0, 2 * frames) : pcm;
+}
+
+/** The first block where a recording and a render's encode (renderJam's adpcm) differ, -1 =
+ * the same byte for byte. */
+export function firstDiff(a, b) {
+  const n = Math.max(a.length, b.length) / BLOCK;
+  for (let i = 0; i < n; i++) {
+    const x = a.subarray(i * BLOCK, (i + 1) * BLOCK), y = b.subarray(i * BLOCK, (i + 1) * BLOCK);
+    if (x.length !== y.length || x.some((v, j) => v !== y[j])) return i;
+  }
+  return -1;
+}
+
+/** Render a jam: { pcm (Int16Array, stereo 48 kHz), adpcm (the replay's blocks through the
+ * device's master record encoder: a recording of the jam, byte for byte, when the device and
+ * this render agree), stats }. wasm = render.wasm's bytes,
  * blocks = Map lba -> 512 B (jamBlocks). */
 export async function renderJam(wasm, blocks, lba, len) {
   let mem;
@@ -89,14 +137,20 @@ export async function renderJam(wasm, blocks, lba, len) {
   const x = instance.exports;
   mem = x.memory;
   if (x.sp1ll_render_begin(lba, len)) throw new Error("not a jam");
-  const parts = [], out = x.sp1ll_render_out();
+  const parts = [], enc = [], out = x.sp1ll_render_out();
   let rc;
-  while ((rc = x.sp1ll_render_next()) === 0) parts.push(new Int16Array(mem.buffer.slice(out, out + 384)));
+  do {
+    rc = x.sp1ll_render_next();
+    const a = x.sp1ll_render_adpcm();
+    if (a) enc.push(new Uint8Array(mem.buffer.slice(a, a + BLOCK)));
+    if (rc === 0) parts.push(new Int16Array(mem.buffer.slice(out, out + 384)));
+  } while (rc === 0);
   if (rc < 0) throw new Error(`render failed (${rc})`);
   const s = new Uint32Array(mem.buffer, x.sp1ll_render_stat(), 8);
-  const pcm = new Int16Array(parts.length * 192);
+  const pcm = new Int16Array(parts.length * 192), adpcm = new Uint8Array(enc.length * BLOCK);
   parts.forEach((p, i) => pcm.set(p, i * 192));
-  return { pcm, stats: { checkpoints: s[0], bad: s[1], firstBad: s[2], snaps: s[3], late: s[4], underruns: s[5], id: s[7] } };
+  enc.forEach((b, i) => adpcm.set(b, i * BLOCK));
+  return { pcm, adpcm, stats: { checkpoints: s[0], bad: s[1], firstBad: s[2], snaps: s[3], late: s[4], underruns: s[5], id: s[7] } };
 }
 
 /** 16-bit stereo 48 kHz WAV bytes. */

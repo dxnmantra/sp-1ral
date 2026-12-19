@@ -749,6 +749,36 @@ test("l: wavBytes: a 16-bit stereo 48 kHz header", () => {
   assert.deepEqual([d.getUint32(24, true), d.getUint16(22, true), d.getUint32(40, true), d.getInt16(46, true)], [48000, 2, 8, -1]);
 });
 
+test("m: master record: a jam's audio blocks and the recording (gaps as silence) == sprl_song.jam_audio / recording_pcm; firstDiff", () => {
+  const enc = Buffer.from(py(`import sys, sprl_song as s
+sys.stdout.buffer.write(s.encode_greedy([(f * 37) % 2000 - 1000 for f in range(2 * 3 * s.FRAMES)]))`), "latin1");
+  const head = (seq, n) => { const h = new Uint8Array(512), d = new DataView(h.buffer); d.setUint16(0, 7, true); d.setUint16(2, seq, true); d.setUint16(6, n << 9, true); return h; };
+  const gap = new Uint8Array(enc.subarray(1024)); gap[3] = 2;
+  const blk0 = new Uint8Array(512); new DataView(blk0.buffer).setUint32(12, 7, true);
+  const parts = [blk0, new Uint8Array(512), head(0, 2), enc.subarray(0, 512), enc.subarray(512, 1024), head(1, 1), gap, head(9, 0)];
+  const jam = new Uint8Array(parts.length * 512);
+  parts.forEach((p, i) => jam.set(p, i * 512));
+  const a = J.jamAudio((i) => jam.subarray(i * 512, (i + 1) * 512), parts.length);
+  assert.equal(a.length, 3 * 512);
+  const f = path.join(TMP, "jam.bin");
+  fs.writeFileSync(f, jam);
+  const want = JSON.parse(py(`import sys, json, sprl_song as s
+b = open(sys.argv[1], "rb").read()
+a = s.jam_audio(b)
+print(json.dumps([a.hex(), s.recording_pcm(a)]))`, f));
+  assert.equal(Buffer.from(a).toString("hex"), want[0]);
+  assert.deepEqual([...J.recordingPcm(a)], want[1]);
+  assert.equal(J.recordingPcm(a, 600).length, 1200);
+  assert.equal(J.firstDiff(a, a), -1);
+  const b = new Uint8Array(a); b[512 + 100] ^= 1;
+  assert.equal(J.firstDiff(a, b), 1);
+  assert.equal(J.firstDiff(a, a.subarray(0, 1024)), 2);
+});
+
+test("m: the set's master record setting -> byte 89 (1 on, 2 off, 0 the device's default off)", () => {
+  for (const [v, b] of [[true, 1], [false, 2], [undefined, 0]]) assert.equal(SETM.settingsBytes({ master_record: v })[89 - 74], b);
+});
+
 // ---- run ---------------------------------------------------------------------------------------
 let fail = 0;
 for (const [name, fn] of tests) {

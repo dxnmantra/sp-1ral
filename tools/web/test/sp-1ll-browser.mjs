@@ -182,6 +182,7 @@ try {
   await check("performance: settings, 4 lanes, 8 shapes, scenes up to 16, set list; upload needs a link", async () => {
     assert.equal(await js(`document.querySelectorAll("#set-lanes > li").length`), 4);
     assert.equal(await js(`document.querySelectorAll("#set-shapes > li").length`), 8);
+    assert.ok(await js(`[...document.querySelectorAll("#set-settings label")].some((l) => l.textContent === "master record")`), "the master record setting");
     assert.equal(await js(`document.getElementById("set-upload").disabled`), true);
     for (let k = 0; k < 16; k++) await js(`document.getElementById("scene-add").click()`);
     assert.equal(await js(`document.querySelectorAll("#set-scenes > li").length`), 16);

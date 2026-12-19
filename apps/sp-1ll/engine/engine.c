@@ -28,6 +28,18 @@ enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
 enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
 enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
 
+#ifdef SP1LL_TAPS
+/* The renderer's build only: the mix's running sum copied at each stage (engine.h ENG_TAP_*). */
+float eng_tap[ENG_TAPS][2][ENG_BLOCK];
+#define TAP(k, l, r, a, b)                                                                         \
+	do {                                                                                       \
+		memcpy(&eng_tap[k][0][a], &(l)[a], sizeof(float) * (size_t)((b) - (a)));         \
+		memcpy(&eng_tap[k][1][a], &(r)[a], sizeof(float) * (size_t)((b) - (a)));         \
+	} while (0)
+#else
+#define TAP(k, l, r, a, b) ((void)0)
+#endif
+
 #define TAP_BLOCKS     ENG_MS(250)   /* tap / hold split */
 #define STOP_BLOCKS    ENG_MS(1000)  /* Function + Play hold: transport stop */
 #define OFF_ARM_BLOCKS ENG_MS(3000)  /* Function alone, stopped: power-off arms */
@@ -5753,6 +5765,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 		fx_grain_write(&e->grain, e->sl[e->gcap - 1][0], e->sl[e->gcap - 1][1], ENG_BLOCK);
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
+		TAP(ENG_TAP_F0 + n, L, R, 0, ENG_BLOCK);
 		struct eng_slot *s = &e->slot[n];
 		float *l = e->sl[n][0], *r = e->sl[n][1];
 		unsigned done = 1u << ENG_FX_BREP;
@@ -5818,6 +5831,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 			R[i] += r[i];
 		}
 	}
+	TAP(ENG_TAP_SEND, L, R, 0, ENG_BLOCK);
 	if (e->fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND) { /* the return, wet only */
 		fx_run(e, ENG_FX_SPRING, e->sb[0], e->sb[1]);
 		for (int i = 0; i < ENG_BLOCK; i++) {
@@ -5825,6 +5839,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 			R[i] += e->sb[1][i];
 		}
 	}
+	TAP(ENG_TAP_PRE, L, R, 0, ENG_BLOCK);
 	if (e->gwr && e->gcap == 5) { /* the master sum before the master chain: read from next block */
 		fx_grain_write(&e->grain, L, R, ENG_BLOCK);
 	}
@@ -6169,6 +6184,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		ramp_step(&e->master);
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
+		TAP(ENG_TAP_D0 + n, L, R, s0, s1);
 		struct eng_slot *s = &e->slot[n];
 		/* a slot with effects renders apart; the duck's key is its slot pre-fader */
 		float *l = e->fxs >> n & 1u ? e->sl[n][0] : L;
@@ -6257,6 +6273,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 			fol_scan(e, n, xf ? s->vb : -1, pb);
 		}
 	}
+	TAP(ENG_TAP_CHORD, L, R, s0, s1);
 	if (!run) {
 		return;
 	}
@@ -6400,6 +6417,11 @@ void eng_render(struct eng *e, int16_t *out)
 
 		soft_limit(&l);
 		soft_limit(&r);
+#ifdef SP1LL_TAPS
+		eng_tap[ENG_TAP_OUT][0][i] = l;
+		eng_tap[ENG_TAP_OUT][1][i] = r;
+		eng_tap[ENG_TAP_MG][0][i] = eng_tap[ENG_TAP_MG][1][i] = mg[i];
+#endif
 		l *= 32767.0f;
 		r *= 32767.0f;
 		out[2 * i] = (int16_t)(l < 0.0f ? l - 0.5f : l + 0.5f);

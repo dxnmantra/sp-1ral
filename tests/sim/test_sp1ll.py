@@ -788,8 +788,8 @@ class JamTest(unittest.TestCase):
         app = os.path.join(WS, "apps", "sp-1ll", "render")
         cli = subprocess.run(["sh", os.path.join(app, "build.sh"), out], check=True,
                              capture_output=True, text=True).stdout.strip()
-        with open(os.path.join(out, "render.wasm"), "rb") as f, \
-                open(os.path.join(WS, "tools", "web", "sp-1ll", "render.wasm"), "rb") as g:
+        wasm = os.path.join(WS, "tools", "web", "sp-1ll", "render.wasm")
+        with open(os.path.join(out, "render.wasm"), "rb") as f, open(wasm, "rb") as g:
             self.assertEqual(f.read(), g.read(), "the studio's render.wasm is stale: build.sh")
         js = os.path.join(WS, "tools", "web", "test", "jam-render.mjs")
         img = os.path.join(d, "emmc.img")
@@ -799,7 +799,7 @@ class JamTest(unittest.TestCase):
             r = subprocess.run([cli, img, lba, str(j["len"]), a], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertRegex(r.stdout, r"\d+ checkpoints, 0 bad")
-            subprocess.run(["node", js, img, os.path.join(out, "render.wasm"), lba,
+            subprocess.run(["node", js, img, wasm, lba,
                             str(j["len"]), b], check=True, capture_output=True)
             with open(a, "rb") as f, open(b, "rb") as g:
                 x, y = f.read(), g.read()
@@ -930,6 +930,75 @@ class JamTest(unittest.TestCase):
         self.assertGreater(sum(1 for x in outs[0] if x), 48000)
         self.assertEqual(outs[0], outs[1])
         m, w = self.replay(d, 2)  # jam 1, unchanged
+        self.assertIn(", 0 bad", m)
+        self.assertNotEqual(w, outs[0])
+
+    def pool_append(self, d, jam, ent):  # as the installer's JAM_COMMIT: jam, index, header
+        pe, jams = sprl_song.sim_jams(d)
+        with open(os.path.join(d, "emmc.img"), "r+b") as f:
+            hs = []
+            for c in (0, 1):
+                f.seek((pe["start"] + c) * 512)
+                h = f.read(512)
+                if h[:8] == b"SP1LJPL1" and zlib.crc32(h[:508]) == struct.unpack_from("<I", h, 508)[0]:
+                    hs.append(h)
+            h = max(hs, key=lambda x: struct.unpack_from("<I", x, 8)[0])
+            seq, wp, count, nxt = struct.unpack_from("<4I", h, 8)
+            act = h[24]
+            f.seek((pe["start"] + 2 + 32 * act) * 512)
+            idx = bytearray(f.read(count * 64))
+            ent = bytearray(ent)
+            struct.pack_into("<2I", ent, 0, nxt, wp)
+            idx += ent
+            f.seek((pe["start"] + wp) * 512)
+            f.write(jam)
+            f.seek((pe["start"] + 2 + 32 * (1 - act)) * 512)
+            f.write(bytes(idx) + bytes(-len(idx) % 512))
+            nh = bytearray(512)
+            nh[:8] = b"SP1LJPL1"
+            struct.pack_into("<5I", nh, 8, seq + 1, wp + len(jam) // 512, count + 1, nxt + 1, 0)
+            nh[24] = 1 - act
+            struct.pack_into("<I", nh, 28, zlib.crc32(bytes(idx)))
+            struct.pack_into("<I", nh, 508, zlib.crc32(bytes(nh[:508])))
+            f.seek((pe["start"] + ((seq + 1) & 1)) * 512)
+            f.write(bytes(nh))
+        return nxt
+
+    def test_jam_edit(self):
+        """The studio's jam editor (tools/web/test/jam-edit.mjs): jam 1 quantized (1/16, 100 %),
+        a gesture moved a beat, the end trimmed, saved (the engine re-performs it: new outcomes
+        and checkpoints; checks there: the no-op save is the jam's own bytes, the anchors on
+        the grid, the tracks add up to the pre-master mix, the saved jam's replay = the pass).
+        Put in the pool as the send-back does, the sim replays it bit-identically twice, every
+        checkpoint (the studio's) matching; jam 1 still replays clean and sounds different."""
+        d = self.card()
+        self.run_sim(d, self.record(), 10500)
+        pe, jams = sprl_song.sim_jams(d)
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, True)
+        subprocess.run(["sh", os.path.join(WS, "apps", "sp-1ll", "render", "build.sh"), out],
+                       check=True, capture_output=True)
+        r = subprocess.run(["node", os.path.join(WS, "tools", "web", "test", "jam-edit.mjs"),
+                            os.path.join(d, "emmc.img"), os.path.join(out, "render.wasm"),
+                            str(pe["start"] + jams[0]["start"]), str(jams[0]["len"]), out],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(out, "edited.jam"), "rb") as f, \
+                open(os.path.join(out, "edited.ent"), "rb") as g:
+            jam, ent = f.read(), g.read()
+        self.assertEqual(self.pool_append(d, jam, ent), 2)
+        _, jams2 = sprl_song.sim_jams(d)
+        self.assertEqual([(j["id"], j["flags"]) for j in jams2], [(1, 0), (2, 8 | 16)])
+        outs = []
+        for _ in range(2):
+            m, w = self.replay(d, 1)
+            self.assertIn(", 0 bad", m)
+            self.assertIn("snaps 0, late 0, underruns 0", m)
+            self.assertGreaterEqual(int(m.split()[2]), 4, m)  # ~4.9 s after the trim
+            outs.append(w)
+        self.assertGreater(sum(1 for x in outs[0] if x), 48000)
+        self.assertEqual(outs[0], outs[1])
+        m, w = self.replay(d, 2)
         self.assertIn(", 0 bad", m)
         self.assertNotEqual(w, outs[0])
 

@@ -4,12 +4,20 @@
 //   { op: "pyin", id, x }                           -> { id, an: { f0, vp } }
 //   { op: "stretch", id, channels, alpha, mode }    -> { id, channels } (+ { id, progress })
 //   { op: "pack", id, pcm: [Int16Array], opts }     -> { id, image } (+ { id, progress } on the way)
+//   the jam editor's session (jamedit.mjs Session, one at a time):
+//   { op: "jam-open", id, wasm?, blocks?, bytes }   -> { id, result: Session.open } (wasm + blocks: a new session)
+//   { op: "jam-edit", id, events }                  -> { id, result: Session.open of the saved jam }
+//   { op: "jam-play", id, at, n }                   -> { id, pcm }
+//   { op: "jam-tracks", id }                        -> { id, tracks }
 import { detect } from "./detect.mjs";
 import { packSong } from "./song.mjs";
 import { pyin } from "./notes.mjs";
 import { stretch } from "./stretch.mjs";
+import { Session } from "./jamedit.mjs";
 
-self.onmessage = ({ data: m }) => {
+let jam = null;
+
+self.onmessage = async ({ data: m }) => {
   try {
     if (m.op === "detect") self.postMessage({ id: m.id, result: detect(m.rhythm, m.harm, m.bpb) });
     else if (m.op === "pyin") { const an = pyin(m.x); self.postMessage({ id: m.id, an }, [an.f0.buffer, an.vp.buffer]); }
@@ -20,7 +28,12 @@ self.onmessage = ({ data: m }) => {
       const total = m.pcm.length;
       const image = packSong(m.pcm, m.opts, (stem, b, n) => self.postMessage({ id: m.id, progress: (stem + b / n) / total }));
       self.postMessage({ id: m.id, image }, [image.buffer]);
-    }
+    } else if (m.op === "jam-open") {
+      if (m.wasm) jam = new Session(m.wasm, m.blocks);
+      self.postMessage({ id: m.id, result: await jam.open(m.bytes) });
+    } else if (m.op === "jam-edit") self.postMessage({ id: m.id, result: await jam.edit(m.events) });
+    else if (m.op === "jam-play") { const pcm = jam.play(m.at, m.n); self.postMessage({ id: m.id, pcm }, [pcm.buffer]); }
+    else if (m.op === "jam-tracks") self.postMessage({ id: m.id, tracks: jam.tracks() });
   } catch (e) {
     self.postMessage({ id: m.id, error: e.message });
   }

@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.12.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.13.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -361,6 +361,19 @@ end, or at your Function + Play tap; the new jam is saved (3 blinks), listed new
 the old one stays as it was. An overdub holds voices 7-8 as the master record does (their
 caches hold its buffers), so at most 6 voices play in it; with the master record on it records
 the audio too. The studio lists it as `overdub`.
+
+**Jam editor** (studio, a jam's `edit`). The jam's gestures (a key down with nothing held to
+all keys up again, with every fader move inside it; faders moved with no key held on their
+own), each at its bar and beat. Quantize (all, or the selected: 1/4 to 1/32, triplets,
+strength, swing) moves a gesture's first key down toward the grid, the gesture rigidly with
+it; faders with no key held never move. Move, duplicate and delete take whole gestures (a
+warning when one runs into another and changes its meaning); trim end ends the jam at a bar.
+Every edit is re-performed by the engine in the browser (an overdub pass with no hand): its
+outcomes and checkpoints are the engine's own, a recording is left out. Play renders from a
+snapshot every 8 bars (a bar range, looped if asked); export renders the mix (24-bit) or one
+track: slots 1-4 (each after its chain), chord, send return, master fx (the mix minus the
+rest). `send back` writes the edited jam into the pool as a new jam (installer 0.10.0 or
+later), listed as `edited`; the original stays.
 
 **Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again
 within 300 ms and held. The LEDs sweep up; the faders draw the selected lane's 4 points

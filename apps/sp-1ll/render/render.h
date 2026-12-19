@@ -23,6 +23,27 @@ int sp1ll_render_step(int16_t *out);
  */
 const uint8_t *sp1ll_render_adpcm(void);
 
+/* After sp1ll_render_begin, before the first step: the take is a re-record (an overdub pass
+ * with no hand): the engine logs what it applies, its own outcomes and checkpoints, as a new jam
+ * (its start state: sp1ll_render_ost once the take is in; its log: sp1ll_render_log, drained
+ * whole after every step). 0, or < 0.
+ */
+int sp1ll_render_rerec(void);
+uint32_t sp1ll_render_log(uint8_t *dst, uint32_t max);
+const uint8_t *sp1ll_render_ost(void);
+
+/* The clock at the start of the last step's block (before its events). */
+struct sp1ll_clock {
+	int64_t M, g0_q;  /* master frame, grid origin (Q32.32 frames, a beat point) */
+	uint64_t beat_q;  /* beat, Q32.32 frames (0 = no tempo) */
+	uint32_t at;      /* jam blocks since the take (an event's block) */
+	uint8_t mode, bpb, playing, g0_k;
+};
+const struct sp1ll_clock *sp1ll_render_clock(void);
+
+/* All of the render's state (a snapshot is a copy of these bytes; writing one back resumes). */
+void *sp1ll_render_state(uint32_t *size);
+
 /* checkpoints, bad, first bad block, snap mismatches, late events, underruns, blocks, jam id */
 void sp1ll_render_stats(uint32_t s[8]);
 

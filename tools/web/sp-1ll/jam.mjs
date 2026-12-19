@@ -12,18 +12,27 @@ const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
 const text = (b) => new TextDecoder().decode(b.subarray(0, Math.max(0, b.indexOf(0) < 0 ? b.length : b.indexOf(0))));
 const newer = (a, b) => ((a - b) >>> 0) !== 0 && ((a - b) >>> 0) < 0x80000000;
 
-/** The jams in a pool, oldest first. read(k, n) -> Promise<Uint8Array> of pool blocks k.. */
-export async function poolJams(read) {
+/** The pool's newer valid header: { raw (512 B), seq, wp, count, next, act, index (count x 64 B,
+ * crc checked) }, or null (not formatted yet). read(k, n) as poolJams. */
+export async function poolHead(read) {
   let best = null;
   for (const c of [0, 1]) {
     const h = await read(c, 1), d = dv(h);
     if (text(h.subarray(0, 8)) !== "SP1LJPL1" || crc32(h.subarray(0, 508)) !== d.getUint32(508, true)) continue;
     const seq = d.getUint32(8, true);
-    if (!best || newer(seq, best.seq)) best = { seq, count: d.getUint32(16, true), act: h[24], icrc: d.getUint32(28, true) };
+    if (!best || newer(seq, best.seq)) best = { raw: h.slice(0, BLOCK), seq, wp: d.getUint32(12, true), count: d.getUint32(16, true), next: d.getUint32(20, true), act: h[24], icrc: d.getUint32(28, true) };
   }
+  if (!best) return null;
+  best.index = best.count ? (await read(2 + 32 * best.act, Math.ceil(best.count * 64 / BLOCK))).slice(0, best.count * 64) : new Uint8Array(0);
+  if (best.count && crc32(best.index) !== best.icrc) throw new Error("jam index: bad crc");
+  return best;
+}
+
+/** The jams in a pool, oldest first. read(k, n) -> Promise<Uint8Array> of pool blocks k.. */
+export async function poolJams(read) {
+  const best = await poolHead(read);
   if (!best || !best.count) return [];
-  const raw = (await read(2 + 32 * best.act, Math.ceil(best.count * 64 / BLOCK))).subarray(0, best.count * 64);
-  if (crc32(raw) !== best.icrc) throw new Error("jam index: bad crc");
+  const raw = best.index;
   const out = [];
   for (let i = 0; i < best.count; i++) {
     const p = raw.subarray(64 * i, 64 * i + 64), d = dv(p);

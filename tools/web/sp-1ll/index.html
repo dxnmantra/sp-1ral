@@ -148,6 +148,32 @@
     <div id="jam-status" class="status" role="status" aria-live="polite">connect the installer to list the jams.</div>
   </section>
 
+  <section class="panel stack" id="jam-edit" hidden>
+    <h2 id="je-title">jam editor</h2>
+    <p class="muted">every edit is re-performed by the device's own engine: its outcomes and checkpoints are new, a recording is left out. a gesture moves whole, from a key down to all keys up, with the faders inside it; faders moved with no key held never quantize.</p>
+    <div class="row"><label for="je-bar">from bar</label><input id="je-bar" type="number" min="1" step="1" value="1">
+      <label for="je-bars">bars</label><input id="je-bars" type="number" min="1" max="64" step="1" value="8">
+      <input type="checkbox" id="je-loop"><label for="je-loop">loop</label>
+      <button id="je-play" type="button">play</button><button id="je-stop" type="button">stop</button></div>
+    <ul class="list" id="je-gestures" aria-label="gestures"></ul>
+    <div class="row"><label for="je-grid">grid</label><select id="je-grid">
+        <option value="4">1/4</option><option value="8">1/8</option><option value="16" selected>1/16</option><option value="32">1/32</option>
+        <option value="8t">1/8 triplet</option><option value="16t">1/16 triplet</option></select>
+      <label for="je-strength">strength %</label><input id="je-strength" type="number" min="0" max="100" step="1" value="100">
+      <label for="je-swing">swing %</label><input id="je-swing" type="number" min="50" max="75" step="1" value="50">
+      <button id="je-quantize" type="button">quantize</button></div>
+    <div class="row"><label for="je-beats">beats</label><input id="je-beats" type="number" step="0.25" value="1">
+      <button id="je-move" type="button">move</button><button id="je-dup" type="button">duplicate</button>
+      <button id="je-delete" type="button">delete</button></div>
+    <div class="row"><label for="je-end">end at bar</label><input id="je-end" type="number" min="1" step="1">
+      <button id="je-trim" type="button">trim end</button></div>
+    <div class="row"><button id="je-undo" type="button">undo</button><button id="je-save" type="button">download .sp1ljam</button>
+      <select id="je-export" aria-label="track to export"></select><button id="je-wav" type="button">export wav</button>
+      <button id="je-send" type="button">send back</button><button id="je-close" type="button">close</button></div>
+    <div id="je-warn" class="status error"></div>
+    <div id="je-status" class="status" role="status" aria-live="polite"></div>
+  </section>
+
   <section class="panel stack">
     <h2>device tuning</h2>
     <p class="muted">the values sp-1ll reads at boot from its record on the card. a record that breaks the rules below is ignored and the defaults run; a value out of range is clamped. both blink a nack at boot.</p>

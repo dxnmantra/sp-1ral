@@ -530,6 +530,17 @@ struct eng_pend {
  * (ENG_OD_RING) and the app's block (eng_jam_odblk: the start state, then event blocks) are
  * the last two blocks of voice 8's cache, after the master record's ring.
  */
+/* The renderer's taps (built with SP1LL_TAPS, never on the device): eng_tap[k] = the mix's
+ * running sum (int16 units, before the master gain) just before direct slot n (D0 + n), after
+ * the direct slots (CHORD: before the chord), before effect slot n's add (F0 + n: F0 = after the
+ * chord), before the send return (SEND), the pre-master sum (PRE); OUT = the output after the
+ * limiter (-1..1), MG = the master gain per frame. A stage's track = the difference of its taps.
+ */
+enum { ENG_TAP_D0, ENG_TAP_CHORD = 4, ENG_TAP_F0, ENG_TAP_SEND = 9, ENG_TAP_PRE, ENG_TAP_OUT,
+       ENG_TAP_MG, ENG_TAPS };
+#ifdef SP1LL_TAPS
+extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
+#endif
 #define ENG_JAM_RING  256  /* the log's bounded queue (power of 2) */
 #define ENG_OD_RING   512  /* the overdub's write ring (one cache block) */
 #define ENG_MREC_RING 32   /* write ring blocks (16 KiB, 337 ms) */

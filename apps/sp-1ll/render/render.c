@@ -10,33 +10,37 @@
 #include "render.h"
 #include "tune.h"
 
-static struct eng E;
+/* All of the render's state in one place: a snapshot is a copy of it (the studio's scrub) */
 static struct {
-	uint32_t lba, n;
-	uint8_t *dst;
-	bool busy;
-} rq;
-static uint8_t st[512], ev[512];
-static struct eng_item item;
-static uint32_t id, k, p, nev, off, cnt, blocks, after;
-static int err;
-static bool seen;
-static struct adpcm_enc enc; /* the replay's output through the master record's encoder */
-static uint8_t eblk[ADPCM_BLOCK], edone[ADPCM_BLOCK];
-static bool ehave;
+	struct eng E;
+	struct {
+		uint32_t lba, n;
+		uint8_t *dst;
+		bool busy;
+	} rq;
+	uint8_t st[512], ev[512], ost[512];
+	struct eng_item item;
+	uint32_t id, k, p, nev, off, cnt, blocks, after;
+	int err;
+	bool seen, ostv;
+	struct adpcm_enc enc; /* the replay's output through the master record's encoder */
+	uint8_t eblk[ADPCM_BLOCK], edone[ADPCM_BLOCK];
+	bool ehave;
+	struct sp1ll_clock clk;
+} R;
 
-static uint32_t le32(const uint8_t *p)
+static uint32_t le32(const uint8_t *b)
 {
-	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+	return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24;
 }
 
 static void p_read(void *ctx, uint32_t lba, uint32_t n, uint8_t *dst)
 {
 	(void)ctx;
-	rq.lba = lba;
-	rq.n = n;
-	rq.dst = dst;
-	rq.busy = true;
+	R.rq.lba = lba;
+	R.rq.n = n;
+	R.rq.dst = dst;
+	R.rq.busy = true;
 }
 
 static void p_playing(void *ctx, bool on)
@@ -59,23 +63,51 @@ int sp1ll_render_begin(uint32_t lba, uint32_t len)
 	eng_cfg_default(&c);
 	sp1ll_tune_cfg(&t, &c);
 	c.pair_blocks = 25; /* CONFIG_SPRL_RESTART_PAIR_MS 50 */
-	eng_init(&E, &c, &(struct eng_port){.read = p_read, .playing = p_playing, .poweroff = p_off});
-	E.jam.blk = st;
-	memset(&rq, 0, sizeof(rq));
-	k = off = cnt = blocks = after = 0;
-	p = 2;
-	seen = ehave = false;
-	enc = (struct adpcm_enc){0};
-	err = 0;
-	if (len < 2 || sp1ll_card_read(lba, 1, ev) || memcmp(ev, "SP1LJAM1", 8) ||
-	    le32(ev + 508) != eng_crc32(ev, 508)) {
-		return err = -1;
+	eng_init(&R.E, &c, &(struct eng_port){.read = p_read, .playing = p_playing, .poweroff = p_off});
+	R.E.jam.blk = R.st;
+	memset(&R.rq, 0, sizeof(R.rq));
+	R.k = R.off = R.cnt = R.blocks = R.after = 0;
+	R.p = 2;
+	R.seen = R.ehave = R.ostv = false;
+	R.enc = (struct adpcm_enc){0};
+	R.err = 0;
+	if (len < 2 || sp1ll_card_read(lba, 1, R.ev) || memcmp(R.ev, "SP1LJAM1", 8) ||
+	    le32(R.ev + 508) != eng_crc32(R.ev, 508)) {
+		return R.err = -1;
 	}
-	id = le32(ev + 12);
-	nev = len;
-	item = (struct eng_item){.lba = lba, .blocks = len, .kind = ENG_IT_JAM};
-	eng_set_list(&E, &item, 1, 0);
-	return eng_jam_take(&E, 0) ? 0 : (err = -2);
+	R.id = le32(R.ev + 12);
+	R.nev = len;
+	R.item = (struct eng_item){.lba = lba, .blocks = len, .kind = ENG_IT_JAM};
+	eng_set_list(&R.E, &R.item, 1, 0);
+	return eng_jam_take(&R.E, 0) ? 0 : (R.err = -2);
+}
+
+int sp1ll_render_rerec(void)
+{
+	R.E.jam.room = true;
+	eng_jam_arm(&R.E); /* armed with the jam cued: its take is an overdub */
+	return R.E.jam.mode == ENG_JAM_ARMED ? 0 : (R.err = -4);
+}
+
+uint32_t sp1ll_render_log(uint8_t *dst, uint32_t max)
+{
+	return R.E.jam.od ? eng_jam_get(&R.E, dst, max) : 0;
+}
+
+const uint8_t *sp1ll_render_ost(void)
+{
+	return R.ostv ? R.ost : 0;
+}
+
+const struct sp1ll_clock *sp1ll_render_clock(void)
+{
+	return &R.clk;
+}
+
+void *sp1ll_render_state(uint32_t *size)
+{
+	*size = sizeof(R);
+	return &R;
 }
 
 /* The next event block's payload into ev (a bad or missing block ends the log there); the
@@ -83,31 +115,31 @@ int sp1ll_render_begin(uint32_t lba, uint32_t len)
  */
 static void log_feed(void)
 {
-	while (E.jam.mode == ENG_JAM_FILL || E.jam.mode == ENG_JAM_PLAY) {
-		if (off < cnt) {
-			uint32_t n = eng_jam_put(&E, ev + 8 + off, cnt - off);
+	while (R.E.jam.mode == ENG_JAM_FILL || R.E.jam.mode == ENG_JAM_PLAY) {
+		if (R.off < R.cnt) {
+			uint32_t n = eng_jam_put(&R.E, R.ev + 8 + R.off, R.cnt - R.off);
 
-			off += n;
+			R.off += n;
 			if (!n) {
 				return;
 			}
 			continue;
 		}
-		if (E.jam.eof) {
+		if (R.E.jam.eof) {
 			return;
 		}
-		if (p >= nev || sp1ll_card_read(item.lba + p, 1, ev) ||
-		    (uint16_t)(ev[0] | ev[1] << 8) != (uint16_t)id ||
-		    (uint16_t)(ev[2] | ev[3] << 8) != (uint16_t)k ||
-		    (uint16_t)(ev[4] | ev[5] << 8) != eng_crc16(ev + 8, 504) ||
-		    ((ev[6] | ev[7] << 8) & 0x1FF) > 504) {
-			E.jam.eof = true;
+		if (R.p >= R.nev || sp1ll_card_read(R.item.lba + R.p, 1, R.ev) ||
+		    (uint16_t)(R.ev[0] | R.ev[1] << 8) != (uint16_t)R.id ||
+		    (uint16_t)(R.ev[2] | R.ev[3] << 8) != (uint16_t)R.k ||
+		    (uint16_t)(R.ev[4] | R.ev[5] << 8) != eng_crc16(R.ev + 8, 504) ||
+		    ((R.ev[6] | R.ev[7] << 8) & 0x1FF) > 504) {
+			R.E.jam.eof = true;
 			return;
 		}
-		cnt = (ev[6] | ev[7] << 8) & 0x1FFu;
-		off = 0;
-		k++;
-		p += 1u + (ev[7] >> 1);
+		R.cnt = (R.ev[6] | R.ev[7] << 8) & 0x1FFu;
+		R.off = 0;
+		R.k++;
+		R.p += 1u + (R.ev[7] >> 1);
 	}
 }
 
@@ -115,56 +147,66 @@ static void sp1ll_render_enc_frame(int16_t l, int16_t r);
 
 int sp1ll_render_step(int16_t *out)
 {
-	if (err) {
-		return err;
+	if (R.err) {
+		return R.err;
 	}
-	if (rq.busy) { /* the read is served at once: the replay's timing is the log's */
-		rq.busy = false;
-		int ok = sp1ll_card_read(rq.lba, rq.n, rq.dst) == 0;
+	if (R.rq.busy) { /* the read is served at once: the replay's timing is the log's */
+		R.rq.busy = false;
+		int ok = sp1ll_card_read(R.rq.lba, R.rq.n, R.rq.dst) == 0;
 
-		(void)eng_post_io(&E, (struct eng_ev){.type = ENG_EV_READ, .v = (uint16_t)ok});
+		(void)eng_post_io(&R.E, (struct eng_ev){.type = ENG_EV_READ, .v = (uint16_t)ok});
 	}
 	log_feed();
-	eng_render(&E, out);
-	blocks++;
-	seen |= E.jam.mode >= ENG_JAM_LOAD;
-	after += seen && E.jam.mode == ENG_JAM_IDLE; /* ended: 100 ms of the tail */
-	ehave = false;
+	if (R.E.jam.mode == ENG_JAM_RECEND) {
+		R.E.jam.done = true; /* a re-record: its log drained (sp1ll_render_log) after each step */
+	}
+	R.clk = (struct sp1ll_clock){.M = R.E.M, .g0_q = R.E.g0_q, .beat_q = R.E.beat_q, .at = R.E.jam.at,
+				     .mode = R.E.jam.mode, .bpb = R.E.bpb, .playing = R.E.playing,
+				     .g0_k = R.E.g0_k};
+	eng_render(&R.E, out);
+	if (R.E.jam.od && R.E.jam.mode >= ENG_JAM_FILL && !R.ostv) {
+		memcpy(R.ost, eng_jam_odblk(&R.E), 512); /* the new log's start state (the recall's) */
+		R.ostv = true;
+	}
+	R.blocks++;
+	R.seen |= R.E.jam.mode >= ENG_JAM_LOAD;
+	R.after += R.seen && R.E.jam.mode == ENG_JAM_IDLE; /* ended: 100 ms of the tail */
+	R.ehave = false;
 	/* the replay's blocks (the recording's) through the device's encoder; the last block
 	 * padded with silence when it ends
 	 */
-	for (int i = 0; E.jam.mode == ENG_JAM_PLAY && i < ENG_BLOCK; i++) {
+	for (int i = 0; R.E.jam.mode == ENG_JAM_PLAY && i < ENG_BLOCK; i++) {
 		sp1ll_render_enc_frame(out[2 * i], out[2 * i + 1]);
 	}
-	while (after == 1 && enc.k) {
+	while (R.after == 1 && R.enc.k) {
 		sp1ll_render_enc_frame(0, 0);
 	}
-	return after >= 50 ? 1 : blocks > 1u << 22 ? -3 : 0;
+	return R.after >= 50 ? 1 : R.blocks > 1u << 22 ? -3 : 0;
 }
 
 static void sp1ll_render_enc_frame(int16_t l, int16_t r)
 {
-	if (adpcm_enc_frame(&enc, eblk, l, r)) {
-		memcpy(edone, eblk, ADPCM_BLOCK);
-		ehave = true;
+	if (adpcm_enc_frame(&R.enc, R.eblk, l, r)) {
+		memcpy(R.edone, R.eblk, ADPCM_BLOCK);
+		R.ehave = true;
 	}
 }
 
 const uint8_t *sp1ll_render_adpcm(void)
 {
-	return ehave ? edone : 0;
+	return R.ehave ? R.edone : 0;
 }
 
 void sp1ll_render_stats(uint32_t s[8])
 {
-	s[0] = E.jam.ck;
-	s[1] = E.jam.ck_bad;
-	s[2] = E.jam.first_bad;
-	s[3] = E.jam.snap_bad;
-	s[4] = E.jam.late;
-	s[5] = E.underruns;
-	s[6] = blocks;
-	s[7] = id;
+	s[0] = R.E.jam.ck;
+	s[1] = R.E.jam.ck_bad;
+	s[2] = R.E.jam.first_bad;
+	s[3] = R.E.jam.snap_bad;
+	s[4] = R.E.jam.late;
+	s[5] = R.E.underruns;
+	s[6] = R.blocks;
+	s[7] = R.id;
 }
 
 #ifdef __wasm__
@@ -215,5 +257,35 @@ uint32_t *sp1ll_render_stat(void)
 {
 	sp1ll_render_stats(wstats);
 	return wstats;
+}
+
+static uint8_t wlog[512];
+
+uint8_t *sp1ll_render_logbuf(void)
+{
+	return wlog;
+}
+
+uint32_t sp1ll_render_drain(void)
+{
+	return sp1ll_render_log(wlog, sizeof(wlog));
+}
+
+static uint32_t wsize;
+
+void *sp1ll_render_snap(void)
+{
+	return sp1ll_render_state(&wsize);
+}
+
+uint32_t sp1ll_render_size(void)
+{
+	(void)sp1ll_render_state(&wsize);
+	return wsize;
+}
+
+float *sp1ll_render_taps(void)
+{
+	return &eng_tap[0][0][0];
 }
 #endif

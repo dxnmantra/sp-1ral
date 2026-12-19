@@ -7,6 +7,7 @@ import * as C from "./chains.mjs";
 import * as N from "./notes.mjs";
 import * as SET from "./set.mjs";
 import * as J from "./jam.mjs";
+import * as X from "./jamedit.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -940,7 +941,7 @@ async function showJams() {
     const li = Object.assign(document.createElement("li"), { className: "row" }), t = document.createElement("span");
     const lba = pool.start + j.start;
     const audio = !!(j.flags & J.J_AUDIO), file = `sp-1ll-${j.name.replace(/ /g, "-")}`;
-    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)}${j.flags & J.J_OVERDUB ? " · overdub" : ""}${audio ? " · recording" : ""} · ${fmtMiB(j.len * 512)}`;
+    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)}${j.flags & X.J_EDITED ? " · edited" : j.flags & J.J_OVERDUB ? " · overdub" : ""}${audio ? " · recording" : ""} · ${fmtMiB(j.len * 512)}`;
     t.dataset.case = "";
     const dl = Object.assign(document.createElement("button"), { type: "button", textContent: "download" });
     dl.onclick = () => jamRun("download", async () => {
@@ -962,7 +963,22 @@ async function showJams() {
       say("jam-status", (stats.bad ? `rendered, but ${stats.bad} of ${stats.checkpoints} checkpoints differ from the device's (it stepped the set list, or another tuning): the wav drifts from the first at ${fmtTime(stats.firstBad * 0.002)}.`
         : `rendered: ${stats.checkpoints} checkpoints match the device's.`) + same, !!stats.bad);
     });
-    li.append(t, dl, wav);
+    const ed = Object.assign(document.createElement("button"), { type: "button", textContent: "edit" });
+    ed.onclick = () => jamRun("opening", async () => {
+      say("jam-status", `reading ${j.name} and its songs…`);
+      const blocks = await J.jamBlocks(read, lba, j.len), bytes = new Uint8Array(j.len * 512);
+      for (let i = 0; i < j.len; i++) bytes.set(blocks.get(lba + i), i * 512);
+      say("jam-status", `opening ${j.name}…`);
+      const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer();
+      jeStop();
+      st.je = { j, file, orig: bytes, hist: [], cur: (await work({ op: "jam-open", wasm, blocks, bytes })).result };
+      say("jam-status", `${j.name} is open in the jam editor.`);
+      say("je-status", `${j.name}: ${st.je.cur.stats.checkpoints} checkpoints, ${st.je.cur.stats.bad} differ.`, !!st.je.cur.stats.bad);
+      say("je-warn", "");
+      showEditor();
+      $("jam-edit").scrollIntoView();
+    });
+    li.append(t, dl, wav, ed);
     if (audio) {
       const rec = Object.assign(document.createElement("button"), { type: "button", textContent: "recording wav" });
       rec.onclick = () => jamRun("recording", async () => {
@@ -978,6 +994,130 @@ async function showJams() {
   $("jam-pick").replaceChildren(...[["", "add a jam…"], ...[...jams].reverse().map((j) => [j.id, j.name])].map(([v, t]) => new Option(t, v)));
   update();
 }
+
+// ---- jam editor (jamedit.mjs, its session in the worker) ------------------------------------------
+const BEAT0 = 24000; // frames a beat where the jam has no tempo (120 bpm)
+
+/** "bar.beat" of jam block t (1-based), or the time where there is no tempo. */
+function jeWhere(c, t) {
+  const b = X.barAt(c, t);
+  return b < 0 ? fmtTime(t * 0.002) : `${b + 1}.${Math.floor((c.M[t] - c.g0[t]) / c.beat[t] - b * c.bpb[t]) + 1}`;
+}
+
+function showEditor() {
+  const je = st.je;
+  $("jam-edit").hidden = !je;
+  if (!je) return;
+  const { gestures: gs, clock: c, events } = je.cur;
+  $("je-title").textContent = `jam editor · ${je.j.name}${je.hist.length ? ` · ${je.hist.length} edit${je.hist.length === 1 ? "" : "s"}` : ""}`;
+  $("je-gestures").replaceChildren(...gs.map((g, i) => {
+    const li = Object.assign(document.createElement("li"), { className: "row" }), id = `je-g${i}`;
+    const box = Object.assign(document.createElement("input"), { type: "checkbox", id });
+    box.dataset.g = i;
+    const l = Object.assign(document.createElement("label"), { htmlFor: id, textContent: `${jeWhere(c, events[g.first].t)} · ${g.label}${g.fader === undefined ? "" : " (no key held)"}` });
+    li.append(box, l);
+    return li;
+  }));
+  const names = ["mix (24-bit)", ...["slot 1", "slot 2", "slot 3", "slot 4", "chord", "send return", "master fx"]];
+  if (!$("je-export").options.length) $("je-export").replaceChildren(...names.map((n, i) => new Option(n, i - 1)));
+  $("je-undo").disabled = !je.hist.length;
+}
+
+const jeSel = () => [...document.querySelectorAll("#je-gestures input:checked")].map((b) => +b.dataset.g);
+
+/** One editor step at a time; the worker re-performs and re-opens the jam. */
+async function jeRun(what, fn) {
+  if (!st.je) return;
+  if (st.je.busy) return say("je-status", `still busy (${st.je.busy}): try again when it's done.`, true);
+  st.je.busy = what;
+  try { await fn(); } catch (e) { say("je-status", `${what} failed: ${e.message}.`.toLowerCase(), true); } finally { if (st.je) st.je.busy = false; }
+}
+
+/** An edit: the new events saved (re-recorded by the engine) and opened; undo keeps the last. */
+const jeEdit = (what, f) => jeRun(what, async () => {
+  const je = st.je, sel = jeSel(), before = je.cur.events, events = f(je.cur, sel);
+  if (!events) return;
+  say("je-status", `${what}: re-performing…`);
+  const cur = (await work({ op: "jam-edit", events })).result;
+  je.hist.push(je.cur.bytes);
+  je.cur = cur;
+  const lost = X.joined(before, events);
+  say("je-warn", lost ? `${lost} gesture${lost === 1 ? " now runs" : "s now run"} into another: the device reads them as one, with another meaning (see the labels).` : "");
+  say("je-status", `${what}: done. ${cur.stats.checkpoints} checkpoints.`);
+  showEditor();
+});
+
+const jeNeed = (sel) => { if (!sel.length) say("je-status", "select gestures first.", true); return sel.length > 0; };
+/** blocks for a number of beats at gesture g's place */
+const jeBeats = (c, t, beats) => Math.round(beats * (c.beat[t] || BEAT0) / 96);
+
+function jeStop() {
+  if (st.jeSrc) { try { st.jeSrc.stop(); } catch { /* ended */ } st.jeSrc = null; }
+}
+
+const jePlay = () => jeRun("play", async () => {
+  jeStop();
+  const c = st.je.cur.clock, bar = Math.max(1, +$("je-bar").value || 1), bars = Math.max(1, +$("je-bars").value || 1);
+  const at = X.barStart(c, bar - 1);
+  if (at < 0) return say("je-status", `the jam has no bar ${bar}.`, true);
+  const n = Math.ceil(bars * (c.bpb[at] || 4) * (c.beat[at] || BEAT0) / 96);
+  const { pcm } = await work({ op: "jam-play", at, n });
+  const ctx = st.jeCtx ??= new AudioContext({ sampleRate: RATE }), buf = ctx.createBuffer(2, pcm.length / 2, RATE);
+  for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = pcm[2 * i + ch] / 32768; }
+  const src = Object.assign(ctx.createBufferSource(), { buffer: buf, loop: $("je-loop").checked });
+  src.connect(ctx.destination);
+  src.start();
+  st.jeSrc = src;
+  say("je-status", `playing from bar ${bar}${src.loop ? `, ${bars} bars looped` : ""}.`);
+});
+
+function jeWire() {
+  $("je-play").onclick = jePlay;
+  $("je-stop").onclick = jeStop;
+  $("je-close").onclick = () => { jeStop(); st.je = null; showEditor(); };
+  $("je-quantize").onclick = () => jeEdit("quantize", ({ events, gestures: gs, clock }, sel) => {
+    const g = $("je-grid").value, all = sel.length ? sel : gs.map((_, i) => i);
+    return X.quantize(events, gs, all, clock, { div: parseInt(g, 10), triplet: g.endsWith("t"),
+      strength: Math.min(100, Math.max(0, +$("je-strength").value)) / 100, swing: Math.min(75, Math.max(50, +$("je-swing").value)) / 100 });
+  });
+  $("je-move").onclick = () => jeEdit("move", ({ events, gestures: gs, clock }, sel) =>
+    jeNeed(sel) && X.moveGestures(events, gs, sel, sel.map((i) => jeBeats(clock, events[gs[i].first].t, +$("je-beats").value))));
+  $("je-dup").onclick = () => jeEdit("duplicate", ({ events, gestures: gs, clock }, sel) =>
+    jeNeed(sel) && X.duplicateGestures(events, gs, sel, jeBeats(clock, events[gs[sel[0]].first].t, +$("je-beats").value)));
+  $("je-delete").onclick = () => jeEdit("delete", ({ events, gestures: gs }, sel) => jeNeed(sel) && X.deleteGestures(events, gs, sel));
+  $("je-trim").onclick = () => jeEdit("trim end", ({ events, clock }) => {
+    const b = +$("je-end").value, t = b >= 1 ? X.barStart(clock, b - 1) : -1;
+    if (t < 0) { say("je-status", "the end needs a bar of the jam.", true); return null; }
+    return X.trimEnd(events, t);
+  });
+  $("je-undo").onclick = () => jeRun("undo", async () => {
+    const je = st.je;
+    if (!je.hist.length) return;
+    je.cur = (await work({ op: "jam-open", bytes: je.hist.pop() })).result;
+    say("je-warn", "");
+    say("je-status", "undone.");
+    showEditor();
+  });
+  $("je-save").onclick = () => save(`${st.je.file}${st.je.hist.length ? "-edited" : ""}.sp1ljam`, st.je.cur.bytes, "application/octet-stream");
+  $("je-wav").onclick = () => jeRun("export", async () => {
+    say("je-status", "rendering the tracks…");
+    const { tracks } = await work({ op: "jam-tracks" }), k = +$("je-export").value;
+    const name = k < 0 ? "mix" : tracks.names[k].replace(/ /g, "-");
+    save(`${st.je.file}-${name}.wav`, X.wav24(k < 0 ? tracks.mix : tracks.tracks[k]), "audio/wav");
+    say("je-status", `exported ${k < 0 ? "the mix" : tracks.names[k]} (48 khz, 24-bit).`);
+  });
+  $("je-send").onclick = () => jeRun("send back", async () => {
+    const je = st.je;
+    if (!je.hist.length) return say("je-status", "nothing edited: the jam is on the device already.", true);
+    if (!st.jams?.pool) return say("je-status", "connect the installer first.", true);
+    await jamRun("send back", async () => {
+      const r = await X.sendBack(S, st.link, st.jams.pool, st.jams.read, je.cur.bytes, (d, n) => say("je-status", `sending: ${d} of ${n} blocks…`));
+      say("je-status", `sent back as ${r.name}: select it on sp-1ll and play.`);
+      await showJams();
+    });
+  });
+}
+jeWire();
 
 const poolCreate = () => jamRun("making the pool", async () => {
   await J.createPool(S, st.link);

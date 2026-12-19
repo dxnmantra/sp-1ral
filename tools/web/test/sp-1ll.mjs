@@ -30,6 +30,7 @@ import * as T from "../sp-1ll/tune.mjs";
 import * as C from "../sp-1ll/chains.mjs";
 import * as N from "../sp-1ll/notes.mjs";
 import * as J from "../sp-1ll/jam.mjs";
+import * as X from "../sp-1ll/jamedit.mjs";
 import * as Z from "../sp-1ll/stretch.mjs";
 import * as SETM from "../sp-1ll/set.mjs";
 
@@ -456,9 +457,9 @@ const status = async (p) => { try { await p; } catch (e) { return e.status; } re
 test("e: timeouts == sprl_install.timeout_for", () => {
   const want = JSON.parse(py(`import json, sprl_install as i
 print(json.dumps([i.timeout_for(i.SONG_INFO), i.timeout_for(i.SONG_WRITE, 16384), i.timeout_for(i.SONG_WRITE, 512), i.timeout_for(i.CAT_WRITE, 16384),
-  i.timeout_for(i.SONG_CRC, 2048), i.timeout_for(i.REGION_READ), i.timeout_for(i.CAT_COMMIT)]))`));
+  i.timeout_for(i.SONG_CRC, 2048), i.timeout_for(i.REGION_READ), i.timeout_for(i.CAT_COMMIT), i.timeout_for(i.JAM_COMMIT, 40)]))`));
   const got = [S.timeoutFor(S.SONG_INFO), S.timeoutFor(S.SONG_WRITE, 32), S.timeoutFor(S.SONG_WRITE, 1), S.timeoutFor(S.CAT_WRITE, 32),
-    S.timeoutFor(S.SONG_CRC, 2048), S.timeoutFor(S.REGION_READ), S.timeoutFor(S.CAT_COMMIT)];
+    S.timeoutFor(S.SONG_CRC, 2048), S.timeoutFor(S.REGION_READ), S.timeoutFor(S.CAT_COMMIT), S.timeoutFor(S.JAM_COMMIT, 40)];
   assert.deepEqual(got.map((ms) => Math.round(ms)), want.map((s) => Math.round(s * 1000)));
 });
 
@@ -756,6 +757,48 @@ sys.stdout.write(json.dumps(s.pool_jams(lambda k, n: b[512 * k:512 * (k + n)])))
     assert.deepEqual(r.jams, want);
     assert.deepEqual(r.jams.map((j) => [j.id, j.name, j.flags, j.dur]), [[1, "jam 001", 0, 3000], [2, "jam 002", 9, 0]]);
   } finally { await end(h); }
+});
+
+test("l: send back (JAM_COMMIT, real C core): the jam at the free tail under the next id, listed; a torn jam refused, the pool unchanged", async () => {
+  const h = await session(path.join(TMP, "l-send.state"));
+  try {
+    await G.upload(S, h.link, G.packSong([stem(3000, 1)], { title: "a" }));
+    const pe = await J.createPool(S, h.link, 4096);
+    // as the device formats: header copy 0 (seq 1), no jams
+    const hd = new Uint8Array(512), e = new DataView(hd.buffer);
+    hd.set(new TextEncoder().encode("SP1LJPL1"));
+    e.setUint32(8, 1, true); e.setUint32(12, 66, true); e.setUint32(20, 1, true);
+    e.setUint32(508, G.crc32(hd.subarray(0, 508)), true);
+    await S.songWrite(h.link, pe.start, hd);
+    const jh = new Uint8Array(512), st = new Uint8Array(512).fill(7);
+    jh.set(new TextEncoder().encode("SP1LJAM1")); jh[8] = 1;
+    const ev = [{ t: 5, code: 1, v: 0 }, { t: 30, code: 0, v: 0 }, { t: 40, code: X.E_FABS, v: 512 }, { t: 600, code: X.E_END, v: 0 }];
+    const jam = X.packJam(jh, st, X.encodeLog(ev), { id: 9, flags: X.H_OVERDUB | X.H_EDITED, parent: 9 });
+    let r = await J.jams(S, h.link);
+    assert.deepEqual(await X.sendBack(S, h.link, r.pool, r.read, jam), { id: 1, name: "jam 001", start: 66 });
+    r = await J.jams(S, h.link);
+    assert.deepEqual(r.jams.map((j) => [j.id, j.start, j.len, j.flags, j.dur, j.name]), [[1, 66, 3, 8 | X.J_EDITED, 600, "jam 001"]]);
+    const back = await r.read(pe.start + 66, 3);
+    eqBytes(back, X.withId(jam, 1), "the jam");
+    assert.deepEqual(X.parseJam(back).events.map((x) => [x.t, x.code]), ev.map((x) => [x.t, x.code]));
+    // a torn log block: the device refuses (status 7), the header and index stay
+    const bad = jam.slice();
+    bad[2 * 512 + 20] ^= 1;
+    const before = await S.regionRead(h.link, pe.start, 2);
+    assert.equal(await status(X.sendBack(S, h.link, r.pool, r.read, bad)), 7);
+    eqBytes(await S.regionRead(h.link, pe.start, 2), before, "headers unchanged");
+    assert.equal((await J.jams(S, h.link)).jams.length, 1);
+    // the next one goes in after it
+    assert.deepEqual(await X.sendBack(S, h.link, r.pool, r.read, jam), { id: 2, name: "jam 002", start: 69 });
+    assert.deepEqual((await J.jams(S, h.link)).jams.map((j) => j.id), [1, 2]);
+  } finally { await end(h); }
+});
+
+test("l: wav24: a 24-bit stereo 48 kHz header, little-endian samples, clamped", () => {
+  const w = X.wav24(new Int32Array([1, -1, 8388607, -9000000])), d = new DataView(w.buffer);
+  assert.equal(w.length, 56);
+  assert.deepEqual([d.getUint16(22, true), d.getUint16(32, true), d.getUint16(34, true), d.getUint32(40, true)], [2, 6, 24, 12]);
+  assert.deepEqual([...w.subarray(44)], [1, 0, 0, 255, 255, 255, 255, 255, 127, 0, 0, 128]);
 });
 
 test("l: wavBytes: a 16-bit stereo 48 kHz header", () => {

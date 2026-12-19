@@ -203,6 +203,9 @@ try {
     assert.equal(await js(`document.getElementById("jam-add").disabled`), true);
     assert.equal(await js(`document.querySelectorAll("#jams > li").length`), 0);
     assert.match(await js(`document.getElementById("jam-status").textContent`), /connect the installer/);
+    // the jam editor opens from a jam's edit button only (tools/web/test/jam-edit.mjs drives its session)
+    assert.equal(await js(`document.getElementById("jam-edit").hidden`), true);
+    assert.equal(await js(`document.getElementById("je-grid").options.length`), 6);
   });
 
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {

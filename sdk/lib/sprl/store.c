@@ -63,6 +63,11 @@ static int scan(struct sprl_store_hdr h[2], int *newest)
 
 int sprl_store_init(const char *name)
 {
+	return sprl_store_init_win(name, NULL);
+}
+
+int sprl_store_init_win(const char *name, const struct sprl_emmc_window *extra)
+{
 	char field[32] = {0};
 	size_t n = strlen(name);
 	uint32_t cap, w;
@@ -81,7 +86,12 @@ int sprl_store_init(const char *name)
 	if (!w) {
 		return -ENODEV;
 	}
-	rc = sprl_emmc_set_write_window(w, SPRL_STORE_BLOCKS);
+	struct sprl_emmc_window ws[2] = {{w, SPRL_STORE_BLOCKS}};
+
+	if (extra) {
+		ws[1] = *extra;
+	}
+	rc = sprl_emmc_set_write_windows(ws, extra ? 2u : 1u);
 	if (rc) {
 		return rc;
 	}

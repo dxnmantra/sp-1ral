@@ -82,6 +82,14 @@ int sprl_emmc_write(uint32_t lba, const uint8_t *buf, uint32_t n)
 	if (!z_sprl_emmc_write_allowed(lba, n)) {
 		return -EPERM;
 	}
+	/* Write timing, an estimate from one unit's bench (the installer: ~12.7 ms a 32-block burst
+	 * on SPIM 32 MHz): 2 ms a request (command + the card's busy) + 330 us a block, the
+	 * CPU share as a read's.
+	 */
+	uint32_t t = 2000 + n * 330, cpu = 130 + n * 120;
+
+	posix_cpu_hold(cpu);
+	k_busy_wait(t - cpu);
 	return blocks_io(lba, (void *)buf, n, 1);
 }
 #endif /* CONFIG_SPRL_EMMC_WRITE */

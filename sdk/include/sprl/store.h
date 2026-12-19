@@ -75,6 +75,13 @@ static inline uint32_t sprl_store_window(uint32_t capacity, uint32_t owner)
  */
 int sprl_store_init(const char *name);
 
+/* As sprl_store_init, with one more write window the app writes itself (sp-1ll: its jam
+ * pool, inside the song data): both set at once, disjoint (-EINVAL otherwise). extra NULL =
+ * sprl_store_init.
+ */
+struct sprl_emmc_window;
+int sprl_store_init_win(const char *name, const struct sprl_emmc_window *extra);
+
 /* The newest valid record into buf: its length (0 = empty: blank, corrupt, another app's,
  * or longer than max), or -errno (read error).
  */

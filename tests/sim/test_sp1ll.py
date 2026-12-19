@@ -164,18 +164,21 @@ class Sp1llTest(unittest.TestCase):
         self.assertLess(s.now(), 5000)
 
     def test_fader_freeze(self):
-        """Fader 1 pulled down while Track 3 is held: no change until the release (+ settle)."""
+        """Fader 1 pulled down while Track 3 is held: no change under the key, nor at the
+        release (the read after it is where the fader was left); a move after it picks up."""
         script = [{"at": 0, "fader": 1, "v": 1.0}] + [
             {"at": 0, "fader": n, "v": 0.0} for n in (2, 3, 4)]
         script += [key(1000, "play", True), key(1100, "play", False),
                    key(2000, "track_3", True), {"at": 2100, "fader": 1, "v": 0.0},
-                   key(2600, "track_3", False)]
+                   key(2600, "track_3", False), {"at": 3000, "fader": 1, "v": 0.05},
+                   {"at": 3050, "fader": 1, "v": 0.0}]
         script += self.stop_and_exit(3500)
         s, d = self.sim(script)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         a = wav(d)
         self.assertGreater(rms(a, 2200 * 48, 2550 * 48), 300)  # still at 1.0
-        self.assertEqual(rms(a, 2800 * 48, 3400 * 48), 0.0)  # read after the release
+        self.assertGreater(rms(a, 2700 * 48, 2950 * 48), 300)  # holds after the release
+        self.assertEqual(rms(a, 3300 * 48, 3450 * 48), 0.0)  # moved: picked up
 
     def test_poweroff_stopped(self):
         """Function alone 4 s while stopped powers off; held while playing it does not."""

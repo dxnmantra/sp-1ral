@@ -225,6 +225,15 @@ static void fader(int n, int v)
 	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_FADER, .a = (uint8_t)n, .v = (uint16_t)v});
 }
 
+/* No fader moved under the keys just released (the rail freeze): the scan sends no read
+ * after it, and its window lapses (here at once: the next read is a move).
+ */
+static void no_thaw(void)
+{
+	step();
+	E.thawn = 0;
+}
+
 static void faders(int a, int b, int c, int d)
 {
 	fader(0, a);
@@ -374,6 +383,7 @@ static void test_glide(void)
 	key(ENG_PLAY, false);
 	key(ENG_FN, false);
 	run(1);
+	E.thawn = 0;
 	CHECK(!E.playing);
 	fader(2, 100);
 	uint64_t t0 = E.T;
@@ -1881,6 +1891,50 @@ static void test_fx_pickup(void)
 	printf("  fx: macro pickup waits for a 20 / 1023 move, fader noise wakes nothing\n");
 }
 
+/* Back on the home layer a slot's volume holds until its fader moves there: a fader moved
+ * under a Track page (the rail freeze: its first read after the release is where it was left)
+ * or under Function (then a touch's noise as it lets go) never jumps the volume.
+ */
+static void test_layer_pickup(void)
+{
+	setup(0, 65536);
+	play_from_start();
+	faders(500, 500, 500, 500);
+	run(50);
+	faders(600, 600, 600, 600); /* picked up: the volumes follow */
+	run(100);
+	key(ENG_T1, true); /* Track 1's page: the faders read nothing */
+	run(20);
+	key(ENG_T1, false);
+	step();
+	fader(0, 900); /* the first read after the freeze: moved under the page */
+	run(100);
+	CHECK(E.slot[0].wait && E.slot[0].vol.v == 600.0f / 1023.0f);
+	fader(0, 930); /* a move on the home layer: picks up */
+	run(100);
+	CHECK(!E.slot[0].wait && E.slot[0].vol.v > 0.9f);
+	key(ENG_FN, true); /* Function: fader 2 is its macro */
+	step();
+	fader(1, 200);
+	run(20);
+	key(ENG_FN, false);
+	step();
+	fader(1, 205); /* the touch lets go: noise, not a move */
+	run(100);
+	CHECK(E.slot[1].wait && E.slot[1].vol.v == 600.0f / 1023.0f);
+	fader(1, 240);
+	run(100);
+	CHECK(!E.slot[1].wait && E.slot[1].vol.v < 0.25f);
+	key(ENG_FN, true); /* and back: the macros hold too */
+	step();
+	fader(0, 925);
+	run(20);
+	CHECK(E.slot[0].mwait);
+	key(ENG_FN, false);
+	run(20);
+	printf("  layer pickup: a fader moved under a page or Function holds its volume until moved\n");
+}
+
 /* The CPU guard over a macro: what it fades stays out while the macro is held up (the beat
  * repeat's voice rejoins its timeline), and comes back once the macro has been to the bottom.
  */
@@ -2868,7 +2922,7 @@ static void test_grain_texture(void)
  * only when the DSP, the chain engine or the cost table changes on purpose (then update it
  * here and say why in the commit).
  */
-#define CHAIN_HASH 0x85e20aa7u
+#define CHAIN_HASH 0x89bef929u
 
 static uint32_t script_chain(void)
 {
@@ -2953,6 +3007,7 @@ static void setup_chords(uint8_t src, uint8_t hold, uint32_t seed)
 static void chord_start(void)
 {
 	play_from_start();
+	no_thaw();
 	faders(0, 0, 0, 0);
 	run(10);
 }
@@ -3524,7 +3579,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0xeb8733a4u
+#define CHORD_HASH 0xaeac49e4u
 
 static uint32_t script_chords(void)
 {
@@ -4741,8 +4796,9 @@ static void test_lofi(void)
 		make_song(0, 120, 0);
 		setup(0, 65536);
 		play_from_start();
+		no_thaw();
 		faders(0, 0, 1023, 0);
-		run(100);
+		run(99);
 		for (int b = 0; b < 500; b++) {
 			step();
 			for (int i = 0; i < ENG_BLOCK; i++) {
@@ -5399,6 +5455,7 @@ int main(int argc, char **argv)
 	test_fx_brep();
 	test_fx_guard();
 	test_fx_pickup();
+	test_layer_pickup();
 	test_fx_sweeps();
 	test_determinism_fx();
 	test_chain_record();

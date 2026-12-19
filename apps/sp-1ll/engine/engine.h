@@ -567,7 +567,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  1u
+#define ENG_PLAY_VER  2u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END };
 /* jam.mode: who owns what. The app's eMMC thread drains the ring in REC / RECEND (then commits
@@ -770,6 +770,7 @@ struct eng {
 	uint32_t vrep_at;
 	uint32_t fn_at, stop_at, touched_at;
 	bool fn_touched, off_armed;
+	uint8_t thawn;          /* faders whose first read since the rail freeze is still due */
 	uint32_t play_at;
 	uint32_t thaw_at;       /* block + 1 the rail freeze ended */
 	struct eng_pend pend[ENG_PEND];

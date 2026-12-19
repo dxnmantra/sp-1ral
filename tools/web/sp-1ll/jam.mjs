@@ -9,7 +9,7 @@ export const J_AUDIO = 2, J_OVERDUB = 8; // index entry flags: bit 0 recovered, 
 
 export const POOL_DATA = 66, POOL_JAMS = 256, POOL_DEFAULT = 1048576; // 512 MiB: ~2.5 h of master record, days of logs
 /** The engine's playback version (engine.h ENG_PLAY_VER): a jam with another may sound different. */
-export const PLAY_VER = 1;
+export const PLAY_VER = 2;
 const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
 const text = (b) => new TextDecoder().decode(b.subarray(0, Math.max(0, b.indexOf(0) < 0 ? b.length : b.indexOf(0))));
 const newer = (a, b) => ((a - b) >>> 0) !== 0 && ((a - b) >>> 0) < 0x80000000;

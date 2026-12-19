@@ -59,8 +59,7 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 #define VREP_EVERY     ENG_MS(120)
 #define CUE_SHOW       ENG_MS(1500)
 #define GLIDE_FLAT     4800          /* 100 ms, frames */
-#define FREEZE_GLIDE   960           /* 20 ms after a rail freeze, frames */
-#define THAW_BLOCKS    ENG_MS(60)    /* fader catch-up after a rail freeze */
+#define THAW_BLOCKS    ENG_MS(60)    /* fader reads that are refs after a rail freeze */
 #define HINT_AT        8             /* jump prefetch ranks like a block 8 ahead */
 #define HDR_SLACK      (12 * ENG_FPB) /* a header read waits until every ring is this full */
 /* Reads go in runs: a request costs as much CPU as a block (~130 + 120 us, SPIM), and a full
@@ -3132,20 +3131,29 @@ static void on_key(struct eng *e, int k, bool dn)
 		update_mutes(e);
 	}
 	if (frozen && !(e->keys & FREEZE_KEYS)) {
-		e->thaw_at = e->blk + 1; /* faders read again: the first catch-up glides 20 ms */
+		e->thaw_at = e->blk + 1; /* faders read again: each one's first read is its new ref */
+		e->thawn = 0xF;
 	}
 }
 
 /* An absolute fader value: after a layer switch it holds until the fader moves thr or more
- * from ref (the deadband; a macro's pickup), then glides to it, landing on the grid point; then follows (over len).
+ * from ref (the pickup), then glides to it, landing on the grid point; then follows (over len).
+ * thaw: the fader's first read after a rail freeze, where it was left under the keys. It
+ * becomes the ref, not a move: the value holds until the fader moves from there.
  */
 static void follow(struct eng *e, struct eng_ramp *r, bool *wait, bool *glide, uint64_t *end,
-		   uint16_t ref, uint16_t val, uint32_t len, int thr)
+		   uint16_t *ref, uint16_t val, uint32_t len, int thr, bool thaw)
 {
 	float x = (float)val / 1023.0f;
 
+	if (thaw) {
+		*ref = val;
+		*wait = true;
+		*glide = false;
+		return;
+	}
 	if (*wait) {
-		int d = (int)val - (int)ref;
+		int d = (int)val - (int)*ref;
 
 		if (d < thr && d > -thr) {
 			return;
@@ -3167,7 +3175,12 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 	struct eng_slot *s = &e->slot[n];
 	float x = (float)val / 1023.0f;
 	uint16_t prev = e->fpos[n];
+	/* the pickup is well above the scan's noise: a still fader (a touch letting go) wakes
+	 * neither a macro nor, back home, a volume */
+	int pickup = e->cfg.mac_pickup > DEADBAND ? e->cfg.mac_pickup : DEADBAND;
+	bool thaw = (e->thawn >> n & 1) && e->blk + 1 - e->thaw_at <= THAW_BLOCKS;
 
+	e->thawn &= (uint8_t)~(1u << n);
 	e->fpos[n] = val;
 	if (prev == 0xFFFFu) { /* the first reading sets the volume, no glide */
 		s->vol.v = s->vol.tgt = x;
@@ -3175,7 +3188,9 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 		s->fref = s->ftouch = val;
 		return;
 	}
-	if (val >= s->ftouch + DEADBAND || val + DEADBAND <= s->ftouch) {
+	if (thaw) {
+		s->ftouch = val; /* not a touch */
+	} else if (val >= s->ftouch + DEADBAND || val + DEADBAND <= s->ftouch) {
 		s->ftouch = val; /* a move, not drift: counts as a touch */
 		if (e->ctx == C_HOME) {
 			chord_pick(e, n, ENG_SRC_TOUCH);
@@ -3190,26 +3205,21 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 	}
 	if (e->ctx == C_FN && e->draw.on) { /* point n of the selected lane, absolute */
 		follow(e, &e->draw.p[n], &e->draw.pw[n], &e->draw.pg[n], &e->draw.pend[n],
-		       e->draw.pref[n], val, ENG_BLOCK, DEADBAND);
+		       &e->draw.pref[n], val, ENG_BLOCK, DEADBAND, thaw);
 		return;
 	}
 	if (e->ctx == C_FN && chord_fader(e, n, val)) {
 		return; /* armed: fader 3 bend, fader 4 color */
 	}
 	if (e->ctx == C_FN) { /* the slot's flavor macro, absolute */
-		/* the pickup is well above the scan's noise: a still fader never wakes a macro */
-		follow(e, &s->mac, &s->mwait, &s->mglide, &s->mglide_end, s->mref, val, ENG_BLOCK,
-		       e->cfg.mac_pickup > DEADBAND ? e->cfg.mac_pickup : DEADBAND);
+		follow(e, &s->mac, &s->mwait, &s->mglide, &s->mglide_end, &s->mref, val, ENG_BLOCK, pickup, thaw);
 		return;
 	}
 	if (e->ctx == C_MIX) {
 		mix_fader(e, n, prev, val);
 		return;
 	}
-	bool thaw = e->thaw_at && e->blk + 1 - e->thaw_at <= THAW_BLOCKS;
-
-	follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, s->fref, val,
-	       thaw ? FREEZE_GLIDE : ENG_BLOCK, DEADBAND);
+	follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, &s->fref, val, ENG_BLOCK, pickup, thaw);
 }
 
 static void apply(struct eng *e, const struct eng_ev *ev)
@@ -3707,7 +3717,7 @@ static bool chord_fader(struct eng *e, int n, uint16_t val)
 		return false;
 	}
 	if (n == 2) {
-		follow(e, &c->bend, &c->bwait, &c->bglide, &c->bend_end, c->bref, val, ENG_BLOCK, DEADBAND);
+		follow(e, &c->bend, &c->bwait, &c->bglide, &c->bend_end, &c->bref, val, ENG_BLOCK, DEADBAND, false);
 		return true;
 	}
 	if (c->cwait) {
@@ -7209,6 +7219,7 @@ static void jam_start(struct eng *e)
 	uint32_t s = e->blk * 0x9E3779B9u ^ (uint32_t)e->M ^ e->cfg.seed;
 
 	J->seed = s ? s : 1u;
+	e->thawn = 0; /* a start state holds no rail freeze (the recall zeroes it): reads are moves */
 	jam_capture(e, J->blk);
 	jam_reseed(e, J->seed);
 	J->blk0 = e->blk;

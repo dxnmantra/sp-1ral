@@ -234,9 +234,9 @@ test("g: the studio's song == vectors/song.bin (the engine decodes it in test_en
   assert.deepEqual([...nt.tracks[0]], [0x32, 0x32, 15, 15]);
   assert.equal(G.parseChainRecord(h.chains[2]), null);
 });
-const CHAIN_VECTOR = "0d56125405c810540102030405060708090b0c0d0e0f1011121315161718191a1b1c1d1f20212223242526270500efbe";
+const CHAIN_VECTOR = "0d56125405c810540102030405060708090b0c0d0e0f1011121315161718191a1b1c1d1f20212223242526270598efbe";
 const CHAIN_PRESET = { nodes: [["color", true, 0], ["filter", false, 1], ["space", true, 4], ["auto-wah", false, 5]].map(([type, on, grid], i) =>
-  ({ type, on, params: Array.from({ length: 9 }, (_, j) => 10 * i + j + 1), grid })), split: 1, crossover: "lr4", freq: 86, blend: 200, capture: 5, tag: 0xBEEF };
+  ({ type, on, params: Array.from({ length: 9 }, (_, j) => 10 * i + j + 1), grid })), split: 1, crossover: "lr4", freq: 86, blend: 200, capture: 5, texture: 0x98, tag: 0xBEEF };
 test("g: chain record == the shared vector (test_engine.c, test_sprl_song.py); parse round trip", () => {
   assert.equal(Buffer.from(G.chainRecord(CHAIN_PRESET)).toString("hex"), CHAIN_VECTOR);
   assert.deepEqual(G.parseChainRecord(Buffer.from(CHAIN_VECTOR, "hex")), CHAIN_PRESET);
@@ -245,7 +245,7 @@ test("g: chain record == the shared vector (test_engine.c, test_sprl_song.py); p
 const rnd = (seed) => () => (seed = (seed * 1103515245 + 12345) >>> 0) >>> 8;
 function randomChain(r) {
   return { nodes: [0, 1, 2, 3].map(() => ({ type: G.NODE_TYPES[r() % 7], on: !!(r() & 1), grid: r() % 6, params: Array.from({ length: 9 }, () => r() & 255) })),
-    split: r() % 5, crossover: G.CROSSOVERS[r() % 3], freq: r() & 255, blend: r() & 255, capture: r() % 6, tag: r() & 0xFFFF };
+    split: r() % 5, crossover: G.CROSSOVERS[r() % 3], freq: r() & 255, blend: r() & 255, capture: r() % 6, texture: r() & 255, tag: r() & 0xFFFF };
 }
 test("g: 300 random chain records: the engine's C parse + pack gives the same bytes and fields", () => {
   const r = rnd(7), recs = Array.from({ length: 300 }, () => G.chainRecord(randomChain(r)));
@@ -320,6 +320,26 @@ test("h: preset save -> export -> import -> apply is byte-identical; tag = crc16
   assert.throws(() => C.importJson('{"format":2,"presets":[]}'), /format 1/);
   assert.throws(() => C.importJson(JSON.stringify({ format: 1, presets: [{ name: "a", chain: { ...saved[0].chain, blend: 256 } }] })), /0\.\.255/);
   assert.throws(() => C.preset(" ", recs[0]), /name/);
+});
+test("h: granular texture: fields in byte 45, built-in presets valid and importable, old files read as 0", () => {
+  let t = 0;
+  for (const [, sh] of C.TEXTURE) t = C.texSet(t, sh, (sh >> 1) ^ 1);
+  assert.equal(t, 0b10_11_00_01);
+  assert.deepEqual(C.TEXTURE.map(([, sh]) => C.texField(t, sh)), [1, 0, 3, 2]);
+  assert.equal(C.apply({ name: "t", chain: { ...C.defaultChain(), texture: t } })[45], t);
+  assert.deepEqual(C.BUILTIN.map((p) => p.name), ["grain cloud", "drone wall", "percussive grains", "grain stretch"]);
+  const back = C.importJson(C.exportJson(C.BUILTIN));
+  C.BUILTIN.forEach((p, i) => {
+    const r = C.apply(p), c = C.fromRecord(r);
+    eqBytes(C.apply(back[i]), r, p.name);
+    assert.equal(c.nodes[0].type, "granular");
+    assert.ok(c.nodes[0].on && r[45] === p.chain.texture && r[45] !== 0, p.name);
+    assert.ok(C.cost(r).cycles <= C.cost(r).room4, p.name);
+  });
+  const old = JSON.parse(C.exportJson([C.BUILTIN[0]]));
+  delete old.presets[0].chain.texture;
+  assert.equal(C.importJson(JSON.stringify(old))[0].chain.texture, 0);
+  assert.throws(() => C.importJson(JSON.stringify({ format: 1, presets: [{ name: "a", chain: { ...C.BUILTIN[0].chain, texture: 256 } }] })), /0\.\.255/);
 });
 test("h: cost line, summary, single-instance warnings", () => {
   const def = C.apply({ name: "d", chain: C.defaultChain() });

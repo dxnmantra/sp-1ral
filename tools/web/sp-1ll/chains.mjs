@@ -29,10 +29,19 @@ export const FILTER_MODES = ["lp/hp", "scoop", "mids"]; // filter page 2 f1 = 0,
 export const GRIDS = ["1/32", "1/16", "1/8", "1/4", "1 beat", "1 bar"];
 export const CAPTURES = ["own input", "slot 1", "slot 2", "slot 3", "slot 4", "master"];
 export const hasChance = (type) => type === "granular" || type === "space";
+/** Granular texture (record byte 45): 4 fields of 2 bits, [name, shift, the 4 steps]. */
+export const TEXTURE = [
+  ["grain timing", 0, ["regular", "±25 %", "±50 %", "±100 %"]],
+  ["grain spread", 2, ["center", "a little", "half", "full"]],
+  ["grain pitch", 4, ["even", "±0.3 st", "±3 st", "octaves"]],
+  ["reversed grains", 6, ["none", "1 in 4", "1 in 2", "all"]],
+];
+export const texField = (t, shift) => (t >> shift) & 3;
+export const texSet = (t, shift, v) => (t & ~(3 << shift)) | (v & 3) << shift;
 
 export const node = (type = "empty", on = false) => ({ type, on, params: DEFAULTS[type].slice(), grid: 1 });
 /** The chain a stem plays without a record: filter > color > granular > space, all off. */
-export const defaultChain = () => ({ nodes: ["filter", "color", "granular", "space"].map((t) => node(t)), split: 4, crossover: "off", freq: 0, blend: 255, capture: 0, tag: 0 });
+export const defaultChain = () => ({ nodes: ["filter", "color", "granular", "space"].map((t) => node(t)), split: 4, crossover: "off", freq: 0, blend: 255, capture: 0, texture: 0, tag: 0 });
 /** A record (48 B, or all zero) as an editable chain. */
 export const fromRecord = (r) => parseChainRecord(r) || defaultChain();
 export const isDefault = (r) => !(r[0] & 1);
@@ -123,6 +132,21 @@ export function importJson(text) {
       return { type: n.type, on: !!n.on, params: n.params.map((x) => u8(x, where)), grid: n.grid };
     });
     if (!(c.split >= 0 && c.split <= 4) || !["off", "lr2", "lr4"].includes(c.crossover) || !(c.capture >= 0 && c.capture <= 5)) throw new Error(`${where}: split, crossover or capture`);
-    return { name: p.name.trim(), chain: { nodes, split: c.split, crossover: c.crossover, freq: u8(c.freq, where), blend: u8(c.blend, where), capture: c.capture } };
+    return { name: p.name.trim(), chain: { nodes, split: c.split, crossover: c.crossover, freq: u8(c.freq, where), blend: u8(c.blend, where), capture: c.capture,
+      texture: c.texture === undefined ? 0 : u8(c.texture, where) } }; // files from before the texture: 0
   });
 }
+
+// ---- built-in presets: the granular lessons (Higgins, Underdog), always listed, never stored --------
+const gran = (p, texture, space = false) => ({ nodes: [{ type: "granular", on: true, params: p, grid: 1 },
+  space ? { type: "space", on: true, params: DEFAULTS.space.slice(), grid: 1 } : node(), node(), node()],
+  split: 4, crossover: "off", freq: 0, blend: 255, capture: 0, texture });
+const tex = (timing, spread, pitch, rev) => timing | spread << 2 | pitch << 4 | rev << 6;
+// params: speed (128 = 0, 64 a unit), pitch (64 = -12 st), size (5 ms x 2^(4k/255)), spray (48 ms x k/255), warp (0 percussive,
+// 128 hann), stretch (170 = 1), recapture / freeze chance, density (0 = 1 .. 255 = 4 grains)
+export const BUILTIN = [
+  { name: "grain cloud", chain: gran([144, 64, 191, 106, 128, 170, 0, 0, 255], tex(2, 2, 1, 0), true) },
+  { name: "drone wall", chain: gran([128, 64, 64, 53, 128, 170, 0, 0, 255], tex(3, 2, 0, 1), true) },
+  { name: "percussive grains", chain: gran([192, 128, 243, 0, 0, 170, 0, 0, 0], tex(2, 2, 0, 0)) },
+  { name: "grain stretch", chain: gran([141, 128, 229, 27, 128, 170, 0, 0, 255], tex(1, 0, 0, 0)) },
+];

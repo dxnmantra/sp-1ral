@@ -385,7 +385,7 @@ function showChains() {
   const ul = $("chains"), mix = $("mix").checked;
   ul.replaceChildren(...st.stems.map((s, i) => {
     const li = Object.assign(document.createElement("li"), { className: "stack" }), row = Object.assign(document.createElement("div"), { className: "row" });
-    const tag = !C.isDefault(s.chain) && (s.chain[46] | s.chain[47] << 8), p = tag && st.presets.find((x) => C.crc16(x.name) === tag);
+    const tag = !C.isDefault(s.chain) && (s.chain[46] | s.chain[47] << 8), p = tag && allPresets().find((x) => C.crc16(x.name) === tag);
     const b = Object.assign(document.createElement("button"), { type: "button", textContent: C.summary(s.chain) + (p ? ` (${p.name})` : ""), ariaExpanded: String(st.edit === i) });
     b.onclick = () => { st.edit = st.edit === i ? -1 : i; showChains(); };
     row.append(Object.assign(document.createElement("span"), { textContent: mix ? "mix" : G.ROLES[s.role] }), b,
@@ -424,7 +424,10 @@ function chainEditor(s) {
   box.append(field("split", num(c.split, 4, (v) => { c.split = v; redo(); }), "0 = before node 1 .. 4 = after node 4 (no split)"),
     field("crossover", xo), field("crossover freq", num(c.freq, 255, (v) => { c.freq = v; redo(); }), "40 hz .. 2 khz, log"),
     field("blend", num(c.blend, 255, (v) => { c.blend = v; redo(); }), "0 clean .. 255 dirty"));
-  if (c.nodes.some((n) => n.type === "granular")) box.append(field("capture source", sel(C.CAPTURES.map((t, m) => [m, t]), c.capture, (v) => { c.capture = v; redo(); })));
+  if (c.nodes.some((n) => n.type === "granular")) {
+    box.append(field("capture source", sel(C.CAPTURES.map((t, m) => [m, t]), c.capture, (v) => { c.capture = v; redo(); })));
+    for (const [name, sh, steps] of C.TEXTURE) box.append(field(name, sel(steps.map((t, m) => [m, t]), C.texField(c.texture, sh), (v) => { c.texture = C.texSet(c.texture, sh, v); redo(); })));
+  }
   const row = Object.assign(document.createElement("div"), { className: "row" });
   const name = Object.assign(document.createElement("input"), { type: "text", maxLength: 40, placeholder: "preset name", ariaLabel: "preset name" });
   const btn = (t, fn) => Object.assign(document.createElement("button"), { type: "button", textContent: t, onclick: fn });
@@ -432,9 +435,9 @@ function chainEditor(s) {
     const p = await savePreset(name.value, s.chain);
     if (p) { s.chain = C.apply(p); showChains(); }
   }));
-  const pick = sel([["", "preset…"], ...st.presets.map((p) => [p.name, p.name])], "", () => {});
+  const pick = sel([["", "preset…"], ...allPresets().map((p) => [p.name, p.name])], "", () => {});
   pick.ariaLabel = "preset to apply";
-  const applyTo = (all) => { const p = st.presets.find((x) => x.name === pick.value); if (!p) return; for (const x of all ? st.stems : [s]) x.chain = C.apply(p); showChains(); };
+  const applyTo = (all) => { const p = allPresets().find((x) => x.name === pick.value); if (!p) return; for (const x of all ? st.stems : [s]) x.chain = C.apply(p); showChains(); };
   const row2 = Object.assign(document.createElement("div"), { className: "row" });
   row2.append(pick, btn("apply to this stem", () => applyTo(false)), btn("apply to all stems", () => applyTo(true)));
   box.append(row, row2);
@@ -442,6 +445,8 @@ function chainEditor(s) {
 }
 
 // ---- presets (IndexedDB "chains", json export / import) --------------------------------------------------
+/** The built-in presets, then the user's (a user preset of the same name wins). */
+const allPresets = () => [...C.BUILTIN.filter((b) => !st.presets.some((p) => p.name === b.name)), ...st.presets];
 async function loadPresets() {
   try { st.presets = ((await idb("chains")) || []).sort((a, b) => a.name.localeCompare(b.name)); } catch { st.presets = []; }
   showPresets();

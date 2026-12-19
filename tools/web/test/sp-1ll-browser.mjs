@@ -163,6 +163,15 @@ try {
     await until(`/saved "dark"/.test(document.getElementById("preset-status").textContent)`, "preset saved");
     assert.equal(await js(`document.querySelector("#presets li span").textContent`), "dark");
     assert.match(await js(`document.querySelector("#chains button").textContent`), /\(dark\)$/); // tagged: it is the preset's record
+    // a built-in granular preset: its texture shows in the 4 per-grain selects, and they edit it
+    await js(`(() => { const p = document.querySelector("#chains select[aria-label='preset to apply']"); p.value = "drone wall"; p.dispatchEvent(new Event("change"));
+      [...document.querySelectorAll("#chains button")].find((b) => b.textContent === "apply to this stem").click(); })()`);
+    assert.equal(await js(`document.querySelector("#chains button").textContent`), "granular > space (drone wall)");
+    const tex = `(n) => document.getElementById([...document.querySelectorAll("#chains label")].find((l) => l.textContent === n).htmlFor)`;
+    assert.deepEqual(await js(`["grain timing", "grain spread", "grain pitch", "reversed grains"].map((n) => (${tex})(n).value)`), ["3", "2", "0", "1"]);
+    await js(`(() => { const s = (${tex})("reversed grains"); s.value = "3"; s.dispatchEvent(new Event("change")); })()`);
+    assert.equal(await js(`(${tex})("reversed grains").value`), "3");
+    assert.equal(await js(`document.querySelector("#chains button").textContent`), "granular > space"); // edited: no longer the preset's record
     await js(`document.getElementById("match").click()`); // tempo match back on
     await js(`(() => { const i = document.getElementById("project"); i.value = "126"; i.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`document.getElementById("stretch-row").hidden`), false);

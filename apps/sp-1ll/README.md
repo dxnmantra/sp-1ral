@@ -56,6 +56,8 @@ and changes without a rebuild. sp-1ll reads it once at boot.
   starts from (900 blk/s: single-block reads on SPIM 32 MHz under a 60 % audio load, measured).
 - **emmc cpu**: the reads' CPU, per request and per block (130 + 120 us, measured on SPIM).
 - **timing, leds**: the snap late window, the shortest fader glide, the LED map.
+- **macros**: `mac_pickup`, how far a fader must move (of 1023, default 20, well above the
+  scan's noise) before its flavor macro wakes under Function.
 
 Edit it on the studio's sp-1ll page ("device tuning": read, edit within the ranges, write,
 reset to defaults, JSON export / import) or with `tools/sprl_tune.py`, both through the
@@ -120,7 +122,8 @@ song from the list starts on its cue bar, lined up with the master bar.
 
 **Flavor macros** (Function + a fader). Each slot's fader drives one macro, 0 to 1: the
 bottom 2 % is the dry slot, bit for bit; leaving it engages what the macro touches (20 ms
-fade), returning to it lets go. The song can store a macro per stem; without one, the stem's
+fade), returning to it lets go. Pressing Function never moves a macro: each one waits until
+its fader moves at least `mac_pickup` (20 of 1023) from where Function found it. The song can store a macro per stem; without one, the stem's
 role picks a default:
 
 | role | the macro, bottom to top | after Function |

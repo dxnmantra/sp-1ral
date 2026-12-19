@@ -181,6 +181,7 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 	c->rd_req_us = t->v[SP1LL_T_RD_REQ_US];
 	c->rd_blk_us = t->v[SP1LL_T_RD_BLK_US];
 	c->grain_mono = t->v[SP1LL_T_GRAIN_MONO] != 0;
+	c->mac_pickup = t->v[SP1LL_T_MAC_PICKUP];
 }
 
 void sp1ll_ladder_track(struct sp1ll_ladder *l, const struct sp1ll_tune *t)

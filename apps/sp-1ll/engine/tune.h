@@ -130,7 +130,8 @@
 	X(CY_HARM, "cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies")        \
 	X(CY_SARP, "cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio")                     \
 	X(RD_REQ_US, "rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request")                    \
-	X(RD_BLK_US, "rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block")
+	X(RD_BLK_US, "rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block")            \
+	X(MAC_PICKUP, "mac_pickup", 20, 2, 200, "of 1023: a Function macro waits for this move")
 
 #define SP1LL_TUNE_ID(id, name, def, lo, hi, units) SP1LL_T_##id,
 enum sp1ll_tune_id { SP1LL_TUNE_FIELDS(SP1LL_TUNE_ID) SP1LL_TUNE_N };

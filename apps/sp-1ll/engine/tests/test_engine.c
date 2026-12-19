@@ -1821,6 +1821,31 @@ static void test_fx_brep(void)
 	printf("  fx: beat repeat on the grid, decays, releases, stutter rejoins\n");
 }
 
+/* Function: a macro waits for a real move (mac_pickup, 20 of 1023), not the faders' noise. */
+static void test_fx_pickup(void)
+{
+	setup(0, 65536);
+	play_from_start();
+	faders(700, 700, 700, 700);
+	run(50);
+	key(ENG_FN, true);
+	step();
+	for (int i = 0; i < 40; i++) {
+		fader(i & 3, 700 + (i * 7 % 39) - 19); /* within 19 of where Function found them */
+		run(2);
+	}
+	run(50);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.slot[n].mwait && E.slot[n].mac.v == 0.0f && !E.slot[n].mout);
+	}
+	fader(1, 720);
+	run(100);
+	CHECK(!E.slot[1].mwait && E.slot[1].mac.v > 0.6f && E.slot[1].mout && E.slot[0].mwait);
+	key(ENG_FN, false);
+	run(20);
+	printf("  fx: macro pickup waits for a 20 / 1023 move, fader noise wakes nothing\n");
+}
+
 /* The CPU guard over a macro: what it fades stays out while the macro is held up (the beat
  * repeat's voice rejoins its timeline), and comes back once the macro has been to the bottom.
  */
@@ -4018,6 +4043,7 @@ int main(int argc, char **argv)
 	test_fx_tape();
 	test_fx_brep();
 	test_fx_guard();
+	test_fx_pickup();
 	test_fx_sweeps();
 	test_determinism_fx();
 	test_chain_record();

@@ -2440,18 +2440,18 @@ static void on_key(struct eng *e, int k, bool dn)
 	}
 }
 
-/* An absolute fader value: after a layer switch it holds until the fader moves past the
- * deadband from ref, then glides to it, landing on the grid point; then follows (over len).
+/* An absolute fader value: after a layer switch it holds until the fader moves thr or more
+ * from ref (the deadband; a macro's pickup), then glides to it, landing on the grid point; then follows (over len).
  */
 static void follow(struct eng *e, struct eng_ramp *r, bool *wait, bool *glide, uint64_t *end,
-		   uint16_t ref, uint16_t val, uint32_t len)
+		   uint16_t ref, uint16_t val, uint32_t len, int thr)
 {
 	float x = (float)val / 1023.0f;
 
 	if (*wait) {
 		int d = (int)val - (int)ref;
 
-		if (d < DEADBAND && d > -DEADBAND) {
+		if (d < thr && d > -thr) {
 			return;
 		}
 		*wait = false;
@@ -2494,14 +2494,16 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 	}
 	if (e->ctx == C_FN && e->draw.on) { /* point n of the selected lane, absolute */
 		follow(e, &e->draw.p[n], &e->draw.pw[n], &e->draw.pg[n], &e->draw.pend[n],
-		       e->draw.pref[n], val, ENG_BLOCK);
+		       e->draw.pref[n], val, ENG_BLOCK, DEADBAND);
 		return;
 	}
 	if (e->ctx == C_FN && chord_fader(e, n, val)) {
 		return; /* armed: fader 3 bend, fader 4 color */
 	}
 	if (e->ctx == C_FN) { /* the slot's flavor macro, absolute */
-		follow(e, &s->mac, &s->mwait, &s->mglide, &s->mglide_end, s->mref, val, ENG_BLOCK);
+		/* the pickup is well above the scan's noise: a still fader never wakes a macro */
+		follow(e, &s->mac, &s->mwait, &s->mglide, &s->mglide_end, s->mref, val, ENG_BLOCK,
+		       e->cfg.mac_pickup > DEADBAND ? e->cfg.mac_pickup : DEADBAND);
 		return;
 	}
 	if (e->ctx == C_MIX) {
@@ -2511,7 +2513,7 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 	bool thaw = e->thaw_at && e->blk + 1 - e->thaw_at <= THAW_BLOCKS;
 
 	follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, s->fref, val,
-	       thaw ? FREEZE_GLIDE : ENG_BLOCK);
+	       thaw ? FREEZE_GLIDE : ENG_BLOCK, DEADBAND);
 }
 
 static void apply(struct eng *e, const struct eng_ev *ev)
@@ -3009,7 +3011,7 @@ static bool chord_fader(struct eng *e, int n, uint16_t val)
 		return false;
 	}
 	if (n == 2) {
-		follow(e, &c->bend, &c->bwait, &c->bglide, &c->bend_end, c->bref, val, ENG_BLOCK);
+		follow(e, &c->bend, &c->bwait, &c->bglide, &c->bend_end, c->bref, val, ENG_BLOCK, DEADBAND);
 		return true;
 	}
 	if (c->cwait) {
@@ -5916,7 +5918,7 @@ void eng_cfg_default(struct eng_cfg *c)
 {
 	*c = (struct eng_cfg){.pair_blocks = ENG_MS(50), .snap_on = true, .snap_grid = ENG_G16,
 			      .late_ms = 30, .pickup_hint = true, .speed_q16 = 65536u,
-			      .capacity = 900, .seed = 0x2545F491u, .glide_ms = 30,
+			      .capacity = 900, .seed = 0x2545F491u, .glide_ms = 30, .mac_pickup = 20,
 			      .budget_pct = 85, .rd_req_us = 130, .rd_blk_us = 120};
 	memcpy(c->cost, eng_cycles, sizeof(c->cost));
 }

@@ -116,6 +116,7 @@ FIELDS = (
     ("cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"),
     ("rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request"),
     ("rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block"),
+    ("mac_pickup", 20, 2, 200, "of 1023: a Function macro waits for this move"),
 )
 N = len(FIELDS)
 I = {f[0]: i for i, f in enumerate(FIELDS)}

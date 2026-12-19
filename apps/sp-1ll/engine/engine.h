@@ -219,7 +219,8 @@ struct eng_cfg {
 	uint32_t speed_q16;   /* bench only: every slot's speed, 65536 = 1.0 (0.5..2.0) */
 	uint32_t capacity;    /* read rate (blocks/s) until the port measures one */
 	uint32_t seed;        /* the chance rolls' RNGs (one per action) start from it */
-	uint16_t glide_ms;    /* shortest layer-switch glide (30) */	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
+	uint16_t glide_ms;    /* shortest layer-switch glide (30) */
+	uint16_t mac_pickup;  /* Function: a macro waits for a fader move this big, of 1023 (20) */	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
 	uint16_t cost[ENG_CY_N]; /* cycles per frame (eng_cycles) */
 	uint16_t rd_req_us;   /* eMMC read CPU, us per request (130) ... */
 	uint16_t rd_blk_us;   /* ... + us per 512 B block (120): SPIM, measured */

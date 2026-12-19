@@ -212,7 +212,7 @@ def build(case, prefix):
         s.run(0.2)
         s.L.append("adc SetMv 0 0")
         s.run(1.0)
-        s.L.append("i2s Stalled true")
+        s.L += ["logLevel 2 i2s", "i2s Stalled true"]
         s.run(2.0)
         s.L.append("gpio0 OnGPIO 27 false")  # Function, then Play: stop after 1 s
         s.run(0.1)
@@ -322,6 +322,8 @@ def check(case, log):
             ex = [float(x) for x in re.findall(r"GPREGRET2 <- 0x5A " + VT, text)]
             if [t for t in ex if g0 <= t <= g1 + 0.5]:
                 fails.append("exit while playing (gate open)")
+        if kind == "s" and not re.search(r"Stalled=True " + VT, text):
+            fails.append("the I2S stall was not set")
         if kind == "r":
             rel = float(re.search(r"@release (\d+\.\d+)", text).group(1))
             rs = [float(x) for x in re.findall(r"GPREGRET2 <- 0x00 " + VT, text)]

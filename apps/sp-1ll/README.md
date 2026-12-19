@@ -187,6 +187,39 @@ its 2 ms fades the newest effect out (the CPU guard). What the guard takes stays
 latch takes it while it fades, and a macro that engaged it (or drives its send or its beat
 repeat) leaves it alone until the macro has been back to its bottom.
 
+**CPU report.** The device measures what the model guesses and prints it on its USB console
+(the CDC ACM serial port, 2fe3:0004; any terminal, any baud; nothing waits for a host, lines
+are dropped when none reads). Once a second:
+
+```
+cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 restarts=0 nacks=1 reads=812 rerr=0 rate=1510 voices=4 fx=00401 macros=0,0,0,71 down=0 lost=0
+```
+
+- `mean`, `peak`: the render's cycles a frame over the last second (the DWT cycle counter
+  around one 2 ms block, / 96); 1,333 is all of the CPU.
+- `model`: what the cost table says the engaged set costs (overhead, voices, reads, effects);
+  `budget`: the cap (`budget_pct` of 1,333). A `mean` far above `model` is a cost to raise in
+  the tuning record.
+- `over`: blocks that took longer than their 2 ms; `fades`: CPU guard fades so far;
+  `underruns`: voice reads that came late (so far); `werr`: I2S writes refused; `restarts`:
+  times the stream came back after being down; `nacks`: double flashes so far.
+- `reads`, `rerr`: eMMC reads and read errors so far; `rate`: the card's measured blocks/s.
+- `voices`: voices playing; `fx`: hex mask of what runs: bits 0-13 the effect instances (f1,
+  f2, f3, f4, fm, color, color2, spring, wah, duck, brep, shift, shift2, grain), bit 16 a
+  sounding chord, 17 brake, 18 backspin; `macros`: the four flavor macros, %.
+- `down`: 1 while the stream is down; `lost`: event lines dropped (more than 8 waiting).
+
+Events, one line each:
+
+- `audio down <start|stall|write> rc=<errno>`: the stream stopped (it failed to start, no
+  frame clock for 500 ms, or the driver refused a block: an underrun); the engine runs on.
+- `audio up after <ms> ms, <n> tries`: it is back.
+- `cost <things> <cycles>`: the first time something engages (an effect, several engaged in
+  the same block joined with `+`, `chord-pad` / `chord-pluck` / `chord-harm` / `chord-arp`,
+  `brake`, `spin`): the mean cycles a frame of 128 ms after its fade in, less the mean of the
+  64 ms before it, measured only while nothing else changes (else the next engage tries
+  again). Once per thing per boot. These are the numbers for the tuning record's `cy_*`.
+
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
 default: filter > color > granular > space, all off, so the stem plays dry until a macro
 engages a node). Up to 4 nodes in any order, each with its params and an "on at start" flag,

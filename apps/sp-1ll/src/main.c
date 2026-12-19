@@ -507,6 +507,219 @@ void sprl_on_poweroff(void)
 	sprl_on_exit();
 }
 
+#ifndef CONFIG_ARCH_POSIX
+
+/* ---- the CPU report: once a second on the USB console (README "CPU report") ----
+ * The audio thread measures (the DWT cycle counter around eng_render) and hands numbers to a
+ * lowest-priority thread that prints them with printk (CONFIG_LOG is off). The CDC ACM console
+ * has no flow control: without a host its buffer fills and the rest is dropped, never waited on.
+ */
+enum { EV_DOWN, EV_UP, EV_COST };
+enum { WHY_START, WHY_STALL, WHY_WRITE };
+#define REP_EVS  8
+#define PR_BASE  32 /* blocks: the baseline before an engage */
+#define PR_WAIT  16 /* blocks: its 20 ms fade in (+ a 1/16 beat grid wait) */
+#define PR_LEN   64 /* blocks measured */
+#define SIG_CHORD BIT(16)
+#define SIG_BRAKE BIT(17)
+#define SIG_SPIN  BIT(18)
+BUILD_ASSERT(ENG_FX_N <= 16, "the report's effect bits");
+
+static struct {
+	uint8_t type, sub;
+	int16_t a;
+	uint32_t b;
+} rep_ev[REP_EVS];
+static atomic_t rep_head, rep_tail; /* one producer (audio), one consumer (the printer) */
+static atomic_t rep_mark;           /* a second's numbers are in rep_s */
+static K_SEM_DEFINE(rep_go, 0, 1);
+static struct {
+	uint32_t mean, peak, model, over, fades, under, werr, restarts, nacks, reads, rerr, rate;
+	uint32_t fx;
+	uint8_t voices, mac[4], down, lost;
+} rep_s;
+static struct {
+	uint32_t sum, peak, over, t0;
+	uint16_t n;
+	uint8_t lost;
+} rep_acc;
+
+static void rep_push(uint8_t type, uint8_t sub, int a, uint32_t b)
+{
+	atomic_val_t h = atomic_get(&rep_head);
+
+	if (h - atomic_get(&rep_tail) >= REP_EVS) {
+		rep_acc.lost++;
+		return;
+	}
+	rep_ev[h % REP_EVS].type = type;
+	rep_ev[h % REP_EVS].sub = sub;
+	rep_ev[h % REP_EVS].a = (int16_t)CLAMP(a, INT16_MIN, INT16_MAX);
+	rep_ev[h % REP_EVS].b = b;
+	atomic_set(&rep_head, h + 1);
+	k_sem_give(&rep_go);
+}
+
+/* What runs: the engaged effects (bits 0-13, enum eng_fx_id), a sounding chord, the tape
+ * (engine.c TAPE_*: 1-2 brake / start, 3-4 backspin / landing).
+ */
+static uint32_t rep_sig(void)
+{
+	uint32_t m = 0;
+
+	for (int id = 0; id < ENG_FX_N; id++) {
+		m |= eng.fx[id].tgt >= 0 && eng.fx[id].on ? BIT(id) : 0;
+	}
+	m |= eng.ch.on && !ch_silent(&eng.ch.dsp) ? SIG_CHORD : 0;
+	m |= eng.tape == 1 || eng.tape == 2 ? SIG_BRAKE : eng.tape >= 3 ? SIG_SPIN : 0;
+	return m;
+}
+
+/* The first engage of each thing: the mean of PR_LEN blocks after its fade in, less the mean
+ * of the PR_BASE blocks before it, with nothing else changing meanwhile (else the next engage
+ * tries again). Things engaged in the same block are measured together.
+ */
+static void rep_probe(uint32_t cyc)
+{
+	static uint32_t ring[PR_BASE], rsum, seen, last, sig0, fresh, base, sum;
+	static uint8_t ri, stable, wait, n, sub;
+	uint32_t sig = rep_sig();
+
+	if (fresh && sig != sig0) {
+		fresh = 0; /* something else changed */
+	} else if (fresh && wait) {
+		wait--;
+	} else if (fresh) {
+		sum += cyc;
+		if (++n == PR_LEN) {
+			rep_push(EV_COST, sub, ((int)(sum / PR_LEN) - (int)base) / ENG_BLOCK, fresh);
+			seen |= fresh;
+			fresh = 0;
+		}
+	} else if (sig & ~last & ~seen && stable >= PR_BASE) {
+		fresh = sig & ~last & ~seen;
+		sig0 = sig;
+		base = rsum / PR_BASE;
+		wait = PR_WAIT;
+		sum = n = 0;
+		sub = eng.ch.type;
+	}
+	stable = sig == last ? MIN(stable + 1, 255) : 0;
+	last = sig;
+	rsum += cyc - ring[ri];
+	ring[ri] = cyc;
+	ri = (ri + 1) % PR_BASE;
+}
+
+/* Once a block: the second's sums; each second, the report's numbers for the printer. */
+static void rep_block(uint32_t cyc)
+{
+	uint32_t now = k_uptime_get_32();
+
+	rep_acc.sum += cyc;
+	rep_acc.peak = MAX(rep_acc.peak, cyc);
+	rep_acc.over += cyc > 64000000u / ENG_RATE * ENG_BLOCK;
+	rep_acc.n++;
+	rep_probe(cyc);
+	if (now - rep_acc.t0 < 1000 || !rep_acc.n) {
+		return;
+	}
+	int budget = ENG_CPU_FRAME * eng.cfg.budget_pct / 100;
+
+	rep_s.mean = rep_acc.sum / rep_acc.n / ENG_BLOCK;
+	rep_s.peak = rep_acc.peak / ENG_BLOCK;
+	rep_s.over = rep_acc.over;
+	rep_s.model = (uint32_t)(eng_fx_cycles(&eng) + budget - eng_fx_budget(&eng));
+	rep_s.fades = eng.cpu_fades;
+	rep_s.under = eng.underruns;
+	rep_s.werr = sp1ll_diag.write_errors;
+	rep_s.restarts = sp1ll_diag.restarts;
+	rep_s.nacks = eng.nacks;
+	rep_s.reads = sp1ll_diag.reads;
+	rep_s.rerr = sp1ll_diag.read_errors;
+	rep_s.rate = sp1ll_diag.rate;
+	rep_s.fx = rep_sig();
+	rep_s.voices = 0;
+	for (int i = 0; i < ENG_VOICES; i++) {
+		rep_s.voices += eng.voice[i].tl >= 0 && !eng.voice[i].hold;
+	}
+	for (int i = 0; i < 4; i++) {
+		rep_s.mac[i] = (uint8_t)(eng.slot[i].mac.v * 100.0f + 0.5f);
+	}
+	rep_s.down = stream_down;
+	rep_s.lost = rep_acc.lost;
+	rep_acc.sum = rep_acc.peak = rep_acc.over = rep_acc.n = 0;
+	rep_acc.t0 = now;
+	atomic_set(&rep_mark, 1);
+	k_sem_give(&rep_go);
+}
+
+static void rep_names(uint32_t m, uint8_t sub)
+{
+	static const char *const fx[ENG_FX_N] = {"f1",	   "f2",   "f3",     "f4",    "fm",
+						 "color",  "color2", "spring", "wah",   "duck",
+						 "brep",   "shift",  "shift2", "grain"};
+	static const char *const ch[CH_TYPES] = {"pad", "pluck", "slice", "harm", "arp", "sample",
+						 "stream"};
+	const char *sep = "";
+
+	for (int b = 0; b < 19; b++) {
+		if (!(m >> b & 1u)) {
+			continue;
+		}
+		if (b < ENG_FX_N) {
+			printk("%s%s", sep, fx[b]);
+		} else if (BIT(b) == SIG_CHORD) {
+			printk("%schord-%s", sep, sub < CH_TYPES ? ch[sub] : "?");
+		} else {
+			printk("%s%s", sep, BIT(b) == SIG_BRAKE ? "brake" : "spin");
+		}
+		sep = "+";
+	}
+}
+
+static void rep_main(void *a, void *b, void *c)
+{
+	static const char *const why[] = {"start", "stall", "write"};
+
+	ARG_UNUSED(a);
+	ARG_UNUSED(b);
+	ARG_UNUSED(c);
+	for (;;) {
+		(void)k_sem_take(&rep_go, K_FOREVER);
+		for (atomic_val_t t = atomic_get(&rep_tail); t != atomic_get(&rep_head); t++) {
+			const uint8_t type = rep_ev[t % REP_EVS].type, sub = rep_ev[t % REP_EVS].sub;
+			const int a = rep_ev[t % REP_EVS].a;
+			const uint32_t b = rep_ev[t % REP_EVS].b;
+
+			atomic_set(&rep_tail, t + 1);
+			if (type == EV_DOWN) {
+				printk("audio down %s rc=%d\n", why[MIN(b, 2u)], a);
+			} else if (type == EV_UP) {
+				printk("audio up after %u ms, %d tries\n", b, a);
+			} else {
+				printk("cost ");
+				rep_names(b, sub);
+				printk(" %d\n", a);
+			}
+		}
+		if (atomic_cas(&rep_mark, 1, 0)) {
+			printk("cpu mean=%u peak=%u model=%u budget=%u over=%u fades=%u underruns=%u "
+			       "werr=%u restarts=%u nacks=%u reads=%u rerr=%u rate=%u voices=%u fx=%05x "
+			       "macros=%u,%u,%u,%u down=%u lost=%u\n",
+			       rep_s.mean, rep_s.peak, rep_s.model,
+			       ENG_CPU_FRAME * eng.cfg.budget_pct / 100, rep_s.over, rep_s.fades,
+			       rep_s.under, rep_s.werr, rep_s.restarts, rep_s.nacks, rep_s.reads,
+			       rep_s.rerr, rep_s.rate, rep_s.voices, rep_s.fx, rep_s.mac[0],
+			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost);
+		}
+	}
+}
+K_THREAD_DEFINE(rep_tid, 1024, rep_main, NULL, NULL, NULL, K_LOWEST_APPLICATION_THREAD_PRIO, 0,
+		0);
+
+#endif /* !CONFIG_ARCH_POSIX */
+
 static void render(int16_t *out)
 {
 #ifndef CONFIG_ARCH_POSIX
@@ -516,6 +729,7 @@ static void render(int16_t *out)
 #ifndef CONFIG_ARCH_POSIX
 	uint32_t cyc = DWT->CYCCNT - t0;
 
+	rep_block(cyc);
 	sp1ll_diag.peak_cycles = MAX(sp1ll_diag.peak_cycles, cyc);
 	sp1ll_diag.over_budget += cyc > 64000000u / ENG_RATE * ENG_BLOCK;
 	/* the CPU guard: a block over 90 % fades the newest effect (one per 20 ms fade) */
@@ -621,11 +835,12 @@ static int begin_stream(void)
 /* The stream stops (an underrun, a write error, no frame clock): dropped, and down until a
  * restart works.
  */
-static void stream_stop(int rc)
+static void stream_stop(int rc, uint32_t why)
 {
 	(void)i2s_trigger(i2s, I2S_DIR_TX, I2S_TRIGGER_DROP); /* frees the queued blocks */
 	sp1ll_diag.status = rc;
 	set_down(true);
+	rep_push(EV_DOWN, 0, rc, why);
 }
 
 /* Down: one block every 2 ms rendered and dropped, so the clock, the keys, stop, power-off and
@@ -655,14 +870,14 @@ static int run_audio(void)
 {
 	int rc = sp1_codecs_power_on();
 	int64_t last = k_uptime_get(), retry = 0, since = 0;
-	uint32_t wait = 5;
+	uint32_t wait = 5, tries = 0;
 
 	if (rc == 0) {
 		k_work_submit(&codec_work);
 		rc = begin_stream();
 	}
 	if (rc) {
-		stream_stop(rc);
+		stream_stop(rc, WHY_START);
 		since = last;
 		retry = last + wait;
 	}
@@ -673,9 +888,12 @@ static int run_audio(void)
 		if (stream_down) {
 			if (now >= retry) {
 				rc = begin_stream();
+				tries++;
 				if (rc == 0) {
 					set_down(false);
 					sp1ll_diag.restarts++;
+					rep_push(EV_UP, 0, (int)tries, (uint32_t)(now - since));
+					tries = 0;
 					last = now;
 					wait = 5;
 					continue;
@@ -689,7 +907,7 @@ static int run_audio(void)
 		}
 		sprl_wdt_channel_feed(ch_audio);
 		if (now - last > STALL_MS) { /* no frame clock (or every block stuck) */
-			stream_stop(-ETIMEDOUT);
+			stream_stop(-ETIMEDOUT, WHY_STALL);
 			since = now;
 			retry = now + wait;
 			continue;
@@ -706,7 +924,7 @@ static int run_audio(void)
 		k_mem_slab_free(&tx_slab, blk);
 		sp1ll_diag.write_errors++;
 		if (rc != -EAGAIN) { /* the driver stopped: an underrun */
-			stream_stop(rc);
+			stream_stop(rc, WHY_WRITE);
 			since = now;
 			retry = now + wait;
 		}

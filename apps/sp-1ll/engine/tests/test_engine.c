@@ -4163,6 +4163,8 @@ static uint32_t jam_replay(int pre)
 {
 	uint32_t h = 2166136261u, pos = 0;
 	int after = -1;
+	int64_t bar = INT64_MIN, m0;
+	bool landed = !pre;
 
 	setup(0, 65536);
 	E.jam.blk = jst;
@@ -4181,14 +4183,23 @@ static uint32_t jam_replay(int pre)
 			pos += eng_jam_put(&E, jlog + pos, jlen - pos);
 			E.jam.eof = pos == jlen;
 		}
+		m0 = E.M;
 		step();
+		if (E.jam.want == 2) {
+			bar = E.jam.bar; /* playing: the take waits, the mix plays on */
+			CHECK(E.playing && E.jam.mode == ENG_JAM_IDLE);
+		}
+		if (!landed && E.jam.mode == ENG_JAM_LOAD) { /* on the bar, not before */
+			CHECK(bar != INT64_MIN && m0 >= bar && m0 < bar + ENG_BLOCK);
+			landed = true;
+		}
 		after += after >= 0 || (E.jam.mode != ENG_JAM_PLAY && E.jam.mode != ENG_JAM_FILL &&
 					E.jam.mode != ENG_JAM_LOAD && E.jam.ck);
 		if (E.jam.mode == ENG_JAM_PLAY || after >= 0) {
 			h = hash_block(h);
 		}
 	}
-	CHECK(after >= 100);
+	CHECK(after >= 100 && landed);
 	return h;
 }
 
@@ -5053,7 +5064,8 @@ static void test_scene_refused(void)
 }
 
 /* Scene state: a chain override loads when the new stem takes the slot, an empty / missing
- * song cuts its slot, reverse, the master loop, the lead and the scene's bpm (no project tempo).
+ * song keeps what plays, reverse, the master loop, the lead and the scene's bpm (no project
+ * tempo).
  */
 static void test_scene_state(void)
 {
@@ -5072,12 +5084,58 @@ static void test_scene_state(void)
 	take_all(ENG_FWD);
 	run_to(4 * 96000); /* slots 0 and 2 roll on bars 1 and 2, 1-beat crossfades */
 	CHECK(slot_song(0) == 1 && E.voice[E.slot[0].va].stem == 3 && E.slot[0].rev);
-	CHECK(E.slot[1].cut && slot_song(1) == 0 && !E.slot[3].cut && slot_song(3) == 0);
+	CHECK(!E.slot[1].cut && slot_song(1) == 0 && !E.slot[3].cut && slot_song(3) == 0);
 	CHECK(E.slot[0].ntype[0] == 2 && E.slot[0].ntype[1] == 1); /* the override: color > filter */
 	CHECK(E.slot[2].ntype[0] == 1 && E.slot[2].ntype[1] == 2); /* the stem's own (default) */
 	CHECK(E.loop_on && E.loop_e == 1 && E.tap_bpm == 126u << 16 && E.lead >= 0 &&
 	      E.tl[E.lead].song.lba == LBA(1));
 	CHECK(E.scn.pend == 0);
+}
+
+/* The set's scene transition (set byte 91): all on the bar = every slot's 1-beat crossfade
+ * from the same bar line; cut = every slot on its new source at that bar line, no crossfade.
+ * Nothing sounds before the bar.
+ */
+static void test_scene_take_modes(void)
+{
+	static const int song[4] = {1, 1, 1, 1}, stem[4] = {0, 1, 2, 3};
+
+	for (uint8_t m = 2; m <= 3; m++) {
+		setup(0, 65536);
+		E.capacity = 2000;
+		memset(setrec, 0, sizeof(setrec));
+		setrec[91] = m;
+		eng_lanes_set(&E, set_seal());
+		CHECK(E.cfg.scene_take == m - 1);
+		scene_make(0, song, stem, NULL, NULL, 0, 255, 0, 0, NULL, NULL);
+		scene_list(1);
+		play_from_start();
+		run(1300); /* inside bar 2 (96,000 frames a bar at 120 BPM) */
+		cue_scene();
+		take_all(ENG_FWD);
+		int early = 0, sounding = 0, on = 0;
+
+		while (E.M + ENG_BLOCK <= 2 * 96000) {
+			step();
+			for (int n = 0; n < 4; n++) {
+				early += E.slot[n].vb >= 0 && !E.voice[E.slot[n].vb].hold;
+			}
+		}
+		step();
+		for (int n = 0; n < 4; n++) {
+			sounding += E.slot[n].vb >= 0 && !E.voice[E.slot[n].vb].hold &&
+				    E.slot[n].xlen == 24000u; /* 1 beat */
+			on += slot_song(n) == 1 && E.slot[n].vb < 0;
+		}
+		CHECK(!early && (m == 2 ? sounding == 4 : on == 4));
+		run(13000);
+		on = 0;
+		for (int n = 0; n < 4; n++) {
+			on += slot_song(n) == 1 && E.voice[E.slot[n].va].stem == n;
+		}
+		CHECK(on == 4 && E.roll == 0);
+		printf("  scene take %s: 4 slots on one bar\n", m == 2 ? "all on the bar" : "cut");
+	}
 }
 
 /* A role-swap item: slot n takes the role the item names. */
@@ -5377,6 +5435,7 @@ int main(int argc, char **argv)
 	test_scenes();
 	test_scene_refused();
 	test_scene_state();
+	test_scene_take_modes();
 	test_role_swap();
 	test_lane_bind_more();
 	test_jam_replay();

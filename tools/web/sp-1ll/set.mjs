@@ -9,6 +9,7 @@ export const LANE_SRC = ["off", "shape", "follow", "random", "env"];
 export const LANE_BIND = ["none", "vol", "dj", "send", "blend", "macro", "node", "chord"];
 export const ITEM_KINDS = ["none", "song", "scene", "jam"];
 export const GRIDS = ["1/4", "1/8", "1/16", "1/32", "1/4t", "1/8t", "1/16t", "1/32t"];
+export const SCENE_TRANSITIONS = ["roll", "all on the bar", "cut"]; // a scene's take all (byte 91)
 const enc = new TextEncoder();
 const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
 const tri = (v) => (v === undefined || v === null ? 0 : v ? 1 : 2);
@@ -37,6 +38,7 @@ export function settingsBytes(s = {}) {
   b[10] = pick(["stereo", "mono"], s.capture); b[11] = s.nudge_ms || 0; b[12] = s.led_pct || 0;
   b[13] = pick(["tap", "track"], s.live_tempo); b[14] = tri(s.charge_from_host); b[15] = tri(s.master_record);
   b[16] = s.live_key ? keyByte(s.live_key) | 0x40 : 0;
+  b[17] = pick(SCENE_TRANSITIONS, s.scene_transition);
   return b;
 }
 

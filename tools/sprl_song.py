@@ -308,6 +308,7 @@ def settings_bytes(s=None) -> bytes:
     b[14] = _tri(s.get("charge_from_host"))
     b[15] = _tri(s.get("master_record"))
     b[16] = (key_byte(s["live_key"]) | 0x40) if s.get("live_key") else 0
+    b[17] = {None: 0, "roll": 1, "all on the bar": 2, "cut": 3}[s.get("scene_transition")]
     return bytes(b)
 
 

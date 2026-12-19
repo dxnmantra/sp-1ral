@@ -706,7 +706,7 @@ print(json.dumps([t.newest(w)[0], t.newest(w)[1]['seq'], t.load(t.record(w))[1]]
 // ---- k: set record (set.mjs == sprl_song.set_from_json) ---------------------------------------
 const SET = {
   settings: { snap: false, grid: "1/8t", late_ms: 12, rocker_hold: "arpeggiator", chord_source: "last touched",
-    pickup_hint: true, project_bpm: 110.5, capture: "mono", live_key: "F#m" },
+    pickup_hint: true, project_bpm: 110.5, capture: "mono", live_key: "F#m", scene_transition: "all on the bar" },
   lanes: [{ src: "shape", rate: 4, depth: -3, bind: "chord", param: 1, points: [1, 2, 3, 4], morph: 9 },
     { src: "follow", bind: "node", slot: 4, node: 2, param: 3 }],
   shapes: [...Array(8)].map((_, i) => ({ points: [10 * i, 1, 2, 3], morph: i, rate: i % 8, triplet: i === 3 })),
@@ -855,6 +855,10 @@ print(json.dumps([a.hex(), s.recording_pcm(a)]))`, f));
 
 test("m: the set's master record setting -> byte 89 (1 on, 2 off, 0 the device's default off)", () => {
   for (const [v, b] of [[true, 1], [false, 2], [undefined, 0]]) assert.equal(SETM.settingsBytes({ master_record: v })[89 - 74], b);
+});
+
+test("m: the set's scene transition -> byte 91 (1 roll, 2 all on the bar, 3 cut, 0 the device's default roll)", () => {
+  for (const [v, b] of [["roll", 1], ["all on the bar", 2], ["cut", 3], [undefined, 0]]) assert.equal(SETM.settingsBytes({ scene_transition: v })[91 - 74], b);
 });
 
 // ---- run ---------------------------------------------------------------------------------------

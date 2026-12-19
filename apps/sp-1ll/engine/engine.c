@@ -28,7 +28,10 @@ enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A
 #define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
-enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
+/* roll while the rocker is held / take all; a scene's take all by the set's transition (one
+ * slot a bar, as ROLL_TAKE; every slot on the bar; every slot cut on the bar)
+ */
+enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE, ROLL_ALL, ROLL_CUT };
 enum { TAPE_OFF, TAPE_BRAKE, TAPE_START };
 /* echo out: off, fed (the dry until the beat), dry cut, release (the dry back at the bar),
  * tail (the repeats decay)
@@ -144,7 +147,7 @@ static int loop_emax(const struct eng *e);
 static uint32_t rd32(const uint8_t *p);
 static void jam_out(struct eng *e, uint8_t code, const uint8_t *pay, int np);
 static void jam_toggle(struct eng *e);
-static bool jam_take(struct eng *e);
+static bool jam_take(struct eng *e, bool now);
 static void mrec_block(struct eng *e, const int16_t *out);
 static void mrec_end(struct eng *e);
 static void transport(struct eng *e, bool on);
@@ -1518,7 +1521,9 @@ static void roll_retry(struct eng *e, int64_t at)
 	}
 }
 
-/* The next roll step: one slot switches at bar `at`, crossfade 1 beat. */
+/* The next roll step: one slot switches at bar `at`, crossfade 1 beat (ROLL_ALL / ROLL_CUT:
+ * every slot left at `at`, ROLL_CUT with no crossfade).
+ */
 static void roll_step(struct eng *e, int64_t at)
 {
 	int n = roll_next(e), j, k;
@@ -1529,11 +1534,13 @@ static void roll_step(struct eng *e, int64_t at)
 		return;
 	}
 	(void)target(e, n, e->rolldir, &j, &k);
-	if (!sched_switch(e, n, j, k, at, beat_frames(e), X_AUTO, true)) {
+	if (!sched_switch(e, n, j, k, at, e->roll == ROLL_CUT ? 0 : beat_frames(e), X_AUTO, true)) {
 		roll_retry(e, at);
 		return;
 	}
-	if (!e->voice[e->slot[n].vb].hold) { /* went at once (late window): queue the next */
+	if (e->roll >= ROLL_ALL) {
+		roll_step(e, at); /* the next slot on the same bar (at most 4 deep) */
+	} else if (!e->voice[e->slot[n].vb].hold) { /* went at once (late window): queue the next */
 		roll_step(e, next_point(e, at, true));
 	}
 }
@@ -1589,7 +1596,8 @@ static void roll_begin(struct eng *e, uint8_t mode)
 			int j, k;
 
 			(void)target(e, n, e->rolldir, &j, &k);
-			if (!sched_switch(e, n, j, k, e->M, e->playing ? beat_frames(e) : 0, X_AUTO,
+			if (!sched_switch(e, n, j, k, e->M,
+					  e->playing && e->roll != ROLL_CUT ? beat_frames(e) : 0, X_AUTO,
 					  true)) {
 				break;
 			}
@@ -1887,11 +1895,15 @@ static bool scene_fits(const struct eng *e)
 		if (sw && s->va >= 0) { /* its step: both voices crossfading */
 			uint64_t o = s->half ? old >> 1 : old;
 			int oc = o == (uint64_t)1 << 32 ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE];
+			int x = oc + 2 * (cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]);
 
+			if (e->cfg.scene_take) { /* every step on one bar: the old voices together */
+				xr += vrate(o, false);
+				xc += e->cfg.scene_take == 1 ? x : 0; /* a cut: no crossfade */
+				continue;
+			}
 			xr = vrate(o, false) > xr ? vrate(o, false) : xr;
-			xc = oc + 2 * (cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]) > xc
-				     ? oc + 2 * (cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE])
-				     : xc;
+			xc = x > xc ? x : xc;
 		}
 	}
 	rate += xr;
@@ -1903,7 +1915,8 @@ static bool scene_fits(const struct eng *e)
 }
 
 /* Take all on a cued scene: its slots roll to their sources from the next bar, one a bar in
- * the lead's roll order (stopped: all at once), each with its reverse / half speed when its
+ * the lead's roll order (the set's transition: all on that bar, or all cut on it; stopped: all
+ * at once), each with its reverse / half speed when its
  * switch fires, its chain and macro once the new stem takes the slot; the rest of the scene
  * at the first bar (scene_apply). Admitted whole (scene_fits): refused, nothing changes.
  */
@@ -1911,7 +1924,8 @@ static bool scene_take(struct eng *e)
 {
 	struct eng_scene *c = &e->scn;
 	int j, k;
-	bool ok = scene_cued(e) && e->npend + 2 <= ENG_PEND;
+	/* queue room: its switches (one at a time, or all 4 on the bar) and the scene's bar */
+	bool ok = scene_cued(e) && e->npend + (e->cfg.scene_take ? ENG_SLOTS + 1 : 2) <= ENG_PEND;
 	int64_t at = e->M, anchor;
 
 	for (int n = 0; ok && n < ENG_SLOTS; n++) {
@@ -1927,7 +1941,7 @@ static bool scene_take(struct eng *e)
 	if (e->playing && e->beat_q) {
 		at = snap_to(e, e->M, bar_org(e), bar_q(e), &anchor);
 	}
-	roll_begin(e, ROLL_TAKE);
+	roll_begin(e, (uint8_t)(ROLL_TAKE + e->cfg.scene_take));
 	if (at > e->M && e->playing) {
 		pend_add(e, A_SCENE, 0, at, at);
 	} else {
@@ -1965,14 +1979,13 @@ static void scene_slot(struct eng *e, int n)
 }
 
 /* The scene's state at its first bar: a slot already on its stem takes its reverse / half
- * speed, chain and macro now, an empty one is cut (stopped: the switches made at once fire
+ * speed, chain and macro now, an empty one keeps what plays (stopped: the switches made at once fire
  * here); the master loop, bpm (none under a project tempo), lead, lane overrides. Never a
  * volume.
  */
 static void scene_apply(struct eng *e, int64_t anchor, int off)
 {
 	struct eng_scene *c = &e->scn;
-	bool cut = false;
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
@@ -1984,13 +1997,8 @@ static void scene_apply(struct eng *e, int64_t anchor, int off)
 			}
 			continue; /* else when its roll step fires */
 		}
-		if (f & ENG_SF_KEEP) {
-			continue;
-		}
-		if (c->s[n].tl == -3) { /* empty, or its song is gone */
-			cut |= !s->cut;
-			s->cut = true;
-			continue;
+		if (f & ENG_SF_KEEP || c->s[n].tl == -3) {
+			continue; /* kept; empty, or its song is gone: keeps what plays */
 		}
 		s->prev = !!(f & ENG_SF_REV) != s->rev;
 		s->phalf = !!(f & ENG_SF_HALF) != s->half;
@@ -1999,9 +2007,6 @@ static void scene_apply(struct eng *e, int64_t anchor, int off)
 		if (c->lead == n) {
 			set_lead(e, c->s[n].tl, true);
 		}
-	}
-	if (cut) {
-		update_mutes(e);
 	}
 	if (c->loop == 1) {
 		loop_off(e);
@@ -3069,7 +3074,7 @@ static void on_key(struct eng *e, int k, bool dn)
 			}
 		} else if (e->ctx == C_MIX && dn && e->mixdir > 0 && e->nitems &&
 			   e->items[e->cue_idx].kind == ENG_IT_JAM) {
-			if (!jam_take(e)) { /* a jam: re-performed from its start state */
+			if (!jam_take(e, false)) { /* a jam: re-performed from its start state, on the bar */
 				e->refusals++;
 				nack(e);
 			}
@@ -5573,6 +5578,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->pickup_hint = set[79] ? set[79] == 1 : c->pickup_hint;
 		c->grain_mono = set[84] ? set[84] == 2 : c->grain_mono;
 		c->mrec = set[89] ? set[89] == 1 : c->mrec;
+		c->scene_take = set[91] && set[91] <= 3 ? (uint8_t)(set[91] - 1) : c->scene_take;
 		if (proj != e->proj) {
 			e->proj = proj; /* the master: every gridded song plays at it */
 			if (e->lead >= 0) {
@@ -7285,8 +7291,10 @@ static void jam_fail(struct eng *e)
 	nack(e);
 }
 
-/* The cued item is a jam whose start state and songs are read: take it (a recall). */
-static bool jam_take(struct eng *e)
+/* The cued item is a jam whose start state and songs are read: take it (a recall). Playing
+ * on a grid, the take lands on the next bar (want 2, jam_want): the mix plays on until then.
+ */
+static bool jam_take(struct eng *e, bool now)
 {
 	struct eng_jam *J = &e->jam;
 	const struct eng_scene *c = &e->scn;
@@ -7301,6 +7309,15 @@ static bool jam_take(struct eng *e)
 			return false; /* loading, or a song of it is gone */
 		}
 	}
+	if (!now && J->want == 2) {
+		return true; /* already waiting for its bar */
+	}
+	if (!now && e->playing && e->beat_q) {
+		J->bar = next_point(e, e->M, true);
+		J->want = 2;
+		return true;
+	}
+	J->want = 0;
 	/* armed: an overdub (with the master record when the arm admitted it) */
 	J->od = J->mode == ENG_JAM_ARMED ? (uint8_t)(1 + (J->ar != 0)) : 0;
 	J->lba = e->items[i].lba;
@@ -7635,8 +7652,18 @@ static void jam_want(struct eng *e)
 {
 	struct eng_jam *J = &e->jam;
 
-	if (J->want && (jam_take(e) || e->scn.st == 3 || e->scn.item != e->cue_idx)) {
-		J->want = false;
+	if (J->want == 2) { /* a take waiting for its bar (stopped meanwhile: now) */
+		if ((!e->playing || !e->beat_q || e->M >= J->bar) && !jam_take(e, true)) {
+			J->want = 0;
+			nack(e); /* the cue moved on, or a song went */
+		}
+		return;
+	}
+	if (J->want && (jam_take(e, false) || e->scn.st == 3 || e->scn.item != e->cue_idx)) {
+		if (J->want == 2) {
+			return; /* lands on the bar */
+		}
+		J->want = 0;
 		if (J->mode != ENG_JAM_LOAD) {
 			nack(e); /* a bad start state */
 		}

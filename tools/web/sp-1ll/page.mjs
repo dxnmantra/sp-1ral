@@ -541,7 +541,7 @@ function sceneRow(sc, k) {
       const c = Object.assign(document.createElement("input"), { type: "checkbox", checked: x[key], id: `sc-${k}-${n}-${key}`, onchange: (e) => { x[key] = e.target.checked; redo(); } });
       return [c, Object.assign(document.createElement("label"), { htmlFor: c.id, textContent: label })];
     };
-    const song = sel([[0, "empty"], ...songs().map((e) => [e.uid, e.title || "untitled"])], x.uid, (v) => { x.uid = v; redo(); });
+    const song = sel([[0, "empty (keeps what plays)"], ...songs().map((e) => [e.uid, e.title || "untitled"])], x.uid, (v) => { x.uid = v; redo(); });
     song.ariaLabel = `scene ${k + 1} slot ${n + 1} song`;
     const stem = sel(G.ROLES.map((t, j) => [j, t]), x.stem, (v) => { x.stem = v; redo(); });
     stem.ariaLabel = `scene ${k + 1} slot ${n + 1} stem`;
@@ -591,7 +591,10 @@ function showSet() {
     field("pickup hint", sel(TRI, triOf(s.settings.pickup_hint), (v) => { s.settings.pickup_hint = triGet(v); saveSet(); })),
     field("capture", sel([["", "device default"], ["stereo", "stereo"], ["mono", "mono"]], s.settings.capture || "", (v) => { s.settings.capture = v || undefined; saveSet(); })),
     field("master record", sel(TRI, triOf(s.settings.master_record), (v) => { s.settings.master_record = triGet(v); saveSet(); }),
-      "a jam records what is heard too: max 6 voices, ~175 MB an hour; default off"));
+      "a jam records what is heard too: max 6 voices, ~175 MB an hour; default off"),
+    field("scene take", sel([["", "device default"], ...SET.SCENE_TRANSITIONS.map((t) => [t, t])], s.settings.scene_transition || "",
+      (v) => { s.settings.scene_transition = v || undefined; saveSet(); }),
+      "from the next bar: roll = one slot a bar (default); all on the bar = every slot's 1-beat crossfade; cut = every slot at once, no crossfade"));
   $("set-lanes").replaceChildren(...s.lanes.map(laneRow));
   $("set-shapes").replaceChildren(...s.shapes.map(shapeRow));
   $("set-scenes").replaceChildren(...s.scenes.map(sceneRow));

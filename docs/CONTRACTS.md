@@ -1063,6 +1063,7 @@ Block 0:
 | 84 | u8 granular capture: 0 default, 1 stereo, 2 mono |
 | 85-88, 90 | reserved for later phases (written, not read yet): nudge step ms, LED brightness %, live tempo (1 tap, 2 track), charge from host (1 on, 2 off); 90 live chord key (0x40 + key byte, §12.2) |
 | 89 | u8 master record: 0 default (off), 1 on, 2 off (§12.5) |
+| 91 | u8 scene transition, a scene's take all: 0 default (roll), 1 roll (one slot a bar from the next bar, in the lead's roll order, 1-beat crossfades), 2 all on the bar (every slot's 1-beat crossfade from the next bar), 3 cut (every slot on its new source at the next bar, no crossfade). Stopped: every slot at once |
 | 92 | u16 set-list item count (0-256) |
 | 94 | u8 scene count (0-16) |
 | 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
@@ -1081,7 +1082,8 @@ jam: uid = its id in the pool (§12.5); a jam of another image, or not in the po
 catalog extent; a song whose header crc is not the uid is skipped).
 
 Blocks 9-24, the scenes (one block each, only as many as the count): magic `SP1LSCN1`; at 8,
-4 slots x 16 B: u32 uid, u32 start, u32 len (0 = empty: the slot is cut), u8 stem (role 0-3),
+4 slots x 16 B: u32 uid, u32 start, u32 len (0 = empty: the slot keeps what plays, as a song
+that is gone), u8 stem (role 0-3),
 u8 flags (1 reverse, 2 half speed, 4 keep the slot as it is, 8 chain override), u8 macro
 position, 0; 72 u32 BPM Q16.16 (0 = the lead's; ignored under a project tempo); 76 u8 lead
 slot (255 = by majority); 77 u8 loop (0 keep, 1 off, 2+ on, a beat x 2^(loop - 7)); 78 u8 lane
@@ -1155,6 +1157,8 @@ Recording starts at the first block of a bar where nothing is held, pending or m
 the next block) and re-seeds the engine's random streams from the seed; the replay starts a
 fresh engine from the start state, feeds the log at its block times and compares checkpoints
 and snap offsets. Live input during a replay is ignored but volume and the Function + Play tap.
+A take while playing on a grid lands on the next bar (the mix plays on until then, then the
+replay's start state); stopped, at once.
 
 An overdub (a jam taken while a recording is armed; the arm waits while a jam is cued) replays
 the jam and records a new one: its start state is the source's with flag 4 set (an overdub

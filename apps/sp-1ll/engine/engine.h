@@ -194,7 +194,8 @@ enum { ENG_LB_NONE, ENG_LB_VOL, ENG_LB_DJ, ENG_LB_SEND, ENG_LB_BLEND, ENG_LB_MAC
  * macro position, 0}; 72 u32 bpm (Q16.16, 0 = keep; ignored under a project tempo); 76 u8 lead
  * slot (255 = by majority), u8 loop (0 keep, 1 off, 2+ = on, a beat x 2^(loop - 7)), u8 lane
  * mask, 0; 80 4 chain records (48 B); 272 4 lane records; 508 crc32. Recall = take all on the
- * cued scene: every slot at the next bar. A missing song (uid) cuts its slot. No volume.
+ * cued scene from the next bar, by the set's transition (eng_cfg.scene_take). An empty slot,
+ * or one whose song (uid) is missing, keeps what plays. No volume.
  */
 enum { ENG_SF_REV = 1, ENG_SF_HALF = 2, ENG_SF_KEEP = 4, ENG_SF_CHAIN = 8 };
 struct eng_scene {
@@ -270,6 +271,7 @@ struct eng_cfg {
 	uint8_t chord_src;    /* set setting: ENG_SRC_* (default song) */
 	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
 	bool mrec;            /* set setting: a jam records the master audio too (default off) */
+	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems), a scene
@@ -580,7 +582,7 @@ struct eng_jam {
 	uint32_t at, last;      /* blocks since the start, block of the last event */
 	uint32_t blk0;          /* engine block of the start */
 	union {
-		int64_t bar;    /* armed: the bar it starts after (master frame) */
+		int64_t bar;    /* armed: the bar it starts after; a take: the bar it lands on */
 		uint32_t wlast; /* overdub (never armed meanwhile): the new log's last event block */
 	};
 	int64_t snap;           /* the snapped point a key event queued, INT64_MIN = none */
@@ -591,7 +593,7 @@ struct eng_jam {
 	uint16_t item;          /* the jam item taken */
 	uint8_t lkeys;          /* replay: live Function / Play / vol keys (bits 0-3) */
 	bool run;               /* replay: the recorded transport was playing at the start */
-	bool want;              /* eng_jam_take: take the cued jam once it is read */
+	uint8_t want;           /* eng_jam_take: 1 take the cued jam once it is read, 2 at bar */
 	volatile uint8_t od;    /* overdub: 0 none, 1 the log, 2 the log + the master record */
 	uint16_t taken;         /* overdub: controls the hand took over (keys 0-9, faders 10-13) */
 	uint32_t lplay, flash_saved;

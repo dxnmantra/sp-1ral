@@ -141,12 +141,12 @@ export async function mount(alt) {
   const at = (e, [x, y, bw, bh]) => Object.assign(e.style, { left: pct(x, w), top: pct(y, h), width: pct(bw, w), height: pct(bh, h) });
   function readout(id, [x, y, bw, bh], home) {
     // the render's knob is static; the live value is a readout. Close-up: beside the travel, at the
-    // end away from the knob (its shadow falls beside it). Home: the faders sit close together, so
-    // above the travel, on the plain face.
+    // value's height (top = 100 %, bottom = 0 %, like the real fader). Home: the faders sit close
+    // together, so above the travel, on the plain face.
     const r = div(home ? "readout above" : "readout", ov), v = live.fader[id] ?? 0;
     r.textContent = `${Math.round(v * 100)}%`;
     if (home) Object.assign(r.style, { left: pct(x + bw / 2, w), top: pct(y - bw / 2, h) });
-    else Object.assign(r.style, { left: pct(x + bw, w), top: pct(v < 0.5 ? y : y + bh, h) });
+    else Object.assign(r.style, { left: pct(x + bw, w), top: pct(y + (1 - v) * bh, h) });
   }
   function glow(id, box, duty) {
     const e = div("led", ov);

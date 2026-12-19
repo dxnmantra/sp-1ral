@@ -9,6 +9,11 @@
 //     refusals, an interrupted upload keeping the previous catalog, timeouts == sprl_install.py
 // (f) device tuning record (tune.mjs) == tools/sprl_tune.py: fields, load, json, store copies; read /
 //     write / reset against the real C core (STORE_READ / STORE_WRITE, proto 5)
+// (g) chord sound, chains, note track, pre-stretch in the song: == vectors/song.bin (decoded by
+//     test_engine.c), == sprl_song.pack, chain records through the engine's C parse + pack
+// (h) chain presets: save -> export -> import -> apply byte-identical, cost line, warnings
+// (i) note track: pitch classes on a synthetic melody, tuning, size, the device's segment math
+// (j) pre-stretch: length, pitch kept, a click track re-detects at the new tempo
 // Needs: cc and python (the workspace .venv, else python3).
 import { createRequire } from "node:module";
 import { spawn, execFileSync } from "node:child_process";
@@ -21,6 +26,9 @@ import * as A from "../sp-1ll/adpcm.mjs";
 import * as G from "../sp-1ll/song.mjs";
 import * as D from "../sp-1ll/detect.mjs";
 import * as T from "../sp-1ll/tune.mjs";
+import * as C from "../sp-1ll/chains.mjs";
+import * as N from "../sp-1ll/notes.mjs";
+import * as Z from "../sp-1ll/stretch.mjs";
 
 const require = createRequire(import.meta.url);
 const S = require("../sprl.js");
@@ -200,6 +208,197 @@ test("d: silence: no tempo, no beats", () => {
   assert.equal(r.bpm, 0); assert.deepEqual(r.beats, []);
 });
 
+// ---- (g) chord sound, chains, note track, pre-stretch in the song (Phase 6) ---------------------------
+function vectorSong() { // gen_vectors.py song_vector()
+  const pcm = [0, 1].map((n) => {
+    const per = 300 + 70 * n, x = new Int16Array(2 * 18000);
+    for (let f = 0; f < 18000; f++) { const v = Math.floor(((f % per) * 4000) / per) - 2000; x[2 * f] = v; x[2 * f + 1] = Math.floor(-v / 2); }
+    return x;
+  });
+  const node = (type, on, grid, k) => ({ type, on, grid, params: Array.from({ length: 9 }, (_, j) => k + j) });
+  const chains = [
+    { nodes: [node("filter", true, 1, 10), node("color", false, 2, 30), node("granular", false, 3, 50), node("space", false, 4, 70)], split: 2, crossover: "lr2", freq: 128, blend: 180, capture: 5, tag: 0x1D0F },
+    { nodes: [node("whammy", false, 0, 90), node("auto-wah", false, 5, 110), node("empty", false, 1, 0), node("empty", false, 1, 0)], split: 4, crossover: "off", freq: 0, blend: 255, capture: 0, tag: 0 }];
+  return G.packSong(pcm, { title: "vector", artist: "sp-1ll", bpm: 120, downbeat: 1234, key: G.keyByte("f#m"), key_conf: 255,
+    tflags: G.T_GRID | G.T_KEYHAND | G.T_STRETCH, orig_bpm: 113.5, roles: [1, 3], names: ["bass", "vocals"], cue: [1, 0, 0, 0],
+    chains: chains.map(G.chainRecord), chord: G.chordField("harmonizer", { 0: 40, 4: 200, 6: 12, 7: 0x13, 8: 0x06, 9: 2, 10: 1, 11: 4, 12: 2, 13: 5, 14: 0x05 }),
+    notes: [[G.noteEntry(2, 3), G.noteEntry(2, 3)], [G.noteEntry(9, 7), G.noteEntry(9, 6), G.noteEntry(9, 5), G.noteEntry(null)]], notes_cents: -7 });
+}
+test("g: the studio's song == vectors/song.bin (the engine decodes it in test_engine.c)", () => {
+  const js = vectorSong();
+  eqBytes(js, fs.readFileSync(path.join(VEC, "song.bin")), "song image");
+  const h = G.parseSongHeader(js, js.length / 512);
+  assert.deepEqual([h.tflags, h.orig_bpm, h.bpm, h.notes, h.chord.type, h.chord.params[11]], [0x19, 113.5, 120, [73, 3, 3], 3, 4]);
+  const nt = G.parseNoteTrack(js.subarray(73 * 512));
+  assert.deepEqual([nt.segs, nt.cents, [...nt.tracks[1]]], [4, -7, [0x79, 0x69, 0x59, 15]]);
+  assert.deepEqual([...nt.tracks[0]], [0x32, 0x32, 15, 15]);
+  assert.equal(G.parseChainRecord(h.chains[2]), null);
+});
+const CHAIN_VECTOR = "0d56125405c810540102030405060708090b0c0d0e0f1011121315161718191a1b1c1d1f20212223242526270500efbe";
+const CHAIN_PRESET = { nodes: [["color", true, 0], ["filter", false, 1], ["space", true, 4], ["auto-wah", false, 5]].map(([type, on, grid], i) =>
+  ({ type, on, params: Array.from({ length: 9 }, (_, j) => 10 * i + j + 1), grid })), split: 1, crossover: "lr4", freq: 86, blend: 200, capture: 5, tag: 0xBEEF };
+test("g: chain record == the shared vector (test_engine.c, test_sprl_song.py); parse round trip", () => {
+  assert.equal(Buffer.from(G.chainRecord(CHAIN_PRESET)).toString("hex"), CHAIN_VECTOR);
+  assert.deepEqual(G.parseChainRecord(Buffer.from(CHAIN_VECTOR, "hex")), CHAIN_PRESET);
+  assert.equal(G.parseChainRecord(new Uint8Array(48)), null);
+});
+const rnd = (seed) => () => (seed = (seed * 1103515245 + 12345) >>> 0) >>> 8;
+function randomChain(r) {
+  return { nodes: [0, 1, 2, 3].map(() => ({ type: G.NODE_TYPES[r() % 7], on: !!(r() & 1), grid: r() % 6, params: Array.from({ length: 9 }, () => r() & 255) })),
+    split: r() % 5, crossover: G.CROSSOVERS[r() % 3], freq: r() & 255, blend: r() & 255, capture: r() % 6, tag: r() & 0xFFFF };
+}
+test("g: 300 random chain records: the engine's C parse + pack gives the same bytes and fields", () => {
+  const r = rnd(7), recs = Array.from({ length: 300 }, () => G.chainRecord(randomChain(r)));
+  const src = path.join(TMP, "chain.c"), exe = path.join(TMP, "chain"), eng = path.join(REPO, "apps/sp-1ll/engine");
+  fs.writeFileSync(src, `#include <stdio.h>
+#include "engine.h"
+int main(void) {
+	uint8_t r[48], o[48];
+	struct eng_chain c;
+	while (fread(r, 1, 48, stdin) == 48) {
+		int custom = eng_chain_parse(r, &c);
+		eng_chain_pack(&c, o);
+		printf("%d ", custom);
+		for (int i = 0; i < 48; i++) printf("%02x", o[i]);
+		printf(" %d %d %d %d %d %d %d\\n", c.type[0] | c.type[1] << 4 | c.type[2] << 8 | c.type[3] << 12, c.on, c.xo, c.split, c.blend, c.grid[0] | c.grid[1] << 4 | c.grid[2] << 8 | c.grid[3] << 12, c.tag);
+	}
+	return 0;
+}
+`);
+  execFileSync("cc", ["-std=c11", "-Wall", "-Werror", "-I" + eng, src, path.join(eng, "song.c"), "-o", exe]);
+  const out = execFileSync(exe, { input: Buffer.concat(recs.map((x) => Buffer.from(x))), encoding: "utf8" }).trim().split("\n");
+  assert.equal(out.length, recs.length);
+  out.forEach((line, i) => {
+    const [custom, hex, types, on, xo, split, blend, grid, tag] = line.split(" "), c = G.parseChainRecord(recs[i]);
+    assert.equal(custom, "1");
+    assert.equal(hex, Buffer.from(recs[i]).toString("hex"), `record ${i}`);
+    assert.deepEqual([+types, +on, +xo, +split, +blend, +grid, +tag], [c.nodes.reduce((a, n, k) => a | G.NODE_TYPES.indexOf(n.type) << 4 * k, 0),
+      c.nodes.reduce((a, n, k) => a | (n.on ? 1 << k : 0), 0), G.CROSSOVERS.indexOf(c.crossover), c.split, c.blend, c.nodes.reduce((a, n, k) => a | n.grid << 4 * k, 0), c.tag]);
+  });
+});
+const PYPACK6 = `import json, sprl_song as s
+o = json.loads(sys.argv[1])
+st = [[(f * (7 + n)) % 3000 - 1500 for f in range(2 * o["frames"])] for n in range(o["stems"])]
+img = s.pack(st, bpm=o["bpm"], downbeat=o["downbeat"], key=o["key"], key_hand=o["key_hand"], chains=[bytes.fromhex(c) if c else None for c in o["chains"]],
+             chord=s.chord_field(o["chord"][0], {int(k): v for k, v in o["chord"][1].items()}), notes=[bytes(t) if t is not None else None for t in o["notes"]],
+             notes_cents=o["cents"], orig_bpm=o["orig"])
+open(sys.argv[2], "wb").write(img)`;
+test("g: packSong == sprl_song.pack with chord sound, chains, note tracks, pre-stretch (grid and no grid)", () => {
+  const r = rnd(11);
+  for (const [bpm, orig, stems] of [[120, 113.5, 4], [97.25, 0, 3], [0, 0, 2]]) {
+    const frames = 3000, chains = Array.from({ length: stems }, (_, i) => (i === 1 ? null : G.chainRecord(randomChain(r))));
+    const notes = Array.from({ length: stems }, (_, i) => (i === 0 ? null : Array.from({ length: 20 + 7 * i }, () => G.noteEntry(r() % 13 === 12 ? null : r() % 12, r() % 8))));
+    const chord = ["arpeggio", { 6: 20, 8: 7, 11: 2, 14: 9 }], key = G.keyByte("eb");
+    const o = { frames, stems, bpm, downbeat: bpm ? 777 : 0, key, key_hand: true, orig, cents: -12, chord,
+      chains: chains.map((c) => (c ? Buffer.from(c).toString("hex") : null)), notes };
+    const pcm = Array.from({ length: stems }, (_, n) => Int16Array.from({ length: 2 * frames }, (_, f) => (f * (7 + n)) % 3000 - 1500));
+    const js = G.packSong(pcm, { bpm, downbeat: o.downbeat, key, key_conf: 255, tflags: (bpm ? G.T_GRID : 0) | G.T_KEYHAND | (bpm && orig ? G.T_STRETCH : 0),
+      orig_bpm: orig, chains, chord: G.chordField(...chord), notes, notes_cents: -12 });
+    const out = path.join(TMP, "g.sp1l");
+    py(PYPACK6, JSON.stringify(o), out);
+    eqBytes(js, fs.readFileSync(out), `image bytes at ${bpm} bpm`);
+    assert.equal(G.parseSongHeader(js).notes[2] & G.NOTES_SEG50, bpm ? 0 : G.NOTES_SEG50);
+  }
+  assert.throws(() => G.chordField("organ"), /chord type/);
+  assert.throws(() => G.chordField("pad", { 15: 1 }), /0-14/);
+  assert.throws(() => G.noteTrack([[0x80]]), /bit 7/);
+});
+
+// ---- (h) chain presets (chains.mjs) ---------------------------------------------------------------------
+test("h: preset save -> export -> import -> apply is byte-identical; tag = crc16 of the name", () => {
+  const r = rnd(3);
+  const recs = Array.from({ length: 20 }, () => G.chainRecord(randomChain(r)));
+  const saved = recs.map((x, i) => C.preset(`preset ${i} · ü`, x));
+  const back = C.importJson(C.exportJson(saved));
+  back.forEach((p, i) => {
+    const want = recs[i].slice(); want[46] = C.crc16(p.name) & 255; want[47] = C.crc16(p.name) >> 8;
+    eqBytes(C.apply(p), want, `preset ${i}`);
+    eqBytes(C.apply(p), C.apply(saved[i]), `preset ${i} before export`);
+  });
+  assert.equal(C.crc16("123456789"), 0x29B1);
+  assert.equal(C.apply(C.preset("x", new Uint8Array(48))).subarray(0, 46).toString(), C.apply({ name: "x", chain: C.defaultChain() }).subarray(0, 46).toString());
+  assert.throws(() => C.importJson('{"format":2,"presets":[]}'), /format 1/);
+  assert.throws(() => C.importJson(JSON.stringify({ format: 1, presets: [{ name: "a", chain: { ...saved[0].chain, blend: 256 } }] })), /0\.\.255/);
+  assert.throws(() => C.preset(" ", recs[0]), /name/);
+});
+test("h: cost line, summary, single-instance warnings", () => {
+  const def = C.apply({ name: "d", chain: C.defaultChain() });
+  assert.equal(C.summary(new Uint8Array(48)), "default");
+  assert.equal(C.summary(def), "filter > color > granular > space");
+  assert.equal(C.costLine(def), "625 / 562 at 4 voices; does not fit at 8");
+  const split = C.defaultChain(); split.split = 2; split.crossover = "lr4"; split.nodes[2] = C.node(); split.nodes[3] = C.node();
+  assert.equal(C.summary(C.apply({ name: "s", chain: split })), "filter > color |");
+  assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 135 + 120, room4: 562, room8: 330 });
+  const g = C.defaultChain(); g.nodes[2].on = true;
+  const rec = C.apply({ name: "g", chain: g });
+  assert.equal(C.conflicts([rec, new Uint8Array(48), rec, new Uint8Array(48)]).length, 1);
+  assert.match(C.conflicts([rec, new Uint8Array(48), rec, rec])[0], /granular on at start on stems 1 and 3 and 4/);
+  assert.deepEqual(C.conflicts([rec, def, def, def]), []);
+});
+
+// ---- (i) note track (notes.mjs) -------------------------------------------------------------------------
+function melody(notes, secs, cents = 0) { // harmonic tones, vibrato, a rest after each
+  const x = new Float32Array(SR * secs), per = secs / notes.length;
+  let ph = 0;
+  for (let i = 0; i < x.length; i++) {
+    const k = Math.floor(i / SR / per), t = i / SR - k * per;
+    if (t > per * 0.75) continue;
+    const f = 440 * 2 ** ((notes[k] - 69 + cents / 100) / 12 + 0.2 / 12 * Math.sin(2 * Math.PI * 5 * i / SR) / 10);
+    ph += f / SR;
+    for (let h = 1; h <= 8; h++) x[i] += 0.1 / h * Math.sin(2 * Math.PI * h * ph);
+  }
+  return x;
+}
+test("i: note track: pitch class right on >= 90 % of confident segments, rests = no note, tuning", () => {
+  const notes = [40, 45, 52, 57, 60, 64, 67, 71, 74, 62, 55, 48], secs = 12;
+  for (const cents of [0, 30]) {
+    const an = N.pyin(melody(notes, secs, cents)), cts = N.tuning([an]);
+    assert.ok(Math.abs(cts - cents) <= 3, `tuning ${cts}, want ${cents}`);
+    const g = { bpm: 120 * 65536, downbeat: 0, grid: true }, seg = N.segments(an, cts, g, SR * secs);
+    let ok = 0, n = 0, rest = 0, rests = 0;
+    seg.forEach((b, k) => {
+      const t = (k + 0.5) * 0.125, i = Math.floor(t), inNote = t - i > 0.05 && t - i < 0.7, inRest = t - i > 0.8 && t - i < 0.95;
+      if (inNote && b !== 15 && b >> 4 >= 4) { n++; if ((b & 15) === notes[i] % 12) ok++; }
+      if (inRest) { rests++; if (b === 15 || b >> 4 < 4) rest++; }
+    });
+    assert.ok(n >= 60 && ok / n >= 0.9, `${ok} of ${n} right at ${cents} cents`);
+    assert.equal(rest, rests, "rests not confident");
+  }
+});
+test("i: note track size within 10 % of 4 x bpm bytes per stem-minute; 50 ms without a grid; the device's segment math", () => {
+  for (const bpm of [60, 97.3, 120, 174, 200]) {
+    const g = { bpm: Math.round(bpm * 65536), downbeat: 4321, grid: true }, n = N.segCount(g, SR * 60);
+    assert.ok(Math.abs(n / (4 * bpm) - 1) < 0.1, `${bpm}: ${n}`);
+  }
+  assert.equal(N.segCount({ bpm: 0, downbeat: 0, grid: false }, SR * 60), 1200);
+  const r = rnd(5);
+  for (let i = 0; i < 2000; i++) { // floordiv((s << 16) - db, l16) + ceil(db / l16), in BigInt
+    const bpm = 30 * 65536 + (r() % (270 * 65536)), db = r() % 480000, s = r() * 7 % 57600000;
+    const l16 = ((720000n * 65536n) << 16n) / BigInt(bpm), d = BigInt(db) << 16n, a = (BigInt(s) << 16n) - d;
+    const want = (a >= 0n ? a / l16 : -((-a + l16 - 1n) / l16)) + (d + l16 - 1n) / l16;
+    assert.equal(N.segOf({ bpm, downbeat: db, grid: true }, s), Number(want));
+  }
+});
+
+// ---- (j) pre-stretch (stretch.mjs) ----------------------------------------------------------------------
+test("j: stretch: exact length, pitch kept (pv), clicks re-detect at the new tempo (wsola)", () => {
+  const x = new Float32Array(SR * 4).map((_, i) => 0.5 * Math.sin(2 * Math.PI * 440 * i / SR));
+  for (const a of [0.9, 1.1]) {
+    const [y] = Z.stretch([x], a, "pv");
+    assert.equal(y.length, Math.round(x.length * a));
+    let zc = 0; // zero crossings over the steady middle: the frequency
+    const lo = Math.round(y.length * 0.25), hi = Math.round(y.length * 0.75);
+    for (let i = lo + 1; i < hi; i++) if (y[i - 1] < 0 && y[i] >= 0) zc++;
+    const f = zc / ((hi - lo) / SR);
+    assert.ok(Math.abs(1200 * Math.log2(f / 440)) < 10, `${a}: ${f} Hz`);
+  }
+  const c = clicks(120, 20, 0.2, 0), [y] = Z.stretch([c], 120 / 126, "wsola");
+  assert.equal(y.length, Math.round(c.length * 120 / 126));
+  const r = D.detect(y, new Float32Array(SR));
+  assert.ok(Math.abs(r.bpm / 126 - 1) < 0.01, `126 -> ${r.bpm}`);
+  assert.throws(() => Z.stretch([x], 3, "pv"));
+});
+
 // ---- (e) protocol vs the installer's C core ----------------------------------------------------
 const HOST = execFileSync("sh", [path.join(REPO, "apps/installer/tests/run.sh"), "--host", TMP], { encoding: "utf8" }).trim();
 function harness(state) {
@@ -327,7 +526,7 @@ test("f: fields, defaults, pack == sprl_tune.py", () => {
   assert.deepEqual([T.OWNER, T.storeWindow(CAP), T.storeWindow(262144)], [owner, win, 0]);
   assert.equal(win, 7569600);
   assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74, 75, 78, 79, 80]); // every field, in order
-  assert.equal(T.N, 79);
+  assert.equal(T.N, 81);
 });
 
 test("f: load == sprl_tune.load (ok, clamped, insane, corrupt, short, long, empty)", () => {

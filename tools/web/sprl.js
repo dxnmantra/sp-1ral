@@ -179,7 +179,7 @@
      *  (CONTRACTS §6 Host rules; sprl_install.py:108). */
     async resync(drainMs = RESYNC_DRAIN_MS) {
       this.inflight = [];
-      await this.t.write(new Uint8Array([0]));
+      await this.write(new Uint8Array([0]), timeoutFor(INFO));
       const end = Date.now() + drainMs;
       for (let left; (left = end - Date.now()) > 0;) {
         if ((await this.t.read(Math.min(left, POLL_MS))) === null) throw new InstallError("device closed the connection");
@@ -187,13 +187,25 @@
       this.rx = new Uint8Array(0);
     }
 
-    async post(cmd, payload) {
+    async post(cmd, payload, timeoutMs = timeoutFor(cmd)) {
       this.seq = (this.seq % 0xFFFF) + 1; // 1..65535: seq 0 is the device's "unknown" (CONTRACTS §6; sprl_install.py:121)
       let f = encodeRequest(cmd, this.seq, payload);
       // proto 8: end on a short USB packet (one more 0x00 = an empty frame, ignored)
       if ((this.proto || 0) >= 8 && f.length % 64 === 0) f = concat(f, new Uint8Array([0]));
-      await this.t.write(f);
+      // the device may not read while it works on what is in flight: allow for that too
+      await this.write(f, timeoutMs + this.inflight.reduce((ms, r) => ms + r.timeoutMs, 0));
       return this.seq;
+    }
+
+    /** transport.write, bounded: a port that went away or stopped taking data (unplugged, the
+     *  device moved to another port) fails the request instead of hanging it forever. */
+    async write(b, ms) {
+      let timer;
+      try {
+        await Promise.race([this.t.write(b), new Promise((_, no) => {
+          timer = setTimeout(no, ms, new InstallError(`the device took no data in ${Math.ceil(ms / 1000)} s (unplugged, or on another port?)`));
+        })]);
+      } finally { clearTimeout(timer); }
     }
 
     /** Read answers to what send() left in flight until at most `keep` remain; the first
@@ -220,13 +232,13 @@
         return;
       }
       await this.flush(this.window - 1);
-      this.inflight.push({ cmd, seq: await this.post(cmd, payload), timeoutMs });
+      this.inflight.push({ cmd, seq: await this.post(cmd, payload, timeoutMs), timeoutMs });
     }
 
     /** One request, its answer awaited (after every answer still in flight). */
     async call(cmd, payload = new Uint8Array(0), timeoutMs = timeoutFor(cmd)) {
       await this.flush();
-      return this.wait(cmd, await this.post(cmd, payload), timeoutMs);
+      return this.wait(cmd, await this.post(cmd, payload, timeoutMs), timeoutMs);
     }
 
     async wait(cmd, seq, timeoutMs) {

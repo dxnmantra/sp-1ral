@@ -497,6 +497,21 @@ test("e: INFO proto 4; empty card: no catalog; upload two songs, verify, list, d
   } finally { await end(h); }
 });
 
+test("e: a port that stops taking data, or closes mid-call: a link error in bounded time, never a hang", async () => {
+  const within = (p, ms) => Promise.race([p.then(() => "resolved", (e) => e), new Promise((r) => setTimeout(r, ms, "hung"))]);
+  // the device moved to another port: the old one's write never settles
+  const stuck = new S.Link({ write: () => new Promise(() => {}), read: async () => new Uint8Array(0) });
+  const e = await within(stuck.call(S.SONG_INFO, new Uint8Array(0), 300), 2000);
+  assert.ok(e instanceof S.InstallError, String(e));
+  assert.equal(e.status, undefined); // a link failure, not a device answer: the page drops the link
+  assert.match(e.message, /took no data/);
+  // the request goes out, then the port ends before the answer
+  let reads = 0;
+  const closing = new S.Link({ write: async () => {}, read: async () => (++reads < 3 ? new Uint8Array(0) : null) });
+  const c = await within(G.remove(S, closing, 0), 2000);
+  assert.ok(c instanceof S.InstallError && /closed the connection/.test(c.message), String(c));
+});
+
 test("e: device refusals (range, active copy, seq, payload)", async () => {
   const h = await session(path.join(TMP, "e2.state"));
   try {

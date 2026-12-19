@@ -599,8 +599,8 @@ function showSet() {
 }
 
 async function setUpload() {
-  if (st.busy || !st.link) return;
-  st.busy = true; update();
+  if (!st.link || busyNote("set-status")) return;
+  st.busy = "set upload"; update();
   try {
     const rec = SET.setRecord(setJson());
     const e = await G.upload(S, st.link, rec, (stage) => say("set-status", stage === "catalog" ? "updating the catalog…" : `${stage === "write" ? "writing" : "verifying"}…`), true);
@@ -608,6 +608,7 @@ async function setUpload() {
     await refresh();
   } catch (e) {
     say("set-status", `set upload stopped: ${e.message}. ${e.catalogKept ? "the set on the device is unchanged." : ""}`.toLowerCase(), true);
+    await lost(e);
   } finally { st.busy = false; update(); }
 }
 
@@ -684,8 +685,8 @@ function pcmOf(buf, frames) {
 }
 
 async function doUpload() {
-  if (st.busy || !st.link) return;
-  st.busy = true; update();
+  if (!st.link || busyNote("up-status")) return;
+  st.busy = "upload"; update();
   const p = $("progress");
   p.hidden = false; p.value = 0;
   try {
@@ -719,15 +720,37 @@ async function doUpload() {
     await refresh();
   } catch (e) {
     say("up-status", `upload stopped: ${e.message}. ${e.catalogKept ? "the song list on the device is unchanged (the previous catalog is still in place)." : "check the song list after reconnecting."}`.toLowerCase(), true);
+    await lost(e);
   } finally {
     st.busy = false; update();
   }
 }
 
 // ---- device ------------------------------------------------------------------------------------
+/** The link carries one exchange at a time, so device work takes turns (st.busy = what runs).
+ *  A click meanwhile says what it waits on: true = busy, the click is not taken. */
+function busyNote(id) {
+  if (st.busy) say(id, `still busy (${st.busy}): try again when it's done.`, true);
+  return !!st.busy;
+}
+async function task(id, what, fn) {
+  if (busyNote(id)) return;
+  st.busy = what; update();
+  try { await fn(); } finally { st.busy = false; update(); }
+}
+
+/** After a failed exchange: no device status = the link itself failed (timed out, closed, the port
+ *  stopped taking data). Drop it so connect is offered again. true = dropped. */
+async function lost(e) {
+  if (!st.link || !(e instanceof S.InstallError) || e.status !== undefined) return false;
+  await disconnect();
+  await showLib();
+  return true;
+}
+
 async function connect() {
-  if (st.busy) return;
-  st.busy = true; update();
+  if (busyNote("lib-status")) return;
+  st.busy = "connecting"; update();
   try {
     const usb = { usbVendorId: S.USB_VID, usbProductId: S.USB_PID };
     const port = (await navigator.serial.getPorts()).find((p) => { const i = p.getInfo(); return i.usbVendorId === usb.usbVendorId && i.usbProductId === usb.usbProductId; })
@@ -747,12 +770,13 @@ async function connect() {
   } finally {
     st.busy = false; update();
   }
-  if (st.link) await refresh();
+  if (st.link) await task("lib-status", "library read", refresh);
   if (st.link && st.tune) await tuneRead();
 }
 
 async function disconnect() {
-  try { await st.transport?.close(); } catch { /* gone */ }
+  // a port with a write stuck in it may never finish closing: don't wait on it for long
+  try { await Promise.race([st.transport?.close(), new Promise((r) => setTimeout(r, 1000))]); } catch { /* gone */ }
   st.link = st.transport = st.lib = null;
   st.tune = false;
 }
@@ -789,10 +813,11 @@ function tuneCheck() {
 }
 
 async function tuneRun(what, fn) {
-  if (st.busy || !st.link) return;
-  st.busy = true; update();
+  if (!st.link || busyNote("tune-status")) return;
+  st.busy = `tuning ${what}`; update();
   try { await fn(); } catch (e) {
     say("tune-status", `${what} failed: ${e.message}.`, true);
+    await lost(e);
   } finally { st.busy = false; update(); }
 }
 
@@ -846,9 +871,10 @@ async function refresh() {
     say("lib-status", (e.status === 6 ? "no usable card or song region." : `can't read the library: ${e.message}`).toLowerCase(), true);
     if (e.status === undefined) await disconnect();
   }
-  showLib();
+  await showLib();
 }
 
+/** Draws the library; resolves once the jams are read too (they use the link). */
 function showLib() {
   const lib = st.lib;
   $("space").replaceChildren();
@@ -864,29 +890,31 @@ function showLib() {
     t.textContent = e.flags & G.F_SET ? `the set · ${e.len} blocks` : e.flags & G.F_JAM ? `the jam pool · ${fmtMiB(e.len * 512)}` : `${e.title || "untitled"}${e.artist ? " · " + e.artist : ""} · ${e.flags & G.F_NOGRID ? (e.bpm ? `${e.bpm.toFixed(1)} bpm, no grid` : "no grid") : `${e.bpm.toFixed(1)} bpm`} · ${G.keyName(e.key)} · ${fmtTime(e.duration)} · ${fmtMiB(e.len * 512)}`;
     t.dataset.case = "";
     const del = Object.assign(document.createElement("button"), { type: "button", textContent: "delete" });
-    del.onclick = async () => {
+    del.onclick = () => {
       if (del.dataset.armed !== "1") { del.dataset.armed = "1"; del.textContent = "delete: sure?"; return; }
-      if (st.busy) return;
-      st.busy = true; update();
-      try { await G.remove(S, st.link, i); say("lib-status", `deleted "${e.title || "untitled"}".`); } catch (err) {
-        say("lib-status", `delete failed: ${err.message}. ${err.status ? "the previous catalog is still in place." : ""}`.toLowerCase(), true);
-      } finally { st.busy = false; }
-      await refresh();
+      return task("lib-status", "delete", async () => {
+        let err = null;
+        try { await G.remove(S, st.link, i); } catch (x) { err = x; }
+        if (!err) return refresh();
+        if (!(await lost(err))) await refresh(); // the list as it is now; the error goes last so it stays
+        say("lib-status", `delete failed: ${err.message}. ${err.status ? "the previous catalog is still in place." : st.link ? "" : "disconnected: connect again."}`.toLowerCase(), true);
+      });
     };
     li.append(t, del);
     return li;
   }));
   showStale();
   showSet();
-  showJams();
+  return showJams();
 }
 
 // ---- jams (jam.mjs) ------------------------------------------------------------------------------
 async function jamRun(what, fn) {
-  if (st.busy || !st.link) return;
-  st.busy = true; update();
+  if (!st.link || busyNote("jam-status")) return;
+  st.busy = what; update();
   try { await fn(); } catch (e) {
     say("jam-status", `${what} failed: ${e.message}.`.toLowerCase(), true);
+    await lost(e);
   } finally { st.busy = false; update(); }
 }
 
@@ -1038,13 +1066,13 @@ $("preset-import").onchange = (e) => { if (e.target.files[0]) presetImport(e.tar
 $("first-ok").onchange = update;
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
-$("refresh").onclick = refresh;
+$("refresh").onclick = () => task("lib-status", "library read", refresh);
 $("scene-add").onclick = () => { st.set.scenes.push({ slots: [0, 1, 2, 3].map(slot0), bpm: 0, lead: -1, loop: 0, lanes: [-1, -1, -1, -1] }); setChanged(); };
 $("item-add").onclick = () => { const uid = +$("item-pick").value; if (uid) { st.set.items.push({ kind: "song", uid }); setChanged(); } };
 $("sep-add").onclick = () => { st.set.items.push({ kind: "none" }); setChanged(); };
 $("jam-add").onclick = () => { const id = +$("jam-pick").value; if (id) { st.set.items.push({ kind: "jam", id }); setChanged(); } };
 $("set-upload").onclick = setUpload;
-$("pool-create").onclick = async () => { await poolCreate(); await refresh(); };
+$("pool-create").onclick = async () => { await poolCreate(); if (st.link) await task("jam-status", "library read", refresh); };
 $("set-export").onclick = setExport;
 $("set-import").onchange = (e) => { if (e.target.files[0]) setImport(e.target.files[0]); e.target.value = ""; };
 setting("set").then((v) => { if (v && Array.isArray(v.lanes)) st.set = { ...set0(), ...v }; showSet(); }).catch(() => showSet());

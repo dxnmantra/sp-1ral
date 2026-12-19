@@ -3187,6 +3187,133 @@ static void test_chord_notes(void)
 	printf("  note track: copies on the note's chord tones, held a beat, then parallel\n");
 }
 
+/* The note track through the play modes: the master 6 % over the song (tempo match: the
+ * voices resample), the source slot at half speed, and reversed. The source's note is found
+ * every time, the copies keep the chord tones (the targets of a 1.0x strike) and the chord key
+ * moves by the play ratio exactly (dsp.base, cents).
+ */
+static void notes_mode(int mode)
+{
+	static const uint8_t harm[16] = {CH_HARM};
+	struct eng_cfg c;
+
+	make_songs();
+	song_chord(0, harm, 0);
+	song_notes(0);
+	eng_cfg_default(&c);
+	c.cost[ENG_CY_OVERHEAD] = ENG_CPU_FRAME * c.budget_pct / 100 - 1060; /* setup()'s model */
+	c.cost[ENG_CY_VOICE] = c.cost[ENG_CY_RESAMPLE] = c.cost[ENG_CY_XFADE] = c.cost[ENG_CY_CUT] = 90;
+	c.chord_src = ENG_SRC_SONG;
+	c.seed = 0x2545F491u;
+	c.speed_q16 = mode == 1 ? 69468u : 65536u; /* 1.06: 127.2 BPM over the 120 BPM song */
+	setup_cfg(0, &c);
+	chord_start();
+	run(1000); /* 2 s in: the notes run to 4 s */
+	if (mode >= 2) { /* Track 4 setup: vol- half speed, vol+ reverse */
+		key(ENG_T4, true);
+		key(mode == 2 ? ENG_VDN : ENG_VUP, true);
+		run(30);
+		key(mode == 2 ? ENG_VDN : ENG_VUP, false);
+		run(50);
+		key(ENG_T4, false);
+		run(100);
+		CHECK(mode == 2 ? E.slot[3].half && !E.slot[3].rev : E.slot[3].rev && !E.slot[3].half);
+	}
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(120);
+	CHECK(E.tl[E.lead].nt.st == 2 && !E.ch.dsp.par && E.ch.dsp.nrel == 9.0f);
+	CHECK(E.ch.dsp.t[0].tgt == 3.0f && E.ch.dsp.t[1].tgt == -5.0f && E.ch.dsp.t[2].tgt == -2.0f);
+	if (mode == 1) {
+		CHECK(E.tl[E.lead].inc_q != 1ull << 32 &&
+		      fabsf(E.ch.dsp.base - 1200.0f * (float)log2((double)E.tl[E.lead].inc_q / 4294967296.0)) < 0.5f);
+		CHECK(fabsf(E.ch.dsp.base - 100.88f) < 0.5f); /* 1.06 = +100.88 cents */
+	} else {
+		CHECK(E.ch.dsp.base == 0.0f);
+	}
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(400);
+	make_songs();
+}
+
+static void test_chord_notes_modes(void)
+{
+	for (int m = 1; m <= 3; m++) {
+		notes_mode(m);
+	}
+	printf("  note track: copies on chord tones at 1.06x (key + 100.88 cents), half speed, "
+	       "reverse\n");
+}
+
+/* The studio's song (vectors/song.bin: the studio's JS packer and the Python mirror make these
+ * bytes): bass + vocals, pre-stretched to 120 BPM, key f# minor by hand, a stem harmonizer with
+ * settings, a chain per stem, a note track at -7 cents. The engine decodes every field; as the
+ * lead at its stretch tempo it plays at ratio 1.0 and the chord key is the stored key; the
+ * harmonizer reads the vocals' notes.
+ */
+static void test_studio_song(const char *dir)
+{
+	static const uint8_t c0[] = {T_FILTER, T_COLOR, T_GRAIN, T_SPACE};
+	char path[512];
+	struct eng_song s;
+	struct eng_chain c;
+	uint8_t rec[48];
+	uint32_t blocks;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/song.bin", dir);
+	f = fopen(path, "rb");
+	CHECK(f != NULL);
+	if (!f) {
+		return;
+	}
+	memset(img, 0, (size_t)SLEN * 512);
+	blocks = (uint32_t)(fread(img, 1, (size_t)SLEN * 512, f) / 512);
+	fclose(f);
+	CHECK(eng_song_parse(img, LBA0, blocks, &s) == 0);
+	CHECK(s.bpm == 120u << 16 && s.downbeat == 1234 && s.beats_per_bar == 4 && s.cue == 1);
+	CHECK(s.tflags == 0x19 && s.key == (6 | 0x80)); /* grid, key by hand, pre-stretched */
+	CHECK(s.chord[0] == CH_HARM && s.chord[1] == 40 && s.chord[1 + 6] == 12 &&
+	      s.chord[1 + 11] == 4 && s.chord[1 + 13] == 5 && s.chord[1 + 14] == 5);
+	CHECK(s.notes == 73 && s.notes_len == 3 && s.notes_bits == 0x03);
+	CHECK(s.stem[0].role == 1 && s.stem[1].role == 3 && s.stem[1].lba == LBA0 + 37 &&
+	      s.stem[2].blocks == 0);
+	CHECK(eng_chain_parse(s.stem[0].chain, &c) && memcmp(c.type, c0, 4) == 0 && c.on == 0x1 &&
+	      c.split == 2 && c.xo == 1 && c.xf == 128 && c.blend == 180 && c.capture == 5 &&
+	      c.grid[3] == 4 && c.param[2][0] == 50 && c.param[3][8] == 78 && c.tag == 0x1D0F);
+	eng_chain_pack(&c, rec);
+	CHECK(memcmp(rec, s.stem[0].chain, 48) == 0);
+	CHECK(eng_chain_parse(s.stem[1].chain, &c) && c.type[0] == T_WHAMMY && c.type[1] == T_WAH &&
+	      c.on == 0 && c.split == 4 && !c.xo && c.grid[1] == 5 && c.param[1][0] == 110);
+	eng_chain_pack(&c, rec);
+	CHECK(memcmp(rec, s.stem[1].chain, 48) == 0);
+	CHECK(!eng_chain_parse(s.stem[2].chain, &c)); /* no stem: the default chain */
+
+	items[0].blocks = blocks;
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(120); /* the strike lands on the 1/16 at 7,234, the windows load */
+	const struct eng_tl *t = &E.tl[E.lead];
+
+	CHECK(t->inc_q == (uint64_t)1 << 32); /* ratio 1.0 */
+	CHECK(t->nt.st == 2 && t->nt.tune == -7 && t->nt.at[0] == 1 && t->nt.len[0] == 1 &&
+	      t->nt.at[1] == 2 && t->nt.len[1] == 1);
+	CHECK(near(E.ch.dsp.base, -7.0f) && E.ch.key == (6 | 0x80)); /* the stored key, its tuning */
+	CHECK(!E.ch.dsp.par && E.ch.dsp.nrel == 3.0f); /* a (pitch class 9) over f# */
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(100);
+	make_songs();
+	items[0].blocks = SLEN;
+	printf("  studio song: header, chains, chord sound and note track decode; ratio 1.0, "
+	       "stored key\n");
+}
+
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
@@ -3280,7 +3407,7 @@ static void bench(void)
 	printf("  cpu: %.2f us per 2 ms block on this host, 8 voices\n", us);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	make_songs();
 	test_parse();
@@ -3334,6 +3461,8 @@ int main(void)
 	test_chord_keys();
 	test_chord_source();
 	test_chord_notes();
+	test_chord_notes_modes();
+	test_studio_song(argc > 1 ? argv[1] : "vectors");
 	test_determinism_chords();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);

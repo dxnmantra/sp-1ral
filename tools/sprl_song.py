@@ -467,13 +467,14 @@ def read_wav(path):
 
 def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0, key_hand=False,
          roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None,
-         chord=None, notes=None, notes_cents=0) -> bytes:
+         chord=None, notes=None, notes_cents=0, orig_bpm=0.0) -> bytes:
     """stems: interleaved stereo int16 arrays (1-4). bpm 0 = no grid. cue: the bar a cue
     starts the song at (0 = bar 1). roll: the roll order byte. chains: per stem a chain dict
     (chain_record), a 48-byte record or None (the default chain). chord: chord_field().
     notes: per stem the note-track bytes (note_entry per segment: 1/16 beat, or 50 ms without
-    a grid) or None. Returns the song image: header block + stems (each padded to the
-    longest) + the note track."""
+    a grid) or None. orig_bpm: the stems were stretched from this BPM to bpm (the project
+    tempo). Returns the song image: header block + stems (each padded to the longest) + the
+    note track."""
     if not 1 <= len(stems) <= 4:
         raise SongError("want 1 to 4 stems")
     frames = max(len(s) // 2 for s in stems)
@@ -493,10 +494,12 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
         nt = note_track(notes, notes_cents)
         bits = sum(1 << i for i, t in enumerate(notes[:4]) if t is not None)
         notes_hdr = (at, len(nt) // BLOCK, bits | (0 if bpm else NOTES_SEG50))
-    tflags = (T_GRID if bpm else 0) | (T_KEYHAND if key_hand else 0)
+    tflags = (T_GRID if bpm else 0) | (T_KEYHAND if key_hand else 0) | \
+        (T_STRETCH if bpm and orig_bpm else 0)
     hdr = song_header(frames, ext, bpm=bpm, downbeat=downbeat, beats_per_bar=beats_per_bar,
                       key=key, key_conf=255 if key_hand else 0, tflags=tflags, title=title,
                       artist=artist, cue=(cue, 0, 0, 0), roll=roll, chord=chord, notes=notes_hdr,
+                      orig_bpm=orig_bpm if bpm else 0,
                       chain=[chain_record(c) if isinstance(c, dict) else bytes(c or bytes(48))
                              for c in (chains or [])])
     return hdr + bytes(data) + nt

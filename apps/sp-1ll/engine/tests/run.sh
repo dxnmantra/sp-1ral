@@ -20,11 +20,11 @@ cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -fsanitize=addr
 "$out/tune"
 cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -ffp-contract=off \
 	-fsanitize=address,undefined -I"$here/.." "$here/test_engine.c" $src -o "$out/engine" -lm
-"$out/engine" | tee "$out/a.txt"
+"$out/engine" "$here/vectors" | tee "$out/a.txt"
 # Bit-identical across optimization levels: the same events give the same samples.
 cc -std=c11 -D_DEFAULT_SOURCE -O3 -ffp-contract=off -I"$here/.." "$here/test_engine.c" $src \
 	-o "$out/engine3" -lm
-"$out/engine3" > "$out/b.txt"
+"$out/engine3" "$here/vectors" > "$out/b.txt"
 if [ "$(grep determinism "$out/a.txt")" != "$(grep determinism "$out/b.txt")" ]; then
 	echo "FAIL: -O1 and -O3 renders differ"
 	exit 1

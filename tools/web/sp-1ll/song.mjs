@@ -59,10 +59,95 @@ export function keyByte(name) {
 }
 export const keyName = (k) => NOTES[(k & 15) < 12 ? k & 15 : 0] + (k & 0x80 ? "m" : "");
 
+// ---- chord sound, note track, chain record (sprl_song.py's twins) -------------------------------
+export const CHORD_TYPES = ["pad", "pluck", "slice", "harmonizer", "arpeggio", "sample", "sample-streamed"];
+export const NOTES_MAGIC = "SP1LNTK1", NOTES_NONE = 15, NOTES_SEG50 = 0x10;
+
+/** The chord sound: a type name and params {index 0-14: value 0-255} (0 = default). */
+export function chordField(kind = "pad", params = {}) {
+  const p = new Uint8Array(15);
+  for (const [k, v] of Object.entries(params)) {
+    if (!(+k >= 0 && +k < 15 && Number.isInteger(+k)) || !(v >= 0 && v <= 255 && Number.isInteger(v))) throw new Error(`chord param ${k}=${v}: index 0-14, value 0-255`);
+    p[+k] = v;
+  }
+  const type = CHORD_TYPES.indexOf(kind);
+  if (type < 0) throw new Error(`chord type: one of ${CHORD_TYPES.join(", ")}`);
+  return { type, params: p };
+}
+
+/** One segment's byte: pitch class 0-11 (null = no note), confidence 0-7. */
+export const noteEntry = (pc, conf = 7) => (pc === null || pc === undefined ? NOTES_NONE : (((pc % 12) + 12) % 12) | (Math.max(0, Math.min(7, conf)) << 4));
+
+/** The note-track extent: tracks = per stem (up to 4) segment bytes or null; padded with no-note to
+ *  the longest. Block 0 (magic, segments, cents, per stem start + length, crc32 of the body), then
+ *  each analyzed stem's bytes from a block boundary. */
+export function noteTrack(tracks, cents = 0) {
+  const segs = Math.max(0, ...tracks.filter(Boolean).map((t) => t.length)), parts = [], ext = [];
+  let at = 1;
+  tracks.slice(0, 4).forEach((t, i) => {
+    if (!t) return;
+    if (t.some((x) => x > 0x7F)) throw new Error("note entry: bit 7 must be 0");
+    const n = Math.max(1, Math.ceil(segs / BLOCK)), b = new Uint8Array(n * BLOCK).fill(NOTES_NONE);
+    b.set(t);
+    parts.push(b); ext[i] = [at, n]; at += n;
+  });
+  const out = new Uint8Array(at * BLOCK), d = dv(out);
+  out.set(enc.encode(NOTES_MAGIC), 0); d.setUint32(8, segs, true); d.setInt8(12, cents);
+  for (let i = 0; i < 4; i++) if (ext[i]) { d.setUint16(16 + 4 * i, ext[i][0], true); d.setUint16(18 + 4 * i, ext[i][1], true); }
+  let off = BLOCK;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  d.setUint32(32, crc32(out.subarray(BLOCK)), true);
+  return out;
+}
+
+export function parseNoteTrack(ext) {
+  if (ext.length < BLOCK || ascii(ext, 0, 8) !== NOTES_MAGIC) throw new Error("note track: bad magic");
+  const d = dv(ext), segs = d.getUint32(8, true);
+  if (crc32(ext.subarray(BLOCK)) !== d.getUint32(32, true)) throw new Error("note track: crc32 mismatch");
+  const tracks = [0, 1, 2, 3].map((i) => {
+    const st = d.getUint16(16 + 4 * i, true), n = d.getUint16(18 + 4 * i, true);
+    if (st && (st + n) * BLOCK > ext.length) throw new Error(`note track: stem ${i + 1} outside the extent`);
+    return st ? ext.slice(st * BLOCK, st * BLOCK + segs) : null;
+  });
+  return { segs, cents: d.getInt8(12), tracks };
+}
+
+export const NODE_TYPES = ["empty", "filter", "color", "granular", "space", "auto-wah", "whammy"];
+export const CROSSOVERS = ["off", "lr2", "lr4"];
+export const KNOBS = 9; // page 1 f1-f4, page 2 f1-f4, vol
+
+/** A chain { nodes: 4 x { type, on, params[9], grid }, split, crossover, freq, blend, capture, tag }
+ *  as its 48-byte record (custom). */
+export function chainRecord(c) {
+  const r = new Uint8Array(48), nodes = [...(c.nodes || []), {}, {}, {}, {}].slice(0, 4);
+  r[0] = 1 | CROSSOVERS.indexOf(c.crossover || "off") << 1 | ((c.split || 0) & 7) << 3;
+  r[1] = c.freq || 0;
+  nodes.forEach((n, i) => {
+    r[2 + (i >> 1)] |= NODE_TYPES.indexOf(n.type || "empty") << (4 * (i & 1));
+    if (n.on) r[4] |= 1 << i;
+    r[6 + (i >> 1)] |= ((n.grid ?? 1) & 15) << (4 * (i & 1));
+    r.set([...(n.params || []), 0, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, KNOBS), 8 + KNOBS * i);
+  });
+  r[5] = c.blend ?? 255; r[44] = c.capture || 0;
+  dv(r).setUint16(46, c.tag || 0, true);
+  return r;
+}
+
+/** The record as a chain; null = not custom (the default chain). */
+export function parseChainRecord(r) {
+  if (!(r[0] & 1)) return null;
+  const nodes = [0, 1, 2, 3].map((i) => {
+    const t = r[2 + (i >> 1)] >> (4 * (i & 1)) & 15, g = r[6 + (i >> 1)] >> (4 * (i & 1)) & 15;
+    return { type: NODE_TYPES[t] || "empty", on: !!(r[4] >> i & 1), params: [...r.subarray(8 + KNOBS * i, 8 + KNOBS * (i + 1))], grid: g <= 5 ? g : 1 };
+  });
+  const xo = r[0] >> 1 & 3;
+  return { nodes, split: Math.min(r[0] >> 3 & 7, 4), crossover: CROSSOVERS[xo < 3 ? xo : 0], freq: r[1], blend: r[5], capture: r[44], tag: dv(r).getUint16(46, true) };
+}
+
 // ---- song header (512 B) ---------------------------------------------------------------------
 /** h: { frames, stems: [{start, len, role, trim, name}], bpm, downbeat, beats_per_bar, key,
- *  key_conf, tflags, cue, title, artist, roll }. Phase 1 leaves chord/chains/macros/notes/
- *  orig_bpm/beat map 0. */
+ *  key_conf, tflags, cue, title, artist, roll, chord ({type, params}), chains (4 x 48 B or null),
+ *  macros (4 x 25 B or null), notes ([start, len, bits]), orig_bpm }. The beat map stays 0. */
 export function songHeader(h) {
   const b = new Uint8Array(BLOCK), d = dv(b);
   b.set(enc.encode(SONG_MAGIC), 0);
@@ -75,7 +160,13 @@ export function songHeader(h) {
     d.setUint32(o, s.start, true); d.setUint32(o + 4, s.len, true);
     b[o + 8] = s.role ?? i; d.setInt8(o + 9, s.trim || 0); putText(b, o + 10, s.name, 6);
   });
+  if (h.chord) { b[120] = h.chord.type; b.set([...h.chord.params].slice(0, 15), 121); }
   putText(b, 152, h.title, 28); putText(b, 180, h.artist, 16); b[196] = h.roll ?? ROLL_DEFAULT;
+  (h.chains || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 48), 200 + 48 * i));
+  (h.macros || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 25), 392 + 25 * i));
+  const [ns, nl, nb] = h.notes || [0, 0, 0];
+  d.setUint32(492, ns, true); d.setUint16(496, nl, true); b[498] = nb;
+  d.setUint32(500, q16(h.orig_bpm || 0), true);
   d.setUint32(508, crc32(b.subarray(0, 508)), true);
   return b;
 }
@@ -97,15 +188,22 @@ export function parseSongHeader(b, blocks) {
     frames: d.getUint32(16, true), bpm: d.getUint32(20, true) / 65536, downbeat: d.getUint32(24, true), beats_per_bar: b[28],
     key: b[29], key_conf: b[30], tflags: b[31], cue: [0, 1, 2, 3].map((i) => d.getUint32(32 + 4 * i, true)), stems,
     beatmap_len: d.getUint32(116, true), slice_len: d.getUint32(140, true),
-    title: getText(b, 152, 28), artist: getText(b, 180, 16), roll: b[196], uid: crc32(b.subarray(0, BLOCK)),
+    chord: { type: b[120], params: b.slice(121, 136) },
+    title: getText(b, 152, 28), artist: getText(b, 180, 16), roll: b[196],
+    chains: [0, 1, 2, 3].map((i) => b.slice(200 + 48 * i, 248 + 48 * i)),
+    macros: [0, 1, 2, 3].map((i) => b.slice(392 + 25 * i, 417 + 25 * i)),
+    notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
+    uid: crc32(b.subarray(0, BLOCK)),
   };
 }
 
 /**
- * Song image: header block + stems back to back (first at block 1), each padded to the longest.
- * pcm: 1-4 interleaved stereo Int16Arrays, in role order of `roles` (default 0..). As
- * sprl_song.py pack(): one stem without names is named "mix".
- * o: { title, artist, bpm, downbeat, beats_per_bar, key, key_conf, tflags, roles, names, trims }
+ * Song image: header block + stems back to back (first at block 1), each padded to the longest,
+ * + the note track. pcm: 1-4 interleaved stereo Int16Arrays, in role order of `roles` (default
+ * 0..). As sprl_song.py pack(): one stem without names is named "mix".
+ * o: { title, artist, bpm, downbeat, beats_per_bar, key, key_conf, tflags, roles, names, trims,
+ *      cue, roll, chord, chains (per stem a chain record or null), notes (per stem segment bytes or
+ *      null: 1/16 beat with a grid, else 50 ms), notes_cents, orig_bpm }
  */
 export function packSong(pcm, o = {}, progress) {
   if (!(pcm.length >= 1 && pcm.length <= 4)) throw new Error("want 1 to 4 stems");
@@ -122,8 +220,15 @@ export function packSong(pcm, o = {}, progress) {
       name: o.names ? o.names[i] : pcm.length > 1 ? ROLES[i] : "mix" });
     parts.push(e); at += n;
   });
+  let notes = [0, 0, 0];
+  if (o.notes?.some(Boolean)) {
+    const nt = noteTrack(o.notes, o.notes_cents || 0);
+    const bits = o.notes.slice(0, 4).reduce((a, t, i) => a | (t ? 1 << i : 0), 0);
+    notes = [at, nt.length / BLOCK, bits | (o.bpm && (o.tflags & T_GRID) ? 0 : NOTES_SEG50)];
+    parts.push(nt); at += nt.length / BLOCK;
+  }
   const img = new Uint8Array(at * BLOCK);
-  img.set(songHeader({ ...o, frames, stems }), 0);
+  img.set(songHeader({ ...o, frames, stems, notes }), 0);
   let off = BLOCK;
   for (const p of parts) { img.set(p, off); off += p.length; }
   return img;

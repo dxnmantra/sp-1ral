@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.14.1 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.15.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -339,12 +339,15 @@ drawable, silent.
 n takes the stem of another role), scenes and separators (cueing steps over them). A song
 whose header no longer matches its uid is skipped; a list with no playable song falls back to
 the catalog. Its settings: snap, grid and late window, rocker hold, chord source, pickup hint,
-granular capture, and the project tempo (the master tempo: a tap overrides it, the lead
-follows it). A cued scene is taken with take all: it is admitted whole (the read rate and
-the CPU cap of its end state plus its dearest crossfade; refused: a nack, nothing changes),
-then its slots roll to their songs and stems one a bar from the next bar (stopped: at once),
-each with its reverse / half speed, its chain override and its macro position (ramped over a
-beat); a slot marked keep stays as it is, an empty one is cut. At its first bar: the master
+granular capture, the scene transition, and the project tempo (the master tempo: a tap
+overrides it, the lead follows it). A cued scene is taken with take all: it is admitted whole (the read rate and
+the CPU cap of its end state plus its crossfades; refused: a nack, nothing changes), then
+its slots go to their songs and stems from the next bar by the set's scene transition: roll
+(the default: one slot a bar, 1-beat crossfades), all on the bar (every slot's 1-beat
+crossfade from that bar) or cut (every slot on that bar, no crossfade); stopped: at once. Each
+takes its reverse / half speed, its chain override and its macro position (ramped over a
+beat); a slot marked keep stays as it is, and so does an empty one (or one whose song is
+gone): it keeps what plays. At its first bar: the master
 loop, the BPM (none under a project tempo), the lead, the lane overrides. A scene never
 moves a volume; a swap or fader mix-in on a cued scene brings in that slot's song and stem
 only. One scene is in
@@ -359,11 +362,17 @@ snap offsets, faders, the read rate, the CPU guard's refusals), outcomes (nacks,
 a checkpoint of the engine state every second; a start state block is written first. Writes
 run on the eMMC thread between the song reads through a 256 B ring the audio thread fills
 (full: dropped and counted, never waited on). Jams are listed after the set list, newest first
-(this image's only), and the set record can place them; taking a cued jam (fwd + Play) cuts to
-its start state and re-performs it, checking every checkpoint (triple flash on bar 1); live
+(every engine version), and the set record can place them; taking a cued jam (fwd + Play)
+lands on the next bar (the mix plays on until then; stopped: at once), cuts to its start state
+and re-performs it, checking every checkpoint (triple flash on bar 1); live
 input is ignored but the volume and the Function + Play tap. A recording cut by a power loss
 is kept at the next boot up to its last written block. Exit, restart and power-off save a
-recording first. The studio's jams panel makes the pool, lists, downloads and renders jams.
+recording first. The studio's jams panel makes the pool (512 MiB), lists, downloads and
+renders jams. A jam carries the engine's playback version, raised whenever a change makes a log
+replay differently: a jam of another version still plays, but may sound different (the serial
+line `jam N: playback version V, this sp-1ll plays W`; the studio marks it `other engine
+version`). Jams from before 0.15.0 all count as another version (a backspin recorded on 0.13
+now replays as echo out).
 
 **Master record** (the set's `master record` setting, off by default). A jam then also records
 what is heard: the output after the limiter, IMA-ADPCM (the song format's 512 B blocks, a

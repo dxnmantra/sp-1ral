@@ -861,6 +861,16 @@ test("m: the set's scene transition -> byte 91 (1 roll, 2 all on the bar, 3 cut,
   for (const [v, b] of [["roll", 1], ["all on the bar", 2], ["cut", 3], [undefined, 0]]) assert.equal(SETM.settingsBytes({ scene_transition: v })[91 - 74], b);
 });
 
+test("m: the studio's playback version is the engine's; an edited jam is stamped with it", () => {
+  const h = fs.readFileSync(path.join(REPO, "apps/sp-1ll/engine/engine.h"), "utf8");
+  assert.equal(J.PLAY_VER, Number(/#define ENG_PLAY_VER\s+(\d+)u/.exec(h)[1]));
+  const hdr = new Uint8Array(512); hdr.set(new TextEncoder().encode("SP1LJAM1")); new DataView(hdr.buffer).setUint32(16, 0xDEADBEEF, true);
+  const st = new Uint8Array(512), dv = (b) => new DataView(b.buffer, b.byteOffset);
+  assert.equal(dv(X.packJam(hdr, st, new Uint8Array(4), { id: 2, flags: 0, parent: 0 })).getUint32(16, true), 0xDEADBEEF);
+  assert.equal(dv(X.packJam(hdr, st, new Uint8Array(4), { id: 2, flags: 0, parent: 0, ver: J.PLAY_VER })).getUint32(16, true), J.PLAY_VER);
+  assert.equal(J.POOL_DEFAULT * 512, 512 * 1048576); // 512 MiB
+});
+
 // ---- run ---------------------------------------------------------------------------------------
 let fail = 0;
 for (const [name, fn] of tests) {

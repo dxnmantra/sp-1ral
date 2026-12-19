@@ -562,6 +562,12 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 #define ENG_ECHO_CY   30
 #define ENG_JAM_CK    512  /* blocks between checkpoints (~1 s) */
 #define ENG_JST_MAGIC "SP1LJST1"
+/* The playback version a jam is keyed to (its header and index entry): + 1 with every change
+ * that makes a recorded log replay differently (a gesture's meaning, a transition's timing, an
+ * effect's sound). A jam of another version still plays: it may sound different. Before this
+ * key, jams carried the crc32 of their image.
+ */
+#define ENG_PLAY_VER  1u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END };
 /* jam.mode: who owns what. The app's eMMC thread drains the ring in REC / RECEND (then commits

@@ -946,7 +946,9 @@ async function showJams() {
     const li = Object.assign(document.createElement("li"), { className: "row" }), t = document.createElement("span");
     const lba = pool.start + j.start;
     const audio = !!(j.flags & J.J_AUDIO), file = `sp-1ll-${j.name.replace(/ /g, "-")}`;
-    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)}${j.flags & X.J_EDITED ? " · edited" : j.flags & J.J_OVERDUB ? " · overdub" : ""}${audio ? " · recording" : ""} · ${fmtMiB(j.len * 512)}`;
+    const other = j.ver !== J.PLAY_VER, otherNote = " recorded on another engine version: it may sound different now (on sp-1ll and here).";
+    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)}${j.flags & X.J_EDITED ? " · edited" : j.flags & J.J_OVERDUB ? " · overdub" : ""}${audio ? " · recording" : ""} · ${fmtMiB(j.len * 512)}${other ? " · other engine version" : ""}`;
+    if (other) t.title = otherNote.trim();
     t.dataset.case = "";
     const dl = Object.assign(document.createElement("button"), { type: "button", textContent: "download" });
     dl.onclick = () => jamRun("download", async () => {
@@ -966,7 +968,7 @@ async function showJams() {
         same = d < 0 ? " the recording is the render, byte for byte." : ` the recording differs from the render from ${fmtTime(d * 505 / 48000)}.`;
       }
       say("jam-status", (stats.bad ? `rendered, but ${stats.bad} of ${stats.checkpoints} checkpoints differ from the device's (it stepped the set list, or another tuning): the wav drifts from the first at ${fmtTime(stats.firstBad * 0.002)}.`
-        : `rendered: ${stats.checkpoints} checkpoints match the device's.`) + same, !!stats.bad);
+        : `rendered: ${stats.checkpoints} checkpoints match the device's.`) + same + (other ? otherNote : ""), !!stats.bad || other);
     });
     const ed = Object.assign(document.createElement("button"), { type: "button", textContent: "edit" });
     ed.onclick = () => jamRun("opening", async () => {
@@ -978,7 +980,7 @@ async function showJams() {
       jeStop();
       st.je = { j, file, orig: bytes, hist: [], cur: (await work({ op: "jam-open", wasm, blocks, bytes })).result };
       say("jam-status", `${j.name} is open in the jam editor.`);
-      say("je-status", `${j.name}: ${st.je.cur.stats.checkpoints} checkpoints, ${st.je.cur.stats.bad} differ.`, !!st.je.cur.stats.bad);
+      say("je-status", `${j.name}: ${st.je.cur.stats.checkpoints} checkpoints, ${st.je.cur.stats.bad} differ.${other ? otherNote : ""}`, !!st.je.cur.stats.bad || other);
       say("je-warn", "");
       showEditor();
       $("jam-edit").scrollIntoView();
@@ -1126,7 +1128,7 @@ jeWire();
 
 const poolCreate = () => jamRun("making the pool", async () => {
   await J.createPool(S, st.link);
-  say("jam-status", "jam pool made: sp-1ll records from its next start.");
+  say("jam-status", `jam pool made (${fmtMiB(J.POOL_DEFAULT * 512)}): sp-1ll records from its next start.`);
 });
 
 /** Pre-stretched songs on the device whose stretch tempo is not the project tempo. */

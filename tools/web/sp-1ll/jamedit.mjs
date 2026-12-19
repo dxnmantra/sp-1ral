@@ -4,7 +4,7 @@
 // engine (render.wasm, an overdub pass with no hand), which logs what it applied, decides its
 // own outcomes and writes new checkpoints. No DOM: the page and the node tests import it.
 import { BLOCK, CHUNK, CRC_CHUNK, crc32 } from "./song.mjs";
-import { POOL_JAMS, poolHead } from "./jam.mjs";
+import { PLAY_VER, POOL_JAMS, poolHead } from "./jam.mjs";
 
 export const KEYS = ["track 1", "track 2", "track 3", "track 4", "play", "rwd", "fwd", "vol-", "vol+", "function"];
 export const E_FDELTA = 0x14, E_FABS = 0x18, E_RATE = 0x1C, E_CPU = 0x1D, E_NACK = 0x1E, E_UNDER = 0x1F, E_CK = 0x20, E_END = 0x21;
@@ -96,10 +96,11 @@ export function parseJam(bytes) {
 }
 
 /** Jam bytes: header (id, flags, parent set; crc), start state, the stream in 504 B blocks. */
-export function packJam(hdr, st, stream, { id, flags, parent }) {
+export function packJam(hdr, st, stream, { id, flags, parent, ver }) {
   const nb = Math.max(1, Math.ceil(stream.length / 504)), out = new Uint8Array((2 + nb) * BLOCK), d = dv(out);
   out.set(hdr.subarray(0, BLOCK), 0);
   d.setUint32(12, id, true);
+  if (ver !== undefined) d.setUint32(16, ver, true); // re-recorded: the renderer's playback version
   out[9] = flags;
   d.setUint32(28, parent, true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);
@@ -378,7 +379,7 @@ export async function save(wasm, jam, events, songBlocks, { id = jam.id } = {}) 
   for (let i = 0; i < src.length / BLOCK; i++) blocks.set(LBA + i, src.subarray(i * BLOCK, (i + 1) * BLOCK));
   const p = run(await engine(wasm, blocks), LBA, src.length / BLOCK, { rerec: true });
   if (!p.ost) throw new Error("the re-record did not start");
-  const bytes = packJam(jam.hdr, p.ost, p.log, { id, flags: (jam.hdr[9] & ~1) | H_OVERDUB | H_EDITED, parent: jam.id });
+  const bytes = packJam(jam.hdr, p.ost, p.log, { id, flags: (jam.hdr[9] & ~1) | H_OVERDUB | H_EDITED, parent: jam.id, ver: PLAY_VER });
   return { bytes, pass: p };
 }
 

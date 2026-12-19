@@ -24,7 +24,6 @@
 #include <sprl/song.h>
 #include <sprl/sprl.h>
 #include <sprl/store.h>
-#include <zephyr/sys/crc.h>
 #include "engine.h"
 #include "tune.h"
 
@@ -660,8 +659,6 @@ static void put16(uint8_t *p, uint16_t v)
 	p[1] = (uint8_t)(v >> 8);
 }
 
-static uint32_t ver; /* the engine version a jam is tied to: crc32 of this image */
-
 /* Pool blocks by number in the pool: every write checked against the pool's extent (the
  * driver's window is the same extent) and the song data.
  */
@@ -843,8 +840,9 @@ static void jam_room(void)
 	eng.jam.room = pool.ok && pool.count < POOL_JAMS && pool.wp + 2u + 64u <= pool.len;
 }
 
-/* The jams group after the set list (newest first, this image's only) and the set list's
- * jam references resolved by id; a jam of another image or not found is stepped over.
+/* The jams group after the set list (newest first, every playback version: one of another
+ * may sound different, the take says so) and the set list's jam references resolved by id; a
+ * jam not found is stepped over.
  */
 static void jam_items(void)
 {
@@ -863,7 +861,7 @@ static void jam_items(void)
 		const uint8_t *p = boot_b + (k % 8) * 64;
 		uint32_t start = le32(p + 4), len = le32(p + 8);
 
-		if (le32(p + 24) != ver || len < 2 || start + len > pool.len) {
+		if (len < 2 || start + len > pool.len) {
 			continue;
 		}
 		struct eng_item it = {.lba = pool.lba + start, .blocks = len, .kind = ENG_IT_JAM};
@@ -978,7 +976,7 @@ static bool jam_rec_io(uint8_t mode, uint32_t gen)
 		b[8] = 1; /* version */
 		b[9] = (uint8_t)(jw.audio | (od ? 2u : 0u)); /* flags: bit 0 master audio, 1 overdub */
 		put32(b + 12, jw.id);
-		put32(b + 16, ver);
+		put32(b + 16, ENG_PLAY_VER);
 		put32(b + 20, jw.seed);
 		put32(b + 24, blk0);
 		put32(b + 28, od && jw.rgen == gen ? jw.rid : 0); /* the parent: an overdub's source */
@@ -1010,7 +1008,7 @@ static bool jam_rec_io(uint8_t mode, uint32_t gen)
 		(void)ev_flush();
 	}
 	jam_entry(ent, jw.id, jw.start, jw.pos, (uint8_t)(jw.audio << 1 | (od ? 8u : 0u)), dur,
-		  jw.seed, ver, jw.uid);
+		  jw.seed, ENG_PLAY_VER, jw.uid);
 	int rc = pool_commit(ent, jw.start + jw.pos);
 
 	jw.done = gen;
@@ -1043,6 +1041,10 @@ static bool jam_play_io(uint32_t gen)
 		if (sprl_song_inside(song_lo, song_hi, eng.jam.lba, 1) &&
 		    sprl_emmc_read(eng.jam.lba, b, 1) == 0 && !memcmp(b, JAM_MAGIC, 8)) {
 			jw.rid = le32(b + 12);
+			if (le32(b + 16) != ENG_PLAY_VER) {
+				printk("jam %u: playback version %u, this sp-1ll plays %u: it may sound "
+				       "different\n", jw.rid, le32(b + 16), ENG_PLAY_VER);
+			}
 		} else {
 			jw.n = 0;
 		}
@@ -1123,18 +1125,6 @@ static void jam_finish(void)
 	for (int i = 0; i < 64 && eng.jam.mode == ENG_JAM_RECEND && !eng.jam.done; i++) {
 		(void)jam_io();
 	}
-}
-
-/* The engine version: crc32 of the image (a jam replays only on the image that made it). */
-static uint32_t image_crc(void)
-{
-#ifdef CONFIG_ARCH_POSIX
-	return 0x53494D31u; /* "SIM1": one sim build at a time */
-#else
-	extern char __rom_region_start[], _flash_used[]; /* the image: start, its length */
-
-	return crc32_ieee((const uint8_t *)__rom_region_start, (size_t)_flash_used);
-#endif
 }
 
 /* ---- audio ---- */
@@ -1697,7 +1687,6 @@ int main(void)
 #endif
 	tune_defaults(&tune);
 	k_work_schedule(&scan_work, K_NO_WAIT);
-	ver = image_crc();
 	/* the catalog first: the jam pool's extent is the store's second write window */
 	int first = find_songs(&song); /* bounded, feeds the WDT */
 

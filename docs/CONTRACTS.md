@@ -1077,7 +1077,7 @@ binding on 4 = that effect on the master, node = its type 1-6); u8 node; u8 para
 level, 1 tone); u8 p1-p4; u8 morph; 3 source bytes; 0.
 
 Blocks 1-8, the set list, 32 items a block (16 B): u8 kind (0 separator, 1 song, 2 scene, 3
-jam: uid = its id in the pool (§12.5); a jam of another image, or not in the pool, is skipped), u8 arg (song: role swap, slot n takes the stem of role
+jam: uid = its id in the pool (§12.5); a jam not in the pool is skipped), u8 arg (song: role swap, slot n takes the stem of role
 `arg >> 2n & 3`, 0 = none; scene: its index), u16 0, u32 uid, u32 start, u32 len (a song's
 catalog extent; a song whose header crc is not the uid is skipped).
 
@@ -1107,14 +1107,20 @@ bytes 0-507.
 
 Blocks 2-33 and 34-65, the index copies: 64 B a jam, oldest first: u32 id; u32 start block; u32
 length in blocks; u8 0; u8 flags (bit 0: recovered after a power cut, bit 1: master audio); u16 0; u32 duration
-(2 ms blocks, 0 = unknown); u32 seed; u32 engine version (a jam replays only on the image that
-made it: crc32 of the image, "SIM1" in the sim); u32 the uid of the first song; 32 name, 16 B
+(2 ms blocks, 0 = unknown); u32 seed; u32 playback version (below); u32 the uid of the first song; 32 name, 16 B
 UTF-8 ("jam NNN"); 48-63 0. Index flags bit 3: an overdub, bit 4: edited in the studio (sent back).
+
+The playback version (index 24, header 16) is sp-1ll's `ENG_PLAY_VER` (engine.h), raised with
+every change that makes a recorded log replay differently. Every jam is listed and plays; one of
+another version may sound different (sp-1ll prints `jam N: playback version ...` at its take, the
+studio marks it). Jams recorded before 0.15.0 carry the crc32 of their image instead (never a
+current version). The studio's renderer has the same version (`jam.mjs` `PLAY_VER`); a jam it
+edits is stamped with it.
 
 Data from block 66, jams back to back (a full pool takes no more). A jam:
 
 - block 0, the header: magic `SP1LJAM1`; 8 u8 version 1; 9 u8 flags (bit 0: master audio, bit 1:
-  an overdub, bit 2: edited in the studio); 12 u32 id; 16 u32 engine version; 20 u32 seed; 24 u32 the engine's block count at
+  an overdub, bit 2: edited in the studio); 12 u32 id; 16 u32 playback version; 20 u32 seed; 24 u32 the engine's block count at
   the start; 28 u32 the parent jam's id (an overdub's source; else 0); 32 u8 song count (4); 36
   4 x u32 song uids (slot order, 0 = empty); 508 u32 crc32 of bytes 0-507.
 - block 1, the start state: the scene layout (§12.4: slots at 8 with their song extents, flags

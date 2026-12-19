@@ -149,13 +149,15 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   const state = path.join(TMP, "card-e2e.img");
   let h = await session(state);
   const inf = await S.info(h.link);
-  assert.deepEqual(inf, { abi: 1, proto: 8, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.9.0" });
+  assert.deepEqual(inf, { abi: 1, proto: 9, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.10.0" });
   // STATUS: host.c's fixed device (slot 0 after a soft reset, lstate with 7 swaps)
   assert.deepEqual(await S.status(h.link), { boot_reason: 4, image_slot: 0, selected_slot: 0, swap_count: 7, lstate_valid: true, handoff_valid: true });
   // STATS: host.c has no timing hook, so every counter is 0 (proto 7: + the CPU counters,
   // proto 8: + the phase counters)
   assert.equal(h.link.window, 2);
   assert.deepEqual(await S.stats(h.link, true), Object.fromEntries(S.STATS_FIELDS.concat(S.STATS_CPU, S.STATS_PHASE).map((k) => [k, 0])));
+  // JAM_COMMIT (proto 9): this card has no catalog, so no jam pool: the guard refuses
+  await assert.rejects(S.jamCommit(h.link, 1, new Uint8Array(512)), (e) => e.status === 4);
   const seen = [];
   await S.push(h.link, midi, 3, (d, t) => seen.push([d, t]));
   assert.ok(seen.length > 2 && seen.every(([d], i) => i === 0 || d >= seen[i - 1][0]));

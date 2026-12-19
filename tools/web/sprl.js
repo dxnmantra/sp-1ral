@@ -30,6 +30,8 @@
   const STORE_READ = 0x13, STORE_WRITE = 0x14, STORE_BLOCKS = 64;
   // proto 6 (installer 0.7.0+): transfer timing counters, in CONTRACTS §6 order (sprl_install.py STATS_FIELDS)
   const STATS = 0x15;
+  // proto 9 (installer 0.10.0+): a jam sent back into sp-1ll's jam pool (CONTRACTS §12.5)
+  const JAM_COMMIT = 0x16;
   const STATS_FIELDS = ["frames", "rx_bytes", "rx_us", "rx_wait_us", "handle_us", "write_us", "card_us",
     "write_blocks", "tx_us", "gap_us", "crc_errors", "timeouts", "burst_aborts", "fallbacks"];
   const STATS_CPU = ["cpu_main_us", "cpu_other_us", "cpu_idle_us"]; // + flag bit 1 (proto 7)
@@ -132,6 +134,8 @@
     else if (cmd === SONG_CRC) bound = imageSize * READ_BLOCK_MS;
     else if (cmd === REGION_READ) bound = READ_MAX * READ_BLOCK_MS;
     else if (cmd === CAT_COMMIT) bound = catReads + (CAT_BLOCKS - 1) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
+    // JAM_COMMIT: imageSize = the jam's blocks; + the active copy again, 2 pool headers, both index copies
+    else if (cmd === JAM_COMMIT) bound = catReads + (CAT_BLOCKS + 2 + 2 * READ_MAX + imageSize) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
     else if (cmd === WRITE || cmd === MOD_WRITE) bound = (1 + MAX_DATA / BLOCK) * WRITE_BLOCK_MS + READ_BLOCK_MS; // 14.3 s
     else if (cmd === ERASE || cmd === MOD_ERASE) bound = WRITE_BLOCK_MS + READ_BLOCK_MS;                     // 2.3 s
     else if (cmd === COMMIT || cmd === MOD_COMMIT) bound = Math.ceil(imageSize / BLOCK) * READ_BLOCK_MS + WRITE_BLOCK_MS + READ_BLOCK_MS;
@@ -548,6 +552,14 @@
     return link.call(CAT_COMMIT, concat(copyArg(copy), header), timeoutFor(CAT_COMMIT));
   }
 
+  /** JAM_COMMIT (proto 9): the new jam-pool header, after the jam (songWrite at the pool's free tail)
+   *  and the full index (songWrite into index copy `copy`, the inactive one). The device checks the
+   *  jam and the index, then writes the header last. blocks: the jam's length (timeout only). */
+  function jamCommit(link, copy, header, blocks = READ_MAX) {
+    if (header.length !== BLOCK) throw new InstallError("jam pool header must be one block");
+    return link.call(JAM_COMMIT, concat(copyArg(copy), header), timeoutFor(JAM_COMMIT, blocks));
+  }
+
   /** REGION_READ: `count` (1..32) blocks from the catalog or the song data. */
   async function regionRead(link, block, count) {
     if (!(count >= 1 && count <= READ_MAX)) throw new InstallError(`read count must be 1..${READ_MAX}`);
@@ -629,7 +641,7 @@
     boot, exit, serialTransport, concat, hex,
     MOD_LIST, MOD_WRITE, MOD_COMMIT, MOD_ERASE, MOD_SLOTS, needMods, parseMod, modListing, modPush, modErase,
     SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ, SONG_MAX, CRC_MAX, READ_MAX,
-    needSongs, songInfo, songWrite, songCrc, catWrite, catCommit, regionRead,
+    needSongs, songInfo, songWrite, songCrc, catWrite, catCommit, regionRead, JAM_COMMIT, jamCommit,
     STORE_READ, STORE_WRITE, STORE_BLOCKS, needStore, storeRead, storeWrite,
     STATS, STATS_FIELDS, STATS_CPU, STATS_PHASE, stats,
   };

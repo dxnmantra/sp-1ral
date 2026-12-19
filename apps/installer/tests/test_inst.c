@@ -460,11 +460,11 @@ static void test_protocol(void)
 	memcpy(&cap, b + 4, 4);
 	memcpy(&ls, b + 8, 4);
 	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[13] == 15 && b[14] == 0 && b[15] == 0x10);
-	CHECK(INST_PROTO == 8 && !strcmp(INST_VERSION, "0.9.0"));
+	CHECK(INST_PROTO == 9 && !strcmp(INST_VERSION, "0.10.0"));
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
-	CHECK(call(0x16, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past STATS */
+	CHECK(call(0x17, NULL, 0, NULL, NULL) == INST_E_CMD); /* first id past JAM_COMMIT */
 	CHECK(call(0x7F, NULL, 0, NULL, NULL) == INST_E_CMD);
 	CHECK(slot_cmd(INST_ERASE, 64) == INST_E_ARG);
 	CHECK(slot_cmd(INST_BOOT, 255) == INST_E_ARG);
@@ -1389,6 +1389,218 @@ static void test_songs(void)
 	CHECK(state_blocks_zero());
 }
 
+/* ---- sp-1ll's jam pool (proto 9, CONTRACTS §12.5) ---- */
+
+#define POOL 32768u /* the pool extent, inside the backed song data */
+#define PLEN 1024u
+static uint8_t idx[256 * 64], jam[64 * LK_BLOCK], nh[LK_BLOCK], snap[PLEN * LK_BLOCK];
+static uint32_t pseq, pwp, pc, pnext, jlen; /* the pool as on the card */
+static uint8_t pact;
+
+static uint8_t *pool_blk(uint32_t b)
+{
+	return backing(POOL + b);
+}
+
+static uint16_t t_crc16(const uint8_t *p, uint32_t n) /* CRC-16/CCITT-FALSE */
+{
+	uint16_t c = 0xFFFF;
+
+	while (n--) {
+		c ^= (uint16_t)(*p++ << 8);
+		for (int k = 0; k < 8; k++) {
+			c = c & 0x8000 ? (uint16_t)(c << 1 ^ 0x1021) : (uint16_t)(c << 1);
+		}
+	}
+	return c;
+}
+
+static void pool_hdr(uint8_t *b, uint32_t sq, uint32_t wp, uint32_t count, uint32_t next,
+		     uint8_t act, uint32_t icrc)
+{
+	memset(b, 0, LK_BLOCK);
+	memcpy(b, "SP1LJPL1", 8);
+	put32(b + 8, sq);
+	put32(b + 12, wp);
+	put32(b + 16, count);
+	put32(b + 20, next);
+	b[24] = act;
+	put32(b + 28, icrc);
+	put32(b + 508, lk_crc32(b, 508));
+}
+
+/* jam pnext: header, start state, nev event blocks each followed by `audio` audio blocks; its
+ * index entry at idx[pc]; nh = the successor header
+ */
+static void prep(uint32_t nev, uint32_t audio)
+{
+	uint32_t p = 2;
+
+	memset(jam, 0, sizeof(jam));
+	memcpy(jam, "SP1LJAM1", 8);
+	put32(jam + 12, pnext);
+	put32(jam + 508, lk_crc32(jam, 508));
+	memset(jam + LK_BLOCK, 0x5A, LK_BLOCK);
+	for (uint32_t k = 0; k < nev; k++, p += 1 + audio) {
+		uint8_t *b = jam + p * LK_BLOCK;
+		uint16_t used = (uint16_t)(100 + k), c;
+
+		memset(b + 8, (int)(k + pnext), used);
+		b[0] = (uint8_t)pnext;
+		b[1] = (uint8_t)(pnext >> 8);
+		b[2] = (uint8_t)k;
+		b[3] = (uint8_t)(k >> 8);
+		b[6] = (uint8_t)used;
+		b[7] = (uint8_t)((used | audio << 9) >> 8);
+		c = t_crc16(b + 8, 504);
+		b[4] = (uint8_t)c;
+		b[5] = (uint8_t)(c >> 8);
+		memset(b + LK_BLOCK, 0xA5, audio * LK_BLOCK);
+	}
+	jlen = p;
+	memset(idx + pc * 64, 0, sizeof(idx) - pc * 64);
+	put32(idx + pc * 64, pnext);
+	put32(idx + pc * 64 + 4, pwp);
+	put32(idx + pc * 64 + 8, jlen);
+	pool_hdr(nh, pseq + 1, pwp + jlen, pc + 1, pnext + 1, (uint8_t)(1 - pact),
+		 lk_crc32(idx, (pc + 1) * 64));
+}
+
+/* the studio's send-back: the jam at pool block `at`, the index copy, then JAM_COMMIT */
+static int jam_send(uint8_t copy, uint32_t at)
+{
+	uint8_t a[4 + LK_BLOCK] = {copy};
+	uint32_t nb = ((pc + 1) * 64 + LK_BLOCK - 1) / LK_BLOCK;
+
+	CHECK(song_write(POOL + at, jam, jlen * LK_BLOCK) == INST_OK);
+	CHECK(song_write(POOL + 2 + 32 * (1u - pact), idx, nb * LK_BLOCK) == INST_OK);
+	memcpy(a + 4, nh, LK_BLOCK);
+	return call(INST_JAM_COMMIT, a, sizeof(a), NULL, NULL);
+}
+
+/* header copies + every committed jam, as they were before a refused commit */
+static void take_snap(void)
+{
+	memcpy(snap, pool_blk(0), 2 * LK_BLOCK);
+	memcpy(snap + 66 * LK_BLOCK, pool_blk(66), (pwp - 66) * LK_BLOCK);
+}
+
+static bool snap_same(void)
+{
+	return !memcmp(snap, pool_blk(0), 2 * LK_BLOCK) &&
+	       !memcmp(snap + 66 * LK_BLOCK, pool_blk(66), (pwp - 66) * LK_BLOCK);
+}
+
+static void refused(uint8_t copy, uint32_t at, int want)
+{
+	int w0 = writes, s = jam_send(copy, at);
+
+	CHECK(s == want);
+	CHECK(writes == w0 + 2); /* the two SONG_WRITEs only */
+	CHECK(snap_same());
+}
+
+static void committed(void)
+{
+	uint8_t *b;
+	size_t n;
+	int w0 = writes;
+
+	CHECK(jam_send((uint8_t)(1 - pact), pwp) == INST_OK);
+	CHECK(writes == w0 + 3 && log_lba[(writes - 1) % 100000] == POOL + ((pseq + 1) & 1));
+	CHECK(!memcmp(pool_blk((pseq + 1) & 1), nh, LK_BLOCK));
+	pseq++;
+	pact = (uint8_t)(1 - pact);
+	/* read back: the header, the new index entry, the jam at the old write pointer */
+	CHECK(region_read(POOL + (pseq & 1), 1, &b, &n) == INST_OK && !memcmp(b, nh, LK_BLOCK));
+	CHECK(region_read(POOL + 2 + 32 * pact + pc / 8, 1, &b, &n) == INST_OK &&
+	      get32(b + pc % 8 * 64) == pnext && get32(b + pc % 8 * 64 + 4) == pwp);
+	CHECK(region_read(POOL + pwp, 1, &b, &n) == INST_OK && !memcmp(b, "SP1LJAM1", 8) &&
+	      get32(b + 12) == pnext);
+	pwp += jlen;
+	pc++;
+	pnext++;
+}
+
+static void test_jams(void)
+{
+	struct sinfo si = song_info();
+	uint8_t copy = si.active == 0 ? 1 : 0, a[4 + LK_BLOCK] = {0};
+
+	/* a catalog without a pool: refused */
+	make_ents(1, 16);
+	CHECK(cat_update(copy, si.seq + 1, 1) == INST_OK);
+	CHECK(call(INST_JAM_COMMIT, a, sizeof(a), NULL, NULL) == INST_E_GUARD);
+	CHECK(call(INST_JAM_COMMIT, a, 4, NULL, NULL) == INST_E_ARG);
+
+	/* the pool entry, formatted as sp-1ll does: seq 1 at block 1, wp 66, next 1 */
+	struct sprl_cat_entry e = {.start = POOL, .len = PLEN, .flags = SPRL_CAT_F_JAM};
+
+	memcpy(ents + SPRL_CAT_ENTRY, &e, sizeof(e));
+	CHECK(cat_update((uint8_t)(1 - copy), si.seq + 2, 2) == INST_OK);
+	memset(pool_blk(0), 0, PLEN * LK_BLOCK);
+	pseq = 1, pwp = 66, pc = 0, pnext = 1, pact = 0;
+	pool_hdr(pool_blk(1), pseq, pwp, pc, pnext, pact, 0);
+
+	prep(3, 0);
+	committed(); /* seq 2 at block 0 */
+	prep(2, 2);
+	committed(); /* seq 3 at block 1, a jam with master audio */
+	CHECK(pseq == 3 && pc == 2 && pwp == 66 + 5 + 8);
+
+	take_snap();
+	prep(2, 1); /* a jam written elsewhere than the free tail */
+	put32(idx + pc * 64 + 4, pwp + 4);
+	pool_hdr(nh, pseq + 1, pwp + 4 + jlen, pc + 1, pnext + 1, (uint8_t)(1 - pact),
+		 lk_crc32(idx, (pc + 1) * 64));
+	refused((uint8_t)(1 - pact), pwp + 4, INST_E_GUARD);
+	prep(2, 1); /* the new write pointer past the pool */
+	put32(idx + pc * 64 + 8, PLEN + 1 - pwp);
+	pool_hdr(nh, pseq + 1, PLEN + 1, pc + 1, pnext + 1, (uint8_t)(1 - pact),
+		 lk_crc32(idx, (pc + 1) * 64));
+	refused((uint8_t)(1 - pact), pwp, INST_E_GUARD);
+	prep(2, 1); /* bad jam header crc */
+	jam[508] ^= 1;
+	refused((uint8_t)(1 - pact), pwp, INST_E_HEADER);
+	prep(2, 1); /* bad event-block crc16 */
+	jam[4 * LK_BLOCK + 4] ^= 1; /* the second event block (block 3 = audio) */
+	refused((uint8_t)(1 - pact), pwp, INST_E_HEADER);
+	prep(2, 1); /* event block seq out of order */
+	jam[2 * LK_BLOCK + 2] = 1;
+	refused((uint8_t)(1 - pact), pwp, INST_E_HEADER);
+	prep(2, 2); /* the walk runs past the entry's end (its last audio cut) */
+	put32(idx + pc * 64 + 8, jlen - 1);
+	pool_hdr(nh, pseq + 1, pwp + jlen - 1, pc + 1, pnext + 1, (uint8_t)(1 - pact),
+		 lk_crc32(idx, (pc + 1) * 64));
+	refused((uint8_t)(1 - pact), pwp, INST_E_HEADER);
+	prep(2, 1); /* wrong header seq */
+	pool_hdr(nh, pseq + 2, pwp + jlen, pc + 1, pnext + 1, (uint8_t)(1 - pact),
+		 lk_crc32(idx, (pc + 1) * 64));
+	refused((uint8_t)(1 - pact), pwp, INST_E_HEADER);
+	prep(2, 1); /* an old index entry changed (its crc right) */
+	idx[20] ^= 1;
+	pool_hdr(nh, pseq + 1, pwp + jlen, pc + 1, pnext + 1, (uint8_t)(1 - pact),
+		 lk_crc32(idx, (pc + 1) * 64));
+	refused((uint8_t)(1 - pact), pwp, INST_E_HEADER);
+	idx[20] ^= 1;
+	prep(2, 1); /* bad index crc */
+	pool_hdr(nh, pseq + 1, pwp + jlen, pc + 1, pnext + 1, (uint8_t)(1 - pact),
+		 lk_crc32(idx, (pc + 1) * 64) ^ 1);
+	refused((uint8_t)(1 - pact), pwp, INST_E_HEADER);
+	prep(2, 1); /* bad header crc */
+	nh[100] ^= 1;
+	refused((uint8_t)(1 - pact), pwp, INST_E_HEADER);
+	prep(2, 1); /* wrong copy byte: the active index copy, then no copy at all */
+	refused(pact, pwp, INST_E_GUARD);
+	refused(2, pwp, INST_E_ARG);
+
+	/* still a good pool: the next jam goes in */
+	prep(4, 0);
+	committed();
+	CHECK(pseq == 4 && pc == 3 && pnext == 4);
+	CHECK(state_blocks_zero());
+}
+
 /* ---- sp-1ll's app-store window (proto 5) ---- */
 
 static int store_read(uint32_t off, uint16_t nb, uint8_t **b, size_t *n)
@@ -1559,6 +1771,7 @@ int main(void)
 	test_launcher_installs_it();
 	test_mods();
 	test_songs();
+	test_jams();
 	test_store();
 	test_stats();
 	printf("%s (%d checks, %d failures)\n", fails ? "FAIL" : "PASS", checks, fails);

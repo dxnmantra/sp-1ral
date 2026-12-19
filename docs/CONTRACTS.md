@@ -309,7 +309,7 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=8; 7 = installer 0.8.x, 64-byte USB transfers (no frame padding), STATS without the phase flag; 6 = installer 0.7.x, no request window, STATS without the CPU flag; 5 = installer 0.6.x, no STATS; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x01 | INFO | — | u16 abi, u16 proto (=9; 8 = installer 0.9.x, no JAM_COMMIT; 7 = installer 0.8.x, 64-byte USB transfers (no frame padding), STATS without the phase flag; 6 = installer 0.7.x, no request window, STATS without the CPU flag; 5 = installer 0.6.x, no STATS; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
 | 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
@@ -330,8 +330,9 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 | 0x13 | STORE_READ | u32 block offset (0..63), u16 count (1..32), offset + count ≤ 64 | count × 512 B |
 | 0x14 | STORE_WRITE | u32 block offset (0..63), data (n × 512 B, n = 1..32), offset + n ≤ 64 | — |
 | 0x15 | STATS | u8 flags (bit 0 clear, bit 1 CPU, bit 2 CPU + phases), 3 pad | 14 × u32 = 56 B, 17 × u32 = 68 B with bit 1, 21 × u32 = 84 B with bit 2; see below |
+| 0x16 | JAM_COMMIT | u8 index copy (0, 1), 3 pad, 512 B = the new jam pool header (§12.5) | — |
 
-- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.9.0"`), copied
+- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.10.0"`), copied
   into a zeroed 16-byte field, so it is NUL-padded. A host strips trailing NULs and must also
   accept 16 characters with no NUL.
 - **WRITE**: `offset` = byte offset in the slot; multiple of 512, ≥ 512 (block 0 is COMMIT's),
@@ -447,6 +448,30 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   the main loop takes of a request (often already buffered) to its 0x00. An installer before 0.7.0 answers status 2: a host says STATS needs a newer
   installer. Earlier commands are unchanged; STATS touches no state but its counters
   (`sprl_install.py stats`, `sprl.js` `stats`).
+- **JAM_COMMIT** (proto 9, installer 0.10.0+): a jam sent back into sp-1ll's jam pool (§12.5).
+  The pool = the active
+  catalog's first entry with the jam flag that lies inside the song data and is longer than
+  130 blocks (the one sp-1ll takes). The host first SONG_WRITEs the jam at the pool's free tail
+  (pool block = the old write pointer `wp`) and the whole new index (the old entries + the new
+  one) into the **inactive** index copy (pool blocks 2 + 32 × (1 − act)), then sends the new
+  header. The device writes nothing until every check passes:
+  - status 3: index copy > 1, or a payload that is not 4 + 512 B;
+  - status 4: no pool, no valid header copy in the pool (magic, crc32, wp ≥ 66, count ≤ 256,
+    act < 2; the newer valid one by seq is the old header), the index copy byte is not
+    1 − old act, the old wp is not inside the pool, the new wp is not in `(old wp + 2, pool len]`,
+    or the new index entry's start is not the old wp (a jam written elsewhere);
+  - status 7: the new header is not valid as above, or not the successor (seq, count and next
+    each the old + 1, act = the index copy byte); the new index (count × 64 B) does not match
+    the header's index crc32; its first old-count entries are not byte-identical to the old
+    active copy's; the new entry's id is not the old next or its len is not new wp − old wp;
+    the jam's block 0 lacks the magic, its crc32 or id = the old next; an event block (from jam
+    block 2, the master-record audio blocks its head names skipped) has a head with id ≠ the
+    jam id's low 16 bits, seq ≠ its index, used > 504 or a CRC-16/CCITT-FALSE that does not
+    match bytes 8..511; or the walk does not end exactly at the jam's len.
+  Then the header is written into pool block seq & 1 (the older copy) and read back (status 5
+  if it differs). Needs a card (status 6); touches no open slot. An installer before 0.10.0
+  answers status 2: a host checks INFO `proto` ≥ 9 first (`sprl.js` `jamCommit`,
+  `sprl_install.py` `jam_commit`).
 
 - **Request window** (proto 7, installer 0.8.0+): the device buffers incoming bytes (24 KiB)
   while it runs a request, so a host may send the next request before the answer to the
@@ -462,7 +487,8 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
 **Status:** 0 OK, 1 bad packet (crc32/COBS/length/status byte ≠ 0), 2 unknown command, 3 bad
 argument, 4 write guard refused, 5 eMMC I/O error, 6 no usable eMMC (init failed or ≤ 128 MiB),
-7 bad header (MOD_COMMIT: also a body crc32 that differs from the header's), 8 sha256
+7 bad header (MOD_COMMIT: also a body crc32 that differs from the header's; JAM_COMMIT: the
+header, index or jam fails its check), 8 sha256
 mismatch, 9 slot is empty, 10 no valid app tag (COMMIT: the body has
 no valid §3a app tag for exactly `image_size`, the launcher's install rule; header not written).
 
@@ -509,6 +535,7 @@ block by block, and the last try of every block is bit-banged. Every block stays
 | REGION_READ | 32 × 0.8 = 25.6 s |
 | STORE_READ | 32 × 0.8 = 25.6 s |
 | STORE_WRITE (a failed burst, then block by block) | 2 × n × 1.5 s (≤ 96 s) |
+| JAM_COMMIT (catalog, pool headers, both index copies, the jam's n blocks, header write + read-back) | 52.8 + (33 + 2 + 64 + n) × 0.8 + 2.3 s |
 | INFO, STATUS, STATS, BOOT, EXIT | ≤ 0.8 s |
 
 A healthy card is far faster; the bounds are for a card that times out every try. The
@@ -1055,12 +1082,12 @@ Blocks 2-33 and 34-65, the index copies: 64 B a jam, oldest first: u32 id; u32 s
 length in blocks; u8 0; u8 flags (bit 0: recovered after a power cut, bit 1: master audio); u16 0; u32 duration
 (2 ms blocks, 0 = unknown); u32 seed; u32 engine version (a jam replays only on the image that
 made it: crc32 of the image, "SIM1" in the sim); u32 the uid of the first song; 32 name, 16 B
-UTF-8 ("jam NNN"); 48-63 0. Index flags bit 3: an overdub.
+UTF-8 ("jam NNN"); 48-63 0. Index flags bit 3: an overdub, bit 4: edited in the studio (sent back).
 
 Data from block 66, jams back to back (a full pool takes no more). A jam:
 
 - block 0, the header: magic `SP1LJAM1`; 8 u8 version 1; 9 u8 flags (bit 0: master audio, bit 1:
-  an overdub); 12 u32 id; 16 u32 engine version; 20 u32 seed; 24 u32 the engine's block count at
+  an overdub, bit 2: edited in the studio); 12 u32 id; 16 u32 engine version; 20 u32 seed; 24 u32 the engine's block count at
   the start; 28 u32 the parent jam's id (an overdub's source; else 0); 32 u8 song count (4); 36
   4 x u32 song uids (slot order, 0 = empty); 508 u32 crc32 of bytes 0-507.
 - block 1, the start state: the scene layout (§12.4: slots at 8 with their song extents, flags
@@ -1111,3 +1138,10 @@ and the hand's, in that order within a block; read rates the source's), the outc
 checkpoints of its own run. The first live event of a key or fader takes that control over:
 the source's later events for it are not applied (nor logged). The pass ends at the source's
 end, or the hand's Function + Play tap. The source jam is only read.
+
+An edited jam (the studio's jam editor, `jamedit.mjs`) is an overdub with no hand, made by the
+renderer: the edited keys and faders (faders as positions, 0x18-0x1B; outcomes and checkpoints
+dropped) are the source log, the pass logs what it applied, its own outcomes and checkpoints.
+Header flags 2 | 4, parent = the source's id, no master audio; an unedited save is the jam's
+own bytes. The studio sends it back with JAM_COMMIT (§6) at the pool's free tail under the
+pool's next id (index flags 8 | 16); the device plays it like any jam.

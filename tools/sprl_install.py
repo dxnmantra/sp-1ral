@@ -56,6 +56,7 @@ SONG_MAX, CRC_MAX, READ_MAX = 16384, 4096, 32   # bytes per SONG/CAT_WRITE, bloc
 STORE_READ, STORE_WRITE = 0x13, 0x14   # proto 5 (installer 0.6.0): sp-1ll's app-store window
 STORE_BLOCKS = 64
 STATS = 0x15   # proto 6 (installer 0.7.0): transfer timing counters
+JAM_COMMIT = 0x16   # proto 9 (installer 0.10.0): a jam sent back into sp-1ll's jam pool
 STATS_FIELDS = ("frames", "rx_bytes", "rx_us", "rx_wait_us", "handle_us", "write_us", "card_us",
                 "write_blocks", "tx_us", "gap_us", "crc_errors", "timeouts", "burst_aborts",
                 "fallbacks")   # CONTRACTS §6 STATS, in order
@@ -140,6 +141,9 @@ def timeout_for(cmd: int, image_size: int = 0) -> float:
         REGION_READ: READ_MAX * READ_BLOCK_S,
         SONG_INFO: cat_reads,
         CAT_COMMIT: cat_reads + READ_MAX * READ_BLOCK_S + WRITE_BLOCK_S + READ_BLOCK_S,
+        # catalog, the active copy again, 2 pool headers, both index copies, the jam's blocks
+        JAM_COMMIT: cat_reads + (1 + READ_MAX + 2 + 2 * READ_MAX + image_size) * READ_BLOCK_S
+        + WRITE_BLOCK_S + READ_BLOCK_S,
     }
     if cmd in song:
         return song[cmd] + MARGIN_S
@@ -516,6 +520,16 @@ def cat_commit(link, entries, active, seq, end):
     hdr = sprl_song.cat_header(seq + 1 if active is not None else 1, entries, end)
     link.call(CAT_COMMIT, struct.pack("<B3x", copy) + hdr.ljust(BLOCK, b"\0"),
               timeout=timeout_for(CAT_COMMIT))
+
+
+def jam_commit(link, copy: int, header: bytes, blocks: int = READ_MAX):
+    """JAM_COMMIT (0x16, installer 0.10.0+): the new pool header, after the jam (SONG_WRITE at
+    the pool's free tail) and the full index (into index copy `copy`, the inactive one). The
+    device checks the jam and the index, then writes the header. blocks: the jam's length."""
+    if copy not in (0, 1) or len(header) != BLOCK:
+        raise InstallError("JAM_COMMIT takes index copy 0 or 1 and a 512-byte header")
+    link.call(JAM_COMMIT, struct.pack("<B3x", copy) + header,
+              timeout=timeout_for(JAM_COMMIT, blocks))
 
 
 def song_push(link, song: bytes, progress=None) -> dict:

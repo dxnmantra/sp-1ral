@@ -16,13 +16,14 @@
 #include <sprl/store.h>
 #include "core.h"
 
-#define INST_VERSION  "0.9.0"
-#define INST_PROTO    8u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
+#define INST_VERSION  "0.10.0"
+#define INST_PROTO    9u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
 			  * 4: + SONG_INFO/WRITE/CRC, CAT_WRITE/COMMIT, REGION_READ (0x0D-0x12);
 			  * 5: + STORE_READ/WRITE (0x13-0x14); 6: + STATS (0x15);
 			  * 7: two write requests in flight (CONTRACTS §6), STATS cpu flag;
 			  * 8: 1 KiB USB OUT transfers (host pads a frame ending on a full packet),
-			  *    STATS phase flag
+			  *    STATS phase flag;
+			  * 9: + JAM_COMMIT (0x16)
 			  */
 #define INST_MAX_DATA 4096u                    /* WRITE payload, bytes */
 #define INST_SONG_MAX 16384u                   /* SONG_WRITE / CAT_WRITE payload, bytes */
@@ -53,6 +54,7 @@ enum {
 	INST_STORE_READ = 0x13, /* sp-1ll's app-store window (CONTRACTS §11), proto 5 */
 	INST_STORE_WRITE = 0x14,
 	INST_STATS = 0x15, /* transfer timing counters (CONTRACTS §6), proto 6 */
+	INST_JAM_COMMIT = 0x16, /* sp-1ll's jam pool: a jam sent back (CONTRACTS §12.5), proto 9 */
 };
 
 /* The one app-store window the installer reaches: sp-1ll's (its tuning record). Owner =
@@ -77,7 +79,8 @@ enum {
 	INST_E_IO = 5,      /* eMMC read/write/readback error */
 	INST_E_NOCARD = 6,  /* eMMC init failed or card too small */
 	INST_E_HEADER = 7,  /* COMMIT: header fails the launcher's check; MOD_COMMIT: header
-			     * fails the mod check, or the body crc32 isn't the header's */
+			     * fails the mod check, or the body crc32 isn't the header's;
+			     * CAT_/JAM_COMMIT: header, entries or the jam fail their check */
 	INST_E_SHA = 8,     /* (MOD_)COMMIT: body on the eMMC doesn't hash to the header sha256 */
 	INST_E_EMPTY = 9,   /* BOOT: slot has no valid header */
 	INST_E_TAG = 10,    /* COMMIT: image has no valid app tag (CONTRACTS §3a) */

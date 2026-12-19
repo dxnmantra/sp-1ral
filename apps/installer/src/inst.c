@@ -613,6 +613,166 @@ static int cmd_cat_commit(struct inst *st, const uint8_t *a)
 	return INST_OK;
 }
 
+/* ---- sp-1ll's jam pool (proto 9, CONTRACTS §12.5) ---- */
+
+#define JP_IDX  2u  /* index copies at pool blocks 2 + 32 * act */
+#define JP_DATA 66u /* first jam block */
+#define JP_JAMS 256u
+#define JP_ENT  64u /* index entry bytes */
+
+/* A pool header block: magic, crc, write pointer past the index, count, index copy. */
+static bool jp_hdr_ok(const uint8_t *b)
+{
+	return !memcmp(b, "SP1LJPL1", 8) && get32(b + 508) == lk_crc32(b, 508) &&
+	       get32(b + 12) >= JP_DATA && get32(b + 16) <= JP_JAMS && b[24] < 2;
+}
+
+/* CRC-16/CCITT-FALSE, sp-1ll's event-block crc */
+static uint16_t crc16(const uint8_t *p, uint32_t n)
+{
+	uint16_t c = 0xFFFF;
+
+	while (n--) {
+		c ^= (uint16_t)(*p++ << 8);
+		for (int k = 0; k < 8; k++) {
+			c = c & 0x8000 ? (uint16_t)(c << 1 ^ 0x1021) : (uint16_t)(c << 1);
+		}
+	}
+	return c;
+}
+
+/* The active catalog's jam pool, the entry sp-1ll takes: the first with the jam flag, inside
+ * the data range, past the index. *len = 0: none.
+ */
+static int jam_pool(struct inst *st, uint32_t *lba, uint32_t *len)
+{
+	struct sprl_cat_hdr h = {0};
+	uint32_t seq, count, end = sprl_song_data_end(st->blocks);
+	int active, err = cat_active(st, &active, &seq, &count);
+	bool valid = false;
+
+	*lba = *len = 0;
+	if (!err && active >= 0) {
+		err = cat_copy(st, (uint32_t)active, &h, &valid); /* its entries into ebuf */
+	}
+	for (uint32_t i = 0; !err && valid && i < h.count; i++) {
+		struct sprl_cat_entry e;
+
+		memcpy(&e, ebuf + i * SPRL_CAT_ENTRY, sizeof(e));
+		if (sprl_cat_entry_ok(&e, end) && (e.flags & SPRL_CAT_F_JAM) && e.len > JP_DATA + 64) {
+			*lba = e.start;
+			*len = e.len;
+			break;
+		}
+	}
+	return err;
+}
+
+/* u8 index copy, 3 pad, the new 512 B pool header. All checks before the one write:
+ * the pool (E_GUARD: none, no valid header, not the inactive index copy, the jam not at the
+ * free tail or past the pool), the new header the successor of the newest valid one, the new
+ * index (crc, the old entries unchanged, the last one = this jam), the jam (header, every
+ * event block up to its end) (E_HEADER). Then the header into pool block seq & 1, read back.
+ */
+static int cmd_jam_commit(struct inst *st, const uint8_t *a)
+{
+	const uint8_t *nh = a + 4;
+	uint32_t pl, plen, oseq = 0, owp = 0, ocount = 0, onext = 0, oact = 0, wp, len, nb, p, k;
+	bool any = false;
+	int err;
+
+	if (a[0] > 1) {
+		return INST_E_ARG;
+	}
+	err = jam_pool(st, &pl, &plen);
+	if (err || !plen) {
+		return err ? err : INST_E_GUARD;
+	}
+	for (uint32_t c = 0; c < 2; c++) { /* the newest valid header copy */
+		if (st->io->read(pl + c, blk, 1)) {
+			return INST_E_IO;
+		}
+		if (jp_hdr_ok(blk) && (!any || sprl_cat_newer(get32(blk + 8), oseq))) {
+			any = true;
+			oseq = get32(blk + 8);
+			owp = get32(blk + 12);
+			ocount = get32(blk + 16);
+			onext = get32(blk + 20);
+			oact = blk[24];
+		}
+	}
+	if (!any || a[0] != 1 - oact) {
+		return INST_E_GUARD;
+	}
+	if (!jp_hdr_ok(nh) || get32(nh + 8) != oseq + 1 || get32(nh + 16) != ocount + 1 ||
+	    get32(nh + 20) != onext + 1 || nh[24] != a[0]) {
+		return INST_E_HEADER;
+	}
+	wp = get32(nh + 12);
+	if (owp >= plen || wp > plen || wp <= owp + 2) {
+		return INST_E_GUARD;
+	}
+	len = wp - owp;
+	/* the new index (count <= 256: 32 blocks, ebuf) against the old one, block by block */
+	nb = ((ocount + 1) * JP_ENT + LK_BLOCK - 1) / LK_BLOCK;
+	if (st->io->read(pl + JP_IDX + 32 * a[0], ebuf, nb)) {
+		return INST_E_IO;
+	}
+	if (lk_crc32(ebuf, (ocount + 1) * JP_ENT) != get32(nh + 28)) {
+		return INST_E_HEADER;
+	}
+	for (uint32_t b = 0; b * LK_BLOCK < ocount * JP_ENT; b++) {
+		uint32_t m = ocount * JP_ENT - b * LK_BLOCK;
+
+		if (st->io->read(pl + JP_IDX + 32 * oact + b, blk, 1)) {
+			return INST_E_IO;
+		}
+		if (memcmp(blk, ebuf + b * LK_BLOCK, m < LK_BLOCK ? m : LK_BLOCK) != 0) {
+			return INST_E_HEADER;
+		}
+	}
+	const uint8_t *e = ebuf + ocount * JP_ENT;
+
+	if (get32(e + 4) != owp) {
+		return INST_E_GUARD; /* a jam written elsewhere than the free tail */
+	}
+	if (get32(e) != onext || get32(e + 8) != len) {
+		return INST_E_HEADER;
+	}
+	/* the jam: header block, start state, then the event blocks (the audio after each skipped) */
+	if (st->io->read(pl + owp, blk, 1)) {
+		return INST_E_IO;
+	}
+	if (memcmp(blk, "SP1LJAM1", 8) || get32(blk + 508) != lk_crc32(blk, 508) ||
+	    get32(blk + 12) != onext) {
+		return INST_E_HEADER;
+	}
+	for (p = 2, k = 0; p < len; k++) {
+		if (st->io->read(pl + owp + p, blk, 1)) {
+			return INST_E_IO;
+		}
+		uint16_t used = (uint16_t)(blk[6] | blk[7] << 8) & 0x1FFu;
+
+		if ((uint16_t)(blk[0] | blk[1] << 8) != (uint16_t)onext ||
+		    (uint16_t)(blk[2] | blk[3] << 8) != (uint16_t)k || used > 504 ||
+		    (uint16_t)(blk[4] | blk[5] << 8) != crc16(blk + 8, 504)) {
+			return INST_E_HEADER;
+		}
+		p += 1 + (blk[7] >> 1);
+	}
+	if (p != len) {
+		return INST_E_HEADER;
+	}
+	err = put(st, pl + (get32(nh + 8) & 1), nh, 1);
+	if (err) {
+		return err;
+	}
+	if (st->io->read(pl + (get32(nh + 8) & 1), blk, 1) || memcmp(blk, nh, LK_BLOCK) != 0) {
+		return INST_E_IO;
+	}
+	return INST_OK;
+}
+
 /* ---- sp-1ll's app-store window (proto 5, CONTRACTS §11) ---- */
 
 /* nb blocks at block offset off, all inside the 64-block window */
@@ -668,6 +828,8 @@ static int song_dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t 
 		return n > 8 ? cmd_cat_write(st, a, n) : INST_E_ARG;
 	case INST_CAT_COMMIT:
 		return n == 4 + LK_BLOCK ? cmd_cat_commit(st, a) : INST_E_ARG;
+	case INST_JAM_COMMIT:
+		return n == 4 + LK_BLOCK ? cmd_jam_commit(st, a) : INST_E_ARG;
 	default: /* INST_REGION_READ */
 		return n == 6 ? cmd_region_read(st, a, out, olen) : INST_E_ARG;
 	}
@@ -688,7 +850,7 @@ static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, ui
 	if (cmd == INST_STATS) { /* no card needed, like INFO */
 		return n == 4 ? cmd_stats(st, a, out, olen) : INST_E_ARG;
 	}
-	if (cmd < INST_INFO || cmd > INST_STORE_WRITE) {
+	if (cmd < INST_INFO || cmd > INST_JAM_COMMIT) { /* STATS (0x15) answered above */
 		return INST_E_CMD;
 	}
 	if (cmd == INST_EXIT) {

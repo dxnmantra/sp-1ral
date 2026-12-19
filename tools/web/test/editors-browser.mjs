@@ -63,7 +63,7 @@ const cdp = (method, params = {}, sessionId = session) => new Promise((res, rej)
   pending.set(++seq, (m) => (m.error ? rej(new Error(`${method}: ${m.error.message}`)) : res(m.result)));
   toChrome.write(JSON.stringify({ id: seq, method, params, sessionId }) + "\0");
 });
-const quit = () => { chrome.kill(); server.close(); fs.rmSync(profile, { recursive: true, force: true }); };
+const quit = () => { chrome.kill(); server.close(); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); };
 const { targetId } = await cdp("Target.createTarget", { url: "about:blank" }, undefined);
 session = (await cdp("Target.attachToTarget", { targetId, flatten: true }, undefined)).sessionId;
 for (const d of ["Page", "Runtime", "Log", "DOM"]) await cdp(`${d}.enable`);

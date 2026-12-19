@@ -40,7 +40,7 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), "flight-"));
 const chrome = spawn(BIN, ["--headless=new", "--ignore-gpu-blocklist", "--enable-gpu", "--use-angle=vulkan",
   "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--autoplay-policy=no-user-gesture-required", "--mute-audio",
   "--no-first-run", "--window-size=1000,1200", URL0], { stdio: ["ignore", "ignore", "pipe"] });
-const quit = () => { chrome.kill(); server.close(); fs.rmSync(profile, { recursive: true, force: true }); };
+const quit = () => { chrome.kill(); server.close(); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); };
 const port = await new Promise((res, rej) => {
   let buf = "";
   chrome.stderr.on("data", (d) => { buf += d; const m = /DevTools listening on ws:\/\/[^:]+:(\d+)/.exec(buf); if (m) res(m[1]); });

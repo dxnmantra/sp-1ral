@@ -33,9 +33,10 @@ function lockSession(ses) {
     const ports = L.ports(list);
     const w = BrowserWindow.fromWebContents(wc);
     if (!ports.length) {
-      await dialog.showMessageBox(w, { type: "info", message: "the sp-1 isn't running what this needs",
-        detail: "the console needs the spike (1209:0005), the slot panel the installer (1209:5370), the flash tab the " +
-          "te bootloader (2367:1701). the sp-1 may be off, or running another app (the midi app and sp1-midi by ericlewis are 1209:0001)." });
+      await dialog.showMessageBox(w, { type: "info", message: "start the installer on the sp-1",
+        detail: "installing apps and uploading songs: plug in usb, open the launcher menu, press track 1, then tap function.\n\n" +
+          "flashing firmware: power off, hold track 1 + track 4, plug in usb-c, let go when track 1 lights.\n\n" +
+          "the console: start the spike app." });
       return cb("");
     }
     const labels = ports.map((p) => `${p.displayName || p.portName}  ${hex(p.vendorId)}:${hex(p.productId)}  ${p.portName}`);

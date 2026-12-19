@@ -399,12 +399,12 @@ class Sp1llFreezeTest(unittest.TestCase):
     CHAIN = dict(nodes=[dict(type="granular", on=True, params=[192, 128, 128, 32, 128, 170, 0, 0, 255]),
                         dict(type="empty"), dict(type="empty"), dict(type="empty")])
 
-    def render(self, drums, press=True):
+    def render(self, drums, press=True, texture=0):
         st = stems()
         st[0] = drums
         d = tempfile.mkdtemp(prefix="sprl-sim-")
         self.addCleanup(shutil.rmtree, d, True)
-        sprl_song.sim_put(d, sprl_song.pack(st, bpm=120, chains=[self.CHAIN]))
+        sprl_song.sim_put(d, sprl_song.pack(st, bpm=120, chains=[dict(self.CHAIN, texture=texture)]))
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
         script += [key(1000, "play", True), key(1100, "play", False)]
         if press:
@@ -437,6 +437,15 @@ class Sp1llFreezeTest(unittest.TestCase):
         self.assertIsNone(diff(self.render(after)), (f, p))
         b = self.render(inside)
         self.assertNotEqual(b[2 * (f + 48000):], a[2 * (f + 48000):], (f, p))
+
+    def test_texture(self):
+        """The chain's granular texture (every field at its top) reaches the app: the cloud
+        differs from the plain one from its first grains on, and two runs are bit-identical."""
+        base = stems()[0]
+        plain, t1, t2 = (self.render(base, press=False, texture=x) for x in (0, 0xFF, 0xFF))
+        self.assertEqual(t1, t2)
+        self.assertNotEqual(plain, t1)
+        self.assertTrue(any(t1))
 
 
 class Sp1llChordTest(unittest.TestCase):

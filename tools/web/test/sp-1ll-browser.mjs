@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import * as TUNE from "../sp-1ll/tune.mjs";
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const has = (b) => { try { execFileSync("which", [b], { stdio: "ignore" }); return true; } catch { return false; } };
@@ -134,9 +135,10 @@ try {
     assert.match(await js(`document.getElementById("up-status").textContent`), /connect the installer first/);
   });
 
-  await check("device tuning: every field in 8 groups, an insane edit says why, device buttons need a link", async () => {
-    assert.equal(await js(`document.querySelectorAll("#tune-fields input[type=number]").length`), 81);
-    assert.equal(await js(`document.querySelectorAll("#tune-fields section h3").length`), 8);
+  await check("device tuning: every field in every group, an insane edit says why, device buttons need a link", async () => {
+    // counts from tune.mjs (sp-1ll.mjs pins them against sprl_tune.py): the page draws them all
+    assert.equal(await js(`document.querySelectorAll("#tune-fields input[type=number]").length`), TUNE.N);
+    assert.equal(await js(`document.querySelectorAll("#tune-fields section h3").length`), TUNE.GROUPS.length);
     assert.equal(await js(`document.getElementById("tune-led_1").value`), "0");
     for (const id of ["tune-read", "tune-write", "tune-reset"]) assert.equal(await js(`document.getElementById("${id}").disabled`), true);
     await js(`(() => { const i = document.getElementById("tune-led_2"); i.value = "0"; i.dispatchEvent(new Event("input")); })()`);

@@ -8,6 +8,7 @@ import * as N from "./notes.mjs";
 import * as SET from "./set.mjs";
 import * as J from "./jam.mjs";
 import * as X from "./jamedit.mjs";
+import * as SP from "./split.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -83,7 +84,7 @@ async function addFiles(files) {
     for (const f of list) {
       // decodeAudioData on a 48 kHz context resamples; to48k() covers a browser that doesn't
       const buf = await to48k(await new OfflineAudioContext(2, 1, RATE).decodeAudioData(await f.arrayBuffer()));
-      st.stems.push({ name: f.name, buf, role: guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null });
+      st.stems.push({ name: f.name, buf, role: guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null, file: f });
     }
   } catch (e) {
     return say("stem-status", `can't decode that file: ${e.message || e}`.toLowerCase(), true);
@@ -113,6 +114,7 @@ function stemsChanged() {
   }));
   $("mix").disabled = st.stems.length !== 1;
   if (st.stems.length !== 1) $("mix").checked = false;
+  if (!splitting) $("split").hidden = !SP.canSplit(st.stems, $("mix").checked, location.protocol === "app:");
   const err = stemError();
   const secs = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) / RATE : 0;
   say("stem-status", err || (st.stems.length ? `${st.stems.length} stem${st.stems.length > 1 ? "s" : ""}, ${fmtTime(secs)} at 48 khz.` : "no stems yet."), !!err);
@@ -1194,6 +1196,23 @@ const drop = document.querySelector(".col.wide");
 drop.addEventListener("dragover", (e) => e.preventDefault());
 drop.addEventListener("drop", (e) => { e.preventDefault(); addFiles(e.dataTransfer.files); });
 $("mix").onchange = stemsChanged;
+// split into stems (split.mjs, desktop studio only): the button turns into cancel while the host runs
+let splitting = false;
+$("split").onclick = async () => {
+  if (splitting) return SP.cancel();
+  splitting = true;
+  $("split").textContent = "cancel split";
+  say("stem-status", "splitting…");
+  let files = null;
+  try {
+    files = await SP.split(st.stems[0].file, (l) => say("stem-status", `splitting: ${l}`.toLowerCase()));
+  } catch (e) {
+    say("stem-status", String(e.message || e).toLowerCase(), true);
+  }
+  splitting = false;
+  $("split").textContent = "split into stems";
+  if (files) { st.stems.length = 0; await addFiles(files); } // the 4 stems replace the mix
+};
 $("match").onchange = () => { st.match = $("match").checked; show(); };
 $("match-default").onchange = () => setting("tempoMatch", $("match-default").checked).catch(() => {});
 $("bpm").onchange = () => (+$("bpm").value ? setBpm(+$("bpm").value) : (st.bpm = 0, st.bpmHand = false, show()));

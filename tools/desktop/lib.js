@@ -196,5 +196,80 @@ async function agentProxy(req, info, fetchFn = fetch) {
     headers: { "Content-Type": up.headers.get("content-type") || "application/json", "Cache-Control": "no-store" } });
 }
 
+// ---- stem split: app://sprl/stems-api/<split|cancel|stem/<role>> -> the host's `stems` command ----
+// POST split?name=<file name>, body = the mix: written to a temp file, `<cmd> <file>` runs, its output
+// lines stream back as NDJSON ({line}, then {done} or {error}). The command prints the folder it wrote
+// drums/bass/other/vocals.wav to; GET stem/<role> serves those, from that folder only. One split at a time.
+const STEM_ROLES = ["drums", "bass", "other", "vocals"]; // song.mjs ROLES
+const STEMS_INSTALL = "install a `stems SONG` command (BS-Roformer-SW via audio-separator, writes drums/bass/other/vocals.wav " +
+  "and prints the folder) at ~/.local/bin/stems, or point SPRL_STEMS at one";
+const stemsCmd = (env = process.env) => env.SPRL_STEMS || path.join(os.homedir(), ".local", "bin", "stems");
+const stemsJob = { proc: null, dir: null };
+
+/** A printed line -> the folder holding the 4 wavs, or null. The script prints "<folder>  (peak 0.98)". */
+function stemsDir(line) {
+  const d = line.replace(/\s+\(peak .*\)$/, "").trim();
+  return d && path.isAbsolute(d) && STEM_ROLES.every((r) => fs.existsSync(path.join(d, r + ".wav"))) ? d : null;
+}
+
+async function stemsApi(req, cmd = stemsCmd(), spawnFn = require("node:child_process").spawn) {
+  const json = (status, o) => new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json" } });
+  if (!isApp(req.url)) return json(404, { error: "no such route" });
+  const u = new URL(req.url), p = u.pathname.replace(/^\/stems-api\//, "");
+  if (req.method === "GET" && /^stem\/(drums|bass|other|vocals)$/.test(p)) {
+    if (!stemsJob.dir) return json(404, { error: "no split yet" });
+    try {
+      return new Response(await fs.promises.readFile(path.join(stemsJob.dir, p.slice(5) + ".wav")), { headers: { "Content-Type": "audio/wav", "Cache-Control": "no-store" } });
+    } catch {
+      return json(404, { error: "stem missing" });
+    }
+  }
+  if (req.method === "POST" && p === "cancel") {
+    stemsJob.proc?.kill("SIGTERM");
+    return json(200, { ok: true });
+  }
+  if (req.method !== "POST" || p !== "split") return json(404, { error: "no such route" });
+  if (stemsJob.proc) return json(409, { error: "a split is already running" });
+  if (path.isAbsolute(cmd)) {
+    try {
+      fs.accessSync(cmd, fs.constants.X_OK);
+    } catch {
+      return json(503, { error: `no stems command at ${cmd}`, install: STEMS_INSTALL });
+    }
+  }
+  // the song's own name: the command names its output folder after it
+  let name = path.basename(String(u.searchParams.get("name") || "")).replace(/[\0\\]/g, "_");
+  if (!name || /^\.+$/.test(name)) name = "mix.wav";
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sprl-stems-")), file = path.join(tmp, name);
+  fs.writeFileSync(file, Buffer.from(await req.arrayBuffer()));
+  const proc = spawnFn(cmd, [file], { stdio: ["ignore", "pipe", "pipe"] });
+  stemsJob.proc = proc;
+  stemsJob.dir = null;
+  const enc = new TextEncoder();
+  return new Response(new ReadableStream({
+    start(ctrl) {
+      const send = (o) => { try { ctrl.enqueue(enc.encode(JSON.stringify(o) + "\n")); } catch { /* reader gone */ } };
+      let dir = null, ended = false;
+      const lines = (b) => { for (const l of String(b).split(/[\r\n]+/)) if (l.trim()) { dir = stemsDir(l) || dir; send({ line: l.trimEnd() }); } };
+      proc.stdout?.on("data", lines);
+      proc.stderr?.on("data", lines);
+      const end = (o) => {
+        if (ended) return;
+        ended = true;
+        stemsJob.proc = null;
+        fs.rmSync(tmp, { recursive: true, force: true });
+        send(o);
+        try { ctrl.close(); } catch { /* reader gone */ }
+      };
+      proc.on("error", (e) => end({ error: `can't run ${cmd}: ${e.code || e.message}`, install: STEMS_INSTALL }));
+      proc.on("close", (code, sig) => {
+        if (code === 0 && dir) { stemsJob.dir = dir; return end({ done: true }); }
+        end({ error: sig ? "split cancelled" : code === 0 ? "the stems command did not print a folder with the 4 wavs" : `the stems command failed (exit ${code})` });
+      });
+    },
+    cancel() { proc.kill("SIGTERM"); }, // the page stopped reading
+  }), { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
+}
+
 module.exports = { WEB, RULES, ORIGIN, SERVED, SERVED_FILES, VIDS, PAGES, startUrl, resolve, load, mime, isApp, permissionOk, deviceOk, ports, UDEV_DEST, udevState, udevArgv, udevShown, runUdev,
-  AGENT_API, agentDir, agentInfo, agentRoute, agentProxy };
+  AGENT_API, agentDir, agentInfo, agentRoute, agentProxy, STEM_ROLES, stemsCmd, stemsDir, stemsApi };

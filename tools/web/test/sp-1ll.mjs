@@ -871,6 +871,44 @@ test("m: the studio's playback version is the engine's; an edited jam is stamped
   assert.equal(J.POOL_DEFAULT * 512, 512 * 1048576); // 512 MiB
 });
 
+// (n) split into stems (split.mjs) against a fake desktop host: the button's rule, progress, the 4 stems, errors
+test("n: split into stems: shown only for one unnamed mix in the desktop studio; progress, 4 stems by role, errors", async () => {
+  const SPL = await import("../sp-1ll/split.mjs");
+  const one = (name) => [{ name, file: new File(["x"], name) }];
+  assert.equal(SPL.canSplit(one("song.mp3"), false, true), true);
+  assert.equal(SPL.canSplit(one("song.mp3"), false, false), false); // browser
+  assert.equal(SPL.canSplit(one("song.mp3"), true, true), false); // ticked "one mix"
+  assert.equal(SPL.canSplit([...one("a.wav"), ...one("b.wav")], false, true), false);
+  for (const n of ["vocals.wav", "song - Bass.flac", "song_drums.wav", "song other.ogg"]) assert.equal(SPL.canSplit(one(n), false, true), false, n);
+  assert.equal(SPL.canSplit(one("bassline.wav"), false, true), true);
+  const seen = [];
+  const host = (events, status = 200) => async (url, o = {}) => {
+    seen.push([o.method || "GET", url, o.body]);
+    if (url.startsWith("/stems-api/stem/")) return new Response(new Blob([url.slice(16)]));
+    if (status !== 200) return Response.json(events, { status });
+    return new Response(new ReadableStream({ start(c) { // one event split across two chunks
+      const s = events.map((e) => JSON.stringify(e) + "\n").join(""), h = s.length >> 1;
+      c.enqueue(new TextEncoder().encode(s.slice(0, h))); c.enqueue(new TextEncoder().encode(s.slice(h))); c.close();
+    } }));
+  };
+  const mixf = new File(["mix bytes"], "My Song.mp3"), lines = [];
+  const files = await SPL.split(mixf, (l) => lines.push(l), host([{ line: "loading model" }, { line: "50%|#####" }, { line: "/m/My Song  (peak 0.98)" }, { done: true }]));
+  assert.deepEqual(lines, ["loading model", "50%|#####", "/m/My Song  (peak 0.98)"]);
+  assert.deepEqual(files.map((f) => f.name), ["drums.wav", "bass.wav", "other.wav", "vocals.wav"]);
+  assert.deepEqual(await Promise.all(files.map((f) => f.text())), G.ROLES);
+  assert.deepEqual(seen[0].slice(0, 2), ["POST", "/stems-api/split?name=My%20Song.mp3"]);
+  assert.equal(seen[0][2], mixf); // the mix itself is the body
+  // the roles the page gives the 4 files by name (page.mjs guessRole): drums, bass, other, vocals
+  const RE = [/drum|perc|beat|kit/, /bass/, /other|inst|melod|music|accomp|keys|piano|guitar|synth/, /voc|vox|voice|acap|sing/];
+  assert.deepEqual(files.map((f) => RE.findIndex((re) => re.test(f.name))), [0, 1, 2, 3]);
+  await assert.rejects(SPL.split(mixf, () => {}, host([{ line: "x" }, { error: "split cancelled" }])), /^Error: split cancelled$/);
+  await assert.rejects(SPL.split(mixf, () => {}, host({ error: "no stems command at /x/stems", install: "install a `stems SONG` command" }, 503)),
+    /no stems command at \/x\/stems: install a `stems SONG` command/);
+  seen.length = 0;
+  await SPL.cancel(host([]));
+  assert.deepEqual(seen.map((s) => s.slice(0, 2)), [["POST", "/stems-api/cancel"]]);
+});
+
 // ---- run ---------------------------------------------------------------------------------------
 let fail = 0;
 for (const [name, fn] of tests) {

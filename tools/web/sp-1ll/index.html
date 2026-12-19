@@ -52,7 +52,8 @@
     <div class="row" id="drop"><label for="files">audio files</label>
       <input id="files" type="file" multiple accept="audio/*,.wav,.flac,.mp3,.m4a,.aac,.ogg"></div>
     <ul class="list" id="stems" aria-label="stems"></ul>
-    <div class="row"><input type="checkbox" id="mix"><label for="mix">no separation: one mix</label></div>
+    <div class="row"><input type="checkbox" id="mix"><label for="mix">no separation: one mix</label>
+      <button id="split" type="button" hidden>split into stems</button></div>
     <div id="stem-status" class="status" role="status" aria-live="polite">no stems yet.</div>
   </section>
 

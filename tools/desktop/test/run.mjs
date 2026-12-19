@@ -307,6 +307,72 @@ test("agent proxy: token only upstream, never in the renderer's URL or response;
   assert.ok(!/preload/.test(src), "no preload bridge");
 });
 
+test("stems route: a fake stems command writes 4 wavs; progress streams, the wavs serve by role, cancel, missing command", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sprl-stems-test-")), cmd = path.join(tmp, "stems");
+  // the real script's contract: `stems SONG`, writes <root>/<song name>/{drums,bass,other,vocals}.wav, prints "<dir>  (peak x)"
+  fs.writeFileSync(cmd, `#!${process.execPath}
+const fs = require("fs"), path = require("path"), song = process.argv[2];
+if (process.env.FAKE_STEMS === "slow") setTimeout(() => {}, 60000);
+else {
+  process.stderr.write("got " + fs.readFileSync(song, "utf8") + " in " + path.basename(song) + "\\n10%|#\\r50%|#####\\r");
+  if (process.env.FAKE_STEMS === "fail") process.exit(3);
+  const out = path.join(${JSON.stringify(tmp)}, "out", path.parse(song).name);
+  fs.mkdirSync(out, { recursive: true });
+  for (const r of ["drums", "bass", "other", "vocals"]) {
+    const b = Buffer.alloc(48); b.write("RIFF", 0); b.writeUInt32LE(40, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16);
+    b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32);
+    b.writeUInt16LE(16, 34); b.write("data", 36); b.writeUInt32LE(4, 40); b.write(r.slice(0, 4), 44); fs.writeFileSync(path.join(out, r + ".wav"), b);
+  }
+  console.log(out + "  (peak 0.50)");
+}
+`, { mode: 0o755 });
+  const req = (p, method = "GET", body = "") => new Request(`app://sprl/stems-api/${p}`, { method, ...(method === "POST" ? { body } : {}) });
+  const events = async (r) => (await r.text()).trim().split("\n").map((l) => JSON.parse(l));
+  const tmps = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("sprl-stems-") && !n.startsWith("sprl-stems-test-")).sort();
+  const before = tmps();
+  try {
+    assert.equal(L.stemsCmd({ SPRL_STEMS: "/opt/stems" }), "/opt/stems");
+    assert.equal(L.stemsCmd({}), path.join(os.homedir(), ".local/bin/stems"));
+    assert.equal((await L.stemsApi(req("stem/drums"), cmd)).status, 404); // nothing split yet
+    // a split: the name reaches the command (no path parts), progress lines stream, done
+    const r = await L.stemsApi(req("split?name=" + encodeURIComponent("../My Song.mp3"), "POST", "mix bytes"), cmd);
+    assert.equal(r.headers.get("content-type"), "application/x-ndjson");
+    const ev = await events(r);
+    assert.deepEqual(ev.slice(0, 3).map((e) => e.line), ["got mix bytes in My Song.mp3", "10%|#", "50%|#####"]);
+    assert.deepEqual(ev.at(-1), { done: true });
+    for (const role of L.STEM_ROLES) {
+      const s = await L.stemsApi(req(`stem/${role}`), cmd);
+      assert.equal(s.headers.get("content-type"), "audio/wav");
+      assert.equal(Buffer.from(await s.arrayBuffer()).subarray(44).toString(), role.slice(0, 4));
+    }
+    assert.deepEqual(tmps(), before, "the temp copy of the mix is removed");
+    for (const p of ["stem/../../etc/passwd", "stem/mix", "stem/drums.wav", "split"]) assert.equal((await L.stemsApi(req(p), cmd)).status, 404, p);
+    assert.equal((await L.stemsApi(new Request("app://other/stems-api/stem/drums"), cmd)).status, 404);
+    // the command fails / cancel while running / busy
+    process.env.FAKE_STEMS = "fail";
+    assert.match((await events(await L.stemsApi(req("split?name=a.wav", "POST", "x"), cmd))).at(-1).error, /failed \(exit 3\)/);
+    process.env.FAKE_STEMS = "slow";
+    const slow = await L.stemsApi(req("split?name=a.wav", "POST", "x"), cmd);
+    assert.equal((await L.stemsApi(req("split?name=b.wav", "POST", "x"), cmd)).status, 409);
+    assert.equal((await L.stemsApi(req("cancel", "POST"), cmd)).status, 200);
+    assert.deepEqual((await events(slow)).at(-1), { error: "split cancelled" });
+    assert.deepEqual(tmps(), before);
+    // no command: what to install, before anything is written
+    const miss = await L.stemsApi(req("split?name=a.wav", "POST", "x"), path.join(tmp, "nope"));
+    assert.equal(miss.status, 503);
+    const m = await miss.json();
+    assert.match(m.error, /no stems command at .*nope/);
+    assert.match(m.install, /BS-Roformer-SW via audio-separator.*SPRL_STEMS/);
+    const gone = await events(await L.stemsApi(req("split?name=a.wav", "POST", "x"), "no-such-stems-cmd-on-path"));
+    assert.match(gone.at(-1).error, /can't run no-such-stems-cmd-on-path: ENOENT/);
+    assert.deepEqual(tmps(), before);
+  } finally {
+    delete process.env.FAKE_STEMS;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  assert.match(fs.readFileSync(path.resolve(L.WEB, "../desktop/main.js"), "utf8"), /return L\.stemsApi\(req\);/);
+});
+
 let fail = 0;
 for (const [name, fn] of tests) {
   try {

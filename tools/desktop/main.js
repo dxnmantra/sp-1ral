@@ -20,6 +20,8 @@ function lockSession(ses) {
   protocol.handle("app", async (req) => {
     // the agent window and the palette's host route: proxied in main, which adds the bearer (lib.js)
     if (new URL(req.url).pathname.startsWith("/agent-api/")) return L.agentProxy(req, L.agentInfo(L.agentDir()));
+    // the sp-1ll page's "split into stems": runs the host's stems command (lib.js)
+    if (new URL(req.url).pathname.startsWith("/stems-api/")) return L.stemsApi(req);
     const r = req.method === "GET" || req.method === "HEAD" ? await L.load(req.url) : null;
     return r ? new Response(r.body, { headers: { "Content-Type": r.type, "Cache-Control": "no-store" } }) : new Response("not found", { status: 404 });
   });

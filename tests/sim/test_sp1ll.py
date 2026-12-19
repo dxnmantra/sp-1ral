@@ -11,6 +11,7 @@ chain (split, crossover, chance) is heard and renders bit-identically twice. A g
 (Track 1 held + rwd) keeps the window that ended at the Track press, sample-exact. With the
 audio stream down the engine runs on: stop and the exit still work."""
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -805,6 +806,71 @@ class JamTest(unittest.TestCase):
             self.assertGreater(len(x), 44 + 4 * 48000, j)
             self.assertEqual(x, y, j)
 
+    def test_master_record(self):
+        """The master record on (set record byte 89): the jam carries its recording (index flag
+        2, one block per 505 frames of the jam, 0 gaps, no underrun). The host render's encode
+        (CLI out.adpcm, the studio's wasm) is the recording byte for byte (device = host, in the
+        sim); the replay re-performs it under the same reserve, every checkpoint matching."""
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        sprl_song.sim_put_pool(d, 4096)  # 6 s of audio = 580 blocks
+        sprl_song.sim_put_set(d, sprl_song.set_record(settings={"master_record": True}))
+        log = self.run_sim(d, self.record(), 10500)
+        self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
+        m = re.search(r"jam 1 audio: (\d+) blocks, gaps 0 \(ring 0, card 0\)", log)
+        self.assertTrue(m, log[-2000:])
+        pe, jams = sprl_song.sim_jams(d)
+        j = jams[0]
+        self.assertEqual(j["flags"], 2)
+        img = os.path.join(d, "emmc.img")
+        with open(img, "rb") as f:
+            f.seek((pe["start"] + j["start"]) * 512)
+            jam = f.read(j["len"] * 512)
+        self.assertEqual(jam[9], 1)
+        rec = sprl_song.jam_audio(jam)
+        self.assertEqual(len(rec) // 512, int(m[1]))
+        self.assertEqual(len(rec) // 512, -(-j["dur"] * 96 // 505))
+        self.assertGreater(sum(1 for x in sprl_song.recording_pcm(rec) if x), 48000)
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, True)
+        cli = subprocess.run(["sh", os.path.join(WS, "apps", "sp-1ll", "render", "build.sh"), out],
+                             check=True, capture_output=True, text=True).stdout.strip()
+        lba, w, a, b = (str(pe["start"] + j["start"]), os.path.join(out, "a.wav"),
+                        os.path.join(out, "a.adpcm"), os.path.join(out, "b.adpcm"))
+        r = subprocess.run([cli, img, lba, str(j["len"]), w, a], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        subprocess.run(["node", os.path.join(WS, "tools", "web", "test", "jam-render.mjs"), img,
+                        os.path.join(out, "render.wasm"), lba, str(j["len"]), w, b], check=True,
+                       capture_output=True)
+        for p in (a, b):
+            with open(p, "rb") as f:
+                self.assertEqual(f.read(), rec, p)
+        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        log = self.run_sim(d, take, 13000)
+        m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+        self.assertEqual(len(m), 1, log[-2000:])
+        self.assertIn(", 0 bad", m[0])
+        self.assertIn("snaps 0, late 0, underruns 0", m[0])
+
+    def test_master_record_pool_full(self):
+        """A pool too small for the recording: the audio that does not fit is dropped and
+        counted (card gaps), the log goes on whole; the jam lists with what was written."""
+        d = self.card()  # 512 blocks: ~3 s of audio
+        sprl_song.sim_put_set(d, sprl_song.set_record(settings={"master_record": True}))
+        log = self.run_sim(d, self.record(), 10500)
+        self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
+        m = re.search(r"jam 1 audio: (\d+) blocks, gaps (\d+) \(ring 0, card (\d+)\)", log)
+        self.assertTrue(m and int(m[2]) > 0 and m[2] == m[3], log[-2000:])
+        pe, jams = sprl_song.sim_jams(d)
+        self.assertEqual(len(jams), 1)
+        with open(os.path.join(d, "emmc.img"), "rb") as f:
+            f.seek((pe["start"] + jams[0]["start"]) * 512)
+            self.assertEqual(len(sprl_song.jam_audio(f.read(jams[0]["len"] * 512))) // 512,
+                             int(m[1]))
+
     def test_exit_saves(self):
         """The exit while recording (never stopped) saves the jam first."""
         d = self.card()
@@ -829,6 +895,29 @@ class JamTest(unittest.TestCase):
         _, jams = sprl_song.sim_jams(d)
         self.assertEqual([(j["id"], j["flags"]) for j in jams], [(1, 1)])
         self.assertGreater(jams[0]["len"], 2)
+
+    def test_power_cut_audio(self):
+        """Killed mid-recording with the master record on: the next boot commits the jam with
+        the audio its last valid log block names (flagged recovered + audio)."""
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        sprl_song.sim_put_pool(d, 4096)
+        sprl_song.sim_put_set(d, sprl_song.set_record(settings={"master_record": True}))
+        s = Sim(SP1LL, d, []).start(self.record(stop=None))
+        self.addCleanup(s.stop)
+        self.assertIsNotNone(s.wait(lambda ev: ev.get("t", 0) > 8000, 60000))
+        s.stop()
+        log = self.run_sim(d, [], 1000)
+        m = re.search(r"jam 1 recovered: ([1-9]\d*) event blocks, ([1-9]\d*) audio", log)
+        self.assertTrue(m, log[-2000:])
+        pe, jams = sprl_song.sim_jams(d)
+        self.assertEqual([(j["id"], j["flags"]) for j in jams], [(1, 3)])
+        with open(os.path.join(d, "emmc.img"), "rb") as f:
+            f.seek((pe["start"] + jams[0]["start"]) * 512)
+            rec = sprl_song.jam_audio(f.read(jams[0]["len"] * 512))
+        self.assertEqual(len(rec) // 512, int(m[2]))
+        self.assertGreater(sum(1 for x in sprl_song.recording_pcm(rec) if x), 48000)
 
 
 if __name__ == "__main__":

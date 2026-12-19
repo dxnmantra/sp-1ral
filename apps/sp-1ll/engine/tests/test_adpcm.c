@@ -103,6 +103,36 @@ int main(int argc, char **argv)
 	}
 	CHECK(10 * log10(sig / err) >= 25);
 
+	/* the greedy encoder, a frame at a time = the Python twin's vector; the tail as silence */
+	static uint8_t g[BLOCKS * ADPCM_BLOCK], want_g[BLOCKS * ADPCM_BLOCK + 1];
+	struct adpcm_enc es = {0};
+	int done = 0;
+
+	for (int f = 0; f < BLOCKS * ADPCM_FRAMES; f++) {
+		done += adpcm_enc_frame(&es, g + (f / ADPCM_FRAMES) * ADPCM_BLOCK,
+					f < FRAMES ? in[2 * f] : 0, f < FRAMES ? in[2 * f + 1] : 0);
+	}
+	CHECK(done == BLOCKS && es.k == 0);
+	CHECK(load(dir, "adpcm_greedy.bin", want_g, sizeof(want_g)) == sizeof(g));
+	CHECK(memcmp(g, want_g, sizeof(g)) == 0);
+	for (int b = 0; b < BLOCKS; b++) {
+		CHECK(adpcm_decode(g + b * ADPCM_BLOCK, dec) == 0);
+	}
+	/* the device's path: runs of 96 frames (and odd ones), stopping at each block's end */
+	static int16_t pad[BLOCKS * ADPCM_FRAMES * 2];
+
+	memcpy(pad, in, sizeof(int16_t) * 2 * FRAMES);
+	memset(g, 0xAA, sizeof(g));
+	es = (struct adpcm_enc){0};
+	for (int f = 0, i = 0, n; f < BLOCKS * ADPCM_FRAMES; f += n, i++) {
+		int want = i % 3 ? 96 : 7;
+
+		want = want < BLOCKS * ADPCM_FRAMES - f ? want : BLOCKS * ADPCM_FRAMES - f;
+		n = adpcm_enc_run(&es, g + (f / ADPCM_FRAMES) * ADPCM_BLOCK, pad + 2 * f, want);
+		CHECK(n > 0 && n <= want);
+	}
+	CHECK(es.k == 0 && memcmp(g, want_g, sizeof(g)) == 0);
+
 	blk[2] = 89; /* bad step index */
 	CHECK(adpcm_decode(blk, d) == -1);
 

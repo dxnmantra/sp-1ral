@@ -503,5 +503,34 @@ class Upload(unittest.TestCase):
         self.assertGreater(si.timeout_for(si.CAT_COMMIT), 2 * 33 * 0.8 + 32 * 0.8)
 
 
+
+class MasterRecord(unittest.TestCase):
+    """The master recording: the greedy encoder, a jam's audio blocks, gaps as silence."""
+
+    def test_greedy_vector(self):
+        with open(os.path.join(os.path.dirname(gen_vectors.__file__), "vectors",
+                               "adpcm_greedy.bin"), "rb") as f:
+            self.assertEqual(ss.encode_greedy(gen_vectors.signal()), f.read())
+
+    def test_jam_audio(self):
+        pcm = [(f * 37) % 2000 - 1000 for f in range(2 * 3 * ss.FRAMES)]
+        enc = ss.encode_greedy(pcm)
+        gap = bytearray(enc[1024:])
+        gap[3] = 2  # 2 blocks dropped before the third
+        jam = bytearray(2 * ss.BLOCK)
+        struct.pack_into("<I", jam, 12, 7)
+
+        def head(seq, n):
+            h = bytearray(ss.BLOCK)
+            struct.pack_into("<4H", h, 0, 7, seq, 0, n << 9)  # (the payload crc: not checked)
+            return h
+        jam += head(0, 2) + enc[:1024] + head(1, 1) + gap + head(9, 0)  # a stray head ends it
+        self.assertEqual(ss.jam_audio(bytes(jam)), enc[:1024] + bytes(gap))
+        out = ss.recording_pcm(ss.jam_audio(bytes(jam)))
+        self.assertEqual(len(out), 2 * 5 * ss.FRAMES)
+        self.assertEqual(out[4 * ss.FRAMES:8 * ss.FRAMES], [0] * 4 * ss.FRAMES)
+        self.assertEqual(out[:2 * ss.FRAMES], ss.decode_block(enc[:512]))
+
+
 if __name__ == "__main__":
     unittest.main()

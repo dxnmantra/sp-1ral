@@ -10,7 +10,8 @@
 Input (same integer generator in all three): 1133 stereo frames (2 whole blocks + a tail),
 xorshift32 from 2463534242, stepped once per frame. Left: a triangle (+/-30000) plus noise;
 right: a full-scale square (period 14) for 300 frames, then full-range noise. The tail block
-is padded with zeros. enc = the 3 blocks; dec = their decode, int16 LE interleaved.
+is padded with zeros. enc = the 3 blocks; dec = their decode, int16 LE interleaved; greedy = the
+same signal through the master record's greedy encoder (encode_greedy, adpcm_enc_frame).
 
 song.bin: a whole song image as the studio uploads it (song_vector()): bass and vocals stems
 of 18,000 frames (saws), pre-stretched to 120 BPM from 113.5, downbeat 1,234, key f# minor by hand, a
@@ -78,7 +79,8 @@ def song_vector():
 def main():
     enc, dec = make()
     d = os.path.join(HERE, "vectors")
-    files = {"adpcm_enc.bin": enc, "adpcm_dec.bin": dec, "song.bin": song_vector()}
+    files = {"adpcm_enc.bin": enc, "adpcm_dec.bin": dec, "song.bin": song_vector(),
+             "adpcm_greedy.bin": sprl_song.encode_greedy(signal())}
     if "--check" in sys.argv:
         bad = [n for n, b in files.items() if open(os.path.join(d, n), "rb").read() != b]
         print("FAIL " + " ".join(bad) if bad else "PASS")

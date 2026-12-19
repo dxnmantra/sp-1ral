@@ -17,7 +17,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.10.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.11.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -26,7 +26,8 @@ tools/sprl_song.py sim-put song.sp1l next.sp1l --sim-dir <dir>   # in set-list o
 build/sim-sp-1ll/zephyr/zephyr.exe --sprl-dir=<dir> --sprl-audio=wav
 # jams: render one from a card image (prints its checkpoints); the studio's wasm is the same code
 sh sp-1ral/apps/sp-1ll/render/build.sh <out>   # <out>/sp1ll-render, <out>/render.wasm
-<out>/sp1ll-render <dir>/emmc.img <jam lba> <jam blocks> jam.wav
+<out>/sp1ll-render <dir>/emmc.img <jam lba> <jam blocks> jam.wav [jam.adpcm]
+# jam.adpcm: the render through the master record's encoder (= the jam's recording, byte for byte)
 ```
 
 ## way out
@@ -334,6 +335,19 @@ its start state and re-performs it, checking every checkpoint (triple flash on b
 input is ignored but the volume and the Function + Play tap. A recording cut by a power loss
 is kept at the next boot up to its last written block. Exit, restart and power-off save a
 recording first. The studio's jams panel makes the pool, lists, downloads and renders jams.
+
+**Master record** (the set's `master record` setting, off by default). A jam then also records
+what is heard: the output after the limiter, IMA-ADPCM (the song format's 512 B blocks, a
+greedy encoder in the audio thread), ~175 MB an hour. Arming takes voices 7-8 (their caches
+become a 16 KiB write ring, 337 ms) and the read and CPU room of two voices, so at most 6
+voices play while it records; when that room is not there, the arm nacks. The eMMC thread
+writes the ring out in runs of 16 blocks beside the log; a ring that fills drops a block
+(counted, marked in the next block as a gap: silence in the download), audio never waits. A
+pool too full for the audio drops it (counted) and keeps the log. The serial line after `jam N
+saved` says `jam N audio: B blocks, gaps G (ring R, card C)`. The replay re-performs the log
+under the same reserve. The studio lists such a jam as `recording`, downloads the recording as
+a WAV (`recording wav`), and its `render wav` compares the device's recording with the
+render through the same encoder (byte for byte when the device and the render agree).
 
 **Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again
 within 300 ms and held. The LEDs sweep up; the faders draw the selected lane's 4 points

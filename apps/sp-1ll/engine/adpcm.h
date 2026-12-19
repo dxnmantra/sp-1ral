@@ -12,6 +12,7 @@
 #ifndef SP1LL_ADPCM_H_
 #define SP1LL_ADPCM_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define ADPCM_BLOCK  512
@@ -26,5 +27,21 @@ int adpcm_decode(const uint8_t *blk, int16_t *out);
  * least squared error; ties to the first).
  */
 void adpcm_encode(const int16_t *in, uint8_t *blk, uint8_t idx[2]);
+
+/* The greedy encoder (the device's master record), one stereo frame at a time: no search, the
+ * step index carried from block to block (0, 0 at the start). Frame 0 of a block is its
+ * header (bytes 3 and 7 written 0). true = this frame completed the block. Python twin:
+ * sprl_song.encode_greedy (vectors/adpcm_greedy.bin).
+ */
+struct adpcm_enc {
+	int32_t pred[2];
+	uint8_t idx[2];
+	uint16_t k; /* the next frame of the block, 0..504 */
+};
+bool adpcm_enc_frame(struct adpcm_enc *s, uint8_t *blk, int16_t l, int16_t r);
+/* Up to n interleaved frames of `in` into blk, stopping at the block's end: the frames taken
+ * (s->k == 0 after: the block is complete). The device's per-block path.
+ */
+int adpcm_enc_run(struct adpcm_enc *s, uint8_t *blk, const int16_t *in, int n);
 
 #endif /* SP1LL_ADPCM_H_ */

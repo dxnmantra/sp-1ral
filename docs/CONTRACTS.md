@@ -1009,7 +1009,8 @@ Block 0:
 | 79 | u8 pickup hint: 0 default, 1 on, 2 off |
 | 80 | u32 project tempo, BPM Q16.16 (0 = none: the lead's tempo) |
 | 84 | u8 granular capture: 0 default, 1 stereo, 2 mono |
-| 85-90 | reserved for later phases (written, not read yet): nudge step ms, LED brightness %, live tempo (1 tap, 2 track), charge from host (1 on, 2 off), master record (1 on, 2 off), live chord key (0x40 + key byte, §12.2) |
+| 85-88, 90 | reserved for later phases (written, not read yet): nudge step ms, LED brightness %, live tempo (1 tap, 2 track), charge from host (1 on, 2 off); 90 live chord key (0x40 + key byte, §12.2) |
+| 89 | u8 master record: 0 default (off), 1 on, 2 off (§12.5) |
 | 92 | u16 set-list item count (0-256) |
 | 94 | u8 scene count (0-16) |
 | 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
@@ -1051,14 +1052,14 @@ active index copy (0, 1); 28 u32 crc32 of the active index (count x 64 B); 508 u
 bytes 0-507.
 
 Blocks 2-33 and 34-65, the index copies: 64 B a jam, oldest first: u32 id; u32 start block; u32
-length in blocks; u8 0; u8 flags (bit 0: recovered after a power cut); u16 0; u32 duration
+length in blocks; u8 0; u8 flags (bit 0: recovered after a power cut, bit 1: master audio); u16 0; u32 duration
 (2 ms blocks, 0 = unknown); u32 seed; u32 engine version (a jam replays only on the image that
 made it: crc32 of the image, "SIM1" in the sim); u32 the uid of the first song; 32 name, 16 B
 UTF-8 ("jam NNN"); 48-63 0.
 
 Data from block 66, jams back to back (a full pool takes no more). A jam:
 
-- block 0, the header: magic `SP1LJAM1`; 8 u8 version 1; 12 u32 id; 16 u32 engine version; 20
+- block 0, the header: magic `SP1LJAM1`; 8 u8 version 1; 9 u8 flags (bit 0: master audio); 12 u32 id; 16 u32 engine version; 20
   u32 seed; 24 u32 the engine's block count at the start; 32 u8 song count (4); 36 4 x u32 song
   uids (slot order, 0 = empty); 508 u32 crc32 of bytes 0-507.
 - block 1, the start state: the scene layout (§12.4: slots at 8 with their song extents, flags
@@ -1066,12 +1067,21 @@ Data from block 66, jams back to back (a full pool takes no more). A jam:
   chains 80; lanes 272) with magic `SP1LJST1` and from 336: i64 master clock (frames); i64 grid
   origin and i64 beat length (Q32.32 frames); u32 block count at the start; u32 tap tempo; u32
   seed; u32 project tempo; u16 read rate; u16 cued item; u8 master volume; u8 grid origin kind;
-  u8 beats per bar; u8 flags (1 playing, 2 started); u8 chord source; from 388, per slot 28 B:
+  u8 beats per bar; u8 flags (1 playing, 2 started, 4 master record: voices 7-8 and their read
+  and CPU room reserved, the replay admits under the same reserve); u8 chord source; from 388, per slot 28 B:
   i64 song position, u32 its fraction, f32 volume, f32 macro, u16 fader, u16 its pickup
   reference, u16 last touch; 508 u32 crc32 of bytes 0-507.
 - blocks 2.., the log: an 8 B head (u16 jam id, u16 block seq from 0, u16 crc16 of the 504 B
-  payload, u16 bytes used) and up to 504 B of events. The log ends at the first block whose
-  head does not match.
+  payload, u16: bits 0-8 bytes used, bits 9-15 the master audio blocks that follow this block,
+  0-127) and up to 504 B of events. The next log block is the one after those audio blocks. The
+  log ends at the first block whose head does not match.
+- master audio (jam flag bit 0): the output after the limiter from the jam's first block to the
+  block before its end, IMA-ADPCM in the §12.3 block layout (505 frames, 512 B), encoded greedy
+  (the step index carried from block to block, no search; `adpcm_enc_frame`,
+  `sprl_song.encode_greedy`); the last block is padded with silence (the jam's length: its
+  duration x 96 frames). Bytes 3 + 7 of a block (u16) = blocks the device dropped just before
+  it (its write ring was full): silence of that length. The audio blocks a log block names are
+  written before it, so a recovered jam keeps the audio of its last valid log block.
 
 An event is a uleb128 block delta (2 ms blocks since the last event; the first since the
 start), a code and its bytes:

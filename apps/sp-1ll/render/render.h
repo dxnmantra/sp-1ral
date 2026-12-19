@@ -17,6 +17,12 @@ int sp1ll_render_begin(uint32_t lba, uint32_t len);
  */
 int sp1ll_render_step(int16_t *out);
 
+/* The ADPCM block the last step completed, or NULL: the replay's output (its blocks only, the
+ * last one padded with silence) through the device's master record encoder, for a byte
+ * comparison with the jam's recording.
+ */
+const uint8_t *sp1ll_render_adpcm(void);
+
 /* checkpoints, bad, first bad block, snap mismatches, late events, underruns, blocks, jam id */
 void sp1ll_render_stats(uint32_t s[8]);
 

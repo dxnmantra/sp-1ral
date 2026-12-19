@@ -100,30 +100,110 @@ int adpcm_decode(const uint8_t *blk, int16_t *out)
 /* Encode channel c of `in` from start index i0: nibbles into codes[504], returns the squared
  * error, *end = the step index after the last frame.
  */
+/* One sample x quantized from (pred, idx), both updated: its nibble. */
+static inline int enc_nib(int *pred, int *idx, int x)
+{
+	int diff = x - *pred, code = 0, s = step_tab[*idx];
+
+	if (diff < 0) {
+		code = 8;
+		diff = -diff;
+	}
+	if (diff >= s) {
+		code |= 4;
+		diff -= s;
+	}
+	if (diff >= s >> 1) {
+		code |= 2;
+		diff -= s >> 1;
+	}
+	if (diff >= s >> 2) {
+		code |= 1;
+	}
+	step(pred, idx, code);
+	return code;
+}
+
+/* enc_nib() by the decoder's tables (the same d and next index, a load each): the greedy
+ * encoder's inner step, state in registers.
+ */
+#define ENC1(p, i, x, code)                                                     \
+	do {                                                                    \
+		int s_ = step_tab[i], d_ = (x) - (p);                           \
+		code = 0;                                                       \
+		if (d_ < 0) {                                                   \
+			code = 8;                                               \
+			d_ = -d_;                                               \
+		}                                                               \
+		if (d_ >= s_) {                                                 \
+			code |= 4;                                              \
+			d_ -= s_;                                               \
+		}                                                               \
+		s_ >>= 1;                                                       \
+		if (d_ >= s_) {                                                 \
+			code |= 2;                                              \
+			d_ -= s_;                                               \
+		}                                                               \
+		code |= d_ >= s_ >> 1;                                          \
+		int a_ = d_tab[i][code & 7];                                    \
+		p += code & 8 ? -a_ : a_;                                       \
+		p = SAT16(p);                                                   \
+		i = n_tab[i][code & 7];                                         \
+	} while (0)
+
+int adpcm_enc_run(struct adpcm_enc *s, uint8_t *blk, const int16_t *in, int n)
+{
+	int k = s->k, m = ADPCM_FRAMES - k < n ? ADPCM_FRAMES - k : n, f = 0;
+	int p0 = s->pred[0], p1 = s->pred[1], i0 = s->idx[0], i1 = s->idx[1];
+
+	if (k == 0 && m) { /* the header: frame 0 exact, the carried step index */
+		blk[0] = (uint8_t)in[0];
+		blk[1] = (uint8_t)((uint16_t)in[0] >> 8);
+		blk[2] = (uint8_t)i0;
+		blk[3] = 0;
+		blk[4] = (uint8_t)in[1];
+		blk[5] = (uint8_t)((uint16_t)in[1] >> 8);
+		blk[6] = (uint8_t)i1;
+		blk[7] = 0;
+		p0 = in[0];
+		p1 = in[1];
+		f = k = 1;
+	}
+	const int16_t *x = in + 2 * f, *end = in + 2 * m;
+	uint8_t *o = blk + 7 + k;
+
+	k += m - f;
+	for (; x < end; x += 2) {
+		int c0, c1;
+
+		ENC1(p0, i0, x[0], c0);
+		ENC1(p1, i1, x[1], c1);
+		*o++ = (uint8_t)(c0 | c1 << 4);
+	}
+	s->pred[0] = p0;
+	s->pred[1] = p1;
+	s->idx[0] = (uint8_t)i0;
+	s->idx[1] = (uint8_t)i1;
+	s->k = (uint16_t)(k == ADPCM_FRAMES ? 0 : k);
+	return m;
+}
+
+bool adpcm_enc_frame(struct adpcm_enc *s, uint8_t *blk, int16_t l, int16_t r)
+{
+	const int16_t x[2] = {l, r};
+
+	(void)adpcm_enc_run(s, blk, x, 1);
+	return s->k == 0;
+}
+
 static int64_t enc_chan(const int16_t *in, int c, int i0, uint8_t *codes, int *end)
 {
 	int pred = in[c], idx = i0;
 	int64_t err = 0;
 
 	for (int k = 1; k < ADPCM_FRAMES; k++) {
-		int diff = in[2 * k + c] - pred, code = 0, s = step_tab[idx];
+		int code = enc_nib(&pred, &idx, in[2 * k + c]);
 
-		if (diff < 0) {
-			code = 8;
-			diff = -diff;
-		}
-		if (diff >= s) {
-			code |= 4;
-			diff -= s;
-		}
-		if (diff >= s >> 1) {
-			code |= 2;
-			diff -= s >> 1;
-		}
-		if (diff >= s >> 2) {
-			code |= 1;
-		}
-		step(&pred, &idx, code);
 		codes[k - 1] = (uint8_t)code;
 		int64_t e = in[2 * k + c] - pred;
 

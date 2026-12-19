@@ -269,6 +269,7 @@ struct eng_cfg {
 	bool grain_mono;      /* granular window: 256 ms mono sum (else 128 ms stereo) */
 	uint8_t chord_src;    /* set setting: ENG_SRC_* (default song) */
 	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
+	bool mrec;            /* set setting: a jam records the master audio too (default off) */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems), a scene
@@ -511,8 +512,23 @@ struct eng_pend {
  *   0x14-0x17 fader n, int8 delta        0x18-0x1B fader n, u16 absolute
  *   0x1C read rate u16   0x1D cpu guard   0x1E nack (outcome)   0x1F underrun (outcome) u8 voice
  *   0x20 checkpoint u16  0x21 end
+ *
+ * Master record (eng_cfg.mrec, opt-in): arming takes voices 7-8 (free, or the arm nacks), + 2
+ * voices of read rate and ENG_MREC_CY of the CPU budget, until the recording ends; the start
+ * state carries it, so a replay admits under the same reserve. While recording, the output
+ * (after the limiter) of every jam block goes through the greedy ADPCM encoder into a write
+ * ring of ENG_MREC_RING blocks in voices 7-8's caches; the app writes them out (eng_mrec_*). A
+ * ring full at a block start drops that block (jam.adrop) and the next block in the ring
+ * carries the gap (bytes 3 + 7: u16 blocks dropped before it). The last block is padded with
+ * silence when the recording ends.
  */
 #define ENG_JAM_RING  256  /* the log's bounded queue (power of 2) */
+#define ENG_MREC_RING 32   /* write ring blocks (16 KiB, 337 ms) */
+/* cycles per frame the master record is admitted at: the encoder's loop on the M4 listing (72
+ * instructions a frame, 11 of them IT, 8 loads); its writes' CPU is in the read cost (+ 2
+ * voices). Re-baseline from the device's cycle meter (mean while recording - not).
+ */
+#define ENG_MREC_CY   70
 #define ENG_JAM_CK    512  /* blocks between checkpoints (~1 s) */
 #define ENG_JST_MAGIC "SP1LJST1"
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
@@ -545,6 +561,15 @@ struct eng_jam {
 	bool run;               /* replay: the recorded transport was playing at the start */
 	bool want;              /* eng_jam_take: take the cued jam once it is read */
 	uint32_t lplay, flash_saved;
+	/* master record: 0 off, 1 voices 7-8 reserved (armed, a replay of a jam that had it),
+	 * 2 recording (reserved + encoding into the write ring)
+	 */
+	volatile uint8_t ar;
+	bool askip;             /* the block being encoded is dropped (the ring was full) */
+	uint16_t agap;          /* blocks dropped since the last one in the ring */
+	uint32_t adrop;         /* blocks dropped in all */
+	struct adpcm_enc enc;
+	atomic_uint ahead, atail; /* write ring blocks: encoded (engine), written (app) */
 };
 
 struct eng {
@@ -787,6 +812,14 @@ uint32_t eng_jam_put(struct eng *e, const uint8_t *src, uint32_t n);
 void eng_jam_end_now(struct eng *e);
 bool eng_jam_take(struct eng *e, uint16_t item);
 void eng_jam_arm(struct eng *e);
+/* The master record's write ring (the app's eMMC thread): blocks ready, the i-th of them (512
+ * B; i < avail), and n of them written. Blocks i and i + 1 are adjacent in memory unless i + 1
+ * wraps (eng_mrec_run: how many from i are).
+ */
+uint32_t eng_mrec_avail(const struct eng *e);
+uint8_t *eng_mrec_blk(struct eng *e, uint32_t i);
+uint32_t eng_mrec_run(const struct eng *e, uint32_t i);
+void eng_mrec_done(struct eng *e, uint32_t n);
 /* crc16-CCITT (0x1021, init 0xFFFF): checkpoints, event block payloads */
 uint16_t eng_crc16(const uint8_t *p, uint32_t n);
 

@@ -14,6 +14,7 @@ cc -std=c11 -D_DEFAULT_SOURCE -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -O1 -
 clang --target=wasm32 -nostdlib -ffreestanding -mbulk-memory -std=c11 -O1 -ffp-contract=off \
 	-Wall -Wextra -Werror -I"$here/wasm" -I"$eng" -I"$here" -Wl,--no-entry -Wl,--export=sp1ll_render_begin \
 	-Wl,--export=sp1ll_render_next -Wl,--export=sp1ll_render_out -Wl,--export=sp1ll_render_stat \
+	-Wl,--export=sp1ll_render_adpcm \
 	-Wl,--import-undefined \
 	-Wl,--allow-undefined -Wl,-z,stack-size=65536 -Wl,--initial-memory=1048576 \
 	$src -o "$out/render.wasm"

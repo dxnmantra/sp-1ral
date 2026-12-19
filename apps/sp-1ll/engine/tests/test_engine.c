@@ -4257,6 +4257,165 @@ static void test_jam_overflow(void)
 	CHECK(E.nacks == nk + 1 && E.jam.mode == ENG_JAM_IDLE); /* jstep committed it meanwhile */
 }
 
+/* ---- master record ---- */
+
+#define MR_FRAMES (5000 * ENG_BLOCK)
+#define JST_FLAGS 383 /* start state: u8 flags (1 playing, 2 started, 4 master record) */
+static uint8_t mr_rec[(MR_FRAMES / ADPCM_FRAMES + 2) * ADPCM_BLOCK]; /* the written ring blocks */
+static int16_t mr_pcm[2 * MR_FRAMES];                              /* the jam blocks' output */
+static uint32_t mr_n, mr_f;
+
+/* jstep() + the app's audio writer (drain = take the ring's blocks) + the jam blocks' output */
+static void mstep(bool drain)
+{
+	jstep();
+	if (E.jam.ar == 2 && E.jam.mode == ENG_JAM_REC && mr_f + ENG_BLOCK <= MR_FRAMES) {
+		memcpy(mr_pcm + 2 * mr_f, out, sizeof(out));
+		mr_f += ENG_BLOCK;
+	}
+	for (uint32_t a = eng_mrec_avail(&E); drain && a; a = eng_mrec_avail(&E)) {
+		uint32_t n = eng_mrec_run(&E, 0);
+
+		n = n < a ? n : a;
+		CHECK((mr_n + n) * ADPCM_BLOCK <= sizeof(mr_rec));
+		memcpy(mr_rec + mr_n * ADPCM_BLOCK, eng_mrec_blk(&E, 0), n * ADPCM_BLOCK);
+		mr_n += n;
+		eng_mrec_done(&E, n);
+	}
+}
+
+/* The host encoder over pcm (frames), the tail padded with silence: the blocks. */
+static uint32_t mr_host(const int16_t *pcm, uint32_t frames, uint8_t *dst)
+{
+	struct adpcm_enc s = {0};
+	uint32_t n = 0;
+
+	for (uint32_t f = 0; f < frames || s.k; f++) {
+		n += adpcm_enc_frame(&s, dst + n * ADPCM_BLOCK, f < frames ? pcm[2 * f] : 0,
+				     f < frames ? pcm[2 * f + 1] : 0);
+	}
+	return n;
+}
+
+/* Record the jam_gestures jam with the master record on (voices 7-8 reserved, a take-all
+ * rolling through it). The ring's blocks = the host encoder over the jam blocks' output;
+ * voices 7-8 stay free; the replay admits under the same reserve: every checkpoint matches,
+ * and the replay's output through the host encoder = the recording byte for byte.
+ */
+static void test_mrec(void)
+{
+	static uint8_t host[sizeof(mr_rec)];
+
+	setup(0, 65536);
+	E.cfg.mrec = true;
+	E.jam.blk = jst;
+	E.jam.room = true;
+	jlen = mr_n = mr_f = 0;
+	play_from_start();
+	run(700);
+	int budget = eng_fx_budget(&E);
+
+	fn_play_tap();
+	CHECK(E.jam.mode == ENG_JAM_ARMED && E.jam.ar == 1);
+	CHECK(eng_fx_budget(&E) == budget - ENG_MREC_CY);
+	for (int i = 0; i < 2000 && E.jam.mode == ENG_JAM_ARMED; i++) {
+		mstep(true);
+	}
+	CHECK(E.jam.mode == ENG_JAM_REC && E.jam.ar == 2);
+	CHECK(jst[JST_FLAGS] & 4u);
+	bool free78 = true;
+
+	for (uint32_t b = 1; b < 4600; b++) {
+		jam_gestures(b);
+		mstep(true);
+		free78 &= E.jam.mode != ENG_JAM_REC ||
+			  (E.voice[ENG_VOICES - 2].tl < 0 && E.voice[ENG_VOICES - 1].tl < 0);
+	}
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.ar == 0 && E.jam.adrop == 0 && E.jam.lost == 0);
+	CHECK(free78);
+	uint32_t frames = E.jam.at * ENG_BLOCK, nh = mr_host(mr_pcm, mr_f, host);
+
+	CHECK(mr_f == frames && mr_n == (frames + ADPCM_FRAMES - 1) / ADPCM_FRAMES);
+	CHECK(nh == mr_n && memcmp(host, mr_rec, mr_n * ADPCM_BLOCK) == 0);
+	CHECK(eng_fx_budget(&E) > budget - ENG_MREC_CY || E.voice[0].tl >= 0); /* reserve let go */
+
+	/* the replay: same reserve, every checkpoint; its output = the recording */
+	uint32_t n = mr_n, pos = 0, f = 0;
+
+	jam_items();
+	setup(0, 65536);
+	E.jam.blk = jst;
+	E.jam.room = true;
+	eng_set_list(&E, jitems, NSONG + 1, 0);
+	CHECK(eng_jam_take(&E, NSONG));
+	for (int b = 0; b < 20000 && (E.jam.mode != ENG_JAM_IDLE || !f); b++) {
+		if (E.jam.mode == ENG_JAM_FILL || E.jam.mode == ENG_JAM_PLAY) {
+			pos += eng_jam_put(&E, jlog + pos, jlen - pos);
+			E.jam.eof = pos == jlen;
+		}
+		step();
+		if (E.jam.mode == ENG_JAM_PLAY) {
+			CHECK(E.jam.ar == 1 && E.voice[ENG_VOICES - 2].tl < 0 && E.voice[ENG_VOICES - 1].tl < 0);
+			if (f + ENG_BLOCK <= MR_FRAMES) {
+				memcpy(mr_pcm + 2 * f, out, sizeof(out));
+			}
+			f += ENG_BLOCK;
+		}
+	}
+	CHECK(E.jam.ck >= 8 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0 && E.jam.late == 0);
+	CHECK(f == frames && E.jam.ar == 0);
+	CHECK(mr_host(mr_pcm, f, host) == n && memcmp(host, mr_rec, n * ADPCM_BLOCK) == 0);
+	printf("  master record: %u blocks (%u frames), = host encoder, replay = recording (%u "
+	       "checkpoints)\n", n, frames, E.jam.ck);
+}
+
+/* The arm is a latch: refused (nack, not armed) over the read budget; a ring nobody drains
+ * drops blocks (counted), audio goes on, the next block carries the gap.
+ */
+static void test_mrec_refuse_gap(void)
+{
+	setup(0, 65536);
+	E.cfg.mrec = true;
+	E.jam.blk = jst;
+	E.jam.room = true;
+	play_from_start();
+	run(300);
+	uint32_t nk = E.nacks, cap = E.capacity;
+
+	E.capacity = 700; /* 4 voices (380 blk/s) + 190 over 0.6 x 700 */
+	fn_play_tap();
+	CHECK(E.nacks == nk + 1 && E.jam.mode == ENG_JAM_IDLE && E.jam.ar == 0);
+	E.capacity = cap;
+
+	jlen = mr_n = mr_f = 0;
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode == ENG_JAM_ARMED; i++) {
+		mstep(true);
+	}
+	CHECK(E.jam.mode == ENG_JAM_REC);
+	for (int b = 0; b < 600; b++) { /* ~114 blocks encoded, 32 fit */
+		mstep(false);
+	}
+	uint32_t drop = E.jam.adrop;
+
+	CHECK(drop > 50 && E.playing && E.jam.mode == ENG_JAM_REC);
+	for (int b = 0; b < 30; b++) {
+		mstep(true);
+	}
+	CHECK(mr_n > 32);
+	uint8_t *g = mr_rec + 32 * ADPCM_BLOCK; /* the block after the full ring */
+
+	CHECK((uint32_t)(g[3] | g[7] << 8) == drop);
+	uint32_t marked = 0;
+
+	for (uint32_t i = 0; i < mr_n; i++) {
+		marked += mr_rec[i * ADPCM_BLOCK + 3] | mr_rec[i * ADPCM_BLOCK + 7] << 8;
+	}
+	CHECK(marked == drop && E.jam.adrop == drop);
+	fn_play_tap();
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.ar == 0);
+}
+
 static void bench(void)
 {
 	setup(0, 65536);
@@ -4402,7 +4561,14 @@ static void test_set_settings(void)
 	CHECK(E.cfg.snap_on && E.cfg.snap_grid == ENG_G16 && E.cfg.late_ms == 30 &&
 	      E.cfg.pickup_hint && E.cfg.chord_src == ENG_SRC_SONG &&
 	      E.cfg.rocker_hold == ENG_HOLD_CHORDS && !E.cfg.grain_mono && E.proj == 0 &&
-	      E.bpm == 120u << 16);
+	      E.bpm == 120u << 16 && !E.cfg.mrec);
+	setrec[89] = 1; /* master record on, then off again */
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.cfg.mrec);
+	setrec[89] = 2;
+	eng_lanes_set(&E, set_seal());
+	CHECK(!E.cfg.mrec);
+	setrec[89] = 0;
 	setrec[74] = 2;
 	setrec[75] = 1 + ENG_G8T;
 	setrec[76] = 12;
@@ -4756,6 +4922,8 @@ int main(int argc, char **argv)
 	test_jam_replay();
 	test_jam_size();
 	test_jam_overflow();
+	test_mrec();
+	test_mrec_refuse_gap();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

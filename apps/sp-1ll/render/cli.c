@@ -1,9 +1,11 @@
 /*
  * sp1ll-render: a jam from a card image (the sim's emmc.img, or a dump) to a WAV.
  *
- *   sp1ll-render <card.img> <jam lba> <jam blocks> <out.wav>
+ *   sp1ll-render <card.img> <jam lba> <jam blocks> <out.wav> [out.adpcm]
  *
- * Prints the replay's checkpoints; exit 0 only when every one matched.
+ * Prints the replay's checkpoints; exit 0 only when every one matched. out.adpcm: the replay's
+ * blocks through the device's master record encoder (512 B ADPCM blocks), byte for byte what a
+ * recording of the jam holds when device and host render alike.
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <stdio.h>
@@ -32,11 +34,17 @@ int main(int argc, char **argv)
 	uint32_t s[8], frames = 0;
 	int rc;
 
-	if (argc != 5 || !(card = fopen(argv[1], "rb"))) {
-		fprintf(stderr, "usage: sp1ll-render <card.img> <jam lba> <jam blocks> <out.wav>\n");
+	if (argc < 5 || argc > 6 || !(card = fopen(argv[1], "rb"))) {
+		fprintf(stderr, "usage: sp1ll-render <card.img> <jam lba> <jam blocks> <out.wav> "
+				"[out.adpcm]\n");
 		return 2;
 	}
-	FILE *w = fopen(argv[4], "wb");
+	FILE *w = fopen(argv[4], "wb"), *a = argc == 6 ? fopen(argv[5], "wb") : NULL;
+
+	if (argc == 6 && !a) {
+		fprintf(stderr, "%s: cannot write\n", argv[5]);
+		return 2;
+	}
 
 	if (!w || sp1ll_render_begin((uint32_t)strtoul(argv[2], NULL, 0),
 				     (uint32_t)strtoul(argv[3], NULL, 0))) {
@@ -44,9 +52,18 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	fwrite(h, 1, 44, w);
-	while ((rc = sp1ll_render_step(out)) == 0) {
-		fwrite(out, 4, ENG_BLOCK, w);
-		frames += ENG_BLOCK;
+	do {
+		rc = sp1ll_render_step(out);
+		if (a && sp1ll_render_adpcm()) {
+			fwrite(sp1ll_render_adpcm(), 1, 512, a);
+		}
+		if (rc == 0) {
+			fwrite(out, 4, ENG_BLOCK, w);
+			frames += ENG_BLOCK;
+		}
+	} while (rc == 0);
+	if (a) {
+		fclose(a);
 	}
 	le(h + 4, 36 + frames * 4, 4);
 	le(h + 16, 16, 4);

@@ -577,6 +577,24 @@ def encode_block(x, idx):
     return bytes(blk), new
 
 
+def encode_greedy(pcm, idx=(0, 0)) -> bytes:
+    """Interleaved stereo int16 -> ADPCM blocks as the device's master record encodes them
+    (adpcm_enc_frame): no search, the step index carried from block to block; the tail padded
+    with silence."""
+    out, idx = bytearray(), list(idx)
+    for f in range(0, len(pcm) // 2, FRAMES):
+        x = list(pcm[2 * f:2 * (f + FRAMES)])
+        x += [0] * (2 * FRAMES - len(x))
+        blk, codes = bytearray(BLOCK), []
+        for c in (0, 1):
+            struct.pack_into("<hBB", blk, 4 * c, x[c], idx[c], 0)
+            _, cc, idx[c] = _enc_chan(x, c, idx[c])
+            codes.append(cc)
+        blk[8:] = bytes(l | r << 4 for l, r in zip(*codes))
+        out += blk
+    return bytes(out)
+
+
 def encode_stem(pcm) -> bytes:
     """Interleaved stereo int16 (any sequence) -> ADPCM blocks; the tail is zero-padded."""
     n = len(pcm) // 2
@@ -789,6 +807,32 @@ def sim_jams(sim_dir: str):
         return pe, pool_jams(lambda k, n: card.read(pe["start"] + k, n)) if pe else []
     finally:
         card.close()
+
+
+def jam_audio(jam: bytes) -> bytes:
+    """A jam's blocks (CONTRACTS §12.5) -> its master recording's ADPCM blocks, in order: each
+    log block's head names the audio blocks after it (u16 at 6, bits 9-15)."""
+    jid, out, p, k = struct.unpack_from("<I", jam, 12)[0] & 0xFFFF, bytearray(), 2, 0
+    n_blk = len(jam) // BLOCK
+    while p < n_blk:
+        i, seq, _, used = struct.unpack_from("<4H", jam, p * BLOCK)
+        n = used >> 9
+        if i != jid or seq != k & 0xFFFF or used & 0x1FF > 504 or p + 1 + n > n_blk:
+            break
+        out += jam[(p + 1) * BLOCK:(p + 1 + n) * BLOCK]
+        p, k = p + 1 + n, k + 1
+    return bytes(out)
+
+
+def recording_pcm(audio: bytes):
+    """Master recording blocks -> interleaved stereo int16 (list); dropped blocks (u16 at bytes
+    3 + 7 of the block after them) as silence."""
+    pcm = []
+    for i in range(0, len(audio), BLOCK):
+        b = audio[i:i + BLOCK]
+        pcm += [0] * (2 * FRAMES * (b[3] | b[7] << 8))
+        pcm += decode_block(b)
+    return pcm
 
 
 def roll_byte(order: str) -> int:

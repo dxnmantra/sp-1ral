@@ -108,6 +108,8 @@ static uint32_t rd32(const uint8_t *p);
 static void jam_out(struct eng *e, uint8_t code, const uint8_t *pay, int np);
 static void jam_toggle(struct eng *e);
 static bool jam_take(struct eng *e);
+static void mrec_block(struct eng *e, const int16_t *out);
+static void mrec_end(struct eng *e);
 static void transport(struct eng *e, bool on);
 static void set_lead(struct eng *e, int j, bool glide);
 static void retempo(struct eng *e);
@@ -1103,11 +1105,12 @@ static uint64_t vrate(uint64_t inc_q, bool half)
 }
 
 /* The voices' read rate, blocks/s Q16: 95 blk/s x speed each (slot n's at half speed `half`;
- * held = the queued voices too).
+ * held = the queued voices too), + 2 voices' worth while the master record holds its reserve
+ * (its writes: bandwidth and their CPU).
  */
 static uint64_t read_rate(const struct eng *e, int n, bool half, bool held)
 {
-	uint64_t sum = 0;
+	uint64_t sum = e->jam.ar ? 2 * vrate((uint64_t)1 << 32, false) : 0;
 
 	for (int i = 0; i < ENG_VOICES; i++) {
 		const struct eng_voice *v = &e->voice[i];
@@ -1147,8 +1150,9 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 	const struct eng_song *s = &e->tl[j].song;
 	int n = -1;
 
-	for (int i = 0; i < ENG_VOICES && n < 0; i++) {
-		n = e->voice[i].tl < 0 ? i : -1; /* voices 1-4 (long rings) first */
+	/* voices 1-4 (long rings) first; 7-8 not while the master record holds their caches */
+	for (int i = 0; i < (e->jam.ar ? ENG_VOICES - 2 : ENG_VOICES) && n < 0; i++) {
+		n = e->voice[i].tl < 0 ? i : -1;
 	}
 	if (n < 0) {
 		return -1;
@@ -4115,7 +4119,8 @@ static int voice_cost(const struct eng *e, int n)
 
 int eng_fx_budget(const struct eng *e)
 {
-	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD] - read_cost(e);
+	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD] - read_cost(e) -
+		(e->jam.ar ? ENG_MREC_CY : 0);
 
 	for (int n = 0; n < ENG_VOICES; n++) {
 		c -= voice_cost(e, n);
@@ -5262,6 +5267,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->chord_src = set[78] && set[78] <= 3 ? (uint8_t)(set[78] - 1) : c->chord_src;
 		c->pickup_hint = set[79] ? set[79] == 1 : c->pickup_hint;
 		c->grain_mono = set[84] ? set[84] == 2 : c->grain_mono;
+		c->mrec = set[89] ? set[89] == 1 : c->mrec;
 		if (proj != e->proj) {
 			e->proj = proj; /* the master: every gridded song plays at it */
 			if (e->lead >= 0) {
@@ -6396,6 +6402,9 @@ void eng_render(struct eng *e, int16_t *out)
 		out[2 * i] = (int16_t)(l < 0.0f ? l - 0.5f : l + 0.5f);
 		out[2 * i + 1] = (int16_t)(r < 0.0f ? r - 0.5f : r + 0.5f);
 	}
+	if (e->jam.ar == 2 && e->jam.mode == ENG_JAM_REC) {
+		mrec_block(e, out); /* the master record: what was heard */
+	}
 	xdone(e);
 	song_end(e);
 	if (e->blk % 4 == 0 || e->rd.done) { /* every 8 ms, and right after a read */
@@ -6544,6 +6553,102 @@ static void jam_wake(struct eng *e)
 	}
 }
 
+/* ---- master record (engine.h): the write ring in voices 7-8's caches ---- */
+
+_Static_assert(ENG_MREC_RING <= 2 * ENG_CACHE_B, "the write ring in voices 7-8's caches");
+
+uint8_t *eng_mrec_blk(struct eng *e, uint32_t i)
+{
+	uint32_t k = (atomic_load_explicit(&e->jam.atail, memory_order_relaxed) + i) % ENG_MREC_RING;
+
+	return &e->cache_b[2 + k / ENG_CACHE_B][k % ENG_CACHE_B][0];
+}
+
+uint32_t eng_mrec_avail(const struct eng *e)
+{
+	return atomic_load_explicit(&e->jam.ahead, memory_order_acquire) -
+	       atomic_load_explicit(&e->jam.atail, memory_order_relaxed);
+}
+
+uint32_t eng_mrec_run(const struct eng *e, uint32_t i)
+{
+	uint32_t k = (atomic_load_explicit(&e->jam.atail, memory_order_relaxed) + i) % ENG_MREC_RING;
+
+	/* contiguous to the end of the ring (cache_b rows 2 and 3 are adjacent) */
+	return ENG_MREC_RING - k;
+}
+
+void eng_mrec_done(struct eng *e, uint32_t n)
+{
+	atomic_store_explicit(&e->jam.atail,
+			      atomic_load_explicit(&e->jam.atail, memory_order_relaxed) + n,
+			      memory_order_release);
+}
+
+/* The ring block the encoder fills (its head), or NULL: dropped. */
+static uint8_t *mrec_cur(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+	uint32_t k = atomic_load_explicit(&J->ahead, memory_order_relaxed) % ENG_MREC_RING;
+
+	return J->askip ? NULL : &e->cache_b[2 + k / ENG_CACHE_B][k % ENG_CACHE_B][0];
+}
+
+/* Up to n frames into the ring, within one ADPCM block: the frames taken. At a block start the
+ * ring's room decides (full: the block is dropped, the step index waits).
+ */
+static int mrec_run(struct eng *e, const int16_t *in, int n)
+{
+	struct eng_jam *J = &e->jam;
+	bool first = J->enc.k == 0;
+
+	if (first) {
+		J->askip = eng_mrec_avail(e) >= ENG_MREC_RING;
+		J->agap += J->askip && J->agap < 0xFFFFu;
+		J->adrop += J->askip;
+	}
+	uint8_t *b = mrec_cur(e);
+
+	if (!b) {
+		int m = ADPCM_FRAMES - J->enc.k < n ? ADPCM_FRAMES - J->enc.k : n;
+
+		J->enc.k = (uint16_t)((J->enc.k + m) % ADPCM_FRAMES);
+		return m;
+	}
+	int m = adpcm_enc_run(&J->enc, b, in, n);
+
+	if (first && J->agap) { /* the blocks dropped before this one */
+		b[3] = (uint8_t)J->agap;
+		b[7] = (uint8_t)(J->agap >> 8);
+		J->agap = 0;
+	}
+	if (J->enc.k == 0) {
+		atomic_store_explicit(&J->ahead, atomic_load_explicit(&J->ahead, memory_order_relaxed) + 1u,
+				      memory_order_release);
+	}
+	return m;
+}
+
+/* One audio block of the output into the ring. */
+static void mrec_block(struct eng *e, const int16_t *out)
+{
+	for (int i = 0; i < ENG_BLOCK;) {
+		i += mrec_run(e, out + 2 * i, ENG_BLOCK - i);
+	}
+}
+
+/* The recording ends (stop, exit): the last block padded with silence, the reserve let go. */
+static void mrec_end(struct eng *e)
+{
+	static const int16_t zero[2 * ENG_BLOCK];
+	struct eng_jam *J = &e->jam;
+
+	while (J->ar == 2 && J->enc.k) {
+		(void)mrec_run(e, zero, ENG_BLOCK);
+	}
+	J->ar = 0;
+}
+
 /* The checkpoint: crc16 over the fixed-point state that positions depend on (clock, grid,
  * each slot's sources and their song frames, the lanes' steps), never a float.
  */
@@ -6653,7 +6758,7 @@ static void jam_capture(const struct eng *e, uint8_t *b)
 	b[JST_EXT + 44] = e->mvol;
 	b[JST_EXT + 45] = e->g0_k;
 	b[JST_EXT + 46] = e->bpb;
-	b[JST_EXT + 47] = (uint8_t)(e->playing | e->started << 1);
+	b[JST_EXT + 47] = (uint8_t)(e->playing | e->started << 1 | (e->jam.ar != 0) << 2);
 	b[JST_EXT + 48] = (uint8_t)e->ch.src;
 	wr32(b + 508, eng_crc32(b, 508));
 }
@@ -6717,6 +6822,15 @@ static void jam_start(struct eng *e)
 	atomic_store_explicit(&J->tail, 0, memory_order_relaxed);
 	J->done = false;
 	J->lplay = e->blk; /* the start: all 8 on 300 ms */
+	if (J->ar) { /* the master record starts with this block's output */
+		J->enc = (struct adpcm_enc){0};
+		J->askip = false;
+		J->agap = 0;
+		J->adrop = 0;
+		atomic_store_explicit(&J->ahead, 0, memory_order_relaxed);
+		atomic_store_explicit(&J->atail, 0, memory_order_relaxed);
+		J->ar = 2;
+	}
 	atomic_thread_fence(memory_order_release);
 	J->mode = ENG_JAM_REC;
 	J->gen++;
@@ -6733,14 +6847,26 @@ static void jam_toggle(struct eng *e)
 			nack(e); /* no pool, or it is full */
 			return;
 		}
+		if (e->cfg.mrec) { /* the master record is admitted like a latch */
+			J->ar = 1;
+			if (e->voice[ENG_VOICES - 2].tl >= 0 || e->voice[ENG_VOICES - 1].tl >= 0 ||
+			    !admit(e, -1, false, 0) || !cpu_ok(e)) {
+				J->ar = 0;
+				e->refusals++;
+				nack(e);
+				return;
+			}
+		}
 		J->mode = ENG_JAM_ARMED;
 		J->bar = e->playing && e->beat_q ? next_point(e, e->M, true) : INT64_MIN;
 		return;
 	case ENG_JAM_ARMED:
 		J->mode = ENG_JAM_IDLE;
+		J->ar = 0;
 		return;
 	case ENG_JAM_REC:
 		jam_out(e, ENG_JE_END, NULL, 0);
+		mrec_end(e);
 		J->mode = ENG_JAM_RECEND;
 		jam_wake(e);
 		return;
@@ -6805,6 +6931,7 @@ static void jam_recall(struct eng *e)
 			return;
 		}
 	}
+	J->ar = b[JST_EXT + 47] >> 2 & 1u; /* recorded with the master record: its reserve */
 	struct eng_cfg cfg = e->cfg;
 	const struct eng_item *items = e->items;
 	uint16_t nitems = e->nitems;
@@ -6937,6 +7064,7 @@ static void jam_end(struct eng *e)
 		}
 	}
 	e->jam.mode = ENG_JAM_IDLE;
+	e->jam.ar = 0; /* the recording's reserve ends with its replay */
 	transport(e, false);
 	layer_home(e); /* the faders wait for a move: the log's values hold until then */
 }
@@ -7238,7 +7366,8 @@ static void jam_tail(struct eng *e)
 	if (J->mode == ENG_JAM_REC || J->mode == ENG_JAM_PLAY) {
 		J->at++;
 	}
-	if ((J->mode == ENG_JAM_REC && jam_avail(e) >= ENG_JAM_RING / 4) ||
+	if ((J->mode == ENG_JAM_REC && (jam_avail(e) >= ENG_JAM_RING / 4 ||
+					eng_mrec_avail(e) >= ENG_MREC_RING / 2)) ||
 	    ((J->mode == ENG_JAM_FILL || J->mode == ENG_JAM_PLAY) && !J->eof &&
 	     jam_avail(e) < ENG_JAM_RING / 2 && e->blk % 4 == 0)) {
 		jam_wake(e);
@@ -7307,9 +7436,11 @@ void eng_jam_end_now(struct eng *e)
 {
 	if (e->jam.mode == ENG_JAM_REC) {
 		jam_out(e, ENG_JE_END, NULL, 0);
+		mrec_end(e);
 		e->jam.mode = ENG_JAM_RECEND;
 	} else if (e->jam.mode == ENG_JAM_ARMED) {
 		e->jam.mode = ENG_JAM_IDLE;
+		e->jam.ar = 0;
 	}
 }
 

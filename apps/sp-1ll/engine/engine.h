@@ -521,8 +521,17 @@ struct eng_pend {
  * ring full at a block start drops that block (jam.adrop) and the next block in the ring
  * carries the gap (bytes 3 + 7: u16 blocks dropped before it). The last block is padded with
  * silence when the recording ends.
+ *
+ * Overdub: armed with a jam cued, the arm waits for the take; the take replays the jam and
+ * records a new one from the same start state (+ the reserve): every event applied, the log's
+ * and the hand's. The first live event of a key or fader takes that control over for the rest
+ * of the pass (the log's later events for it are dropped). The pass ends at the log's end or a
+ * live Function + Play tap. It holds voices 7-8 (as the master record): its write ring
+ * (ENG_OD_RING) and the app's block (eng_jam_odblk: the start state, then event blocks) are
+ * the last two blocks of voice 8's cache, after the master record's ring.
  */
 #define ENG_JAM_RING  256  /* the log's bounded queue (power of 2) */
+#define ENG_OD_RING   512  /* the overdub's write ring (one cache block) */
 #define ENG_MREC_RING 32   /* write ring blocks (16 KiB, 337 ms) */
 /* cycles per frame the master record is admitted at: the encoder's loop on the M4 listing (72
  * instructions a frame, 11 of them IT, 8 loads); its writes' CPU is in the read cost (+ 2
@@ -550,7 +559,10 @@ struct eng_jam {
 	uint32_t lba, blocks;   /* the jam taken (its block 0, length) */
 	uint32_t at, last;      /* blocks since the start, block of the last event */
 	uint32_t blk0;          /* engine block of the start */
-	int64_t bar;            /* armed: the bar it starts after (master frame) */
+	union {
+		int64_t bar;    /* armed: the bar it starts after (master frame) */
+		uint32_t wlast; /* overdub (never armed meanwhile): the new log's last event block */
+	};
 	int64_t snap;           /* the snapped point a key event queued, INT64_MIN = none */
 	uint32_t seed;          /* RNG root of the jam */
 	uint32_t lost;          /* events dropped (ring full) */
@@ -560,6 +572,8 @@ struct eng_jam {
 	uint8_t lkeys;          /* replay: live Function / Play / vol keys (bits 0-3) */
 	bool run;               /* replay: the recorded transport was playing at the start */
 	bool want;              /* eng_jam_take: take the cued jam once it is read */
+	volatile uint8_t od;    /* overdub: 0 none, 1 the log, 2 the log + the master record */
+	uint16_t taken;         /* overdub: controls the hand took over (keys 0-9, faders 10-13) */
 	uint32_t lplay, flash_saved;
 	/* master record: 0 off, 1 voices 7-8 reserved (armed, a replay of a jam that had it),
 	 * 2 recording (reserved + encoding into the write ring)
@@ -570,6 +584,7 @@ struct eng_jam {
 	uint32_t adrop;         /* blocks dropped in all */
 	struct adpcm_enc enc;
 	atomic_uint ahead, atail; /* write ring blocks: encoded (engine), written (app) */
+	atomic_uint oh, ot;     /* overdub: its write ring */
 };
 
 struct eng {
@@ -805,8 +820,12 @@ bool eng_draws_load(struct eng *e, const uint8_t *buf, uint32_t len);
  * RECEND); put: queue up to n log bytes for the replay (FILL, PLAY); both return the count.
  * end_now: the app is going away while recording (exit, restart, power-off: the audio thread
  * has stopped): the end event goes in, RECEND. take: cue set-list item `item` (a jam) and take
- * it once loaded (the render tools' entry, as a gesture would). arm: Function + Play tap.
+ * it once loaded (the render tools' entry, as a gesture would); armed, it is an overdub. arm:
+ * Function + Play tap. An overdub (jam.od) is both: put feeds the source's log, get drains the
+ * new one (FILL, PLAY, RECEND), and odblk is the app's 512 B for it: at the take's FILL it
+ * holds the new jam's start state, after that the app packs its event blocks there.
  */
+uint8_t *eng_jam_odblk(struct eng *e);
 uint32_t eng_jam_get(struct eng *e, uint8_t *dst, uint32_t max);
 uint32_t eng_jam_put(struct eng *e, const uint8_t *src, uint32_t n);
 void eng_jam_end_now(struct eng *e);

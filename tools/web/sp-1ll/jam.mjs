@@ -5,7 +5,7 @@
 import { BLOCK, CAT_MAX, F_JAM, allocate, commitCatalog, crc32, library } from "./song.mjs";
 import { FRAMES, decodeBlock } from "./adpcm.mjs";
 
-export const J_AUDIO = 2; // index entry flags: bit 0 recovered, bit 1 master audio
+export const J_AUDIO = 2, J_OVERDUB = 8; // index entry flags: bit 0 recovered, 1 master audio, 3 overdub
 
 export const POOL_DATA = 66, POOL_JAMS = 256, POOL_DEFAULT = 65536; // 32 MiB, ~8 h of jams
 const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);

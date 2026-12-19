@@ -118,6 +118,9 @@ static void jam_pre(struct eng *e);
 static void jam_in(struct eng *e, const struct eng_ev *ev);
 static void jam_post(struct eng *e);
 static void jam_tail(struct eng *e);
+static bool jam_rec(const struct eng *e);
+static void jam_end(struct eng *e);
+static void jam_log(struct eng *e, const struct eng_ev *ev);
 static void jam_leds(const struct eng *e, uint16_t *L, int beat, float phase);
 
 /* ---- queues (one producer each) ---- */
@@ -6402,7 +6405,7 @@ void eng_render(struct eng *e, int16_t *out)
 		out[2 * i] = (int16_t)(l < 0.0f ? l - 0.5f : l + 0.5f);
 		out[2 * i + 1] = (int16_t)(r < 0.0f ? r - 0.5f : r + 0.5f);
 	}
-	if (e->jam.ar == 2 && e->jam.mode == ENG_JAM_REC) {
+	if (e->jam.ar == 2 && jam_rec(e)) {
 		mrec_block(e, out); /* the master record: what was heard */
 	}
 	xdone(e);
@@ -6505,28 +6508,41 @@ static int uleb(uint8_t *b, uint32_t v)
 /* The log's ring: the audio thread writes while recording (the app drains), the app writes
  * while a jam plays (the audio thread reads). A full ring drops the event, counted.
  */
+/* The ring a recording writes: the log's, or an overdub's (its own: the log's feeds the replay) */
+_Static_assert(ENG_MREC_RING <= 2 * ENG_CACHE_B - 2, "the overdub's blocks after the write ring");
+#define OD_RING(e) (&(e)->cache_b[3][ENG_CACHE_B - 2][0])
+
+uint8_t *eng_jam_odblk(struct eng *e)
+{
+	return &e->cache_b[3][ENG_CACHE_B - 1][0];
+}
+
 static bool jam_w(struct eng *e, const uint8_t *b, int n)
 {
 	struct eng_jam *J = &e->jam;
-	unsigned h = atomic_load_explicit(&J->head, memory_order_relaxed);
-	unsigned t = atomic_load_explicit(&J->tail, memory_order_acquire);
+	uint8_t *r = J->od ? OD_RING(e) : J->ring;
+	unsigned sz = J->od ? ENG_OD_RING : ENG_JAM_RING;
+	atomic_uint *hp = J->od ? &J->oh : &J->head, *tp = J->od ? &J->ot : &J->tail;
+	unsigned h = atomic_load_explicit(hp, memory_order_relaxed);
+	unsigned t = atomic_load_explicit(tp, memory_order_acquire);
 
-	if (ENG_JAM_RING - (h - t) < (unsigned)n) {
+	if (sz - (h - t) < (unsigned)n) {
 		J->lost++;
 		return false;
 	}
 	for (int i = 0; i < n; i++) {
-		J->ring[(h + (unsigned)i) % ENG_JAM_RING] = b[i];
+		r[(h + (unsigned)i) % sz] = b[i];
 	}
-	atomic_store_explicit(&J->head, h + (unsigned)n, memory_order_release);
+	atomic_store_explicit(hp, h + (unsigned)n, memory_order_release);
 	return true;
 }
 
 static bool jam_put(struct eng *e, uint8_t code, const uint8_t *pay, int np)
 {
 	struct eng_jam *J = &e->jam;
+	uint32_t *last = J->od ? &J->wlast : &J->last; /* an overdub's reader keeps J->last */
 	uint8_t b[16];
-	int n = uleb(b, J->at - J->last);
+	int n = uleb(b, J->at - *last);
 
 	b[n++] = code;
 	if (np) { /* pay may be NULL */
@@ -6535,13 +6551,19 @@ static bool jam_put(struct eng *e, uint8_t code, const uint8_t *pay, int np)
 	if (!jam_w(e, b, n + np)) {
 		return false;
 	}
-	J->last = J->at; /* a dropped event: the next delta still counts from the last written */
+	*last = J->at; /* a dropped event: the next delta still counts from the last written */
 	return true;
+}
+
+/* A recording is being written: REC, or an overdub's pass. */
+static bool jam_rec(const struct eng *e)
+{
+	return e->jam.mode == ENG_JAM_REC || (e->jam.od && e->jam.mode == ENG_JAM_PLAY);
 }
 
 static void jam_out(struct eng *e, uint8_t code, const uint8_t *pay, int np)
 {
-	if (e->jam.mode == ENG_JAM_REC) {
+	if (jam_rec(e)) {
 		(void)jam_put(e, code, pay, np);
 	}
 }
@@ -6871,11 +6893,27 @@ static void jam_toggle(struct eng *e)
 		jam_wake(e);
 		return;
 	case ENG_JAM_RECEND:
-		nack(e); /* the last one is still being saved */
+		if (!J->od) { /* (an overdub's end lets its keys go: a tap among them, not a gesture) */
+			nack(e); /* the last one is still being saved */
+		}
+		return;
+	case ENG_JAM_PLAY:
+		if (J->od && J->taken >> ENG_PLAY & 1u) {
+			jam_end(e); /* the hand's tap (its Play: the log's is dropped) ends the pass */
+		}
 		return;
 	default:
 		return; /* a replayed gesture: the log's end stops it, not this */
 	}
+}
+
+/* A take that cannot go on: idle (an overdub's arm and reserve let go too), the nack. */
+static void jam_fail(struct eng *e)
+{
+	e->jam.mode = ENG_JAM_IDLE;
+	e->jam.od = 0;
+	e->jam.ar = 0;
+	nack(e);
 }
 
 /* The cued item is a jam whose start state and songs are read: take it (a recall). */
@@ -6885,8 +6923,8 @@ static bool jam_take(struct eng *e)
 	const struct eng_scene *c = &e->scn;
 	uint16_t i = e->cue_idx;
 
-	if (J->mode != ENG_JAM_IDLE || !e->nitems || e->items[i].kind != ENG_IT_JAM || c->st != 2 ||
-	    c->item != i) {
+	if ((J->mode != ENG_JAM_IDLE && J->mode != ENG_JAM_ARMED) || !e->nitems ||
+	    e->items[i].kind != ENG_IT_JAM || c->st != 2 || c->item != i) {
 		return false;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -6894,6 +6932,8 @@ static bool jam_take(struct eng *e)
 			return false; /* loading, or a song of it is gone */
 		}
 	}
+	/* armed: an overdub (with the master record when the arm admitted it) */
+	J->od = J->mode == ENG_JAM_ARMED ? (uint8_t)(1 + (J->ar != 0)) : 0;
 	J->lba = e->items[i].lba;
 	J->blocks = e->items[i].blocks;
 	J->item = i;
@@ -6914,8 +6954,7 @@ static void jam_recall(struct eng *e)
 	unsigned have = 0;
 
 	if (memcmp(b, ENG_JST_MAGIC, 8) || rd32(b + 508) != eng_crc32(b, 508)) {
-		J->mode = ENG_JAM_IDLE;
-		nack(e);
+		jam_fail(e);
 		return;
 	}
 	_Static_assert(sizeof(struct eng_song) <= 512, "a song in a read block");
@@ -6926,12 +6965,12 @@ static void jam_recall(struct eng *e)
 			memcpy(e->rbuf[1 + n], &e->tl[j].song, sizeof(struct eng_song));
 			have |= 1u << n;
 		} else if (rd32(b + 8 + 16 * n + 8)) {
-			J->mode = ENG_JAM_IDLE; /* the scene moved on meanwhile */
-			nack(e);
+			jam_fail(e); /* the scene moved on meanwhile */
 			return;
 		}
 	}
-	J->ar = b[JST_EXT + 47] >> 2 & 1u; /* recorded with the master record: its reserve */
+	/* recorded with the master record (or an overdub): its reserve; an overdub holds it */
+	J->ar = J->od ? 1u : b[JST_EXT + 47] >> 2 & 1u;
 	struct eng_cfg cfg = e->cfg;
 	const struct eng_item *items = e->items;
 	uint16_t nitems = e->nitems;
@@ -7049,6 +7088,18 @@ static void jam_recall(struct eng *e)
 	atomic_store_explicit(&J->head, 0, memory_order_relaxed);
 	atomic_store_explicit(&J->tail, 0, memory_order_relaxed);
 	J->lplay = e->blk; /* the fill's start */
+	if (J->od) { /* the new jam's start state: this one, under the reserve; its ring empty */
+		uint8_t *o = eng_jam_odblk(e);
+
+		memcpy(o, b, 512);
+		o[JST_EXT + 47] |= 4u;
+		wr32(o + 508, eng_crc32(o, 508));
+		J->wlast = 0;
+		J->taken = 0;
+		J->lost = 0;
+		atomic_store_explicit(&J->oh, 0, memory_order_relaxed);
+		atomic_store_explicit(&J->ot, 0, memory_order_relaxed);
+	}
 	atomic_thread_fence(memory_order_release);
 	J->mode = ENG_JAM_FILL;
 	J->gen++;
@@ -7058,13 +7109,24 @@ static void jam_recall(struct eng *e)
 /* The replay ends (its end event, the log's end, Function + Play tap): keys let go, stopped. */
 static void jam_end(struct eng *e)
 {
+	struct eng_jam *J = &e->jam;
+
+	if (J->od) { /* an overdub: the new jam ends here, saved (RECEND) before anything else */
+		jam_out(e, ENG_JE_END, NULL, 0);
+		mrec_end(e);
+		J->ar = 1; /* voices 7-8 stay out until the app has written their blocks */
+		J->mode = ENG_JAM_RECEND;
+		jam_wake(e);
+	}
 	for (int k = 0; k < ENG_KEYS; k++) {
 		if (e->keys >> k & 1u) {
 			on_key(e, k, false);
 		}
 	}
-	e->jam.mode = ENG_JAM_IDLE;
-	e->jam.ar = 0; /* the recording's reserve ends with its replay */
+	if (!J->od) {
+		J->mode = ENG_JAM_IDLE;
+		J->ar = 0; /* the recording's reserve ends with its replay */
+	}
 	transport(e, false);
 	layer_home(e); /* the faders wait for a move: the log's values hold until then */
 }
@@ -7155,10 +7217,14 @@ static void jam_play(struct eng *e)
 		struct eng_ev ev = {0};
 
 		if (code < ENG_JE_FDELTA) {
+			if (J->taken >> (code >> 1) & 1u) {
+				continue; /* an overdub: the hand has this key */
+			}
 			ev = (struct eng_ev){.type = ENG_EV_KEY, .a = code >> 1, .v = code & 1u};
 			J->snap = INT64_MIN;
 			apply(e, &ev);
 			J->snap_bad += jam_snapz(e) != x;
+			jam_log(e, &ev); /* an overdub's new log */
 			continue;
 		}
 		if (code < ENG_JE_FABS) {
@@ -7187,7 +7253,24 @@ static void jam_play(struct eng *e)
 		} else {
 			continue; /* outcomes: marks on the jam's timeline, not re-applied */
 		}
+		if (ev.type == ENG_EV_FADER && J->taken >> (10 + ev.a) & 1u) {
+			continue; /* an overdub: the hand has this fader */
+		}
 		apply(e, &ev);
+		jam_log(e, &ev);
+	}
+}
+
+/* eng_jam_take's take, once its start state and songs are read (or it cannot be). */
+static void jam_want(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+
+	if (J->want && (jam_take(e) || e->scn.st == 3 || e->scn.item != e->cue_idx)) {
+		J->want = false;
+		if (J->mode != ENG_JAM_LOAD) {
+			nack(e); /* a bad start state */
+		}
 	}
 }
 
@@ -7198,6 +7281,13 @@ static void jam_pre(struct eng *e)
 
 	switch (J->mode) {
 	case ENG_JAM_ARMED:
+		if (J->want) {
+			jam_want(e); /* armed: the take is an overdub */
+			return;
+		}
+		if (e->nitems && e->items[e->cue_idx].kind == ENG_IT_JAM) {
+			return; /* a jam cued: the arm waits for its take (an overdub) */
+		}
 		if (!e->playing || !e->beat_q || e->M >= J->bar) {
 			if (jam_quiet(e)) {
 				jam_start(e);
@@ -7211,14 +7301,17 @@ static void jam_pre(struct eng *e)
 			J->done = false;
 			J->mode = ENG_JAM_IDLE;
 			J->flash_saved = e->blk + ENG_MS(900);
+			if (J->od) { /* its blocks are written: voices 7-8 free again */
+				J->od = 0;
+				J->ar = 0;
+			}
 		}
 		return;
 	case ENG_JAM_LOAD:
 		if (J->at == 2) {
 			jam_recall(e);
 		} else if (J->at == 3) {
-			J->mode = ENG_JAM_IDLE;
-			nack(e);
+			jam_fail(e);
 		}
 		return;
 	case ENG_JAM_FILL: {
@@ -7243,6 +7336,16 @@ static void jam_pre(struct eng *e)
 			}
 		}
 		J->at = J->last = 0;
+		if (J->od == 2) { /* an overdub with the master record: its audio from this block */
+			J->enc = (struct adpcm_enc){0};
+			J->askip = false;
+			J->agap = 0;
+			J->adrop = 0;
+			atomic_store_explicit(&J->ahead, 0, memory_order_relaxed);
+			atomic_store_explicit(&J->atail, 0, memory_order_relaxed);
+			J->ar = 2;
+		}
+		atomic_thread_fence(memory_order_release);
 		J->mode = ENG_JAM_PLAY;
 		jam_play(e);
 		return;
@@ -7251,12 +7354,7 @@ static void jam_pre(struct eng *e)
 		jam_play(e);
 		return;
 	default:
-		if (J->want && (jam_take(e) || e->scn.st == 3 || e->scn.item != e->cue_idx)) {
-			J->want = false;
-			if (J->mode != ENG_JAM_LOAD) {
-				nack(e); /* a bad start state */
-			}
-		}
+		jam_want(e);
 		return;
 	}
 }
@@ -7291,14 +7389,46 @@ static void jam_live(struct eng *e, const struct eng_ev *ev)
 	}
 }
 
+/* Live input in an overdub's pass: a key or fader is the hand's from its first event on (a
+ * down on a key the log holds: now held by the hand, nothing applied; an up on a key nobody
+ * holds: nothing), applied and logged; the CPU guard applied and logged; read rates are the
+ * log's.
+ */
+static void jam_od_in(struct eng *e, const struct eng_ev *ev)
+{
+	struct eng_jam *J = &e->jam;
+
+	if (ev->type == ENG_EV_KEY && ev->a < ENG_KEYS) {
+		bool held = e->keys >> ev->a & 1u;
+
+		if (!!ev->v == held) {
+			J->taken |= (uint16_t)(held ? 1u << ev->a : 0u);
+			return;
+		}
+		J->taken |= (uint16_t)(1u << ev->a);
+	} else if (ev->type == ENG_EV_FADER) {
+		J->taken |= (uint16_t)(1u << (10 + (ev->a & 3)));
+	} else if (ev->type == ENG_EV_CPU) {
+		J->late++; /* the source did not have it: a divergence from it, logged in the new */
+	} else {
+		return;
+	}
+	J->snap = INT64_MIN;
+	apply(e, ev);
+	jam_log(e, ev);
+}
+
 /* An input or I/O event at the block start: applied, and logged while recording. */
 static void jam_in(struct eng *e, const struct eng_ev *ev)
 {
 	struct eng_jam *J = &e->jam;
-	uint8_t b[6];
 
 	if (ev->type == ENG_EV_READ) {
 		apply(e, ev);
+		return;
+	}
+	if (J->od && J->mode == ENG_JAM_PLAY) {
+		jam_od_in(e, ev);
 		return;
 	}
 	if (J->mode >= ENG_JAM_LOAD) {
@@ -7309,7 +7439,16 @@ static void jam_in(struct eng *e, const struct eng_ev *ev)
 	}
 	J->snap = INT64_MIN;
 	apply(e, ev);
-	if (J->mode != ENG_JAM_REC) {
+	jam_log(e, ev);
+}
+
+/* An event just applied (J->snap: its snap point), into the recording's log. */
+static void jam_log(struct eng *e, const struct eng_ev *ev)
+{
+	struct eng_jam *J = &e->jam;
+	uint8_t b[6];
+
+	if (!jam_rec(e)) {
 		return;
 	}
 	switch (ev->type) {
@@ -7320,14 +7459,15 @@ static void jam_in(struct eng *e, const struct eng_ev *ev)
 	case ENG_EV_FADER: {
 		int n = ev->a & 3, v = ev->v > 1023 ? 1023 : ev->v, d = v - J->fv[n];
 
-		if (J->fv[n] != 0xFFFFu && d >= -128 && d <= 127) {
+		/* (an overdub's J->fv decodes the log it plays: its own faders go absolute) */
+		if (!J->od && J->fv[n] != 0xFFFFu && d >= -128 && d <= 127) {
 			b[0] = (uint8_t)(int8_t)d;
 			if (jam_put(e, (uint8_t)(ENG_JE_FDELTA + n), b, 1)) {
 				J->fv[n] = (uint16_t)v;
 			}
 		} else {
 			wr16(b, (uint16_t)v);
-			if (jam_put(e, (uint8_t)(ENG_JE_FABS + n), b, 2)) {
+			if (jam_put(e, (uint8_t)(ENG_JE_FABS + n), b, 2) && !J->od) {
 				J->fv[n] = (uint16_t)v;
 			}
 		}
@@ -7350,7 +7490,7 @@ static void jam_post(struct eng *e)
 {
 	struct eng_jam *J = &e->jam;
 
-	if (J->mode == ENG_JAM_REC && J->at && J->at % ENG_JAM_CK == 0) {
+	if (jam_rec(e) && J->at && J->at % ENG_JAM_CK == 0) {
 		uint8_t b[2];
 
 		wr16(b, jam_ck(e));
@@ -7366,8 +7506,11 @@ static void jam_tail(struct eng *e)
 	if (J->mode == ENG_JAM_REC || J->mode == ENG_JAM_PLAY) {
 		J->at++;
 	}
-	if ((J->mode == ENG_JAM_REC && (jam_avail(e) >= ENG_JAM_RING / 4 ||
-					eng_mrec_avail(e) >= ENG_MREC_RING / 2)) ||
+	unsigned w = J->od ? atomic_load_explicit(&J->oh, memory_order_relaxed) -
+				     atomic_load_explicit(&J->ot, memory_order_relaxed)
+			   : jam_avail(e);
+
+	if ((jam_rec(e) && (w >= ENG_JAM_RING / 4 || eng_mrec_avail(e) >= ENG_MREC_RING / 2)) ||
 	    ((J->mode == ENG_JAM_FILL || J->mode == ENG_JAM_PLAY) && !J->eof &&
 	     jam_avail(e) < ENG_JAM_RING / 2 && e->blk % 4 == 0)) {
 		jam_wake(e);
@@ -7406,14 +7549,17 @@ static void jam_leds(const struct eng *e, uint16_t *L, int beat, float phase)
 uint32_t eng_jam_get(struct eng *e, uint8_t *dst, uint32_t max)
 {
 	struct eng_jam *J = &e->jam;
-	unsigned t = atomic_load_explicit(&J->tail, memory_order_relaxed);
-	unsigned h = atomic_load_explicit(&J->head, memory_order_acquire);
+	const uint8_t *r = J->od ? OD_RING(e) : J->ring;
+	unsigned sz = J->od ? ENG_OD_RING : ENG_JAM_RING;
+	atomic_uint *hp = J->od ? &J->oh : &J->head, *tp = J->od ? &J->ot : &J->tail;
+	unsigned t = atomic_load_explicit(tp, memory_order_relaxed);
+	unsigned h = atomic_load_explicit(hp, memory_order_acquire);
 	uint32_t n = h - t < max ? h - t : max;
 
 	for (uint32_t i = 0; i < n; i++) {
-		dst[i] = J->ring[(t + i) % ENG_JAM_RING];
+		dst[i] = r[(t + i) % sz];
 	}
-	atomic_store_explicit(&J->tail, t + n, memory_order_release);
+	atomic_store_explicit(tp, t + n, memory_order_release);
 	return n;
 }
 
@@ -7434,7 +7580,9 @@ uint32_t eng_jam_put(struct eng *e, const uint8_t *src, uint32_t n)
 
 void eng_jam_end_now(struct eng *e)
 {
-	if (e->jam.mode == ENG_JAM_REC) {
+	if (e->jam.od && e->jam.mode == ENG_JAM_PLAY) {
+		jam_end(e); /* an overdub's pass: saved as far as it went */
+	} else if (e->jam.mode == ENG_JAM_REC) {
 		jam_out(e, ENG_JE_END, NULL, 0);
 		mrec_end(e);
 		e->jam.mode = ENG_JAM_RECEND;
@@ -7446,7 +7594,8 @@ void eng_jam_end_now(struct eng *e)
 
 bool eng_jam_take(struct eng *e, uint16_t item)
 {
-	if (item >= e->nitems || e->items[item].kind != ENG_IT_JAM || e->jam.mode != ENG_JAM_IDLE) {
+	if (item >= e->nitems || e->items[item].kind != ENG_IT_JAM ||
+	    (e->jam.mode != ENG_JAM_IDLE && e->jam.mode != ENG_JAM_ARMED)) {
 		return false;
 	}
 	if (e->cue_idx != item || e->scn.item != item) {

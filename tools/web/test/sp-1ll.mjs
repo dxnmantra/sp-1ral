@@ -720,7 +720,7 @@ test("l: jam pool: createPool makes one blank F_JAM extent; a formatted index li
     eqBytes(await S.regionRead(h.link, pe.start, 2), new Uint8Array(1024), "blank headers");
     // as the device formats and commits: header copy 1 (seq 2), index copy 1 (2 entries)
     const idx = new Uint8Array(512), hd = new Uint8Array(512), d = new DataView(idx.buffer), e = new DataView(hd.buffer);
-    for (const [i, id, start, len, fl, dur] of [[0, 1, 66, 9, 0, 3000], [1, 2, 75, 4, 1, 0]]) {
+    for (const [i, id, start, len, fl, dur] of [[0, 1, 66, 9, 0, 3000], [1, 2, 75, 4, 1 | J.J_OVERDUB, 0]]) {
       d.setUint32(64 * i, id, true); d.setUint32(64 * i + 4, start, true); d.setUint32(64 * i + 8, len, true);
       idx[64 * i + 13] = fl; d.setUint32(64 * i + 16, dur, true); d.setUint32(64 * i + 20, 77 + i, true);
       d.setUint32(64 * i + 24, 0x53494D31, true); d.setUint32(64 * i + 28, 0xABC, true);
@@ -739,7 +739,7 @@ test("l: jam pool: createPool makes one blank F_JAM extent; a formatted index li
 b = bytes.fromhex(sys.argv[1])
 sys.stdout.write(json.dumps(s.pool_jams(lambda k, n: b[512 * k:512 * (k + n)])))`, raw));
     assert.deepEqual(r.jams, want);
-    assert.deepEqual(r.jams.map((j) => [j.id, j.name, j.flags, j.dur]), [[1, "jam 001", 0, 3000], [2, "jam 002", 1, 0]]);
+    assert.deepEqual(r.jams.map((j) => [j.id, j.name, j.flags, j.dur]), [[1, "jam 001", 0, 3000], [2, "jam 002", 9, 0]]);
   } finally { await end(h); }
 });
 

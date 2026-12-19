@@ -1055,13 +1055,14 @@ Blocks 2-33 and 34-65, the index copies: 64 B a jam, oldest first: u32 id; u32 s
 length in blocks; u8 0; u8 flags (bit 0: recovered after a power cut, bit 1: master audio); u16 0; u32 duration
 (2 ms blocks, 0 = unknown); u32 seed; u32 engine version (a jam replays only on the image that
 made it: crc32 of the image, "SIM1" in the sim); u32 the uid of the first song; 32 name, 16 B
-UTF-8 ("jam NNN"); 48-63 0.
+UTF-8 ("jam NNN"); 48-63 0. Index flags bit 3: an overdub.
 
 Data from block 66, jams back to back (a full pool takes no more). A jam:
 
-- block 0, the header: magic `SP1LJAM1`; 8 u8 version 1; 9 u8 flags (bit 0: master audio); 12 u32 id; 16 u32 engine version; 20
-  u32 seed; 24 u32 the engine's block count at the start; 32 u8 song count (4); 36 4 x u32 song
-  uids (slot order, 0 = empty); 508 u32 crc32 of bytes 0-507.
+- block 0, the header: magic `SP1LJAM1`; 8 u8 version 1; 9 u8 flags (bit 0: master audio, bit 1:
+  an overdub); 12 u32 id; 16 u32 engine version; 20 u32 seed; 24 u32 the engine's block count at
+  the start; 28 u32 the parent jam's id (an overdub's source; else 0); 32 u8 song count (4); 36
+  4 x u32 song uids (slot order, 0 = empty); 508 u32 crc32 of bytes 0-507.
 - block 1, the start state: the scene layout (§12.4: slots at 8 with their song extents, flags
   1 reverse, 2 half, 8 chain, 16 cut, 32 waiting; lead 76; loop 77 = 1; lane mask 78 = 15;
   chains 80; lanes 272) with magic `SP1LJST1` and from 336: i64 master clock (frames); i64 grid
@@ -1102,3 +1103,11 @@ Recording starts at the first block of a bar where nothing is held, pending or m
 the next block) and re-seeds the engine's random streams from the seed; the replay starts a
 fresh engine from the start state, feeds the log at its block times and compares checkpoints
 and snap offsets. Live input during a replay is ignored but volume and the Function + Play tap.
+
+An overdub (a jam taken while a recording is armed; the arm waits while a jam is cued) replays
+the jam and records a new one: its start state is the source's with flag 4 set (an overdub
+holds voices 7-8 like the master record), its log every event the pass applied (the source's
+and the hand's, in that order within a block; read rates the source's), the outcomes and
+checkpoints of its own run. The first live event of a key or fader takes that control over:
+the source's later events for it are not applied (nor logged). The pass ends at the source's
+end, or the hand's Function + Play tap. The source jam is only read.

@@ -895,18 +895,27 @@ static struct {
 	bool audio;               /* recording with the master record */
 	uint32_t k, n, off, cnt;  /* replay: the next event block, the jam's length, bytes pushed / held */
 	uint32_t p;               /* replay: the next event block's position in the jam */
+	uint32_t rid;             /* replay: the jam's id (an overdub's parent) */
 } jw;
 
 #define JAM_AGRP    16u /* master record blocks a write, written before the log block naming them */
 #define JAM_LOGROOM 64u /* pool blocks the audio leaves for the log */
 
-/* A log block (boot_b) and the master record blocks ready before it: the audio first (one
+/* The recording's block buffer: boot_b, an overdub's in voice 8's cache (boot_b reads its
+ * source's log meanwhile).
+ */
+static uint8_t *rec_b(void)
+{
+	return eng.jam.od ? eng_jam_odblk(&eng) : boot_b;
+}
+
+/* A log block (rec_b) and the master record blocks ready before it: the audio first (one
  * multi-block write per contiguous ring run), then the head that names them. Audio that does
  * not fit (or fails) is dropped and counted; the log goes on.
  */
 static int ev_flush(void)
 {
-	uint8_t *b = boot_b;
+	uint8_t *b = rec_b();
 	uint32_t a = jw.audio ? MIN(eng_mrec_avail(&eng), 127u) : 0, at = jw.start + jw.pos + 1;
 	int rc = 0;
 
@@ -939,16 +948,18 @@ static int ev_flush(void)
 
 static bool jam_rec_io(uint8_t mode, uint32_t gen)
 {
-	uint8_t *b = boot_b;
+	uint8_t *b = rec_b();
+	uint8_t od = eng.jam.od;
 
-	if (jw.gen != gen) { /* a new recording: its start state is in boot_b */
+	if (jw.gen != gen) { /* a new recording: its start state is in rec_b */
 		jw.gen = gen;
 		jw.id = pool.next;
 		jw.start = pool.wp;
 		jw.seq = 0;
 		jw.lost = jw.alost = 0;
 		jw.pos = 2;
-		jw.audio = b[336 + 47] & 4u; /* the start state's flags: the master record */
+		/* the master record: the start state's flags (an overdub's: whether it was armed) */
+		jw.audio = od ? od == 2 : b[336 + 47] & 4u;
 		jw.seed = le32(b + 336 + 32);
 		jw.uid = le32(b + 8);
 		for (int n = 1; !jw.uid && n < 4; n++) {
@@ -963,11 +974,12 @@ static bool jam_rec_io(uint8_t mode, uint32_t gen)
 		memset(b, 0, 512);
 		memcpy(b, JAM_MAGIC, 8);
 		b[8] = 1; /* version */
-		b[9] = jw.audio; /* flags: bit 0 master audio */
+		b[9] = (uint8_t)(jw.audio | (od ? 2u : 0u)); /* flags: bit 0 master audio, 1 overdub */
 		put32(b + 12, jw.id);
 		put32(b + 16, ver);
 		put32(b + 20, jw.seed);
 		put32(b + 24, blk0);
+		put32(b + 28, od && jw.rgen == gen ? jw.rid : 0); /* the parent: an overdub's source */
 		b[32] = 4;
 		for (int n = 0; n < 4; n++) {
 			put32(b + 36 + 4 * n, uids[n]);
@@ -995,7 +1007,8 @@ static bool jam_rec_io(uint8_t mode, uint32_t gen)
 	if (jw.used > 8 || (jw.audio && eng_mrec_avail(&eng))) {
 		(void)ev_flush();
 	}
-	jam_entry(ent, jw.id, jw.start, jw.pos, (uint8_t)(jw.audio << 1), dur, jw.seed, ver, jw.uid);
+	jam_entry(ent, jw.id, jw.start, jw.pos, (uint8_t)(jw.audio << 1 | (od ? 8u : 0u)), dur,
+		  jw.seed, ver, jw.uid);
 	int rc = pool_commit(ent, jw.start + jw.pos);
 
 	jw.done = gen;
@@ -1024,10 +1037,10 @@ static bool jam_play_io(uint32_t gen)
 		jw.k = jw.off = jw.cnt = 0;
 		jw.p = 2;
 		jw.n = eng.jam.blocks;
-		jw.id = 0;
+		jw.rid = 0;
 		if (sprl_song_inside(song_lo, song_hi, eng.jam.lba, 1) &&
 		    sprl_emmc_read(eng.jam.lba, b, 1) == 0 && !memcmp(b, JAM_MAGIC, 8)) {
-			jw.id = le32(b + 12);
+			jw.rid = le32(b + 12);
 		} else {
 			jw.n = 0;
 		}
@@ -1049,7 +1062,7 @@ static bool jam_play_io(uint32_t gen)
 	uint32_t lba = eng.jam.lba + jw.p;
 
 	if (!sprl_song_inside(song_lo, song_hi, lba, 1) || sprl_emmc_read(lba, b, 1) ||
-	    !ev_blk_ok(b, jw.id, jw.k)) {
+	    !ev_blk_ok(b, jw.rid, jw.k)) {
 		jw.n = jw.p; /* a bad block: the log ends there */
 		return true;
 	}
@@ -1080,7 +1093,9 @@ static bool jam_io(void)
 		return jam_rec_io(mode, gen);
 	}
 	if (mode == ENG_JAM_FILL || mode == ENG_JAM_PLAY) {
-		return jam_play_io(gen);
+		bool did = jam_play_io(gen); /* the replay first (its header: an overdub's parent) */
+
+		return eng.jam.od ? jam_rec_io(mode, gen) || did : did;
 	}
 	return false;
 }
@@ -1092,7 +1107,8 @@ static atomic_t audio_gone;
 
 static void jam_finish(void)
 {
-	if (!pool.ok || eng.jam.mode < ENG_JAM_REC || eng.jam.mode > ENG_JAM_RECEND) {
+	if (!pool.ok || ((eng.jam.mode < ENG_JAM_REC || eng.jam.mode > ENG_JAM_RECEND) &&
+			 !(eng.jam.od && eng.jam.mode == ENG_JAM_PLAY))) {
 		return; /* nothing being recorded */
 	}
 	for (int i = 0; i < 100 && !atomic_get(&audio_gone); i++) {

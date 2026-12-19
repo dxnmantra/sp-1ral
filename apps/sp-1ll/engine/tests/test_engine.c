@@ -4845,6 +4845,164 @@ static void test_lane_bind_more(void)
 	printf("  chord level lane: gain %.2f .. %.2f\n", (double)lo, (double)hi);
 }
 
+/* ---- overdub (§6.7, Phase 7d) ---- */
+
+static uint8_t slog[1 << 16], sst[512]; /* the source jam */
+static uint32_t slen;
+static uint8_t olog[1 << 16], ost[512]; /* the overdub's new jam (its log, start state) */
+static uint8_t olog1[1 << 16];
+static uint32_t od_stop; /* the hand's Function + Play tap at this pass block (0: none) */
+static uint32_t olen;
+
+/* The hand's gestures over the pass, at its block b: fader 3 taken over (a ride), Track 4 tapped,
+ * Track 1 taken (the log's cut taps on it are dropped from then on).
+ */
+static void od_gestures(uint32_t b)
+{
+	if (b >= 1000 && b < 1400 && b % 8 == 0) {
+		fader(2, (int)(b - 1000) * 2);
+	}
+	if (b == 1500 || b == 1520) {
+		key(ENG_T4, b == 1500);
+	}
+	if (b == 2410 || b == 2600) {
+		key(ENG_T1, b == 2410);
+	}
+	if (od_stop && (b == od_stop || b == od_stop + 10)) {
+		key(ENG_FN, b == od_stop);
+	}
+	if (od_stop && (b == od_stop + 2 || b == od_stop + 4)) {
+		key(ENG_PLAY, b == od_stop + 2);
+	}
+}
+
+/* Take the jam item: armed first = an overdub with the hand's gestures (its new log drained to
+ * olog, its start state to ost); else a replay. Returns the hash of the blocks played whole in
+ * PLAY (the pass's span: the end block left out, the end differs in who ends it).
+ */
+static uint32_t od_take(bool arm, bool mrec)
+{
+	uint32_t h = 2166136261u, pos = 0;
+
+	setup(0, 65536);
+	E.cfg.mrec = mrec;
+	E.jam.blk = jst;
+	E.jam.room = true;
+	eng_set_list(&E, jitems, NSONG + 1, 0);
+	olen = 0;
+	mr_n = 0;
+	if (arm) {
+		E.cue_idx = NSONG; /* the jam cued: the arm waits for its take */
+		fn_play_tap();
+		run(300);
+		CHECK(E.jam.mode == ENG_JAM_ARMED && E.jam.ar == (mrec ? 1 : 0));
+	}
+	CHECK(eng_jam_take(&E, NSONG));
+	for (int b = 0; b < 20000 && (E.jam.mode != ENG_JAM_IDLE || E.jam.want); b++) {
+		uint8_t was = E.jam.mode;
+
+		if (was == ENG_JAM_FILL || was == ENG_JAM_PLAY) {
+			pos += eng_jam_put(&E, jlog + pos, jlen - pos);
+			E.jam.eof = pos == jlen;
+		}
+		if (arm && was == ENG_JAM_PLAY) {
+			od_gestures(E.jam.at);
+		}
+		if (arm && was == ENG_JAM_FILL && !olen) {
+			memcpy(ost, eng_jam_odblk(&E), 512);
+		}
+		step();
+		if (E.jam.od) {
+			olen += eng_jam_get(&E, olog + olen, (uint32_t)(sizeof(olog) - olen));
+			for (uint32_t a = eng_mrec_avail(&E); a; a = eng_mrec_avail(&E)) {
+				uint32_t n = eng_mrec_run(&E, 0) < a ? eng_mrec_run(&E, 0) : a;
+
+				mr_n += n;
+				eng_mrec_done(&E, n);
+			}
+			CHECK(E.voice[ENG_VOICES - 2].tl < 0 && E.voice[ENG_VOICES - 1].tl < 0);
+			CHECK(E.jam.mode != ENG_JAM_PLAY || E.jam.ar == (mrec ? 2 : 1));
+		}
+		if (E.jam.mode == ENG_JAM_RECEND) {
+			E.jam.done = true;
+		}
+		if (was == ENG_JAM_PLAY && E.jam.mode == ENG_JAM_PLAY) {
+			h = hash_block(h);
+		}
+	}
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.od == 0 && E.jam.ar == 0);
+	return h;
+}
+
+/* Overdub: the jam taken while armed re-performs its log; the hand takes fader 3, Track 4 and
+ * Track 1 over. The new jam (the source's start state + every event applied) replays the pass
+ * sample for sample, every checkpoint matching, twice alike; the source stays as it was.
+ */
+static void test_overdub(void)
+{
+	uint32_t live, a, b, src, src2, n;
+
+	(void)jam_record(true);
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0);
+	jam_items();
+	slen = jlen;
+	memcpy(slog, jlog, jlen);
+	memcpy(sst, jst, 512);
+	src = od_take(false, false); /* the source's replay */
+
+	live = od_take(true, false); /* the overdub */
+	CHECK(E.jam.lost == 0 && olen > 100 && olog[olen - 1] == ENG_JE_END);
+	CHECK(E.jam.ck >= 8);
+	CHECK(E.jam.taken == (1u << 12 | 1u << ENG_T4 | 1u << ENG_T1));
+	CHECK(memcmp(ost, sst, JST_FLAGS) == 0 && ost[JST_FLAGS] == (sst[JST_FLAGS] | 4u));
+	CHECK(memcmp(slog, jlog, slen) == 0 && memcmp(sst, jst, 512) == 0);
+	CHECK(live != src);
+	n = olen;
+	memcpy(olog1, olog, olen);
+
+	/* the master record on: the same new log, and its audio */
+	CHECK(od_take(true, true) == live);
+	CHECK(olen == n && memcmp(olog, olog1, n) == 0 && mr_n > 0);
+	CHECK(memcmp(slog, jlog, slen) == 0);
+
+	/* the new jam: its replay = the pass, every checkpoint; twice alike */
+	memcpy(jlog, olog, olen);
+	jlen = olen;
+	memcpy(jst, ost, 512);
+	jam_items();
+	a = od_take(false, false);
+	CHECK(E.jam.ck >= 8 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0 && E.jam.late == 0);
+	b = jam_replay(900);
+	CHECK(E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
+	CHECK(a == live);
+	CHECK(jam_replay(0) == b);
+
+	/* stopped by the hand's Function + Play tap: the new jam ends there, replays the pass */
+	memcpy(jlog, slog, slen);
+	jlen = slen;
+	memcpy(jst, sst, 512);
+	jam_items();
+	od_stop = 3000;
+	b = od_take(true, false);
+	od_stop = 0;
+	CHECK(olen < n && olog[olen - 1] == ENG_JE_END && E.jam.at < 3010);
+	memcpy(jlog, olog, olen);
+	jlen = olen;
+	memcpy(jst, ost, 512);
+	jam_items();
+	CHECK(od_take(false, false) == b && E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
+
+	/* the source: unchanged, replays as before */
+	memcpy(jlog, slog, slen);
+	jlen = slen;
+	memcpy(jst, sst, 512);
+	jam_items();
+	src2 = od_take(false, false);
+	CHECK(src2 == src && E.jam.ck_bad == 0);
+	printf("  overdub: %u B source, %u B new log, pass %08x = replay %08x, %u checkpoints\n", slen,
+	       n, live, a, E.jam.ck);
+}
+
 int main(int argc, char **argv)
 {
 	make_songs();
@@ -4924,6 +5082,7 @@ int main(int argc, char **argv)
 	test_jam_overflow();
 	test_mrec();
 	test_mrec_refuse_gap();
+	test_overdub();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

@@ -912,7 +912,7 @@ async function showJams() {
     const li = Object.assign(document.createElement("li"), { className: "row" }), t = document.createElement("span");
     const lba = pool.start + j.start;
     const audio = !!(j.flags & J.J_AUDIO), file = `sp-1ll-${j.name.replace(/ /g, "-")}`;
-    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)}${audio ? " · recording" : ""} · ${fmtMiB(j.len * 512)}`;
+    t.textContent = `${j.name} · ${j.flags & 1 ? "recovered" : fmtTime(j.dur * 0.002)}${j.flags & J.J_OVERDUB ? " · overdub" : ""}${audio ? " · recording" : ""} · ${fmtMiB(j.len * 512)}`;
     t.dataset.case = "";
     const dl = Object.assign(document.createElement("button"), { type: "button", textContent: "download" });
     dl.onclick = () => jamRun("download", async () => {

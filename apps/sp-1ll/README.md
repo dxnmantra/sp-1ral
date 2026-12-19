@@ -17,7 +17,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.11.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.12.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -348,6 +348,16 @@ saved` says `jam N audio: B blocks, gaps G (ring R, card C)`. The replay re-perf
 under the same reserve. The studio lists such a jam as `recording`, downloads the recording as
 a WAV (`recording wav`), and its `render wav` compares the device's recording with the
 render through the same encoder (byte for byte when the device and the render agree).
+
+**Overdub.** Cue a jam (Function + vol), arm (Function + Play tap: with a jam cued the arm waits
+for the take, the Play row blinking), then take it (fwd + Play): the jam re-performs its log
+and records a new jam at the same time. The first touch of a key or fader takes that control
+over for the rest of the pass (latch): from then on the log's events for it are dropped and
+your hand plays it; controls you never touch go on from the log. The pass ends at the jam's
+end, or at your Function + Play tap; the new jam is saved (3 blinks), listed newest first, and
+the old one stays as it was. An overdub holds voices 7-8 as the master record does (their
+caches hold its buffers), so at most 6 voices play in it; with the master record on it records
+the audio too. The studio lists it as `overdub`.
 
 **Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again
 within 300 ms and held. The LEDs sweep up; the faders draw the selected lane's 4 points

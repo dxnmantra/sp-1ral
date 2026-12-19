@@ -871,6 +871,68 @@ class JamTest(unittest.TestCase):
             self.assertEqual(len(sprl_song.jam_audio(f.read(jams[0]["len"] * 512))) // 512,
                              int(m[1]))
 
+    def jam_bytes(self, d, j):
+        pe, _ = sprl_song.sim_jams(d)
+        with open(os.path.join(d, "emmc.img"), "rb") as f:
+            f.seek((pe["start"] + j["start"]) * 512)
+            return f.read(j["len"] * 512)
+
+    def replay(self, d, cues):  # take the jams group's item `cues` (1 = newest): log line, wav
+        take = [key(1000, "fn", True)]
+        for i in range(cues):
+            take += [key(1100 + 200 * i, "vol_up", True), key(1200 + 200 * i, "vol_up", False)]
+        take += [key(1100 + 200 * cues, "fn", False), key(1800, "fwd", True),
+                 key(1900, "play", True), key(1950, "play", False), key(2100, "fwd", False)]
+        e = tempfile.mkdtemp(prefix="sprl-sim-")
+        try:  # one card copy at a time (the tmpfs quota)
+            shutil.copy(os.path.join(d, "emmc.img"), e)
+            log = self.run_sim(e, take, 13000)
+            m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+            self.assertEqual(len(m), 1, log[-2000:])
+            return m[0], wav(e)
+        finally:
+            shutil.rmtree(e, True)
+
+    def test_overdub(self):
+        """Overdub (§6.7): jam 1 cued (Function + vol+), Function + Play tap arms (it waits for
+        the take), fwd + Play takes it: its log re-performed while the hand takes fader 2 and
+        Track 3 over. At the log's end jam 2 is saved (overdub flag, parent 1). It replays
+        bit-identically twice, every checkpoint matching; jam 1's blocks and index entry are
+        unchanged and it still replays clean."""
+        d = self.card()
+        self.run_sim(d, self.record(), 10500)
+        _, jams = sprl_song.sim_jams(d)
+        src, src_ent = self.jam_bytes(d, jams[0]), jams[0]
+        od = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+              key(1300, "fn", False)] + self.tap(1400)
+        od += [key(1800, "fwd", True), key(1900, "play", True), key(1950, "play", False),
+               key(2100, "fwd", False)]
+        od += [{"at": 3700, "fader": 2, "v": 0.5}, {"at": 4000, "fader": 2, "v": 0.0}]
+        od += [key(5200, "track_3", True), key(5350, "track_3", False)]
+        log = self.run_sim(d, od, 14000)
+        self.assertRegex(log, r"jam 2 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
+        _, jams = sprl_song.sim_jams(d)
+        self.assertEqual([(j["id"], j["flags"]) for j in jams], [(1, 0), (2, 8)])
+        self.assertEqual(jams[0], src_ent)
+        self.assertEqual(self.jam_bytes(d, jams[0]), src)
+        new = self.jam_bytes(d, jams[1])
+        self.assertEqual((new[9], struct.unpack_from("<I", new, 28)[0]), (2, 1))
+        self.assertEqual(new[512 + 383], src[512 + 383] | 4)  # the start state: + the reserve
+        self.assertEqual(new[512:512 + 383], src[512:512 + 383])
+        self.assertGreater(jams[1]["dur"], jams[0]["dur"] - 5)
+        outs = []
+        for _ in range(2):
+            m, w = self.replay(d, 1)
+            self.assertIn(", 0 bad", m)
+            self.assertIn("snaps 0, late 0, underruns 0", m)
+            self.assertGreaterEqual(int(m.split()[2]), 5, m)
+            outs.append(w)
+        self.assertGreater(sum(1 for x in outs[0] if x), 48000)
+        self.assertEqual(outs[0], outs[1])
+        m, w = self.replay(d, 2)  # jam 1, unchanged
+        self.assertIn(", 0 bad", m)
+        self.assertNotEqual(w, outs[0])
+
     def test_exit_saves(self):
         """The exit while recording (never stopped) saves the jam first."""
         d = self.card()

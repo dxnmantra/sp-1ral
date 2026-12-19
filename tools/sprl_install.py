@@ -59,6 +59,7 @@ STATS = 0x15   # proto 6 (installer 0.7.0): transfer timing counters
 STATS_FIELDS = ("frames", "rx_bytes", "rx_us", "rx_wait_us", "handle_us", "write_us", "card_us",
                 "write_blocks", "tx_us", "gap_us", "crc_errors", "timeouts", "burst_aborts",
                 "fallbacks")   # CONTRACTS §6 STATS, in order
+STATS_CPU = ("cpu_main_us", "cpu_other_us", "cpu_idle_us")   # + flag bit 1 (proto 7)
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
           9: "slot is empty", 10: "no valid app tag"}
@@ -161,10 +162,13 @@ class Link:
 
     def __init__(self, write, read):
         self.write, self.read, self.seq, self.rx = write, read, 0, b""
+        self.window = 1      # requests in flight: 2 once INFO says proto >= 7 (info() sets it)
+        self.inflight = []   # [(cmd, seq, timeout)] sent by send(), answers not read yet
 
     def resync(self, drain: float = 0.3):
         """0x00 ends any partial frame the device holds, then a bounded drain drops its
         answer (and anything else already in flight)."""
+        self.inflight = []
         self.write(b"\0")
         end = time.monotonic() + drain
         while time.monotonic() < end:
@@ -172,12 +176,42 @@ class Link:
                 raise InstallError("device closed the connection")
         self.rx = b""
 
-    def call(self, cmd: int, payload: bytes = b"", timeout: float = None) -> bytes:
-        if timeout is None:
-            timeout = timeout_for(cmd)
+    def _post(self, cmd, payload):
         self.seq = self.seq % 0xFFFF + 1   # 1..65535: seq 0 is the device's "unknown"
         pkt = struct.pack("<BBH", cmd, 0, self.seq) + payload
         self.write(cobs_encode(pkt + struct.pack("<I", zlib.crc32(pkt))) + b"\0")
+        return self.seq
+
+    def flush(self, keep: int = 0):
+        """Read answers to what send() left in flight until at most `keep` remain; the first
+        failure raises (the rest is dropped: its late answers are discarded by seq)."""
+        while len(self.inflight) > keep:
+            try:
+                self._wait(*self.inflight[0])
+            except InstallError:
+                self.inflight = []
+                raise
+            self.inflight.pop(0)
+
+    def send(self, cmd: int, payload: bytes = b"", timeout: float = None):
+        """A write whose answer may come later (CONTRACTS §6, proto 7: two requests in
+        flight). Its failure raises from a later send(), call() or flush(). Window 1 = call()."""
+        if timeout is None:
+            timeout = timeout_for(cmd)
+        if self.window < 2:
+            self.call(cmd, payload, timeout)
+            return
+        self.flush(self.window - 1)
+        self.inflight.append((cmd, self._post(cmd, payload), timeout))
+
+    def call(self, cmd: int, payload: bytes = b"", timeout: float = None) -> bytes:
+        """One request, its answer awaited (after every answer still in flight)."""
+        if timeout is None:
+            timeout = timeout_for(cmd)
+        self.flush()
+        return self._wait(cmd, self._post(cmd, payload), timeout)
+
+    def _wait(self, cmd, want_seq, timeout):
         deadline = time.monotonic() + timeout
         dropped = 0
         while True:
@@ -193,7 +227,7 @@ class Link:
                     dropped += 1   # corrupt (bad COBS / crc32)
                     continue
                 rcmd, status, seq = struct.unpack_from("<BBH", r)
-                if (rcmd, seq) != (cmd | 0x80, self.seq):
+                if (rcmd, seq) != (cmd | 0x80, want_seq):
                     dropped += 1   # stale or unmatched
                     continue
                 if status:
@@ -269,6 +303,7 @@ def open_serial(port=None):
 
 def info(link):
     abi, proto, cap, lib, slots, mods, max_data, ver = struct.unpack("<HHIIBBH16s", link.call(INFO))
+    link.proto, link.window = proto, 2 if proto >= 7 else 1   # proto 7: writes may overlap
     return dict(abi=abi, proto=proto, capacity_blocks=cap, lib_start=lib, slots=slots,
                 mod_slots=mods, max_data=max_data, version=ver.rstrip(b"\0").decode(errors="replace"))
 
@@ -318,15 +353,17 @@ def status_lines(s):
 def stats(link, clear=False):
     """STATS (0x15, installer 0.7.0+): where the device's time went since the last clear."""
     try:
-        body = link.call(STATS, struct.pack("<B3x", 1 if clear else 0))
+        cpu = getattr(link, "proto", 0) >= 7   # flag bit 1 (an 0.7.0 would take it as clear)
+        body = link.call(STATS, struct.pack("<B3x", (1 if clear else 0) | (2 if cpu else 0)))
     except InstallError as e:
         if "unknown command" in str(e):
             raise InstallError("this installer has no STATS command; update the installer "
                                "(0.7.0 or later) to see this") from None
         raise
-    if len(body) != 4 * len(STATS_FIELDS):
-        raise InstallError(f"STATS payload is {len(body)} bytes, expected {4 * len(STATS_FIELDS)}")
-    return dict(zip(STATS_FIELDS, struct.unpack(f"<{len(STATS_FIELDS)}I", body)))
+    names = STATS_FIELDS + (STATS_CPU if cpu else ())
+    if len(body) != 4 * len(names):
+        raise InstallError(f"STATS payload is {len(body)} bytes, expected {4 * len(names)}")
+    return dict(zip(names, struct.unpack(f"<{len(names)}I", body)))
 
 
 def stats_lines(s):
@@ -340,6 +377,9 @@ def stats_lines(s):
                f"host gap {s['gap_us'] / n / 1000:.2f}")
     if busy:
         out.append(f"request bytes    {s['rx_bytes'] / busy * 1e6 / 1000:.0f} KB/s over the counted time")
+    cpu = sum(s.get(k, 0) for k in STATS_CPU)
+    if cpu:
+        out.append("cpu              " + ", ".join(f"{k[4:-3]} {100 * s[k] / cpu:.0f}%" for k in STATS_CPU))
     return out
 
 
@@ -366,7 +406,7 @@ def push(link, blob: bytes, slot: int, progress=None):
     blob = blob + b"\xff" * max(0, BLOCK - len(blob))
     total = len(blob)
     for off in range(BLOCK, total, MAX_DATA):
-        link.call(WRITE, struct.pack("<B3xI", slot, off) + blob[off:off + MAX_DATA])
+        link.send(WRITE, struct.pack("<B3xI", slot, off) + blob[off:off + MAX_DATA])
         if progress:
             progress(min(off + MAX_DATA, total), total)
     link.call(COMMIT, struct.pack("<B3x", slot) + blob[:BLOCK],
@@ -409,7 +449,7 @@ def mod_push(link, blob: bytes, slot: int, progress=None):
     blob = blob + b"\xff" * max(0, BLOCK - len(blob))
     total = len(blob)
     for off in range(BLOCK, total, MAX_DATA):
-        link.call(MOD_WRITE, struct.pack("<B3xI", slot, off) + blob[off:off + MAX_DATA])
+        link.send(MOD_WRITE, struct.pack("<B3xI", slot, off) + blob[off:off + MAX_DATA])
         if progress:
             progress(min(off + MAX_DATA, total), total)
     link.call(MOD_COMMIT, struct.pack("<B3x", slot) + blob[:BLOCK],
@@ -459,7 +499,7 @@ def cat_commit(link, entries, active, seq, end):
     raw = raw.ljust(-(-len(raw) // BLOCK) * BLOCK, b"\0")
     for o in range(0, len(raw), SONG_MAX):
         chunk = raw[o:o + SONG_MAX]
-        link.call(CAT_WRITE, struct.pack("<B3xI", copy, 1 + o // BLOCK) + chunk,
+        link.send(CAT_WRITE, struct.pack("<B3xI", copy, 1 + o // BLOCK) + chunk,
                   timeout=timeout_for(CAT_WRITE, len(chunk)))
     hdr = sprl_song.cat_header(seq + 1 if active is not None else 1, entries, end)
     link.call(CAT_COMMIT, struct.pack("<B3x", copy) + hdr.ljust(BLOCK, b"\0"),
@@ -475,7 +515,7 @@ def song_push(link, song: bytes, progress=None) -> dict:
     start = sprl_song.allocate(entries, len(song) // BLOCK, end)
     for o in range(0, len(song), SONG_MAX):
         chunk = song[o:o + SONG_MAX]
-        link.call(SONG_WRITE, struct.pack("<I", start + o // BLOCK) + chunk,
+        link.send(SONG_WRITE, struct.pack("<I", start + o // BLOCK) + chunk,
                   timeout=timeout_for(SONG_WRITE, len(chunk)))
         if progress:
             progress(o + len(chunk), len(song))
@@ -603,6 +643,7 @@ def main(argv=None) -> int:
         elif a.cmd == "status":
             print("\n".join(status_lines(status(link))))
         elif a.cmd == "stats":
+            info(link)   # proto 7: ask for the CPU counters too
             print("\n".join(stats_lines(stats(link, a.clear))))
         elif a.cmd == "ls":
             for s, e in enumerate(listing(link)):
@@ -613,6 +654,7 @@ def main(argv=None) -> int:
             def bar(done, total):
                 print(f"\rslot {a.slot}: {100 * done // total:3d}% ({done}/{total} B)",
                       end="" if done < total else "\n", file=sys.stderr, flush=True)
+            info(link)   # sets the request window (proto 7)
             push(link, blob, a.slot, bar)
             print(f"slot {a.slot}: {h['name']} {h['version']} committed")
         elif a.cmd == "song":

@@ -149,11 +149,12 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   const state = path.join(TMP, "card-e2e.img");
   let h = await session(state);
   const inf = await S.info(h.link);
-  assert.deepEqual(inf, { abi: 1, proto: 6, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.7.0" });
+  assert.deepEqual(inf, { abi: 1, proto: 7, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.8.0" });
   // STATUS: host.c's fixed device (slot 0 after a soft reset, lstate with 7 swaps)
   assert.deepEqual(await S.status(h.link), { boot_reason: 4, image_slot: 0, selected_slot: 0, swap_count: 7, lstate_valid: true, handoff_valid: true });
-  // STATS: host.c has no timing hook, so every counter is 0
-  assert.deepEqual(await S.stats(h.link, true), Object.fromEntries(S.STATS_FIELDS.map((k) => [k, 0])));
+  // STATS: host.c has no timing hook, so every counter is 0 (proto 7: + the CPU counters)
+  assert.equal(h.link.window, 2);
+  assert.deepEqual(await S.stats(h.link, true), Object.fromEntries(S.STATS_FIELDS.concat(S.STATS_CPU).map((k) => [k, 0])));
   const seen = [];
   await S.push(h.link, midi, 3, (d, t) => seen.push([d, t]));
   assert.ok(seen.length > 2 && seen.every(([d], i) => i === 0 || d >= seen[i - 1][0]));
@@ -320,6 +321,41 @@ test("c: Link drops corrupt / stale / seq-0 / wrong-cmd / junk frames (test_link
   l2.seq = 0xFFFF; // wraps past 0 (the device's "unknown")
   await assert.rejects(l2.call(S.INFO, undefined, 50), /no response/);
   assert.equal(l2.seq, 1);
+});
+
+test("c: proto 7 window: two writes in flight, answers in order, a failure throws from the next request", async () => {
+  const ans = (cmd, seq, st = 0) => {
+    const r = Uint8Array.from([cmd | 0x80, st, seq & 0xFF, seq >> 8]);
+    const c = new Uint8Array(4); new DataView(c.buffer).setUint32(0, S.crc32(r), true);
+    return S.concat(S.cobsEncode(S.concat(r, c)), [0]);
+  };
+  const dev = (failSeq) => {
+    const q = [];
+    const d = { most: 0, link: null };
+    d.link = new S.Link({
+      write: async (b) => { const p = S.cobsDecode(b.subarray(0, b.length - 1)); q.push([p[0], p[2] | p[3] << 8]); d.most = Math.max(d.most, q.length); },
+      read: async () => { if (!q.length) { await sleep(5); return new Uint8Array(0); } const [c, s] = q.shift(); return ans(c, s, s === failSeq ? 5 : 0); },
+    });
+    d.link.window = 2;
+    return d;
+  };
+  const blk = new Uint8Array(512);
+  let d = dev(-1);
+  for (let i = 0; i < 5; i++) await S.songWrite(d.link, 16384 + i, blk);
+  assert.equal(d.most, 2);
+  assert.equal(d.link.inflight.length, 2);
+  await d.link.flush();
+  assert.equal(d.link.inflight.length, 0);
+  d = dev(2); // the 2nd write fails: thrown by the 4th send (window full), nothing left in flight
+  await S.songWrite(d.link, 16384, blk);
+  await S.songWrite(d.link, 16385, blk);
+  await S.songWrite(d.link, 16386, blk); // reads #1 (ok)
+  await assert.rejects(S.songWrite(d.link, 16387, blk), (e) => e.status === 5);
+  assert.equal(d.link.inflight.length, 0);
+  d = dev(-1);
+  d.link.window = 1; // an older installer: one at a time
+  for (let i = 0; i < 3; i++) await S.songWrite(d.link, 16384 + i, blk);
+  assert.equal(d.most, 1);
 });
 
 // ---- (d) byte-for-byte vs sprl_install.py --------------------------------------------------------

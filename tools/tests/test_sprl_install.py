@@ -79,6 +79,45 @@ class Cobs(unittest.TestCase):
             link.call(si.INFO, timeout=0.05)
         self.assertEqual(link.seq, 1)
 
+    def test_link_window(self):
+        """proto 7: two writes in flight, answers in order; a failure raises from a later
+        request and leaves nothing in flight; window 1 = one at a time."""
+        def device(fail_seq):
+            q, d = [], {"most": 0}
+
+            def write(b):
+                p = si.cobs_decode(b[:-1])
+                q.append((p[0], struct.unpack_from("<H", p, 2)[0]))
+                d["most"] = max(d["most"], len(q))
+
+            def read():
+                if not q:
+                    return b""
+                cmd, seq = q.pop(0)
+                r = struct.pack("<BBH", cmd | 0x80, 5 if seq == fail_seq else 0, seq)
+                return si.cobs_encode(r + struct.pack("<I", zlib.crc32(r))) + b"\0"
+            link = si.Link(write, read)
+            link.window = 2
+            return link, d
+        blk = bytes(512)
+        link, d = device(-1)
+        for i in range(5):
+            link.send(si.SONG_WRITE, struct.pack("<I", 16384 + i) + blk, timeout=1)
+        self.assertEqual((d["most"], len(link.inflight)), (2, 2))
+        link.flush()
+        self.assertEqual(link.inflight, [])
+        link, d = device(2)
+        for i in range(3):
+            link.send(si.SONG_WRITE, struct.pack("<I", 16384 + i) + blk, timeout=1)
+        with self.assertRaisesRegex(si.InstallError, "eMMC I/O error"):
+            link.send(si.SONG_WRITE, struct.pack("<I", 16387) + blk, timeout=1)
+        self.assertEqual(link.inflight, [])
+        link, d = device(-1)
+        link.window = 1
+        for i in range(3):
+            link.send(si.SONG_WRITE, struct.pack("<I", 16384 + i) + blk, timeout=1)
+        self.assertEqual(d["most"], 1)
+
     def test_status_cmd_decode_and_old_installer(self):
         def answer(status, payload=b""):
             def read():
@@ -180,8 +219,8 @@ class Simulated(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("capacity_blocks  7733248", r.stdout)
         self.assertIn(f"lib_start        {7733248 - 131072}", r.stdout)
-        self.assertIn("version          0.7.0", r.stdout)
-        self.assertIn("proto            6", r.stdout)
+        self.assertIn("version          0.8.0", r.stdout)
+        self.assertIn("proto            7", r.stdout)
 
     def test_push_ls_boot_rm(self):
         r = self.tool("push", "--yes-untested",self.sprl, "--slot", "3")

@@ -32,6 +32,7 @@
   const STATS = 0x15;
   const STATS_FIELDS = ["frames", "rx_bytes", "rx_us", "rx_wait_us", "handle_us", "write_us", "card_us",
     "write_blocks", "tx_us", "gap_us", "crc_errors", "timeouts", "burst_aborts", "fallbacks"];
+  const STATS_CPU = ["cpu_main_us", "cpu_other_us", "cpu_idle_us"]; // + flag bit 1 (proto 7)
   const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35
     1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
     5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
@@ -169,11 +170,14 @@
       this.t = transport;
       this.seq = 0;
       this.rx = new Uint8Array(0);
+      this.window = 1;    // requests in flight: 2 once INFO says proto >= 7 (info() sets it)
+      this.inflight = []; // [{cmd, seq, timeoutMs}] sent by send(), answers not read yet
     }
 
     /** Send 0x00 (ends any partial frame on the device), then drain for a bounded time
      *  (CONTRACTS §6 Host rules; sprl_install.py:108). */
     async resync(drainMs = RESYNC_DRAIN_MS) {
+      this.inflight = [];
       await this.t.write(new Uint8Array([0]));
       const end = Date.now() + drainMs;
       for (let left; (left = end - Date.now()) > 0;) {
@@ -182,10 +186,46 @@
       this.rx = new Uint8Array(0);
     }
 
-    async call(cmd, payload = new Uint8Array(0), timeoutMs = timeoutFor(cmd)) {
+    async post(cmd, payload) {
       this.seq = (this.seq % 0xFFFF) + 1; // 1..65535: seq 0 is the device's "unknown" (CONTRACTS §6; sprl_install.py:121)
-      const seq = this.seq;
-      await this.t.write(encodeRequest(cmd, seq, payload));
+      await this.t.write(encodeRequest(cmd, this.seq, payload));
+      return this.seq;
+    }
+
+    /** Read answers to what send() left in flight until at most `keep` remain; the first
+     *  failure throws (the rest is dropped: its late answers are discarded by seq). */
+    async flush(keep = 0) {
+      while (this.inflight.length > keep) {
+        const { cmd, seq, timeoutMs } = this.inflight[0];
+        try {
+          await this.wait(cmd, seq, timeoutMs);
+        } catch (e) {
+          this.inflight = [];
+          throw e;
+        }
+        this.inflight.shift();
+      }
+    }
+
+    /** A write whose answer may come later (CONTRACTS §6, proto 7: two requests in flight).
+     *  Resolves once sent with room in the window; its error, if any, throws from a later
+     *  send(), call() or flush(). Window 1 = call(). */
+    async send(cmd, payload = new Uint8Array(0), timeoutMs = timeoutFor(cmd)) {
+      if (this.window < 2) {
+        await this.call(cmd, payload, timeoutMs);
+        return;
+      }
+      await this.flush(this.window - 1);
+      this.inflight.push({ cmd, seq: await this.post(cmd, payload), timeoutMs });
+    }
+
+    /** One request, its answer awaited (after every answer still in flight). */
+    async call(cmd, payload = new Uint8Array(0), timeoutMs = timeoutFor(cmd)) {
+      await this.flush();
+      return this.wait(cmd, await this.post(cmd, payload), timeoutMs);
+    }
+
+    async wait(cmd, seq, timeoutMs) {
       const deadline = Date.now() + timeoutMs;
       let dropped = 0;
       for (;;) {
@@ -235,6 +275,8 @@
     const r = await link.call(INFO);
     if (r.length !== 32) throw new InstallError(`INFO payload is ${r.length} bytes, expected 32`);
     const d = dv(r);
+    link.proto = d.getUint16(2, true);
+    link.window = link.proto >= 7 ? 2 : 1; // proto 7: writes may overlap (CONTRACTS §6)
     return {
       abi: d.getUint16(0, true), proto: d.getUint16(2, true), capacity_blocks: d.getUint32(4, true),
       lib_start: d.getUint32(8, true), slots: r[12], mod_slots: r[13], max_data: d.getUint16(14, true), version: text(r.subarray(16, 32)),
@@ -344,7 +386,7 @@
     try {
       for (let off = BLOCK; off < total; off += MAX_DATA) {
         wrote = true;
-        await link.call(WRITE, concat(slotArg(slot, off), blob.subarray(off, off + MAX_DATA)));
+        await link.send(WRITE, concat(slotArg(slot, off), blob.subarray(off, off + MAX_DATA)));
         if (progress) progress(Math.min(off + MAX_DATA, total), total);
       }
       wrote = true;
@@ -427,7 +469,7 @@
     try {
       for (let off = BLOCK; off < total; off += MAX_DATA) {
         wrote = true;
-        await link.call(MOD_WRITE, concat(modArg(slot, off), blob.subarray(off, off + MAX_DATA)));
+        await link.send(MOD_WRITE, concat(modArg(slot, off), blob.subarray(off, off + MAX_DATA)));
         if (progress) progress(Math.min(off + MAX_DATA, total), total);
       }
       wrote = true;
@@ -467,8 +509,9 @@
     };
   }
 
-  /** SONG_WRITE: whole blocks at a song-data block (the device refuses outside the data range). */
-  const songWrite = (link, block, data) => link.call(SONG_WRITE, concat(u32(block), data), timeoutFor(SONG_WRITE, blocksOf(data)));
+  /** SONG_WRITE: whole blocks at a song-data block (the device refuses outside the data range).
+   *  Proto 7: resolves once sent (Link.send); a failure throws from the next request. */
+  const songWrite = (link, block, data) => link.send(SONG_WRITE, concat(u32(block), data), timeoutFor(SONG_WRITE, blocksOf(data)));
 
   /** SONG_CRC: crc32 (zlib) of `count` blocks from `block`, as the device reads them back. */
   async function songCrc(link, block, count) {
@@ -480,7 +523,7 @@
 
   /** CAT_WRITE: entry blocks into the INACTIVE catalog copy, at block offset 1..32. */
   const catWrite = (link, copy, offset, data) =>
-    link.call(CAT_WRITE, concat(copyArg(copy), u32(offset), data), timeoutFor(CAT_WRITE, blocksOf(data)));
+    link.send(CAT_WRITE, concat(copyArg(copy), u32(offset), data), timeoutFor(CAT_WRITE, blocksOf(data)));
 
   /** CAT_COMMIT: the header block of the inactive copy; the device checks it and its entries, then
    *  writes it last. From then on that copy is the catalog. */
@@ -523,9 +566,11 @@
   /** STATS (installer 0.7.0+): where the device's time went since the last clear (CONTRACTS §6).
    *  An older installer rejects it with status 2 (unknown command): the error's .status. */
   async function stats(link, clear = false) {
-    const r = await link.call(STATS, new Uint8Array([clear ? 1 : 0, 0, 0, 0]));
-    if (r.length !== 4 * STATS_FIELDS.length) throw new InstallError(`STATS payload is ${r.length} bytes, expected ${4 * STATS_FIELDS.length}`);
-    return Object.fromEntries(STATS_FIELDS.map((k, i) => [k, dv(r).getUint32(4 * i, true)]));
+    const cpu = (link.proto || 0) >= 7; // flag bit 1 (info() first; an 0.7.0 would take it as clear)
+    const names = cpu ? STATS_FIELDS.concat(STATS_CPU) : STATS_FIELDS;
+    const r = await link.call(STATS, new Uint8Array([(clear ? 1 : 0) | (cpu ? 2 : 0), 0, 0, 0]));
+    if (r.length !== 4 * names.length) throw new InstallError(`STATS payload is ${r.length} bytes, expected ${4 * names.length}`);
+    return Object.fromEntries(names.map((k, i) => [k, dv(r).getUint32(4 * i, true)]));
   }
 
   const modErase = async (link, slot) => link.call(MOD_ERASE, modArg(slot));
@@ -569,7 +614,7 @@
     SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ, SONG_MAX, CRC_MAX, READ_MAX,
     needSongs, songInfo, songWrite, songCrc, catWrite, catCommit, regionRead,
     STORE_READ, STORE_WRITE, STORE_BLOCKS, needStore, storeRead, storeWrite,
-    STATS, STATS_FIELDS, stats,
+    STATS, STATS_FIELDS, STATS_CPU, stats,
   };
   if (typeof module === "object" && module.exports) module.exports = SPRL;
   else root.SPRL = SPRL;

@@ -984,3 +984,54 @@ nibble left, high nibble right. Standard IMA step and index tables. The last blo
 is padded with silence. Encoders may search start indices (the reference tries the carried
 index -4..+4 in steps of 2 per channel and block, `apps/sp-1ll/engine/adpcm.c`); decoders
 only follow the format. Test vectors: `apps/sp-1ll/engine/tests/vectors`.
+
+### 12.4 Set record
+
+The catalog entry with flag 0x10 (one at a time; an upload replaces it): uid = crc32 of block
+0, title "set". Writers: `tools/sprl_song.py` (`set_record`, `set_from_json`) and the studio
+(`tools/web/sp-1ll/set.mjs`), byte-equal. Little endian; unused bytes 0. A record of one block
+(lanes and settings only) is valid. sp-1ll checks block 0's crc (bad: no set, the catalog's
+songs are the set list), then the items' crc (bad: the catalog's songs).
+
+Block 0:
+
+| Offset | Field |
+|---|---|
+| 0 | magic `SP1LSET1` |
+| 8 | 4 lane records, 16 B each (below) |
+| 72 | u8 transient threshold (0.5 dB steps, 0 = +6 dB) |
+| 73 | u8 transient floor (-dBFS, 0 = 40) |
+| 74 | u8 snap: 0 device default, 1 on, 2 off |
+| 75 | u8 snap grid: 0 default, 1 + (1/4, 1/8, 1/16, 1/32, then the same as triplets) |
+| 76 | u8 late window, ms (0 = default) |
+| 77 | u8 rocker hold: 0 default, 1 chords, 2 arpeggiator |
+| 78 | u8 chord source: 0 default, 1 song, 2 track select, 3 last touched |
+| 79 | u8 pickup hint: 0 default, 1 on, 2 off |
+| 80 | u32 project tempo, BPM Q16.16 (0 = none: the lead's tempo) |
+| 84 | u8 granular capture: 0 default, 1 stereo, 2 mono |
+| 85-90 | reserved for later phases (written, not read yet): nudge step ms, LED brightness %, live tempo (1 tap, 2 track), charge from host (1 on, 2 off), master record (1 on, 2 off), live chord key (0x40 + key byte, §12.2) |
+| 92 | u16 set-list item count (0-256) |
+| 94 | u8 scene count (0-16) |
+| 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
+| 160 | u32 crc32 of the items (count x 16 B, from block 1) |
+| 508 | u32 crc32 of bytes 0-507 |
+
+Lane record (16 B): u8 source (0 off, 1 shape, 2 follow, 3 random, 4 envelope); u8 rate (0-7 =
+4 bars .. 1/32, bit 3 triplet); i8 depth (-8..8, eighths); u8 binding (0 none, 1 volume, 2 DJ
+filter, 3 send, 4 blend, 5 macro, 6 node param, 7 chord); u8 slot (0-3, 4 = all slots; a node
+binding on 4 = that effect on the master, node = its type 1-6); u8 node; u8 param (chord: 0
+level, 1 tone); u8 p1-p4; u8 morph; 3 source bytes; 0.
+
+Blocks 1-8, the set list, 32 items a block (16 B): u8 kind (0 separator, 1 song, 2 scene, 3
+jam: skipped until jams exist), u8 arg (song: role swap, slot n takes the stem of role
+`arg >> 2n & 3`, 0 = none; scene: its index), u16 0, u32 uid, u32 start, u32 len (a song's
+catalog extent; a song whose header crc is not the uid is skipped).
+
+Blocks 9-24, the scenes (one block each, only as many as the count): magic `SP1LSCN1`; at 8,
+4 slots x 16 B: u32 uid, u32 start, u32 len (0 = empty: the slot is cut), u8 stem (role 0-3),
+u8 flags (1 reverse, 2 half speed, 4 keep the slot as it is, 8 chain override), u8 macro
+position, 0; 72 u32 BPM Q16.16 (0 = the lead's; ignored under a project tempo); 76 u8 lead
+slot (255 = by majority); 77 u8 loop (0 keep, 1 off, 2+ on, a beat x 2^(loop - 7)); 78 u8 lane
+override mask; 80 4 chain records (48 B, §12.2) for the slots with flag 8; 272 4 lane records
+(the masked ones replace the set's lanes); 508 u32 crc32 of bytes 0-507. A scene sets no
+volume.

@@ -1,8 +1,9 @@
 # sp-1ll
 
-A 4-stem song player for the SP-1. Phase 6b: modulation lanes and the draw context. The eMMC song catalog (put there by
-the installer or `tools/sprl_song.py`) is the set list, in catalog order; the first song
-loads. Four slots stream IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the
+A 4-stem song player for the SP-1. Phase 7: the set list and scenes. The set record (made in
+the studio's performance panel or with `tools/sprl_song.py set`) holds the set list, scenes,
+lanes and settings; without one, the eMMC song catalog is the set list, in catalog order. The
+first song loads. Four slots stream IMA-ADPCM stems over the SDK's SPIM3 read path, mixed by the
 faders, with cuts, a beat-synced master loop and per-slot reverse / half speed. Any song in
 the list can be cued and brought in stem by stem on the bar, tempo-matched to one master
 beat clock. Each slot plays its stem's effect chain and has a flavor macro (Function + its
@@ -16,7 +17,7 @@ sp-1ll, only while stopped).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.8.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.9.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -279,9 +280,8 @@ stem sounds read it ahead of the play point; without one they shift by the chord
 The studio's sp-1ll page writes the chord field and its params, the note track (a pitch
 tracker on the pitched stems), each stem's chain (an editor, presets kept in the browser with
 json export / import) and, with a project tempo set there, songs pre-stretched to it (pitch
-kept: they play at 1.0 and in their stored key). Not yet: the rest of the set record (chord
-source, rocker default, the project tempo as the device's master, scenes) and its editor, the
-slice and sample sounds.
+kept: they play at 1.0 and in their stored key), and the set record (performance panel).
+Not yet: the slice and sample sounds.
 
 **Modulation lanes.** Four lanes, all running, each a source bound to one parameter:
 - sources: a drawn shape (4 points, morph step .. smooth), a follower (a slot's or the
@@ -290,14 +290,33 @@ slice and sample sounds.
   above -40 dBFS, 50 ms hold-off; threshold and floor are set-record bytes);
 - rate 4 bars .. 1/32 (+ triplet), bar-locked to the master clock; depth -1..1 in 1/8;
 - bindings: a slot's or all slots' volume, DJ filter, spring send or blend, a flavor macro,
-  or one knob of a node on a slot (filter mode excepted). Every move is ramped (no steps).
+  or one knob of a node on a slot (filter mode excepted), one knob of an effect on the master
+  (all slots + node: the effect type), the chord sound's level or tone. Every move is ramped
+  (no steps).
 - cost (cycles a frame, admitted like a latch): 2 a lane, +3 for all slots, +3 a followed
   source; a blend lane on a slot without a split + the blend (50). 4 all-slots lanes following 4 slots = 32.
   Followers read the voices' decoded frames (every 4th, before gain and inserts).
 
-They come from the set record: the first catalog entry with the set flag, block 0 (format in
-`engine/engine.h`; `tools/sprl_song.py`'s `set_record()` / `sim_put_set()` make one). Without
-one, the 4 lanes are drawn shapes, unbound: drawable, silent.
+They come from the set record: the catalog entry with the set flag, block 0 (format in
+`docs/CONTRACTS.md` §12.4; the studio's performance panel uploads one, `tools/sprl_song.py`'s
+`set` / `sim-put-set` make one). Without one, the 4 lanes are drawn shapes, unbound:
+drawable, silent.
+
+**Set list and scenes.** The set record's list: songs (each with an optional role swap: slot
+n takes the stem of another role), scenes and separators (cueing steps over them). A song
+whose header no longer matches its uid is skipped; a list with no playable song falls back to
+the catalog. Its settings: snap, grid and late window, rocker hold, chord source, pickup hint,
+granular capture, and the project tempo (the master tempo: a tap overrides it, the lead
+follows it). A cued scene is taken with take all: it is admitted whole (the read rate and
+the CPU cap of its end state plus its dearest crossfade; refused: a nack, nothing changes),
+then its slots roll to their songs and stems one a bar from the next bar (stopped: at once),
+each with its reverse / half speed, its chain override and its macro position (ramped over a
+beat); a slot marked keep stays as it is, an empty one is cut. At its first bar: the master
+loop, the BPM (none under a project tempo), the lead, the lane overrides. A scene never
+moves a volume; a swap or fader mix-in on a cued scene brings in that slot's song and stem
+only. One scene is in
+RAM at a time (read from the card when cued). A new set drops the device draws made on the
+old one.
 
 **Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again
 within 300 ms and held. The LEDs sweep up; the faders draw the selected lane's 4 points

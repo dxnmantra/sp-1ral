@@ -285,6 +285,49 @@ class Sp1llTest(unittest.TestCase):
         self.assertTrue(all(first[n] for n in names), first)
         self.assertEqual(again, first)
         self.assertNotEqual(first["track_1"], first["track_2"])
+        s.stop()
+        # a new set goes up: the old draws are not loaded, and the store drops them
+        sprl_song.sim_put_set(d, sprl_song.set_record(threshold=13))
+        s = Sim(SP1LL, d, []).start([key(1000, "track_1", True), key(1000, "track_4", True),
+                                     key(2600, "track_1", False), key(2600, "track_4", False)])
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        s.stop()
+        w = sprl_tune.SimWindow(d)
+        rec = sprl_tune.record(w.rd())
+        w.close()
+        self.assertEqual(rec[8:12], b"SLD1")
+        self.assertEqual(rec[12:16], sprl_song.set_record(threshold=13)[508:512])  # its crc
+        self.assertEqual(rec[8 + 8 + 6], 0)  # nothing drawn
+
+    def test_draw_while_playing(self):
+        """A lane drawn while playing: the audio runs on sample-exact through the draw and after
+        it (no underrun: the store is not written while playing); the draw is saved once
+        stopped and is in the app store after the exit."""
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False),
+                   key(1500, "fn", True), key(1600, "fn", False), key(1700, "fn", True)]
+        script += [{"at": 1900 + 50 * n, "fader": n, "v": v}
+                   for n, v in ((1, 0.2), (2, 0.9), (3, 0.6), (4, 0.3))]
+        script += [key(2400, "fn", False)]
+        script += [{"at": 2600 + 10 * n, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += self.stop_and_exit(5000)
+        s, d = self.sim(script)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        s.stop()
+        a = wav(d)
+        k = next(i for i, x in enumerate(a) if x) // 2
+        s0 = k - k % BLOCK
+        # the faders mean the lane points in the draw: the volumes hold at 1.0 throughout
+        bad = [f for f in range(s0 + BLOCK, 4800 * 48) if list(a[2 * f:2 * f + 2]) !=
+               mix(self.dec, f - s0)]
+        self.assertEqual(bad[:3], [])
+        w = sprl_tune.SimWindow(d)
+        rec = sprl_tune.record(w.rd())
+        w.close()
+        self.assertEqual(rec[8:12], b"SLD1")
+        self.assertEqual(rec[8 + 8 + 6], 1)  # lane 1 drawn
+        p = list(rec[16:20])  # the 4 points, as drawn: 0.2, 0.9, 0.6, 0.3
+        self.assertTrue(p[1] > p[2] > p[3] > p[0] > 0, p)
 
     def test_restart_pair(self):
         """vol+ & vol- held 2 s (while playing) restarts: exit, handoff cleared."""
@@ -542,6 +585,56 @@ class Sp1llSetTest(unittest.TestCase):
             self.assertTrue(bar <= f < bar + 48, (i, slot, f - bar))  # starts on the bar
             src = src[:slot] + [(B, b1)] + src[slot + 1:]
         self.assertIsNone(first_bad(b1 + 3 * 96000 + 24000 + BLOCK, s0 + 11 * 48000, src))
+
+    def test_scene_recall(self):
+        """A set record with 16 scenes and 8 shapes (sim_put_set): the set list is song 0, a
+        separator, the scenes. Function + vol+ cues scene 1 (the separator stepped over); fwd +
+        Play takes it: the slots roll to it one a bar from the next bar (the frames before it
+        are the old mix exactly), to song 1, stems as the scene says (slot n: stem 3 - n); after
+        the last 1-beat crossfade the output is that sample-exact (no volume moved)."""
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        es = [sprl_song.sim_put(d, x) for x in self.songs]
+        ref = lambda e: dict(uid=e["uid"], start=e["start"], len=e["len"])  # noqa: E731
+        scenes = []
+        for k in range(16):
+            e = es[1] if k == 0 else es[k % 3]
+            slots = [dict(ref(e), stem=3 - n if k == 0 else (k + n) % 4) for n in range(4)]
+            lanes = [None] * 4
+            lanes[k % 4] = sprl_song.lane_record("shape", rate=k % 8, depth=0, points=(k, 1, 2, 3))
+            scenes.append(sprl_song.scene_record(slots, lanes=lanes))
+        shapes = [sprl_song.shape_record((i, 2 * i, 3 * i, 4 * i), 32 * i, i) for i in range(8)]
+        items = [sprl_song.set_item("song", **ref(es[0])), sprl_song.set_item("none")]
+        items += [sprl_song.set_item("scene", scene=k) for k in range(16)]
+        sprl_song.sim_put_set(d, sprl_song.set_record(shapes=shapes, items=items, scenes=scenes))
+        # 4 sources at once = 8 voices for the crossfade beat: a card rate that holds them
+        # (the sim's reads take no time, so no rate is measured over the seed)
+        sprl_tune.sim_put(d, {"read_seed": 2000})
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False),
+                   key(1400, "fn", True), key(1500, "vol_up", True), key(1600, "vol_up", False),
+                   key(1700, "fn", False),
+                   key(2000, "fwd", True), key(2100, "play", True), key(2150, "play", False),
+                   key(2400, "fwd", False)]
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + Sp1llTest.stop_and_exit(self, 11000))
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        k = next(i for i, x in enumerate(a) if x) // 2
+        s0 = k - k % BLOCK
+        A, B = self.decs[0], self.decs[1]
+        b1 = s0 + 96000  # the press is in bar 1: the scene lands on bar 2
+        old = [(A, s0)] * 4
+        new = [([B[3 - n] if m == n else B[m] for m in range(4)], b1) for n in range(4)]
+
+        def first_bad(lo, hi, srcs):
+            return next((f for f in range(lo, hi) if list(a[2 * f:2 * f + 2]) !=
+                         mix(srcs, f)), None)
+        self.assertIsNone(first_bad(s0 + BLOCK, b1, old))
+        f = first_bad(b1, b1 + 2000, old)
+        self.assertTrue(f is not None and f < b1 + 48, f)
+        end = b1 + 3 * 96000  # one slot a bar: the last joins on bar 5
+        self.assertIsNone(first_bad(end + 24000 + BLOCK, end + 96000, new))
 
     def test_loop_grid(self):
         """Play held 1.3 s at uneven times: each loop starts on a 1/16 point (6000 frames

@@ -3054,7 +3054,7 @@ static int64_t note_seg(const struct eng_song *g, int64_t s)
 	int64_t l16 = (int64_t)(((uint64_t)720000u * 65536u << 16) / g->bpm); /* 1/16, Q16 */
 	int64_t db = (int64_t)g->downbeat << 16;
 
-	return floordiv(((s << 16) - db), l16) + (db + l16 - 1) / l16;
+	return floordiv((s * 65536 - db), l16) + (db + l16 - 1) / l16;
 }
 
 /* The source voice's track: its timeline, stem and window block of song frame s. */

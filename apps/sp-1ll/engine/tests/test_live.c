@@ -242,8 +242,27 @@ static void test_exact(void)
 	CHECK(lv.e == 0.0f && lv.under == 0 && lv.resyncs == 0);
 }
 
+/* Packets before a take (no live voice) are dropped as idle, not counted as overflow: U1's usb
+ * line showed over climbing 48 frames a packet while nothing was taken.
+ */
+static void test_idle(void)
+{
+	static int16_t pcm[2 * 48];
+
+	memset(&lv, 0, sizeof(lv));
+	for (int i = 0; i < 10; i++) {
+		live_put(&lv.in, pcm, 48, 0);
+	}
+	CHECK(atomic_load(&lv.in.idle) == 480 && atomic_load(&lv.in.over) == 0);
+	live_start(&lv, cache, NRING + LIVE_JB_BLKS, dec, (float)HZ);
+	live_put(&lv.in, pcm, 48, 0);
+	CHECK(atomic_load(&lv.in.idle) == 480 && atomic_load(&lv.in.over) == 0 &&
+	      atomic_load(&lv.in.wr) == 48);
+}
+
 int main(void)
 {
+	test_idle();
 	test_exact();
 
 	const double ppms[] = {100.0, -100.0, 250.0, -250.0};

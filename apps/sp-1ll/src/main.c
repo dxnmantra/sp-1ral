@@ -20,6 +20,7 @@
 #include <zephyr/input/input.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
+#include <sprl/handoff.h>
 #include <sprl/emmc.h>
 #include <sprl/song.h>
 #include <sprl/sprl.h>
@@ -290,9 +291,12 @@ void sp1ll_usb_gain(uint32_t q16)
 	atomic_store(&eng.lv.l.in.gain, q16);
 }
 
+/* Packets are received (ISO OUT queued, SOF on) only once the live entry is cued or taken:
+ * an open stream that is not cued costs nothing (the host's packets go unanswered).
+ */
 static bool usb_poll(void)
 {
-	return sp1ll_usb_poll(eng.lv.armed);
+	return sp1ll_usb_poll(eng.lv.armed && (eng.lv.cued || eng.lv.vn >= 0));
 }
 
 static uint32_t live_now(void)
@@ -1271,6 +1275,7 @@ enum { WHY_START, WHY_STALL, WHY_WRITE };
 #define SIG_CHORD BIT(16)
 #define SIG_BRAKE BIT(17)
 #define SIG_ECHO  BIT(18)
+#define SIG_LIVE  BIT(19)
 BUILD_ASSERT(ENG_FX_N <= 16, "the report's effect bits");
 
 static struct {
@@ -1283,11 +1288,11 @@ static atomic_t rep_mark;           /* a second's numbers are in rep_s */
 static K_SEM_DEFINE(rep_go, 0, 1);
 static struct {
 	uint32_t mean, peak, model, over, fades, under, werr, restarts, nacks, reads, rerr, rate;
-	uint32_t fx;
+	uint32_t fx, sw;
 	uint8_t voices, mac[4], down, lost;
 } rep_s;
 static struct {
-	uint32_t sum, peak, over, t0;
+	uint32_t sum, peak, over, t0, sw;
 	uint16_t n;
 	uint8_t lost;
 } rep_acc;
@@ -1321,6 +1326,7 @@ static uint32_t rep_sig(void)
 	m |= eng.ch.on && !ch_silent(&eng.ch.dsp) ? SIG_CHORD : 0;
 	m |= eng.tape ? SIG_BRAKE : 0;
 	m |= eng.echo.st ? SIG_ECHO : 0;
+	m |= eng.lv.vn >= 0 ? SIG_LIVE : 0;
 	return m;
 }
 
@@ -1361,11 +1367,12 @@ static void rep_probe(uint32_t cyc)
 }
 
 /* Once a block: the second's sums; each second, the report's numbers for the printer. */
-static void rep_block(uint32_t cyc)
+static void rep_block(uint32_t cyc, uint32_t sw)
 {
 	uint32_t now = k_uptime_get_32();
 
 	rep_acc.sum += cyc;
+	rep_acc.sw += sw;
 	rep_acc.peak = MAX(rep_acc.peak, cyc);
 	rep_acc.over += cyc > 64000000u / ENG_RATE * ENG_BLOCK;
 	rep_acc.n++;
@@ -1377,6 +1384,7 @@ static void rep_block(uint32_t cyc)
 
 	rep_s.mean = rep_acc.sum / rep_acc.n / ENG_BLOCK;
 	rep_s.peak = rep_acc.peak / ENG_BLOCK;
+	rep_s.sw = rep_acc.sw / rep_acc.n / ENG_BLOCK;
 	rep_s.over = rep_acc.over;
 	rep_s.model = (uint32_t)(eng_fx_cycles(&eng) + budget - eng_fx_budget(&eng));
 	rep_s.fades = eng.cpu_fades;
@@ -1397,7 +1405,7 @@ static void rep_block(uint32_t cyc)
 	}
 	rep_s.down = stream_down;
 	rep_s.lost = rep_acc.lost;
-	rep_acc.sum = rep_acc.peak = rep_acc.over = rep_acc.n = 0;
+	rep_acc.sum = rep_acc.peak = rep_acc.over = rep_acc.sw = rep_acc.n = 0;
 	rep_acc.t0 = now;
 	atomic_set(&rep_mark, 1);
 	k_sem_give(&rep_go);
@@ -1449,7 +1457,7 @@ static void rep_names(uint32_t m, uint8_t sub)
 						 "stream"};
 	const char *sep = "";
 
-	for (int b = 0; b < 19; b++) {
+	for (int b = 0; b < 20; b++) {
 		if (!(m >> b & 1u)) {
 			continue;
 		}
@@ -1458,11 +1466,17 @@ static void rep_names(uint32_t m, uint8_t sub)
 		} else if (BIT(b) == SIG_CHORD) {
 			con_add("%schord-%s", sep, sub < CH_TYPES ? ch[sub] : "?");
 		} else {
-			con_add("%s%s", sep, BIT(b) == SIG_BRAKE ? "brake" : "echo");
+			con_add("%s%s", sep, BIT(b) == SIG_BRAKE ? "brake" : BIT(b) == SIG_ECHO ? "echo" : "live");
 		}
 		sep = "+";
 	}
 }
+
+/* The reset before this boot as the launcher saw it (the RAM handoff, best effort): DOG = the
+ * watchdog, SREQ = a soft reset (an exit, or the fatal handler's: the launcher's safe menu).
+ */
+static struct sprl_handoff boot_h;
+static bool boot_h_ok;
 
 static void rep_main(void *a, void *b, void *c)
 {
@@ -1471,7 +1485,8 @@ static void rep_main(void *a, void *b, void *c)
 	ARG_UNUSED(a);
 	ARG_UNUSED(b);
 	ARG_UNUSED(c);
-	for (;;) {
+	boot_h_ok = sprl_handoff_read(&boot_h);
+	for (bool told = false;;) {
 		(void)k_sem_take(&rep_go, K_FOREVER);
 		for (atomic_val_t t = atomic_get(&rep_tail); t != atomic_get(&rep_head); t++) {
 			const uint8_t type = rep_ev[t % REP_EVS].type, sub = rep_ev[t % REP_EVS].sub;
@@ -1493,25 +1508,39 @@ static void rep_main(void *a, void *b, void *c)
 		if (atomic_cas(&rep_mark, 1, 0)) {
 			con_add("cpu mean=%u peak=%u model=%u budget=%u over=%u fades=%u underruns=%u "
 			       "werr=%u restarts=%u nacks=%u reads=%u rerr=%u rate=%u voices=%u fx=%05x "
-			       "macros=%u,%u,%u,%u down=%u lost=%u",
+			       "macros=%u,%u,%u,%u down=%u lost=%u sw=%u",
 			       rep_s.mean, rep_s.peak, rep_s.model,
 			       ENG_CPU_FRAME * eng.cfg.budget_pct / 100, rep_s.over, rep_s.fades,
 			       rep_s.under, rep_s.werr, rep_s.restarts, rep_s.nacks, rep_s.reads,
 			       rep_s.rerr, rep_s.rate, rep_s.voices, rep_s.fx, rep_s.mac[0],
-			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost);
+			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost, rep_s.sw);
 			con_end();
+			if (!told) { /* once, after the first report */
+				told = true;
+				con_add("boot handoff=%u reason=0x%08x count=%u", boot_h_ok,
+					boot_h_ok ? boot_h.boot_reason : 0u, boot_h_ok ? boot_h.boot_count : 0u);
+				con_end();
+			}
 #ifdef CONFIG_SP1LL_USB_AUDIO
 			/* while a host's audio stream is open: its own line (the cpu line unchanged) */
 			const struct eng_live *L = &eng.lv;
 
 			if (L->want || L->vn >= 0) {
-				con_add("usb armed=%u slot=%d st=%u fill=%d ppm=%d under=%u stops=%u "
-					"resyncs=%u over=%u refused=%u pkts=%u bad=%u midi=%u vol=%d mute=%u",
+				/* why it is (not) heard: refused (no CPU), open (not cued: nothing
+				 * received), cued (received, dropped as idle), wait / run (taken)
+				 */
+				static const char *const st[] = {"taken", "wait", "run"};
+
+				con_add("usb %s armed=%u slot=%d st=%u fill=%d ppm=%d under=%u stops=%u "
+					"resyncs=%u over=%u refused=%u pkts=%u bad=%u midi=%u vol=%d mute=%u "
+					"idle=%u",
+					!L->armed ? "refused" : L->vn >= 0 ? st[MIN(L->l.st, 2u)]
+					: L->cued ? "cued" : "open",
 					L->armed, L->vn >= 0 ? L->slot + 1 : 0, L->l.st,
 					(int)(L->l.E - L->l.P), (int)(L->l.e * 1e6f), L->l.under, L->l.stops,
 					L->l.resyncs, (unsigned)atomic_load(&L->l.in.over), L->refused,
 					sp1ll_usb.pkts, sp1ll_usb.bad, sp1ll_usb.midi, sp1ll_usb.vol / 256,
-					sp1ll_usb.mute);
+					sp1ll_usb.mute, (unsigned)atomic_load(&L->l.in.idle));
 				con_end();
 			}
 #endif
@@ -1533,11 +1562,25 @@ static void render(int16_t *out)
 		eng_set_list(&eng, items, nitems, eng.cue_idx);
 	}
 	eng.lv.now = live_now();
+#ifdef CONFIG_THREAD_RUNTIME_STATS
+	/* the render thread's own cycles (ISRs included); the rest of the wall time went to the
+	 * threads above it (the USB stack's cooperative threads)
+	 */
+	k_thread_runtime_stats_t s0, s1;
+
+	(void)k_thread_runtime_stats_get(k_current_get(), &s0);
+#endif
 	eng_render(&eng, out);
 #ifndef CONFIG_ARCH_POSIX
-	uint32_t cyc = DWT->CYCCNT - t0;
+	uint32_t cyc = DWT->CYCCNT - t0, sw = 0;
+#ifdef CONFIG_THREAD_RUNTIME_STATS
+	(void)k_thread_runtime_stats_get(k_current_get(), &s1);
+	uint32_t own = (uint32_t)(s1.execution_cycles - s0.execution_cycles);
 
-	rep_block(cyc);
+	sw = own < cyc ? cyc - own : 0;
+#endif
+
+	rep_block(cyc, sw);
 	sp1ll_diag.peak_cycles = MAX(sp1ll_diag.peak_cycles, cyc);
 	sp1ll_diag.over_budget += cyc > 64000000u / ENG_RATE * ENG_BLOCK;
 	/* the CPU guard: a block over 90 % fades the newest effect (one per 20 ms fade) */

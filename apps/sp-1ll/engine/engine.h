@@ -40,8 +40,10 @@
  * granular (or recaptures it once frozen, at the drop; moving the instance there if needed),
  * + fwd releases it at the drop; slot n's window writer pauses while the slot is cut.
  * ENG_EV_CPU (the app's block timer over 90 %) fades the newest effect out; the macro that
- * engaged it leaves it alone until it is back at the bottom. The brake is admitted like a latch
- * (every voice resamples), echo out too (ENG_ECHO_CY): over the budget they are refused with a nack.
+ * engaged it leaves it alone until it is back at the bottom; with no effect or chord to fade it
+ * lands the brake at once, else stops echo out, else releases the live slot. The brake is
+ * admitted like a latch (every voice resamples), echo out too (ENG_ECHO_CY): over the budget they
+ * are refused with a nack.
  *
  * Chords (chord.h has the theory and the sounds): Function + Track n strikes degree n of the
  * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms), snapped, and arms
@@ -563,7 +565,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 /* echo out's cycles per frame: the line's loop on the M4 listing (a pair of frames: ~40
  * instructions, 4 loads, 1 store) + the dry ramp. Re-baseline from the cost line ("echo").
  */
-#define ENG_ECHO_CY   30
+#define ENG_ECHO_CY   67
 #define ENG_JAM_CK    512  /* blocks between checkpoints (~1 s) */
 #define ENG_JST_MAGIC "SP1LJST1"
 /* The playback version a jam is keyed to (its header and index entry): + 1 with every change
@@ -571,7 +573,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  2u
+#define ENG_PLAY_VER  3u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END };
 /* jam.mode: who owns what. The app's eMMC thread drains the ring in REC / RECEND (then commits
@@ -620,13 +622,13 @@ struct eng_jam {
 };
 
 /* Live input (USB audio in, one stereo pair; live.h). The app's USB class posts ENG_EV_USB
- * when the host opens or closes the stream: the stream is admitted (armed) when its CPU
- * (ENG_CY_USB, the stock USB driver's thread wake-ups) fits the budget, else refused with a
- * nack and tried again each second; the app receives packets only while armed (otherwise the
- * driver never wakes for them). Armed, Function + vol- on the first item cues the live entry
- * ("usb 1-2", before song 1); a mix-in Track n tap then takes it into slot n: a free voice
- * (1-6) lends its cache (ring + jitter buffer) and costs RESAMPLE + ENG_CY_LIVE, the slot's
- * stored voice fades out (5 ms). Taken again into another slot it moves (a 2 ms dip). Any
+ * when the host opens or closes the stream: the stream is armed when the mix fits the budget,
+ * else refused with a nack and tried again each second. Armed, Function + vol- on the first item
+ * cues the live entry ("usb 1-2", before song 1): admitted when the stream's CPU (ENG_CY_USB,
+ * the stock USB driver's thread wake-ups) fits, else a nack; the app receives packets only while
+ * cued or taken (otherwise the driver never wakes for them). A mix-in Track n tap then takes it
+ * into slot n: a free voice (1-6) lends its cache (ring + jitter buffer) and costs RESAMPLE +
+ * ENG_CY_LIVE (the slot's stored voice not counted), the slot's stored voice fades out (5 ms). Taken again into another slot it moves (a 2 ms dip). Any
  * switch into the slot (a mix-in, a roll, a scene) releases it (2 ms fade). A live slot sounds
  * whether the transport runs or not: fader, cut, chain and sends as a stored slot. Host stop:
  * the slot fades and waits. Jams do not capture it yet (a replay start releases it).

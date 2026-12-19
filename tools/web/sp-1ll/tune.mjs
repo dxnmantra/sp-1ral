@@ -24,7 +24,7 @@ export const FIELDS = [
   ["sag_a", 3604, 2000, 4095, "raw counts: ladder divider A"], ["sag_r_fwd", 1216, 0, 3500, "raw counts: fwd load r"],
   ["sag_r_rwd", 403, 0, 3500, "raw counts: rwd load r"],
   ["budget_pct", 85, 50, 95, "% of the CPU"], ["cy_overhead", 339, 0, 1333, "cycles/frame"],
-  ["cy_voice", 58, 0, 1333, "cycles/frame: a voice at 1.0x"], ["cy_resample", 143, 0, 1333, "cycles/frame: a resampling voice"],
+  ["cy_voice", 78, 0, 1333, "cycles/frame: a voice at 1.0x"], ["cy_resample", 208, 0, 1333, "cycles/frame: a resampling voice"],
   ["cy_xfade", 135, 0, 1333, "cycles/frame: a crossfading voice at 1.0x"], ["cy_cut", 10, 0, 1333, "cycles/frame: a voice cut to silence"],
   ["cy_filter", 55, 0, 1333, "cycles/frame"], ["cy_scoop", 55, 0, 1333, "cycles/frame"], ["cy_mids", 60, 0, 1333, "cycles/frame"],
   ["cy_color", 135, 0, 1333, "cycles/frame"], ["cy_spring", 195, 0, 1333, "cycles/frame"], ["cy_wah", 90, 0, 1333, "cycles/frame"],
@@ -39,7 +39,7 @@ export const FIELDS = [
   ["cy_grain", 240, 0, 1333, "cycles/frame: granular, 4 grains"], ["cy_warp", 10, 0, 1333, "cycles/frame: granular warp off hann"], ["cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source"],
   ["grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)"],
   ["cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones"], ["cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings"],
-  ["cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"], ["cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"],
+  ["cy_harm", 300, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"], ["cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"],
   ["rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request"], ["rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block"],
   ["mac_pickup", 20, 2, 200, "of 1023: a Function macro waits for this move"],
 ];

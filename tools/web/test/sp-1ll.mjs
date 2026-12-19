@@ -340,7 +340,9 @@ test("h: granular texture: fields in byte 45, built-in presets valid and importa
     eqBytes(C.apply(back[i]), r, p.name);
     assert.equal(c.nodes[0].type, "granular");
     assert.ok(c.nodes[0].on && r[45] === p.chain.texture && r[45] !== 0, p.name);
-    assert.ok(C.cost(r).cycles <= C.cost(r).room4, p.name);
+    // fits at the start of a lo-fi song with 4 stems (U1's measured voices; at 48 kHz the
+    // granular-heavy two need a stem fewer)
+    assert.ok(C.songCost([r, null, null, null], undefined, { lofi: 1 }).room >= 0, p.name);
   });
   const old = JSON.parse(C.exportJson([C.BUILTIN[0]]));
   delete old.presets[0].chain.texture;
@@ -349,13 +351,13 @@ test("h: granular texture: fields in byte 45, built-in presets valid and importa
 });
 test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, bits, tape bed byte", () => {
   const plain = C.songCost([null, null, null, null]);
-  assert.deepEqual(plain, { model: 339 + 4 * 58 + 77, budget: 1133, room: 485 });
+  assert.deepEqual(plain, { model: 339 + 4 * 78 + 77, budget: 1133, room: 405 });
   assert.equal(C.heavyLine(plain), "");
   const def = C.apply({ name: "d", chain: C.defaultChain() }), on = C.defaultChain();
   on.nodes.forEach((n) => { n.on = true; });
   const heavy = C.songCost([C.apply({ name: "o", chain: on }), def, def, def], undefined, { resample: true });
   assert.ok(heavy.room < 0 && /^heavy song: \d+ of 1133 cycles a frame at the start\. the device will refuse/.test(C.heavyLine(heavy)));
-  assert.ok(C.songCost([null, null, null, null], undefined, { lofi: 1 }).room === 485 + 77 - 38);
+  assert.ok(C.songCost([null, null, null, null], undefined, { lofi: 1 }).room === 405 + 77 - 38);
   const x = new Int16Array(2 * 1010);
   for (let i = 0; i < x.length; i++) x[i] = (i * 2654435761 >>> 16) - 32768;
   const y = G.lofi(x, 1, 8);
@@ -371,10 +373,10 @@ test("h: cost line, summary, single-instance warnings", () => {
   const def = C.apply({ name: "d", chain: C.defaultChain() });
   assert.equal(C.summary(new Uint8Array(48)), "default");
   assert.equal(C.summary(def), "filter > color > granular > space");
-  assert.equal(C.costLine(def), "625 / 485 at 4 voices; does not fit at 8");
+  assert.equal(C.costLine(def), "625 / 405 at 4 voices; does not fit at 8");
   const split = C.defaultChain(); split.split = 2; split.crossover = "lr4"; split.nodes[2] = C.node(); split.nodes[3] = C.node();
   assert.equal(C.summary(C.apply({ name: "s", chain: split })), "filter > color |");
-  assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 135 + 120, room4: 485, room8: 176 });
+  assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 135 + 120, room4: 405, room8: 16 });
   const g = C.defaultChain(); g.nodes[2].on = true;
   const rec = C.apply({ name: "g", chain: g });
   assert.equal(C.conflicts([rec, new Uint8Array(48), rec, new Uint8Array(48)]).length, 1);

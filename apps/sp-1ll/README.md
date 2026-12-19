@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.16.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.16.1 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -234,7 +234,7 @@ repeat) leaves it alone until the macro has been back to its bottom.
 are dropped when none reads). Once a second:
 
 ```
-cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 restarts=0 nacks=1 reads=812 rerr=0 rate=1510 voices=4 fx=00401 macros=0,0,0,71 down=0 lost=0
+cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 restarts=0 nacks=1 reads=812 rerr=0 rate=1510 voices=4 fx=00401 macros=0,0,0,71 down=0 lost=0 sw=12
 ```
 
 - `mean`, `peak`: the render's cycles a frame over the last second (the DWT cycle counter
@@ -248,8 +248,11 @@ cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 r
 - `reads`, `rerr`: eMMC reads and read errors so far; `rate`: the card's measured blocks/s.
 - `voices`: voices playing; `fx`: hex mask of what runs: bits 0-13 the effect instances (f1,
   f2, f3, f4, fm, color, color2, spring, wah, duck, brep, shift, shift2, grain), bit 16 a
-  sounding chord, 17 brake, 18 echo out; `macros`: the four flavor macros, %.
+  sounding chord, 17 brake, 18 echo out, 19 the live slot; `macros`: the four flavor macros, %.
 - `down`: 1 while the stream is down; `lost`: event lines dropped (more than 8 waiting).
+- `sw`: of `mean`, the cycles a frame the render thread was switched out for the threads above
+  it (the USB stack's cooperative threads); interrupts stay in `mean`. `mean - sw` is the
+  engine's own (with interrupts).
 
 Events, one line each:
 
@@ -258,17 +261,27 @@ Events, one line each:
 - `audio up after <ms> ms, <n> tries`: it is back.
 - `cost <things> <cycles>`: the first time something engages (an effect, several engaged in
   the same block joined with `+`, `chord-pad` / `chord-pluck` / `chord-harm` / `chord-arp`,
-  `brake`, `echo`): the mean cycles a frame of 128 ms after its fade in, less the mean of the
+  `brake`, `echo`, `live`): the mean cycles a frame of 128 ms after its fade in, less the mean of the
   64 ms before it, measured only while nothing else changes (else the next engage tries
   again). Once per thing per boot. These are the numbers for the tuning record's `cy_*`.
+- `boot handoff=<0|1> reason=<hex> count=<n>`: once, after the first report: the reset before
+  this boot as the launcher saw it (RESETREAS: 0x2 = the watchdog, 0x4 = a soft reset: an exit,
+  or the fatal handler's), from the RAM handoff (best effort: 0 when the bootloader cleared it).
+
+While a host's audio stream is open, a second line: `usb <state> armed=... over=<n> ...
+idle=<n>`. The state says why the stream is (not) heard: `refused` (no CPU: tried again each
+second), `open` (not cued: nothing is received), `cued` (received and dropped, counted in
+`idle`), `wait` / `run` (taken: filling the jitter buffer / playing), `taken` (being released).
+`over` counts frames dropped because the jitter buffer was full (the audio side fell behind).
 
 **Lo-fi songs.** The studio can store a song at 24 or 12 kHz (each stored frame is held 2 or
 4 frames on the device), at 12 or 8 bits, and give it a tape bed: brown noise under the
 "other" stem at that stem's gain (fader, cut, crossfade). A lo-fi song reads 2 or 4 times
 fewer blocks and decodes 2 or 4 times fewer frames (host model, 4 stems: decode 131 -> 65 /
 32 cycles a frame; reads ~77 -> ~38 / ~19); its voices are costed as 1.0x voices. The tape
-bed is ~12 cycles a frame on one voice and is not in the model. The device numbers are
-unmeasured: compare `mean` with the same song at 48 kHz. Firmware before 0.14.0 refuses a
+bed is ~12 cycles a frame on one voice and is not in the model. On U1 (0.16.0, 24 kHz) a lo-fi
+voice measured 77 a frame playing and 207 resampling (the brake): the cost table's `cy_voice`
+and `cy_resample` since 0.16.1. Firmware before 0.14.0 refuses a
 lo-fi song (its rate check) rather than play it wrong.
 
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
@@ -435,11 +448,12 @@ slot moves it; a song taken into its slot releases it.
 The host's volume keys set the input's gain (1 dB steps, mute). A clock loop follows the host's
 48 kHz (a jitter buffer of 4 ms, the stream's own decoder in the slot's voice cache), so
 latency is about 10 ms; when the host stops sending the slot fades out and waits, and comes
-back on the next packet. The stream costs CPU (about 240 cycles a frame on the USB stack, plus
-the slot's voice): the engine admits it like a voice, and with no room the host's packets are
-not taken (nothing heard, nothing stutters) and it is tried again each second. While a stream
-is open the console prints a `usb ...` line a second beside the `cpu` line (armed, slot, fill,
-clock ppm, underruns, stops, resyncs, packets). Jams do not record the live input (a replay
+back on the next packet. The host's packets are received only once `live` is cued or taken (an
+open stream that is not cued costs nothing). Receiving costs about 240 cycles a frame on the USB
+stack, checked at the cue (no room: a nack); the live voice costs a resampling voice plus 75,
+checked at the take, the slot's own stem not counted. With a lo-fi song and the measured costs a
+take next to 3 other playing stems does not fit: cut one first (a Track tap). While a stream is
+open the console prints a `usb ...` line a second beside the `cpu` line (CPU report). Jams do not record the live input (a replay
 releases it); MIDI in is received but not yet used.
 
 **Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again

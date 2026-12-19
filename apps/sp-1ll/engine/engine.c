@@ -1755,7 +1755,13 @@ static void cue_step(struct eng *e, int d)
 		i += d; /* separators, jams (not played yet), songs that are gone */
 	}
 	if ((!e->nitems || i < 0) && d < 0 && e->lv.armed) {
-		e->lv.cued = true; /* "usb 1-2" */
+		e->lv.cued = true; /* "usb 1-2": the app receives the stream from here (ENG_CY_USB) */
+		if (!cpu_ok(e)) {
+			e->lv.cued = false;
+			e->refusals++;
+			nack(e);
+			return;
+		}
 		e->show_cue = e->blk + CUE_SHOW;
 		return;
 	}
@@ -4315,14 +4321,19 @@ enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
 #define FILT_DEF  {128, 0, 0, 128, 0, 133, 0, 0, 255} /* lp / hp, off, Q 0.707, LFO 1 bar */
 #define COLOR_DEF {0, 0, 0, 255, 0, 0, 0, 0, 255}     /* drive 1, no wow, no crush, tone open */
 
+/* U1, 0.16.0, a lo-fi (24 kHz) song, host attached, no audio stream: the render a frame stopped
+ * 446-450, 4 stems playing 757 (VOICE 77 each), the brake on them +519 (RESAMPLE = VOICE + 130),
+ * chord harm +276 / +315, echo out +67 (ENG_ECHO_CY). OVERHEAD stays: the stopped render's rise
+ * from 407 (0.14.0) may be the USB stack's time inside the window (the report's sw= splits it).
+ */
 const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_FILTER] = 55, [ENG_CY_SCOOP] = 55, [ENG_CY_MIDS] = 60, [ENG_CY_COLOR] = 135,
 	[ENG_CY_SPRING] = 195, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 390,
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
-	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 58, [ENG_CY_RESAMPLE] = 143,
+	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 78, [ENG_CY_RESAMPLE] = 208,
 	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
 	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
-	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 140, [ENG_CY_SARP] = 78, [ENG_CY_LANE] = 2,
+	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 300, [ENG_CY_SARP] = 78, [ENG_CY_LANE] = 2,
 	[ENG_CY_LBIND] = 1, [ENG_CY_FOLLOW] = 3, [ENG_CY_GSPR] = 20,
 	/* live input: the stock udc_nrf's ISO OUT path (~4 thread wake-ups a 1 ms packet, ~18 % of
 	 * the CPU measured by Ryan Gilmore for ISO IN; OUT unmeasured), and a live voice's encode
@@ -4477,7 +4488,8 @@ static int voice_cost(const struct eng *e, int n)
 int eng_fx_budget(const struct eng *e)
 {
 	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD] - read_cost(e) -
-		(e->jam.ar ? ENG_MREC_CY : 0) - (e->lv.armed ? e->cfg.cost[ENG_CY_USB] : 0) -
+		(e->jam.ar ? ENG_MREC_CY : 0) -
+		(e->lv.armed && (e->lv.cued || e->lv.vn >= 0) ? e->cfg.cost[ENG_CY_USB] : 0) -
 		(e->lv.vn >= 0 ? e->cfg.cost[ENG_CY_RESAMPLE] + e->cfg.cost[ENG_CY_LIVE] : 0);
 
 	for (int n = 0; n < ENG_VOICES; n++) {
@@ -4550,7 +4562,8 @@ bool eng_live_take(struct eng *e, int n)
 			vn = e->voice[i].tl < 0 ? i : -1;
 		}
 		L->vn = (int8_t)vn;
-		if (vn < 0 || !cpu_ok(e)) {
+		/* the slot's stored voice goes in 5 ms: not counted against the take */
+		if (vn < 0 || eng_fx_cycles(e) > eng_fx_budget(e) + (s->va >= 0 ? voice_cost(e, s->va) : 0)) {
 			L->vn = -1;
 			e->refusals++;
 			nack(e);
@@ -4993,7 +5006,19 @@ static void cpu_guard(struct eng *e)
 		e->cpu_fades++;
 		return;
 	}
-	if (best < 0) {
+	if (best < 0) { /* nothing to fade: the brake lands now, else echo out stops, else live goes */
+		if (e->tape) {
+			tape_land(e);
+		} else if (e->echo.st != ECHO_OFF) {
+			e->echo.st = ECHO_OFF;
+			e->echo.dry = (struct eng_ramp){.v = 1.0f, .tgt = 1.0f};
+			memset(e->grain.buf, 0, sizeof(e->grain.buf)); /* granular's window, empty */
+		} else if (e->lv.vn >= 0 && e->lv.to >= 0) {
+			live_release(e);
+		} else {
+			return;
+		}
+		e->cpu_fades++;
 		return;
 	}
 	e->fx[best].on = false;

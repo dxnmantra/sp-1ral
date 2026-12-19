@@ -40,6 +40,7 @@ struct live_in {
 	atomic_uint t;          /* the app's counter at the last write */
 	atomic_uint busy;       /* the USB thread is inside live_put */
 	atomic_uint over;       /* frames dropped: the buffer was full */
+	atomic_uint idle;       /* frames dropped: no live voice (not taken) */
 	atomic_uint gain;       /* Feature Unit volume x mute, Q16 (65536 = 0 dB) */
 };
 

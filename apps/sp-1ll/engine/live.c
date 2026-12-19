@@ -29,7 +29,9 @@ void live_put(struct live_in *in, const int16_t *pcm, unsigned n, uint32_t now)
 	unsigned w = atomic_load_explicit(&in->wr, memory_order_relaxed);
 	unsigned r = atomic_load_explicit(&in->rd, memory_order_acquire);
 
-	if (jb == NULL || n > LIVE_JB - (w - r)) {
+	if (jb == NULL) {
+		atomic_fetch_add(&in->idle, n);
+	} else if (n > LIVE_JB - (w - r)) {
 		atomic_fetch_add(&in->over, n);
 	} else {
 		for (unsigned i = 0; i < n; i++) {

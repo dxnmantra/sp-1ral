@@ -194,7 +194,7 @@ try {
 
   await check("chords, note track, chains, presets, project tempo", async () => {
     await js(`(() => { const s = document.getElementById("chord-type"); s.value = "3"; s.dispatchEvent(new Event("change")); })()`);
-    assert.match(await js(`document.getElementById("chord-cost").textContent`), /^140 cycles/);
+    assert.match(await js(`document.getElementById("chord-cost").textContent`), /^300 cycles/);
     assert.ok(await js(`[...document.querySelectorAll("#chord-fields label")].some((l) => l.textContent === "source")`));
     await until(`/nothing to analyze/.test(document.getElementById("nt-status").textContent)`, "note track status"); // a drums stem only
     assert.equal(await js(`document.querySelectorAll("#chains > li").length`), 1);

@@ -3579,7 +3579,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0xaeac49e4u
+#define CHORD_HASH 0x6199396au /* harm 300 (U1): 6 of the script's brake / echo presses refused */
 
 static uint32_t script_chords(void)
 {
@@ -4831,6 +4831,75 @@ static void test_lofi(void)
 	make_song(0, 120, 0);
 }
 
+/* U1, 4 lo-fi stems, echo out, then the brake: the render measured 787 + 519 of 1,333 cycles a
+ * frame and the device reset. On the measured table the brake does not fit there: refused with
+ * a nack, nothing detaches; the echo still runs.
+ */
+static void test_lofi_echo_brake(void)
+{
+	lofi_sh = 1;
+	make_song(0, 120, 0);
+	setup_cap(1);
+	play_from_start();
+	run(1000);
+	key(ENG_FN, true);
+	step();
+	key(ENG_FWD, true);
+	run(20);
+	key(ENG_FWD, false);
+	step();
+	CHECK(E.echo.st != 0);
+	uint32_t nk = E.nacks;
+
+	key(ENG_RWD, true);
+	run(50);
+	CHECK(!E.tape && E.nacks == nk + 1);
+	for (int n = 0; n < ENG_VOICES; n++) {
+		CHECK(!E.voice[n].det);
+	}
+	key(ENG_RWD, false);
+	key(ENG_FN, false);
+	run(200);
+	CHECK(E.underruns == 0 && P.bad == 0);
+	lofi_sh = 0;
+	make_song(0, 120, 0);
+}
+
+/* The CPU guard with no effect or chord to fade: the brake lands at once, then echo out stops
+ * (its tail cut), so an overload the model let through cannot starve the device.
+ */
+static void test_guard_tape_echo(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	run(1000);
+	key(ENG_FN, true);
+	step();
+	key(ENG_FWD, true);
+	run(20);
+	key(ENG_FWD, false);
+	step();
+	key(ENG_RWD, true);
+	run(50);
+	CHECK(E.tape && E.echo.st);
+	uint32_t f = E.cpu_fades;
+
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(!E.tape && E.echo.st && E.cpu_fades == f + 1);
+	for (int n = 0; n < ENG_VOICES; n++) {
+		CHECK(!E.voice[n].det);
+	}
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(!E.echo.st && E.echo.dry.v == 1.0f && E.cpu_fades == f + 2);
+	key(ENG_RWD, false);
+	key(ENG_FN, false);
+	run(200);
+	CHECK(!E.tape && !E.echo.st && E.underruns == 0 && P.bad == 0);
+	tape_normal("after the guard");
+}
+
 /* ---- phase 7: the set record, the set list, scenes ---- */
 
 static struct eng_item sit[24];
@@ -5484,23 +5553,27 @@ static void live_cue(int d)
 	lstep(true);
 }
 
-/* Admission (the measured table): the stream's 240 and a live voice in the budget, refused
- * over it and admitted once room is made; the cue entry and the take; the live slot heard
- * through its fader with the transport stopped too; host stop; release by a switch.
+/* Admission (the measured table): an open stream is armed when the mix fits (retried each
+ * second); it is received (the USB's 240) only once cued, and the cue is refused over the budget;
+ * a live voice next to 3 other playing stems does not fit, the take does once one is cut. The
+ * live slot heard through its fader with the transport stopped too; host stop; release
+ * by a switch.
  */
 static uint32_t live_session(bool chk)
 {
 	uint32_t h = 2166136261u;
 
+	lofi_sh = 1; /* as on U1: a lo-fi song (its reads take half the CPU) */
+	make_song(0, 120, 0);
 	setup_cap(0);
 	live_t = 1000u;
 	live_ph = 0;
 	play_from_start();
 	run(50);
-	/* refused: the cap set low enough that 4 voices fit and the stream does not */
+	/* refused: the cap below what the 4 voices already take */
 	int room = eng_fx_budget(&E) - eng_fx_cycles(&E);
 
-	E.cfg.budget_pct = (uint8_t)(E.cfg.budget_pct - (room - 100) * 100 / ENG_CPU_FRAME);
+	E.cfg.budget_pct = (uint8_t)(E.cfg.budget_pct - (room + 50) * 100 / ENG_CPU_FRAME);
 	uint32_t nk = E.nacks;
 
 	usb(1);
@@ -5508,24 +5581,47 @@ static uint32_t live_session(bool chk)
 	if (chk) {
 		CHECK(E.lv.want && !E.lv.armed && E.nacks == nk + 1 && E.lv.refused == 1);
 	}
-	E.cfg.budget_pct = 85; /* room made: the retry (1 s) admits it, quietly */
+	E.cfg.budget_pct = 85; /* room made: the retry (1 s) admits it, quietly; nothing received */
 	lrun(ENG_MS(1000) + 2, true);
 	if (chk) {
 		CHECK(E.lv.armed && E.nacks == nk + 1);
-		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) == room - E.cfg.cost[ENG_CY_USB]);
+		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) == room);
 	}
-	/* cue the live entry (before song 1), take it into slot 2 */
+	/* the cue (the live entry before song 1) over the budget: refused */
+	E.cfg.budget_pct = (uint8_t)(E.cfg.budget_pct - (room - 100) * 100 / ENG_CPU_FRAME);
 	live_cue(-1);
 	if (chk) {
-		CHECK(E.lv.cued);
+		CHECK(!E.lv.cued && E.nacks == nk + 2);
 	}
+	E.cfg.budget_pct = 85;
+	live_cue(-1);
+	if (chk) {
+		CHECK(E.lv.cued && E.nacks == nk + 2);
+		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) == room - E.cfg.cost[ENG_CY_USB]);
+	}
+	/* take it into slot 2 (its own stem goes): refused next to 3 other playing stems, admitted
+	 * with one of them cut
+	 */
 	int old = E.slot[1].va;
 
+	nk = E.nacks;
+	mix_tap(ENG_T2);
+	if (chk) {
+		CHECK(E.lv.vn < 0 && E.nacks == nk + 1 && E.slot[1].va == old);
+	}
+	key(ENG_T1, true); /* cut slot 1 (a tap) */
+	lrun(2, true);
+	key(ENG_T1, false);
+	lrun(10, true);
+	room = eng_fx_budget(&E) - eng_fx_cycles(&E);
+	if (chk) {
+		CHECK(E.slot[0].cut && !E.slot[1].cut);
+	}
 	mix_tap(ENG_T2);
 	if (chk) {
 		CHECK(E.lv.vn >= 0 && E.lv.slot == 1 && E.lv.drop == old && E.voice[old].tl >= 0);
-		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) <= room - E.cfg.cost[ENG_CY_USB] -
-								    E.cfg.cost[ENG_CY_RESAMPLE] - E.cfg.cost[ENG_CY_LIVE]);
+		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) <=
+		      room - E.cfg.cost[ENG_CY_RESAMPLE] - E.cfg.cost[ENG_CY_LIVE]);
 	}
 	lrun(20, true);
 	if (chk) {
@@ -5588,6 +5684,10 @@ static uint32_t live_session(bool chk)
 	if (chk) { /* the host's stop took the live cue away: song 1 is cued again */
 		CHECK(!E.lv.cued && E.cue >= 0);
 	}
+	key(ENG_T3, true); /* room for the switch's crossfade next to the live voice: cut slot 3 */
+	lrun(2, true);
+	key(ENG_T3, false);
+	lrun(10, true);
 	mix_tap(ENG_T2);
 	lrun(10, true);
 	if (chk) {
@@ -5596,8 +5696,11 @@ static uint32_t live_session(bool chk)
 	lrun(ENG_MS(2000), true); /* the switch's crossfade (a beat) */
 	if (chk) {
 		CHECK(E.lv.vn < 0 && E.lv.slot < 0 && E.slot[1].va >= 0);
-		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) == room - E.cfg.cost[ENG_CY_USB]);
+		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) ==
+		      room + E.cfg.cost[ENG_CY_USB] + E.cfg.cost[ENG_CY_VOICE] - E.cfg.cost[ENG_CY_CUT]);
 	}
+	lofi_sh = 0;
+	make_song(0, 120, 0);
 	return h;
 }
 
@@ -5643,6 +5746,8 @@ int main(int argc, char **argv)
 	test_cpu_model();
 	test_triple_taps();
 	test_lofi();
+	test_lofi_echo_brake();
+	test_guard_tape_echo();
 	test_fx_admission();
 	test_fx_tape();
 	test_fx_brep();

@@ -165,13 +165,15 @@ class Sp1llTest(unittest.TestCase):
 
     def test_live_input(self):
         """USB audio in (--sp1ll-live: a host 120 ppm fast opens the stream at 0.5 s): Function
-        + vol- cues the live entry, rocker fwd + Track 2 takes it into slot 2; with the
-        transport stopped only the live slot sounds, through its fader. The host closes the
+        + vol- cues the live entry, Track 1 tapped (cut: room for the live voice on the measured
+        costs), rocker fwd + Track 2 takes it into slot 2; with the transport stopped only the
+        live slot sounds, through its fader. The host closes the
         stream at 6 s: the slot fades out and waits. Track1+4 exits (stopped). Twice: the
         same samples."""
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
         script += [key(1500, "fn", True), key(1600, "vol_down", True),
                    key(1660, "vol_down", False), key(1800, "fn", False),
+                   key(1850, "track_1", True), key(1900, "track_1", False),
                    key(2000, "fwd", True), key(2100, "track_2", True),
                    key(2160, "track_2", False), key(2300, "fwd", False),
                    {"at": 4000, "fader": 2, "v": 0.5},

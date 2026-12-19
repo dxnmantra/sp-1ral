@@ -89,8 +89,8 @@
 	/* CPU: cycles per 48 kHz frame (1,333 at 64 MHz) */                               \
 	X(BUDGET_PCT, "budget_pct", 85, 50, 95, "% of the CPU")                            \
 	X(CY_OVERHEAD, "cy_overhead", 339, 0, 1333, "cycles/frame")                        \
-	X(CY_VOICE, "cy_voice", 58, 0, 1333, "cycles/frame: a voice at 1.0x")             \
-	X(CY_RESAMPLE, "cy_resample", 143, 0, 1333, "cycles/frame: a resampling voice")   \
+	X(CY_VOICE, "cy_voice", 78, 0, 1333, "cycles/frame: a voice at 1.0x")             \
+	X(CY_RESAMPLE, "cy_resample", 208, 0, 1333, "cycles/frame: a resampling voice")   \
 	X(CY_XFADE, "cy_xfade", 135, 0, 1333, "cycles/frame: a crossfading voice at 1.0x") \
 	X(CY_CUT, "cy_cut", 10, 0, 1333, "cycles/frame: a voice cut to silence")          \
 	X(CY_FILTER, "cy_filter", 55, 0, 1333, "cycles/frame")                             \
@@ -127,7 +127,7 @@
 	X(GRAIN_MONO, "grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)")     \
 	X(CY_PAD, "cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones")                       \
 	X(CY_PLUCK, "cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings")               \
-	X(CY_HARM, "cy_harm", 140, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies")        \
+	X(CY_HARM, "cy_harm", 300, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies")        \
 	X(CY_SARP, "cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio")                     \
 	X(RD_REQ_US, "rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request")                    \
 	X(RD_BLK_US, "rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block")            \

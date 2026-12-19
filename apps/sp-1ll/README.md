@@ -214,9 +214,11 @@ one of them is refused.
 beat (or every 50 ms for a song without a grid), plus a cents offset for the whole song. The
 stem sounds read it ahead of the play point; without one they shift by the chord alone.
 
-Left for the studio: writing the note track (a pitch tracker), the chord field and its
-params, the set record for the chord source and rocker defaults, the slice and sample sounds,
-and the project tempo.
+The studio's sp-1ll page writes the chord field and its params, the note track (a pitch
+tracker on the pitched stems), each stem's chain (an editor, presets kept in the browser with
+json export / import) and, with a project tempo set there, songs pre-stretched to it (pitch
+kept: they play at 1.0 and in their stored key). Not yet: the set record (chord source, rocker
+default, the project tempo as the device's master), the slice and sample sounds.
 
 ## how it is built
 

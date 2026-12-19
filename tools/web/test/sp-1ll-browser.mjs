@@ -134,9 +134,9 @@ try {
     assert.match(await js(`document.getElementById("up-status").textContent`), /connect the installer first/);
   });
 
-  await check("device tuning: every field in 5 groups, an insane edit says why, device buttons need a link", async () => {
-    assert.equal(await js(`document.querySelectorAll("#tune-fields input[type=number]").length`), 69);
-    assert.equal(await js(`document.querySelectorAll("#tune-fields section h3").length`), 5);
+  await check("device tuning: every field in 8 groups, an insane edit says why, device buttons need a link", async () => {
+    assert.equal(await js(`document.querySelectorAll("#tune-fields input[type=number]").length`), 81);
+    assert.equal(await js(`document.querySelectorAll("#tune-fields section h3").length`), 8);
     assert.equal(await js(`document.getElementById("tune-led_1").value`), "0");
     for (const id of ["tune-read", "tune-write", "tune-reset"]) assert.equal(await js(`document.getElementById("${id}").disabled`), true);
     await js(`(() => { const i = document.getElementById("tune-led_2"); i.value = "0"; i.dispatchEvent(new Event("input")); })()`);
@@ -144,6 +144,28 @@ try {
     assert.equal(await js(`document.getElementById("tune-status").classList.contains("error")`), true);
     await js(`(() => { const i = document.getElementById("tune-led_2"); i.value = "1"; i.dispatchEvent(new Event("input")); })()`);
     assert.equal(await js(`document.getElementById("tune-status").classList.contains("error")`), false);
+  });
+
+  await check("chords, note track, chains, presets, project tempo", async () => {
+    await js(`(() => { const s = document.getElementById("chord-type"); s.value = "3"; s.dispatchEvent(new Event("change")); })()`);
+    assert.match(await js(`document.getElementById("chord-cost").textContent`), /^140 cycles/);
+    assert.ok(await js(`[...document.querySelectorAll("#chord-fields label")].some((l) => l.textContent === "source")`));
+    await until(`/nothing to analyze/.test(document.getElementById("nt-status").textContent)`, "note track status"); // a drums stem only
+    assert.equal(await js(`document.querySelectorAll("#chains > li").length`), 1);
+    assert.equal(await js(`document.querySelector("#chains button").textContent`), "default");
+    await js(`document.querySelector("#chains button").click()`);
+    assert.equal(await js(`document.querySelectorAll("#chains select[aria-label$=type]").length`), 4);
+    await js(`document.getElementById("node-on-0").click()`);
+    assert.equal(await js(`document.querySelector("#chains button").textContent`), "filter > color > granular > space");
+    await js(`(() => { const n = document.querySelector("#chains input[aria-label='preset name']"); n.value = "dark"; [...document.querySelectorAll("#chains button")].find((b) => b.textContent === "save as preset").click(); })()`);
+    await until(`/saved "dark"/.test(document.getElementById("preset-status").textContent)`, "preset saved");
+    assert.equal(await js(`document.querySelector("#presets li span").textContent`), "dark");
+    assert.match(await js(`document.querySelector("#chains button").textContent`), /\(dark\)$/); // tagged: it is the preset's record
+    await js(`document.getElementById("match").click()`); // tempo match back on
+    await js(`(() => { const i = document.getElementById("project"); i.value = "126"; i.dispatchEvent(new Event("change")); })()`);
+    assert.equal(await js(`document.getElementById("stretch-row").hidden`), false);
+    assert.equal(await js(`document.getElementById("stretch").value`), "stretched");
+    assert.match(await js(`document.getElementById("stretch-note").textContent`), /-> 126 bpm/);
   });
 
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
@@ -162,5 +184,5 @@ try {
   chrome.kill(); server.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (5 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (6 checks)");
 process.exit(fail ? 1 : 0);

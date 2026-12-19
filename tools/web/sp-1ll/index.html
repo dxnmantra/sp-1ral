@@ -1,5 +1,6 @@
 <!doctype html>
-<!-- sp-1ll songs: stems in, tempo/downbeat/key detection with overrides, ADPCM in a worker, upload
+<!-- sp-1ll songs: stems in, tempo/downbeat/key detection with overrides, chord sound, note track, chains
+     and presets, pre-stretch to a project tempo, ADPCM in a worker, upload
      to the song region through the installer (proto 4, ../sprl.js), the song library, and the device
      tuning record (proto 5, tune.mjs). Serve
      tools/web (`sprl web`) and open /sp-1ll/. SPDX-License-Identifier: Apache-2.0 -->
@@ -30,6 +31,17 @@
   <section class="panel stack">
     <h2>defaults</h2>
     <div class="row"><input type="checkbox" id="match-default" checked><label for="match-default">tempo match on for new songs</label></div>
+    <div class="row"><label for="project">project tempo</label><input id="project" type="number" min="0" max="300" step="0.01" value="0">
+      <span class="muted">bpm, 0 = none. gridded songs are stored stretched to it by default.</span></div>
+    <ul class="list" id="stale" aria-label="songs stretched to another tempo"></ul>
+  </section>
+  <section class="panel stack">
+    <h2>chain presets</h2>
+    <p class="muted">kept in this browser. applying one writes its values into the song; editing it later changes no uploaded song.</p>
+    <ul class="list" id="presets" aria-label="chain presets"></ul>
+    <div class="row"><button id="preset-export" type="button">export json</button>
+      <label for="preset-import">import json</label><input id="preset-import" type="file" accept=".json,application/json"></div>
+    <div id="preset-status" class="status" role="status" aria-live="polite"></div>
   </section>
 </div>
 
@@ -58,11 +70,39 @@
       <button id="db-ms+" type="button" aria-label="downbeat 10 ms later">+10 ms</button></div>
     <div class="row"><label for="bpb">beats per bar</label><input id="bpb" type="number" min="1" max="16" step="1" value="4"></div>
     <div class="row"><label for="key">key</label><select id="key"></select><span class="muted mono" id="key-src"></span></div>
+    <div class="row" id="stretch-row" hidden><label for="stretch">stored</label><select id="stretch">
+      <option value="original">original (the device resamples: pitch follows the tempo)</option>
+      <option value="stretched">pre-stretched to the project tempo (key kept)</option></select>
+      <span class="mono" id="stretch-note"></span></div>
     <div id="detect-status" class="status" role="status" aria-live="polite">load stems to detect.</div>
   </section>
 
   <section class="panel stack">
-    <h2>3 · upload</h2>
+    <h2>3 · chords</h2>
+    <div class="row"><label for="chord-type">chord sound</label><select id="chord-type">
+      <option value="none">none</option><option value="0">pad</option><option value="1">pluck</option>
+      <option value="3">stem harmonizer</option><option value="4">stem arpeggio</option></select>
+      <span class="muted mono" id="chord-cost"></span></div>
+    <div id="chord-fields"></div>
+    <p class="status" id="chord-warn" hidden></p>
+    <h3>note track</h3>
+    <div class="row"><label for="nt-mode">analyze</label><select id="nt-mode">
+      <option value="pitched">pitched stems</option><option value="source">source only</option><option value="off">off (parallel intervals)</option></select>
+      <label for="nt-thr">confidence</label><input id="nt-thr" type="number" min="1" max="7" step="1" value="4">
+      <button id="nt-run" type="button">re-analyze</button></div>
+    <canvas id="lanes" width="900" height="72" aria-label="note track lanes"></canvas>
+    <div id="nt-status" class="status" role="status" aria-live="polite">load stems to analyze.</div>
+  </section>
+
+  <section class="panel stack">
+    <h2>4 · chains</h2>
+    <p class="muted">a chain per stem. click one to edit it here.</p>
+    <ul class="list" id="chains" aria-label="stem chains"></ul>
+    <div id="chain-warn" class="status"></div>
+  </section>
+
+  <section class="panel stack">
+    <h2>5 · upload</h2>
     <div class="row"><label for="title">title</label><input id="title" type="text" maxlength="28">
       <label for="artist">artist</label><input id="artist" type="text" maxlength="16"></div>
     <div id="first" hidden>

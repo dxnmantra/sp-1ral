@@ -3,6 +3,8 @@
 // library over ../sprl.js (window.SPRL, loaded first). Formats and flows: song.mjs.
 import * as G from "./song.mjs";
 import * as T from "./tune.mjs";
+import * as C from "./chains.mjs";
+import * as N from "./notes.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -11,19 +13,21 @@ const fmtMiB = (b) => (b / 1048576).toFixed(1) + " mib";
 const fmtTime = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 const say = (id, msg, error = false) => { const el = $(id); el.textContent = msg; el.classList.toggle("error", error); };
 
-// ---- settings (IndexedDB "sp-1ll") ---------------------------------------------------------------
+// ---- settings and chain presets (IndexedDB "sp-1ll": stores "settings", "chains" by name) --------
 function db() {
   return new Promise((res, rej) => {
-    const r = indexedDB.open("sp-1ll", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("settings");
+    const r = indexedDB.open("sp-1ll", 2);
+    r.onupgradeneeded = () => { for (const n of ["settings", "chains"]) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n); };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   });
 }
-async function setting(key, value) {
-  const d = await db(), tx = d.transaction("settings", value === undefined ? "readonly" : "readwrite"), st = tx.objectStore("settings");
-  const r = value === undefined ? st.get(key) : st.put(value, key);
+/** get (value undefined), put, or delete (value null) in a store; "chains" with no key: every preset. */
+async function idb(store, key, value) {
+  const d = await db(), tx = d.transaction(store, value === undefined ? "readonly" : "readwrite"), o = tx.objectStore(store);
+  const r = key === undefined ? o.getAll() : value === undefined ? o.get(key) : value === null ? o.delete(key) : o.put(value, key);
   return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 }
+const setting = (key, value) => idb("settings", key, value);
 
 // ---- worker ------------------------------------------------------------------------------------
 const worker = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
@@ -44,11 +48,14 @@ const work = (msg, transfer = [], progress) => new Promise((res, rej) => {
 
 // ---- state -------------------------------------------------------------------------------------
 const st = {
-  stems: [],            // { name, buf (AudioBuffer, 48 kHz), role, trim (dB) }
+  stems: [],            // { name, buf (AudioBuffer, 48 kHz), role, trim (dB), chain (48 B record), an (pyin) }
   det: null,            // detection result
   bpm: 0, bpmHand: false, downbeat: 0, bpb: 4, key: "auto", match: true,
   link: null, transport: null, lib: null, busy: false, taps: [],
   tune: false,          // the installer reaches the tuning record (proto 5)
+  project: 0, stretch: "original", // the project tempo (studio setting), this song stored original / pre-stretched
+  chord: null, cp: new Uint8Array(15), // chord sound type (null = none), its params
+  ntMode: "pitched", edit: -1, presets: [],
 };
 
 // ---- stems -------------------------------------------------------------------------------------
@@ -73,7 +80,7 @@ async function addFiles(files) {
     for (const f of list) {
       // decodeAudioData on a 48 kHz context resamples; to48k() covers a browser that doesn't
       const buf = await to48k(await new OfflineAudioContext(2, 1, RATE).decodeAudioData(await f.arrayBuffer()));
-      st.stems.push({ name: f.name, buf, role: guessRole(f.name, st.stems.map((s) => s.role)), trim: 0 });
+      st.stems.push({ name: f.name, buf, role: guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null });
     }
   } catch (e) {
     return say("stem-status", `can't decode that file: ${e.message || e}`.toLowerCase(), true);
@@ -91,7 +98,7 @@ function stemsChanged() {
     name.dataset.case = "";
     const role = Object.assign(document.createElement("select"), { ariaLabel: `role of ${s.name}` });
     G.ROLES.forEach((r, k) => role.add(new Option(r, k, false, k === s.role)));
-    role.onchange = () => { s.role = +role.value; stemsChanged(); };
+    role.onchange = () => { s.role = +role.value; s.an = null; stemsChanged(); };
     role.hidden = $("mix").checked;
     const trim = Object.assign(document.createElement("input"), { type: "number", step: "0.25", min: "-32", max: "31.75", value: s.trim, ariaLabel: `trim of ${s.name}, db` });
     trim.onchange = () => { s.trim = Math.max(-32, Math.min(31.75, Math.round(+trim.value * 4) / 4 || 0)); trim.value = s.trim; };
@@ -107,6 +114,10 @@ function stemsChanged() {
   const secs = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) / RATE : 0;
   say("stem-status", err || (st.stems.length ? `${st.stems.length} stem${st.stems.length > 1 ? "s" : ""}, ${fmtTime(secs)} at 48 khz.` : "no stems yet."), !!err);
   if (!err && st.stems.length) runDetect(); else { st.det = null; draw(); }
+  st.stretch = st.project && st.match ? "stretched" : "original";
+  st.edit = -1;
+  showChains();
+  runNotes();
   update();
 }
 
@@ -164,7 +175,15 @@ function show() {
   $("key").value = String(st.key);
   $("key-src").textContent = d ? `detected: ${d.keys.map((k) => keyLabel(k.key)).join(", ")} (${Math.round(d.key_conf / 2.54)}%)` : "";
   $("match").checked = st.match;
+  const pre = st.project > 0 && st.match && st.bpm > 0;
+  $("stretch-row").hidden = !pre;
+  $("stretch").value = st.stretch;
+  const pct = pre ? (st.project / st.bpm - 1) * 100 : 0;
+  $("stretch-note").textContent = !pre ? "" : st.stretch === "original" ? `the device plays it ${pct >= 0 ? "+" : ""}${pct.toFixed(1)} % at ${st.project} bpm`
+    : `${st.bpm.toFixed(2)} -> ${st.project} bpm (${pct >= 0 ? "+" : ""}${pct.toFixed(1)} %)${Math.abs(pct) > 15 ? ": beyond 15 %, listen for artifacts" : ""}`;
+  $("stretch-note").classList.toggle("error", pre && st.stretch !== "original" && Math.abs(pct) > 15);
   draw();
+  drawLanes();
   update();
 }
 
@@ -227,13 +246,244 @@ function packOptions() {
   } else if (!st.match && st.bpmHand && st.bpm) {
     tflags |= G.T_MANUAL; bpm = st.bpm; // no grid; a typed tempo for display/sync only
   }
+  const chord = st.chord === null ? null : { type: st.chord, params: chordParams() };
   return {
     order,
     opts: { title: $("title").value, artist: $("artist").value, bpm, downbeat, beats_per_bar: bpb, key,
       key_conf: keyHand ? 255 : st.det?.key_conf || 0, tflags,
       roles: mix ? [0] : order.map((s) => s.role), names: mix ? ["mix"] : order.map((s) => G.ROLES[s.role]),
-      trims: order.map((s) => Math.round(s.trim * 4)) },
+      trims: order.map((s) => Math.round(s.trim * 4)), chord, chains: order.map((s) => s.chain),
+      notes: noteTracks(order, bpm, downbeat, tflags), notes_cents: noteCents(order) },
   };
+}
+
+// ---- note track (notes.mjs): pyin per analyzed stem in the worker; segments on the song's grid ---------
+const grid = (bpm, downbeat, tflags) => ({ bpm: Math.round(bpm * 65536), downbeat, grid: !!(tflags & G.T_GRID) && bpm > 0 });
+function analyzed(s) { // the stems the note track covers (drums never)
+  if (st.ntMode === "off" || (s.role === 0 && !$("mix").checked)) return false;
+  return st.ntMode === "pitched" || $("mix").checked || s.role + 1 === (st.cp[11] || 4);
+}
+const noteCents = (order) => N.tuning(order.filter((s) => s.an && analyzed(s)).map((s) => s.an));
+function noteTracks(order, bpm, downbeat, tflags) {
+  if (!ch_stem() || !order.some((s) => s.an && analyzed(s))) return null;
+  const g = grid(bpm, downbeat, tflags), cents = noteCents(order), frames = Math.max(...order.map((s) => s.buf.length));
+  return order.map((s) => (s.an && analyzed(s) ? N.segments(s.an, cents, g, frames) : null));
+}
+const ch_stem = () => st.chord === 3 || st.chord === 4;
+
+async function runNotes() {
+  const todo = st.stems.filter((s) => !s.an && analyzed(s));
+  if (!todo.length) return showNotes();
+  say("nt-status", "analyzing pitch…");
+  for (const s of todo) {
+    const x = mono(s.buf);
+    try {
+      const { an } = await work({ op: "pyin", x }, [x.buffer]);
+      if (st.stems.includes(s)) s.an = an;
+    } catch (e) {
+      return say("nt-status", `pitch analysis failed: ${e.message}`.toLowerCase(), true);
+    }
+  }
+  showNotes();
+}
+
+function showNotes() {
+  const a = st.stems.filter((s) => s.an && analyzed(s));
+  say("nt-status", st.ntMode === "off" ? "note track off: the copies move in parallel with the stem." : !a.length ? (st.stems.length ? "nothing to analyze." : "load stems to analyze.")
+    : `${a.length} stem${a.length > 1 ? "s" : ""} analyzed, tuning ${N.tuning(a.map((s) => s.an))} cents. ${ch_stem() ? "" : "the note track is stored with a stem harmonizer or stem arpeggio sound."}`);
+  drawLanes();
+}
+
+function drawLanes() {
+  const c = $("lanes"), g = c.getContext("2d"), w = c.width, rows = st.stems.filter((s) => s.an && analyzed(s));
+  g.clearRect(0, 0, w, c.height);
+  if (!rows.length) return;
+  const { order, opts } = packOptions(), tr = noteTracks(order, opts.bpm, opts.downbeat, opts.tflags) || [];
+  const lh = c.height / rows.length, col = getComputedStyle(c).color, thr = +$("nt-thr").value || 4;
+  g.fillStyle = col; g.font = `${Math.min(11, lh - 2)}px monospace`;
+  rows.forEach((s, r) => {
+    const t = tr[order.indexOf(s)];
+    if (!t) return;
+    g.globalAlpha = 1; g.fillText(G.ROLES[s.role], 2, r * lh + lh - 3);
+    let last = -1;
+    for (let k = 0; k < t.length; k++) {
+      const pc = t[k] & 15, conf = t[k] >> 4, x = Math.floor(k * w / t.length);
+      if (pc > 11) continue;
+      g.globalAlpha = conf >= thr ? 0.25 + 0.75 * conf / 7 : 0.12; // confidence as shade
+      g.fillRect(x, r * lh + (11 - pc) * (lh - 2) / 12 + 1, Math.max(1, Math.ceil(w / t.length)), Math.max(1, (lh - 2) / 12));
+      if (conf >= thr && pc !== last && x > 50 && w / t.length * 8 > 14) { g.globalAlpha = 0.9; g.fillText(G.NOTES[pc], x, r * lh + 9); }
+      last = conf >= thr ? pc : -1;
+    }
+  });
+  g.globalAlpha = 1;
+}
+
+// ---- chord sound (song header offset 120; CONTRACTS chord params) ----------------------------------------
+const CH_NUM = [[0, "tone", 255, "0 = 128"], [1, "attack", 255, "x 4 ms, 0 = default"], [2, "release", 255, "x 8 ms, 0 = default"],
+  [3, "detune / decay", 255, "pad: / 8 cents; pluck: x 16 ms; 0 = default"], [4, "level", 255, "0 = 180"], [5, "voicing center", 127, "midi note, 0 = 60"],
+  [6, "strum spacing", 40, "ms, 0 = 15"], [13, "bend range", 12, "semitones, 0 = 2"]];
+const CH_SEL = [[11, "source", [[4, "vocals"], [3, "other"], [2, "bass"], [1, "drums"]]],
+  [9, "vol+", ["sus4", "sus2", "add9", "6th", "power"].map((t, i) => [i, t])], [10, "vol-", ["flip major / minor", "dim", "power"].map((t, i) => [i, t])],
+  [12, "rocker hold", [[0, "the set's default"], [1, "chords"], [2, "arpeggiator"]]]];
+const ARP_RATES = ["1/16", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/32"];
+const CHORD_COST = { 0: "cy_pad", 1: "cy_pluck", 3: "cy_harm", 4: "cy_sarp" };
+
+function chordParams() { // params 14: the note-track threshold and off bit from the note track panel
+  const p = st.cp.slice();
+  p[14] = (Math.max(1, Math.min(7, +$("nt-thr").value || 4)) & 7) | (st.ntMode === "off" ? 8 : 0);
+  if (p[14] === 4) p[14] = 0;
+  return p;
+}
+const field = (label, input, hint) => {
+  const row = Object.assign(document.createElement("div"), { className: "row" });
+  input.id ||= `f-${Math.random().toString(36).slice(2)}`;
+  row.append(Object.assign(document.createElement("label"), { htmlFor: input.id, textContent: label }), input);
+  if (hint) row.append(Object.assign(document.createElement("span"), { className: "muted", textContent: hint }));
+  return row;
+};
+const num = (v, max, on) => Object.assign(document.createElement("input"), { type: "number", min: 0, max, step: 1, value: v,
+  onchange: (e) => { const x = Math.max(0, Math.min(max, Math.round(+e.target.value) || 0)); e.target.value = x; on(x); } });
+const sel = (opts, v, on) => {
+  const el = document.createElement("select");
+  for (const [k, t] of opts) el.add(new Option(t, k, false, k === v));
+  el.onchange = () => on(isNaN(+el.value) ? el.value : +el.value);
+  return el;
+};
+
+function chordFields() {
+  const box = $("chord-fields");
+  box.replaceChildren();
+  $("chord-type").value = st.chord === null ? "none" : String(st.chord);
+  const p = st.cp, set = (i) => (v) => { p[i] = v; chordShow(); };
+  if (st.chord === null) return chordShow();
+  for (const [i, label, max, hint] of CH_NUM) box.append(field(label, num(p[i], max, set(i)), hint));
+  for (const [i, label, opts] of CH_SEL) if (i !== 11 || ch_stem()) box.append(field(label, sel(opts, i === 11 ? p[11] || 4 : p[i], set(i))));
+  const tri = Object.assign(document.createElement("input"), { type: "checkbox", checked: !!(p[7] & 16), onchange: (e) => { p[7] = (p[7] & 15) | (e.target.checked ? 16 : 0); } });
+  const rate = field("arp rate", sel(ARP_RATES.map((t, i) => [i, i ? t : "1/16 (default)"]), p[7] & 15, (v) => { p[7] = (p[7] & 16) | v; }));
+  rate.append(tri, Object.assign(document.createElement("label"), { htmlFor: (tri.id = "arp-tri"), textContent: "triplet" }));
+  box.append(rate,
+    field("arp pattern", sel(["up", "down", "up-down", "random"].map((t, i) => [i, t]), p[8] & 3, (v) => { p[8] = (p[8] & 12) | v; })),
+    field("arp octaves", sel([1, 2, 3, 4].map((o) => [o - 1, String(o)]), p[8] >> 2 & 3, (v) => { p[8] = (p[8] & 3) | v << 2; })));
+  chordShow();
+}
+
+function chordShow() {
+  const v = costTable();
+  $("chord-cost").textContent = st.chord === null ? "" : `${v[T.I[CHORD_COST[st.chord]]]} cycles a frame while it sounds`;
+  const src = st.cp[11] || 4, smear = ch_stem() && ($("mix").checked || src === 3);
+  $("chord-warn").hidden = !smear;
+  $("chord-warn").textContent = smear ? "chordal sources smear; best on vocal or bass." : "";
+  if (ch_stem()) runNotes(); else showNotes();
+}
+
+// ---- chains (chains.mjs): one line per stem, the editor inline under it ------------------------------------
+const costTable = () => (T.problem(tuneValues()) ? T.defaults() : tuneValues()); // the record shown below, else the defaults
+function chainOf(s) { return C.fromRecord(s.chain); }
+function setChain(s, c, tag = 0) { s.chain = G.chainRecord({ ...c, tag }); showChains(); }
+
+function showChains() {
+  const ul = $("chains"), mix = $("mix").checked;
+  ul.replaceChildren(...st.stems.map((s, i) => {
+    const li = Object.assign(document.createElement("li"), { className: "stack" }), row = Object.assign(document.createElement("div"), { className: "row" });
+    const tag = !C.isDefault(s.chain) && (s.chain[46] | s.chain[47] << 8), p = tag && st.presets.find((x) => C.crc16(x.name) === tag);
+    const b = Object.assign(document.createElement("button"), { type: "button", textContent: C.summary(s.chain) + (p ? ` (${p.name})` : ""), ariaExpanded: String(st.edit === i) });
+    b.onclick = () => { st.edit = st.edit === i ? -1 : i; showChains(); };
+    row.append(Object.assign(document.createElement("span"), { textContent: mix ? "mix" : G.ROLES[s.role] }), b,
+      Object.assign(document.createElement("span"), { className: "muted mono", textContent: C.costLine(s.chain, costTable()) }));
+    li.append(row);
+    if (st.edit === i) li.append(chainEditor(s));
+    return li;
+  }));
+  const w = C.conflicts(st.stems.map((s) => s.chain));
+  say("chain-warn", w.join(" "), !!w.length);
+}
+
+function chainEditor(s) {
+  const c = chainOf(s), box = Object.assign(document.createElement("div"), { className: "stack" }), redo = () => setChain(s, c);
+  c.nodes.forEach((n, k) => {
+    const cell = Object.assign(document.createElement("section"), { className: "stack" });
+    const head = Object.assign(document.createElement("div"), { className: "row" });
+    const type = sel(C.NODE_TYPES.map((t) => [t, t]), n.type, (t) => { c.nodes[k] = C.node(t, n.on && t !== "empty"); redo(); });
+    type.ariaLabel = `node ${k + 1} type`;
+    const on = Object.assign(document.createElement("input"), { type: "checkbox", checked: n.on, id: `node-on-${k}`, onchange: (e) => { n.on = e.target.checked; redo(); } });
+    const mv = (d) => Object.assign(document.createElement("button"), { type: "button", textContent: d < 0 ? "<" : ">", ariaLabel: `move node ${k + 1} ${d < 0 ? "earlier" : "later"}`,
+      disabled: k + d < 0 || k + d > 3, onclick: () => { [c.nodes[k], c.nodes[k + d]] = [c.nodes[k + d], c.nodes[k]]; redo(); } });
+    head.append(Object.assign(document.createElement("span"), { className: "mono", textContent: String(k + 1) }), type, on,
+      Object.assign(document.createElement("label"), { htmlFor: on.id, textContent: "on at start" }), mv(-1), mv(1));
+    cell.append(head);
+    C.PARAMS[n.type].forEach((name, j) => {
+      if (!name) return;
+      const input = n.type === "filter" && j === 4 ? sel(C.FILTER_MODES.map((t, m) => [m, t]), Math.min(2, n.params[4]), (v) => { n.params[4] = v; redo(); })
+        : num(n.params[j], 255, (v) => { n.params[j] = v; redo(); });
+      cell.append(field(`${j < 4 ? "p1" : j < 8 ? "p2" : ""} ${name}`.trim(), input, j < 8 ? `f${j % 4 + 1}` : ""));
+    });
+    if (C.hasChance(n.type)) cell.append(field("chance grid", sel(C.GRIDS.map((t, m) => [m, t]), n.grid, (v) => { n.grid = v; redo(); })));
+    box.append(cell);
+  });
+  const xo = sel(["off", "lr2", "lr4"].map((t) => [t, t]), c.crossover, (v) => { c.crossover = v; redo(); });
+  box.append(field("split", num(c.split, 4, (v) => { c.split = v; redo(); }), "0 = before node 1 .. 4 = after node 4 (no split)"),
+    field("crossover", xo), field("crossover freq", num(c.freq, 255, (v) => { c.freq = v; redo(); }), "40 hz .. 2 khz, log"),
+    field("blend", num(c.blend, 255, (v) => { c.blend = v; redo(); }), "0 clean .. 255 dirty"));
+  if (c.nodes.some((n) => n.type === "granular")) box.append(field("capture source", sel(C.CAPTURES.map((t, m) => [m, t]), c.capture, (v) => { c.capture = v; redo(); })));
+  const row = Object.assign(document.createElement("div"), { className: "row" });
+  const name = Object.assign(document.createElement("input"), { type: "text", maxLength: 40, placeholder: "preset name", ariaLabel: "preset name" });
+  const btn = (t, fn) => Object.assign(document.createElement("button"), { type: "button", textContent: t, onclick: fn });
+  row.append(btn("reset to default", () => { s.chain = new Uint8Array(48); showChains(); }), name, btn("save as preset", async () => { // the stem then carries the preset's tag
+    const p = await savePreset(name.value, s.chain);
+    if (p) { s.chain = C.apply(p); showChains(); }
+  }));
+  const pick = sel([["", "preset…"], ...st.presets.map((p) => [p.name, p.name])], "", () => {});
+  pick.ariaLabel = "preset to apply";
+  const applyTo = (all) => { const p = st.presets.find((x) => x.name === pick.value); if (!p) return; for (const x of all ? st.stems : [s]) x.chain = C.apply(p); showChains(); };
+  const row2 = Object.assign(document.createElement("div"), { className: "row" });
+  row2.append(pick, btn("apply to this stem", () => applyTo(false)), btn("apply to all stems", () => applyTo(true)));
+  box.append(row, row2);
+  return box;
+}
+
+// ---- presets (IndexedDB "chains", json export / import) --------------------------------------------------
+async function loadPresets() {
+  try { st.presets = ((await idb("chains")) || []).sort((a, b) => a.name.localeCompare(b.name)); } catch { st.presets = []; }
+  showPresets();
+}
+async function savePreset(name, rec) {
+  try {
+    const p = C.preset(name, rec);
+    await idb("chains", p.name, p);
+    say("preset-status", `saved "${p.name}".`);
+    await loadPresets();
+    return p;
+  } catch (e) { say("preset-status", `can't save: ${e.message}.`.toLowerCase(), true); }
+}
+function showPresets() {
+  $("presets").replaceChildren(...st.presets.map((p) => {
+    const li = Object.assign(document.createElement("li"), { className: "row" });
+    const del = Object.assign(document.createElement("button"), { type: "button", textContent: "delete" });
+    del.onclick = async () => {
+      if (del.dataset.armed !== "1") { del.dataset.armed = "1"; del.textContent = "delete: sure?"; return; }
+      await idb("chains", p.name, null); await loadPresets();
+    };
+    const name = Object.assign(document.createElement("span"), { textContent: p.name });
+    name.dataset.case = "";
+    li.append(name, Object.assign(document.createElement("span"), { className: "muted", textContent: C.summary(C.apply(p)) }), del);
+    return li;
+  }));
+  if (!st.presets.length) $("presets").append(Object.assign(document.createElement("li"), { className: "muted", textContent: "no presets yet: save one from a stem's chain." }));
+  showChains();
+}
+function presetExport() {
+  const a = Object.assign(document.createElement("a"), { download: "sp-1ll-chains.json",
+    href: URL.createObjectURL(new Blob([C.exportJson(st.presets)], { type: "application/json" })) });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function presetImport(file) {
+  try {
+    const list = C.importJson(await file.text());
+    for (const p of list) await idb("chains", p.name, p);
+    say("preset-status", `imported ${list.length} preset${list.length === 1 ? "" : "s"}.`);
+  } catch (e) { say("preset-status", `can't import that file: ${e.message}.`.toLowerCase(), true); }
+  await loadPresets();
 }
 
 function pcmOf(buf, frames) {
@@ -252,10 +502,24 @@ async function doUpload() {
   p.hidden = false; p.value = 0;
   try {
     const { order, opts } = packOptions();
-    const frames = Math.max(...order.map((s) => s.buf.length)); // aligned: every stem padded to the longest
-    const pcm = order.map((s) => pcmOf(s.buf, frames));
+    let bufs = order.map((s) => s.buf);
+    if (st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID) { // pre-stretch to the project tempo
+      const alpha = opts.bpm / st.project;
+      bufs = [];
+      for (const [i, s] of order.entries()) {
+        say("up-status", `stretching ${opts.names[i]} to ${st.project} bpm…`);
+        const ch = [...Array(s.buf.numberOfChannels).keys()].map((c) => s.buf.getChannelData(c).slice());
+        const { channels } = await work({ op: "stretch", channels: ch, alpha, mode: s.role === 0 && !$("mix").checked ? "wsola" : "pv" }, ch.map((x) => x.buffer),
+          (f) => { p.value = 0.2 * (i + f) / order.length; });
+        bufs.push({ length: channels[0].length, numberOfChannels: channels.length, getChannelData: (c) => channels[c] });
+      }
+      Object.assign(opts, { orig_bpm: opts.bpm, bpm: st.project, downbeat: Math.round(opts.downbeat * alpha), tflags: opts.tflags | G.T_STRETCH });
+    }
+    const frames = Math.max(...bufs.map((b) => b.length)); // aligned: every stem padded to the longest
+    const pcm = bufs.map((b) => pcmOf(b, frames));
     say("up-status", "encoding…");
-    const { image } = await work({ op: "pack", pcm, opts }, pcm.map((x) => x.buffer), (f) => { p.value = f * 0.4; });
+    const p0 = p.value;
+    const { image } = await work({ op: "pack", pcm, opts }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
     say("up-status", `uploading ${fmtMiB(image.length)}…`);
     const e = await G.upload(S, st.link, image, (stage, done, total) => {
       p.value = stage === "write" ? 0.4 + 0.5 * done / total : stage === "verify" ? 0.9 + 0.08 * done / total : 0.98 + 0.02 * done;
@@ -424,7 +688,20 @@ function showLib() {
     li.append(t, del);
     return li;
   }));
+  showStale();
   update();
+}
+
+/** Pre-stretched songs on the device whose stretch tempo is not the project tempo. */
+function showStale() {
+  const stale = (st.lib?.entries || []).filter((e) => e.flags & G.F_STRETCH && Math.abs(e.bpm - st.project) > 0.005);
+  $("stale").replaceChildren(...stale.map((e) => {
+    const li = Object.assign(document.createElement("li"), { className: "row" }), t = document.createElement("span");
+    t.textContent = `${e.title || "untitled"}: stretched to ${e.bpm.toFixed(2)} bpm. the device resamples it; to re-stretch, drop its stems again and upload.`;
+    t.dataset.case = "";
+    li.append(t);
+    return li;
+  }));
 }
 
 function update() {
@@ -476,11 +753,28 @@ $("db-ms-").onclick = () => nudge(-RATE / 100);
 $("db-ms+").onclick = () => nudge(RATE / 100);
 $("bpb").onchange = () => { st.bpb = Math.max(1, Math.min(16, Math.round(+$("bpb").value) || 4)); show(); };
 $("key").onchange = () => { st.key = $("key").value; show(); };
+$("stretch").onchange = () => { st.stretch = $("stretch").value; show(); };
+$("project").onchange = () => {
+  st.project = Math.max(0, Math.min(300, Math.round(+$("project").value * 100) / 100 || 0));
+  $("project").value = st.project;
+  st.stretch = st.project && st.match ? "stretched" : "original";
+  setting("projectTempo", st.project).catch(() => {});
+  showStale(); show();
+};
+$("chord-type").onchange = () => { st.chord = $("chord-type").value === "none" ? null : +$("chord-type").value; chordFields(); };
+$("nt-mode").onchange = () => { st.ntMode = $("nt-mode").value; chordShow(); runNotes(); };
+$("nt-thr").onchange = () => { $("nt-thr").value = Math.max(1, Math.min(7, Math.round(+$("nt-thr").value) || 4)); drawLanes(); };
+$("nt-run").onclick = () => { for (const s of st.stems) s.an = null; runNotes(); };
+$("preset-export").onclick = presetExport;
+$("preset-import").onchange = (e) => { if (e.target.files[0]) presetImport(e.target.files[0]); e.target.value = ""; };
 $("first-ok").onchange = update;
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
 $("refresh").onclick = refresh;
-setting("tempoMatch").then((v) => {
+chordFields();
+loadPresets();
+Promise.all([setting("tempoMatch"), setting("projectTempo")]).then(([v, pt]) => {
   if (typeof v === "boolean") { $("match-default").checked = v; st.match = v; }
+  if (pt > 0) { st.project = pt; $("project").value = pt; }
   show();
 }).catch(() => show());

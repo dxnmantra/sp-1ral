@@ -55,7 +55,7 @@ class CParity(unittest.TestCase):
         cls.dir = tempfile.mkdtemp()
         cls.exe = os.path.join(cls.dir, "test_tune")
         srcs = [os.path.join(ENGINE, s)
-                for s in ("tune.c", "engine.c", "chord.c", "fx.c", "song.c", "adpcm.c")]
+                for s in ("tune.c", "engine.c", "chord.c", "fx.c", "song.c", "adpcm.c", "live.c")]
         subprocess.run(["cc", "-std=c11", "-D_DEFAULT_SOURCE", "-I", ENGINE,
                         os.path.join(ENGINE, "tests", "test_tune.c"), *srcs, "-lm", "-o", cls.exe],
                        check=True, capture_output=True)

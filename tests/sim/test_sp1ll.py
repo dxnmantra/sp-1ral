@@ -163,6 +163,36 @@ class Sp1llTest(unittest.TestCase):
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         self.assertLess(s.now(), 5000)
 
+    def test_live_input(self):
+        """USB audio in (--sp1ll-live: a host 120 ppm fast opens the stream at 0.5 s): Function
+        + vol- cues the live entry, rocker fwd + Track 2 takes it into slot 2; with the
+        transport stopped only the live slot sounds, through its fader. The host closes the
+        stream at 6 s: the slot fades out and waits. Track1+4 exits (stopped). Twice: the
+        same samples."""
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1500, "fn", True), key(1600, "vol_down", True),
+                   key(1660, "vol_down", False), key(1800, "fn", False),
+                   key(2000, "fwd", True), key(2100, "track_2", True),
+                   key(2160, "track_2", False), key(2300, "fwd", False),
+                   {"at": 4000, "fader": 2, "v": 0.5},
+                   key(7000, "track_1", True), key(7000, "track_4", True),
+                   key(8500, "track_1", False), key(8500, "track_4", False)]
+        runs = []
+        for _ in range(2):
+            s, d = self.sim(script, args=("--sprl-audio=wav", "--sp1ll-live=500:6000:120"))
+            self.assertEqual(s.exit_code(), EXIT_EXIT)
+            runs.append(wav(d))
+        a = runs[0]
+        self.assertEqual(rms(a, 500 * 48, 2000 * 48), 0.0)  # stopped, nothing taken
+        full = rms(a, 2600 * 48, 3900 * 48)  # 16384 x 0.5625 / sqrt 2 ~ 6517
+        self.assertGreater(full, 6000)
+        self.assertLess(full, 7000)
+        half = rms(a, 4300 * 48, 5900 * 48)  # fader 2 halfway: ~v^2 (the sim's fader scale)
+        self.assertGreater(half / full, 0.2)
+        self.assertLess(half / full, 0.4)
+        self.assertEqual(rms(a, 6100 * 48, 6900 * 48), 0.0)  # the host stopped
+        self.assertEqual(runs[0], runs[1])
+
     def test_fader_freeze(self):
         """Fader 1 pulled down while Track 3 is held: no change under the key, nor at the
         release (the read after it is where the fader was left); a move after it picks up."""

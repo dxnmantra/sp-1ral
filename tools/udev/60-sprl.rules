@@ -16,7 +16,8 @@ ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0005", ENV{ID_MM_DEVICE_IGNORE}="1",
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 1209:726C debug kit (template) [sdk/lib/sprl/debug/Kconfig CDC_ACM_SERIAL_VID/PID]
 ATTRS{idVendor}=="1209", ATTRS{idProduct}=="726c", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
-# 2fe3:0004 sp66 (upstream SP-66's ID) [apps/sp66/src/usb_midi.c]
+# 2fe3:0004 sp66 (upstream SP-66's ID) [apps/sp66/src/usb_midi.c]; sp-1ll (console + audio
+# + MIDI) [apps/sp-1ll/src/usb.c]
 ATTRS{idVendor}=="2fe3", ATTRS{idProduct}=="0004", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
 # 2fe3:5212 wakes (upstream Wakes' console + MIDI ID) [apps/wakes/Kconfig SP1_USB_VID/PID]
 ATTRS{idVendor}=="2fe3", ATTRS{idProduct}=="5212", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"

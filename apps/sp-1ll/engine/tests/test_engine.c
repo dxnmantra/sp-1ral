@@ -5416,6 +5416,199 @@ static void test_overdub(void)
 	       n, live, a, E.jam.ck);
 }
 
+/* ---- live input (USB audio in, eng_live) ---- */
+
+static uint32_t live_t, live_ph;
+
+/* One block with a USB host: two 48-frame packets of a 1 kHz sine (left) / its half (right),
+ * stamped at the claim (the device counter at 64 MHz), then the block.
+ */
+static void lstep(bool host)
+{
+	int16_t pcm[96];
+
+	for (int k = 0; host && k < 2; k++) {
+		for (int i = 0; i < 48; i++, live_ph++) {
+			int16_t v = (int16_t)(10000.0 * sin(2.0 * M_PI * 1000.0 * live_ph / ENG_RATE));
+
+			pcm[2 * i] = v;
+			pcm[2 * i + 1] = (int16_t)(v / 2);
+		}
+		live_put(&E.lv.l.in, pcm, 48, live_t);
+	}
+	E.lv.now = live_t;
+	live_t += 128000u;
+	step();
+}
+
+static double lrun(int blocks, bool host)
+{
+	double sq = 0.0;
+
+	for (int b = 0; b < blocks; b++) {
+		lstep(host);
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			sq += (double)out[2 * i] * out[2 * i];
+		}
+	}
+	return sqrt(sq / (blocks * ENG_BLOCK));
+}
+
+static void usb(int open)
+{
+	eng_post_io(&E, (struct eng_ev){.type = ENG_EV_USB, .v = (uint16_t)open});
+}
+
+/* rocker held + Track n tap: the cued entry into slot n. */
+static void mix_tap(int n)
+{
+	key(ENG_FWD, true);
+	lstep(true);
+	key(n, true);
+	lstep(true);
+	key(n, false);
+	lstep(true);
+	key(ENG_FWD, false);
+	lstep(true);
+}
+
+static void live_cue(int d)
+{
+	key(ENG_FN, true);
+	lstep(true);
+	key(d > 0 ? ENG_VUP : ENG_VDN, true);
+	lstep(true);
+	key(d > 0 ? ENG_VUP : ENG_VDN, false);
+	lstep(true);
+	key(ENG_FN, false);
+	lstep(true);
+}
+
+/* Admission (the measured table): the stream's 240 and a live voice in the budget, refused
+ * over it and admitted once room is made; the cue entry and the take; the live slot heard
+ * through its fader with the transport stopped too; host stop; release by a switch.
+ */
+static uint32_t live_session(bool chk)
+{
+	uint32_t h = 2166136261u;
+
+	setup_cap(0);
+	live_t = 1000u;
+	live_ph = 0;
+	play_from_start();
+	run(50);
+	/* refused: the cap set low enough that 4 voices fit and the stream does not */
+	int room = eng_fx_budget(&E) - eng_fx_cycles(&E);
+
+	E.cfg.budget_pct = (uint8_t)(E.cfg.budget_pct - (room - 100) * 100 / ENG_CPU_FRAME);
+	uint32_t nk = E.nacks;
+
+	usb(1);
+	lstep(true);
+	if (chk) {
+		CHECK(E.lv.want && !E.lv.armed && E.nacks == nk + 1 && E.lv.refused == 1);
+	}
+	E.cfg.budget_pct = 85; /* room made: the retry (1 s) admits it, quietly */
+	lrun(ENG_MS(1000) + 2, true);
+	if (chk) {
+		CHECK(E.lv.armed && E.nacks == nk + 1);
+		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) == room - E.cfg.cost[ENG_CY_USB]);
+	}
+	/* cue the live entry (before song 1), take it into slot 2 */
+	live_cue(-1);
+	if (chk) {
+		CHECK(E.lv.cued);
+	}
+	int old = E.slot[1].va;
+
+	mix_tap(ENG_T2);
+	if (chk) {
+		CHECK(E.lv.vn >= 0 && E.lv.slot == 1 && E.lv.drop == old && E.voice[old].tl >= 0);
+		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) <= room - E.cfg.cost[ENG_CY_USB] -
+								    E.cfg.cost[ENG_CY_RESAMPLE] - E.cfg.cost[ENG_CY_LIVE]);
+	}
+	lrun(20, true);
+	if (chk) {
+		CHECK(E.lv.drop < 0 && E.slot[1].va < 0 && E.voice[old].tl < 0);
+		CHECK(E.lv.l.st == LIVE_RUN && E.lv.l.uf == 1.0f && E.underruns == 0);
+	}
+	E.thawn = 0; /* no fader moved under the mix-in's keys (as no_thaw) */
+	faders(0, 1023, 0, 0); /* the live slot alone */
+	lrun(30, true);
+	double on = lrun(250, true);
+
+	fader(1, 0);
+	lrun(300, true);
+	double off = lrun(50, true);
+
+	fader(1, 1023);
+	lrun(30, true);
+	if (chk) { /* 10000 x 0.5625 / sqrt 2 ~ 3977 (the ADPCM and the resampler a little off) */
+		printf("  live: slot 2 rms %.0f, fader down %.0f, e %.1f ppm\n", on, off, E.lv.l.e * 1e6);
+		CHECK(on > 3600.0 && on < 4300.0 && off < 1.0);
+	}
+	key(ENG_FN, true); /* Function + Play held 1 s: stop; the live slot sounds on */
+	key(ENG_PLAY, true);
+	lrun(ENG_MS(1100), true);
+	key(ENG_PLAY, false);
+	key(ENG_FN, false);
+	lrun(200, true);
+	double stopped = lrun(100, true);
+
+	if (chk) {
+		CHECK(!E.playing && stopped > 3600.0);
+	}
+	for (int b = 0; b < 300; b++) { /* hash: the live slot alone, stopped */
+		lstep(true);
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			h = (h ^ (uint16_t)out[i]) * 16777619u;
+		}
+	}
+	/* host stop: a fade, the slot waits */
+	double q = lrun(50, false);
+
+	if (chk) {
+		CHECK(q < stopped && E.lv.l.st == LIVE_WAIT && E.lv.vn >= 0 && E.lv.l.uf == 0.0f);
+	}
+	usb(0);
+	lstep(false);
+	if (chk) {
+		CHECK(!E.lv.armed && !E.lv.cued && E.lv.vn >= 0);
+	}
+	usb(1);
+	lrun(20, true);
+	if (chk) {
+		CHECK(E.lv.armed && E.lv.l.st == LIVE_RUN);
+	}
+	/* back to song 1, a mix-in tap on slot 2: the switch releases the live voice */
+	key(ENG_PLAY, true); /* start again */
+	lstep(true);
+	key(ENG_PLAY, false);
+	lstep(true);
+	if (chk) { /* the host's stop took the live cue away: song 1 is cued again */
+		CHECK(!E.lv.cued && E.cue >= 0);
+	}
+	mix_tap(ENG_T2);
+	lrun(10, true);
+	if (chk) {
+		CHECK(E.lv.vn < 0 && E.lv.slot < 0 && E.slot[1].vb >= 0);
+	}
+	lrun(ENG_MS(2000), true); /* the switch's crossfade (a beat) */
+	if (chk) {
+		CHECK(E.lv.vn < 0 && E.lv.slot < 0 && E.slot[1].va >= 0);
+		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) == room - E.cfg.cost[ENG_CY_USB]);
+	}
+	return h;
+}
+
+static void test_live(void)
+{
+	uint32_t a = live_session(true), b = live_session(false);
+
+	CHECK(a == b);
+	printf("  determinism (live): %08x\n", a);
+}
+
 int main(int argc, char **argv)
 {
 	make_songs();
@@ -5501,6 +5694,7 @@ int main(int argc, char **argv)
 	test_mrec();
 	test_mrec_refuse_gap();
 	test_overdub();
+	test_live();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

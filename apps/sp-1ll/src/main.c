@@ -28,6 +28,7 @@
 #include "tune.h"
 
 #ifdef CONFIG_ARCH_POSIX
+#include <math.h>
 #include <stdlib.h>
 #include <cmdline.h>
 #include <posix_native_task.h>
@@ -38,6 +39,9 @@
 #include <zephyr/drivers/i2s.h>
 #include <zephyr/drivers/uart.h>
 #include "codecs.h"
+#endif
+#ifdef CONFIG_SP1LL_USB_AUDIO
+#include "usb.h"
 #endif
 
 #define BLOCK_BYTES   (ENG_BLOCK * 4)
@@ -273,6 +277,109 @@ static float rail_gain(atomic_val_t keys)
 
 static bool relad; /* the record changed the ladders: rebuild them (the scan is stopped) */
 
+/* ---- USB audio in: the host's stream into the engine's live input (engine/live.h) ---- */
+
+#if defined(CONFIG_SP1LL_USB_AUDIO)
+void sp1ll_usb_audio(const int16_t *pcm, unsigned frames)
+{
+	live_put(&eng.lv.l.in, pcm, frames, DWT->CYCCNT);
+}
+
+void sp1ll_usb_gain(uint32_t q16)
+{
+	atomic_store(&eng.lv.l.in.gain, q16);
+}
+
+static bool usb_poll(void)
+{
+	return sp1ll_usb_poll(eng.lv.armed);
+}
+
+static uint32_t live_now(void)
+{
+	return DWT->CYCCNT;
+}
+#elif defined(CONFIG_ARCH_POSIX)
+/* Test hook --sp1ll-live=from:to:ppm (ms of sim time; to 0 = for good): a USB host opens the
+ * stream at `from` and closes it at `to`, its clock ppm off the device's; while the engine
+ * admits the stream it sends a 1 kHz sine (left; right = -left / 2) at -6 dBFS, a 48-frame
+ * packet per ms of its clock, stamped in us of sim time (as the device stamps with its
+ * counter). Packets are made at each block's claim: deterministic.
+ */
+static char *live_opt;
+static int64_t live_from = -1, live_to;
+static double live_ppm;
+static uint32_t live_us; /* this block's claim */
+
+static void live_args(void)
+{
+	static struct args_struct_t opts[] = {
+		{.option = "sp1ll-live", .name = "from:to:ppm", .type = 's', .dest = &live_opt,
+		 .descript = "test hook: a USB audio host streams from..to ms (to 0 = for good)"},
+		ARG_TABLE_ENDMARKER};
+
+	native_add_command_line_opts(opts);
+}
+NATIVE_TASK(live_args, PRE_BOOT_1, 31);
+
+static bool usb_poll(void)
+{
+	int64_t t = k_uptime_get();
+
+	return live_from >= 0 && t >= live_from && (!live_to || t < live_to);
+}
+
+static void live_host(int64_t ms)
+{
+	static int64_t pkt;
+	static uint32_t ph;
+	int16_t pcm[2 * 48];
+
+	if (!live_opt) {
+		return;
+	}
+	if (live_from < 0) {
+		char *end;
+
+		live_from = strtoll(live_opt, &end, 10);
+		live_to = *end == ':' ? strtoll(end + 1, &end, 10) : 0;
+		live_ppm = *end == ':' ? strtod(end + 1, NULL) : 0.0;
+	}
+	live_us = (uint32_t)(ms * 1000);
+	for (;;) { /* packet k at k ms of the host's clock */
+		int64_t at = (int64_t)((double)pkt * 1000.0 / (1.0 + live_ppm * 1e-6));
+
+		if (at > ms * 1000) {
+			break;
+		}
+		pkt++;
+		if (!eng.lv.armed || at < live_from * 1000 || (live_to && at >= live_to * 1000)) {
+			continue;
+		}
+		for (int i = 0; i < 48; i++, ph = (ph + 1) % 48) { /* 1 kHz: 48 frames a cycle */
+			pcm[2 * i] = (int16_t)lrint(16384.0 * sin(ph * (2.0 * 3.14159265358979 / 48.0)));
+			pcm[2 * i + 1] = (int16_t)(-pcm[2 * i] / 2);
+		}
+		live_put(&eng.lv.l.in, pcm, 48, (uint32_t)at);
+	}
+}
+
+static uint32_t live_now(void)
+{
+	return live_us;
+}
+#else
+static bool usb_poll(void)
+{
+	return false;
+}
+
+static uint32_t live_now(void)
+{
+	return 0;
+}
+#endif
+
 static void scan(struct k_work *w)
 {
 	static bool setup;
@@ -337,6 +444,13 @@ static void scan(struct k_work *w)
 			sent_at[i] = now;
 			post_in((struct eng_ev){.type = ENG_EV_FADER, .a = (uint8_t)i, .v = v});
 		}
+	}
+	static bool usb_open; /* the host's audio stream as the engine knows it */
+	bool o = usb_poll();
+
+	if (atomic_get(&eng_up) && o != usb_open) {
+		usb_open = o;
+		post_in((struct eng_ev){.type = ENG_EV_USB, .v = o});
 	}
 	for (int i = 0; i < 8; i++) { /* the record's LED map: engine LED i -> output led_<i+1> */
 		const struct pwm_dt_spec *led = &leds[tune.v[SP1LL_T_LED_1 + i]];
@@ -1386,6 +1500,21 @@ static void rep_main(void *a, void *b, void *c)
 			       rep_s.rerr, rep_s.rate, rep_s.voices, rep_s.fx, rep_s.mac[0],
 			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost);
 			con_end();
+#ifdef CONFIG_SP1LL_USB_AUDIO
+			/* while a host's audio stream is open: its own line (the cpu line unchanged) */
+			const struct eng_live *L = &eng.lv;
+
+			if (L->want || L->vn >= 0) {
+				con_add("usb armed=%u slot=%d st=%u fill=%d ppm=%d under=%u stops=%u "
+					"resyncs=%u over=%u refused=%u pkts=%u bad=%u midi=%u vol=%d mute=%u",
+					L->armed, L->vn >= 0 ? L->slot + 1 : 0, L->l.st,
+					(int)(L->l.E - L->l.P), (int)(L->l.e * 1e6f), L->l.under, L->l.stops,
+					L->l.resyncs, (unsigned)atomic_load(&L->l.in.over), L->refused,
+					sp1ll_usb.pkts, sp1ll_usb.bad, sp1ll_usb.midi, sp1ll_usb.vol / 256,
+					sp1ll_usb.mute);
+				con_end();
+			}
+#endif
 		}
 	}
 }
@@ -1403,6 +1532,7 @@ static void render(int16_t *out)
 		items[nitems++] = jam_new_it;
 		eng_set_list(&eng, items, nitems, eng.cue_idx);
 	}
+	eng.lv.now = live_now();
 	eng_render(&eng, out);
 #ifndef CONFIG_ARCH_POSIX
 	uint32_t cyc = DWT->CYCCNT - t0;
@@ -1460,6 +1590,7 @@ static int run_audio(void)
 			if (down != stream_down) {
 				set_down(down);
 			}
+			live_host(next);
 			render(out);
 			if (down) {
 				memset(out, 0, sizeof(out));
@@ -1685,6 +1816,9 @@ int main(void)
 	DCB->DEMCR |= DCB_DEMCR_TRCENA_Msk;
 	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 #endif
+#ifdef CONFIG_SP1LL_USB_AUDIO
+	int usb_rc = sp1ll_usb_start(); /* the console with it, as early as the backend's was */
+#endif
 	tune_defaults(&tune);
 	k_work_schedule(&scan_work, K_NO_WAIT);
 	/* the catalog first: the jam pool's extent is the store's second write window */
@@ -1695,6 +1829,9 @@ int main(void)
 	sp1ll_tune_cfg(&tune, &cfg);
 	cfg.pair_blocks = CONFIG_SPRL_RESTART_PAIR_MS / 2;
 	cfg.speed_q16 = CONFIG_SP1LL_SPEED_PCT * 65536u / 100u;
+#ifdef CONFIG_ARCH_POSIX
+	cfg.live_hz = 1e6f; /* the sim host's stamps: us */
+#endif
 	eng_init(&eng, &cfg,
 		 &(struct eng_port){.read = port_read, .playing = port_playing,
 				    .poweroff = port_poweroff, .jam = port_jam});
@@ -1704,6 +1841,11 @@ int main(void)
 	}
 	atomic_set(&eng_up, 1);
 	sprl_exit_enable(true);
+#ifdef CONFIG_SP1LL_USB_AUDIO
+	if (usb_rc) {
+		printk("usb: start failed rc=%d\n", usb_rc);
+	}
+#endif
 	sp1ll_diag.song = first;
 	if (win_ok && pool.lba) {
 		pool_open();

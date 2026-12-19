@@ -65,6 +65,7 @@
 #include "adpcm.h"
 #include "chord.h"
 #include "fx.h"
+#include "live.h"
 
 #define ENG_RATE     48000
 #define ENG_BLOCK    96            /* frames per audio block: 2 ms */
@@ -90,6 +91,8 @@ enum eng_ev_type {
 	ENG_EV_CPU,     /* a block took over 90 % of its time: the newest effect fades out */
 	ENG_EV_REFUSE,  /* an outcome, never posted (port.trace only): a chain load left a node
 			 * bypassed, a = slot, v = node 0-3 (4 = the split); also counted */
+	ENG_EV_USB,     /* v = 1 a USB host opened the audio stream (alternate 1), 0 closed it
+			 * (alternate 0, reset, suspend, unplug); post with eng_post_io */
 };
 
 /* Chord settings of the set (the start state): the chord source and the rocker hold. */
@@ -129,7 +132,7 @@ enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPR
 	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
 	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_SHIFT, ENG_CY_SHIFT2, ENG_CY_GRAIN, ENG_CY_WARP,
 	      ENG_CY_GSRC, ENG_CY_PAD, ENG_CY_PLUCK, ENG_CY_HARM, ENG_CY_SARP, ENG_CY_LANE,
-	      ENG_CY_LBIND, ENG_CY_FOLLOW, ENG_CY_GSPR, ENG_CY_N };
+	      ENG_CY_LBIND, ENG_CY_FOLLOW, ENG_CY_GSPR, ENG_CY_USB, ENG_CY_LIVE, ENG_CY_N };
 extern const uint16_t eng_cycles[ENG_CY_N];
 #define ENG_CPU_FRAME 1333 /* cycles per 48 kHz frame at 64 MHz */
 
@@ -272,6 +275,7 @@ struct eng_cfg {
 	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
 	bool mrec;            /* set setting: a jam records the master audio too (default off) */
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
+	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems), a scene
@@ -615,10 +619,35 @@ struct eng_jam {
 	atomic_uint oh, ot;     /* overdub: its write ring */
 };
 
+/* Live input (USB audio in, one stereo pair; live.h). The app's USB class posts ENG_EV_USB
+ * when the host opens or closes the stream: the stream is admitted (armed) when its CPU
+ * (ENG_CY_USB, the stock USB driver's thread wake-ups) fits the budget, else refused with a
+ * nack and tried again each second; the app receives packets only while armed (otherwise the
+ * driver never wakes for them). Armed, Function + vol- on the first item cues the live entry
+ * ("usb 1-2", before song 1); a mix-in Track n tap then takes it into slot n: a free voice
+ * (1-6) lends its cache (ring + jitter buffer) and costs RESAMPLE + ENG_CY_LIVE, the slot's
+ * stored voice fades out (5 ms). Taken again into another slot it moves (a 2 ms dip). Any
+ * switch into the slot (a mix-in, a roll, a scene) releases it (2 ms fade). A live slot sounds
+ * whether the transport runs or not: fader, cut, chain and sends as a stored slot. Host stop:
+ * the slot fades and waits. Jams do not capture it yet (a replay start releases it).
+ */
+struct eng_live {
+	struct live l;          /* l.in is the USB side's (live_put) */
+	volatile uint32_t now;  /* app: the counter at this block's claim */
+	int8_t vn;              /* the voice whose cache it holds, -1 = none */
+	int8_t slot, to;        /* the slot it sounds in, the slot it goes to (-1 = release) */
+	int8_t drop;            /* the stored voice fading out under a take, -1 = none */
+	volatile bool want;     /* the host's stream is open */
+	volatile bool armed;    /* ... and admitted: the app receives packets */
+	bool cued, freeing;
+	uint32_t retry, drop_at, refused;
+};
+
 struct eng {
 	struct eng_port port;
 	struct eng_cfg cfg;
 	struct eng_q qin, qio;
+	struct eng_live lv;     /* kept across a replay's fresh start, like the jam */
 	struct eng_jam jam;     /* kept across a replay's fresh start (with everything above) */
 
 	/* songs, set list, cue */
@@ -843,6 +872,10 @@ void eng_chain_set(struct eng *e, int n, const uint8_t *rec);
  */
 int eng_fx_cycles(const struct eng *e);
 int eng_fx_budget(const struct eng *e);
+/* A mix-in Track n tap with the live entry cued (struct eng_live); false = refused (nack).
+ * Call between blocks.
+ */
+bool eng_live_take(struct eng *e, int n);
 
 /* A set record's block 0 (NULL or a bad block: the defaults): its settings, then its lanes,
  * admitted in order like latches after the first song is loaded (a refused lane stays off,

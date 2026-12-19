@@ -8,7 +8,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 eng="$here/../engine"
 out=${1:-$(mktemp -d)}
-src="$eng/engine.c $eng/chord.c $eng/fx.c $eng/song.c $eng/adpcm.c $eng/tune.c $here/render.c"
+src="$eng/engine.c $eng/chord.c $eng/fx.c $eng/song.c $eng/adpcm.c $eng/tune.c $eng/live.c $here/render.c"
 cc -std=c11 -DSP1LL_TAPS -D_DEFAULT_SOURCE -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -O1 -ffp-contract=off \
 	-include string.h -I"$eng" -I"$here" $src "$here/cli.c" -o "$out/sp1ll-render"
 clang --target=wasm32 -DSP1LL_TAPS -nostdlib -ffreestanding -mbulk-memory -std=c11 -O1 -ffp-contract=off \

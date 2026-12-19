@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.15.1 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.16.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -423,6 +423,24 @@ snapshot every 8 bars (a bar range, looped if asked); export renders the mix (24
 track: slots 1-4 (each after its chain), chord, send return, master fx (the mix minus the
 rest). `send back` writes the edited jam into the pool as a new jam (installer 0.10.0 or
 later), listed as `edited`; the original stays.
+
+**USB audio in.** sp-1ll is a USB sound card (one stereo input, 48 kHz 16-bit) and a USB-MIDI
+device beside its console, same ID as before (2fe3:0004; the console's port name is unchanged).
+Pick `sp-1ll` as the audio output on a phone or computer; the host's stream becomes a live
+input: with it open and admitted, Function + vol- with nothing cued (or from the first entry)
+cues `live` (no LED of its own yet), and fwd + Track N takes it into slot N, the slot's song
+voice fading out. The live slot plays through its
+fader, chain and the master; it sounds while the transport is stopped too. A take onto another
+slot moves it; a song taken into its slot releases it.
+The host's volume keys set the input's gain (1 dB steps, mute). A clock loop follows the host's
+48 kHz (a jitter buffer of 4 ms, the stream's own decoder in the slot's voice cache), so
+latency is about 10 ms; when the host stops sending the slot fades out and waits, and comes
+back on the next packet. The stream costs CPU (about 240 cycles a frame on the USB stack, plus
+the slot's voice): the engine admits it like a voice, and with no room the host's packets are
+not taken (nothing heard, nothing stutters) and it is tried again each second. While a stream
+is open the console prints a `usb ...` line a second beside the `cpu` line (armed, slot, fill,
+clock ppm, underruns, stops, resyncs, packets). Jams do not record the live input (a replay
+releases it); MIDI in is received but not yet used.
 
 **Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again
 within 300 ms and held. The LEDs sweep up; the faders draw the selected lane's 4 points

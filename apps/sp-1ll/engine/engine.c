@@ -1248,7 +1248,7 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 
 	/* voices 1-4 (long rings) first; 7-8 not while the master record holds their caches */
 	for (int i = 0; i < (e->jam.ar ? ENG_VOICES - 2 : ENG_VOICES) && n < 0; i++) {
-		n = e->voice[i].tl < 0 ? i : -1;
+		n = e->voice[i].tl < 0 && i != e->lv.vn ? i : -1;
 	}
 	if (n < 0) {
 		return -1;
@@ -1313,6 +1313,9 @@ static void voice_start(struct eng *e, int n)
 }
 
 /* ---- transitions ---- */
+
+static void live_release(struct eng *e);
+static void live_arm(struct eng *e, bool loud);
 
 /* The stem of song j that slot n takes: the same role as its stem now, else the slot's. */
 static int stem_for(const struct eng *e, int n, int j)
@@ -1431,6 +1434,9 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 		return false;
 	}
 	tl_start(e, j, at > e->M ? at : e->M);
+	if (e->lv.vn >= 0 && e->lv.to == n) {
+		live_release(e); /* a stored source comes in: the live one fades */
+	}
 	s->x = (struct eng_ramp){0};
 	s->xlen = len;
 	s->xown = own;
@@ -1631,6 +1637,10 @@ static void swap(struct eng *e, int n)
 		}
 		return;
 	}
+	if (e->mixdir > 0 && e->lv.cued) {
+		(void)eng_live_take(e, n);
+		return;
+	}
 	if (e->mixdir > 0 && e->cue < 0 && !scene_cued(e)) {
 		nack(e); /* the cued song is missing (or still loading) */
 		return;
@@ -1732,8 +1742,22 @@ static void cue_step(struct eng *e, int d)
 {
 	int i = (int)e->cue_idx + d;
 
+	if (e->lv.cued) { /* the live entry sits before the first item */
+		if (d > 0 && e->nitems) {
+			e->lv.cued = false;
+			e->show_cue = e->blk + CUE_SHOW;
+		} else {
+			nack(e);
+		}
+		return;
+	}
 	while (i >= 0 && i < e->nitems && e->items[i].kind == ENG_IT_NONE) {
 		i += d; /* separators, jams (not played yet), songs that are gone */
+	}
+	if ((!e->nitems || i < 0) && d < 0 && e->lv.armed) {
+		e->lv.cued = true; /* "usb 1-2" */
+		e->show_cue = e->blk + CUE_SHOW;
+		return;
 	}
 	if (!e->nitems || i < 0 || i >= e->nitems) {
 		nack(e);
@@ -3247,6 +3271,14 @@ static void apply(struct eng *e, const struct eng_ev *ev)
 	case ENG_EV_CPU:
 		cpu_guard(e);
 		break;
+	case ENG_EV_USB:
+		e->lv.want = ev->v != 0;
+		if (!e->lv.want) {
+			e->lv.armed = e->lv.cued = false;
+		} else if (!e->lv.armed) {
+			live_arm(e, true);
+		}
+		break;
 	default:
 		break;
 	}
@@ -4292,6 +4324,11 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
 	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 140, [ENG_CY_SARP] = 78, [ENG_CY_LANE] = 2,
 	[ENG_CY_LBIND] = 1, [ENG_CY_FOLLOW] = 3, [ENG_CY_GSPR] = 20,
+	/* live input: the stock udc_nrf's ISO OUT path (~4 thread wake-ups a 1 ms packet, ~18 % of
+	 * the CPU measured by Ryan Gilmore for ISO IN; OUT unmeasured), and a live voice's encode
+	 * (the greedy encoder, as ENG_MREC_CY) + jitter-buffer copy on top of its RESAMPLE
+	 */
+	[ENG_CY_USB] = 240, [ENG_CY_LIVE] = 75,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -4440,7 +4477,8 @@ static int voice_cost(const struct eng *e, int n)
 int eng_fx_budget(const struct eng *e)
 {
 	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD] - read_cost(e) -
-		(e->jam.ar ? ENG_MREC_CY : 0);
+		(e->jam.ar ? ENG_MREC_CY : 0) - (e->lv.armed ? e->cfg.cost[ENG_CY_USB] : 0) -
+		(e->lv.vn >= 0 ? e->cfg.cost[ENG_CY_RESAMPLE] + e->cfg.cost[ENG_CY_LIVE] : 0);
 
 	for (int n = 0; n < ENG_VOICES; n++) {
 		c -= voice_cost(e, n);
@@ -4452,6 +4490,130 @@ int eng_fx_budget(const struct eng *e)
 static bool cpu_ok(const struct eng *e)
 {
 	return eng_fx_cycles(e) <= eng_fx_budget(e);
+}
+
+/* ---- live input (struct eng_live) ---- */
+
+/* The stream's CPU in the budget (armed), or a refusal: tried again each second. */
+static void live_arm(struct eng *e, bool loud)
+{
+	struct eng_live *L = &e->lv;
+
+	L->armed = true;
+	if (!cpu_ok(e)) {
+		L->armed = false;
+		L->refused++;
+		L->retry = e->blk + ENG_MS(1000);
+		if (loud) {
+			e->refusals++;
+			nack(e);
+		}
+	}
+}
+
+/* The live slot fades out (2 ms), then hands its voice back. */
+static void live_release(struct eng *e)
+{
+	e->lv.to = -1;
+	live_fade(&e->lv.l);
+}
+
+/* At once (a replay's fresh start): silent from here, the voice back once the USB side is out. */
+static void live_drop(struct eng *e)
+{
+	struct eng_live *L = &e->lv;
+
+	L->cued = false;
+	L->drop = -1;
+	if (L->vn >= 0) {
+		live_stop(&L->l);
+		L->slot = L->to = -1;
+		L->freeing = true;
+	}
+}
+
+bool eng_live_take(struct eng *e, int n)
+{
+	struct eng_live *L = &e->lv;
+	struct eng_slot *s = &e->slot[n];
+	int vn = -1;
+
+	if (!L->armed || L->freeing || s->vb >= 0 || (s->va >= 0 && L->drop >= 0)) {
+		nack(e);
+		return false;
+	}
+	if (L->vn >= 0 && L->slot == n && L->to == n) {
+		return true;
+	}
+	if (L->vn < 0) {
+		for (int i = 0; i < ENG_VOICES - 2 && vn < 0; i++) { /* never 7-8 (the master record's) */
+			vn = e->voice[i].tl < 0 ? i : -1;
+		}
+		L->vn = (int8_t)vn;
+		if (vn < 0 || !cpu_ok(e)) {
+			L->vn = -1;
+			e->refusals++;
+			nack(e);
+			return false;
+		}
+		struct eng_voice *v = &e->voice[vn];
+
+		live_start(&L->l, v->blk, v->ncache, v->dec, e->cfg.live_hz);
+		L->slot = (int8_t)n;
+	} else {
+		live_fade(&L->l); /* a move: out here, in there */
+	}
+	L->to = (int8_t)n;
+	if (s->va >= 0) { /* the stored source goes: a 5 ms fade, then its voice is free */
+		struct eng_voice *v = &e->voice[s->va];
+
+		if (e->playing && !e->tg.left && e->tg.v >= 1.0f) {
+			L->drop = s->va;
+			L->drop_at = e->blk;
+			v->ufd = -1.0f / 240.0f;
+		} else { /* the transport is down (or moving): it is silent, or nearly */
+			voice_free(e, s->va);
+			s->va = -1;
+		}
+	}
+	return true;
+}
+
+/* Once a block, before rendering: admission retries, the fades' ends, the claim. */
+static void live_step(struct eng *e)
+{
+	struct eng_live *L = &e->lv;
+
+	if (L->want && !L->armed && (int32_t)(e->blk - L->retry) >= 0) {
+		live_arm(e, false);
+	}
+	if (L->drop >= 0) {
+		struct eng_voice *v = &e->voice[L->drop];
+
+		v->ufd = -1.0f / 240.0f; /* an underrun's recovery would fade it back in */
+		if (v->uf <= 0.0f || e->blk - L->drop_at > ENG_MS(10)) {
+			for (int n = 0; n < ENG_SLOTS; n++) {
+				e->slot[n].va = e->slot[n].va == L->drop ? -1 : e->slot[n].va;
+			}
+			voice_free(e, L->drop);
+			L->drop = -1;
+		}
+	}
+	if (L->vn >= 0 && !L->freeing && L->to != L->slot && live_silent(&L->l)) {
+		if (L->to < 0) {
+			live_drop(e);
+		} else {
+			L->slot = L->to;
+			live_resume(&L->l);
+		}
+	}
+	if (L->freeing && live_idle(&L->l)) {
+		L->vn = -1;
+		L->freeing = false;
+	}
+	if (L->vn >= 0 && !L->freeing) {
+		live_claim(&L->l, L->now);
+	}
 }
 
 /* A chain reload's params for an instance that stays engaged: they glide over a beat. */
@@ -6521,11 +6683,13 @@ static void fol_scan(struct eng *e, int n, int vn, int64_t p0)
 	e->fol[n].pk = p > e->fol[n].pk ? p : e->fol[n].pk;
 }
 
+static const float live_one[ENG_BLOCK] = {[0 ... ENG_BLOCK - 1] = 1.0f};
+
 static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float *mg, bool run)
 {
 	uint64_t vinc[ENG_VOICES];
 	float *g = e->rs[0], *x = e->rs[1], *fv = e->rs[2], *kl = e->rs[3], *kr = e->rs[4];
-	float *tg = e->rs[5], *mu = e->rs[6];
+	float *tgm = e->rs[5], *mu = e->rs[6];
 	int nact = 0;
 
 	for (int n = 0; n < ENG_VOICES; n++) {
@@ -6539,7 +6703,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 	}
 	e->seg_s0 = s0;
 	for (int i = s0; i < s1; i++) {
-		tg[i] = e->tg.v;
+		tgm[i] = e->tg.v;
 		ramp_step(&e->tg);
 		mg[i] = e->master.v * e->master.v;
 		ramp_step(&e->master);
@@ -6547,6 +6711,8 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		TAP(ENG_TAP_D0 + n, L, R, s0, s1);
 		struct eng_slot *s = &e->slot[n];
+		bool live = e->lv.vn >= 0 && e->lv.slot == n;
+		const float *tg = live ? live_one : tgm; /* a live slot sounds without the transport */
 		/* a slot with effects renders apart; the duck's key is its slot pre-fader */
 		float *l = e->fxs >> n & 1u ? e->sl[n][0] : L;
 		float *r = e->fxs >> n & 1u ? e->sl[n][1] : R;
@@ -6608,6 +6774,9 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		} else if (!xf && s->va >= 0 &&
 			   !(quiet && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
 			voice_seg(e, s->va, s0, s1, g, x, 0, key ? kl : l, key ? kr : r, run, vinc[s->va]);
+		}
+		if (live) {
+			live_render(&e->lv.l, &g[s0], &(key ? kl : l)[s0], &(key ? kr : r)[s0], s1 - s0);
 		}
 		if (tap) { /* pre-gain: the stem chord's source; the key after the cut */
 			bool dk = n == e->dkey;
@@ -6724,6 +6893,7 @@ void eng_render(struct eng *e, int16_t *out)
 	tape_step(e);
 	echo_step(e);
 	recover(e);
+	live_step(e);
 	br_step(e);
 	fx_control(e);
 	for (int n = 0; n < ENG_SLOTS; n++) { /* only the slots rendering apart read sl[] */
@@ -7378,6 +7548,7 @@ static void jam_recall(struct eng *e)
 
 	e->cfg.seed = rd32(b + JST_EXT + 32);
 	cfg.seed = e->cfg.seed;
+	live_drop(e); /* a jam does not hold live input yet */
 	memset((uint8_t *)e + offsetof(struct eng, tl), 0,
 	       offsetof(struct eng, rbuf) - offsetof(struct eng, tl));
 	memset((uint8_t *)e + offsetof(struct eng, rbuf) + sizeof(e->rbuf), 0,
@@ -7830,7 +8001,7 @@ static void jam_in(struct eng *e, const struct eng_ev *ev)
 {
 	struct eng_jam *J = &e->jam;
 
-	if (ev->type == ENG_EV_READ) {
+	if (ev->type == ENG_EV_READ || ev->type == ENG_EV_USB) { /* the host's state: not logged */
 		apply(e, ev);
 		return;
 	}
@@ -8027,7 +8198,8 @@ void eng_cfg_default(struct eng_cfg *c)
 	*c = (struct eng_cfg){.pair_blocks = ENG_MS(50), .snap_on = true, .snap_grid = ENG_G16,
 			      .late_ms = 30, .pickup_hint = true, .speed_q16 = 65536u,
 			      .capacity = 900, .seed = 0x2545F491u, .glide_ms = 30, .mac_pickup = 20,
-			      .budget_pct = 85, .rd_req_us = 130, .rd_blk_us = 120};
+			      .budget_pct = 85, .rd_req_us = 130, .rd_blk_us = 120,
+			      .live_hz = 64e6f};
 	memcpy(c->cost, eng_cycles, sizeof(c->cost));
 }
 
@@ -8036,6 +8208,8 @@ void eng_init(struct eng *e, const struct eng_cfg *c, const struct eng_port *p)
 	memset(e, 0, sizeof(*e));
 	e->cfg = *c;
 	e->port = *p;
+	e->lv.vn = e->lv.slot = e->lv.to = e->lv.drop = -1;
+	atomic_store(&e->lv.l.in.gain, 65536u);
 	init_state(e);
 }
 

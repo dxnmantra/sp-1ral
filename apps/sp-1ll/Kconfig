@@ -21,4 +21,42 @@ config SP1LL_ROCKER_FADERS
 	  Track swaps, take all and the roll. This is the default of the tuning
 	  record's rocker_faders field, which can change it without a rebuild.
 
+config SP1LL_USB_AUDIO
+	bool "USB audio in: one live slot (UAC1 + USB-MIDI 1.0, beside the console)"
+	default y
+	depends on !ARCH_POSIX && DT_HAS_NORDIC_NRF_USBD_ENABLED && USB_DEVICE_STACK_NEXT
+	select USBD_CDC_ACM_CLASS
+	help
+	  The app owns the USB device (src/usb.c): the console's CDC ACM, a
+	  UAC1 audio function (one stereo input, 48 kHz 16-bit, adaptive; a
+	  Feature Unit for the host's volume) and USB-MIDI 1.0 in, on the
+	  stock udc_nrf. The board's CDC ACM serial backend then stays off
+	  (boards/sp1.conf).
+
+if SP1LL_USB_AUDIO
+
+config SP1LL_USB_VID
+	hex "USB vendor ID"
+	default 0x1209 if SPRL_DEBUG
+	default 0x2fe3
+	help
+	  The console's ID as before: Zephyr's 2fe3:0004 (the CDC ACM serial
+	  backend's default; the host tools find an app's console by VID
+	  2fe3), the debug kit's 1209:726C in a debug build.
+
+config SP1LL_USB_PID
+	hex "USB product ID"
+	default 0x726C if SPRL_DEBUG
+	default 0x0004
+
+config SP1LL_USB_BCD
+	hex "USB bcdDevice"
+	default 0x0102
+	help
+	  Hosts cache descriptors per ID and revision: + 1 whenever the
+	  interfaces change (0x0101 is sp66's CDC ACM + MIDI under the same
+	  2fe3:0004).
+
+endif
+
 source "Kconfig.zephyr"

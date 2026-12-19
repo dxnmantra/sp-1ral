@@ -63,6 +63,7 @@ bool eng_chain_parse(const uint8_t *r, struct eng_chain *c)
 	c->on = r[4] & 15u;
 	c->blend = r[5];
 	c->capture = r[44];
+	c->gtex = r[45];
 	c->tag = (uint16_t)(r[46] | r[47] << 8);
 	return true;
 }
@@ -80,6 +81,7 @@ void eng_chain_pack(const struct eng_chain *c, uint8_t *r)
 	r[4] = c->on & 15u;
 	r[5] = c->blend;
 	r[44] = c->capture;
+	r[45] = c->gtex;
 	r[46] = (uint8_t)c->tag;
 	r[47] = (uint8_t)(c->tag >> 8);
 }

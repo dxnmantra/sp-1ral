@@ -2722,8 +2722,10 @@ static void test_grain_chance(void)
  * under a scripted session: the same samples every run and at -O3; pinned like CHAIN_HASH.
  */
 #define GRAIN_HASH 0xd1f1b00fu
+/* The same session with every texture field at its top on both granular chains. */
+#define GTEX_HASH 0x9495d90fu
 
-static uint32_t script_grain(void)
+static uint32_t script_grain(uint8_t tex)
 {
 	uint8_t a[48], b[48];
 	struct eng_chain ch;
@@ -2735,10 +2737,12 @@ static uint32_t script_grain(void)
 	ch.param[1][4] = 60; /* warp toward percussive */
 	ch.param[3][2] = 200; /* whammy 2nd interval +12 */
 	ch.param[3][3] = 128; /* harmonizer mix */
+	ch.gtex = tex;
 	eng_chain_pack(&ch, a);
 	rec_make(b, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x0, 4, 0, 255);
 	eng_chain_parse(b, &ch);
 	ch.capture = 5;
+	ch.gtex = tex;
 	eng_chain_pack(&ch, b);
 	song_chain(0, 0, a);
 	song_chain(0, 2, b);
@@ -2778,11 +2782,49 @@ static uint32_t script_grain(void)
 
 static void test_determinism_grain(void)
 {
-	uint32_t a = script_grain(), b = script_grain();
+	uint32_t a = script_grain(0), b = script_grain(0), c = script_grain(0xFF), d = script_grain(0xFF);
 
-	CHECK(a == b);
+	CHECK(a == b && c == d && c != a);
 	CHECK(a == GRAIN_HASH);
+	CHECK(c == GTEX_HASH);
 	printf("  determinism (pitch + granular): %08x\n", a);
+	printf("  determinism (granular texture): %08x\n", c);
+}
+
+/* Texture: chain byte 45 reaches granular at its latch (0 when the freeze gesture brings it to a
+ * slot without a granular node); spread on a mono window costs GSPR, nowhere else.
+ */
+static void test_grain_texture(void)
+{
+	uint8_t a[48];
+	struct eng_chain ch;
+	struct eng_cfg c;
+
+	for (int mono = 0; mono < 2; mono++) {
+		songs_plain();
+		rec_make(a, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x0, 4, 0, 255);
+		eng_chain_parse(a, &ch);
+		ch.gtex = 0x0D; /* timing 1, spread 3 */
+		eng_chain_pack(&ch, a);
+		CHECK(a[45] == 0x0D && eng_chain_parse(a, &ch) && ch.gtex == 0x0D);
+		song_chain(0, 0, a);
+		eng_cfg_default(&c);
+		c.grain_mono = mono;
+		setup_cfg(1, &c);
+		play_from_start();
+		run(2);
+		int c0 = eng_fx_cycles(&E);
+
+		CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.grain.tex == 0x0D);
+		CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN] + (mono ? E.cfg.cost[ENG_CY_GSPR] : 0));
+	}
+	setup(1, 65536); /* slot 1 keeps the texture chain, slot 2 the default chain: texture 0 */
+	play_from_start();
+	run(2);
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 1) && E.grain.tex == 0);
+	songs_plain();
+	printf("  granular texture: chain byte 45 at the latch, spread on a mono window costs %d\n",
+	       eng_cycles[ENG_CY_GSPR]);
 }
 
 /* A song with custom chains (split + LR4, color pool of 2, a spring with chance) under a
@@ -4058,6 +4100,7 @@ int main(int argc, char **argv)
 	test_grain_admission();
 	test_grain_chance();
 	test_determinism_grain();
+	test_grain_texture();
 	test_chord_strum();
 	test_chord_sustain();
 	test_chord_arp();

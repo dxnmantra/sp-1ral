@@ -748,11 +748,13 @@ static void test_grain(void)
 	/* extremes: every knob 0 / 1, square + noise in, live / frozen / recapturing */
 	int ext = 0;
 
-	for (int k = 0; k <= 4; k++) {
+	for (int k = 0; k <= 9; k++) { /* 5-9: every texture field at its top, or halfway */
+		static const uint8_t tex[10] = {0, 0, 0, 0, 0, 0xFF, 0xAA, 0xFF, 0x55, 0xFF};
 		uint32_t rng = 7u;
 
 		fx_grain_reset(&G, k & 1);
-		G.speed = G.pitch = G.size = G.spray = G.warp = G.stretch = G.dens = (float)k / 4.0f;
+		G.tex = tex[k];
+		G.speed = G.pitch = G.size = G.spray = G.warp = G.stretch = G.dens = (float)(k % 5) / 4.0f;
 		G.vs = k == 4 ? 0.5f : 1.0f;
 		for (int j = 0; j < 3000; j++) {
 			for (int i = 0; i < N; i++) {
@@ -778,6 +780,244 @@ static void test_grain(void)
 	}
 	CHECK(bad == 0);
 	printf("  granular: %d extreme settings (live, frozen, recapturing), finite, bounded\n", ext);
+}
+
+/* ---- granular texture ---- */
+
+struct spawn {
+	float gl, gr;
+	uint32_t inc;
+	bool rev;
+};
+
+static int sp_n, sp_all, sp_dir_bad, sp_head_bad;
+static struct spawn sp_got[4096];
+
+/* b blocks of G live on a sine (dc: a constant) into out (may be NULL); every new grain into
+ * sp_got; a grain alive over a whole block must move 96 x its step its way (sp_dir_bad), and
+ * every grain's read frame stays 50+ frames behind the write head and 50+ from the oldest
+ * frame (sp_head_bad).
+ */
+static void tex_run(int blocks, bool dc, float *outl, float *outr)
+{
+	float l[N], r[N];
+	uint32_t left[FX_GRAIN_N], pos[FX_GRAIN_N];
+
+	for (int k = 0; k < FX_GRAIN_N; k++) {
+		left[k] = G.g[k].left;
+		pos[k] = G.g[k].pos;
+	}
+	for (int b = 0; b < blocks; b++) {
+		sine_blk(l, r, 220.0, b);
+		for (int i = 0; i < N; i++) { /* in phase: a mono window keeps it */
+			l[i] = r[i] = dc ? 8000.0f : l[i];
+		}
+		fx_grain_set(&G, 1.0f);
+		fx_grain_write(&G, l, r, N);
+		fx_grain_run(&G, l, r, N);
+		if (outl) {
+			memcpy(outl + b * N, l, sizeof(l));
+			memcpy(outr + b * N, r, sizeof(r));
+		}
+		uint32_t nq = G.n << 16;
+
+		for (int k = 0; k < FX_GRAIN_N; k++) {
+			const struct fx_grain_v *v = &G.g[k];
+
+			if (v->left > left[k] && sp_all++ < 4096) {
+				sp_got[sp_n++] = (struct spawn){v->gl, v->gr, v->inc, v->rev};
+			} else if (v->left && v->left + N == left[k]) {
+				uint32_t d = N * v->inc % nq;
+				uint32_t want = v->rev ? (pos[k] + nq - d) % nq : (pos[k] + d) % nq;
+
+				sp_dir_bad += v->pos != want;
+			}
+			if (v->left) {
+				uint32_t back = (G.w + G.n - (v->pos >> 16)) % G.n;
+
+				sp_head_bad += back < 50 || back > G.n - 50;
+			}
+			left[k] = v->left;
+			pos[k] = v->pos;
+		}
+	}
+}
+
+static void tex_setup(bool mono, uint8_t tex, float size, float dens)
+{
+	fx_grain_init(&G, 1234u);
+	fx_grain_reset(&G, mono);
+	grain_knobs(&G);
+	G.tex = tex;
+	G.size = size;
+	G.dens = dens;
+	sp_n = sp_all = sp_dir_bad = sp_head_bad = 0;
+}
+
+/* |Goertzel| at hz over n frames, over the RMS of the AC part: the line's share in dB. */
+static double line_db(const float *x, int n, double hz)
+{
+	double c = 2.0 * cos(PI2 * hz / 48000.0), s1 = 0.0, s2 = 0.0, m = 0.0, e = 0.0;
+
+	for (int i = 0; i < n; i++) {
+		m += x[i];
+	}
+	m /= n;
+	for (int i = 0; i < n; i++) {
+		double s0 = (x[i] - m) + c * s1 - s2;
+
+		s2 = s1;
+		s1 = s0;
+		e += (x[i] - m) * (x[i] - m);
+	}
+	double p = s1 * s1 + s2 * s2 - c * s1 * s2; /* |X|^2 */
+
+	return 10.0 * log10(2.0 * p / n / (e + 1e-9));
+}
+
+/* Texture (fx.h): timing jitter spreads the spawn-rate line (the parasitic tone) and keeps the
+ * density; spread's pan and level stay in their law; pitch scatter in its band; reversed grains
+ * at their rate, playing backward, click-free; texture 0 = the old draws.
+ */
+static void test_grain_texture(void)
+{
+	static float ol[2000 * N], orr[2000 * N];
+	double line[2];
+	int spawns[2];
+
+	/* F1: DC window, density 1, 20 ms Hann: the grains are a 50 Hz train unless jittered */
+	for (int j = 0; j < 2; j++) {
+		tex_setup(false, j ? 3 : 0, 0.5f, 0.0f);
+		G.spray = 0.0f;
+		tex_run(2000, true, ol, orr);
+		line[j] = line_db(ol + 200 * N, 1800 * N, 48000.0 / 960.0);
+		tex_run(18000, true, NULL, NULL); /* the mean interval: 20,000 blocks, 2,000 grains */
+		spawns[j] = sp_all;
+		CHECK(sp_head_bad == 0 && sp_dir_bad == 0);
+	}
+	double exp_sp = 20000.0 * N / 960.0;
+
+	CHECK(line[1] < line[0] - 10.0);
+	CHECK(fabs(spawns[1] - exp_sp) < 0.04 * exp_sp && fabs(spawns[0] - exp_sp) < 0.01 * exp_sp);
+	printf("  granular timing: the 50 Hz spawn line %.1f dB regular, %.1f dB at +-100 %% jitter; "
+	       "%d / %d grains\n", line[0], line[1], spawns[0], spawns[1]);
+
+	/* F2: spread, 3 levels; 5 ms grains at density 4 spawn every 60 frames */
+	for (int lv = 1; lv <= 3; lv++) {
+		float s = lv == 3 ? 1.0f : 0.25f * (float)lv;
+		double mp = 0.0, vp = 0.0;
+		int out = 0, neg = 0;
+
+		tex_setup(false, (uint8_t)(lv << 2), 0.0f, 1.0f);
+		tex_run(1500, false, NULL, NULL);
+		for (int i = 0; i < sp_n; i++) {
+			float a = 0.5f * (sp_got[i].gl + sp_got[i].gr), p = (sp_got[i].gr - sp_got[i].gl) / (2.0f * a);
+
+			out += fabsf(p) > s + 1e-5f || a < 1.0f - 0.5f * s - 1e-5f || a > 1.0f + 1e-6f;
+			neg += p < 0.0f;
+			mp += p;
+			vp += (double)p * p;
+		}
+		mp /= sp_n;
+		vp = sqrt(vp / sp_n - mp * mp);
+		CHECK(sp_n > 2000 && out == 0 && fabs(mp) < 0.05 * s && neg > sp_n / 3 && neg < 2 * sp_n / 3);
+		CHECK(fabs(vp - s / sqrt(3.0)) < 0.15 * s / sqrt(3.0));
+		CHECK(sp_head_bad == 0 && sp_dir_bad == 0);
+		if (lv == 3) {
+			printf("  granular spread: %d grains a level, pan within +-s, mean %+.3f, sd %.3f (%.3f), "
+			       "level -6 dB at most\n", sp_n, mp, vp, s / sqrt(3.0));
+		}
+	}
+	tex_setup(false, 0, 0.0f, 1.0f); /* spread 0: centered, exactly */
+	tex_run(200, false, NULL, NULL);
+	int off = 0;
+
+	for (int i = 0; i < sp_n; i++) {
+		off += sp_got[i].gl != 1.0f || sp_got[i].gr != 1.0f;
+	}
+	CHECK(sp_n > 200 && off == 0);
+	/* the mono window: spread makes it stereo, without it L = R */
+	for (int lv = 0; lv < 2; lv++) {
+		int diff = 0;
+
+		tex_setup(true, lv ? 12 : 0, 0.0f, 1.0f);
+		tex_run(300, false, ol, orr);
+		for (int i = 100 * N; i < 300 * N; i++) {
+			diff += ol[i] != orr[i];
+		}
+		CHECK(lv ? diff > 100 * N : diff == 0);
+	}
+
+	/* F3: pitch scatter */
+	for (int lv = 1; lv <= 3; lv++) {
+		int out = 0, lo = 0, hi = 0, oct[3] = {0};
+		double band = lv == 1 ? 0.025 : 0.25;
+
+		tex_setup(false, (uint8_t)(lv << 4), 0.0f, 1.0f);
+		tex_run(1500, false, NULL, NULL);
+		for (int i = 0; i < sp_n; i++) {
+			double o = log2((double)sp_got[i].inc / 65536.0);
+
+			if (lv == 3) {
+				int z = sp_got[i].inc == 32768u ? 0 : sp_got[i].inc == 65536u ? 1 : sp_got[i].inc == 131072u ? 2 : -1;
+
+				out += z < 0;
+				oct[z < 0 ? 0 : z]++;
+			} else {
+				out += fabs(o) > band + 1e-4;
+				lo += o < -band / 2;
+				hi += o > band / 2;
+			}
+		}
+		CHECK(sp_n > 1500 && out == 0 && sp_head_bad == 0 && sp_dir_bad == 0);
+		if (lv < 3) {
+			CHECK(lo > sp_n / 5 && hi > sp_n / 5);
+		} else {
+			for (int z = 0; z < 3; z++) {
+				CHECK(oct[z] > sp_n / 4 && oct[z] < sp_n * 42 / 100);
+			}
+			printf("  granular pitch scatter: +-0.3 / +-3 st inside the band, octaves %d / %d / %d\n",
+			       oct[0], oct[1], oct[2]);
+		}
+	}
+
+	/* F4: reversed grains, their rate and direction, + every field at once (stereo, mono) */
+	for (int lv = 1; lv <= 5; lv++) {
+		int rv = 0;
+
+		tex_setup(lv == 5, lv <= 3 ? (uint8_t)(lv << 6) : 0xFF, lv <= 3 ? 0.0f : 0.9f, 1.0f);
+		G.pitch = lv == 5 ? 1.0f : G.pitch; /* +24 st on top of the octaves: the bounds at k = 9 */
+		tex_run(1500, false, NULL, NULL);
+		for (int i = 0; i < sp_n; i++) {
+			rv += sp_got[i].rev;
+		}
+		double want = lv >= 3 ? 1.0 : 0.25 * lv;
+
+		CHECK(sp_n > 100 && fabs((double)rv / sp_n - want) < 0.05 && sp_dir_bad == 0 && sp_head_bad == 0);
+	}
+	/* click-free: frozen sine, forward cloud vs all reversed, the largest sample step */
+	float stepm[2];
+
+	for (int j = 0; j < 2; j++) {
+		float prev = 0.0f;
+
+		tex_setup(false, j ? 0xC0 : 0, 0.5f, 1.0f);
+		tex_run(200, false, NULL, NULL);
+		G.frozen = true;
+		stepm[j] = 0.0f;
+		for (int b = 0; b < 600; b++) {
+			float l[N] = {0}, r[N] = {0};
+
+			fx_grain_set(&G, 1.0f);
+			fx_grain_run(&G, l, r, N);
+			float m = step_max(l, &prev);
+
+			stepm[j] = b > 10 && m > stepm[j] ? m : stepm[j];
+		}
+	}
+	CHECK(stepm[1] <= stepm[0] * 1.25f + 50.0f);
+	printf("  granular reverse: 1 in 4 / 2 / all, backward by 96 steps a block, never near the "
+	       "write head; step %.0f reversed / %.0f forward\n", stepm[1], stepm[0]);
 }
 
 static void test_cycles(void)
@@ -831,16 +1071,18 @@ static void test_cycles(void)
 		/* the admission costs (M4 estimates) are the engine's one table, eng_cycles */
 		printf("  cpu %-13s %6.1f %s per frame\n", name[e], per, TICK_UNIT);
 	}
-	for (int e = 0; e < 4; e++) { /* whammy 1 / 2 intervals, granular stereo / mono */
-		static const char *gname[] = {"whammy", "whammy 2nd", "granular", "granular mono"};
+	for (int e = 0; e < 6; e++) { /* whammy 1 / 2 intervals, granular stereo / mono, + texture */
+		static const char *gname[] = {"whammy", "whammy 2nd", "granular", "granular mono",
+					      "granular tex", "gran mono tex"};
 
 		fx_shift_init(&H);
 		H.bend = st_knob(7);
 		H.iv2 = e == 1 ? 0.5f : 0.0f;
 		fx_grain_init(&G, 1u);
-		fx_grain_reset(&G, e == 3);
+		fx_grain_reset(&G, e == 3 || e == 5);
 		grain_knobs(&G);
 		G.warp = 0.3f;
+		G.tex = e >= 4 ? 0xFF : 0; /* every field at its top */
 		unsigned long long t0 = TICKS();
 
 		for (int b = 0; b < blocks; b++) {
@@ -871,6 +1113,7 @@ int main(void)
 	test_split();
 	test_shift();
 	test_grain();
+	test_grain_texture();
 	test_cycles();
 	printf("test_fx: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

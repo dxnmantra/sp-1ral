@@ -3567,7 +3567,7 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
 	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
 	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 140, [ENG_CY_SARP] = 78, [ENG_CY_LANE] = 2,
-	[ENG_CY_LBIND] = 1, [ENG_CY_FOLLOW] = 3,
+	[ENG_CY_LBIND] = 1, [ENG_CY_FOLLOW] = 3, [ENG_CY_GSPR] = 20,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -3659,7 +3659,8 @@ static int fx_cost(const struct eng *e, int id, const float *k)
 	}
 	if (id == ENG_FX_GRAIN) {
 		return e->cfg.cost[ENG_CY_GRAIN] + (fx_grain_hann(k[4]) ? 0 : e->cfg.cost[ENG_CY_WARP]) +
-		       (e->gcap ? e->cfg.cost[ENG_CY_GSRC] : 0);
+		       (e->gcap ? e->cfg.cost[ENG_CY_GSRC] : 0) +
+		       (e->cfg.grain_mono && e->grain.tex >> 2 & 3u ? e->cfg.cost[ENG_CY_GSPR] : 0);
 	}
 	return e->cfg.cost[id <= ENG_FX_COLOR2 ? ENG_CY_COLOR
 			  : id == ENG_FX_SPRING ? ENG_CY_SPRING
@@ -3787,10 +3788,11 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	}
 	int extra = tgt == ENG_TGT_SEND && !bus_on(e) ? e->cfg.cost[ENG_CY_SEND] : 0;
 
-	if (id == ENG_FX_GRAIN) { /* the node's capture source (chain record byte 44) */
+	if (id == ENG_FX_GRAIN) { /* the node's capture source and texture (chain bytes 44, 45) */
 		uint8_t c = node >= 0 ? e->slot[tgt].ch[44] : 0;
 
 		e->gcap = c <= 5 ? c : 0;
+		e->grain.tex = node >= 0 ? e->slot[tgt].ch[45] : 0;
 	}
 	if (eng_fx_cycles(e) + fx_cost(e, id, k) + extra > eng_fx_budget(e)) {
 		return false;

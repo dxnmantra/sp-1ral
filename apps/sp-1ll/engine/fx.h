@@ -169,6 +169,11 @@ int fx_shift_iv2(float k);
  * Recapture writes one window length from the seam (the oldest frame); the old grains keep to
  * the old part still ahead of the write (shortening to fit, down to 5 ms), then the window
  * freezes and the new grains fade in over 5 ms.
+ * Texture (chain byte 45), 2 bits each, drawn per grain at its spawn and kept for its life:
+ * bits 0-1 timing jitter of the spawn interval (off, +-25, 50, 100 %), 2-3 spread (pan +-0.25,
+ * 0.5, 1 with a level down to -1.2, -2.5, -6 dB; L + R = 2 x level), 4-5 pitch scatter
+ * (+-0.3 st, +-3 st, octaves -12 / 0 / +12), 6-7 reversed grains (1 in 4, 1 in 2, all).
+ * Texture 0 draws nothing extra: the same samples as without it.
  */
 #define FX_GRAIN_WIN  12288 /* int16 values: 24 KiB */
 #define FX_GRAIN_N    4
@@ -178,6 +183,8 @@ struct fx_grain_v {
 	uint32_t pos, inc; /* Q16.16 window frames */
 	uint32_t left;     /* frames */
 	float ep, dep;     /* envelope phase 0..64 */
+	float gl, gr;      /* the grain's gains (spread), 1 = centered */
+	bool rev;          /* plays its span backward */
 };
 
 struct fx_grain {
@@ -187,6 +194,7 @@ struct fx_grain {
 	float speed, pitch, size, spray, warp, stretch, dens;
 	float vs;   /* the voice speed (0.5 at half speed) */
 	bool mono;
+	uint8_t tex;                   /* texture (above) */
 	int16_t buf[FX_GRAIN_WIN + 2]; /* + one mirrored frame */
 	uint32_t n, w;                 /* window frames, write head */
 	uint32_t fill;                 /* recapture: frames left to write */

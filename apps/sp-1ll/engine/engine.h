@@ -116,7 +116,8 @@ enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER,
  * that one table. A voice costs VOICE at 1.0x or RESAMPLE, + XFADE - VOICE while it
  * crossfades (a queued switch is admitted when it fires), CUT on a cut slot (not rendered once silent).
  * A shifter costs SHIFT, + SHIFT2 with its 2nd interval; granular GRAIN, + WARP off Hann, +
- * GSRC capturing from another source than its own input. The chord sound costs PAD, PLUCK,
+ * GSRC capturing from another source than its own input, + GSPR with texture spread on a mono
+ * window (its grains go stereo). The chord sound costs PAD, PLUCK,
  * HARM (3 copies) or SARP (the stem arpeggio) while it sounds; a stem sound's source slot
  * renders even when cut (a voice's cost, not CUT's). A modulation lane costs LANE, + LBIND per
  * extra binding (an all-slots lane has 4), + FOLLOW per followed source (shared), + BLEND for a
@@ -127,7 +128,7 @@ enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPR
 	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
 	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_SHIFT, ENG_CY_SHIFT2, ENG_CY_GRAIN, ENG_CY_WARP,
 	      ENG_CY_GSRC, ENG_CY_PAD, ENG_CY_PLUCK, ENG_CY_HARM, ENG_CY_SARP, ENG_CY_LANE,
-	      ENG_CY_LBIND, ENG_CY_FOLLOW, ENG_CY_N };
+	      ENG_CY_LBIND, ENG_CY_FOLLOW, ENG_CY_GSPR, ENG_CY_N };
 extern const uint16_t eng_cycles[ENG_CY_N];
 #define ENG_CPU_FRAME 1333 /* cycles per 48 kHz frame at 64 MHz */
 
@@ -140,7 +141,8 @@ struct eng_chain {
 	uint8_t grid[4];             /* chance grid: 1/32, 1/16, 1/8, 1/4 beat, 1 beat, 1 bar */
 	uint8_t param[4][ENG_KNOBS]; /* p1-p8, vol */
 	uint8_t capture;             /* granular capture source */
-	uint16_t tag;                /* preset tag (studio display) */
+	uint8_t gtex;                /* granular texture (fx.h: timing, spread, pitch, reverse) */
+	uint16_t tag;               /* preset tag (studio display) */
 };
 
 struct eng_ev {

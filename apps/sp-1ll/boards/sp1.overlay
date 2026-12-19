@@ -31,8 +31,9 @@
 	};
 };
 
-/* The console only sends (the CPU report, a line at a time in 60 B pieces, src/main.c) and
- * reads nothing: 4 TX buffers of 64 B, 2 RX (the class's minimum), not 16 + 16.
+/* The console sends the CPU report (a line at a time in 60 B pieces, src/main.c) and reads only
+ * the kit's boot line (CONFIG_SPRL_CONSOLE_BOOT, drained every 50 ms): 4 TX buffers of 64 B,
+ * 2 RX (the class's minimum; the line is 26 B), not 16 + 16.
  */
 &board_cdc_acm_uart {
 	tx-fifo-size = <256>;

@@ -75,6 +75,7 @@ Times are virtual.
 | `g-sp-1ll` | Play (start), Track1+Track4 held 2 s while playing; then Function + Play held 1.2 s (stop), Track1+Track4 held 2 s | no exit during the first hold (the exit is gated while playing); exit <= 0.5 s after the second release; no WDT timeout |
 | `s-sp-1ll` | Play (start), then the I2S frame clock stops for good (`i2s Stalled true`: no TXPTRUPD, a STOP never sees STOPPED); 2 s later Function + Play held 1.2 s (stop), Track1+Track4 held 2 s | exit <= 0.5 s after the release; no WDT timeout (the stream is down: the engine runs on, the exit is open) |
 | `r-sp-1ll` | `gate-sp-1ll-rk` image; Play, then vol+ & vol- held 2.2 s (AIN1 at the stand-in pair level, 2600 mV) | restart: GPREGRET2 <- 0x00 <= 0.5 s after the release, the launcher relaunches the app (0x5B), no WDT timeout |
+| `b-sp-1ll` | Play, then the kit's console polls are answered with the boot line for slot 0 (a hook on `cdc_acm_poll_in`, one byte a call: the model has no USB host) | BOOT_SLOT 0: GPREGRET2 <- 0x80 <= 1 s after, no WDT timeout, the launcher stays (no card, no relaunch) |
 
 The model has no codecs: in the sp66 cases `sp1_codecs_start()` returns 0 at once (a CPU hook),
 and the `Sp1I2s` model takes the audio blocks, so the audio loop, the fader scans and the

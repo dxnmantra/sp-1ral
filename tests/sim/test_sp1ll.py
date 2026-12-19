@@ -26,8 +26,10 @@ from simlib import Sim, EXIT_EXIT, EXIT_POWEROFF  # noqa: E402
 
 WS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(WS, "tools"))
+import sprl_install as install  # noqa: E402
 import sprl_song  # noqa: E402
 import sprl_tune  # noqa: E402
+from test_debug import pty_of  # noqa: E402
 
 BUILD = os.environ.get("SPRL_SIM_BUILD", os.path.join(os.path.dirname(WS), "build", "sim"))
 SP1LL = BUILD + "-sp-1ll/zephyr/zephyr.exe"
@@ -1009,6 +1011,31 @@ class JamTest(unittest.TestCase):
         self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
         _, jams = sprl_song.sim_jams(d)
         self.assertEqual([(j["id"], j["flags"]) for j in jams], [(1, 0)])
+
+    def test_console_boot(self):
+        """The console boot line while recording (CONFIG_SPRL_CONSOLE_BOOT, CONTRACTS §2d),
+        written to the sim's UART pty as the host tool writes it: noise and a near miss first
+        do nothing; the line saves the jam and exits into BOOT_SLOT 0 (GPREGRET2 0x80, RAM
+        request 2, arg 0)."""
+        d = self.card()
+        s = Sim(SP1LL, d, []).start(self.record(stop=None))  # never stopped
+        self.addCleanup(s.stop)
+        fd = os.open(pty_of(s), os.O_WRONLY | os.O_NOCTTY)
+        self.addCleanup(os.close, fd)  # held open: a closed slave can hang up the master
+        self.assertIsNotNone(s.wait(lambda ev: ev.get("t", 0) > 5000, 60000))
+        os.write(fd, b"sprl:boot-slot 0 02757389 junk\nsprl:boot-slot 0 02757388\n")
+        t0 = s.now()
+        self.assertIsNone(s.wait(lambda ev: "exit" in ev, t0 + 1000))
+        os.write(fd, install.boot_line(0))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        with open(os.path.join(d, "sim.log"), errors="replace") as f:
+            self.assertRegex(f.read(), r"jam 1 saved: \d+ blocks")
+        with open(os.path.join(d, "handoff.bin"), "rb") as f:
+            h = f.read()
+        self.assertEqual(h[256], 0x80)
+        magic, _, _, req, arg = struct.unpack_from("<IHHII", h)
+        self.assertEqual((magic, req, arg), (0x4C525053, 2, 0))
+        self.assertEqual(h[60:64], struct.pack("<I", zlib.crc32(h[:60])))
 
     def test_power_cut(self):
         """The sim killed mid-recording: the next boot commits the jam up to its last written

@@ -42,6 +42,10 @@ Cases (times are virtual):
   r-sp-1ll    restart (PREFIX-sp-1ll-rk: -S sprl-volpair-test, a stand-in pair level of 2600 mV
               on AIN1): vol+ & vol- held 2.2 s while playing, released. Pass: GPREGRET2 <- 0x00
               within 0.5 s of the release, the launcher relaunches the app (0x5B), no WDT timeout.
+  b-sp-1ll    console boot line (CONFIG_SPRL_CONSOLE_BOOT): Play (starts), then the kit's console
+              polls are answered with the line for slot 0 (a hook on cdc_acm_poll_in: the model
+              has no USB host). Pass: GPREGRET2 <- 0x80 within 1 s, no WDT timeout, the launcher
+              stays (no card: slot 0 can't install, no relaunch).
 """
 import argparse
 import os
@@ -49,6 +53,7 @@ import random
 import re
 import subprocess
 import sys
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -109,6 +114,23 @@ def codecs_ready(elf):
 self.SetRegisterUnsafe(0, RegisterValue.Create(0, 32))
 self.PC = RegisterValue.Create(self.GetRegisterUnsafe(14).RawValue & ~1, 32)
 """''']
+
+def console_line(elf):
+    """No USB host in the model: answer the kit's console polls (cdc_acm_poll_in) with the
+    boot line for slot 0 (CONTRACTS §2d), one byte a call, indexed by the parser's own fill
+    (struct z_sprl_con: len at +0, skip at +1), then '\\n'."""
+    s = syms(elf)
+    body = "sprl:boot-slot 0"
+    line = f"{body} {zlib.crc32(body.encode()):08x}"
+    st = s["con_rx"]
+    return f'''cpu AddHook {s["cdc_acm_poll_in"] & ~1:#x} """from Antmicro.Renode.Peripherals.CPU import RegisterValue
+b = self.GetMachine().SystemBus
+n, skip, line = b.ReadByte({st:#x}), b.ReadByte({st + 1:#x}), "{line}"
+b.WriteByte(self.GetRegisterUnsafe(1).RawValue, 10 if skip or n >= len(line) else ord(line[n]))
+self.SetRegisterUnsafe(0, RegisterValue.Create(0, 32))
+self.PC = RegisterValue.Create(self.GetRegisterUnsafe(14).RawValue & ~1, 32)
+"""'''
+
 
 class Scen:
     def __init__(self, seed):
@@ -224,6 +246,14 @@ def build(case, prefix):
         s.run(2.0)
         s.L += ["adc SetMv 0 0", f'echo "@release {s.t:.3f}"']
         s.run(3.0)
+    elif kind == "b":
+        s.run(1.0)
+        s.L.append(f"adc SetMv 0 {PLAY_MV}")  # Play: start (the line works while playing)
+        s.run(0.2)
+        s.L.append("adc SetMv 0 0")
+        s.run(1.0)
+        s.L += [console_line(elf), f'echo "@line {s.t:.3f}"']
+        s.run(4.0)
     elif kind == "r":
         s.run(1.0)
         s.L.append(f"adc SetMv 0 {PLAY_MV}")
@@ -313,9 +343,22 @@ def check(case, log):
             if bl < 25000:
                 fails.append(f"wakes {bl} I2S blocks (want >= 25000)")
             info.append(f"wakes {bl} I2S blocks")
-    elif kind in ("e", "p", "g", "r", "s"):
+    elif kind in ("e", "p", "g", "r", "s", "b"):
         if wdt:
             fails.append(f"WDT timeout at {wdt}")
+        if kind == "b":
+            t0 = float(re.search(r"@line (\d+\.\d+)", text).group(1))
+            g2 = [(c, float(t)) for c, t in re.findall(r"GPREGRET2 <- 0x([0-9A-F]{2}) " + VT, text)
+                  if float(t) > t0]
+            if not g2 or g2[0][0] != "80" or g2[0][1] - t0 > 1.0:
+                fails.append(f"no BOOT_SLOT 0 (GPREGRET2 <- 0x80) within 1 s of the line: {g2[:3]}")
+            else:
+                info.append(f"BOOT_SLOT 0 {g2[0][1] - t0:.3f} s after the line")
+            if [t for t in launches if t > t0]:
+                fails.append("launcher relaunched the app (no card: slot 0 can't install)")
+            pc = after("@pc")
+            if pc is None or pc >= 0x30000:
+                fails.append(f"final PC {pc} not in the launcher")
         if kind == "g":
             g0 = float(re.search(r"@gated (\d+\.\d+)", text).group(1))
             g1 = float(re.search(r"@ungated (\d+\.\d+)", text).group(1))
@@ -346,9 +389,9 @@ def check(case, log):
             pc = after("@pc")
             if pc is None or pc >= 0x30000:
                 fails.append(f"final PC {pc} not in the launcher")
-        elif not off:
+        elif kind == "p" and not off:
             fails.append("no SYSTEM_OFF")
-        else:
+        elif kind == "p":
             info.append(f"SYSTEM_OFF at {off[0]:.3f} s")
     else:
         m = re.search(r"DropEnd=True " + VT, text)
@@ -408,7 +451,7 @@ def main():
                          "c-emmcbench cfn-midi cfn-template cfn-sp66 cfn-wakes cfn-emmcbench "
                          "d-midi d-sp66 d-wakes d-emmcbench e-sp66 e-wakes e-emmcbench p-sp66 "
                          "p-wakes p-emmcbench a-sp-1ll c-sp-1ll cfn-sp-1ll d-sp-1ll e-sp-1ll "
-                         "p-sp-1ll g-sp-1ll s-sp-1ll r-sp-1ll e-installer p-installer")
+                         "p-sp-1ll g-sp-1ll s-sp-1ll r-sp-1ll b-sp-1ll e-installer p-installer")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
     cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "a-sp66",
@@ -417,7 +460,7 @@ def main():
                        "cfn-wakes", "cfn-emmcbench", "d-midi", "d-sp66", "d-wakes", "d-emmcbench",
                        "e-sp66", "e-wakes", "e-emmcbench", "p-sp66", "p-wakes", "p-emmcbench",
                        "a-sp-1ll", "c-sp-1ll", "cfn-sp-1ll", "d-sp-1ll", "e-sp-1ll", "p-sp-1ll",
-                       "g-sp-1ll", "s-sp-1ll", "r-sp-1ll", "e-installer", "p-installer"]
+                       "g-sp-1ll", "s-sp-1ll", "r-sp-1ll", "b-sp-1ll", "e-installer", "p-installer"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

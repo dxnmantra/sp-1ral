@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.14.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.14.1 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -45,6 +45,12 @@ sh sp-1ral/apps/sp-1ll/render/build.sh <out>   # <out>/sp1ll-render, <out>/rende
   the pair never decodes. The sim and the emulator use a stand-in level.
 - **Function** held about 35 s (the app hung): the watchdog resets into the launcher's menu.
   The dead-man is 30 s here (`CONFIG_SPRL_DEADMAN_MS`), not 8 s, because Function is a shift.
+- **From the host** (0.14.1+), any state, playing or recording: `tools/sprl_install.py
+  to-installer` writes the console boot line (`CONFIG_SPRL_CONSOLE_BOOT`, CONTRACTS §2d) to
+  the USB console (2fe3:0004). sp-1ll exits as on Track 1 + Track 4 (a jam being recorded is
+  saved), and the launcher starts the installer (slot 0) directly. `sprl_install.py
+  --from-app push ...` / `--from-app song push ...` do this first when no installer is up. A
+  console logger can stay open meanwhile.
 
 ## device tuning
 

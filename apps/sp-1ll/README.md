@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.16.2 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.16.3 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -289,6 +289,18 @@ voice measured 77 a frame over a stopped one and 207 resampling; a stopped voice
 measured 765 playing: `cy_voice` is 95 since 0.16.2 (`cy_resample` 225, `cy_xfade` 152 keep
 their offsets). Firmware before 0.14.0 refuses a
 lo-fi song (its rate check) rather than play it wrong.
+
+**24 kHz mix (0.16.3).** A lo-fi song mixes at 24 kHz: voices, chains, splits, echo out and the
+brake render one sample per 24 kHz frame (a 12 kHz song holds each stored frame for 2), and a
+half-band upsampler (Kaiser, 8 taps a side: flat to 9.6 kHz within 0.04 dB, images 52 dB down)
+takes the mix to 48 kHz before the master gain and limiter. The chord voice, the live take and
+the limiter stay at 48 kHz (a live take puts the whole mix at 48 kHz while it plays). Effects keep
+their sound at either rate (time constants, delays and the beat clock follow the rate; host test:
+each effect's wet within 2 dB). The cost model halves each rendered item, a voice but for its
+decode share (`cy_vdec` 16): a voice 95 -> 56, resampling 225 -> 121, + `cy_up` 16; 4 lo-fi stems
+leave 516 cycles a frame for effects where 0.16.2 left 376. Existing lo-fi songs get it as they
+are (no re-upload); `lofi_24k` 0 in the tuning record turns it off. The output is 0.33 ms later
+than at 48 kHz, and a delay effect's tail glitches once where the mix changes rate.
 
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
 default: filter > color > granular > space, all off, so the stem plays dry until a macro

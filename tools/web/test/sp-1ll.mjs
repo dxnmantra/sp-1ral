@@ -352,7 +352,7 @@ test("h: granular texture: fields in byte 45, built-in presets valid and importa
 });
 test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, bits, tape bed byte", () => {
   const plain = C.songCost([null, null, null, null]);
-  assert.deepEqual(plain, { model: 339 + 4 * 95 + 77, budget: 1133, room: 337 });
+  assert.deepEqual(plain, { model: 339 + 4 * 95 + 77, budget: 1133, room: 337, hs: 0 });
   // U1's measured table: beat repeat (390) no longer fits next to 4 plain stems; with 3 it does
   assert.ok(/, 337 left: beat repeat \(390\)/.test(C.heavyLine(plain)));
   assert.equal(C.heavyLine(C.songCost([null, null, null])), "");
@@ -360,7 +360,12 @@ test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, 
   on.nodes.forEach((n) => { n.on = true; });
   const heavy = C.songCost([C.apply({ name: "o", chain: on }), def, def, def], undefined, { resample: true });
   assert.ok(heavy.room < 0 && /^heavy song: \d+ of 1133 cycles a frame at the start\. the device will refuse/.test(C.heavyLine(heavy)));
-  assert.ok(C.songCost([null, null, null, null], undefined, { lofi: 1 }).room === 337 + 77 - 38);
+  // a lo-fi song runs at 24 kHz (engine.c eng_hs): a voice 95 -> (95 - 16) / 2 + 16 = 56, + the upsampler 16
+  const lo = C.songCost([null, null, null, null], undefined, { lofi: 1 });
+  assert.ok(lo.hs === 1 && lo.room === 337 + 77 - 38 + 4 * (95 - 56) - 16);
+  const v48 = T.defaults(); v48[T.I.lofi_24k] = 0;
+  assert.ok(C.songCost([null, null, null, null], v48, { lofi: 1 }).room === 337 + 77 - 38);
+  assert.equal(C.rc(165, 1), 83); assert.equal(C.voiceAt(225, { cy_vdec: 16 }, 1), 121);
   const x = new Int16Array(2 * 1010);
   for (let i = 0; i < x.length; i++) x[i] = (i * 2654435761 >>> 16) - 32768;
   const y = G.lofi(x, 1, 8);
@@ -592,7 +597,7 @@ test("f: fields, defaults, pack == sprl_tune.py", () => {
   assert.deepEqual([T.OWNER, T.storeWindow(CAP), T.storeWindow(262144)], [owner, win, 0]);
   assert.equal(win, 7569600);
   assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74, 75, 78, 79, 80, 81, 81, 82, 85]); // every field, in order
-  assert.equal(T.N, 86);
+  assert.equal(T.N, 89);
 });
 
 test("f: load == sprl_tune.load (ok, clamped, insane, corrupt, short, long, empty)", () => {

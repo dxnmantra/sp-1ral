@@ -171,6 +171,8 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 		{SP1LL_T_CY_HARM, ENG_CY_HARM},         {SP1LL_T_CY_SARP, ENG_CY_SARP},
 		{SP1LL_T_CY_BTAPE, ENG_CY_BTAPE},       {SP1LL_T_CY_BCRUSH, ENG_CY_BCRUSH},
 		{SP1LL_T_CY_BWASH, ENG_CY_BWASH},
+		{SP1LL_T_CY_UP, ENG_CY_UP},
+		{SP1LL_T_CY_VDEC, ENG_CY_VDEC},
 	};
 
 	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
@@ -185,6 +187,7 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 	c->grain_mono = t->v[SP1LL_T_GRAIN_MONO] != 0;
 	c->mac_pickup = t->v[SP1LL_T_MAC_PICKUP];
 	c->brake = (uint8_t)t->v[SP1LL_T_BRAKE_STYLE]; /* the engine plays an unknown one as tape */
+	c->half = t->v[SP1LL_T_LOFI_24K] != 0;
 }
 
 void sp1ll_ladder_track(struct sp1ll_ladder *l, const struct sp1ll_tune *t)

@@ -44,6 +44,9 @@ export const FIELDS = [
   ["mac_pickup", 20, 2, 200, "of 1023: a Function macro waits for this move"],
   ["cy_brake_tape", 60, 0, 1333, "cycles/frame: brake, tape (the bus resampler)"], ["cy_brake_crush", 50, 0, 1333, "cycles/frame: brake, crush"],
   ["cy_brake_wash", 130, 0, 1333, "cycles/frame: brake, wash"], ["brake_style", 0, 0, 15, "0 tape, 1 crush, 2 wash (others: tape)"],
+  ["cy_up", 16, 0, 1333, "cycles/frame: 24 -> 48 kHz upsampler (lo-fi mix)"],
+  ["cy_vdec", 16, 0, 1333, "cycles/frame: a lo-fi voice's decode (not halved at 24 kHz)"],
+  ["lofi_24k", 1, 0, 1, "1 = a lo-fi mix runs at 24 kHz (0: always 48 kHz)"],
 ];
 export const N = FIELDS.length;
 export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
@@ -51,7 +54,7 @@ export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
 export const GROUPS = [["ladders", "track_mv_1", "pair_mv"], ["faders, scan", "fader_full", "sag_r_rwd"],
   ["cpu", "budget_pct", "cy_lr4"], ["emmc", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"],
   ["whammy, granular", "cy_shift", "grain_mono"], ["chords", "cy_pad", "cy_sarp"], ["emmc cpu", "rd_req_us", "rd_blk_us"],
-  ["macros", "mac_pickup", "mac_pickup"], ["brake", "cy_brake_tape", "brake_style"]];
+  ["macros", "mac_pickup", "mac_pickup"], ["brake", "cy_brake_tape", "brake_style"], ["24 khz mix", "cy_up", "lofi_24k"]];
 export const OK = 0, CLAMPED = 1, BAD = 2, NONE = 3; // tune.h SP1LL_TUNE_*
 export const STATUS = ["ok", "clamped", "bad", "none"];
 const GAP = 20, PAIR_GAP = 80; // tune.c: mV between levels, pair to keys

@@ -243,6 +243,8 @@ struct fx_split {
 	float s[2][4];            /* per channel: SVF 1 (ic1, ic2), SVF 2 (ic1, ic2) */
 	float line[2][FX_ALIGN];  /* the last block's clean path */
 	uint8_t d, d0;            /* alignment (frames): this block, the last one */
+	uint8_t hs;               /* fx_hs the coefficients are for */
+	float hz;                 /* the crossover frequency */
 };
 
 void fx_split_init(struct fx_split *s);

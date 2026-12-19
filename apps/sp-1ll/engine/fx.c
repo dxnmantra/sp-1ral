@@ -134,13 +134,13 @@ uint32_t fx_rng(uint32_t *s)
 /* One-pole coefficient for a time constant of `s` seconds. */
 static float pole_t(float s)
 {
-	return 1.0f - fx_exp2(-LN2_1 / (s * FX_RATE));
+	return 1.0f - fx_exp2(-LN2_1 / (s * FX_FS));
 }
 
 /* One-pole low-pass coefficient for a cutoff of hz. */
 static float pole_hz(float hz)
 {
-	return 1.0f - fx_exp2(-2.0f * PI * LN2_1 * hz / FX_RATE);
+	return 1.0f - fx_exp2(-2.0f * PI * LN2_1 * hz / FX_FS);
 }
 
 /* SVF damping k = 1 / Q for a band of bw octaves (constant-Q band-pass at -3 dB). */
@@ -231,8 +231,8 @@ void fx_filter_set(struct fx_filter *f, float lfo, float engage)
 		}
 		w *= a < 0.05f ? a / 0.05f : 1.0f; /* center: exactly dry */
 	}
-	fc = clampf(fc * fx_exp2(oct), 10.0f, 20000.0f);
-	float g = fx_tan(PI * fc / FX_RATE);
+	fc = clampf(fc * fx_exp2(oct), 10.0f, fx_hs ? 10800.0f : 20000.0f);
+	float g = fx_tan(PI * fc / FX_FS);
 	float c[3] = {1.0f + w * (cx - 1.0f), w * cl, w * cb};
 
 	if (f->mode != f->pmode) { /* a mode change glides 20 ms: no step in the states' outputs */
@@ -376,15 +376,21 @@ void fx_color_set(struct fx_color *c, float engage)
 	/* the delay's center grows with the wow (1 frame at 0: no comb against the dry signal
 	 * while engaging), always past the modulation's reach (57.6 frames at full)
 	 */
-	c->d1 = 1.0f + 66.0f * c->wow + 48.0f * c->wow * fx_sin1(c->pw) +
-		7.2f * c->wow * fx_sin1(c->pf) + c->nz;
+	if (fx_hs) { /* the same time at 24 kHz: half the frames */
+		c->d1 = 1.0f + 0.5f * (66.0f * c->wow + 48.0f * c->wow * fx_sin1(c->pw) +
+				       7.2f * c->wow * fx_sin1(c->pf) + c->nz);
+	} else {
+		c->d1 = 1.0f + 66.0f * c->wow + 48.0f * c->wow * fx_sin1(c->pw) +
+			7.2f * c->wow * fx_sin1(c->pf) + c->nz;
+	}
 	c->q = 0.0f;
 	c->hold_n = 1.0f;
 	if (c->crush > 0.0f) { /* bits 16 -> 4, then sample-and-hold 48 kHz -> 2 kHz */
 		float bits = c->crush < 0.5f ? 16.0f - 24.0f * c->crush : 4.0f;
 
 		c->q = fx_exp2(bits - 1.0f);
-		c->hold_n = c->crush > 0.5f ? fx_exp2(4.5849625f * (c->crush - 0.5f) * 2.0f) : 1.0f;
+		c->hold_n = c->crush > 0.5f ? fx_exp2(4.5849625f * (c->crush - 0.5f) * 2.0f - (float)fx_hs) : 1.0f;
+		c->hold_n = c->hold_n < 1.0f ? 1.0f : c->hold_n;
 	}
 	c->tc = c->tone >= 0.999f ? 1.0f : pole_hz(500.0f * fx_exp2(5.3219281f * c->tone));
 	c->e0 = c->e1;
@@ -411,7 +417,7 @@ static inline __attribute__((always_inline)) float color_ch(float (*ln)[2], int 
 	ln[w & (FX_COLOR_LINE - 1u)][ch] = x;
 	float x1 = ln[b & (FX_COLOR_LINE - 1)][ch], x2 = ln[(b + 1) & (FX_COLOR_LINE - 1)][ch];
 	float v = (clip3((x1 + t * (x2 - x1)) * gi + COLOR_BIAS) - bias0) * go;
-	float o = v - *dcx + 0.9987f * *dc;
+	float o = v - *dcx + (fx_hs ? 0.9974f : 0.9987f) * *dc;
 
 	*dcx = v;
 	*dc = o;
@@ -522,7 +528,7 @@ void fx_spring_set(struct fx_spring *s, float engage)
 	}
 	s->a = 0.35f + 0.4f * s->disp;
 	s->lpc = pole_hz(2000.0f * fx_exp2(2.0f * s->tone)); /* 2 .. 8 kHz */
-	s->hpc = fx_exp2(-2.0f * PI * LN2_1 * 150.0f / FX_RATE);
+	s->hpc = fx_exp2(-2.0f * PI * LN2_1 * 150.0f / FX_FS);
 	s->ph += 0.7f * 96.0f / FX_RATE;
 	s->ph -= (float)(int)s->ph;
 	if (!s->drip_left) { /* drip: a random delay offset every ~50 ms */
@@ -570,7 +576,7 @@ static inline __attribute__((always_inline)) void spring_loop(struct fx_spring *
 							      float *r, int n, bool burst, bool wet)
 {
 	float inv = 1.0f / (float)n, de = (s->e1 - s->e0) * inv, e = s->e0;
-	float mod = 6.0f * fx_sin1(s->ph) + s->dr;
+	float mod = 6.0f * fx_sin1(s->ph) + s->dr, sc = fx_hs ? 0.5f : 1.0f; /* the delays in samples */
 	float a = s->a, ga = s->ga, gb = s->gb, lpc = s->lpc, hpc = s->hpc;
 	float hpy = s->hp, hpx = s->hpx, lpa = s->lpa, lpb = s->lpb, mix = s->mix;
 	float eh = 0.5f * e, deh = 0.5f * de; /* 0.5 e exactly: the mono sum's halving */
@@ -578,8 +584,8 @@ static inline __attribute__((always_inline)) void spring_loop(struct fx_spring *
 	float ta, tb;
 	int16_t *la = s->la, *lb = s->lb;
 
-	rd_pos(SPRING_LA, wa, SPRING_DA + mod, &ia, &ta);
-	rd_pos(SPRING_LB, wb, SPRING_DB - mod, &ib, &tb);
+	rd_pos(SPRING_LA, wa, (SPRING_DA + mod) * sc, &ia, &ta);
+	rd_pos(SPRING_LB, wb, (SPRING_DB - mod) * sc, &ib, &tb);
 	float a0 = la[ia], b0 = lb[ib];
 	int ra = (int)ia, rb = (int)ib, xa_w = (int)wa, xb_w = (int)wb; /* last read, next write */
 
@@ -702,17 +708,17 @@ void fx_spring_run(struct fx_spring *s, float *l, float *r, int n)
 
 void fx_spring_knock(struct fx_spring *s)
 {
-	s->burst_left = 240;   /* 5 ms */
+	s->burst_left = 240u >> fx_hs;   /* 5 ms */
 	s->burst_amp = 0.25f;  /* +12 dB over a -24 dBFS reference */
 	s->burst_clip = false;
 }
 
 void fx_spring_crash(struct fx_spring *s)
 {
-	s->burst_left = 960;   /* 20 ms */
+	s->burst_left = 960u >> fx_hs;   /* 20 ms */
 	s->burst_amp = 0.63f;  /* +20 dB over -24 dBFS, into the soft clipper */
 	s->burst_clip = true;
-	s->crash_left = 14400; /* feedback 0.98 for 300 ms */
+	s->crash_left = 14400u >> fx_hs; /* feedback 0.98 for 300 ms */
 }
 
 /* ---- auto-wah ---- */
@@ -741,7 +747,7 @@ void fx_wah_set(struct fx_wah *w, float lfo, float engage)
 static void wah_coef(struct fx_wah *w, float e)
 {
 	float fc = 300.0f * fx_exp2(3.3219281f * w->range * clampf(e, 0.0f, 1.0f));
-	float g = fx_tan(PI * fc / FX_RATE);
+	float g = fx_tan(PI * fc / FX_FS);
 
 	w->a1 = 1.0f / (1.0f + g * (g + w->k));
 	w->a2 = g * w->a1;
@@ -960,7 +966,10 @@ static inline __attribute__((always_inline)) void shift_pair(const struct fx_shi
 							     struct fx_shift_pair *p, uint32_t wi,
 							     int32_t *yl, int32_t *yr, int m)
 {
-	float dph = (1.0f - p->r) * (1.0f / SHIFT_W), ph = p->ph;
+	/* the window is 30 ms at either rate: 1440 frames at 48 kHz, 720 at 24 */
+	float sw = fx_hs ? 0.5f * SHIFT_W : SHIFT_W;
+	int half = fx_hs ? 360 : 720;
+	float dph = (1.0f - p->r) * (fx_hs ? 2.0f / SHIFT_W : 1.0f / SHIFT_W), ph = p->ph;
 	float ca = fx_sin1(dph + 0.25f), sa = fx_sin1(dph);
 	float c = fx_sin1(ph + 0.25f), sn = fx_sin1(ph);
 	float qb = (float)(wi + FX_SHIFT_LINE) - SHIFT_D0; /* the shortest delay's position */
@@ -973,7 +982,7 @@ static inline __attribute__((always_inline)) void shift_pair(const struct fx_shi
 		ph = ph >= 1.0f ? ph - 1.0f : ph < 0.0f ? ph + 1.0f : ph;
 		c = c * ca - sn * sa;
 		sn = sn * ca + c0 * sa;
-		float q = qb - ph * SHIFT_W;
+		float q = qb - ph * sw;
 		int ia = (int)q;
 		float t = q - (float)ia, t2 = t * t, h = 0.5f * (t2 * t - t2);
 		int16_t w[4] = {(int16_t)((0.5f * (t2 - t) - h) * 16384.0f),
@@ -985,7 +994,7 @@ static inline __attribute__((always_inline)) void shift_pair(const struct fx_shi
 		qb = qb + 1.0f >= (float)(2 * FX_SHIFT_LINE) - SHIFT_D0 ? qb + 1.0f - FX_SHIFT_LINE
 									: qb + 1.0f;
 		ia = ia >= FX_SHIFT_LINE ? ia - FX_SHIFT_LINE : ia;
-		int ib = ph >= 0.5f ? ia + 720 : ia - 720;
+		int ib = ph >= 0.5f ? ia + half : ia - half;
 
 		ib = ib >= FX_SHIFT_LINE ? ib - FX_SHIFT_LINE : ib < 0 ? ib + FX_SHIFT_LINE : ib;
 		tap4(ln[ia ? ia - 1 : FX_SHIFT_LINE - 1], w, &al, &ar);
@@ -1390,8 +1399,10 @@ float fx_split_hz(uint8_t v)
 
 void fx_split_set(struct fx_split *s, int xo, float hz)
 {
-	float g = fx_tan(PI * clampf(hz, 20.0f, 20000.0f) / FX_RATE);
+	float g = fx_tan(PI * clampf(hz, 20.0f, 10000.0f) / FX_FS);
 
+	s->hz = hz;
+	s->hs = fx_hs;
 	s->xo = (uint8_t)xo;
 	s->k = xo == FX_XO_LR2 ? 2.0f : 1.41421356f; /* Q 0.5 / Butterworth */
 	s->a1 = 1.0f / (1.0f + g * (g + s->k));
@@ -1416,6 +1427,14 @@ void fx_split_pre(struct fx_split *s, float *l, float *r, float *cl, float *cr, 
 		  float b1, int n)
 {
 	float db = (b1 - b0) / (float)n;
+
+	if (s->hs != fx_hs) { /* the engine's rate changed: the same frequency, the states kept */
+		float st[2][4];
+
+		memcpy(st, s->s, sizeof(st));
+		fx_split_set(s, s->xo, s->hz);
+		memcpy(s->s, st, sizeof(st));
+	}
 	float a1 = s->a1, a2 = s->a2, g = s->g, k = s->k, k2 = 2.0f * s->k;
 
 	/* the crossover and the clean path in one pass: clean = lows + (1 - b) highs */

@@ -121,6 +121,9 @@ FIELDS = (
     ("cy_brake_crush", 50, 0, 1333, "cycles/frame: brake, crush"),
     ("cy_brake_wash", 130, 0, 1333, "cycles/frame: brake, wash"),
     ("brake_style", 0, 0, 15, "0 tape, 1 crush, 2 wash (others: tape)"),
+    ("cy_up", 16, 0, 1333, "cycles/frame: 24 -> 48 kHz upsampler (lo-fi mix)"),
+    ("cy_vdec", 16, 0, 1333, "cycles/frame: a lo-fi voice's decode (not halved at 24 kHz)"),
+    ("lofi_24k", 1, 0, 1, "1 = a lo-fi mix runs at 24 kHz (0: always 48 kHz)"),
 )
 N = len(FIELDS)
 I = {f[0]: i for i, f in enumerate(FIELDS)}

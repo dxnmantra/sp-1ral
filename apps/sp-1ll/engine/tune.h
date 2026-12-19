@@ -136,7 +136,11 @@
 	X(CY_BTAPE, "cy_brake_tape", 60, 0, 1333, "cycles/frame: brake, tape (the bus resampler)") \
 	X(CY_BCRUSH, "cy_brake_crush", 50, 0, 1333, "cycles/frame: brake, crush")                 \
 	X(CY_BWASH, "cy_brake_wash", 130, 0, 1333, "cycles/frame: brake, wash")                    \
-	X(BRAKE_STYLE, "brake_style", 0, 0, 15, "0 tape, 1 crush, 2 wash (others: tape)")
+	X(BRAKE_STYLE, "brake_style", 0, 0, 15, "0 tape, 1 crush, 2 wash (others: tape)")          \
+	/* 0.16.3: a lo-fi mix at 24 kHz */                                             \
+	X(CY_UP, "cy_up", 16, 0, 1333, "cycles/frame: 24 -> 48 kHz upsampler (lo-fi mix)")        \
+	X(CY_VDEC, "cy_vdec", 16, 0, 1333, "cycles/frame: a lo-fi voice's decode (not halved at 24 kHz)") \
+	X(LOFI_24K, "lofi_24k", 1, 0, 1, "1 = a lo-fi mix runs at 24 kHz (0: always 48 kHz)")
 
 #define SP1LL_TUNE_ID(id, name, def, lo, hi, units) SP1LL_T_##id,
 enum sp1ll_tune_id { SP1LL_TUNE_FIELDS(SP1LL_TUNE_ID) SP1LL_TUNE_N };

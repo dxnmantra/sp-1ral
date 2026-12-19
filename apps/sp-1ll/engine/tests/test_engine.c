@@ -48,6 +48,7 @@ static int16_t ref[NSONG][4][SBLK * ENG_FPB * 2]; /* decoded stems */
 static struct eng_item items[NSONG];
 static bool sine_mode; /* make_song: stem n a sine at 220 x (n + 1) Hz (the effect sweeps) */
 static bool kick_mode; /* make_song: stem 0 a 60 Hz kick (100 ms) on every beat, else silent */
+static bool lofi_half; /* setup(): a lo-fi mix runs at 24 kHz (the exact 48 kHz tests: off) */
 static int lofi_sh;    /* make_song: lo-fi, 48 kHz >> sh stored (stem n's stored frame k = frame k << sh) */
 static uint8_t lofi_hiss; /* make_song: header byte 504 */
 
@@ -187,6 +188,7 @@ static void setup(int lat, uint32_t speed_q16)
 	c.cost[ENG_CY_CUT] = 90;
 	c.rd_req_us = c.rd_blk_us = 0;
 	c.capacity = 1300; /* 8 voices at 1.0x fit the read rate */
+	c.half = lofi_half;
 	setup_cfg(lat, &c);
 }
 
@@ -4832,6 +4834,153 @@ static void test_lofi(void)
 	make_song(0, 120, 0);
 }
 
+/* A lo-fi mix at 24 kHz (eng_hs): every stored frame is one sample (24 kHz) or two (12 kHz),
+ * the upsampler's even output frames are its input UP_K samples back, exactly; the admission
+ * halves each rendered item (a voice but for its decode share) and adds the upsampler; resampling (off tempo)
+ * runs; the brake, echo out and the chord are covered at this rate by their own tests (setup_cap
+ * runs the default, 24 kHz). Host time per block against the same mix at 48 kHz.
+ */
+static void test_half(void)
+{
+	const int lat = 2 * ENG_UP_K; /* output frames */
+	uint32_t h = 2166136261u;
+
+	lofi_half = true;
+	for (int sh = 1; sh <= 2; sh++) {
+		int bad = 0, nhs = 0;
+
+		lofi_sh = sh;
+		make_song(0, 120, 0);
+		setup(3, 65536);
+		faders(1023, 0, 0, 0);
+		run(100);
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		for (int b = 1; b < 1500; b++) {
+			step();
+			nhs += E.hs;
+			for (int i = 0; i < ENG_BLOCK; i += 2) {
+				int64_t F = (int64_t)b * ENG_BLOCK + i - lat;
+				int f = (int)(F >> sh);
+
+				bad += F >= ENG_BLOCK && (out[2 * i] != expect((float)ref[0][0][2 * f]) ||
+						  out[2 * i + 1] != expect((float)ref[0][0][2 * f + 1]));
+			}
+			h = sh == 1 ? hash_out(h) : h;
+		}
+		CHECK(bad == 0 && nhs == 1499 && E.underruns == 0 && P.bad == 0);
+		/* the cost: each voice halved, + the upsampler; at 48 kHz (cfg off) the full table */
+		faders(1023, 1023, 1023, 1023);
+		run(50);
+		int b1 = eng_fx_budget(&E), c1 = eng_fx_cycles(&E);
+
+		E.cfg.half = false;
+		int b0 = eng_fx_budget(&E), c0 = eng_fx_cycles(&E);
+
+		E.cfg.half = true;
+		int dv = E.cfg.cost[ENG_CY_VDEC], v24 = (90 - dv + 1) / 2 + dv;
+
+		CHECK(eng_hs(&E) == 1 && b1 - b0 == 4 * (90 - v24) && c1 - c0 == E.cfg.cost[ENG_CY_UP]);
+		printf("  24 kHz mix (%d kHz stored): even frames exact after %d, a voice 90 -> %d, "
+		       "+ upsampler %d\n", 48 >> sh, lat, v24, E.cfg.cost[ENG_CY_UP]);
+	}
+	/* off tempo: the Hermite path at 2 frames a sample */
+	lofi_sh = 1;
+	make_song(0, 120, 0);
+	setup(0, 60000);
+	faders(1023, 1023, 1023, 1023);
+	play_from_start();
+	double e2 = 0;
+
+	for (int b = 0; b < 1000; b++) {
+		step();
+		CHECK(E.hs == 1);
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			e2 += (double)out[i] * out[i];
+		}
+		h = hash_out(h);
+	}
+	CHECK(E.underruns == 0 && P.bad == 0 && e2 > 0.0);
+	printf("  determinism (24 kHz): %08x\n", h);
+	/* each effect sounds the same at either rate: latched on slot 1 of the lo-fi mix with knobs
+	 * off their rest, the wet's level (output - the dry run) within 2 dB at 24 and 48 kHz
+	 */
+	static const struct {
+		int id;
+		uint8_t k[4];
+	} fxs[] = {{ENG_FX_F1, {40, 180, 0, 128}}, {ENG_FX_COLOR, {200, 160, 60, 120}},
+		   {ENG_FX_SPRING, {200, 149, 128, 64}}, {ENG_FX_WAH, {200, 200, 160, 0}},
+		   {ENG_FX_SHIFT, {230, 64, 0, 0}}, {ENG_FX_GRAIN, {192, 160, 128, 32}}};
+	int worst = 0;
+
+	for (size_t q = 0; q < sizeof(fxs) / sizeof(fxs[0]); q++) {
+		double w[2];
+
+		for (int k = 0; k < 2; k++) {
+			static int16_t dry[400][2 * ENG_BLOCK];
+			double e2w = 0;
+
+			lofi_half = k == 1;
+			for (int pass = 0; pass < 2; pass++) {
+				make_song(0, 120, 0);
+				setup(0, 65536);
+				faders(1023, 0, 0, 0);
+				play_from_start();
+				run(20);
+				if (pass) {
+					CHECK(eng_fx_latch(&E, fxs[q].id, 0));
+					for (int p2 = 0; p2 < 4; p2++) {
+						(void)eng_fx_knob(&E, fxs[q].id, p2, fxs[q].k[p2]);
+					}
+				}
+				for (int b = 0; b < 400; b++) {
+					step();
+					CHECK(E.hs == k);
+					for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+						if (!pass) {
+							dry[b][i] = out[i];
+						} else if (b >= 200) {
+							double d = (double)out[i] - dry[b][i];
+
+							e2w += d * d;
+						}
+					}
+				}
+			}
+			w[k] = 10.0 * log10(e2w / (200.0 * 2 * ENG_BLOCK) + 1e-9);
+		}
+		int dd = (int)(fabs(w[1] - w[0]) * 10.0 + 0.5);
+
+		worst = dd > worst ? dd : worst;
+		CHECK(w[0] > 40.0 && dd <= 20);
+		printf("  24 kHz fx %d: wet %.1f dB at 48 kHz, %.1f at 24\n", fxs[q].id, w[0], w[1]);
+	}
+	lofi_half = true;
+	/* host time: the same 4-stem lo-fi mix at 48 and at 24 kHz */
+	double us[2];
+
+	for (int k = 0; k < 2; k++) {
+		lofi_half = k == 1;
+		make_song(0, 120, 0);
+		setup(0, 65536);
+		faders(1023, 1023, 1023, 1023);
+		play_from_start();
+		run(50);
+		struct timespec t0, t1;
+
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		run(3000);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		us[k] = ((double)(t1.tv_sec - t0.tv_sec) * 1e6 + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-3) / 3000.0;
+	}
+	printf("  cpu 24 kHz: 4 lo-fi stems %.2f us per block at 48 kHz, %.2f at 24 kHz (x %.2f)\n",
+	       us[0], us[1], us[1] / us[0]);
+	lofi_half = false;
+	lofi_sh = 0;
+	make_song(0, 120, 0);
+}
+
 /* U1 (0.16.0), 4 lo-fi stems, echo out, then the brake: the per-voice brake measured 787 + 519
  * of 1,333 cycles a frame and the device reset; 0.16.1 refused it. On the master bus every style
  * fits there on the measured table (all three admitted next to 4 playing stems and echo out),
@@ -5678,6 +5827,7 @@ static uint32_t live_session(bool chk)
 	lofi_sh = 1; /* as on U1: a lo-fi song (its reads take half the CPU) */
 	make_song(0, 120, 0);
 	setup_cap(0);
+	E.cfg.half = false; /* the live voice's arithmetic at 48 kHz (test_half has the rate) */
 	live_t = 1000u;
 	live_ph = 0;
 	play_from_start();
@@ -5861,6 +6011,7 @@ int main(int argc, char **argv)
 	test_cpu_model();
 	test_triple_taps();
 	test_lofi();
+	test_half();
 	test_lofi_echo_brake();
 	test_guard_trigger();
 	test_guard_tape_echo();

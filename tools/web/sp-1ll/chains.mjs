@@ -80,15 +80,23 @@ export function cost(r, v = T.defaults()) {
   const room = (n) => budget - n * cy.cy_voice - readCost(n, cy);
   return { cycles, room4: room(4), room8: room(8) };
 }
-/** A song at its start on the device (engine.c eng_fx_cycles): { model, budget, room } cycles a frame, the
+/** The engine's rate for a song (engine.c eng_hs): 1 = 24 kHz for a lo-fi song (tuning lofi_24k on), else 0. */
+export const rateShift = (lofi, cy) => (lofi && cy.lofi_24k ? 1 : 0);
+/** A cost of what renders at the engine's rate, at rate shift h (engine.c rc): halved, rounded up, item by item. */
+export const rc = (c, h) => (c + h) >> h;
+/** A voice's cost at rate shift h (engine.c voice_cost): halved but for its decode share cy_vdec. */
+export const voiceAt = (c, cy, h) => { const d = Math.min(cy.cy_vdec, c); return h ? rc(c - d, h) + d : c; };
+
+/** A song at its start on the device (engine.c eng_fx_cycles): { model, budget, room, hs } cycles a frame, the
  *  overhead, its stems' voices (resampling when the device plays it off its tempo) and reads (lo-fi:
- *  2^lofi fewer) and the chain nodes on at the start. */
+ *  2^lofi fewer) and the chain nodes on at the start; a lo-fi song runs at 24 kHz (hs 1): each voice and node
+ *  halved (a voice but for its decode), + the upsampler. */
 export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0 } = {}) {
-  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length;
-  let model = cy.cy_overhead + n * (resample ? cy.cy_resample : cy.cy_voice) + readCost(n, cy, lofi);
-  for (const r of recs) if (r && !isDefault(r)) model += fromRecord(r).nodes.filter((x) => x.on).reduce((a, x) => a + nodeCost(x, cy), 0);
+  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, h = rateShift(lofi, cy);
+  let model = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, h) + readCost(n, cy, lofi) + (h ? cy.cy_up : 0);
+  for (const r of recs) if (r && !isDefault(r)) model += fromRecord(r).nodes.filter((x) => x.on).reduce((a, x) => a + rc(nodeCost(x, cy), h), 0);
   const budget = Math.floor(1333 * cy.budget_pct / 100);
-  return { model, budget, room: budget - model };
+  return { model, budget, room: budget - model, hs: h };
 }
 /** The song's start as the device admits it (engine.c chain_apply, slot by slot, each slot's split then
  *  its on-at-start nodes in chain order): an instance busy on an earlier slot (one each, color and whammy
@@ -97,8 +105,8 @@ export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0 } 
  *  "on" | "refused", cost, why }), split[slot] (same, state "" = no split) }. model = songCost's when nothing
  *  is refused, no record splits and no slot holds an instance twice. */
 export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, names = [] } = {}) {
-  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length;
-  const base = cy.cy_overhead + n * (resample ? cy.cy_resample : cy.cy_voice) + readCost(n, cy, lofi);
+  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, hs = rateShift(lofi, cy);
+  const base = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, hs) + readCost(n, cy, lofi) + (hs ? cy.cy_up : 0);
   const budget = Math.floor(1333 * cy.budget_pct / 100), held = {}, POOL = { color: 2, whammy: 2 };
   let model = base, wanted = base;
   const per = recs.map(() => 0), nodes = recs.map(() => []), split = recs.map(() => ({ state: "", cost: 0, why: "" }));
@@ -110,11 +118,11 @@ export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, name
   };
   recs.forEach((r, s) => {
     const c = fromRecord(r || new Uint8Array(48)), custom = r && !isDefault(r);
-    const sc = c.crossover === "lr4" ? cy.cy_lr4 : c.crossover === "lr2" ? cy.cy_lr2 : c.blend < 255 ? cy.cy_blend : 0;
+    const sc = rc(c.crossover === "lr4" ? cy.cy_lr4 : c.crossover === "lr2" ? cy.cy_lr2 : c.blend < 255 ? cy.cy_blend : 0, hs);
     for (let k = 0; k <= 4; k++) {
       if (custom && k === c.split && sc) split[s] = take(s, sc);
       if (k === 4) break;
-      const x = c.nodes[k], cost = nodeCost(x, cy);
+      const x = c.nodes[k], cost = rc(nodeCost(x, cy), hs);
       if (x.type === "empty") { nodes[s][k] = { state: "", cost: 0, why: "" }; continue; }
       if (!custom || !x.on) { nodes[s][k] = { state: "off", cost, why: "" }; continue; }
       const h = held[x.type === "filter" ? `filter ${s}` : x.type] ||= []; // the filter: one per slot
@@ -128,7 +136,7 @@ export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, name
       if (nodes[s][k].state === "on") h.push(s);
     }
   });
-  return { base, model, wanted, budget, room: budget - model, per, nodes, split };
+  return { base, model, wanted, budget, room: budget - model, per, nodes, split, hs };
 }
 
 // ---- flavor macros: the per-role defaults (engine.c mac_def), a 25 B record each --------------------------

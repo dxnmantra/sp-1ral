@@ -82,6 +82,7 @@
 #define ENG_READ_MAX 8             /* blocks per read (one CMD18) */
 #define ENG_QLEN     64
 #define ENG_PEND     16            /* snap queue */
+#define ENG_UP_K     8             /* half-band taps a side (24 <-> 48 kHz) */
 #define ENG_MS(ms)   ((uint32_t)(ms) / 2u) /* ms -> blocks */
 
 enum eng_key { ENG_T1, ENG_T2, ENG_T3, ENG_T4, ENG_PLAY, ENG_RWD, ENG_FWD, ENG_VDN, ENG_VUP,
@@ -138,6 +139,8 @@ enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPR
 	      ENG_CY_GSRC, ENG_CY_PAD, ENG_CY_PLUCK, ENG_CY_HARM, ENG_CY_SARP, ENG_CY_LANE,
 	      ENG_CY_LBIND, ENG_CY_FOLLOW, ENG_CY_GSPR, ENG_CY_USB, ENG_CY_LIVE,
 	      ENG_CY_BTAPE, ENG_CY_BCRUSH, ENG_CY_BWASH, /* the brake, by style (ENG_BRAKE_*) */
+	      ENG_CY_UP,   /* the 24 -> 48 kHz upsampler (a 24 kHz block) */
+	      ENG_CY_VDEC, /* a lo-fi voice's decode: what a 24 kHz block does not halve */
 	      ENG_CY_N };
 /* The brake's sound (eng_cfg.brake, the tuning record's brake_style): the whole mix on the
  * master bus. Values only append; an unknown one plays tape.
@@ -287,6 +290,7 @@ struct eng_cfg {
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
 	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
+	bool half;            /* a lo-fi mix runs at 24 kHz (tuning record: lofi_24k; default on) */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems), a scene
@@ -582,7 +586,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  4u
+#define ENG_PLAY_VER  5u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END };
 /* jam.mode: who owns what. The app's eMMC thread drains the ring in REC / RECEND (then commits
@@ -673,6 +677,15 @@ struct eng {
 
 	uint32_t blk;   /* audio blocks rendered */
 	uint64_t T;     /* output frames = blk * ENG_BLOCK */
+	/* The engine's rate this block (eng_hs: 1 = 24 kHz while every voice sounding is lo-fi
+	 * and no live input plays): the block renders ENG_BLOCK >> hs frames, each 2^hs output
+	 * frames (positions, the clock and every time stay in 48 kHz frames); one half-band
+	 * upsampler takes the mix to 48 kHz before the master gain and the limiter. The chord
+	 * sound renders at 48 kHz and is decimated in.
+	 */
+	uint8_t hs;
+	float up[2][2 * ENG_UP_K - 1];     /* the upsampler's input history */
+	float cdn[4 * ENG_UP_K - 2];       /* the chord decimator's (mono) */
 	int64_t M;      /* master clock, frames, runs while playing */
 	uint32_t bpm;   /* master BPM, Q16.16 (0 = no tempo) */
 	uint64_t beat_q; /* master beat, Q32.32 frames (0 = no tempo) */
@@ -903,6 +916,13 @@ void eng_chain_set(struct eng *e, int n, const uint8_t *rec);
  */
 int eng_fx_cycles(const struct eng *e);
 int eng_fx_budget(const struct eng *e);
+/* The rate the mix implies (struct eng hs): 1 = 24 kHz while every voice playing (not a queued
+ * switch) is lo-fi and no live input plays (cfg.half), else 0. Admission costs everything that
+ * renders at the engine's rate at this rate (each item's cost halved, rounded up, a voice's
+ * but for its decode share VDEC; + the upsampler; the chord, the lanes and the limiter stay), so a 48 kHz song or the live input
+ * coming in is admitted at the doubled cost of the whole mix.
+ */
+int eng_hs(const struct eng *e);
 /* The app's CPU guard trigger, once a block with the block's cycles: true = post ENG_EV_CPU.
  * Sustained overload only: the mean of the last ENG_GUARD_N blocks over 90 % of a block, then
  * not again for 10 blocks (a fade's time). A single slow block is harmless (the I2S queue

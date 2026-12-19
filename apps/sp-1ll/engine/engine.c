@@ -76,6 +76,8 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * 96 frames decodes ~once per audio block, never all 505 frames of 4 stems in one block)
  */
 #define DEC_AHEAD      128
+/* 1 / the samples of this block (a 24 kHz block has half) */
+#define INV_NB(e)      ((e)->hs ? 1.0f / (ENG_BLOCK / 2) : 1.0f / ENG_BLOCK)
 #ifdef ENG_PROF
 uint32_t eng_prof_dec, eng_prof_blk; /* host cycle model: frames decoded, blocks entered */
 #define PROF_DEC(n) (eng_prof_dec += (uint32_t)(n))
@@ -119,6 +121,7 @@ static bool note_sched(struct eng *e);
 static void note_done(struct eng *e, bool ok);
 static bool pending_on(const struct eng *e, uint8_t a, int arg);
 static void ramp_adv(struct eng_ramp *r, uint32_t n);
+static void decimate(float *h, const float *x, float *y, int n);
 static float knob(const struct eng *e, int id, int p);
 static uint64_t lane_per(const struct eng *e, uint8_t rate);
 static int lane_cost(const struct eng *e);
@@ -214,6 +217,15 @@ static void ramp_step(struct eng_ramp *r)
 {
 	if (r->left) {
 		r->v = --r->left ? r->v + r->dv : r->tgt;
+	}
+}
+
+/* A sample's step at the engine's rate: 2^hs output frames of the ramp. */
+static inline void rstep(const struct eng *e, struct eng_ramp *r)
+{
+	ramp_step(r);
+	if (e->hs) {
+		ramp_step(r);
 	}
 }
 
@@ -2306,7 +2318,24 @@ static void echo_run(struct eng *e, float *L, float *R)
 	if (e->echo.st == ECHO_OFF) {
 		return;
 	}
-	for (int i = 0; i < ENG_BLOCK; i += 2) { /* a stored sample per 2 frames (ENG_BLOCK even) */
+	for (int i = 0; e->hs && i < ENG_BLOCK / 2; i++) { /* 24 kHz: a stored sample a sample */
+		uint32_t r = (e->echo.w + ECHO_LINE - e->echo.d) % ECHO_LINE;
+		float y0 = e->echo.fill >= e->echo.d ? (float)line[r] * 2.0f : 0.0f;
+		float d0 = e->echo.dry.v, x0 = feed ? 0.5f * (L[i] + R[i]) * d0 : 0.0f;
+
+		rstep(e, &e->echo.dry);
+		L[i] = L[i] * d0 + ECHO_WET * y0;
+		R[i] = R[i] * d0 + ECHO_WET * y0;
+		e->echo.lp += ECHO_LP * (y0 - e->echo.lp);
+		float in = 0.5f * x0 + 0.5f * ECHO_FB * e->echo.lp;
+
+		line[e->echo.w] = (int16_t)(in > 32767.0f ? 32767 : in < -32768.0f ? -32768 : (int)in);
+		e->echo.w = (uint16_t)((e->echo.w + 1) % ECHO_LINE);
+		e->echo.fill += e->echo.fill < ECHO_LINE;
+		y0 = y0 < 0.0f ? -y0 : y0;
+		pk = y0 > pk ? y0 : pk;
+	}
+	for (int i = 0; !e->hs && i < ENG_BLOCK; i += 2) { /* a stored sample per 2 frames */
 		uint32_t r = (e->echo.w + ECHO_LINE - e->echo.d) % ECHO_LINE;
 		bool old = e->echo.fill >= e->echo.d; /* r and r + 1 written since the start */
 		float y0 = old ? (float)line[r] * 2.0f : 0.0f;
@@ -2490,7 +2519,7 @@ static int64_t seg_S(const struct eng *e, int j)
 		return S;
 	}
 	for (int i = e->seg_s0; i < e->seg_i; i++) {
-		if (e->playing && e->M + i < t->run_at) {
+		if (e->playing && e->M + ((int64_t)i << e->hs) < t->run_at) {
 			continue;
 		}
 		uint64_t acc = (uint64_t)sf + e->tinc[j];
@@ -4113,12 +4142,26 @@ static void chord_mix(struct eng *e, float *L, float *R)
 		c->dsp.cut = 150.0f * fx_exp2(clampf(t, 0.0f, 1.0f) * 7.0f);
 		e->ltone = e->lch[1] != 0.0f;
 	}
+	int nb = ENG_BLOCK >> e->hs;
+
+	if (e->hs) { /* 24 kHz: the stem source held to 48 kHz, the chord decimated back */
+		for (int i = ENG_BLOCK - 1; i >= 0; i--) {
+			e->csig[i] = e->csig[i >> 1];
+		}
+	}
 	ch_render(&c->dsp, &e->chb, e->csig, y, e->T);
+	if (e->hs) {
+		float d[ENG_BLOCK / 2];
+
+		decimate(e->cdn, y, d, nb);
+		memcpy(y, d, sizeof(d));
+	}
 	if (e->lch[0] != 0.0f || e->lchg >= 0.0f) { /* a level lane: ramped over the block */
 		float g1 = clampf(c->dsp.level + e->lch[0], 0.0f, 1.0f);
-		float g0 = e->lchg >= 0.0f ? e->lchg : c->dsp.level, dg = (g1 - g0) * (1.0f / ENG_BLOCK);
+		float g0 = e->lchg >= 0.0f ? e->lchg : c->dsp.level;
+		float dg = (g1 - g0) * (e->hs ? 1.0f / (ENG_BLOCK / 2) : 1.0f / ENG_BLOCK);
 
-		for (int i = 0; i < ENG_BLOCK; i++) {
+		for (int i = 0; i < nb; i++) {
 			float v = y[i] * (g0 + dg * (float)(i + 1));
 
 			L[i] += v;
@@ -4126,7 +4169,7 @@ static void chord_mix(struct eng *e, float *L, float *R)
 		}
 		e->lchg = e->lch[0] != 0.0f ? g1 : -1.0f;
 	} else {
-		for (int i = 0; i < ENG_BLOCK; i++) {
+		for (int i = 0; i < nb; i++) {
 			float v = y[i] * c->dsp.level;
 
 			L[i] += v;
@@ -4398,6 +4441,11 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	 */
 	[ENG_CY_USB] = 240, [ENG_CY_LIVE] = 80,
 	[ENG_CY_BTAPE] = 60, [ENG_CY_BCRUSH] = 50, [ENG_CY_BWASH] = 130,
+	/* 0.16.3 estimate (host model, the M4 listing): the upsampler, 8 MACs a channel per 24 kHz
+	 * frame and the loads; VDEC a lo-fi stem's decode (the host model: 65 cycles a frame for 4
+	 * stems at 24 kHz, test_lofi)
+	 */
+	[ENG_CY_UP] = 16, [ENG_CY_VDEC] = 16,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -4509,24 +4557,57 @@ static bool bus_on(const struct eng *e)
 	return on;
 }
 
-int eng_fx_cycles(const struct eng *e)
+int eng_hs(const struct eng *e)
 {
-	int c = e->cfg.cost[ENG_CY_LIMIT] + (bus_on(e) ? e->cfg.cost[ENG_CY_SEND] : 0);
+	bool any = false;
 
-	for (int id = 0; id < ENG_FX_N; id++) {
-		c += e->fx[id].tgt >= 0 ? fx_cost(e, id, e->fx[id].k) : 0;
+	if (!e->cfg.half || e->lv.vn >= 0) {
+		return 0;
 	}
-	for (int n = 0; n < ENG_SLOTS; n++) {
-		c += e->slot[n].sc ? e->cfg.cost[e->slot[n].sc] : 0;
+	for (int n = 0; n < ENG_VOICES; n++) {
+		const struct eng_voice *v = &e->voice[n];
+
+		if (v->tl < 0 || v->hold) {
+			continue;
+		}
+		if (!v->sh) {
+			return 0;
+		}
+		any = true;
 	}
-	return c + chord_cost(e) + lane_cost(e) + (e->echo.st != ECHO_OFF ? ENG_ECHO_CY : 0) +
-	       (e->tape != TAPE_OFF ? e->cfg.cost[ENG_CY_BTAPE + e->brk.st] : 0);
+	return any;
 }
 
-/* Voice n's cycles by state (the cost table). A cut slot's voices skip rendering once silent
- * (voice_skip), so they cost CUT; a queued switch costs nothing until it fires.
+/* A cost of what renders at the engine's rate, at rate shift h: each item halved (rounded
+ * up) on its own, so the studio's admission, item by item, adds the same numbers.
  */
-static int voice_cost(const struct eng *e, int n)
+static int rc(int c, int h)
+{
+	return (c + h) >> h;
+}
+
+int eng_fx_cycles(const struct eng *e)
+{
+	int h = eng_hs(e);
+	int c = e->cfg.cost[ENG_CY_LIMIT] + (bus_on(e) ? rc(e->cfg.cost[ENG_CY_SEND], h) : 0) +
+		(h ? e->cfg.cost[ENG_CY_UP] : 0);
+
+	for (int id = 0; id < ENG_FX_N; id++) {
+		c += e->fx[id].tgt >= 0 ? rc(fx_cost(e, id, e->fx[id].k), h) : 0;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		c += e->slot[n].sc ? rc(e->cfg.cost[e->slot[n].sc], h) : 0;
+	}
+	/* the chord sound and the lanes run at 48 kHz / per block at either rate */
+	return c + chord_cost(e) + lane_cost(e) + (e->echo.st != ECHO_OFF ? rc(ENG_ECHO_CY, h) : 0) +
+	       (e->tape != TAPE_OFF ? rc(e->cfg.cost[ENG_CY_BTAPE + e->brk.st], h) : 0);
+}
+
+/* Voice n's cycles by state (the cost table) at rate shift h. A cut slot's voices skip
+ * rendering once silent (voice_skip), so they cost CUT; a queued switch costs nothing until it
+ * fires. At 24 kHz each is halved but for its decode share (VDEC).
+ */
+static int voice_cost(const struct eng *e, int n, int h)
 {
 	const struct eng_voice *v = &e->voice[n];
 	const struct eng_slot *s = &e->slot[v->slot];
@@ -4536,23 +4617,28 @@ static int voice_cost(const struct eng *e, int n)
 		return 0;
 	}
 	if (s->mute.tgt == 0.0f && !v->br && !(e->ch.on && ch_stem(e->ch.type) && e->ch.csrc == v->slot)) {
-		return cy[ENG_CY_CUT]; /* (a stem chord's source renders: its tap is before the cut) */
+		return rc(cy[ENG_CY_CUT], h); /* (a stem chord's source renders: its tap is before the cut) */
 	}
 	uint64_t inc = s->half ? e->tl[v->tl].inc_q >> 1 : e->tl[v->tl].inc_q;
 	int c = inc == (uint64_t)1 << 32 ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE]; /* a braking voice too */
 
-	return s->vb >= 0 && !e->voice[s->vb].hold ? c + cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE] : c;
+	c = s->vb >= 0 && !e->voice[s->vb].hold ? c + cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE] : c;
+	/* at 24 kHz the render halves; the decode (a lo-fi stem's stored frames) does not */
+	int d = cy[ENG_CY_VDEC] < c ? cy[ENG_CY_VDEC] : c;
+
+	return h ? rc(c - d, h) + d : c;
 }
 
 int eng_fx_budget(const struct eng *e)
 {
+	int h = eng_hs(e);
 	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD] - read_cost(e) -
 		(e->jam.ar ? ENG_MREC_CY : 0) -
 		(e->lv.armed && (e->lv.cued || e->lv.vn >= 0) ? e->cfg.cost[ENG_CY_USB] : 0) -
 		(e->lv.vn >= 0 ? e->cfg.cost[ENG_CY_LIVE] : 0);
 
 	for (int n = 0; n < ENG_VOICES; n++) {
-		c -= voice_cost(e, n);
+		c -= voice_cost(e, n, h);
 	}
 	return c;
 }
@@ -4647,7 +4733,7 @@ bool eng_live_take(struct eng *e, int n)
 		/* the take replaces the slot's stem (it goes in 5 ms: not counted) at no more than a
 		 * stem's cost; over the budget all the same (the mix was), the guard's order sheds
 		 */
-		int over = eng_fx_cycles(e) - eng_fx_budget(e) - (s->va >= 0 ? voice_cost(e, s->va) : 0);
+		int over = eng_fx_cycles(e) - eng_fx_budget(e) - (s->va >= 0 ? voice_cost(e, s->va, eng_hs(e)) : 0);
 
 		while (over > 0) {
 			int c = cpu_shed(e, false);
@@ -5616,7 +5702,7 @@ static void fx_set(struct eng *e, int id)
 	} else { /* beat repeat: its low-pass closes an octave per repeat at full */
 		float fc = 20000.0f * fx_exp2(-(float)e->brp.n * k[3]);
 
-		e->brp.lpc = 1.0f - fx_exp2(-9.0647202f * fc / 48000.0f);
+		e->brp.lpc = 1.0f - fx_exp2(-9.0647202f * fc / FX_FS);
 		x->quiet = k[3] <= 0.0f || e->brp.slot != x->tgt;
 	}
 }
@@ -5625,33 +5711,35 @@ static void fx_run(struct eng *e, int id, float *l, float *r)
 {
 	const struct eng_inst *x = &e->fx[id];
 
+	int nb = ENG_BLOCK >> e->hs;
+
 	if (x->quiet) {
 		return;
 	}
 	if (id <= ENG_FX_FM) {
-		fx_filter_run(&e->filt[id], l, r, ENG_BLOCK);
+		fx_filter_run(&e->filt[id], l, r, nb);
 	} else if (id <= ENG_FX_COLOR2) {
-		fx_color_run(&e->color[id - ENG_FX_COLOR], l, r, ENG_BLOCK);
+		fx_color_run(&e->color[id - ENG_FX_COLOR], l, r, nb);
 	} else if (id == ENG_FX_SPRING) {
-		fx_spring_run(&e->spring, l, r, ENG_BLOCK);
+		fx_spring_run(&e->spring, l, r, nb);
 	} else if (id == ENG_FX_WAH) {
-		fx_wah_run(&e->wah, l, r, ENG_BLOCK);
+		fx_wah_run(&e->wah, l, r, nb);
 	} else if (id == ENG_FX_DUCK) {
 		uint64_t beat = beat_or_nominal(e);
 
 		fx_duck_run(&e->duck, e->duck.mode < 0.5f ? e->key : NULL, clock_phase(e, e->M, beat),
-			    clock_phase(e, e->M + ENG_BLOCK, beat), l, r, ENG_BLOCK);
+			    clock_phase(e, e->M + ENG_BLOCK, beat), l, r, nb);
 	} else if (id == ENG_FX_SHIFT || id == ENG_FX_SHIFT2) {
-		fx_shift_run(&e->shift[id - ENG_FX_SHIFT], l, r, ENG_BLOCK);
+		fx_shift_run(&e->shift[id - ENG_FX_SHIFT], l, r, nb);
 	} else if (id == ENG_FX_GRAIN) {
 		if (e->gwr && !e->gcap) { /* its own input, at the node */
-			fx_grain_write(&e->grain, l, r, ENG_BLOCK);
+			fx_grain_write(&e->grain, l, r, nb);
 		}
-		fx_grain_run(&e->grain, l, r, ENG_BLOCK);
+		fx_grain_run(&e->grain, l, r, nb);
 	} else {
 		float a = e->brp.lpc, w = 0.1f * (float)x->egn;
 
-		for (int i = 0; i < ENG_BLOCK; i++) {
+		for (int i = 0; i < nb; i++) {
 			e->brp.lp[0] += a * (l[i] - e->brp.lp[0]);
 			e->brp.lp[1] += a * (r[i] - e->brp.lp[1]);
 			l[i] += w * (e->brp.lp[0] - l[i]);
@@ -5688,10 +5776,12 @@ static void chain_step(struct eng *e, int n)
 		int id = s->ninst[k];
 
 		if (id >= ENG_FX_COLOR && id <= ENG_FX_COLOR2 && e->fx[id].tgt == n) {
-			d += (int)(1.5f + 66.0f * e->fx[id].k[1]);
+			d += (int)(1.5f + 66.0f * e->fx[id].k[1] * (e->hs ? 0.5f : 1.0f));
 		}
 	}
-	s->sp.d = (uint8_t)(d < FX_ALIGN ? d : FX_ALIGN - 1);
+	int dmax = (ENG_BLOCK >> e->hs) - 1;
+
+	s->sp.d = (uint8_t)(d < dmax ? d : dmax);
 }
 
 /* ---- modulation lanes ---- */
@@ -6346,7 +6436,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 	static const uint8_t fixed[] = {ENG_FX_DUCK, ENG_FX_FM, ENG_FX_WAH, ENG_FX_COLOR,
 					ENG_FX_COLOR2, ENG_FX_SHIFT, ENG_FX_SHIFT2, ENG_FX_GRAIN,
 					ENG_FX_SPRING};
-	int gt = e->fx[ENG_FX_GRAIN].tgt;
+	int gt = e->fx[ENG_FX_GRAIN].tgt, nb = ENG_BLOCK >> e->hs;
 	int src = e->gcap == 5 ? -1 : e->gcap ? e->gcap - 1 : gt < ENG_SLOTS ? gt : -1;
 
 	/* the window is written (live, or a fill started by an action this block) unless its source
@@ -6355,10 +6445,10 @@ static void fx_post(struct eng *e, float *L, float *R)
 	e->gwr = gt >= 0 && (!e->grain.frozen || e->grain.fill) &&
 		 (src < 0 || e->slot[src].mute.tgt > 0.0f);
 	if (e->gwr && e->gcap >= 1 && e->gcap <= 4) { /* a slot's signal, before any chain runs */
-		fx_grain_write(&e->grain, e->sl[e->gcap - 1][0], e->sl[e->gcap - 1][1], ENG_BLOCK);
+		fx_grain_write(&e->grain, e->sl[e->gcap - 1][0], e->sl[e->gcap - 1][1], nb);
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
-		TAP(ENG_TAP_F0 + n, L, R, 0, ENG_BLOCK);
+		TAP(ENG_TAP_F0 + n, L, R, 0, nb);
 		struct eng_slot *s = &e->slot[n];
 		float *l = e->sl[n][0], *r = e->sl[n][1];
 		unsigned done = 1u << ENG_FX_BREP;
@@ -6377,7 +6467,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 		for (int k = 0; k <= 4; k++) {
 			if (k == s->split && spl) {
 				fx_split_pre(&s->sp, l, r, e->cc[0] + FX_ALIGN, e->cc[1] + FX_ALIGN, s->blendv,
-					     s->blend, ENG_BLOCK);
+					     s->blend, nb);
 			}
 			int id = k < 4 ? s->ninst[k] : -1;
 
@@ -6388,7 +6478,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 		}
 		if (spl) {
 			fx_split_post(&s->sp, l, r, e->cc[0] + FX_ALIGN, e->cc[1] + FX_ALIGN, s->blendv,
-				      s->blend, ENG_BLOCK);
+				      s->blend, nb);
 		}
 		s->blendv = s->blend;
 		for (int k = 0; k < 1 + (int)sizeof(fixed); k++) {
@@ -6400,9 +6490,9 @@ static void fx_post(struct eng *e, float *L, float *R)
 			}
 		}
 		if (fd) { /* a structural change: all of it fades against the slot's input */
-			float g = s->fg0, dg = (s->fg1 - s->fg0) * (1.0f / ENG_BLOCK);
+			float g = s->fg0, dg = (s->fg1 - s->fg0) * INV_NB(e);
 
-			for (int i = 0; i < ENG_BLOCK; i++) {
+			for (int i = 0; i < nb; i++) {
 				g += dg;
 				l[i] = e->cy[0][i] + g * (l[i] - e->cy[0][i]);
 				r[i] = e->cy[1][i] + g * (r[i] - e->cy[1][i]);
@@ -6410,31 +6500,31 @@ static void fx_post(struct eng *e, float *L, float *R)
 			s->fg0 = s->fg1 = 1.0f;
 		}
 		if (s->send > 0.0f || s->sendv > 0.0f) { /* post-fader send, ramped per block */
-			float g = s->sendv, dg = (s->send - s->sendv) * (1.0f / ENG_BLOCK);
+			float g = s->sendv, dg = (s->send - s->sendv) * INV_NB(e);
 
-			for (int i = 0; i < ENG_BLOCK; i++) {
+			for (int i = 0; i < nb; i++) {
 				g += dg;
 				e->sb[0][i] += g * l[i];
 				e->sb[1][i] += g * r[i];
 			}
 			s->sendv = s->send;
 		}
-		for (int i = 0; i < ENG_BLOCK; i++) {
+		for (int i = 0; i < nb; i++) {
 			L[i] += l[i];
 			R[i] += r[i];
 		}
 	}
-	TAP(ENG_TAP_SEND, L, R, 0, ENG_BLOCK);
+	TAP(ENG_TAP_SEND, L, R, 0, nb);
 	if (e->fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND) { /* the return, wet only */
 		fx_run(e, ENG_FX_SPRING, e->sb[0], e->sb[1]);
-		for (int i = 0; i < ENG_BLOCK; i++) {
+		for (int i = 0; i < nb; i++) {
 			L[i] += e->sb[0][i];
 			R[i] += e->sb[1][i];
 		}
 	}
-	TAP(ENG_TAP_PRE, L, R, 0, ENG_BLOCK);
+	TAP(ENG_TAP_PRE, L, R, 0, nb);
 	if (e->gwr && e->gcap == 5) { /* the master sum before the master chain: read from next block */
-		fx_grain_write(&e->grain, L, R, ENG_BLOCK);
+		fx_grain_write(&e->grain, L, R, nb);
 	}
 	for (size_t k = 0; k < sizeof(fixed); k++) {
 		if (e->fx[fixed[k]].tgt == ENG_TGT_MASTER) {
@@ -6528,7 +6618,7 @@ static void hiss_add(struct eng *e, int vn, int s0, int s1, const float *g, cons
 		return;
 	}
 	for (int i = s0; i < s1; i++) {
-		uint32_t h = (uint32_t)(e->M + i) * 0x9E3779B1u;
+		uint32_t h = (uint32_t)(e->M + ((int64_t)i << e->hs)) * 0x9E3779B1u;
 
 		h ^= h >> 15;
 		h *= 0x85EBCA77u;
@@ -6570,31 +6660,36 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 			int64_t ipos = v->ipos, f0 = dec_f0(v);
 			int dir = v->dir, sh = v->sh;
 			const int16_t *dec = v->dec;
+			/* an integer step on a source frame: 1.0x, or 1.0x at 24 kHz (2 frames a sample) */
+			bool istep = (uint32_t)inc == 0 && frac == 0 && (inc >> 32) - 1u < 2u;
 
-			if (inc == (uint64_t)1 << 32 && frac == 0) {
-				/* 1.0x on a source frame: sample j plays frame ipos + j dir, the history
-				 * h1, h2, h3 and then the block; no Hermite, one fetch per sample (lo-fi:
-				 * stored frame (ipos + j dir) >> sh, each held 2^sh samples)
+			if (istep) {
+				/* sample j plays frame ipos + j st dir, the history h1, h2, h3 and then the
+				 * block; no Hermite, one fetch per sample (lo-fi: stored frame (ipos +
+				 * j st dir) >> sh, each held 2^sh frames)
 				 */
-				int64_t room = dir > 0 ? hi - ipos : ipos - lo;
+				int st = (int)(inc >> 32);
+				int64_t room = (dir > 0 ? hi - ipos : ipos - lo) / st;
 				int m = (int64_t)(s1 - i) < room ? s1 - i : (int)room, j = 0;
 				const float fl[3] = {h1l, h2l, h3l}, fr[3] = {h1r, h2r, h3r};
-				const int16_t *q = sh ? dec : dec + 2 * (ipos + 3 * dir - f0);
-				int dq = 2 * dir;
-				int64_t kq = ipos + 3 * dir - f0;
+				int dq = 2 * st * dir;
+				int64_t kq = ipos - f0 + (int64_t)(st == 1 ? 3 : 4) * dir; /* sample j0's frame */
+				const int16_t *q = sh ? dec : dec + 2 * kq;
 
-				for (; j < m && j < 3; j++, i++) {
+				for (; j < m && j * st < 3; j++, i++) {
 					float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
 					float gg = gi * trim * uf;
 
 					if (gg != 0.0f) {
-						l[i] += gg * fl[j];
-						r[i] += gg * fr[j];
+						l[i] += gg * fl[j * st];
+						r[i] += gg * fr[j * st];
 					}
 					uf = clampf(uf + ufd, 0.0f, 1.0f);
 				}
 				if (sh) {
-					for (kq += (int64_t)(j - 3) * dir; j < m; j++, i++, kq += dir) {
+					int j0 = st == 1 ? 3 : 2;
+
+					for (kq += (int64_t)(j - j0) * st * dir; j < m; j++, i++, kq += st * dir) {
 						float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
 						float gg = gi * trim * uf;
 						const int16_t *z = dec + 2 * (kq >> sh);
@@ -6627,11 +6722,11 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 					uf = clampf(uf + ufd, 0.0f, 1.0f);
 				}
 				/* the history after m steps: frames ipos + (k - 1) dir, k = 0..3 */
-				ipos += (int64_t)m * dir;
+				ipos += (int64_t)m * st * dir;
 				float hl[4], hr[4];
 
 				for (int k = 0; k < 4; k++) {
-					int d = m + k - 1; /* frames past the old h1 */
+					int d = m * st + k - 1; /* frames past the old h1 */
 
 					if (d <= 2) {
 						hl[k] = d < 0 ? h0l : d == 0 ? h1l : d == 1 ? h2l : h3l;
@@ -6652,7 +6747,7 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 				h3l = hl[3];
 				h3r = hr[3];
 			}
-			if (i < s1 && !(inc == (uint64_t)1 << 32 && frac == 0)) {
+			if (i < s1 && !istep) {
 				/* resampling: Hermite between source frames, 0..n fetches a sample (lo-fi:
 				 * every frame steps, a stored frame held 2^sh of them)
 				 */
@@ -6817,10 +6912,12 @@ static void tl_adv(struct eng *e, int nact, int s0, int s1)
 		struct eng_tl *t = &e->tl[e->act[k]];
 		uint64_t inc = e->tinc[e->act[k]];
 
-		int i0 = s0;
+		int i0 = s0, hs = e->hs;
 
-		if (e->playing && e->M + s0 < t->run_at) { /* starts later in (or after) the segment */
-			i0 = t->run_at - e->M < s1 ? (int)(t->run_at - e->M) : s1;
+		if (e->playing && e->M + ((int64_t)s0 << hs) < t->run_at) { /* starts later in the segment */
+			int64_t d = (t->run_at - e->M + (1 << hs) - 1) >> hs; /* its first sample */
+
+			i0 = d < s1 ? (int)d : s1;
 		}
 		for (int i = i0; i < s1; i++) {
 			uint64_t acc = (uint64_t)t->sfrac + inc;
@@ -6843,7 +6940,7 @@ static void tl_run(struct eng *e, int s0, int s1)
 
 	for (int j = 0; j < ENG_SONGS; j++) {
 		if (e->tl[j].used && e->tl[j].run) {
-			e->tinc[j] = tl_inc(e, &e->tl[j]);
+			e->tinc[j] = tl_inc(e, &e->tl[j]) << e->hs;
 			e->act[nact++] = (uint8_t)j;
 		}
 	}
@@ -6857,21 +6954,23 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 	float *tgm = e->rs[5], *mu = e->rs[6];
 	int nact = 0;
 
+	int hs = e->hs; /* a sample = 2^hs output frames: steps and ramps by that */
+
 	for (int n = 0; n < ENG_VOICES; n++) {
-		vinc[n] = e->voice[n].tl >= 0 ? voice_inc(e, n) : 0;
+		vinc[n] = e->voice[n].tl >= 0 ? voice_inc(e, n) << hs : 0;
 	}
 	for (int j = 0; j < ENG_SONGS; j++) { /* the running timelines: fixed within a segment */
 		if (e->tl[j].used && e->tl[j].run) {
-			e->tinc[j] = tl_inc(e, &e->tl[j]);
+			e->tinc[j] = tl_inc(e, &e->tl[j]) << hs;
 			e->act[nact++] = (uint8_t)j;
 		}
 	}
 	e->seg_s0 = s0;
 	for (int i = s0; i < s1; i++) {
 		tgm[i] = e->tg.v;
-		ramp_step(&e->tg);
+		rstep(e, &e->tg);
 		mg[i] = e->master.v * e->master.v;
-		ramp_step(&e->master);
+		rstep(e, &e->master);
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		TAP(ENG_TAP_D0 + n, L, R, s0, s1);
@@ -6897,7 +6996,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 			/* only a lane moves the volume: the gain ramps linearly over its block */
 			float a = clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f), m0 = s->mute.v;
 
-			ramp_adv(&s->lvol, (uint32_t)(s1 - s0));
+			ramp_adv(&s->lvol, (uint32_t)(s1 - s0) << hs);
 			float b = clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f), g0 = a * a * m0;
 			float dg = (b * b * m0 - g0) / (float)(s1 - s0);
 
@@ -6915,12 +7014,12 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 				g[i] = tap ? tg[i]
 				       : key ? tg[i] * s->mute.v
 					     : tg[i] * vv * vv * s->mute.v;
-				ramp_step(&s->vol);
-				ramp_step(&s->lvol);
-				ramp_step(&s->mute);
+				rstep(e, &s->vol);
+				rstep(e, &s->lvol);
+				rstep(e, &s->mute);
 				if (xf) {
 					x[i] = s->x.v;
-					ramp_step(&s->x);
+					rstep(e, &s->x);
 				}
 			}
 		}
@@ -7090,12 +7189,14 @@ static void wash_run(struct eng *e, float *L, float *R)
 	float dry = clampf(1.0f - 2.0f * a, 0.0f, 1.0f), fb = 0.3f + 0.6f * a, in = 1.0f - a;
 	float wg = clampf(3.0f * a, 0.0f, 1.0f) * clampf(4.0f * (1.0f - a), 0.0f, 1.0f);
 
-	for (int i = 0; i < ENG_BLOCK; i += 2) {
+	int st = 2 >> e->hs; /* samples a stored one: 2 at 48 kHz, 1 at 24 */
+
+	for (int i = 0; i < ENG_BLOCK >> e->hs; i += st) {
 		float wet = 0.0f;
 
 		for (int g = 0; g < 2; g++) {
 			if (e->brk.ga[g] >= e->brk.gl[g]) { /* a new grain */
-				uint32_t h = (uint32_t)(e->M + i + 7919 * g) * 0x9E3779B1u;
+				uint32_t h = (uint32_t)(e->M + ((int64_t)i << e->hs) + 7919 * g) * 0x9E3779B1u;
 
 				h ^= h >> 15;
 				h *= 0x85EBCA77u;
@@ -7124,7 +7225,7 @@ static void wash_run(struct eng *e, float *L, float *R)
 		}
 		e->brk.lp += 0.5f * (wet - e->brk.lp);
 		if (wr) {
-			float x = 0.25f * (L[i] + R[i] + L[i + 1] + R[i + 1]);
+			float x = st == 2 ? 0.25f * (L[i] + R[i] + L[i + 1] + R[i + 1]) : 0.5f * (L[i] + R[i]);
 			float v = 0.5f * in * x + 0.5f * fb * e->brk.lp; /* stored at half scale */
 
 			line[head] = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : (int)v);
@@ -7132,10 +7233,10 @@ static void wash_run(struct eng *e, float *L, float *R)
 		}
 		float o = 2.0f * wg * wet;
 
-		L[i] = L[i] * dry + o;
-		R[i] = R[i] * dry + o;
-		L[i + 1] = L[i + 1] * dry + o;
-		R[i + 1] = R[i + 1] * dry + o;
+		for (int j = i; j < i + st; j++) {
+			L[j] = L[j] * dry + o;
+			R[j] = R[j] * dry + o;
+		}
 		head = head + 1 == ECHO_LINE ? 0 : (uint16_t)(head + 1);
 	}
 	if (wr) {
@@ -7163,7 +7264,8 @@ static int pend_run(struct eng *e, float *L, float *R, float *mg, bool audio)
 			break;
 		}
 		struct eng_pend p = e->pend[bi];
-		int off = (int)(p.at - e->M); /* e->M = this block's first frame */
+		/* e->M = this block's first frame; at 24 kHz the first sample on or after it */
+		int off = (int)((p.at - e->M + (1 << e->hs) - 1) >> e->hs);
 
 		off = off < s0 ? s0 : off;
 		memmove(&e->pend[bi], &e->pend[bi + 1], sizeof(p) * (size_t)(e->npend - bi - 1));
@@ -7174,7 +7276,7 @@ static int pend_run(struct eng *e, float *L, float *R, float *mg, bool audio)
 			tl_run(e, s0, off);
 		}
 		s0 = off;
-		act(e, p.act, p.arg, p.anchor, off);
+		act(e, p.act, p.arg, p.anchor, off << e->hs);
 	}
 	return s0;
 }
@@ -7182,9 +7284,57 @@ static int pend_run(struct eng *e, float *L, float *R, float *mg, bool audio)
 /* A block of the mix into out: the output (rt), or a tape brake's source block (its own time:
  * no pending action, the timelines hold, brk.src).
  */
+/* The half-band (Kaiser 5, 8 taps a side): 24 -> 48 kHz flat to 9.6 kHz (+-0.04 dB), images
+ * above 14.4 kHz -52 dB; the same filter decimates the chord sound 48 -> 24 kHz.
+ */
+static const float hb[ENG_UP_K] = {0.63184326f, -0.19629739f, 0.10200048f, -0.05823378f,
+				   0.03299897f, -0.01752942f, 0.00820151f, -0.00298363f};
+
+/* n samples at 24 kHz -> 2n frames: the even ones the input UP_K samples back (0.33 ms), the
+ * odd ones the half-band between; h = the last 2 UP_K - 1 inputs.
+ */
+static void upsample(float *h, const float *x, float *y, int n)
+{
+	float b[2 * ENG_UP_K - 1 + ENG_BLOCK / 2];
+
+	memcpy(b, h, sizeof(float) * (2 * ENG_UP_K - 1));
+	memcpy(b + 2 * ENG_UP_K - 1, x, sizeof(float) * (size_t)n);
+	for (int i = 0; i < n; i++) {
+		const float *p = b + i + ENG_UP_K - 1;
+		float s = 0.0f;
+
+		for (int k = 0; k < ENG_UP_K; k++) {
+			s += hb[k] * (p[-k] + p[1 + k]);
+		}
+		y[2 * i] = p[0];
+		y[2 * i + 1] = s;
+	}
+	memcpy(h, b + n, sizeof(float) * (2 * ENG_UP_K - 1));
+}
+
+/* 2n frames at 48 kHz -> n samples (mono); h = the last 4 UP_K - 2 inputs. */
+static void decimate(float *h, const float *x, float *y, int n)
+{
+	float b[4 * ENG_UP_K - 2 + ENG_BLOCK];
+
+	memcpy(b, h, sizeof(float) * (4 * ENG_UP_K - 2));
+	memcpy(b + 4 * ENG_UP_K - 2, x, sizeof(float) * (size_t)(2 * n));
+	for (int i = 0; i < n; i++) {
+		const float *p = b + 2 * i + 2 * ENG_UP_K - 1;
+		float s = p[0];
+
+		for (int k = 0; k < ENG_UP_K; k++) {
+			s += hb[k] * (p[-2 * k - 1] + p[2 * k + 1]);
+		}
+		y[i] = 0.5f * s;
+	}
+	memcpy(h, b + 2 * n, sizeof(float) * (4 * ENG_UP_K - 2));
+}
+
 static void mix(struct eng *e, int16_t *out, bool rt)
 {
 	float L[ENG_BLOCK] = {0}, R[ENG_BLOCK] = {0}, mg[ENG_BLOCK];
+	int nb = ENG_BLOCK >> e->hs;
 
 	for (int n = 0; n < ENG_SLOTS; n++) { /* only the slots rendering apart read sl[] */
 		if (e->fxs >> n & 1u) {
@@ -7197,10 +7347,10 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	bool run = e->playing || e->tg.left || e->tg.v > 0.0f;
 	int s0 = rt && run ? pend_run(e, L, R, mg, true) : 0;
 
-	render_seg(e, s0, ENG_BLOCK, L, R, mg, run);
+	render_seg(e, s0, nb, L, R, mg, run);
 	chord_mix(e, L, R);
 	fx_post(e, L, R);
-	for (int i = 0; e->fmask & 16u && i < ENG_BLOCK; i++) { /* the master follower's peak */
+	for (int i = 0; e->fmask & 16u && i < nb; i++) { /* the master follower's peak */
 		float a = L[i] < 0.0f ? -L[i] : L[i], b = R[i] < 0.0f ? -R[i] : R[i];
 
 		a = a > b ? a : b;
@@ -7209,6 +7359,31 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	echo_run(e, L, R);
 	if (rt && e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_WASH) {
 		wash_run(e, L, R);
+	}
+	if (e->hs) { /* to 48 kHz: the master gain held over each pair */
+		float u[2][ENG_BLOCK / 2];
+
+		memcpy(u[0], L, sizeof(u[0]));
+		memcpy(u[1], R, sizeof(u[1]));
+		upsample(e->up[0], u[0], L, nb);
+		upsample(e->up[1], u[1], R, nb);
+		for (int i = ENG_BLOCK - 1; i >= 0; i--) {
+			mg[i] = mg[i >> 1];
+		}
+#ifdef SP1LL_TAPS
+		for (int k = 0; k < ENG_TAP_OUT; k++) { /* the stage taps, linear to 48 kHz */
+			for (int c = 0; c < 2; c++) {
+				float *t = eng_tap[k][c];
+
+				for (int i = nb - 1; i >= 0; i--) {
+					float a = t[i], b = i + 1 < nb ? t[i + 1] : a;
+
+					t[2 * i] = a;
+					t[2 * i + 1] = 0.5f * (a + b);
+				}
+			}
+		}
+#endif
 	}
 	for (int i = 0; i < ENG_BLOCK; i++) {
 		float l = L[i] * mg[i] * (1.0f / 32768.0f), r = R[i] * mg[i] * (1.0f / 32768.0f);
@@ -7243,7 +7418,7 @@ static void tape_bus(struct eng *e, int16_t *out)
 	int s0 = pend_run(e, NULL, NULL, NULL, false);
 
 	if (e->playing) {
-		tl_run(e, s0, ENG_BLOCK);
+		tl_run(e, s0, ENG_BLOCK >> e->hs);
 	}
 	for (int i = 0; i < ENG_BLOCK; i++) {
 		while (e->brk.k >= ENG_BLOCK) {
@@ -7270,6 +7445,23 @@ static void tape_bus(struct eng *e, int16_t *out)
 	}
 }
 
+/* The block's rate (eng_hs), for the engine and the effects; a change starts the resampling
+ * filters from silence (their history is of the other rate). Effects keep their state: a delay
+ * line's tail plays one length at the other rate's pitch (a rate change is a 48 kHz song or
+ * the live input coming into a lo-fi mix, or the last one leaving).
+ */
+static void rate_step(struct eng *e)
+{
+	uint8_t hs = (uint8_t)eng_hs(e);
+
+	if (hs != e->hs) {
+		memset(e->up, 0, sizeof(e->up));
+		memset(e->cdn, 0, sizeof(e->cdn));
+		e->hs = hs;
+	}
+	fx_hs = hs;
+}
+
 void eng_render(struct eng *e, int16_t *out)
 {
 	struct eng_ev ev;
@@ -7290,6 +7482,7 @@ void eng_render(struct eng *e, int16_t *out)
 	recover(e);
 	live_step(e);
 	br_step(e);
+	rate_step(e);
 	fx_control(e);
 	win_clear(e);
 	if (e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_TAPE) {
@@ -8543,7 +8736,7 @@ void eng_cfg_default(struct eng_cfg *c)
 			      .late_ms = 30, .pickup_hint = true, .speed_q16 = 65536u,
 			      .capacity = 900, .seed = 0x2545F491u, .glide_ms = 30, .mac_pickup = 20,
 			      .budget_pct = 85, .rd_req_us = 130, .rd_blk_us = 120,
-			      .live_hz = 64e6f, .brake = ENG_BRAKE_TAPE};
+			      .live_hz = 64e6f, .brake = ENG_BRAKE_TAPE, .half = true};
 	memcpy(c->cost, eng_cycles, sizeof(c->cost));
 }
 

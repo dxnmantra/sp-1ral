@@ -898,7 +898,7 @@ of everything before it; 4 + 2 × count + 4 bytes. The fields' order, defaults, 
 units are `apps/sp-1ll/engine/tune.h` (`SP1LL_TUNE_FIELDS`), mirrored by `tools/sprl_tune.py`
 and the studio's `tools/web/sp-1ll/tune.mjs`. Fields only append: a shorter record takes the
 defaults for the rest, a longer one's extra fields are ignored; a field outside its range is
-clamped. Appended in sp-1ll 0.16.2 (count 82 → 86):
+clamped. Appended in sp-1ll 0.16.2 (count 82 → 86) and 0.16.3 (86 → 89):
 
 | Field | Name | Default | Range | Meaning |
 |---|---|---|---|---|
@@ -906,6 +906,9 @@ clamped. Appended in sp-1ll 0.16.2 (count 82 → 86):
 | 83 | `cy_brake_crush` | 50 | 0-1333 | cycles a frame: the brake, crush |
 | 84 | `cy_brake_wash` | 130 | 0-1333 | cycles a frame: the brake, wash |
 | 85 | `brake_style` | 0 | 0-15 | the brake's sound: 0 tape, 1 crush, 2 wash; 3-15 kept for later styles (played as tape until then) |
+| 86 | `cy_up` | 16 | 0-1333 | cycles a frame: the 24 to 48 kHz upsampler (a lo-fi mix at 24 kHz) |
+| 87 | `cy_vdec` | 16 | 0-1333 | cycles a frame: a lo-fi voice's decode, the share of its cost a 24 kHz block does not halve |
+| 88 | `lofi_24k` | 1 | 0-1 | 1: a lo-fi song (stored at 24 or 12 kHz) mixes at 24 kHz, upsampled to 48 kHz at the output; 0: always 48 kHz |
 
 A record written before 0.16.2 (82 fields) reads as `brake_style` 0, tape: the brake it had.
 

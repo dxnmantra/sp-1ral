@@ -123,7 +123,8 @@
     }
     say("Opening the port…");
     try {
-      await port.open({ baudRate: 115200 }); // CONTRACTS §6: baud and line settings are ignored
+      // CONTRACTS §6: baud and line settings are ignored; bufferSize: the default is 255 bytes
+      await port.open({ baudRate: 115200, bufferSize: 65536 });
     } catch (e) {
       port = null;
       throw new Error(`can't open the port (${e.message}). On Linux: another program (ModemManager?) ` +

@@ -39,7 +39,8 @@ async function openPort(usb, baudRate, reuse) {
   }
   port ??= await navigator.serial.requestPort({ filters: [usb] });
   if (!K.isPort(port, usb)) throw new Error("that is not the expected USB device; nothing was sent");
-  await port.open({ baudRate });
+  // bufferSize: Web Serial's default is 255 bytes, so a 16 KiB request crosses it in ~65 steps
+  await port.open({ baudRate, bufferSize: 65536 });
   try { await port.setSignals({ dataTerminalReady: true }); } catch { /* not every driver */ }
   return port;
 }

@@ -27,10 +27,10 @@ Cases (times are virtual):
               menu (boot_reason has DOG, no relaunch, no second WDT reset).
   cfn-<app>   same, with Function held from the start of the stall. Pass: DOG reset <= 14 s.
   d-<app>     healthy app, 60 s of light input. Pass: no reset, no WDT timeout.
-  e-<app>     sp66, wakes, emmcbench: Track1+Track4 held 2 s, then released. Pass: the app stops its
+  e-<app>     sp66, wakes, emmcbench, installer: Track1+Track4 held 2 s, then released. Pass: the app stops its
               audio, exits (GPREGRET2 <- 0x5A) into the launcher menu, no WDT timeout.
-  p-<app>     sp66, wakes, emmcbench: Function held 2.5 s (sp66 shuts down at 1.8 s; wakes
-              5 s: 3 s hold + 1.3 s animation; emmcbench 4 s: the kit's 3 s), then released. Pass: SYSTEM_OFF, no WDT timeout.
+  p-<app>     sp66, wakes, emmcbench, installer: Function held 2.5 s (sp66 shuts down at 1.8 s; wakes
+              5 s: 3 s hold + 1.3 s animation; emmcbench, installer 4 s: the 3 s power key), then released. Pass: SYSTEM_OFF, no WDT timeout.
               sp-1ll: 5 s (3 s hold + 1 s animation, stopped).
   g-sp-1ll    exit gate: Play (starts), Track1+Track4 held 2 s while playing, released; then
               Function + Play held 1.2 s (stops), Track1+Track4 held 2 s. Pass: no exit during
@@ -178,8 +178,8 @@ def build(case, prefix):
     elif kind == "p":
         s.run(1.0)
         s.L.append("gpio0 OnGPIO 27 false")
-        # wakes: 3 s hold + 1.3 s animation; emmcbench: the kit's 3 s power key
-        s.run({"wakes": 5.0, "emmcbench": 4.0, "sp-1ll": 5.0}.get(app, 2.5))
+        # wakes: 3 s hold + 1.3 s animation; emmcbench, installer: the 3 s power key
+        s.run({"wakes": 5.0, "emmcbench": 4.0, "installer": 4.0, "sp-1ll": 5.0}.get(app, 2.5))
         s.L.append("gpio0 OnGPIO 27 true")
         s.run(3.0)
     elif kind == "g":
@@ -384,7 +384,7 @@ def main():
                          "c-emmcbench cfn-midi cfn-template cfn-sp66 cfn-wakes cfn-emmcbench "
                          "d-midi d-sp66 d-wakes d-emmcbench e-sp66 e-wakes e-emmcbench p-sp66 "
                          "p-wakes p-emmcbench a-sp-1ll c-sp-1ll cfn-sp-1ll d-sp-1ll e-sp-1ll "
-                         "p-sp-1ll g-sp-1ll r-sp-1ll")
+                         "p-sp-1ll g-sp-1ll r-sp-1ll e-installer p-installer")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
     cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "a-sp66",
@@ -393,7 +393,7 @@ def main():
                        "cfn-wakes", "cfn-emmcbench", "d-midi", "d-sp66", "d-wakes", "d-emmcbench",
                        "e-sp66", "e-wakes", "e-emmcbench", "p-sp66", "p-wakes", "p-emmcbench",
                        "a-sp-1ll", "c-sp-1ll", "cfn-sp-1ll", "d-sp-1ll", "e-sp-1ll", "p-sp-1ll",
-                       "g-sp-1ll", "r-sp-1ll"]
+                       "g-sp-1ll", "r-sp-1ll", "e-installer", "p-installer"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

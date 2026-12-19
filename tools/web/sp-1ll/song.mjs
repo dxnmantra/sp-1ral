@@ -353,15 +353,17 @@ export async function commitCatalog(S, link, lib, entries) {
  * Upload a song image: allocate, SONG_WRITE in 16 KiB chunks, SONG_CRC against the local crc32,
  * then a new catalog with the song added. progress(stage, done, total), stage "write" | "verify" |
  * "catalog". Until CAT_COMMIT the previous catalog stays the device's catalog; an error before it
- * carries .catalogKept = true.
+ * carries .catalogKept = true. set = true: the image is a set record (./set.mjs), its entry the
+ * catalog's set (flag F_SET), and the catalog's old set goes.
  */
-export async function upload(S, link, image, progress = () => {}) {
+export async function upload(S, link, image, progress = () => {}, set = false) {
   let committing = false;
   try {
     const lib = await library(S, link);
+    const n = image.length / BLOCK, start = allocate(lib.entries, n, lib.info.data_end); // the old set kept until the commit
+    if (set) lib.entries = lib.entries.filter((e) => !(e.flags & F_SET)); // one set at a time
     if (lib.entries.length >= CAT_MAX) throw new Error(`the catalog is full (${CAT_MAX} songs)`);
-    const n = image.length / BLOCK, start = allocate(lib.entries, n, lib.info.data_end);
-    const entry = entryFor(image, start);
+    const entry = set ? { start, len: n, uid: crc32(image.subarray(0, BLOCK)), flags: F_SET, title: "set" } : entryFor(image, start);
     for (let b = 0; b < n; b += CHUNK) {
       await S.songWrite(link, start + b, image.subarray(b * BLOCK, Math.min(n, b + CHUNK) * BLOCK));
       progress("write", Math.min(n, b + CHUNK), n);

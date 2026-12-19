@@ -5,6 +5,7 @@ import * as G from "./song.mjs";
 import * as T from "./tune.mjs";
 import * as C from "./chains.mjs";
 import * as N from "./notes.mjs";
+import * as SET from "./set.mjs";
 
 const S = globalThis.SPRL;
 const $ = (id) => document.getElementById(id);
@@ -444,6 +445,185 @@ function chainEditor(s) {
   return box;
 }
 
+// ---- performance: the set record (set.mjs; CONTRACTS §12.4) ------------------------------------------------
+const RATES = ["4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/32"];
+const TRI = [["", "device default"], ["on", "on"], ["off", "off"]];
+const triGet = (v) => (v === "on" ? true : v === "off" ? false : undefined);
+const triOf = (v) => (v === true ? "on" : v === false ? "off" : "");
+const lane0 = () => ({ src: "off", rate: 2, triplet: false, depth: 8, bind: "vol", slot: 0, node: 0, param: 0, points: [0, 85, 170, 255], morph: 255 });
+const shape0 = () => ({ points: [0, 85, 170, 255], morph: 255, rate: 2, triplet: false });
+const slot0 = (n) => ({ uid: 0, stem: n, reverse: false, half: false, keep: false, macro: 0, chain: "" });
+const set0 = () => ({ settings: {}, lanes: [...Array(4)].map(lane0), shapes: [...Array(8)].map(shape0), scenes: [], items: [] });
+st.set = set0();
+const songs = () => (st.lib?.entries || []).filter((e) => !(e.flags & G.F_SET));
+const songName = (uid) => { const e = songs().find((x) => x.uid === uid); return e ? e.title || "untitled" : "missing song"; };
+const btn = (t, fn, label) => Object.assign(document.createElement("button"), { type: "button", textContent: t, onclick: fn, ...(label ? { ariaLabel: label } : {}) });
+const saveSet = () => setting("set", st.set).catch(() => {});
+const setChanged = () => { saveSet(); showSet(); };
+
+/** The editor's set -> the set json (set.mjs): songs resolved on the device's catalog, presets to chain bytes. */
+function setJson() {
+  const ref = (uid) => {
+    const e = songs().find((x) => x.uid === uid);
+    if (!e) throw new Error("a song in the set is not on the device");
+    return { uid, start: e.start, len: e.len };
+  };
+  const chainHex = (name) => {
+    const p = allPresets().find((x) => x.name === name);
+    return p ? [...C.apply(p)].map((b) => b.toString(16).padStart(2, "0")).join("") : null;
+  };
+  const s = st.set;
+  return {
+    settings: { ...s.settings, project_bpm: st.project },
+    lanes: s.lanes, shapes: s.shapes,
+    scenes: s.scenes.map((sc) => ({
+      slots: sc.slots.map((x) => ({ ...(x.uid && !x.keep ? ref(x.uid) : {}), stem: x.stem, reverse: x.reverse, half: x.half, keep: x.keep,
+        macro: x.macro, chain: x.chain ? chainHex(x.chain) : null })),
+      bpm: sc.bpm, lead: sc.lead < 0 ? null : sc.lead, loop: sc.loop,
+      lanes: sc.lanes.map((k, i) => (k < 0 ? null : { ...s.lanes[i], ...s.shapes[k] })),
+    })),
+    items: s.items.map((it) => (it.kind === "song" ? { kind: "song", ...ref(it.uid), swap: it.swap }
+      : it.kind === "scene" ? { kind: "scene", scene: it.scene } : { kind: "none" })),
+  };
+}
+
+function laneRow(l, i) {
+  const li = Object.assign(document.createElement("li"), { className: "stack" }), redo = setChanged;
+  const row = Object.assign(document.createElement("div"), { className: "row" });
+  row.append(Object.assign(document.createElement("span"), { className: "mono", textContent: String(i + 1) }),
+    sel(SET.LANE_SRC.map((t) => [t, t]), l.src, (v) => { l.src = v; redo(); }));
+  li.append(row);
+  if (l.src === "off") return li;
+  li.append(field("rate", sel(RATES.map((t, k) => [k, t]), l.rate, (v) => { l.rate = v; redo(); })),
+    field("triplet", Object.assign(document.createElement("input"), { type: "checkbox", checked: l.triplet, onchange: (e) => { l.triplet = e.target.checked; redo(); } })),
+    field("depth", Object.assign(document.createElement("input"), { type: "number", min: -8, max: 8, step: 1, value: l.depth,
+      onchange: (e) => { l.depth = Math.max(-8, Math.min(8, Math.round(+e.target.value) || 0)); redo(); } }), "eighths, - = inverted"),
+    field("binding", sel(SET.LANE_BIND.slice(1).map((t) => [t, t]), l.bind, (v) => { l.bind = v; redo(); })),
+    field("slot", sel([[0, "1"], [1, "2"], [2, "3"], [3, "4"], [4, "all"]], l.slot, (v) => { l.slot = v; redo(); }),
+      l.bind === "node" && l.slot === 4 ? "all + node: that effect on the master" : ""),
+    field(l.bind === "node" && l.slot === 4 ? "effect" : "node", l.bind === "node" && l.slot === 4
+      ? sel(C.NODE_TYPES.slice(1).map((t, k) => [k + 1, t]), l.node || 1, (v) => { l.node = v; redo(); })
+      : num(l.node, 3, (v) => { l.node = v; redo(); })),
+    field("param", l.bind === "chord" ? sel([[0, "level"], [1, "tone"]], l.param & 1, (v) => { l.param = v; redo(); }) : num(l.param, 8, (v) => { l.param = v; redo(); })));
+  if (l.src === "shape") li.append(field("shape", sel([["", "shape…"], ...st.set.shapes.map((_, k) => [k, `shape ${k + 1}`])], "", (k) => {
+    Object.assign(l, { points: [...st.set.shapes[k].points], morph: st.set.shapes[k].morph }); redo(); }), `points ${l.points.join(" ")}, morph ${l.morph}`));
+  return li;
+}
+
+function shapeRow(s, k) {
+  const li = Object.assign(document.createElement("li"), { className: "row" });
+  li.append(Object.assign(document.createElement("span"), { className: "mono", textContent: String(k + 1) }),
+    ...s.points.map((p, j) => { const x = num(p, 255, (v) => { s.points[j] = v; saveSet(); }); x.ariaLabel = `shape ${k + 1} point ${j + 1}`; return x; }));
+  const m = num(s.morph, 255, (v) => { s.morph = v; saveSet(); }); m.ariaLabel = `shape ${k + 1} morph`;
+  const r = sel(RATES.map((t, j) => [j, t]), s.rate, (v) => { s.rate = v; saveSet(); }); r.ariaLabel = `shape ${k + 1} rate`;
+  li.append(m, r);
+  return li;
+}
+
+function sceneRow(sc, k) {
+  const li = Object.assign(document.createElement("li"), { className: "stack" }), redo = setChanged;
+  const head = Object.assign(document.createElement("div"), { className: "row" });
+  head.append(Object.assign(document.createElement("span"), { textContent: `scene ${k + 1}` }),
+    btn("add to set list", () => { st.set.items.push({ kind: "scene", scene: k }); redo(); }),
+    btn("delete", () => {
+      st.set.scenes.splice(k, 1);
+      st.set.items = st.set.items.filter((i) => !(i.kind === "scene" && i.scene === k)).map((i) => (i.kind === "scene" && i.scene > k ? { ...i, scene: i.scene - 1 } : i));
+      redo();
+    }, `delete scene ${k + 1}`));
+  li.append(head);
+  sc.slots.forEach((x, n) => {
+    const row = Object.assign(document.createElement("div"), { className: "row" });
+    const cb = (key, label) => {
+      const c = Object.assign(document.createElement("input"), { type: "checkbox", checked: x[key], id: `sc-${k}-${n}-${key}`, onchange: (e) => { x[key] = e.target.checked; redo(); } });
+      return [c, Object.assign(document.createElement("label"), { htmlFor: c.id, textContent: label })];
+    };
+    const song = sel([[0, "empty"], ...songs().map((e) => [e.uid, e.title || "untitled"])], x.uid, (v) => { x.uid = v; redo(); });
+    song.ariaLabel = `scene ${k + 1} slot ${n + 1} song`;
+    const stem = sel(G.ROLES.map((t, j) => [j, t]), x.stem, (v) => { x.stem = v; redo(); });
+    stem.ariaLabel = `scene ${k + 1} slot ${n + 1} stem`;
+    const mac = num(x.macro, 255, (v) => { x.macro = v; saveSet(); });
+    mac.ariaLabel = `scene ${k + 1} slot ${n + 1} macro`;
+    const ch = sel([["", "its own chain"], ...allPresets().map((p) => [p.name, p.name])], x.chain, (v) => { x.chain = v; redo(); });
+    ch.ariaLabel = `scene ${k + 1} slot ${n + 1} chain`;
+    row.append(Object.assign(document.createElement("span"), { className: "mono", textContent: String(n + 1) }), ...cb("keep", "keep"));
+    if (!x.keep) row.append(song, stem, ...cb("reverse", "reverse"), ...cb("half", "half speed"), mac, ch);
+    li.append(row);
+  });
+  li.append(field("bpm", Object.assign(document.createElement("input"), { type: "number", min: 0, max: 300, step: 0.01, value: sc.bpm,
+    onchange: (e) => { sc.bpm = Math.max(0, Math.min(300, +e.target.value || 0)); saveSet(); } }), "0 = the lead's; none under a project tempo"),
+  field("lead", sel([[-1, "by majority"], [0, "slot 1"], [1, "slot 2"], [2, "slot 3"], [3, "slot 4"]], sc.lead, (v) => { sc.lead = v; saveSet(); })),
+  field("loop", sel([[0, "keep"], [1, "off"], ...[1, 2, 4, 8, 16].map((b) => [7 + Math.log2(b), `${b} beat${b > 1 ? "s" : ""}`])], sc.loop, (v) => { sc.loop = v; saveSet(); })));
+  sc.lanes.forEach((v, i) => li.append(field(`lane ${i + 1}`, sel([[-1, "as the set"], ...st.set.shapes.map((_, j) => [j, `shape ${j + 1}`])], v,
+    (x) => { sc.lanes[i] = x; saveSet(); }))));
+  return li;
+}
+
+function itemRow(it, i) {
+  const li = Object.assign(document.createElement("li"), { className: "row" }), redo = setChanged, items = st.set.items;
+  const t = Object.assign(document.createElement("span"), { textContent: `${Math.floor(i / 4) + 1}.${i % 4 + 1} · ${it.kind === "song" ? songName(it.uid) : it.kind === "scene" ? `scene ${it.scene + 1}` : "separator"}` });
+  t.dataset.case = "";
+  li.append(t);
+  if (it.kind === "song") G.ROLES.forEach((_, n) => {
+    const s = sel(G.ROLES.map((r) => [r, r]), (it.swap || G.ROLES)[n], (v) => { it.swap = [...(it.swap || G.ROLES)]; it.swap[n] = v; if (it.swap.every((r, j) => r === G.ROLES[j])) delete it.swap; saveSet(); });
+    s.ariaLabel = `item ${i + 1} slot ${n + 1} role`;
+    li.append(s);
+  });
+  const mv = (d) => btn(d < 0 ? "<" : ">", () => { [items[i], items[i + d]] = [items[i + d], items[i]]; redo(); }, `move item ${i + 1} ${d < 0 ? "earlier" : "later"}`);
+  const up = mv(-1), down = mv(1);
+  up.disabled = i === 0; down.disabled = i === items.length - 1;
+  li.append(up, down, btn("remove", () => { items.splice(i, 1); redo(); }, `remove item ${i + 1}`));
+  return li;
+}
+
+function showSet() {
+  const s = st.set, box = $("set-settings");
+  box.replaceChildren(
+    field("snap", sel(TRI, triOf(s.settings.snap), (v) => { s.settings.snap = triGet(v); saveSet(); })),
+    field("grid", sel([["", "device default"], ...SET.GRIDS.map((g) => [g, g])], s.settings.grid || "", (v) => { s.settings.grid = v || undefined; saveSet(); })),
+    field("late window", num(s.settings.late_ms || 0, 255, (v) => { s.settings.late_ms = v; saveSet(); }), "ms, 0 = device default"),
+    field("rocker hold", sel([["", "device default"], ["chords", "chords"], ["arpeggiator", "arpeggiator"]], s.settings.rocker_hold || "", (v) => { s.settings.rocker_hold = v || undefined; saveSet(); })),
+    field("chord source", sel([["", "device default"], ["song", "song"], ["track select", "track select"], ["last touched", "last touched"]], s.settings.chord_source || "",
+      (v) => { s.settings.chord_source = v || undefined; saveSet(); })),
+    field("pickup hint", sel(TRI, triOf(s.settings.pickup_hint), (v) => { s.settings.pickup_hint = triGet(v); saveSet(); })),
+    field("capture", sel([["", "device default"], ["stereo", "stereo"], ["mono", "mono"]], s.settings.capture || "", (v) => { s.settings.capture = v || undefined; saveSet(); })));
+  $("set-lanes").replaceChildren(...s.lanes.map(laneRow));
+  $("set-shapes").replaceChildren(...s.shapes.map(shapeRow));
+  $("set-scenes").replaceChildren(...s.scenes.map(sceneRow));
+  $("set-items").replaceChildren(...s.items.map(itemRow));
+  $("scene-add").disabled = s.scenes.length >= SET.SCENES;
+  $("item-pick").replaceChildren(...[["", "add a song…"], ...songs().map((e) => [e.uid, e.title || "untitled"])].map(([v, t]) => new Option(t, v)));
+  update();
+}
+
+async function setUpload() {
+  if (st.busy || !st.link) return;
+  st.busy = true; update();
+  try {
+    const rec = SET.setRecord(setJson());
+    const e = await G.upload(S, st.link, rec, (stage) => say("set-status", stage === "catalog" ? "updating the catalog…" : `${stage === "write" ? "writing" : "verifying"}…`), true);
+    say("set-status", `set uploaded (${e.len} blocks): sp-1ll reads it at its next start.`);
+    await refresh();
+  } catch (e) {
+    say("set-status", `set upload stopped: ${e.message}. ${e.catalogKept ? "the set on the device is unchanged." : ""}`.toLowerCase(), true);
+  } finally { st.busy = false; update(); }
+}
+
+function setExport() {
+  const a = Object.assign(document.createElement("a"), { download: "sp-1ll-set.json",
+    href: URL.createObjectURL(new Blob([JSON.stringify(st.set, null, 1)], { type: "application/json" })) });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function setImport(file) {
+  try {
+    const j = JSON.parse(await file.text());
+    if (!Array.isArray(j.lanes) || j.lanes.length !== 4 || !Array.isArray(j.shapes) || j.shapes.length !== 8 || !Array.isArray(j.scenes) || !Array.isArray(j.items)) throw new Error("not a set file");
+    st.set = { ...set0(), ...j };
+    say("set-status", "set imported.");
+    setChanged();
+  } catch (e) { say("set-status", `can't import that file: ${e.message}.`.toLowerCase(), true); }
+}
+
 // ---- presets (IndexedDB "chains", json export / import) --------------------------------------------------
 /** The built-in presets, then the user's (a user preset of the same name wins). */
 const allPresets = () => [...C.BUILTIN.filter((b) => !st.presets.some((p) => p.name === b.name)), ...st.presets];
@@ -678,7 +858,7 @@ function showLib() {
     const li = document.createElement("li");
     li.className = "row";
     const t = document.createElement("span");
-    t.textContent = `${e.title || "untitled"}${e.artist ? " · " + e.artist : ""} · ${e.flags & G.F_NOGRID ? (e.bpm ? `${e.bpm.toFixed(1)} bpm, no grid` : "no grid") : `${e.bpm.toFixed(1)} bpm`} · ${G.keyName(e.key)} · ${fmtTime(e.duration)} · ${fmtMiB(e.len * 512)}`;
+    t.textContent = e.flags & G.F_SET ? `the set · ${e.len} blocks` : `${e.title || "untitled"}${e.artist ? " · " + e.artist : ""} · ${e.flags & G.F_NOGRID ? (e.bpm ? `${e.bpm.toFixed(1)} bpm, no grid` : "no grid") : `${e.bpm.toFixed(1)} bpm`} · ${G.keyName(e.key)} · ${fmtTime(e.duration)} · ${fmtMiB(e.len * 512)}`;
     t.dataset.case = "";
     const del = Object.assign(document.createElement("button"), { type: "button", textContent: "delete" });
     del.onclick = async () => {
@@ -694,7 +874,7 @@ function showLib() {
     return li;
   }));
   showStale();
-  update();
+  showSet();
 }
 
 /** Pre-stretched songs on the device whose stretch tempo is not the project tempo. */
@@ -717,6 +897,8 @@ function update() {
   $("connect").disabled = st.busy || !!st.link;
   const ready = st.stems.length && !stemError() && st.lib && !st.busy && (!first || $("first-ok").checked);
   $("upload").disabled = !ready;
+  $("set-upload").disabled = !st.lib || st.busy || (first && !$("first-ok").checked);
+  $("item-add").disabled = !songs().length;
   const tuneReady = !!st.link && st.tune && !st.busy;
   $("tune-read").disabled = $("tune-reset").disabled = !tuneReady;
   $("tune-write").disabled = !tuneReady || !!T.problem(tuneValues());
@@ -776,6 +958,13 @@ $("first-ok").onchange = update;
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
 $("refresh").onclick = refresh;
+$("scene-add").onclick = () => { st.set.scenes.push({ slots: [0, 1, 2, 3].map(slot0), bpm: 0, lead: -1, loop: 0, lanes: [-1, -1, -1, -1] }); setChanged(); };
+$("item-add").onclick = () => { const uid = +$("item-pick").value; if (uid) { st.set.items.push({ kind: "song", uid }); setChanged(); } };
+$("sep-add").onclick = () => { st.set.items.push({ kind: "none" }); setChanged(); };
+$("set-upload").onclick = setUpload;
+$("set-export").onclick = setExport;
+$("set-import").onchange = (e) => { if (e.target.files[0]) setImport(e.target.files[0]); e.target.value = ""; };
+setting("set").then((v) => { if (v && Array.isArray(v.lanes)) st.set = { ...set0(), ...v }; showSet(); }).catch(() => showSet());
 chordFields();
 loadPresets();
 Promise.all([setting("tempoMatch"), setting("projectTempo")]).then(([v, pt]) => {

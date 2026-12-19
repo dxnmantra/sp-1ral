@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+// The sp-1ll set record (docs/CONTRACTS.md §12.4) from the studio's set json: byte for byte
+// what tools/sprl_song.py set_from_json makes. Block 0: lanes, settings, counts, 8 shapes;
+// the set list from block 1; the scenes from block 9.
+import { BLOCK, ROLES, crc32, keyByte } from "./song.mjs";
+
+export const SET_ITEMS = 1, SET_SCENES = 9, SCENES = 16, ITEM_MAX = 256, SHAPES = 8;
+export const LANE_SRC = ["off", "shape", "follow", "random", "env"];
+export const LANE_BIND = ["none", "vol", "dj", "send", "blend", "macro", "node", "chord"];
+export const ITEM_KINDS = ["none", "song", "scene", "jam"];
+export const GRIDS = ["1/4", "1/8", "1/16", "1/32", "1/4t", "1/8t", "1/16t", "1/32t"];
+const enc = new TextEncoder();
+const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+const tri = (v) => (v === undefined || v === null ? 0 : v ? 1 : 2);
+const pick = (list, v) => (v ? list.indexOf(v) + 1 : 0);
+
+/** A lane record, 16 B (sprl_song.lane_record). */
+export function laneRecord(l = {}) {
+  const { src = "shape", rate = 2, triplet = false, depth = 0, bind = "none", slot = 0, node = 0, param = 0,
+    points = [0, 85, 170, 255], morph = 255, f = [0, 0, 0] } = l;
+  if (!(depth >= -8 && depth <= 8 && rate >= 0 && rate <= 7 && slot >= 0 && slot <= 4)) throw new Error("lane out of range");
+  return Uint8Array.from([LANE_SRC.indexOf(src), rate | (triplet ? 8 : 0), depth & 0xff, LANE_BIND.indexOf(bind),
+    slot, node, param, ...points, morph, ...f, 0]);
+}
+
+/** A saved shape, 8 B: p1-p4, morph, rate (bit 3 triplet), 0, 0. */
+export const shapeRecord = (s) => Uint8Array.from([...s.points, s.morph, s.rate | (s.triplet ? 8 : 0), 0, 0]);
+
+/** Bytes 74-91 of block 0; every key optional (absent = the device's own). */
+export function settingsBytes(s = {}) {
+  const b = new Uint8Array(18);
+  b[0] = tri(s.snap); b[1] = pick(GRIDS, s.grid); b[2] = s.late_ms || 0;
+  b[3] = pick(["chords", "arpeggiator"], s.rocker_hold);
+  b[4] = pick(["song", "track select", "last touched"], s.chord_source);
+  b[5] = tri(s.pickup_hint);
+  dv(b).setUint32(6, Math.round((s.project_bpm || 0) * 65536), true);
+  b[10] = pick(["stereo", "mono"], s.capture); b[11] = s.nudge_ms || 0; b[12] = s.led_pct || 0;
+  b[13] = pick(["tap", "track"], s.live_tempo); b[14] = tri(s.charge_from_host); b[15] = tri(s.master_record);
+  b[16] = s.live_key ? keyByte(s.live_key) | 0x40 : 0;
+  return b;
+}
+
+/** A set-list item, 16 B: song (catalog extent + uid, role swap) | scene (index) | none. */
+export function setItem(i) {
+  const b = new Uint8Array(16), d = dv(b);
+  b[0] = ITEM_KINDS.indexOf(i.kind);
+  b[1] = i.kind === "scene" ? i.scene || 0 : (i.swap || []).reduce((a, r, n) => a | (ROLES.indexOf(r) << (2 * n)), 0);
+  d.setUint32(4, i.uid || 0, true); d.setUint32(8, i.start || 0, true); d.setUint32(12, i.len || 0, true);
+  return b;
+}
+
+const hex = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
+
+/** A scene, one block (sprl_song.scene_record). */
+export function sceneRecord(sc) {
+  const b = new Uint8Array(BLOCK), d = dv(b);
+  b.set(enc.encode("SP1LSCN1"));
+  sc.slots.forEach((s, n) => {
+    const o = 8 + 16 * n;
+    d.setUint32(o, s.uid || 0, true); d.setUint32(o + 4, s.start || 0, true); d.setUint32(o + 8, s.len || 0, true);
+    b[o + 12] = s.stem ?? n;
+    b[o + 13] = (s.reverse ? 1 : 0) | (s.half ? 2 : 0) | (s.keep ? 4 : 0) | (s.chain ? 8 : 0);
+    b[o + 14] = s.macro || 0;
+    if (s.chain) b.set(hex(s.chain), 80 + 48 * n);
+  });
+  const lanes = sc.lanes || [null, null, null, null];
+  d.setUint32(72, Math.round((sc.bpm || 0) * 65536), true);
+  b[76] = sc.lead ?? 255; b[77] = sc.loop || 0;
+  b[78] = lanes.reduce((a, x, i) => a | (x ? 1 << i : 0), 0);
+  lanes.forEach((x, i) => x && b.set(laneRecord(x), 272 + 16 * i));
+  d.setUint32(508, crc32(b.subarray(0, 508)), true);
+  return b;
+}
+
+/** The set json -> the set record. No items and no scenes: one block. */
+export function setRecord(j) {
+  const items = j.items || [], scenes = j.scenes || [], shapes = j.shapes || [];
+  if (items.length > ITEM_MAX || scenes.length > SCENES || shapes.length > SHAPES) throw new Error("set: at most 256 items, 16 scenes, 8 shapes");
+  const raw = new Uint8Array(16 * items.length);
+  items.forEach((x, i) => raw.set(setItem(x), 16 * i));
+  const nb = scenes.length ? SET_SCENES + scenes.length : items.length ? 1 + Math.ceil(raw.length / BLOCK) : 1;
+  const out = new Uint8Array(nb * BLOCK), d = dv(out);
+  out.set(enc.encode("SP1LSET1"));
+  for (let i = 0; i < 4; i++) out.set(laneRecord((j.lanes || [])[i] || { src: "off" }), 8 + 16 * i);
+  out[72] = j.threshold ?? 12; out[73] = j.floor || 0;
+  out.set(settingsBytes(j.settings), 74);
+  d.setUint16(92, items.length, true); out[94] = scenes.length;
+  shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
+  d.setUint32(160, crc32(raw), true);
+  d.setUint32(508, crc32(out.subarray(0, 508)), true);
+  out.set(raw, BLOCK);
+  scenes.forEach((s, k) => out.set(sceneRecord(s), (SET_SCENES + k) * BLOCK));
+  return out;
+}

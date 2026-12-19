@@ -179,6 +179,24 @@ try {
     assert.match(await js(`document.getElementById("stretch-note").textContent`), /-> 126 bpm/);
   });
 
+  await check("performance: settings, 4 lanes, 8 shapes, scenes up to 16, set list; upload needs a link", async () => {
+    assert.equal(await js(`document.querySelectorAll("#set-lanes > li").length`), 4);
+    assert.equal(await js(`document.querySelectorAll("#set-shapes > li").length`), 8);
+    assert.equal(await js(`document.getElementById("set-upload").disabled`), true);
+    for (let k = 0; k < 16; k++) await js(`document.getElementById("scene-add").click()`);
+    assert.equal(await js(`document.querySelectorAll("#set-scenes > li").length`), 16);
+    assert.equal(await js(`document.getElementById("scene-add").disabled`), true);
+    await js(`[...document.querySelectorAll("#set-scenes > li")][2].querySelector("button").click()`); // scene 3 to the set list
+    await js(`document.getElementById("sep-add").click()`);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#set-items > li > span")].map((s) => s.textContent)`), ["1.1 · scene 3", "1.2 · separator"]);
+    await js(`(() => { const s = document.querySelector("#set-lanes > li select"); s.value = "shape"; s.dispatchEvent(new Event("change")); })()`);
+    await js(`(() => { const l = [...document.querySelectorAll("#set-lanes > li:first-child label")].find((x) => x.textContent === "binding");
+      const s = document.getElementById(l.htmlFor); s.value = "chord"; s.dispatchEvent(new Event("change")); })()`);
+    assert.ok(await js(`[...document.querySelectorAll("#set-lanes > li")][0].textContent.includes("level")`), "chord binding: level / tone");
+    await js(`[...document.querySelectorAll("#set-items button")].find((b) => b.textContent === "remove").click()`);
+    assert.equal(await js(`document.querySelectorAll("#set-items > li").length`), 1);
+  });
+
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);
     assert.deepEqual(await js(`window.__dialogs`), []);

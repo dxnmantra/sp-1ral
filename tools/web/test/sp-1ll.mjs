@@ -29,6 +29,7 @@ import * as T from "../sp-1ll/tune.mjs";
 import * as C from "../sp-1ll/chains.mjs";
 import * as N from "../sp-1ll/notes.mjs";
 import * as Z from "../sp-1ll/stretch.mjs";
+import * as SETM from "../sp-1ll/set.mjs";
 
 const require = createRequire(import.meta.url);
 const S = require("../sprl.js");
@@ -661,6 +662,48 @@ print(json.dumps([t.newest(w)[0], t.newest(w)[1]['seq'], t.load(t.record(w))[1]]
     await assert.rejects(S.storeRead(h.link, 63, 2), /blocks 0\.\.63/);
     await T.reset(S, h.link);
     assert.deepEqual(await T.read(S, h.link), { status: T.NONE, values: T.defaults(), why: "" });
+  } finally { await end(h); }
+});
+
+// ---- k: set record (set.mjs == sprl_song.set_from_json) ---------------------------------------
+const SET = {
+  settings: { snap: false, grid: "1/8t", late_ms: 12, rocker_hold: "arpeggiator", chord_source: "last touched",
+    pickup_hint: true, project_bpm: 110.5, capture: "mono", live_key: "F#m" },
+  lanes: [{ src: "shape", rate: 4, depth: -3, bind: "chord", param: 1, points: [1, 2, 3, 4], morph: 9 },
+    { src: "follow", bind: "node", slot: 4, node: 2, param: 3 }],
+  shapes: [...Array(8)].map((_, i) => ({ points: [10 * i, 1, 2, 3], morph: i, rate: i % 8, triplet: i === 3 })),
+  items: [{ kind: "song", uid: 0x1234, start: 16384, len: 99, swap: ["vocals", "other", "bass", "drums"] },
+    { kind: "none" }, { kind: "scene", scene: 15 }],
+  scenes: [...Array(16)].map((_, k) => ({
+    slots: [{ uid: k, start: 16384, len: 99, stem: 3, reverse: true, macro: 7, chain: "01" + "00".repeat(47) },
+      { keep: true }, {}, { half: true }],
+    bpm: 128, lead: 0, loop: 8, lanes: [null, { src: "random", depth: 2, bind: "vol", slot: 4 }, null, null] })),
+};
+const pySet = (j) => Buffer.from(py(`import json, sprl_song as s
+sys.stdout.write(s.set_from_json(json.loads(sys.argv[1])).hex())`, JSON.stringify(j)), "hex");
+
+test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, items); lanes only: one block", () => {
+  const { setRecord } = SETM;
+  eqBytes(setRecord(SET), pySet(SET), "full set");
+  const few = { lanes: [SET.lanes[0]], items: SET.items };
+  eqBytes(setRecord(few), pySet(few), "items, no scenes");
+  assert.equal(setRecord({}).length, 512);
+  eqBytes(setRecord({}), pySet({}), "empty");
+  assert.throws(() => setRecord({ scenes: [...Array(17)].map(() => SET.scenes[0]) }), /16 scenes/);
+});
+
+test("e: a set uploads as the catalog's set entry; a second replaces it", async () => {
+  const h = await session(path.join(TMP, "e-set.state"));
+  try {
+    await G.upload(S, h.link, G.packSong([stem(3000, 1)], { title: "a" }));
+    const r1 = SETM.setRecord({}), r2 = SETM.setRecord(SET);
+    await G.upload(S, h.link, r1, () => {}, true);
+    const e2 = await G.upload(S, h.link, r2, () => {}, true);
+    const lib = await G.library(S, h.link);
+    const sets = lib.entries.filter((e) => e.flags & G.F_SET);
+    assert.deepEqual(sets.map((e) => [e.start, e.len, e.uid]), [[e2.start, 25, G.crc32(r2.subarray(0, 512))]]);
+    assert.deepEqual(lib.entries.map((e) => e.title), ["a", "set"]);
+    eqBytes(await S.regionRead(h.link, e2.start, 25), r2, "read back");
   } finally { await end(h); }
 });
 

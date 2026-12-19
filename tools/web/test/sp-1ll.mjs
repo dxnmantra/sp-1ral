@@ -325,10 +325,10 @@ test("h: cost line, summary, single-instance warnings", () => {
   const def = C.apply({ name: "d", chain: C.defaultChain() });
   assert.equal(C.summary(new Uint8Array(48)), "default");
   assert.equal(C.summary(def), "filter > color > granular > space");
-  assert.equal(C.costLine(def), "625 / 562 at 4 voices; does not fit at 8");
+  assert.equal(C.costLine(def), "625 / 436 at 4 voices; does not fit at 8");
   const split = C.defaultChain(); split.split = 2; split.crossover = "lr4"; split.nodes[2] = C.node(); split.nodes[3] = C.node();
   assert.equal(C.summary(C.apply({ name: "s", chain: split })), "filter > color |");
-  assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 135 + 120, room4: 562, room8: 330 });
+  assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 135 + 120, room4: 436, room8: 122 });
   const g = C.defaultChain(); g.nodes[2].on = true;
   const rec = C.apply({ name: "g", chain: g });
   assert.equal(C.conflicts([rec, new Uint8Array(48), rec, new Uint8Array(48)]).length, 1);

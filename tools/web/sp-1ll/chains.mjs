@@ -52,14 +52,24 @@ const nodeCost = (n, cy) => ({
   whammy: cy.cy_shift + (n.params[2] >= 37 ? cy.cy_shift2 : 0), // f3 below 1/7 = no 2nd interval
 }[n.type]);
 
-/** { cycles (every node engaged + the split), room4, room8 (per frame, the budget less the overhead and
- *  n voices at 1.0x) } from tuning values v (tune.mjs order; default = the compiled defaults). */
+const BLK_PER_S_Q16 = 95 * 65536 + 3277; // engine.c: 48000 / 505 blocks a second at 1.0x, Q16
+
+/** The eMMC reads' CPU of n voices at 1.0x, cycles a frame (engine.c read_cost: rd_req_us a request, at most
+ *  one per 2 ms block, + rd_blk_us a block). */
+export function readCost(n, cy) {
+  const b = n * BLK_PER_S_Q16, rq = Math.min(b, 500 * 65536);
+  return Math.floor(Math.floor((rq * cy.rd_req_us + b * cy.rd_blk_us) * 1333 / 1e6) / 65536);
+}
+
+/** { cycles (every node engaged + the split), room4, room8 (per frame, the budget less the overhead,
+ *  n voices at 1.0x and their reads) } from tuning values v (tune.mjs order; default = the compiled defaults). */
 export function cost(r, v = T.defaults()) {
   const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), c = fromRecord(r);
   let cycles = c.nodes.reduce((a, n) => a + nodeCost(n, cy), 0);
   if (c.split < 4) cycles += c.crossover === "lr4" ? cy.cy_lr4 : c.crossover === "lr2" ? cy.cy_lr2 : cy.cy_blend;
   const budget = Math.floor(1333 * cy.budget_pct / 100) - cy.cy_overhead;
-  return { cycles, room4: budget - 4 * cy.cy_voice, room8: budget - 8 * cy.cy_voice };
+  const room = (n) => budget - n * cy.cy_voice - readCost(n, cy);
+  return { cycles, room4: room(4), room8: room(8) };
 }
 export function costLine(r, v) {
   const k = cost(r, v);

@@ -27,7 +27,8 @@ Open-source multi-firmware launcher + SDK for the Teenage Engineering SP-1 stem 
 | **dustMason** (Jordan Sitkin) — [SP-66](https://github.com/dustMason/sp-66) | the `apps/sp66` port: three synthesized drum machines, codec setup, USB MIDI; with the Wakes, sp1-tape-looper, SP-1-dev, sp1-midi and feldd notices it carries. `apps/sp-1ll` reuses its codec setup | **MIT**, copied with notice ([sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md), `apps/sp66/NOTICE`, `apps/sp-1ll/NOTICE`) |
 | **Worldwave** (Adara Barami) — [Wakes](https://github.com/Worldwave/Wakes) | the `apps/wakes` port: a semimodular synthesizer from Mutable Instruments Plaits, Marbles and Yarns code (Emilie Gillet, MIT), feldd's USB MIDI class; with the sp1-tape-looper, SP-1-dev and sp1-midi notices it carries | **MIT**, copied with notice ([sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md), `apps/wakes/NOTICE`) |
 | **TimK** (tkt1000) — SP-1-dev wiki | pin map, hardware notes | cited in comments |
-| **chattock** — tape looper and firmware sources | startup/dispatch behavior, eMMC layout facts | cited in comments |
+| **chattock** — [sp1-tape-looper](https://github.com/chattock/sp1-tape-looper) and firmware sources | startup/dispatch behavior, eMMC layout facts; the tape looper is also an inspiration for `apps/sp-1ll` | cited in comments |
+| **the STEM TAPE makers** — [STEM TAPE](https://stemtape.com) | inspiration for `apps/sp-1ll`: the stem player as a performance instrument (no code used) | 🙏 inspiration |
 | **the solderless.engineering authors** | bootloader entry, firmware upload flow | cited in comments |
 | **marcabisamra** — [SP-1 knowledge base](https://github.com/marcabisamra/SP-1-knowledgebase-skill) | the reference library cited as `[ref: ...]` | cited in comments |
 | **Lua.org, PUC-Rio** — [Lua 5.4](https://github.com/lua/lua) | the mod engine's interpreter | **MIT**, fetched at build time, notice in [sdk/THIRD_PARTY.md](sdk/THIRD_PARTY.md) |

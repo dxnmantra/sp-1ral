@@ -9,6 +9,9 @@ the list can be cued and brought in stem by stem on the bar, tempo-matched to on
 beat clock. Each slot plays its stem's effect chain and has a flavor macro (Function + its
 fader) that plays the effects.
 
+Inspired by [STEM TAPE](https://stemtape.com) and chattock's
+[sp1-tape-looper](https://github.com/chattock/sp1-tape-looper): thank you both.
+
 **Status: never run on hardware.** Checked in host tests, on `native_sim` and in the Renode
 gate only. Every song read is checked to lie inside the song data region. sp-1ll writes two
 places only, its write windows, set once at boot: its own app store record (the tuning record

@@ -172,9 +172,17 @@ voice once it is silent costs next to nothing, it is not rendered), the voices' 
 (`rd_req_us` per request, at most one per 2 ms block, + `rd_blk_us` per block: 130 + 120 us
 measured on SPIM; four 1.0x stems read ~9.5 % of the CPU) and every engaged effect must stay
 within the budget percent (85 %) of the 1,333 cycles of a frame. A voice start
-(mix-in, swap, take all, the roll), an un-cut, half speed or an effect latch that would go
-over is refused with the double flash, so there is always room for what plays. A cut slot
-keeps its place: its position runs on and it sounds again sample-exact.
+(mix-in, swap, take all, the roll), an un-cut, half speed, an effect latch, a brake or a
+backspin (every voice resamples while the tape runs) that would go over is refused with the
+double flash, so there is always room for what plays; a refused brake leaves the voices on
+their timeline at 1.0x. A cut slot keeps its place: its position runs on and it sounds again
+sample-exact. The beat repeat is costed at 390 (its voice re-reads the window at every
+repeat; measured on an emulated Cortex-M4, to be replaced by the device's own number).
+
+The model is a guess until measured; the device checks it: a block that takes over 90 % of
+its 2 ms fades the newest effect out (the CPU guard). What the guard takes stays out: no
+latch takes it while it fades, and a macro that engaged it (or drives its send or its beat
+repeat) leaves it alone until the macro has been back to its bottom.
 
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
 default: filter > color > granular > space, all off, so the stem plays dry until a macro

@@ -1045,6 +1045,22 @@ static void test_nudge(void)
 /* Function + rwd: brake to a stop, release = tape start, the voices rejoin the clock.
  * Function + fwd: backspin to -3x; the release lands on the next beat.
  */
+/* No tape left over: speed 1, every voice attached, forward, on its timeline. */
+static void tape_normal(const char *what)
+{
+	bool ok = !E.tape && E.tape_v == 1.0f;
+
+	for (int n = 0; n < ENG_VOICES; n++) {
+		const struct eng_voice *v = &E.voice[n];
+
+		ok &= v->tl < 0 || (!v->det && v->dir == 1 && v->ipos == E.tl[v->tl].S);
+	}
+	if (!ok) {
+		printf("  %s: tape state left over\n", what);
+	}
+	CHECK(ok);
+}
+
 static void test_brake(void)
 {
 	setup(1, 65536);
@@ -1063,6 +1079,7 @@ static void test_brake(void)
 	for (int n = 0; n < 4; n++) {
 		CHECK(E.voice[n].ipos == E.tl[0].S);
 	}
+	tape_normal("after a brake");
 	key(ENG_FN, false);
 	run(100);
 	key(ENG_FN, true);
@@ -1086,6 +1103,40 @@ static void test_brake(void)
 	key(ENG_FN, false);
 	run(200);
 	CHECK(E.underruns == 0 && P.bad == 0);
+	tape_normal("after a backspin");
+}
+
+/* Brake / backspin over the budget (every voice resampling does not fit): refused with a
+ * nack, nothing detaches; the release changes nothing; the voices stay on their timeline.
+ */
+static void test_brake_refused(void)
+{
+	struct eng_cfg c;
+
+	eng_cfg_default(&c);
+	c.cost[ENG_CY_RESAMPLE] = 400;
+	c.rd_req_us = c.rd_blk_us = 0;
+	c.capacity = 1300;
+	setup_cfg(1, &c);
+	play_from_start();
+	run(1000);
+	for (int i = 0; i < 2; i++) {
+		int k = i ? ENG_FWD : ENG_RWD;
+		uint32_t nk = E.nacks;
+
+		key(ENG_FN, true);
+		step();
+		key(k, true);
+		run(100);
+		CHECK(!E.tape && E.nacks == nk + 1 && E.tape_v == 1.0f);
+		key(k, false);
+		run(50);
+		key(ENG_FN, false);
+		run(50);
+		tape_normal(k == ENG_RWD ? "brake refused" : "backspin refused");
+	}
+	CHECK(E.underruns == 0 && P.bad == 0);
+	printf("  brake / backspin: admitted (every voice resamples), refused over the budget\n");
 }
 
 /* Snap: a press 29 ms after a 1/16 point fires at once anchored to it, 31 ms waits; at
@@ -1768,6 +1819,55 @@ static void test_fx_brep(void)
 	run(50);
 	CHECK(E.underruns == 0 && P.bad == 0);
 	printf("  fx: beat repeat on the grid, decays, releases, stutter rejoins\n");
+}
+
+/* The CPU guard over a macro: what it fades stays out while the macro is held up (the beat
+ * repeat's voice rejoins its timeline), and comes back once the macro has been to the bottom.
+ */
+static void test_fx_guard(void)
+{
+	int ev = 0;
+
+	setup(0, 65536);
+	play_from_start();
+	run(200);
+	key(ENG_FN, true);
+	step();
+	fader(0, 900);
+	step();
+	macro_to(0, 1023);
+	CHECK(E.brp.slot == 0 && E.fx[ENG_FX_BREP].on);
+	while (E.fx[ENG_FX_BREP].tgt >= 0 && ev < 8) {
+		eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+		run(12);
+		ev++;
+	}
+	run(300); /* the macro held at the top all along */
+	CHECK(E.fx[ENG_FX_BREP].tgt < 0 && E.brp.slot < 0 && !E.voice[E.slot[0].va].br);
+	CHECK(E.voice[E.slot[0].va].ipos == E.tl[0].S);
+	CHECK(E.cpu_fades == (uint32_t)ev);
+	for (int id = 0; id < ENG_FX_N; id++) {
+		CHECK(E.fx[id].tgt < 0 || E.fx[id].on); /* nothing faded came back */
+	}
+	macro_to(0, 0);
+	macro_to(0, 1023);
+	CHECK(E.brp.slot == 0 && E.fx[ENG_FX_BREP].on);
+	macro_to(0, 0);
+	/* the vocals' send: the macro asks for the bus spring every block it is up */
+	fader(3, 900);
+	step();
+	macro_to(3, 1023);
+	CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND && E.fx[ENG_FX_SPRING].on);
+	for (int i = 0; i < 8 && E.fx[ENG_FX_SPRING].tgt >= 0; i++) {
+		eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+		run(12);
+	}
+	run(300);
+	CHECK(E.fx[ENG_FX_SPRING].tgt < 0);
+	key(ENG_FN, false);
+	run(20);
+	CHECK(E.underruns == 0 && P.bad == 0);
+	printf("  fx: cpu guard over a macro: %d fades, out until the macro's bottom\n", ev);
 }
 
 /* Each role's default macro swept bottom -> top on sines: no level jump > 1 dB at the bottom
@@ -3905,6 +4005,7 @@ int main(int argc, char **argv)
 	test_eight();
 	test_nudge();
 	test_brake();
+	test_brake_refused();
 	test_late_window();
 	test_random_loops();
 	test_fader_traces();
@@ -3916,6 +4017,7 @@ int main(int argc, char **argv)
 	test_fx_admission();
 	test_fx_tape();
 	test_fx_brep();
+	test_fx_guard();
 	test_fx_sweeps();
 	test_determinism_fx();
 	test_chain_record();

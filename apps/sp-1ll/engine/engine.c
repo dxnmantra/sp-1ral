@@ -1573,9 +1573,25 @@ static uint32_t tape_time(const struct eng *e, uint8_t k)
 	return (uint32_t)((float)beat_frames(e) * fx_exp2((float)k / 64.0f - 1.0f));
 }
 
+/* Every voice detaches and resamples: admitted like a latch; refused (a nack), nothing moves. */
 static void tape_on(struct eng *e, bool spin)
 {
+	unsigned det = 0;
+
 	if (!e->playing) {
+		return;
+	}
+	for (int n = 0; n < ENG_VOICES; n++) {
+		if (e->voice[n].tl >= 0 && !e->voice[n].hold && !e->voice[n].det) {
+			e->voice[n].det = true;
+			det |= 1u << n;
+		}
+	}
+	if (!cpu_ok(e)) {
+		for (int n = 0; n < ENG_VOICES; n++) {
+			e->voice[n].det = det >> n & 1u ? false : e->voice[n].det;
+		}
+		nack(e);
 		return;
 	}
 	e->tape = spin ? TAPE_SPIN : TAPE_BRAKE;
@@ -1583,11 +1599,6 @@ static void tape_on(struct eng *e, bool spin)
 	e->tape_T = spin ? SPIN_RAMP : tape_time(e, e->tape_k[0]);
 	e->tape_v0 = e->tape_v;
 	br_clear(e);
-	for (int n = 0; n < ENG_VOICES; n++) {
-		if (e->voice[n].tl >= 0 && !e->voice[n].hold) {
-			e->voice[n].det = true;
-		}
-	}
 }
 
 static void tape_off(struct eng *e)
@@ -3548,7 +3559,7 @@ enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
 
 const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_FILTER] = 55, [ENG_CY_SCOOP] = 55, [ENG_CY_MIDS] = 60, [ENG_CY_COLOR] = 135,
-	[ENG_CY_SPRING] = 195, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 20,
+	[ENG_CY_SPRING] = 195, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 390,
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
 	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 58, [ENG_CY_RESAMPLE] = 143,
 	[ENG_CY_XFADE] = 135, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
@@ -3739,6 +3750,9 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	const uint8_t *kb = fx_def[id];
 	float k[ENG_KNOBS];
 
+	if (x->guard) {
+		return false; /* the CPU guard's: out until bypassed */
+	}
 	if (tgt < ENG_SLOTS && node < 0 && inst_type(id) != NT_EMPTY) {
 		for (int i = 0; i < 4 && node < 0; i++) {
 			int h = e->slot[tgt].ninst[i];
@@ -4065,7 +4079,12 @@ static void chance(struct eng *e)
 	}
 }
 
-/* The CPU guard: the newest effect fades out (an outcome event). */
+static int mt_inst(const struct eng *e, int n, const struct eng_mt *m, int *tgt);
+
+/* The CPU guard: the newest effect fades out (an outcome event). Nothing latches it again
+ * while it fades, and a macro that drives it (its node, its send, its beat repeat) leaves it
+ * alone until the macro is back at the bottom: the guard is never undone the next block.
+ */
 static void cpu_guard(struct eng *e)
 {
 	int best = -1;
@@ -4083,9 +4102,20 @@ static void cpu_guard(struct eng *e)
 		e->cpu_fades++;
 		return;
 	}
-	if (best >= 0) {
-		e->fx[best].on = false;
-		e->cpu_fades++;
+	if (best < 0) {
+		return;
+	}
+	e->fx[best].on = false;
+	e->fx[best].guard = true;
+	e->cpu_fades++;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		for (int i = 0; s->mout && i < s->nmt; i++) {
+			int tgt, id = s->mt[i].kind == MT_BREP ? ENG_FX_BREP : mt_inst(e, n, &s->mt[i], &tgt);
+
+			s->mno |= id == best ? (uint8_t)(1u << i) : 0u;
+		}
 	}
 }
 
@@ -5162,6 +5192,7 @@ static void fx_control(struct eng *e)
 		if (!x->on && !x->egn) { /* faded out: bypassed */
 			x->tgt = x->by = -1;
 			x->kleft = 0;
+			x->guard = false;
 			if (id == ENG_FX_GRAIN && e->gmove >= 0) {
 				grain_arrive(e); /* the freeze gesture's move: in on its new slot */
 			}

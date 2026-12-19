@@ -100,7 +100,7 @@
 	X(CY_SPRING, "cy_spring", 195, 0, 1333, "cycles/frame")                            \
 	X(CY_WAH, "cy_wah", 90, 0, 1333, "cycles/frame")                                   \
 	X(CY_DUCK, "cy_duck", 45, 0, 1333, "cycles/frame")                                 \
-	X(CY_BREP, "cy_brep", 20, 0, 1333, "cycles/frame")                                 \
+	X(CY_BREP, "cy_brep", 390, 0, 1333, "cycles/frame: beat repeat")                   \
 	X(CY_SEND, "cy_send", 8, 0, 1333, "cycles/frame")                                  \
 	X(CY_BLEND, "cy_blend", 50, 0, 1333, "cycles/frame")                               \
 	X(CY_LR2, "cy_lr2", 100, 0, 1333, "cycles/frame")                                  \

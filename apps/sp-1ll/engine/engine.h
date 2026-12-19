@@ -38,7 +38,9 @@
  * retriggers / stutters and granular recaptures / freezes. Track n held + rwd freezes slot n's
  * granular (or recaptures it once frozen, at the drop; moving the instance there if needed),
  * + fwd releases it at the drop; slot n's window writer pauses while the slot is cut.
- * ENG_EV_CPU (the app's block timer over 90 %) fades the newest effect out.
+ * ENG_EV_CPU (the app's block timer over 90 %) fades the newest effect out; the macro that
+ * engaged it leaves it alone until it is back at the bottom. Brake and backspin are admitted
+ * like a latch (every voice resamples): over the budget they are refused with a nack.
  *
  * Chords (chord.h has the theory and the sounds): Function + Track n strikes degree n of the
  * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms), snapped, and arms
@@ -217,8 +219,7 @@ struct eng_cfg {
 	uint32_t speed_q16;   /* bench only: every slot's speed, 65536 = 1.0 (0.5..2.0) */
 	uint32_t capacity;    /* read rate (blocks/s) until the port measures one */
 	uint32_t seed;        /* the chance rolls' RNGs (one per action) start from it */
-	uint16_t glide_ms;    /* shortest layer-switch glide (30) */
-	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
+	uint16_t glide_ms;    /* shortest layer-switch glide (30) */	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
 	uint16_t cost[ENG_CY_N]; /* cycles per frame (eng_cycles) */
 	uint16_t rd_req_us;   /* eMMC read CPU, us per request (130) ... */
 	uint16_t rd_blk_us;   /* ... + us per 512 B block (120): SPIM, measured */
@@ -376,6 +377,7 @@ struct eng_inst {
 	int8_t by;      /* the slot whose macro engaged it, -1 = latched from outside, -2 = its
 			 * target slot's chain (on at start) */
 	bool on;        /* false: fading out (20 ms), then bypassed */
+	bool guard;     /* the CPU guard faded it: no latch takes it until it is bypassed */
 	bool quiet;     /* transparent this block (a filter at its center): skipped */
 	uint8_t egn;    /* engage gain in tenths: 20 ms in / out */
 	uint32_t seq;   /* latch order: the CPU guard fades the newest */

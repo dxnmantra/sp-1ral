@@ -20,11 +20,11 @@ cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -fsanitize=addr
 	-I"$here/.." "$here/test_tune.c" "$here/../tune.c" $src -o "$out/tune" -lm
 "$out/tune"
 cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Werror -O1 -ffp-contract=off \
-	-fsanitize=address,undefined -fno-sanitize-recover=all -I"$here/.." "$here/test_engine.c" $src -o "$out/engine" -lm
+	-fsanitize=address,undefined -fno-sanitize-recover=all -DENG_PROF -I"$here/.." "$here/test_engine.c" $src -o "$out/engine" -lm
 "$out/engine" "$here/vectors" > "$out/a.txt" # not piped: its exit status counts
 cat "$out/a.txt"
 # Bit-identical across optimization levels: the same events give the same samples.
-cc -std=c11 -D_DEFAULT_SOURCE -O3 -ffp-contract=off -I"$here/.." "$here/test_engine.c" $src \
+cc -std=c11 -D_DEFAULT_SOURCE -O3 -ffp-contract=off -DENG_PROF -I"$here/.." "$here/test_engine.c" $src \
 	-o "$out/engine3" -lm
 "$out/engine3" "$here/vectors" > "$out/b.txt"
 if [ "$(grep determinism "$out/a.txt")" != "$(grep determinism "$out/b.txt")" ]; then

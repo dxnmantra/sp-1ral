@@ -34,8 +34,10 @@
 #include <posix_native_task.h>
 #include <sprl/sim.h>
 #else
+#include <stdarg.h>
 #include <soc.h>
 #include <zephyr/drivers/i2s.h>
+#include <zephyr/drivers/uart.h>
 #include "codecs.h"
 #endif
 
@@ -1164,7 +1166,7 @@ enum { WHY_START, WHY_STALL, WHY_WRITE };
 #define PR_LEN   64 /* blocks measured */
 #define SIG_CHORD BIT(16)
 #define SIG_BRAKE BIT(17)
-#define SIG_SPIN  BIT(18)
+#define SIG_ECHO  BIT(18)
 BUILD_ASSERT(ENG_FX_N <= 16, "the report's effect bits");
 
 static struct {
@@ -1203,7 +1205,7 @@ static void rep_push(uint8_t type, uint8_t sub, int a, uint32_t b)
 }
 
 /* What runs: the engaged effects (bits 0-13, enum eng_fx_id), a sounding chord, the tape
- * (engine.c TAPE_*: 1-2 brake / start, 3-4 backspin / landing).
+ * (engine.c TAPE_*: 1-2 brake / start), echo out.
  */
 static uint32_t rep_sig(void)
 {
@@ -1213,7 +1215,8 @@ static uint32_t rep_sig(void)
 		m |= eng.fx[id].tgt >= 0 && eng.fx[id].on ? BIT(id) : 0;
 	}
 	m |= eng.ch.on && !ch_silent(&eng.ch.dsp) ? SIG_CHORD : 0;
-	m |= eng.tape == 1 || eng.tape == 2 ? SIG_BRAKE : eng.tape >= 3 ? SIG_SPIN : 0;
+	m |= eng.tape ? SIG_BRAKE : 0;
+	m |= eng.echo.st ? SIG_ECHO : 0;
 	return m;
 }
 
@@ -1296,6 +1299,43 @@ static void rep_block(uint32_t cyc)
 	k_sem_give(&rep_go);
 }
 
+/* One line at a time, whole: formatted here, then written to the console in USB packet sized
+ * pieces with a pause between them. The CDC ACM class fills one 64 B buffer from the console's
+ * byte writes and sends it from a work item 1 ms later; without flow control a longer line
+ * written at once loses everything past that buffer (the 0.12-0.13 logs: lines cut short, the
+ * next one run into them). Only this thread prints the report; with no host the pieces drop
+ * as before, nothing waits.
+ */
+#define CON_PIECE 60
+static const struct device *const con = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
+static char con_buf[256];
+static int con_len;
+
+static void con_add(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	int n = vsnprintk(con_buf + con_len, sizeof(con_buf) - 2 - (size_t)con_len, fmt, ap);
+
+	va_end(ap);
+	con_len = MIN(con_len + MAX(n, 0), (int)sizeof(con_buf) - 3);
+}
+
+static void con_end(void)
+{
+	con_buf[con_len++] = '\r';
+	con_buf[con_len++] = '\n';
+	for (int i = 0; i < con_len; i++) {
+		if (i && i % CON_PIECE == 0) {
+			k_msleep(2); /* the class sends the full buffer meanwhile */
+		}
+		uart_poll_out(con, (unsigned char)con_buf[i]);
+	}
+	con_len = 0;
+	k_msleep(2);
+}
+
 static void rep_names(uint32_t m, uint8_t sub)
 {
 	static const char *const fx[ENG_FX_N] = {"f1",	   "f2",   "f3",     "f4",    "fm",
@@ -1310,11 +1350,11 @@ static void rep_names(uint32_t m, uint8_t sub)
 			continue;
 		}
 		if (b < ENG_FX_N) {
-			printk("%s%s", sep, fx[b]);
+			con_add("%s%s", sep, fx[b]);
 		} else if (BIT(b) == SIG_CHORD) {
-			printk("%schord-%s", sep, sub < CH_TYPES ? ch[sub] : "?");
+			con_add("%schord-%s", sep, sub < CH_TYPES ? ch[sub] : "?");
 		} else {
-			printk("%s%s", sep, BIT(b) == SIG_BRAKE ? "brake" : "spin");
+			con_add("%s%s", sep, BIT(b) == SIG_BRAKE ? "brake" : "echo");
 		}
 		sep = "+";
 	}
@@ -1336,24 +1376,26 @@ static void rep_main(void *a, void *b, void *c)
 
 			atomic_set(&rep_tail, t + 1);
 			if (type == EV_DOWN) {
-				printk("audio down %s rc=%d\n", why[MIN(b, 2u)], a);
+				con_add("audio down %s rc=%d", why[MIN(b, 2u)], a);
 			} else if (type == EV_UP) {
-				printk("audio up after %u ms, %d tries\n", b, a);
+				con_add("audio up after %u ms, %d tries", b, a);
 			} else {
-				printk("cost ");
+				con_add("cost ");
 				rep_names(b, sub);
-				printk(" %d\n", a);
+				con_add(" %d", a);
 			}
+			con_end();
 		}
 		if (atomic_cas(&rep_mark, 1, 0)) {
-			printk("cpu mean=%u peak=%u model=%u budget=%u over=%u fades=%u underruns=%u "
+			con_add("cpu mean=%u peak=%u model=%u budget=%u over=%u fades=%u underruns=%u "
 			       "werr=%u restarts=%u nacks=%u reads=%u rerr=%u rate=%u voices=%u fx=%05x "
-			       "macros=%u,%u,%u,%u down=%u lost=%u\n",
+			       "macros=%u,%u,%u,%u down=%u lost=%u",
 			       rep_s.mean, rep_s.peak, rep_s.model,
 			       ENG_CPU_FRAME * eng.cfg.budget_pct / 100, rep_s.over, rep_s.fades,
 			       rep_s.under, rep_s.werr, rep_s.restarts, rep_s.nacks, rep_s.reads,
 			       rep_s.rerr, rep_s.rate, rep_s.voices, rep_s.fx, rep_s.mac[0],
 			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost);
+			con_end();
 		}
 	}
 }
@@ -1569,10 +1611,17 @@ static int run_audio(void)
 		}
 		k_mem_slab_free(&tx_slab, blk);
 		sp1ll_diag.write_errors++;
-		if (rc != -EAGAIN) { /* the driver stopped: an underrun */
+		if (rc != -EAGAIN) {
+			/* the driver stopped (-EIO: its queue ran dry, a render came late). Not a
+			 * clock fault: restart at the next 2 ms, no backoff, and shed load like the
+			 * CPU guard (the newest effect fades), so one late block does not become a
+			 * run of restarts
+			 */
 			stream_stop(rc, WHY_WRITE);
+			post_in((struct eng_ev){.type = ENG_EV_CPU});
 			since = now;
-			retry = now + wait;
+			retry = now;
+			wait = 5;
 		}
 	}
 	return 0;

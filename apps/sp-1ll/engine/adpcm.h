@@ -21,6 +21,18 @@
 /* One block -> 505 interleaved stereo frames (L, R). 0, or -1 for a bad step index. */
 int adpcm_decode(const uint8_t *blk, int16_t *out);
 
+/* The same decode in parts (the device decodes a block as it plays it, never all 505 frames
+ * in one audio block): start = the header (frame 0, k = 1; -1 for a bad step index), run =
+ * frames k .. upto - 1 into out (nothing when upto <= k). The samples equal adpcm_decode's.
+ */
+struct adpcm_dec {
+	int16_t p[2];
+	uint8_t i[2];
+	uint16_t k; /* frames decoded */
+};
+int adpcm_dec_start(struct adpcm_dec *s, const uint8_t *blk, int16_t *out);
+void adpcm_dec_run(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int upto);
+
 /* 505 interleaved stereo frames -> one block. `idx` (2 entries, L then R) is the step
  * index the previous block of this stem ended on (0, 0 for the first block); updated to the
  * one this block ends on. Best of 5 start indices per channel (idx - 4 .. idx + 4, step 2,

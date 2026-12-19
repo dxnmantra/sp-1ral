@@ -90,7 +90,8 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 {
 	memset(s, 0, sizeof(*s));
 	if (memcmp(h, "SP1LSNG1", 8) != 0 || (h[8] | h[9] << 8) != 1 || (h[10] | h[11] << 8) != 0 ||
-	    le32(h + 12) != ENG_RATE || le32(h + 508) != eng_crc32(h, 508)) {
+	    (le32(h + 12) != ENG_RATE && le32(h + 12) != ENG_RATE / 2 && le32(h + 12) != ENG_RATE / 4) ||
+	    le32(h + 508) != eng_crc32(h, 508)) {
 		return -1;
 	}
 	uint32_t c = ~le32(h + 508); /* the uid: the crc32 above, carried over the last 4 bytes */
@@ -103,7 +104,9 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 	}
 	s->uid = ~c;
 	s->lba = lba;
-	s->frames = le32(h + 16);
+	s->frames = le32(h + 16); /* 48 kHz frames at every rate: a lo-fi block holds 505 x 2^sh */
+	s->sh = (uint8_t)(le32(h + 12) == ENG_RATE ? 0 : le32(h + 12) == ENG_RATE / 2 ? 1 : 2);
+	s->hiss = h[504];
 	s->bpm = le32(h + 20);
 	s->downbeat = le32(h + 24);
 	s->beats_per_bar = h[28] ? h[28] : 4;
@@ -119,7 +122,7 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 		s->notes_len = (uint16_t)nlen;
 		s->notes_bits = h[498] & 0x1Fu;
 	}
-	uint32_t need = (s->frames + ENG_FPB - 1) / ENG_FPB;
+	uint32_t stored = (s->frames + (1u << s->sh) - 1) >> s->sh, need = (stored + ENG_FPB - 1) / ENG_FPB;
 
 	for (int i = 0; i < ENG_SLOTS; i++) {
 		const uint8_t *st = h + 48 + 16 * i;

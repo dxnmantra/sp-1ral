@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.13.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.14.0 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -86,23 +86,34 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | track tap | cut on / off | cut on / off (latched) |
 | track hold | momentary cut | momentary cut; 3 tracks held: solo the 4th |
 | track held + vol+ / vol- | reverse / half speed, applied when the track is let go | same |
+| track held + vol- / vol+ triple tap | | the whole mix to half speed / back to full speed, on the next beat |
 | track held + rwd tap | | granular: freeze the window that ended at the press; frozen: recapture (snapped) |
 | track held + fwd tap | | granular: release the freeze when the track is let go |
 | play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases |
+| play triple tap | | reset on the next beat: loop off, full speed, forward, freezes released; cuts, effects and macros stay |
 | play held + vol+ / vol- | | loop length x2 / /2 (1/32 beat .. 4 bars) |
 | play held + rocker | | move the loop back / forward by its length |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
 | function + fader | the slot's flavor macro (absolute) | same |
 | function + play 1 s | | stop |
 | function + vol+ / vol- | cue the next / previous song (Track row: its group of 4, Play row: its place in it; 1.5 s) | same |
-| function + rwd held | | brake to a stop; let go: the tape starts again and rejoins the clock |
-| function + fwd held | | backspin; let go: back on the clock at the next beat |
+| function + rwd held | | brake to a stop over 2 beats; let go: the tape starts again and rejoins the clock |
+| function + fwd held | | echo out: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out |
 | rwd / fwd tap | | nudge the phase 5 ms back / forward |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
 | function + track n | strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7) | same, snapped to 1/16 |
 | function held, after a strike: rocker | tap: strum (fwd up, rwd down); hold: sustain or arpeggiate | same |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
 | function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / bend | same |
+
+**Triple taps** delay nothing: the 1st and 2nd tap act at once as always (play: the loop,
+then its release; track + vol: half / reverse, then back), and a 3rd tap inside the window
+replaces its own action with the reset or the whole-mix speed change, on the next beat. The
+window is musical: the note value nearest 250 ms at the current tempo (1/8 at ~120 bpm, 1/4 at
+~60), 250 ms with no tempo, and never longer than the master loop (play held + vol- shortens
+it). The tradeoff: a single tap sounds exactly as before (the loop starts at the press, 1 beat
+long, so the window runs inside it), but taps 1 and 2 of a triple are heard (a loop that is
+released again, a half speed that is undone) before the 3rd lands.
 
 A cut is immediate (a 2 ms ramp, no click). There is no fade-mute option, by design: fade with
 the fader, then cut.
@@ -197,11 +208,11 @@ recapture fills; at home, Track n breathes while its slot's window is frozen.
 **The CPU cap** (user decision: refuse, never stutter). One model, from the tuning record's
 cost table: the overhead, each voice by state (1.0x, resampling, crossfading; a cut slot's
 voice once it is silent costs next to nothing, it is not rendered), the voices' eMMC reads
-(`rd_req_us` per request, at most one per 2 ms block, + `rd_blk_us` per block: 130 + 120 us
-measured on SPIM; four 1.0x stems read ~9.5 % of the CPU) and every engaged effect must stay
+(`rd_req_us` per request, one per 4 blocks (steady voices are read 4 blocks at a time), + `rd_blk_us` per block: 130 + 120 us
+measured on SPIM; four 1.0x stems read ~5.8 % of the CPU) and every engaged effect must stay
 within the budget percent (85 %) of the 1,333 cycles of a frame. A voice start
-(mix-in, swap, take all, the roll), an un-cut, half speed, an effect latch, a brake or a
-backspin (every voice resamples while the tape runs) that would go over is refused with the
+(mix-in, swap, take all, the roll), an un-cut, half speed, an effect latch, a brake (every voice resamples while the tape runs) or an echo out that
+would go over is refused with the
 double flash, so there is always room for what plays; a refused brake leaves the voices on
 their timeline at 1.0x. A cut slot keeps its place: its position runs on and it sounds again
 sample-exact. The beat repeat is costed at 390 (its voice re-reads the window at every
@@ -231,7 +242,7 @@ cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 r
 - `reads`, `rerr`: eMMC reads and read errors so far; `rate`: the card's measured blocks/s.
 - `voices`: voices playing; `fx`: hex mask of what runs: bits 0-13 the effect instances (f1,
   f2, f3, f4, fm, color, color2, spring, wah, duck, brep, shift, shift2, grain), bit 16 a
-  sounding chord, 17 brake, 18 backspin; `macros`: the four flavor macros, %.
+  sounding chord, 17 brake, 18 echo out; `macros`: the four flavor macros, %.
 - `down`: 1 while the stream is down; `lost`: event lines dropped (more than 8 waiting).
 
 Events, one line each:
@@ -241,9 +252,18 @@ Events, one line each:
 - `audio up after <ms> ms, <n> tries`: it is back.
 - `cost <things> <cycles>`: the first time something engages (an effect, several engaged in
   the same block joined with `+`, `chord-pad` / `chord-pluck` / `chord-harm` / `chord-arp`,
-  `brake`, `spin`): the mean cycles a frame of 128 ms after its fade in, less the mean of the
+  `brake`, `echo`): the mean cycles a frame of 128 ms after its fade in, less the mean of the
   64 ms before it, measured only while nothing else changes (else the next engage tries
   again). Once per thing per boot. These are the numbers for the tuning record's `cy_*`.
+
+**Lo-fi songs.** The studio can store a song at 24 or 12 kHz (each stored frame is held 2 or
+4 frames on the device), at 12 or 8 bits, and give it a tape bed: brown noise under the
+"other" stem at that stem's gain (fader, cut, crossfade). A lo-fi song reads 2 or 4 times
+fewer blocks and decodes 2 or 4 times fewer frames (host model, 4 stems: decode 131 -> 65 /
+32 cycles a frame; reads ~77 -> ~38 / ~19); its voices are costed as 1.0x voices. The tape
+bed is ~12 cycles a frame on one voice and is not in the model. The device numbers are
+unmeasured: compare `mean` with the same song at 48 kHz. Firmware before 0.14.0 refuses a
+lo-fi song (its rate check) rather than play it wrong.
 
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
 default: filter > color > granular > space, all off, so the stem plays dry until a macro

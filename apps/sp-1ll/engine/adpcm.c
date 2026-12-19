@@ -62,24 +62,30 @@ static inline void step(int *pred, int *idx, int code)
 	*idx = *idx < 0 ? 0 : *idx > 88 ? 88 : *idx;
 }
 
-int adpcm_decode(const uint8_t *blk, int16_t *out)
+int adpcm_dec_start(struct adpcm_dec *s, const uint8_t *blk, int16_t *out)
 {
-	int pred[2], idx[2];
-
 	for (int c = 0; c < 2; c++) {
-		pred[c] = (int16_t)(blk[4 * c] | blk[4 * c + 1] << 8);
-		idx[c] = blk[4 * c + 2];
-		if (idx[c] > 88) {
+		if (blk[4 * c + 2] > 88) {
 			return -1;
 		}
-		out[c] = (int16_t)pred[c];
+		s->p[c] = (int16_t)(blk[4 * c] | blk[4 * c + 1] << 8);
+		s->i[c] = blk[4 * c + 2];
+		out[c] = s->p[c];
 	}
-	int p0 = pred[0], p1 = pred[1];
-	const uint16_t *d0 = d_tab[idx[0]], *d1 = d_tab[idx[1]];
-	const uint8_t *n0 = n_tab[idx[0]], *n1 = n_tab[idx[1]];
+	s->k = 1;
+	return 0;
+}
 
+void adpcm_dec_run(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int upto)
+{
+	int p0 = s->p[0], p1 = s->p[1];
+	const uint16_t *d0 = d_tab[s->i[0]], *d1 = d_tab[s->i[1]];
+	const uint8_t *n0 = n_tab[s->i[0]], *n1 = n_tab[s->i[1]];
+	int k = s->k - 1;
+
+	upto = upto > ADPCM_FRAMES ? ADPCM_FRAMES : upto;
 	/* step() by table: the same d and index, a load each */
-	for (int k = 0; k < ADPCM_FRAMES - 1; k++) {
+	for (; k < upto - 1; k++) {
 		unsigned b = blk[8 + k], c0 = b & 7u, c1 = b >> 4 & 7u;
 		int a = d0[c0], z = d1[c1];
 
@@ -94,6 +100,23 @@ int adpcm_decode(const uint8_t *blk, int16_t *out)
 		out[2 * (k + 1)] = (int16_t)p0;
 		out[2 * (k + 1) + 1] = (int16_t)p1;
 	}
+	if (k + 1 > s->k) {
+		s->p[0] = (int16_t)p0;
+		s->p[1] = (int16_t)p1;
+		s->i[0] = (uint8_t)((n0 - n_tab[0]) / 8);
+		s->i[1] = (uint8_t)((n1 - n_tab[0]) / 8);
+		s->k = (uint16_t)(k + 1);
+	}
+}
+
+int adpcm_decode(const uint8_t *blk, int16_t *out)
+{
+	struct adpcm_dec s;
+
+	if (adpcm_dec_start(&s, blk, out)) {
+		return -1;
+	}
+	adpcm_dec_run(&s, blk, out, ADPCM_FRAMES);
 	return 0;
 }
 

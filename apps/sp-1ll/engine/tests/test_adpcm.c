@@ -133,7 +133,23 @@ int main(int argc, char **argv)
 	}
 	CHECK(es.k == 0 && memcmp(g, want_g, sizeof(g)) == 0);
 
+	/* the decode in parts (the device's, as a voice plays): the same samples as one decode */
+	for (int b = 0; b < BLOCKS; b++) {
+		static int16_t part[ADPCM_FRAMES * 2];
+		struct adpcm_dec ds;
+
+		memset(part, 0x55, sizeof(part));
+		CHECK(adpcm_dec_start(&ds, enc + b * ADPCM_BLOCK, part) == 0 && ds.k == 1);
+		for (int upto = 1 + b % 7; ds.k < ADPCM_FRAMES; upto += 1 + (upto * 31 + b) % 97) {
+			adpcm_dec_run(&ds, enc + b * ADPCM_BLOCK, part, upto);
+			CHECK(ds.k == (upto < ADPCM_FRAMES ? (upto > 1 ? upto : 1) : ADPCM_FRAMES));
+			adpcm_dec_run(&ds, enc + b * ADPCM_BLOCK, part, upto - 3); /* behind: nothing */
+		}
+		CHECK(memcmp(part, want_dec + b * ADPCM_FRAMES * 2, sizeof(part)) == 0);
+	}
+
 	blk[2] = 89; /* bad step index */
+	CHECK(adpcm_dec_start(&(struct adpcm_dec){0}, blk, d) == -1);
 	CHECK(adpcm_decode(blk, d) == -1);
 
 	printf("%s (%d checks, %d failures)\n", fails ? "FAIL" : "PASS", checks, fails);

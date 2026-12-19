@@ -40,8 +40,8 @@
  * granular (or recaptures it once frozen, at the drop; moving the instance there if needed),
  * + fwd releases it at the drop; slot n's window writer pauses while the slot is cut.
  * ENG_EV_CPU (the app's block timer over 90 %) fades the newest effect out; the macro that
- * engaged it leaves it alone until it is back at the bottom. Brake and backspin are admitted
- * like a latch (every voice resamples): over the budget they are refused with a nack.
+ * engaged it leaves it alone until it is back at the bottom. The brake is admitted like a latch
+ * (every voice resamples), echo out too (ENG_ECHO_CY): over the budget they are refused with a nack.
  *
  * Chords (chord.h has the theory and the sounds): Function + Track n strikes degree n of the
  * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms), snapped, and arms
@@ -287,6 +287,8 @@ struct eng_song {
 	uint32_t uid;                        /* crc32 of the header block */
 	uint32_t lba, frames, bpm, downbeat; /* bpm Q16.16, 0 = no tempo */
 	uint8_t beats_per_bar, tflags, roll;
+	uint8_t sh;                          /* lo-fi: rate 48 / 24 / 12 kHz = 0 / 1 / 2 */
+	uint8_t hiss;                        /* lo-fi: tape bed level on the "other" stem, 0 off */
 	uint8_t key;                         /* tonic 0-11, bit 7 minor */
 	uint8_t chord[16];                   /* chord sound: type, params[15] */
 	uint32_t notes;                      /* note track: first block (from the song), 0 = none */
@@ -338,6 +340,9 @@ struct eng_voice {
 	uint8_t st[ENG_CACHE];  /* 0 empty, 1 pending, 2 ready */
 	int16_t dec[ENG_FPB * 2];
 	int32_t dec_id;
+	struct adpcm_dec ds; /* dec_id's decode so far (ds.k frames): decoded as it plays */
+	uint8_t dsl;    /* the cache slot dec_id is decoded from */
+	uint8_t sh;     /* lo-fi: a stored frame plays 2^sh song frames (the song's rate) */
 	int8_t tl;      /* song timeline, -1 = free voice */
 	uint8_t stem, slot;
 	int64_t start;  /* master frame a held voice starts on */
@@ -350,7 +355,7 @@ struct eng_voice {
 	bool under;     /* underrun: fading out, waiting for data */
 	bool fill;      /* new voice: silent until its ring is full (not an underrun) */
 	bool hold;      /* allocated for a switch that has not fired yet */
-	bool det;       /* detached from its timeline (brake, backspin) */
+	bool det;       /* detached from its timeline (brake) */
 	bool br;        /* beat repeat: loops the window in eng.brp */
 	float uf;       /* underrun fade gain */
 	float ufd;
@@ -549,6 +554,10 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * voices). Re-baseline from the device's cycle meter (mean while recording - not).
  */
 #define ENG_MREC_CY   70
+/* echo out's cycles per frame: the line's loop on the M4 listing (a pair of frames: ~40
+ * instructions, 4 loads, 1 store) + the dry ramp. Re-baseline from the cost line ("echo").
+ */
+#define ENG_ECHO_CY   30
 #define ENG_JAM_CK    512  /* blocks between checkpoints (~1 s) */
 #define ENG_JST_MAGIC "SP1LJST1"
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
@@ -639,10 +648,21 @@ struct eng {
 	uint32_t roll_idle; /* block the roll's idle bar counts from */
 	uint32_t nudge_left; /* frames of the 20 ms nudge ramp left */
 	int8_t nudge_dir;
-	uint8_t tape;   /* TAPE_* in engine.c: brake / backspin */
+	uint8_t tape;   /* TAPE_* in engine.c: the brake and its start */
 	uint32_t tape_t, tape_T; /* frames into the ramp, ramp length */
-	float tape_v, tape_v0;   /* tape speed (-3 .. 1) */
-	int64_t tape_land;       /* backspin: master frame it lands on */
+	float tape_v, tape_v0;   /* tape speed (0 .. 1) */
+	struct {                 /* echo out: a dub delay in granular's window (engine.c) */
+		uint8_t st;          /* ECHO_* in engine.c */
+		uint16_t w, d;       /* write index, delay (stored samples, 24 kHz) */
+		uint16_t quiet;      /* tail blocks silent */
+		int64_t at;          /* master frame of the dry cut / return */
+		float lp;            /* the loop's low-pass */
+		struct eng_ramp dry;
+	} echo;
+	uint8_t ptap, vtap[2];   /* triple taps: Play, Track + vol- / vol+ (taps so far) */
+	uint32_t ptap_at, vtap_at[2];
+	float hbn;               /* the lo-fi tape bed's brown noise state */
+	int64_t rejoin;          /* a speed return / reset due at this master frame (prefetch), 0 */
 
 	struct eng_slot slot[ENG_SLOTS];
 	struct eng_voice voice[ENG_VOICES];

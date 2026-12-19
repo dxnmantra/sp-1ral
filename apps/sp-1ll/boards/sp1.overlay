@@ -30,3 +30,11 @@
 		zephyr,acquisition-time = <ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 20)>;
 	};
 };
+
+/* The console only sends (the CPU report, a line at a time in 60 B pieces, src/main.c) and
+ * reads nothing: 4 TX buffers of 64 B, 2 RX (the class's minimum), not 16 + 16.
+ */
+&board_cdc_acm_uart {
+	tx-fifo-size = <256>;
+	rx-fifo-size = <128>;
+};

@@ -48,6 +48,8 @@ static int16_t ref[NSONG][4][SBLK * ENG_FPB * 2]; /* decoded stems */
 static struct eng_item items[NSONG];
 static bool sine_mode; /* make_song: stem n a sine at 220 x (n + 1) Hz (the effect sweeps) */
 static bool kick_mode; /* make_song: stem 0 a 60 Hz kick (100 ms) on every beat, else silent */
+static int lofi_sh;    /* make_song: lo-fi, 48 kHz >> sh stored (stem n's stored frame k = frame k << sh) */
+static uint8_t lofi_hiss; /* make_song: header byte 504 */
 
 static void le32(uint8_t *p, uint32_t v)
 {
@@ -68,8 +70,9 @@ static void make_song(int i, uint32_t bpm, uint8_t roll)
 
 	memcpy(h, "SP1LSNG1", 8);
 	h[8] = 1;
-	le32(h + 12, ENG_RATE);
+	le32(h + 12, ENG_RATE >> lofi_sh);
 	le32(h + 16, FRAMES);
+	h[504] = lofi_hiss;
 	le32(h + 20, bpm << 16);
 	le32(h + 24, 0);
 	h[28] = 4;
@@ -79,11 +82,11 @@ static void make_song(int i, uint32_t bpm, uint8_t roll)
 		uint8_t idx[2] = {0, 0};
 
 		le32(h + 48 + 16 * n, 1 + (uint32_t)n * SBLK);
-		le32(h + 52 + 16 * n, SBLK);
+		le32(h + 52 + 16 * n, (SBLK + (1 << lofi_sh) - 1) >> lofi_sh);
 		h[56 + 16 * n] = (uint8_t)n;
-		for (int b = 0; b < SBLK; b++) {
+		for (int b = 0; b < (SBLK + (1 << lofi_sh) - 1) >> lofi_sh; b++) {
 			for (int f = 0; f < ENG_FPB; f++) {
-				int t = b * ENG_FPB + f;
+				int t = (b * ENG_FPB + f) << lofi_sh;
 
 				x ^= x << 13;
 				x ^= x >> 17;
@@ -1044,8 +1047,9 @@ static void test_nudge(void)
 	CHECK(E.underruns == 0);
 }
 
-/* Function + rwd: brake to a stop, release = tape start, the voices rejoin the clock.
- * Function + fwd: backspin to -3x; the release lands on the next beat.
+/* Function + rwd: brake to a stop over 2 beats, release = tape start, the voices rejoin the
+ * clock. Function + fwd: echo out, the dry cut on the next beat, back on the next bar after the
+ * release; the repeats ring out, then granular's window is empty again.
  */
 /* No tape left over: speed 1, every voice attached, forward, on its timeline. */
 static void tape_normal(const char *what)
@@ -1071,7 +1075,9 @@ static void test_brake(void)
 	key(ENG_FN, true);
 	step();
 	key(ENG_RWD, true);
-	run(300);
+	run(400);
+	CHECK(E.tape_v > 0.0f && E.tape == 1); /* 2 beats: still slowing after 1.6 */
+	run(200);
 	CHECK(E.tape_v == 0.0f && E.voice[0].det && E.voice[0].ipos < E.tl[0].S);
 	key(ENG_RWD, false);
 	for (int b = 0; b < 400 && E.tape; b++) {
@@ -1087,25 +1093,49 @@ static void test_brake(void)
 	key(ENG_FN, true);
 	step();
 	key(ENG_FWD, true);
-	run(100);
-	CHECK(E.tape_v == -3.0f && E.voice[0].dir == -1);
-	key(ENG_FWD, false);
 	step();
-	int64_t land = (E.M / 24000 + 1) * 24000;
+	CHECK(E.echo.st == 1 && !E.tape); /* fed, the dry still on */
+	int64_t cut = (E.M / 24000 + 1) * 24000, back = 0, m0 = 0;
+	int wet = 0;
 
-	for (int b = 0; b < 400 && E.tape; b++) {
-		int64_t m0 = E.M;
-
+	for (int b = 0; b < 300 && E.echo.st == 1; b++) {
+		m0 = E.M;
 		step();
-		if (!E.tape) {
-			CHECK(land >= m0 && land < E.M);
+	}
+	CHECK(E.echo.st == 2 && cut >= m0 && cut < E.M + ENG_BLOCK);
+	run(2);
+	for (int b = 0; b < 200; b++) { /* dry gone: only the repeats sound */
+		step();
+		for (int i = 0; i < ENG_BLOCK * 2; i++) {
+			wet += out[i] != 0;
 		}
 	}
-	CHECK(!E.tape && E.voice[1].dir == 1 && E.voice[1].ipos == E.tl[0].S);
+	CHECK(wet > 1000 && E.echo.dry.v == 0.0f);
+	key(ENG_FWD, false);
+	step();
+	CHECK(E.echo.st == 3);
+	back = (E.M / 96000 + 1) * 96000; /* the next bar */
+	for (int b = 0; b < 1200 && E.echo.st == 3; b++) {
+		m0 = E.M;
+		step();
+	}
+	CHECK(E.echo.st == 4 && back >= m0 && back < E.M + ENG_BLOCK);
+	run(2);
+	CHECK(E.echo.dry.v == 1.0f);
+	for (int b = 0; b < 3000 && E.echo.st; b++) {
+		step();
+	}
+	CHECK(!E.echo.st);
+	int nz = 0;
+
+	for (int i = 0; i < FX_GRAIN_WIN; i++) {
+		nz += E.grain.buf[i] != 0;
+	}
+	CHECK(nz == 0);
 	key(ENG_FN, false);
 	run(200);
 	CHECK(E.underruns == 0 && P.bad == 0);
-	tape_normal("after a backspin");
+	tape_normal("after echo out");
 }
 
 /* Brake / backspin over the budget (every voice resampling does not fit): refused with a
@@ -1126,19 +1156,22 @@ static void test_brake_refused(void)
 		int k = i ? ENG_FWD : ENG_RWD;
 		uint32_t nk = E.nacks;
 
+		if (i) { /* echo out: ENG_ECHO_CY more than is left */
+			E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) - ENG_ECHO_CY + 1;
+		}
 		key(ENG_FN, true);
 		step();
 		key(k, true);
 		run(100);
-		CHECK(!E.tape && E.nacks == nk + 1 && E.tape_v == 1.0f);
+		CHECK(!E.tape && !E.echo.st && E.nacks == nk + 1 && E.tape_v == 1.0f);
 		key(k, false);
 		run(50);
 		key(ENG_FN, false);
 		run(50);
-		tape_normal(k == ENG_RWD ? "brake refused" : "backspin refused");
+		tape_normal(k == ENG_RWD ? "brake refused" : "echo refused");
 	}
 	CHECK(E.underruns == 0 && P.bad == 0);
-	printf("  brake / backspin: admitted (every voice resamples), refused over the budget\n");
+	printf("  brake / echo out: admitted (every voice resamples / ENG_ECHO_CY), refused over the budget\n");
 }
 
 /* Snap: a press 29 ms after a 1/16 point fires at once anchored to it, 31 ms waits; at
@@ -1524,7 +1557,7 @@ static void eight_voices(void)
 /* The reads' CPU of nv voices at 1.0x (95 blk/s each, at most 500 requests a second). */
 static int read_cy(int nv)
 {
-	uint64_t b = (uint64_t)nv * (95u * 65536u + 3277u), rq = b < (500ull << 16) ? b : 500ull << 16;
+	uint64_t b = (uint64_t)nv * (95u * 65536u + 3277u), rq = b / 4 < (500ull << 16) ? b / 4 : 500ull << 16; /* READ_BATCH */
 
 	return (int)((rq * E.cfg.rd_req_us + b * E.cfg.rd_blk_us) * ENG_CPU_FRAME / 1000000u >> 16);
 }
@@ -1757,7 +1790,7 @@ static void test_fx_admission(void)
 	       adm_rows);
 }
 
-/* The tape stop curve: (1 - t / T)^1.8 over a beat (the default knobs). */
+/* The tape stop curve: (1 - t / T)^1.8 over 2 beats (the default knobs). */
 static void test_fx_tape(void)
 {
 	double worst = 0.0;
@@ -1769,8 +1802,8 @@ static void test_fx_tape(void)
 	step();
 	key(ENG_RWD, true);
 	step();
-	CHECK(E.tape_T == 24000);
-	for (int b = 0; b < 300 && E.tape_v > 0.0f; b++) {
+	CHECK(E.tape_T == 48000);
+	for (int b = 0; b < 600 && E.tape_v > 0.0f; b++) {
 		double f = (double)(E.tape_t - ENG_BLOCK) / E.tape_T, /* tape_v: this block's start */ want = pow(1.0 - (f > 1.0 ? 1.0 : f), 1.8);
 
 		worst = fabs(E.tape_v - want) > worst ? fabs(E.tape_v - want) : worst;
@@ -1781,7 +1814,7 @@ static void test_fx_tape(void)
 	run(300);
 	key(ENG_FN, false);
 	run(10);
-	printf("  fx: tape stop follows (1 - t/T)^1.8 over a beat (worst %.1g)\n", worst);
+	printf("  fx: tape stop follows (1 - t/T)^1.8 over 2 beats (worst %.1g)\n", worst);
 }
 
 /* Beat repeat from the drums macro's top zone; stutter; retrigger; release rejoins. */
@@ -4465,6 +4498,272 @@ static void bench(void)
 	       t[0] > t[1] ? 48.0 * (t[2] - t[0]) / (t[0] - t[1]) : 0.0);
 }
 
+/* The host cycle model of the decode (README "CPU report"): stored frames decoded in each
+ * audio block, 4 plain stems at 1.0x, against the old whole-block decode (504 frames the
+ * moment a voice enters a block). M4 cycles from the adpcm_dec_run loop's listing: 28
+ * instructions a stereo frame, 5 loads + 2 stores (DEC_CY). The 4 stems of a song cross their
+ * blocks in the same audio block, so the old decode put 4 x 504 frames into one block.
+ */
+#define DEC_CY 33
+extern uint32_t eng_prof_dec, eng_prof_blk;
+
+static void cpu_model(int *now_pk, int *old_pk, int *mean)
+{
+	uint32_t nmax = 0, omax = 0, sum = 0;
+
+	run(300);
+	for (int b = 0; b < 3000; b++) {
+		uint32_t d0 = eng_prof_dec, b0 = eng_prof_blk;
+
+		step();
+		uint32_t d = eng_prof_dec - d0, o = (eng_prof_blk - b0) * (ENG_FPB - 1);
+
+		nmax = d > nmax ? d : nmax;
+		omax = o > omax ? o : omax;
+		sum += d;
+	}
+	*now_pk = (int)(nmax * DEC_CY / ENG_BLOCK);
+	*old_pk = (int)(omax * DEC_CY / ENG_BLOCK);
+	*mean = (int)(sum / 3000u * DEC_CY / ENG_BLOCK);
+}
+
+static void test_cpu_model(void)
+{
+	int now, old, mean;
+
+	setup(0, 65536);
+	faders(1023, 1023, 1023, 1023);
+	play_from_start();
+	cpu_model(&now, &old, &mean);
+	CHECK(E.underruns == 0 && now * 3 < old && mean > 120 && mean < 140);
+	printf("  cpu model: 4 stems decode %d cycles/frame mean; worst block %d (whole-block decode: "
+	       "%d)\n", mean, now, old);
+}
+
+/* ---- feedback 1: triple taps ---- */
+
+/* A Play tap session: `taps` taps `gap` blocks apart, then 2,000 blocks; the hash of every
+ * block from the first tap. Pinned against 0.13.0 (no triple taps): a single tap, and a tap
+ * pair (a loop and its release), sound exactly as they did.
+ */
+#define PTAP1_HASH 0xef8e5f0au
+#define PTAP2_HASH 0xddf97bb8u
+
+static uint32_t script_ptap(int taps, int gap)
+{
+	uint32_t h = 2166136261u;
+
+	setup(0, 65536);
+	play_from_start();
+	run(1001);
+	for (int t = 0; t < taps; t++) {
+		key(ENG_PLAY, true);
+		step();
+		h = hash_out(h);
+		key(ENG_PLAY, false);
+		for (int b = 1; b < gap; b++) {
+			step();
+			h = hash_out(h);
+		}
+	}
+	for (int b = 0; b < 2000; b++) {
+		step();
+		h = hash_out(h);
+	}
+	return h;
+}
+
+/* Track n held, vol (up) tapped 3 times inside the window. */
+static void track_vol3(int n, int k)
+{
+	key(n, true);
+	step();
+	for (int i = 0; i < 3; i++) {
+		key(k, true);
+		run(3);
+		key(k, false); /* inside the pair window: acts at the release */
+		run(5);
+	}
+	key(n, false);
+	step();
+}
+
+static void run_to_beat(void)
+{
+	int64_t beat = (E.M / 24000 + 1) * 24000, m0 = E.M;
+
+	while (E.npend && E.M < beat + 24000) {
+		m0 = E.M;
+		step();
+	}
+	CHECK(!E.npend && beat >= m0 && beat < E.M);
+}
+
+static void test_triple_taps(void)
+{
+	uint32_t h1 = script_ptap(1, 0), h2 = script_ptap(2, 20);
+
+	CHECK(h1 == PTAP1_HASH && h2 == PTAP2_HASH);
+	/* the window: the note value nearest 250 ms (1/2 beat at 120 BPM), clamped to the loop */
+	setup(0, 65536);
+	play_from_start();
+	run(500);
+	/* setup: slot 1 half, slot 2 reversed, slot 4 cut, a latched loop */
+	key(ENG_T1, true);
+	step();
+	key(ENG_VDN, true);
+	run(3);
+	key(ENG_VDN, false);
+	run(3);
+	key(ENG_T1, false);
+	step();
+	key(ENG_T2, true);
+	step();
+	key(ENG_VUP, true);
+	run(3);
+	key(ENG_VUP, false);
+	run(3);
+	key(ENG_T2, false);
+	step();
+	tap(ENG_T4);
+	tap(ENG_PLAY);
+	run(200);
+	CHECK(E.slot[0].half && E.slot[1].rev && E.slot[3].cut && E.loop_on && E.loop_latch);
+	/* 3 taps, 130 blocks apart (over the 125 block window): no reset, taps as before */
+	for (int t = 0; t < 3; t++) {
+		tap(ENG_PLAY);
+		run(128);
+	}
+	run(50);
+	CHECK(!E.npend && !E.loop_on && E.slot[0].half && E.slot[1].rev); /* release, loop, release */
+	/* a loop of 1/8 beat clamps the window to 31 blocks: 40 apart is no triple tap */
+	tap(ENG_PLAY);
+	run(50);
+	CHECK(E.loop_on);
+	E.loop_e = -3;
+	for (int t = 0; t < 3; t++) {
+		run(38);
+		tap(ENG_PLAY);
+	}
+	run(50);
+	CHECK(!E.loop_on && E.slot[0].half); /* release, loop, release */
+	/* a triple tap: reset on the beat; cuts kept */
+	tap(ENG_PLAY);
+	run(50);
+	CHECK(E.loop_on);
+	uint32_t nk = E.nacks;
+
+	tap(ENG_PLAY);
+	run(10);
+	tap(ENG_PLAY);
+	run(10);
+	tap(ENG_PLAY);
+	CHECK(E.npend == 1);
+	run_to_beat();
+	CHECK(!E.loop_on && !E.slot[0].half && !E.slot[1].rev && E.slot[3].cut && E.nacks == nk);
+	for (int n = 0; n < 3; n++) {
+		CHECK(E.voice[E.slot[n].va].dir == 1 && E.voice[E.slot[n].va].ipos == E.tl[0].S);
+	}
+	/* Track held + vol- x3: every slot half speed on the beat; vol+ x3: full speed again */
+	track_vol3(ENG_T2, ENG_VDN);
+	CHECK(E.npend == 1 && !E.slot[1].half);
+	run_to_beat();
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.slot[n].half && !E.slot[n].rev);
+	}
+	track_vol3(ENG_T3, ENG_VUP);
+	run_to_beat();
+	for (int n = 0; n < 4; n++) {
+		CHECK(!E.slot[n].half && !E.slot[n].rev);
+	}
+	run(500);
+	CHECK(E.underruns == 0 && P.bad == 0);
+	printf("  triple taps: Play = reset, Track + vol- / vol+ = whole-mix half / full speed, "
+	       "on the beat; single taps unchanged (pinned)\n");
+}
+
+/* ---- feedback 1: lo-fi songs, the tape bed ---- */
+
+/* A lo-fi song (24 / 12 kHz stored, each stored frame held 2 / 4 song frames): the stream at
+ * 1.0x is the held stored frames, sample for sample; the reads and the decode drop by 2^sh;
+ * the tape bed sounds under the "other" stem (and only there) at its gain.
+ */
+static void test_lofi(void)
+{
+	for (int sh = 1; sh <= 2; sh++) {
+		int bad = 0, now, old, mean;
+
+		lofi_sh = sh;
+		make_song(0, 120, 0);
+		setup(3, 65536);
+		CHECK(E.tl[0].song.sh == sh);
+		faders(1023, 0, 0, 0);
+		run(100);
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		for (int b = 1; b < 1500; b++) {
+			step();
+			for (int i = 0; i < ENG_BLOCK; i++) {
+				int f = (b * ENG_BLOCK + i) >> sh;
+
+				bad += out[2 * i] != expect((float)ref[0][0][2 * f]) ||
+				       out[2 * i + 1] != expect((float)ref[0][0][2 * f + 1]);
+			}
+		}
+		CHECK(bad == 0 && E.underruns == 0 && P.bad == 0);
+		CHECK(E.voice[0].sh == sh);
+		setup(0, 65536);
+		faders(1023, 1023, 1023, 1023);
+		play_from_start();
+		cpu_model(&now, &old, &mean);
+		CHECK(E.underruns == 0 && mean < 140 >> sh);
+		printf("  lo-fi %d kHz: held frames exact, decode %d cycles/frame (worst block %d)\n",
+		       48 >> sh, mean, now);
+	}
+	/* the tape bed: only the "other" stem (slot 3), under its fader; ~ -40 dBFS rms at 255 */
+	double e2[2] = {0, 0};
+
+	for (int hiss = 0; hiss < 2; hiss++) {
+		lofi_sh = 1;
+		lofi_hiss = hiss ? 255 : 0;
+		make_song(0, 120, 0);
+		setup(0, 65536);
+		play_from_start();
+		faders(0, 0, 1023, 0);
+		run(100);
+		for (int b = 0; b < 500; b++) {
+			step();
+			for (int i = 0; i < ENG_BLOCK; i++) {
+				int f = ((b + 101) * ENG_BLOCK + i) >> 1;
+				double d = (double)out[2 * i] - expect((float)ref[0][2][2 * f]);
+
+				e2[hiss] += d * d;
+			}
+		}
+		if (hiss) {
+			faders(0, 0, 0, 0); /* fader down: the bed goes with it */
+			run(10);
+			int nz = 0;
+
+			for (int b = 0; b < 50; b++) {
+				step();
+				for (int i = 0; i < ENG_BLOCK * 2; i++) {
+					nz += out[i] != 0;
+				}
+			}
+			CHECK(nz == 0);
+		}
+	}
+	double rms = sqrt(e2[1] / (500.0 * ENG_BLOCK)) / 32768.0;
+
+	CHECK(e2[0] < 500.0 * ENG_BLOCK && rms > 0.003 && rms < 0.03); /* exact without; -50..-30 dB */
+	printf("  tape bed: %.1f dBFS rms at 255 (x 0.5625 master)\n", 20.0 * log10(rms));
+	lofi_sh = 0;
+	lofi_hiss = 0;
+	make_song(0, 120, 0);
+}
+
 /* ---- phase 7: the set record, the set list, scenes ---- */
 
 static struct eng_item sit[24];
@@ -5034,6 +5333,9 @@ int main(int argc, char **argv)
 	test_fx_roles();
 	test_fx_macro_glide();
 	test_cpu_cap();
+	test_cpu_model();
+	test_triple_taps();
+	test_lofi();
 	test_fx_admission();
 	test_fx_tape();
 	test_fx_brep();

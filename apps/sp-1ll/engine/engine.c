@@ -3,8 +3,8 @@
  * change, phase nudge), song timelines, 8 voices streaming IMA-ADPCM from per-voice block
  * caches with an earliest-deadline read scheduler and admission, the 4 slots with their
  * transitions (switch on the bar, equal-power crossfades, mix-in faders with entry pickup by
- * crossing, swap, roll, take all, parked / doubled slots), the set-list cue, brake and
- * backspin, the master loop (length, loop roll), snap, the home map + held layers (keys in,
+ * crossing, swap, roll, take all, parked / doubled slots), the set-list cue, brake, echo
+ * out, triple taps (whole-mix half / full speed, reset), the master loop (length, loop roll), snap, the home map + held layers (keys in,
  * the vol pair window, cuts / cut sets / 3-key solo, Track setup reverse / half speed,
  * Function + Play hold stop, Function-alone power-off), absolute faders with the layer-switch
  * glide, master volume, soft limiter and the LEDs; the effects' instances, admission and
@@ -22,11 +22,18 @@
 #include "engine.h"
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
-enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE };
+enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE,
+       A_SPEED, A_RESET };
+#define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
+#define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
 enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE };  /* roll while the rocker is held / take all */
-enum { TAPE_OFF, TAPE_BRAKE, TAPE_START, TAPE_SPIN, TAPE_LAND };
+enum { TAPE_OFF, TAPE_BRAKE, TAPE_START };
+/* echo out: off, fed (the dry until the beat), dry cut, release (the dry back at the bar),
+ * tail (the repeats decay)
+ */
+enum { ECHO_OFF, ECHO_FEED, ECHO_CUT, ECHO_REL, ECHO_TAIL };
 
 #ifdef SP1LL_TAPS
 /* The renderer's build only: the mix's running sum copied at each stage (engine.h ENG_TAP_*). */
@@ -53,14 +60,31 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 #define THAW_BLOCKS    ENG_MS(60)    /* fader catch-up after a rail freeze */
 #define HINT_AT        8             /* jump prefetch ranks like a block 8 ahead */
 #define HDR_SLACK      (12 * ENG_FPB) /* a header read waits until every ring is this full */
+/* Reads go in runs: a request costs as much CPU as a block (~130 + 120 us, SPIM), and a full
+ * ring misses one block at a time; it waits for READ_BATCH missing blocks while the first is
+ * BATCH_SLACK output frames or more away (a voice 1-4 ring holds 24 blocks, 5-8 16).
+ */
+#define READ_BATCH     4
+#define BATCH_SLACK    (8 * ENG_FPB)
 #define DEADBAND       2             /* of 1024 */
 #define MAC_BOTTOM     0.02f         /* flavor macro bottom zone: exactly dry */
 #define NOMINAL_BEAT   24000         /* frames: loop / crossfade unit without a tempo */
 #define MVOL_STEPS     16
+/* a block is decoded as it plays: this many stored frames past the one asked for (a run of
+ * 96 frames decodes ~once per audio block, never all 505 frames of 4 stems in one block)
+ */
+#define DEC_AHEAD      128
+#ifdef ENG_PROF
+uint32_t eng_prof_dec, eng_prof_blk; /* host cycle model: frames decoded, blocks entered */
+#define PROF_DEC(n) (eng_prof_dec += (uint32_t)(n))
+#define PROF_BLK()  (eng_prof_blk++)
+#else
+#define PROF_DEC(n) ((void)(n))
+#define PROF_BLK()  ((void)0)
+#endif
 #define BLK_PER_S_Q16  (95u * 65536u + 3277u) /* 48000 / 505 blocks/s at 1.0x, Q16 */
 #define NUDGE_FRAMES   240           /* phase nudge 5 ms ... */
 #define NUDGE_BLOCKS   10            /* ... over a 20 ms ramp (x 1.25 / x 0.75) */
-#define SPIN_RAMP      4800          /* backspin: 1x -> -3x over 100 ms */
 #define RD_HDR         0xFF
 #define RD_DROP        0xFE
 #define RD_NTH         0xFD          /* a note track's header block (rd.item = timeline) */
@@ -111,6 +135,7 @@ static void scene_fire(struct eng *e, int n);
 static bool scene_cued(const struct eng *e);
 static bool scene_src(const struct eng *e, int n, int *j, int *k);
 static void lane_load(struct eng *e, int i, const uint8_t *r);
+static void slot_play(struct eng *e, int n, bool rev, bool half);
 static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off);
 static void update_mutes(struct eng *e);
 static void loop_off(struct eng *e);
@@ -645,7 +670,7 @@ static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 		x[0] = x[1] = 0.0f;
 		return true;
 	}
-	int32_t b = (int32_t)(f / ENG_FPB);
+	int32_t b = (int32_t)((f >> v->sh) / ENG_FPB);
 
 	if (b != v->dec_id) {
 		int s = cache_slot(v, b);
@@ -653,26 +678,47 @@ static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 		if (s < 0 || v->st[s] != ST_READY) {
 			return false;
 		}
-		if (adpcm_decode(v->blk[s], v->dec) != 0) {
+		if (adpcm_dec_start(&v->ds, v->blk[s], v->dec) != 0) {
 			memset(v->dec, 0, sizeof(v->dec));
+			v->ds.k = ENG_FPB;
 		}
 		v->dec_id = b;
+		v->dsl = (uint8_t)s;
+		PROF_BLK();
 	}
-	int k = (int)(f - (int64_t)b * ENG_FPB);
+	int k = (int)((f >> v->sh) - (int64_t)b * ENG_FPB);
 
+	if (k >= v->ds.k) { /* forward: a run ahead; backward needs the block's start anyway */
+		int k0 = v->ds.k;
+
+		adpcm_dec_run(&v->ds, v->blk[v->dsl], v->dec, v->dir > 0 ? k + 1 + DEC_AHEAD : ENG_FPB);
+		PROF_DEC(v->ds.k - k0);
+	}
 	x[0] = (float)v->dec[2 * k];
 	x[1] = (float)v->dec[2 * k + 1];
 	return true;
 }
 
-/* Source frame f into x: inside the decoded block without a divide, else fetch_slow. */
+/* The decoded block's first song frame; its decoded song frames (lo-fi: 2^sh a stored one). */
+static inline int64_t dec_f0(const struct eng_voice *v)
+{
+	return (int64_t)v->dec_id * (ENG_FPB << v->sh);
+}
+
+static inline int64_t dec_len(const struct eng_voice *v)
+{
+	return (int64_t)v->ds.k << v->sh;
+}
+
+/* Source frame f into x: inside the decoded part without a divide, else fetch_slow. */
 static inline __attribute__((always_inline)) bool fetch(struct eng *e, struct eng_voice *v,
 							 int64_t f, float *x)
 {
-	int64_t k = f - (int64_t)v->dec_id * ENG_FPB;
+	int64_t k = f - dec_f0(v);
 
-	if ((uint64_t)k < ENG_FPB && v->dec_id >= 0 && v->blocks &&
+	if ((uint64_t)k < (uint64_t)dec_len(v) && v->dec_id >= 0 && v->blocks &&
 	    f < (int64_t)e->tl[v->tl].song.frames) {
+		k >>= v->sh;
 		x[0] = (float)v->dec[2 * k];
 		x[1] = (float)v->dec[2 * k + 1];
 		return true;
@@ -782,6 +828,7 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	bool lp = (e->loop_on && t->lp && aligned(e, n)) || v->br;
 	int64_t la = v->br ? e->brp.la : t->la, lz = v->br ? e->brp.lz : t->lz;
 	int64_t f = v->ipos - v->dir; /* h[0] */
+	int64_t fpb = (int64_t)ENG_FPB << v->sh;
 	int cnt = 0;
 
 	if (!v->blocks) {
@@ -790,7 +837,7 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	if (f < 0 && v->dir > 0) {
 		f = 0; /* the song's first frames: h[0] is silence before the start */
 	}
-	int32_t b = f >= 0 ? (int32_t)(f / ENG_FPB) : 0; /* f's block, stepped (one divide) */
+	int32_t b = f >= 0 ? (int32_t)(f / fpb) : 0; /* f's block, stepped (one divide) */
 
 	for (int guard = 0; cnt < max && guard < 2 * max; guard++) {
 		if (f < 0 || f >= (int64_t)t->song.frames) {
@@ -807,14 +854,14 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 			break; /* the loop is all on the path */
 		}
 		if (v->dir > 0) {
-			f = ((int64_t)b + 1) * ENG_FPB;
+			f = ((int64_t)b + 1) * fpb;
 			b++;
 			if (lp && f >= lz) {
 				f = la;
-				b = f >= 0 ? (int32_t)(f / ENG_FPB) : 0;
+				b = f >= 0 ? (int32_t)(f / fpb) : 0;
 			}
 		} else {
-			f = (int64_t)b * ENG_FPB - 1;
+			f = (int64_t)b * fpb - 1;
 			b--;
 		}
 	}
@@ -844,7 +891,7 @@ static bool ring_ready(const struct eng *e, int n)
 }
 
 /* Jump prefetch: where a voice goes next. A Track setup held (the timeline when it rejoins,
- * else the same place in its new direction); a brake / backspin about to land (the
+ * else the same place in its new direction); a brake about to land (the
  * timeline at the landing).
  */
 static int hint(const struct eng *e, int n, int32_t *pb)
@@ -856,12 +903,18 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 
 	if (v->br) {
 		base = e->tl[v->tl].S; /* a beat repeat rejoins its timeline */
-	} else if (v->det && (e->tape == TAPE_START || e->tape == TAPE_LAND)) {
+	} else if (e->rejoin && (s->rev || s->half) && !s->setup) {
+		const struct eng_tl *t = &e->tl[v->tl];
+
+		base = tl_pos(e, v->tl, e->rejoin); /* a speed return / reset due on the beat */
+		if (e->loop_on && t->lp && base >= t->lz && t->lz > t->la) {
+			base = t->la + (base - t->la) % (t->lz - t->la); /* inside the loop */
+		}
+	} else if (v->det && e->tape == TAPE_START) {
 		if (s->rev || s->half) {
 			return 0;
 		}
-		int64_t at = e->tape == TAPE_LAND ? e->tape_land
-						  : e->M + (int64_t)(e->tape_T - e->tape_t);
+		int64_t at = e->M + (int64_t)(e->tape_T - e->tape_t);
 
 		base = tl_pos(e, v->tl, at);
 	} else {
@@ -876,10 +929,10 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	static const int8_t ord[ENG_CACHE - 24] = {0, 1, -1, 2}; /* fits beside the path */
 
 	for (int k = 0; k < ENG_CACHE - 24; k++) {
-		int64_t f = base + (int64_t)ord[k] * dir * ENG_FPB;
+		int64_t f = base + (int64_t)ord[k] * dir * (ENG_FPB << v->sh);
 
 		if (f >= 0 && f < (int64_t)e->tl[v->tl].song.frames) {
-			pb[cnt++] = (int32_t)(f / ENG_FPB);
+			pb[cnt++] = (int32_t)(f / (ENG_FPB << v->sh));
 		}
 	}
 	return cnt;
@@ -921,6 +974,25 @@ static bool in_list(const int32_t *pb, int cnt, int32_t b)
 		}
 	}
 	return false;
+}
+
+/* A steady voice (playing on its timeline, ring filled) whose first missing path block k is
+ * followed by fewer than READ_BATCH missing ones: its request waits (the caller checks that
+ * the block is BATCH_SLACK away), so reads go in runs, not a block at a time.
+ */
+static bool batch_wait(const struct eng_voice *v, const struct cmap *cm, const int32_t *pb, int k,
+		       int cnt)
+{
+	int run = 1;
+
+	if (v->det || v->hold || v->fill || v->br || v->under) {
+		return false;
+	}
+	while (run < READ_BATCH && k + run < cnt && pb[k + run] == pb[k] + run * v->dir &&
+	       cmap_slot(v, cm, pb[k + run]) < 0) {
+		run++;
+	}
+	return run < READ_BATCH;
 }
 
 /* Earliest deadline first: the voice whose first missing path block comes soonest (in
@@ -966,9 +1038,12 @@ static void schedule(struct eng *e)
 					continue;
 				}
 				uint64_t inc = voice_inc(e, n) >> 16;
-				uint64_t d = part ? (uint64_t)(HINT_AT + k - cnt[n]) * ENG_FPB
-						  : wait + ((uint64_t)k * ENG_FPB << 16) / (inc ? inc : 1);
+				uint64_t d = part ? (uint64_t)(HINT_AT + k - cnt[n]) * (ENG_FPB << v->sh)
+						  : wait + ((uint64_t)k * (ENG_FPB << v->sh) << 16) / (inc ? inc : 1);
 
+				if (!part && d > BATCH_SLACK && batch_wait(v, &cm, pb[n], k, cnt[n])) {
+					break; /* a ring with room to spare: its next request waits */
+				}
 				if (d < bd) {
 					bd = d;
 					best = n;
@@ -1105,6 +1180,10 @@ static void read_done(struct eng *e, bool ok)
 	for (int i = 0; i < e->rd.n; i++) {
 		uint8_t s = e->rd.slot[i];
 
+		if (ok && s == v->dsl && v->dec_id >= 0) { /* its source goes: decode the rest first */
+			PROF_DEC(ENG_FPB - v->ds.k);
+			adpcm_dec_run(&v->ds, v->blk[s], v->dec, ENG_FPB);
+		}
 		if (ok) {
 			memcpy(v->blk[s], e->rbuf[i], 512);
 		}
@@ -1135,7 +1214,7 @@ static uint64_t read_rate(const struct eng *e, int n, bool half, bool held)
 		}
 		bool h = v->slot == n ? half : e->slot[v->slot].half;
 
-		sum += vrate(e->tl[v->tl].inc_q, h);
+		sum += vrate(e->tl[v->tl].inc_q, h) >> v->sh; /* lo-fi: 2^sh fewer blocks */
 	}
 	return sum;
 }
@@ -1154,7 +1233,7 @@ static int read_cost(const struct eng *e)
 {
 	uint64_t b = read_rate(e, -1, false, false), rq = (uint64_t)(ENG_RATE / ENG_BLOCK) << 16;
 
-	rq = b < rq ? b : rq;
+	rq = b / READ_BATCH < rq ? b / READ_BATCH : rq; /* a request per READ_BATCH blocks */
 	return (int)((rq * e->cfg.rd_req_us + b * e->cfg.rd_blk_us) * ENG_CPU_FRAME / 1000000u >> 16);
 }
 
@@ -1187,6 +1266,7 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 	v->slot = (uint8_t)slot;
 	v->lba = s->stem[k].lba;
 	v->blocks = s->stem[k].blocks;
+	v->sh = s->sh;
 	v->trim = s->stem[k].gain;
 	v->dir = e->slot[slot].rev ? -1 : 1;
 	v->ipos = e->tl[j].S;
@@ -1942,7 +2022,7 @@ static void scene_apply(struct eng *e, int64_t anchor, int off)
 	}
 }
 
-/* ---- brake, backspin, nudge ---- */
+/* ---- brake, echo out, nudge ---- */
 
 /* Tape stop / start time, frames: a beat x 2^(knob / 64 - 1), 1/2 beat .. ~8 beats. */
 static uint32_t tape_time(const struct eng *e, uint8_t k)
@@ -1951,7 +2031,7 @@ static uint32_t tape_time(const struct eng *e, uint8_t k)
 }
 
 /* Every voice detaches and resamples: admitted like a latch; refused (a nack), nothing moves. */
-static void tape_on(struct eng *e, bool spin)
+static void tape_on(struct eng *e)
 {
 	unsigned det = 0;
 
@@ -1971,9 +2051,9 @@ static void tape_on(struct eng *e, bool spin)
 		nack(e);
 		return;
 	}
-	e->tape = spin ? TAPE_SPIN : TAPE_BRAKE;
+	e->tape = TAPE_BRAKE;
 	e->tape_t = 0;
-	e->tape_T = spin ? SPIN_RAMP : tape_time(e, e->tape_k[0]);
+	e->tape_T = tape_time(e, e->tape_k[0]);
 	e->tape_v0 = e->tape_v;
 	br_clear(e);
 }
@@ -1985,9 +2065,6 @@ static void tape_off(struct eng *e)
 		e->tape_t = 0;
 		e->tape_T = tape_time(e, e->tape_k[1]);
 		e->tape_v0 = e->tape_v;
-	} else if (e->tape == TAPE_SPIN) {
-		e->tape = TAPE_LAND; /* lands on the next beat */
-		e->tape_land = e->beat_q ? next_point(e, e->M, false) : e->M + ENG_BLOCK;
 	}
 }
 
@@ -2032,17 +2109,10 @@ static void tape_step(struct eng *e)
 	case TAPE_BRAKE: /* r(t) = r0 (1 - t / T)^c */
 		e->tape_v = e->tape_v0 * fx_pow(1.0f - f, c);
 		break;
-	case TAPE_START:
+	default: /* TAPE_START */
 		e->tape_v = e->tape_v0 + (1.0f - e->tape_v0) * fx_pow(f, c);
 		land = e->tape_t >= e->tape_T;
 		fade = e->tape_t + ENG_BLOCK >= e->tape_T;
-		break;
-	case TAPE_SPIN:
-		e->tape_v = e->tape_v0 + (-3.0f - e->tape_v0) * clampf(f, 0.0f, 1.0f);
-		break;
-	default: /* TAPE_LAND */
-		land = e->tape_land < e->M + ENG_BLOCK;
-		fade = e->tape_land < e->M + 2 * ENG_BLOCK;
 		break;
 	}
 	e->tape_t += ENG_BLOCK;
@@ -2065,6 +2135,163 @@ static void tape_step(struct eng *e)
 			v->ufd = -1.0f / ENG_BLOCK;
 		}
 	}
+}
+
+/* Echo out (Function + fwd held): a dub delay in the granular window (granular is refused while
+ * it runs, and echo while granular is engaged). The mix feeds a mono line at 24 kHz (a stored
+ * sample = 2 frames, 12,288 of them: 512 ms) with a darkened feedback; the dry cuts on the next
+ * beat; after the release it comes back on the next bar and the repeats ring out. Admitted like
+ * a latch (ENG_ECHO_CY).
+ */
+#define ECHO_LINE FX_GRAIN_WIN
+#define ECHO_FB   0.55f /* feedback: ~ -60 dB after 12 repeats */
+#define ECHO_LP   0.35f /* the loop's one-pole, per stored sample (~2.5 kHz) */
+#define ECHO_WET  0.8f
+
+/* The delay, stored samples: 3/4 beat (the dub dotted 1/8), else 1/2, 3/8, 1/4 beat. */
+static uint16_t echo_delay(const struct eng *e)
+{
+	static const uint8_t num[4] = {3, 1, 3, 1}, den[4] = {4, 2, 8, 4};
+	uint64_t b = beat_or_nominal(e) >> 32;
+
+	for (int i = 0; i < 4; i++) {
+		uint64_t d = b * num[i] / den[i] / 2;
+
+		if (d >= 2 && d < ECHO_LINE - 2) {
+			return (uint16_t)d;
+		}
+	}
+	return ECHO_LINE - 2;
+}
+
+static void echo_on(struct eng *e)
+{
+	uint8_t st = e->echo.st;
+
+	if (!e->playing || e->fx[ENG_FX_GRAIN].tgt >= 0 || e->gmove >= 0) {
+		nack(e);
+		return;
+	}
+	e->echo.st = ECHO_FEED;
+	if (!cpu_ok(e)) {
+		e->echo.st = st;
+		nack(e);
+		return;
+	}
+	if (st == ECHO_OFF) {
+		memset(e->grain.buf, 0, sizeof(e->grain.buf));
+		e->echo.w = 0;
+		e->echo.lp = 0.0f;
+	}
+	e->echo.d = echo_delay(e);
+	e->echo.at = e->beat_q ? next_point(e, e->M, false) : e->M;
+	e->echo.quiet = 0;
+	ramp_to(&e->echo.dry, 1.0f, ENG_BLOCK);
+}
+
+static void echo_off(struct eng *e)
+{
+	if (e->echo.st == ECHO_FEED) {
+		e->echo.st = ECHO_TAIL; /* let go before the beat: the dry never went */
+	} else if (e->echo.st == ECHO_CUT) {
+		e->echo.st = ECHO_REL;
+		e->echo.at = e->beat_q ? next_point(e, e->M, true) : e->M;
+	}
+}
+
+/* Per block: the dry cut and its return, on their points (block-exact). */
+static void echo_step(struct eng *e)
+{
+	if (!e->playing && e->echo.st != ECHO_OFF && e->echo.st != ECHO_TAIL) {
+		e->echo.st = ECHO_TAIL; /* stopped: the dry back, the repeats ring out */
+		ramp_to(&e->echo.dry, 1.0f, ENG_BLOCK);
+	} else if (e->echo.st == ECHO_FEED && e->echo.at < e->M + ENG_BLOCK) {
+		e->echo.st = ECHO_CUT;
+		ramp_to(&e->echo.dry, 0.0f, ENG_BLOCK);
+	} else if (e->echo.st == ECHO_REL && e->echo.at < e->M + ENG_BLOCK) {
+		e->echo.st = ECHO_TAIL;
+		ramp_to(&e->echo.dry, 1.0f, ENG_BLOCK);
+	}
+}
+
+/* The mix through the echo: dry x the dry ramp + the repeats; the line is fed until the release. */
+static void echo_run(struct eng *e, float *L, float *R)
+{
+	int16_t *line = e->grain.buf;
+	bool feed = e->echo.st == ECHO_FEED || e->echo.st == ECHO_CUT;
+	float pk = 0.0f;
+
+	if (e->echo.st == ECHO_OFF) {
+		return;
+	}
+	for (int i = 0; i < ENG_BLOCK; i += 2) { /* a stored sample per 2 frames (ENG_BLOCK even) */
+		uint32_t r = (e->echo.w + ECHO_LINE - e->echo.d) % ECHO_LINE;
+		float y0 = (float)line[r] * 2.0f, y1 = (float)line[(r + 1) % ECHO_LINE] * 2.0f;
+		float d0 = e->echo.dry.v, x0, x1, ym = 0.5f * (y0 + y1);
+
+		ramp_step(&e->echo.dry);
+		float d1 = e->echo.dry.v;
+
+		ramp_step(&e->echo.dry);
+		x0 = feed ? 0.5f * (L[i] + R[i]) * d0 : 0.0f;
+		x1 = feed ? 0.5f * (L[i + 1] + R[i + 1]) * d1 : 0.0f;
+		L[i] = L[i] * d0 + ECHO_WET * y0;
+		R[i] = R[i] * d0 + ECHO_WET * y0;
+		L[i + 1] = L[i + 1] * d1 + ECHO_WET * ym;
+		R[i + 1] = R[i + 1] * d1 + ECHO_WET * ym;
+		e->echo.lp += ECHO_LP * (y0 - e->echo.lp);
+		float in = 0.25f * (x0 + x1) + 0.5f * ECHO_FB * e->echo.lp; /* stored at half scale */
+
+		line[e->echo.w] = (int16_t)(in > 32767.0f ? 32767 : in < -32768.0f ? -32768 : (int)in);
+		e->echo.w = (uint16_t)((e->echo.w + 1) % ECHO_LINE);
+		y0 = y0 < 0.0f ? -y0 : y0;
+		pk = y0 > pk ? y0 : pk;
+	}
+	/* the tail is over once a whole delay of the line has been silent */
+	e->echo.quiet = pk >= 2.0f ? 0 : e->echo.quiet < 1000 ? (uint16_t)(e->echo.quiet + 1) : 1000;
+	if (e->echo.st == ECHO_TAIL && e->echo.quiet > 2 * e->echo.d / ENG_BLOCK + 2) {
+		e->echo.st = ECHO_OFF;
+		memset(e->grain.buf, 0, sizeof(e->grain.buf)); /* granular's window, empty */
+	}
+}
+
+/* The tap window (triple taps): the note value nearest 250 ms at the master tempo (the fixed
+ * 250 ms without one), never longer than the master loop. Blocks.
+ */
+static uint32_t tap_win(const struct eng *e)
+{
+	uint64_t w = 12000;
+
+	if (e->beat_q) {
+		uint64_t b = e->beat_q >> 32, best = b;
+
+		for (int k = -4; k <= 3; k++) {
+			uint64_t c = k < 0 ? b >> -k : b << k;
+			uint64_t dc = c > w ? c - w : w - c, db = best > w ? best - w : w - best;
+
+			best = dc < db ? c : best;
+		}
+		w = best;
+	}
+	if (e->loop_on) {
+		uint64_t b = beat_or_nominal(e), len = (e->loop_e >= 0 ? b << e->loop_e : b >> -e->loop_e) >> 32;
+
+		w = len < w ? len : w;
+	}
+	return (uint32_t)(w / ENG_BLOCK);
+}
+
+/* An action on the next beat (now without a tempo or stopped). */
+static void on_beat(struct eng *e, uint8_t a, int8_t arg)
+{
+	if (!e->playing || !e->beat_q || e->npend == ENG_PEND) {
+		act(e, a, arg, e->M, 0);
+		return;
+	}
+	int64_t at = next_point(e, e->M, false);
+
+	pend_add(e, a, arg, at, e->M);
+	e->rejoin = a == A_RESET || (a == A_SPEED && !arg) ? at : e->rejoin;
 }
 
 static void nudge(struct eng *e, int dir)
@@ -2289,6 +2516,7 @@ static void transport(struct eng *e, bool on)
 			cancel_switch(e, n);
 		}
 		e->npend = 0;
+		e->rejoin = 0;
 		e->roll = ROLL_OFF;
 		if (e->bpm_steps) { /* a glide in progress lands at once */
 			e->bpm_steps = 0;
@@ -2373,6 +2601,33 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 				roll_step(e, next_point(e, m, true)); /* the next step a bar on */
 			}
 		}
+		return;
+	}
+	if (a == A_SPEED || a == A_RESET) { /* every slot: half (arg) / full speed; the reset */
+		e->rejoin = 0;
+		if (a == A_RESET) {
+			struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
+
+			unqueue(e, A_LOOP, -1);
+			loop_off(e);
+			if (e->tape != TAPE_OFF) {
+				tape_land(e);
+			}
+			if (x->tgt >= 0) { /* granular freezes released (as fwd at the drop) */
+				unqueue(e, A_GRAIN, x->tgt);
+				if (x->by == BY_FREEZE) {
+					x->on = false;
+				} else {
+					e->grain.frozen = false;
+					e->grain.fill = 0;
+				}
+			}
+			e->gmove = -1;
+		}
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			slot_play(e, n, a == A_RESET ? false : e->slot[n].rev, a == A_SPEED && arg);
+		}
+		e->flash_fire = e->blk + ENG_MS(40);
 		return;
 	}
 	if (a == A_LOOP) {
@@ -2486,14 +2741,13 @@ static void update_mutes(struct eng *e)
 	}
 }
 
-/* Track setup drop: toggles chosen while held apply now (reverse, half speed). */
-static void drop(struct eng *e, int n)
+/* Slot n plays in direction rev at speed half from now: the drop's, a whole-mix speed change's
+ * and the reset's. Half speed is admitted (the cap, the read rate): refused = a nack.
+ */
+static void slot_play(struct eng *e, int n, bool rev, bool half)
 {
 	struct eng_slot *s = &e->slot[n];
-	bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
 
-	grain_drop(e, n);
-	s->prev = s->phalf = false;
 	if (rev == s->rev && half == s->half) {
 		return;
 	}
@@ -2531,6 +2785,17 @@ static void drop(struct eng *e, int n)
 			turn(e, v, rev ? -1 : 1);
 		}
 	}
+}
+
+/* Track setup drop: toggles chosen while held apply now (reverse, half speed). */
+static void drop(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+	bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
+
+	grain_drop(e, n);
+	s->prev = s->phalf = false;
+	slot_play(e, n, rev, half);
 }
 
 static void track_key(struct eng *e, int n, bool dn)
@@ -2582,7 +2847,15 @@ static void vol_fire(struct eng *e, int up, uint32_t raw)
 		trigger(e, A_LEN, up ? 1 : -1, e->M - (int64_t)(e->blk - raw) * ENG_BLOCK);
 	} else if (e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
 		struct eng_slot *s = &e->slot[__builtin_ctz(e->keys & TRACKS)];
+		uint8_t n = e->vtap[up] && raw - e->vtap_at[up] <= tap_win(e) ? e->vtap[up] + 1 : 1;
 
+		e->vtap[up] = n;
+		e->vtap_at[up] = raw;
+		if (n == 3) { /* a triple tap: the whole mix, on the beat (taps 1-2 toggled twice) */
+			e->vtap[up] = 0;
+			on_beat(e, A_SPEED, !up); /* vol-: half speed, vol+: full speed */
+			return;
+		}
 		if (up) {
 			s->prev = !s->prev;
 		} else {
@@ -2625,6 +2898,19 @@ static void play_key(struct eng *e, bool dn)
 		if (!e->playing) {
 			transport(e, true); /* start: never snapped */
 			e->play_at = 0;
+			e->ptap = 0;
+			return;
+		}
+		/* taps 1 and 2 act at once (a loop, its release); a 3rd inside the window resets */
+		uint8_t n = e->ptap && e->blk - e->ptap_at <= tap_win(e) ? e->ptap + 1 : 1;
+
+		e->ptap = n;
+		e->ptap_at = e->blk;
+		if (n == 3) {
+			e->ptap = 0;
+			e->play_at = 0;
+			unqueue(e, A_LOOP, -1);
+			on_beat(e, A_RESET, 0);
 			return;
 		}
 		if (e->loop_on && e->loop_latch) {
@@ -2646,6 +2932,7 @@ static void play_key(struct eng *e, bool dn)
 	} else {
 		unqueue(e, A_LOOP, -1); /* hold = momentary: release ends it */
 		loop_off(e);
+		e->ptap = 0;
 	}
 }
 
@@ -2810,9 +3097,14 @@ static void on_key(struct eng *e, int k, bool dn)
 		} else if (e->ctx == C_FN && chord_rocker(e, k, dn)) {
 			/* armed: strum / hold */
 		} else if (dn && e->ctx == C_FN && !(e->keys & ROCKER & ~bit)) {
-			tape_on(e, k == ENG_FWD); /* rwd brake, fwd backspin */
+			if (k == ENG_FWD) {
+				echo_on(e); /* fwd: echo out */
+			} else {
+				tape_on(e); /* rwd: brake */
+			}
 		} else if (!dn && e->ctx == C_FN && !(e->keys & ROCKER)) {
 			tape_off(e);
+			echo_off(e);
 		}
 	}
 	if (!(e->keys & CTX_KEYS) && e->ctx != C_HOME) {
@@ -3971,8 +4263,6 @@ static void leds(struct eng *e)
 enum { NT_EMPTY, NT_FILTER, NT_COLOR, NT_GRAIN, NT_SPACE, NT_WAH, NT_WHAMMY };
 enum { MT_NODE, MT_SLOT, MT_BREP };      /* macro target kinds */
 enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
-#define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
-#define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 #define FADE     10                      /* dirty-path fade: blocks each way (20 ms) */
 
 #define FILT_DEF  {128, 0, 0, 128, 0, 133, 0, 0, 255} /* lp / hp, off, Q 0.707, LFO 1 bar */
@@ -4108,7 +4398,7 @@ int eng_fx_cycles(const struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		c += e->slot[n].sc ? e->cfg.cost[e->slot[n].sc] : 0;
 	}
-	return c + chord_cost(e) + lane_cost(e);
+	return c + chord_cost(e) + lane_cost(e) + (e->echo.st != ECHO_OFF ? ENG_ECHO_CY : 0);
 }
 
 /* Voice n's cycles by state (the cost table). A cut slot's voices skip rendering once silent
@@ -4173,8 +4463,8 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	const uint8_t *kb = fx_def[id];
 	float k[ENG_KNOBS];
 
-	if (x->guard) {
-		return false; /* the CPU guard's: out until bypassed */
+	if (x->guard || (id == ENG_FX_GRAIN && e->echo.st != ECHO_OFF)) {
+		return false; /* the CPU guard's: out until bypassed; echo out holds granular's window */
 	}
 	if (tgt < ENG_SLOTS && node < 0 && inst_type(id) != NT_EMPTY) {
 		for (int i = 0; i < 4 && node < 0; i++) {
@@ -5895,12 +6185,12 @@ static bool fast_bounds(const struct eng *e, int n, int64_t *lo, int64_t *hi)
 {
 	const struct eng_voice *v = &e->voice[n];
 	const struct eng_tl *t = &e->tl[v->tl];
-	int64_t f0 = (int64_t)v->dec_id * ENG_FPB, top = f0 + ENG_FPB - 1;
 	bool wrap = e->loop_on && t->lp && aligned(e, n);
 
 	if (v->br || v->under || v->dec_id < 0 || !v->blocks) {
 		return false;
 	}
+	int64_t f0 = dec_f0(v), top = f0 + dec_len(v) - 1; /* the decoded part */
 	top = top < (int64_t)t->song.frames - 1 ? top : (int64_t)t->song.frames - 1;
 	if (v->dir > 0) { /* fetches ipos + 2 */
 		*lo = v->ipos;
@@ -5918,6 +6208,36 @@ static bool fast_bounds(const struct eng *e, int n, int64_t *lo, int64_t *hi)
 	return *lo <= v->ipos;
 }
 
+/* The lo-fi tape bed (song header byte 504): brown noise under the song's "other" stem, at its
+ * gain (fader, cut, transport, crossfade), level 1-255 = up to ~ -40 dBFS rms. White noise from the
+ * master frame (a replay hears the same), through a leaky integrator (brown, -6 dB/octave).
+ */
+#define ROLE_OTHER 2
+
+static void hiss_add(struct eng *e, int vn, int s0, int s1, const float *g, const float *x, int xs,
+		     float *l, float *r)
+{
+	const struct eng_voice *v = &e->voice[vn];
+	const struct eng_song *sg = &e->tl[v->tl].song;
+	float a = (float)sg->hiss * (1638.0f * 3.5f / 255.0f) * v->trim;
+
+	if (!sg->hiss || sg->stem[v->stem].role != ROLE_OTHER) {
+		return;
+	}
+	for (int i = s0; i < s1; i++) {
+		uint32_t h = (uint32_t)(e->M + i) * 0x9E3779B1u;
+
+		h ^= h >> 15;
+		h *= 0x85EBCA77u;
+		h ^= h >> 13;
+		e->hbn = (e->hbn + 0.02f * ((float)(int32_t)h * (1.0f / 2147483648.0f))) * (1.0f / 1.02f);
+		float n = e->hbn * a * (xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]));
+
+		l[i] += n;
+		r[i] += n;
+	}
+}
+
 /* One voice over a segment: gain g[i], x eqp(1 - x[i]) (xs 1) or eqp(x[i]) (xs 2) in a
  * crossfade, into l / r. Voices only share e->brp (one beat repeat) and counters, so a voice
  * runs its whole segment at once; the sums into a buffer keep the per-sample order. Inside
@@ -5929,6 +6249,7 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 	struct eng_voice *v = &e->voice[vn];
 	int i = s0;
 
+	hiss_add(e, vn, s0, s1, g, x, xs, l, r);
 	if (v->stale) { /* sounds again: the history at ipos, as a rendered voice would have it */
 		v->stale = false;
 		if (!v->under) {
@@ -5943,19 +6264,21 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 			float h2l = v->h[2][0], h2r = v->h[2][1], h3l = v->h[3][0], h3r = v->h[3][1];
 			float uf = v->uf, ufd = v->ufd, trim = v->trim;
 			uint32_t frac = v->frac;
-			int64_t ipos = v->ipos, f0 = (int64_t)v->dec_id * ENG_FPB;
-			int dir = v->dir;
+			int64_t ipos = v->ipos, f0 = dec_f0(v);
+			int dir = v->dir, sh = v->sh;
 			const int16_t *dec = v->dec;
 
 			if (inc == (uint64_t)1 << 32 && frac == 0) {
 				/* 1.0x on a source frame: sample j plays frame ipos + j dir, the history
-				 * h1, h2, h3 and then the block; no Hermite, one fetch per sample
+				 * h1, h2, h3 and then the block; no Hermite, one fetch per sample (lo-fi:
+				 * stored frame (ipos + j dir) >> sh, each held 2^sh samples)
 				 */
 				int64_t room = dir > 0 ? hi - ipos : ipos - lo;
 				int m = (int64_t)(s1 - i) < room ? s1 - i : (int)room, j = 0;
 				const float fl[3] = {h1l, h2l, h3l}, fr[3] = {h1r, h2r, h3r};
-				const int16_t *q = dec + 2 * (ipos + 3 * dir - f0);
+				const int16_t *q = sh ? dec : dec + 2 * (ipos + 3 * dir - f0);
 				int dq = 2 * dir;
+				int64_t kq = ipos + 3 * dir - f0;
 
 				for (; j < m && j < 3; j++, i++) {
 					float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
@@ -5966,6 +6289,19 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 						r[i] += gg * fr[j];
 					}
 					uf = clampf(uf + ufd, 0.0f, 1.0f);
+				}
+				if (sh) {
+					for (kq += (int64_t)(j - 3) * dir; j < m; j++, i++, kq += dir) {
+						float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
+						float gg = gi * trim * uf;
+						const int16_t *z = dec + 2 * (kq >> sh);
+
+						if (gg != 0.0f) {
+							l[i] += gg * (float)z[0];
+							r[i] += gg * (float)z[1];
+						}
+						uf = clampf(uf + ufd, 0.0f, 1.0f);
+					}
 				}
 				if (xs == 0 && (ufd == 0.0f || (uf >= 1.0f && ufd > 0.0f))) {
 					for (; j < m; j++, i++, q += dq) { /* steady: uf holds */
@@ -5998,7 +6334,7 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 						hl[k] = d < 0 ? h0l : d == 0 ? h1l : d == 1 ? h2l : h3l;
 						hr[k] = d < 0 ? h0r : d == 0 ? h1r : d == 1 ? h2r : h3r;
 					} else {
-						const int16_t *z = dec + 2 * (ipos + (k - 1) * dir - f0);
+						const int16_t *z = dec + 2 * ((ipos + (k - 1) * dir - f0) >> sh);
 
 						hl[k] = (float)z[0];
 						hr[k] = (float)z[1];
@@ -6014,9 +6350,12 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 				h3r = hr[3];
 			}
 			if (i < s1 && !(inc == (uint64_t)1 << 32 && frac == 0)) {
-				/* resampling: Hermite between source frames, 0..n fetches a sample */
+				/* resampling: Hermite between source frames, 0..n fetches a sample (lo-fi:
+				 * every frame steps, a stored frame held 2^sh of them)
+				 */
 				int room = (int)(dir > 0 ? hi - ipos : ipos - lo), used = 0, dq = 2 * dir;
-				const int16_t *q = dec + 2 * (ipos + 2 * dir - f0); /* h3's frame */
+				int64_t kq = ipos + 2 * dir - f0; /* h3's frame in the block */
+				const int16_t *q = dec + 2 * (kq >> sh);
 				bool ufs = ufd == 0.0f || (uf >= 1.0f && ufd > 0.0f); /* uf holds */
 
 				for (; i < s1; i++) {
@@ -6044,7 +6383,12 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 					frac = (uint32_t)acc;
 					used += steps;
 					while (steps--) {
-						q += dq;
+						if (sh) {
+							kq += dir;
+							q = dec + 2 * (kq >> sh);
+						} else {
+							q += dq;
+						}
 						h0l = h1l;
 						h0r = h1r;
 						h1l = h2l;
@@ -6142,13 +6486,14 @@ static void fol_scan(struct eng *e, int n, int vn, int64_t p0)
 	if (!v || v->tl < 0 || v->dec_id < 0) {
 		return;
 	}
-	f0 = (int64_t)v->dec_id * ENG_FPB;
+	f0 = dec_f0(v);
 	a = p0 < v->ipos ? p0 : v->ipos;
 	b = p0 < v->ipos ? v->ipos : p0;
 	a = a > f0 ? a : f0;
-	b = b < f0 + ENG_FPB ? b : f0 + ENG_FPB;
+	b = b < f0 + dec_len(v) ? b : f0 + dec_len(v);
 	for (int64_t f = a; f < b; f += 4) {
-		int l = v->dec[2 * (f - f0)], r = v->dec[2 * (f - f0) + 1];
+		int64_t k = (f - f0) >> v->sh;
+		int l = v->dec[2 * k], r = v->dec[2 * k + 1];
 
 		l = l < 0 ? -l : l;
 		r = r < 0 ? -r : r;
@@ -6361,6 +6706,7 @@ void eng_render(struct eng *e, int16_t *out)
 	chord_tick(e);
 	tempo_step(e);
 	tape_step(e);
+	echo_step(e);
 	recover(e);
 	br_step(e);
 	fx_control(e);
@@ -6406,6 +6752,7 @@ void eng_render(struct eng *e, int16_t *out)
 		a = a > b ? a : b;
 		e->fol[4].pk = a > e->fol[4].pk ? a : e->fol[4].pk;
 	}
+	echo_run(e, L, R);
 	if (e->playing) {
 		e->M += ENG_BLOCK;
 	}
@@ -6812,7 +7159,7 @@ static void jam_capture(const struct eng *e, uint8_t *b)
  */
 static bool jam_quiet(const struct eng *e)
 {
-	if (e->keys || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF ||
+	if (e->keys || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
 	    e->gmove >= 0 || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir) {
 		return false;
@@ -7668,7 +8015,7 @@ static void init_state(struct eng *e)
 	e->scn.item = -1;
 	e->lchg = -1.0f;
 	e->tape_v = 1.0f;
-	e->tape_k[0] = 64;  /* stop: a beat */
+	e->tape_k[0] = 128; /* stop: 2 beats */
 	e->tape_k[1] = 0;   /* start: half a beat */
 	e->tape_k[2] = 102; /* curve exponent 1.8 */
 	for (int id = 0; id < ENG_FX_N; id++) {

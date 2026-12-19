@@ -91,8 +91,10 @@ export function load(buf) {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   if (buf.length < 8 || dv.getUint16(0, true) !== VERSION) return { status: BAD, values: d, why: "not a version 1 record" };
   const cnt = dv.getUint16(2, true);
-  if (!cnt || buf.length !== 8 + 2 * cnt) return { status: BAD, values: d, why: "bad length" };
+  if (buf.length < 8 + 2 * cnt) return { status: BAD, values: d, why: "bad length" };
   if (crc32(buf.subarray(0, 4 + 2 * cnt)) !== dv.getUint32(4 + 2 * cnt, true)) return { status: BAD, values: d, why: "bad crc" };
+  // 0 fields: sp-1ll's own record (the device draws follow it, as they may any record)
+  if (!cnt) return { status: NONE, values: d, why: "" };
   const r = d.slice();
   let clamped = false;
   for (let i = 0; i < Math.min(cnt, N); i++) {

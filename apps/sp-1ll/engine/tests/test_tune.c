@@ -96,9 +96,12 @@ static void test_record(void)
 	n = sp1ll_tune_pack(&d, buf);
 	CHECK(sp1ll_tune_load(&o, buf, n - 1) == SP1LL_TUNE_BAD);
 	CHECK(sp1ll_tune_load(&o, buf, 7) == SP1LL_TUNE_BAD);
-	buf[2] = buf[3] = 0;
+	CHECK(sp1ll_tune_load(&o, buf, n + 48) == SP1LL_TUNE_OK && sp1ll_tune_part(buf, n + 48) == n);
+	CHECK(sp1ll_tune_part(buf, n - 1) == 0);
+	buf[2] = buf[3] = 0; /* 0 fields: the app's own record, the defaults */
 	reseal(8);
-	CHECK(sp1ll_tune_load(&o, buf, 8) == SP1LL_TUNE_BAD);
+	CHECK(sp1ll_tune_load(&o, buf, 8) == SP1LL_TUNE_NONE && sp1ll_tune_part(buf, 56) == 8);
+	CHECK(sp1ll_tune_empty(buf + 100) == 8 && !memcmp(buf, buf + 100, 8));
 	/* a shorter record (an older layout): the rest stays default */
 	t = d;
 	t.v[SP1LL_T_TRACK_1] = 190;

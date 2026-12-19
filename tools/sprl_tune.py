@@ -194,10 +194,12 @@ def load(buf: bytes):
     if len(buf) < 8 or struct.unpack_from("<H", buf)[0] != VERSION:
         return BAD, d, "not a version 1 record"
     cnt = struct.unpack_from("<H", buf, 2)[0]
-    if cnt == 0 or len(buf) != 8 + 2 * cnt:
+    if len(buf) < 8 + 2 * cnt:
         return BAD, d, "bad length"
     if zlib.crc32(buf[:4 + 2 * cnt]) != struct.unpack_from("<I", buf, 4 + 2 * cnt)[0]:
         return BAD, d, "bad crc"
+    if cnt == 0:  # sp-1ll's own record (its device draws follow, as they may any record)
+        return NONE, d, ""
     r, clamped = list(d), False
     for i, x in enumerate(struct.unpack_from(f"<{min(cnt, N)}H", buf, 4)):
         r[i] = min(max(x, FIELDS[i][2]), FIELDS[i][3])

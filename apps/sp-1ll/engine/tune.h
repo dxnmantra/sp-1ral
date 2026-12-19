@@ -2,12 +2,15 @@
  * sp-1ll hardware tuning record: every value that depends on testing a real SP-1, in one
  * record kept in the SDK app store (sprl/store.h). Each field has a compiled default, a range
  * and units. The installer writes the record (the studio's "device tuning" section,
- * tools/sprl_tune.py); sp-1ll only reads it at boot.
+ * tools/sprl_tune.py); sp-1ll reads it at boot and only ever writes it back byte for byte,
+ * with its device draws after it.
  *
  * Record bytes, little-endian: u16 version (SP1LL_TUNE_VERSION), u16 count, count x u16
  * fields in the order below, u32 crc32 (zlib) of everything before it. Fields are only ever
  * appended: a shorter record takes the defaults for the rest, a longer one's extra fields are
- * ignored.
+ * ignored. The store record is this record, then the app's device draws (ENG_DRAWS bytes,
+ * written by sp-1ll itself; a record of 0 fields when there is no tuning record). Writing the
+ * tuning record alone clears the draws.
  *
  * Load: a bad record (version, count, length, crc) or one that fails the sanity rules
  * (ladders, LED map) is dropped whole: the compiled defaults run and the LEDs nack at boot.
@@ -150,10 +153,16 @@ enum { SP1LL_TUNE_OK, SP1LL_TUNE_CLAMPED, SP1LL_TUNE_BAD, SP1LL_TUNE_NONE };
 void sp1ll_tune_default(struct sp1ll_tune *t);
 /* SP1LL_TUNE_BYTES into buf; returns that length. */
 size_t sp1ll_tune_pack(const struct sp1ll_tune *t, uint8_t *buf);
-/* t holds the defaults to use (the app's); len 0 = no record (SP1LL_TUNE_NONE). OK or
- * CLAMPED: t holds the record. BAD: t is unchanged.
+/* t holds the defaults to use (the app's); len 0 or a record of 0 fields = no record
+ * (SP1LL_TUNE_NONE). OK or CLAMPED: t holds the record. BAD: t is unchanged. Bytes after the
+ * record are the app's (its device draws) and ignored here.
  */
 int sp1ll_tune_load(struct sp1ll_tune *t, const uint8_t *buf, size_t len);
+/* The store record's tuning part: its length if it is one (version, count, crc; the values
+ * unchecked), else 0. sp1ll_tune_empty(): the 8-byte record of 0 fields; returns 8.
+ */
+size_t sp1ll_tune_part(const uint8_t *buf, size_t len);
+size_t sp1ll_tune_empty(uint8_t *buf);
 /* The sanity rules (every field in range assumed):
  * - Track ladder: masks 1-15 rising by >= 20 mV, then Play's 4 levels rising, the first at
  *   least 1 mV above all four Tracks;

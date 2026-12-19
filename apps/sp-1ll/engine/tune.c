@@ -61,10 +61,13 @@ int sp1ll_tune_load(struct sp1ll_tune *t, const uint8_t *buf, size_t len)
 		return SP1LL_TUNE_BAD;
 	}
 	cnt = rd16(buf + 2);
-	if (cnt == 0 || len != 8 + 2 * cnt ||
+	if (len < 8 + 2 * cnt ||
 	    eng_crc32(buf, 4 + 2 * cnt) !=
 		    ((uint32_t)rd16(buf + 4 + 2 * cnt) | (uint32_t)rd16(buf + 6 + 2 * cnt) << 16)) {
 		return SP1LL_TUNE_BAD;
+	}
+	if (cnt == 0) {
+		return SP1LL_TUNE_NONE; /* no fields: the app's own record (its draws after it) */
 	}
 	for (size_t i = 0; i < cnt && i < SP1LL_TUNE_N; i++) {
 		const struct sp1ll_tune_field *f = &sp1ll_tune_fields[i];
@@ -78,6 +81,30 @@ int sp1ll_tune_load(struct sp1ll_tune *t, const uint8_t *buf, size_t len)
 	}
 	*t = r;
 	return clamped ? SP1LL_TUNE_CLAMPED : SP1LL_TUNE_OK;
+}
+
+size_t sp1ll_tune_part(const uint8_t *buf, size_t len)
+{
+	size_t n = len >= 8 ? 8 + 2 * (size_t)rd16(buf + 2) : 0;
+
+	if (!n || n > len || rd16(buf) != SP1LL_TUNE_VERSION ||
+	    eng_crc32(buf, (uint32_t)n - 4) !=
+		    ((uint32_t)rd16(buf + n - 4) | (uint32_t)rd16(buf + n - 2) << 16)) {
+		return 0;
+	}
+	return n;
+}
+
+size_t sp1ll_tune_empty(uint8_t *buf)
+{
+	uint32_t crc;
+
+	wr16(buf, SP1LL_TUNE_VERSION);
+	wr16(buf + 2, 0);
+	crc = eng_crc32(buf, 4);
+	wr16(buf + 4, crc);
+	wr16(buf + 6, crc >> 16);
+	return 8;
 }
 
 bool sp1ll_tune_sane(const struct sp1ll_tune *t)

@@ -111,8 +111,10 @@ class CParity(unittest.TestCase):
             self.assertEqual(self.same(st.pack(v)), st.BAD)
         good = st.pack(custom)
         for b in (raw(custom, version=2), raw(custom, count=0), raw(custom, count=st.N + 1),
-                  raw(custom, crc_xor=1), good[:-1], good + b"\0", b"\1\0\0"):
+                  raw(custom, crc_xor=1), good[:-1], b"\1\0\0"):
             self.assertEqual(self.same(b), st.BAD)
+        self.assertEqual(self.same(good + b"\0" * 48), st.OK)              # sp-1ll's draws after it
+        self.assertEqual(self.same(raw([]) + b"\0" * 48), st.NONE)         # 0 fields: its own
         self.assertEqual(self.same(raw(custom[:10])), st.OK)               # rest = defaults
         self.assertEqual(st.load(raw(custom[:10]))[1][10:], d[10:])
         self.assertEqual(self.same(raw(custom + [7, 9])), st.OK)           # extras ignored

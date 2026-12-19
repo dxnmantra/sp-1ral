@@ -880,18 +880,19 @@ test("m: the studio's playback version is the engine's; an edited jam is stamped
 
 // (n) split into stems (split.mjs) against a fake desktop host: the button's rule, progress, the 4 stems, errors
 test("o: admit (the rack's meter): songCost when nothing is refused; busy and no-room refusals in slot order; the split admitted first; MAC_DEF == engine.c mac_def", () => {
+  const D = T.defaults(), cy = (n) => D[T.I[n]]; // the cost table the device compiles in
   const zero = new Uint8Array(48), on = (types, extra = {}) => G.chainRecord({ ...C.defaultChain(), ...extra,
     nodes: [0, 1, 2, 3].map((k) => (types[k] ? C.node(types[k], true) : C.node())) });
   const a = on(["filter", "color"]), b = on(["filter"]);
   const k = C.admit([a, b, zero, zero]);
   assert.equal(k.model, C.songCost([a, b, zero, zero]).model);
-  assert.deepEqual(k.per, [55 + 135, 55, 0, 0]);
+  assert.deepEqual(k.per, [cy("cy_filter") + cy("cy_color"), cy("cy_filter"), 0, 0]);
   assert.equal(k.room, k.budget - k.model);
   // granular on two slots: the first takes the one instance
   const g = on(["granular"]), r = C.admit([g, g], T.defaults(), { names: ["drums", "vocals"] });
   assert.deepEqual([r.nodes[0][0].state, r.nodes[1][0].state], ["on", "refused"]);
   assert.equal(r.nodes[1][0].why, "granular is busy on drums: stays off");
-  assert.equal(r.wanted, r.model + 240);
+  assert.equal(r.wanted, r.model + cy("cy_grain"));
   // color has two instances; a 3rd is busy
   const c3 = C.admit([on(["color"]), on(["color"]), on(["color"])]);
   assert.deepEqual(c3.nodes.map((n) => n[0].state), ["on", "on", "refused"]);
@@ -901,8 +902,8 @@ test("o: admit (the rack's meter): songCost when nothing is refused; busy and no
   assert.ok(full.model <= full.budget && full.nodes.flat().some((n) => n.state === "refused" && /^no room: /.test(n.why)));
   // a split (blend < 255) costs cy_blend, admitted before the node at the split
   const s = C.admit([on(["filter", "color"], { split: 1, blend: 128 })]);
-  assert.deepEqual(s.split[0], { state: "on", cost: 50, why: "" });
-  assert.equal(s.per[0], 55 + 50 + 135);
+  assert.deepEqual(s.split[0], { state: "on", cost: cy("cy_blend"), why: "" });
+  assert.equal(s.per[0], cy("cy_filter") + cy("cy_blend") + cy("cy_color"));
   // the default macros, byte for byte
   const src = fs.readFileSync(path.join(REPO, "apps/sp-1ll/engine/engine.c"), "utf8");
   const m = src.match(/mac_def\[4\]\[25\] = \{([^;]*)\};/)[1].match(/\{[^}]*\}/g).map((r) => r.slice(1, -1).split(",").map((x) => Number(x.trim())));

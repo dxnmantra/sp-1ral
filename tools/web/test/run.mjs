@@ -149,12 +149,13 @@ test("b: INFO -> push slot 3 -> LIST -> BOOT 3 -> ERASE 3 -> LIST (real installe
   const state = path.join(TMP, "card-e2e.img");
   let h = await session(state);
   const inf = await S.info(h.link);
-  assert.deepEqual(inf, { abi: 1, proto: 7, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.8.0" });
+  assert.deepEqual(inf, { abi: 1, proto: 8, capacity_blocks: CAP, lib_start: CAP - 131072, slots: 64, mod_slots: 15, max_data: 4096, version: "0.9.0" });
   // STATUS: host.c's fixed device (slot 0 after a soft reset, lstate with 7 swaps)
   assert.deepEqual(await S.status(h.link), { boot_reason: 4, image_slot: 0, selected_slot: 0, swap_count: 7, lstate_valid: true, handoff_valid: true });
-  // STATS: host.c has no timing hook, so every counter is 0 (proto 7: + the CPU counters)
+  // STATS: host.c has no timing hook, so every counter is 0 (proto 7: + the CPU counters,
+  // proto 8: + the phase counters)
   assert.equal(h.link.window, 2);
-  assert.deepEqual(await S.stats(h.link, true), Object.fromEntries(S.STATS_FIELDS.concat(S.STATS_CPU).map((k) => [k, 0])));
+  assert.deepEqual(await S.stats(h.link, true), Object.fromEntries(S.STATS_FIELDS.concat(S.STATS_CPU, S.STATS_PHASE).map((k) => [k, 0])));
   const seen = [];
   await S.push(h.link, midi, 3, (d, t) => seen.push([d, t]));
   assert.ok(seen.length > 2 && seen.every(([d], i) => i === 0 || d >= seen[i - 1][0]));
@@ -356,6 +357,22 @@ test("c: proto 7 window: two writes in flight, answers in order, a failure throw
   d.link.window = 1; // an older installer: one at a time
   for (let i = 0; i < 3; i++) await S.songWrite(d.link, 16384 + i, blk);
   assert.equal(d.most, 1);
+});
+
+test("c: proto 8 pads a frame that ends on a full 64-byte USB packet with one more 0x00", async () => {
+  for (const proto of [7, 8]) {
+    const out = [];
+    const link = new S.Link({ write: async (b) => { out.push(b); }, read: async () => new Uint8Array(0) });
+    link.proto = proto;
+    for (let k = 0; k < 200; k++) await link.post(S.SONG_WRITE, new Uint8Array(k).fill(1));
+    const full = out.filter((b) => b.length % 64 === 0);
+    if (proto === 7) assert.ok(full.length > 0);
+    else {
+      assert.equal(full.length, 0);
+      const padded = out.filter((b) => b.length > 1 && b[b.length - 1] === 0 && b[b.length - 2] === 0);
+      assert.ok(padded.length > 0 && padded.every((b) => b.length % 64 === 1));
+    }
+  }
 });
 
 // ---- (d) byte-for-byte vs sprl_install.py --------------------------------------------------------

@@ -79,6 +79,24 @@ class Cobs(unittest.TestCase):
             link.call(si.INFO, timeout=0.05)
         self.assertEqual(link.seq, 1)
 
+    def test_link_pad(self):
+        """proto 8: a frame ending on a full 64-byte USB packet gets one more 0x00 (an empty
+        frame); proto 7 frames go out as before."""
+        for proto in (7, 8):
+            out = []
+            link = si.Link(out.append, lambda: b"")
+            link.proto = proto
+            for k in range(200):
+                link._post(si.SONG_WRITE, bytes([1]) * k)
+            full = [b for b in out if len(b) % 64 == 0]
+            if proto == 7:
+                self.assertTrue(full)
+            else:
+                self.assertEqual(full, [])
+                padded = [b for b in out if b.endswith(b"\0\0")]
+                self.assertTrue(padded)
+                self.assertTrue(all(len(b) % 64 == 1 for b in padded))
+
     def test_link_window(self):
         """proto 7: two writes in flight, answers in order; a failure raises from a later
         request and leaves nothing in flight; window 1 = one at a time."""
@@ -219,8 +237,8 @@ class Simulated(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("capacity_blocks  7733248", r.stdout)
         self.assertIn(f"lib_start        {7733248 - 131072}", r.stdout)
-        self.assertIn("version          0.8.0", r.stdout)
-        self.assertIn("proto            7", r.stdout)
+        self.assertIn("version          0.9.0", r.stdout)
+        self.assertIn("proto            8", r.stdout)
 
     def test_push_ls_boot_rm(self):
         r = self.tool("push", "--yes-untested",self.sprl, "--slot", "3")

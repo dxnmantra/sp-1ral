@@ -37,7 +37,10 @@ static const struct pwm_dt_spec leds[] = {DT_FOREACH_CHILD(DT_PATH(leds), LED_SP
 static struct {
 	uint32_t frames, rx_bytes, write_blocks;
 	uint64_t rx, rx_wait, handle, write, tx, gap;
+	uint64_t handle_main; /* of handle: on this thread's CPU (the rest: other threads, sleeps) */
 } tm;
+static atomic_t rx_reads; /* uart_fifo_read() calls that returned bytes: ~ USB OUT transfers */
+static struct inst st;
 static k_thread_runtime_stats_t cpu0, main0; /* CPU counters at the last clear */
 
 static int timed_write(uint32_t lba, const uint8_t *buf, uint32_t n)
@@ -71,11 +74,15 @@ static void stats(uint32_t v[INST_STATS_X], bool clear)
 		us(mt.total_cycles - main0.total_cycles),
 		us(cpu.total_cycles - cpu0.total_cycles - (mt.total_cycles - main0.total_cycles)),
 		us(cpu.idle_cycles - cpu0.idle_cycles),
+		/* phases (proto 8): of handle, COBS decode, crc32 check, main thread CPU */
+		us(st.decode_cyc), us(st.crc_cyc), us(tm.handle_main), (uint32_t)atomic_get(&rx_reads),
 	};
 
 	memcpy(v, r, sizeof(r));
 	if (clear) {
 		tm = (__typeof__(tm)){0};
+		st.decode_cyc = st.crc_cyc = 0;
+		atomic_set(&rx_reads, 0);
 		cpu0 = cpu;
 		main0 = mt;
 	}
@@ -104,6 +111,9 @@ static void uart_cb(const struct device *dev, void *user_data)
 		int n = room ? uart_fifo_read(dev, p, (int)room) : 0;
 
 		ring_buf_commit(&rx_ring, n > 0 ? (uint32_t)n : 0);
+		if (n > 0) {
+			atomic_inc(&rx_reads);
+		}
 		if (room == 0) {
 			uart_irq_rx_disable(dev);
 			atomic_set(&rx_off, 1);
@@ -127,8 +137,8 @@ static const struct inst_io io = {
 	.read = sprl_emmc_read,
 	.write = timed_write, /* inst.c put() guard, then the driver's write window */
 	.stats = stats,
+	.clock = k_cycle_get_32,
 };
-static struct inst st;
 static uint8_t out[INST_OUT_MAX];
 
 /* ---- gestures (the kit's are off in prj.conf) ---- */
@@ -316,9 +326,13 @@ int main(void)
 		rx_finish(k + 1); /* the 0x00 too: the ring takes the next request meanwhile */
 		uint32_t t_end = k_cycle_get_32();
 
+		k_thread_runtime_stats_t c0, c1;
+
 		begin_command();
+		(void)k_thread_runtime_stats_get(k_current_get(), &c0);
 		size_t n = inst_rx(&st, 0, out);
 
+		(void)k_thread_runtime_stats_get(k_current_get(), &c1);
 		atomic_set(&busy, 0);
 		if (n == 0) {
 			continue; /* empty frame (resync) */
@@ -331,6 +345,7 @@ int main(void)
 			tm.rx += t_end - t_first;
 		}
 		tm.handle += t_resp - t_end;
+		tm.handle_main += c1.total_cycles - c0.total_cycles;
 		/* uart_poll_out blocks while the TX FIFO is full (hw-flow-control, overlay). A
 		 * host that stops reading stops this loop, so the WDT resets the device.
 		 */

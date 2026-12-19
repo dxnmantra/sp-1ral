@@ -239,12 +239,13 @@ static int cmd_status(struct inst *st, uint8_t *out, size_t *olen)
 	return INST_OK;
 }
 
-/* u8 flags (bit 0 clear after the read, bit 1 + the CPU counters), 3 pad: the platform's
- * timing counters.
+/* u8 flags (bit 0 clear after the read, bit 1 + the CPU counters, bit 2 + the CPU and the
+ * phase counters), 3 pad: the platform's timing counters.
  */
 static int cmd_stats(struct inst *st, const uint8_t *a, uint8_t *out, size_t *olen)
 {
-	uint32_t v[INST_STATS_X] = {0}, n = a[0] & 2 ? INST_STATS_X : INST_STATS_N;
+	uint32_t v[INST_STATS_X] = {0},
+		 n = a[0] & 4 ? INST_STATS_X : a[0] & 2 ? INST_STATS_C : INST_STATS_N;
 
 	if (st->io->stats) {
 		st->io->stats(v, a[0] & 1);
@@ -743,6 +744,11 @@ static int dispatch(struct inst *st, uint8_t cmd, const uint8_t *a, size_t n, ui
 	}
 }
 
+static uint32_t now(const struct inst *st)
+{
+	return st->io->clock ? st->io->clock() : 0;
+}
+
 size_t inst_handle(struct inst *st, const uint8_t *p, size_t n, uint8_t *r)
 {
 	size_t len = 0;
@@ -751,7 +757,11 @@ size_t inst_handle(struct inst *st, const uint8_t *p, size_t n, uint8_t *r)
 	r[0] = (uint8_t)((n ? p[0] : 0) | 0x80);
 	r[2] = n >= 4 ? p[2] : 0;
 	r[3] = n >= 4 ? p[3] : 0;
-	if (n < 8 || n > INST_REQ_MAX || p[1] != 0 || get32(p + n - 4) != lk_crc32(p, n - 4)) {
+	uint32_t t0 = now(st);
+	bool bad = n < 8 || n > INST_REQ_MAX || p[1] != 0 || get32(p + n - 4) != lk_crc32(p, n - 4);
+
+	st->crc_cyc += now(st) - t0;
+	if (bad) {
 		s = INST_E_PACKET;
 	} else {
 		s = dispatch(st, p[0], p + 4, n - 8, r + 4, &len);
@@ -789,7 +799,10 @@ size_t inst_rx(struct inst *st, uint8_t byte, uint8_t *out)
 	if (st->rx_len == 0 && !st->rx_overflow) {
 		return 0; /* empty frame: resync */
 	}
+	uint32_t t0 = now(st);
+
 	n = st->rx_overflow ? SIZE_MAX : inst_cobs_decode(frame, st->rx_len, pkt);
+	st->decode_cyc += now(st) - t0;
 	st->rx_len = 0;
 	st->rx_overflow = false;
 	/* undecodable or oversize: answered as a bad packet (cmd/seq unknown = 0) */

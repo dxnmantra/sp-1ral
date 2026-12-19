@@ -33,6 +33,7 @@
   const STATS_FIELDS = ["frames", "rx_bytes", "rx_us", "rx_wait_us", "handle_us", "write_us", "card_us",
     "write_blocks", "tx_us", "gap_us", "crc_errors", "timeouts", "burst_aborts", "fallbacks"];
   const STATS_CPU = ["cpu_main_us", "cpu_other_us", "cpu_idle_us"]; // + flag bit 1 (proto 7)
+  const STATS_PHASE = ["decode_us", "crc_us", "handle_main_us", "rx_reads"]; // + flag bit 2 (proto 8)
   const STATUS = { // CONTRACTS §6 "Status"; sprl_install.py:35
     1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
     5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
@@ -188,7 +189,10 @@
 
     async post(cmd, payload) {
       this.seq = (this.seq % 0xFFFF) + 1; // 1..65535: seq 0 is the device's "unknown" (CONTRACTS §6; sprl_install.py:121)
-      await this.t.write(encodeRequest(cmd, this.seq, payload));
+      let f = encodeRequest(cmd, this.seq, payload);
+      // proto 8: end on a short USB packet (one more 0x00 = an empty frame, ignored)
+      if ((this.proto || 0) >= 8 && f.length % 64 === 0) f = concat(f, new Uint8Array([0]));
+      await this.t.write(f);
       return this.seq;
     }
 
@@ -567,8 +571,9 @@
    *  An older installer rejects it with status 2 (unknown command): the error's .status. */
   async function stats(link, clear = false) {
     const cpu = (link.proto || 0) >= 7; // flag bit 1 (info() first; an 0.7.0 would take it as clear)
-    const names = cpu ? STATS_FIELDS.concat(STATS_CPU) : STATS_FIELDS;
-    const r = await link.call(STATS, new Uint8Array([(clear ? 1 : 0) | (cpu ? 2 : 0), 0, 0, 0]));
+    const phase = (link.proto || 0) >= 8; // flag bit 2
+    const names = STATS_FIELDS.concat(cpu ? STATS_CPU : [], phase ? STATS_PHASE : []);
+    const r = await link.call(STATS, new Uint8Array([(clear ? 1 : 0) | (cpu ? 2 : 0) | (phase ? 4 : 0), 0, 0, 0]));
     if (r.length !== 4 * names.length) throw new InstallError(`STATS payload is ${r.length} bytes, expected ${4 * names.length}`);
     return Object.fromEntries(names.map((k, i) => [k, dv(r).getUint32(4 * i, true)]));
   }
@@ -614,7 +619,7 @@
     SONG_INFO, SONG_WRITE, SONG_CRC, CAT_WRITE, CAT_COMMIT, REGION_READ, SONG_MAX, CRC_MAX, READ_MAX,
     needSongs, songInfo, songWrite, songCrc, catWrite, catCommit, regionRead,
     STORE_READ, STORE_WRITE, STORE_BLOCKS, needStore, storeRead, storeWrite,
-    STATS, STATS_FIELDS, STATS_CPU, stats,
+    STATS, STATS_FIELDS, STATS_CPU, STATS_PHASE, stats,
   };
   if (typeof module === "object" && module.exports) module.exports = SPRL;
   else root.SPRL = SPRL;

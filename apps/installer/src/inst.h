@@ -16,11 +16,13 @@
 #include <sprl/store.h>
 #include "core.h"
 
-#define INST_VERSION  "0.8.0"
-#define INST_PROTO    7u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
+#define INST_VERSION  "0.9.0"
+#define INST_PROTO    8u /* 2: + STATUS (0x08); 3: + MOD_LIST/WRITE/COMMIT/ERASE (0x09-0x0C);
 			  * 4: + SONG_INFO/WRITE/CRC, CAT_WRITE/COMMIT, REGION_READ (0x0D-0x12);
 			  * 5: + STORE_READ/WRITE (0x13-0x14); 6: + STATS (0x15);
-			  * 7: two write requests in flight (CONTRACTS §6), STATS cpu flag
+			  * 7: two write requests in flight (CONTRACTS §6), STATS cpu flag;
+			  * 8: 1 KiB USB OUT transfers (host pads a frame ending on a full packet),
+			  *    STATS phase flag
 			  */
 #define INST_MAX_DATA 4096u                    /* WRITE payload, bytes */
 #define INST_SONG_MAX 16384u                   /* SONG_WRITE / CAT_WRITE payload, bytes */
@@ -61,7 +63,8 @@ enum {
 #define INST_STATUS_LEN    20u /* STATUS response payload */
 #define INST_SONG_INFO_LEN 24u /* SONG_INFO response payload */
 #define INST_STATS_N       14u /* STATS response: u32 counters in CONTRACTS §6 order */
-#define INST_STATS_X       17u /* ... + 3 CPU counters with flag bit 1 (proto 7) */
+#define INST_STATS_C       17u /* ... + 3 CPU counters with flag bit 1 (proto 7) */
+#define INST_STATS_X       21u /* ... + 4 phase counters with flag bit 2 (proto 8) */
 #define INST_MOD_LIST_LEN (SPRL_MOD_SLOTS * (1u + SPRL_MOD_HDR_SIZE)) /* 1455 B */
 
 /* CONTRACTS §6 status codes */
@@ -92,6 +95,7 @@ struct inst_io {
 	int (*read)(uint32_t lba, uint8_t *buf, uint32_t n);        /* n 512-byte blocks */
 	int (*write)(uint32_t lba, const uint8_t *buf, uint32_t n); /* only via the guard */
 	void (*stats)(uint32_t v[INST_STATS_X], bool clear);        /* STATS; NULL = all 0 */
+	uint32_t (*clock)(void); /* cycle counter for the phase times below; NULL = none */
 };
 
 struct inst {
@@ -114,6 +118,10 @@ struct inst {
 	/* receive state */
 	size_t rx_len;
 	bool rx_overflow;
+	/* io->clock cycles spent in COBS decode and in the request crc32 check; the caller
+	 * reads and zeroes them (STATS)
+	 */
+	uint64_t decode_cyc, crc_cyc;
 };
 
 /* blocks = EXT_CSD SEC_COUNT, or 0 if the card failed. A card of <= 128 MiB counts as

@@ -269,6 +269,15 @@ sends unsolicited data.
 **Frame:** COBS(packet) followed by one 0x00. Standard COBS (254-byte blocks). An empty
 frame (0x00 alone) is ignored, so a host can send 0x00 to resync.
 
+**USB transfers** (proto 8, installer 0.9.0+): the device receives in 1 KiB USB OUT
+transfers, and a transfer ends only when it is full or on a short packet (< 64 bytes). So a
+host writes each frame in one write and, when the frame's length on the wire (COBS bytes + its
+0x00) is a multiple of 64, appends one more 0x00: the last packet is then short and the device
+gets the whole frame at once; the extra 0x00 is an empty frame and is ignored. Without it the
+frame's last bytes wait on the device until more data comes, and the request times out. A host
+pads only once INFO has said proto ≥ 8 (`sprl_install.py` and `sprl.js` `Link` post); INFO
+itself and the session's resync 0x00 are short frames.
+
 **Host rules**: at session start send 0x00 (it ends any partial frame the device
 holds: an earlier run that died mid-WRITE, a ModemManager `AT` probe), then **must** read and
 drop input for at least 0.3 s before the first command (`sprl_install.py` `Link.resync` and
@@ -300,7 +309,7 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 
 | cmd | Name | Request payload | Response payload |
 |---|---|---|---|
-| 0x01 | INFO | — | u16 abi, u16 proto (=7; 6 = installer 0.7.x, no request window, STATS without the CPU flag; 5 = installer 0.6.x, no STATS; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
+| 0x01 | INFO | — | u16 abi, u16 proto (=8; 7 = installer 0.8.x, 64-byte USB transfers (no frame padding), STATS without the phase flag; 6 = installer 0.7.x, no request window, STATS without the CPU flag; 5 = installer 0.6.x, no STATS; 4 = installer 0.5.x, no STORE_*; 3 = installer 0.4.x, no SONG_*/CAT_*; 2 = installer 0.3.x, no MOD_*; 1 = before 0.3.0, no STATUS), u32 capacity_blocks (0 = no usable card), u32 lib_start (block), u8 slots (64), u8 mod_slots (15; 0 before proto 3), u16 max_data (4096), char version[16] (ASCII, NUL-padded; see below) = 32 B |
 | 0x02 | LIST | — | 64 × (u8 valid, 256 B slot header as stored) = 16448 B. valid = the launcher's header check (`lk_header_ok`) |
 | 0x03 | WRITE | slot, u32 offset, data (1..4096 B) | — |
 | 0x04 | COMMIT | slot, 512 B = the slot's block 0 (header + image bytes 0..255, 0xFF-padded) | — |
@@ -320,9 +329,9 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
 | 0x12 | REGION_READ | u32 block, u16 count (1..32) | count × 512 B |
 | 0x13 | STORE_READ | u32 block offset (0..63), u16 count (1..32), offset + count ≤ 64 | count × 512 B |
 | 0x14 | STORE_WRITE | u32 block offset (0..63), data (n × 512 B, n = 1..32), offset + n ≤ 64 | — |
-| 0x15 | STATS | u8 flags (bit 0 clear, bit 1 CPU), 3 pad | 14 × u32 = 56 B, 17 × u32 = 68 B with bit 1; see below |
+| 0x15 | STATS | u8 flags (bit 0 clear, bit 1 CPU, bit 2 CPU + phases), 3 pad | 14 × u32 = 56 B, 17 × u32 = 68 B with bit 1, 21 × u32 = 84 B with bit 2; see below |
 
-- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.8.0"`), copied
+- **INFO** `version`: the installer's version string (`INST_VERSION`, today `"0.9.0"`), copied
   into a zeroed 16-byte field, so it is NUL-padded. A host strips trailing NULs and must also
   accept 16 characters with no NUL.
 - **WRITE**: `offset` = byte offset in the slot; multiple of 512, ≥ 512 (block 0 is COMMIT's),
@@ -429,7 +438,12 @@ oversize frame gets a status-1 response with cmd 0x80 and seq 0.
   counted), then the driver's retry counters `crc_errors`, `timeouts`, `burst_aborts`,
   `fallbacks`; with bit 1 (proto 7) three more: `cpu_main_us` (the installer's main thread),
   `cpu_other_us` (every other thread: USB stack, workqueues, input; an ISR counts to the
-  thread it interrupted), `cpu_idle_us`. With a request window, `rx_us` runs from the first byte
+  thread it interrupted), `cpu_idle_us`; with bit 2 (proto 8; an 0.8.x ignores it) those three
+  and four more: `decode_us` (of handle: COBS decode), `crc_us` (of handle: the request crc32
+  check), `handle_main_us` (of handle: CPU on the main thread; the rest went to other threads
+  and ISRs, or to sleeps in the eMMC driver), `rx_reads` (CDC ACM reads that returned bytes,
+  about one per USB OUT transfer: `rx_bytes / rx_reads` near 1024 = 1 KiB transfers, near 64 =
+  one per packet). With a request window, `rx_us` runs from the first byte
   the main loop takes of a request (often already buffered) to its 0x00. An installer before 0.7.0 answers status 2: a host says STATS needs a newer
   installer. Earlier commands are unchanged; STATS touches no state but its counters
   (`sprl_install.py stats`, `sprl.js` `stats`).

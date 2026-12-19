@@ -2,7 +2,9 @@
 /*
  * Installer: uart_poll_out() on the CDC ACM node blocks (instead of dropping bytes) when
  * its TX FIFO is full (zephyr usbd_cdc_acm.c cdc_acm_poll_out, flow_ctrl).
+ * RX: four 1 KiB OUT transfers queued (CMakeLists.txt: the class's RX buffers are 1 KiB).
  */
 &board_cdc_acm_uart {
 	hw-flow-control;
+	rx-fifo-size = <4096>;
 };

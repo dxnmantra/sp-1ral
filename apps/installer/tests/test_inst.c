@@ -104,7 +104,7 @@ static int f_write(uint32_t lba, const uint8_t *b, uint32_t n)
 	return fault && fail_mode != DROP ? -EIO : 0;
 }
 
-static const struct inst_io fio = {f_read, f_write, NULL};
+static const struct inst_io fio = {f_read, f_write, NULL, NULL};
 static struct inst st;
 
 /* ---- client side: build a request, feed it byte by byte, decode the response ---- */
@@ -460,7 +460,7 @@ static void test_protocol(void)
 	memcpy(&cap, b + 4, 4);
 	memcpy(&ls, b + 8, 4);
 	CHECK(cap == CAP && ls == LIB && b[12] == 64 && b[13] == 15 && b[14] == 0 && b[15] == 0x10);
-	CHECK(INST_PROTO == 7 && !strcmp(INST_VERSION, "0.8.0"));
+	CHECK(INST_PROTO == 8 && !strcmp(INST_VERSION, "0.9.0"));
 	CHECK(!strcmp((const char *)b + 16, INST_VERSION));
 	CHECK(call(INST_INFO, junk, 1, NULL, NULL) == INST_E_ARG);
 	CHECK(call(0x00, NULL, 0, NULL, NULL) == INST_E_CMD);
@@ -1491,9 +1491,16 @@ static void f_stats(uint32_t v[INST_STATS_X], bool clear)
 	stats_cleared = clear;
 }
 
+static uint32_t f_clock(void) /* + 1 per read: every timed phase counts 1 */
+{
+	static uint32_t t;
+
+	return t++;
+}
+
 static void test_stats(void)
 {
-	static const struct inst_io sio = {f_read, f_write, f_stats};
+	static const struct inst_io sio = {f_read, f_write, f_stats, NULL};
 	const uint8_t keep[4] = {0}, clear[4] = {1};
 	uint8_t *b;
 	size_t n;
@@ -1516,6 +1523,18 @@ static void test_stats(void)
 	CHECK(call(INST_STATS, cpu, 4, &b, &n) == INST_OK && n == 68 && !stats_cleared);
 	memcpy(&v, b + 64, 4);
 	CHECK(v == 0x01020304u * 17);
+	const uint8_t phase[4] = {6}; /* proto 8: CPU + phases; bit 2 alone means the same */
+
+	CHECK(call(INST_STATS, phase, 4, &b, &n) == INST_OK && n == 84 && !stats_cleared);
+	memcpy(&v, b + 80, 4);
+	CHECK(v == 0x01020304u * 21);
+	CHECK(call(INST_STATS, (const uint8_t[4]){4}, 4, NULL, &n) == INST_OK && n == 84);
+	/* the clock hook times decode and the crc32 check of every frame */
+	static const struct inst_io cio = {f_read, f_write, f_stats, f_clock};
+
+	inst_init(&st, &cio, 0);
+	CHECK(call(INST_STATS, keep, 4, NULL, NULL) == INST_OK);
+	CHECK(st.decode_cyc == 1 && st.crc_cyc == 1);
 	CHECK(call(INST_STATS, NULL, 0, NULL, NULL) == INST_E_ARG);
 	CHECK(call(INST_STATS, clear, 3, NULL, NULL) == INST_E_ARG);
 	inst_init(&st, &fio, CAP);

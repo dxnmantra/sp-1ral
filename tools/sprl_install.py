@@ -60,6 +60,7 @@ STATS_FIELDS = ("frames", "rx_bytes", "rx_us", "rx_wait_us", "handle_us", "write
                 "write_blocks", "tx_us", "gap_us", "crc_errors", "timeouts", "burst_aborts",
                 "fallbacks")   # CONTRACTS §6 STATS, in order
 STATS_CPU = ("cpu_main_us", "cpu_other_us", "cpu_idle_us")   # + flag bit 1 (proto 7)
+STATS_PHASE = ("decode_us", "crc_us", "handle_main_us", "rx_reads")   # + flag bit 2 (proto 8)
 STATUS = {1: "bad packet", 2: "unknown command", 3: "bad argument", 4: "write guard refused",
           5: "eMMC I/O error", 6: "no usable eMMC", 7: "bad header", 8: "sha256 mismatch",
           9: "slot is empty", 10: "no valid app tag"}
@@ -179,7 +180,10 @@ class Link:
     def _post(self, cmd, payload):
         self.seq = self.seq % 0xFFFF + 1   # 1..65535: seq 0 is the device's "unknown"
         pkt = struct.pack("<BBH", cmd, 0, self.seq) + payload
-        self.write(cobs_encode(pkt + struct.pack("<I", zlib.crc32(pkt))) + b"\0")
+        frame = cobs_encode(pkt + struct.pack("<I", zlib.crc32(pkt))) + b"\0"
+        if getattr(self, "proto", 0) >= 8 and len(frame) % 64 == 0:
+            frame += b"\0"   # proto 8: end on a short USB packet (an empty frame, ignored)
+        self.write(frame)
         return self.seq
 
     def flush(self, keep: int = 0):
@@ -354,13 +358,15 @@ def stats(link, clear=False):
     """STATS (0x15, installer 0.7.0+): where the device's time went since the last clear."""
     try:
         cpu = getattr(link, "proto", 0) >= 7   # flag bit 1 (an 0.7.0 would take it as clear)
-        body = link.call(STATS, struct.pack("<B3x", (1 if clear else 0) | (2 if cpu else 0)))
+        phase = getattr(link, "proto", 0) >= 8   # flag bit 2
+        body = link.call(STATS, struct.pack("<B3x", (1 if clear else 0) | (2 if cpu else 0)
+                                            | (4 if phase else 0)))
     except InstallError as e:
         if "unknown command" in str(e):
             raise InstallError("this installer has no STATS command; update the installer "
                                "(0.7.0 or later) to see this") from None
         raise
-    names = STATS_FIELDS + (STATS_CPU if cpu else ())
+    names = STATS_FIELDS + (STATS_CPU if cpu else ()) + (STATS_PHASE if phase else ())
     if len(body) != 4 * len(names):
         raise InstallError(f"STATS payload is {len(body)} bytes, expected {4 * len(names)}")
     return dict(zip(names, struct.unpack(f"<{len(names)}I", body)))
@@ -377,6 +383,12 @@ def stats_lines(s):
                f"host gap {s['gap_us'] / n / 1000:.2f}")
     if busy:
         out.append(f"request bytes    {s['rx_bytes'] / busy * 1e6 / 1000:.0f} KB/s over the counted time")
+    if "decode_us" in s:
+        other = s["handle_us"] - s["decode_us"] - s["crc_us"] - s["write_us"]
+        out.append(f"handle phases    decode {s['decode_us'] / n / 1000:.2f} ms, crc {s['crc_us'] / n / 1000:.2f}, "
+                   f"write {s['write_us'] / n / 1000:.2f}, other {other / n / 1000:.2f}; "
+                   f"main thread CPU {s['handle_main_us'] / n / 1000:.2f}, "
+                   f"{s['rx_bytes'] / max(1, s['rx_reads']):.0f} B per USB read")
     cpu = sum(s.get(k, 0) for k in STATS_CPU)
     if cpu:
         out.append("cpu              " + ", ".join(f"{k[4:-3]} {100 * s[k] / cpu:.0f}%" for k in STATS_CPU))

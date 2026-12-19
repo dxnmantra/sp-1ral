@@ -20,7 +20,7 @@ while stopped) and the jam pool (the studio makes it; jams below).
 
 ```sh
 sprl build -p always -b sp1 -d build/sp-1ll sp-1ral/apps/sp-1ll
-tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.15.0 --icon 0b11000011
+tools/sprl_pack.py pack build/sp-1ll/zephyr/zephyr.bin -o sp-1ll.sprl --name sp-1ll --version 0.15.1 --icon 0b11000011
 # sim: a song in <dir>/emmc.img, the output in <dir>/audio.wav
 sprl build -p always -b native_sim/native/64 -S sp1-sim -d build/sim-sp-1ll sp-1ral/apps/sp-1ll
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o song.sp1l --bpm 120
@@ -287,9 +287,12 @@ retrigger and stutter fire by chance (their page 2 f3 / f4), rolled on the node'
 beat .. 1 bar) while the effect is on, from a fixed seed: the same session plays the same
 fires. At its bottom a macro leaves the chain as loaded.
 
-After Function (or a mix-in) the faders hold their values until moved; a move then glides to
-the fader, landing on the next 1/16 of the beat at least 30 ms later. The song's end stops and
-rewinds. A read the card can't keep up with fades the slot out and back in, in time.
+After Function (or a mix-in) the faders hold their values until moved `mac_pickup` (20 of
+1023) from where they were left, as the macros do; a move then glides to the fader, landing on
+the next 1/16 of the beat at least 30 ms later. The faders read nothing while a Track, Play or
+vol key is down: a fader moved under one holds its value too, from where the release finds it.
+The song's end stops and rewinds. A read the card can't keep up with fades the slot out and
+back in, in time.
 
 **Chords.** Function + a Track strikes a chord of the lead song's key, in the sound the song
 names (its header's chord field; none = no chords). The strike arms the chord keys until

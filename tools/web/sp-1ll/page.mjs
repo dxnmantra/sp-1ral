@@ -544,7 +544,7 @@ async function connect() {
     const usb = { usbVendorId: S.USB_VID, usbProductId: S.USB_PID };
     const port = (await navigator.serial.getPorts()).find((p) => { const i = p.getInfo(); return i.usbVendorId === usb.usbVendorId && i.usbProductId === usb.usbProductId; })
       ?? await navigator.serial.requestPort({ filters: [usb] });
-    await port.open({ baudRate: 115200 });
+    await port.open({ baudRate: 115200, bufferSize: 65536 });
     st.transport = S.serialTransport(port);
     st.link = new S.Link(st.transport);
     await st.link.resync();

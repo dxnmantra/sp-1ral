@@ -124,6 +124,8 @@ static inline bool sprl_cat_newer(uint32_t a, uint32_t b)
 #define SPRL_SONG_VERSION 1u
 #define SPRL_SONG_CODEC_IMA4 0u /* IMA-ADPCM 4-bit stereo, 505 frames per block */
 #define SPRL_SONG_RATE    48000u
+/* lo-fi: stems stored at 48 kHz / 2 or / 4 (positions and frames stay in 48 kHz frames) */
+#define SPRL_SONG_RATE_OK(r) ((r) == SPRL_SONG_RATE || (r) == SPRL_SONG_RATE / 2 || (r) == SPRL_SONG_RATE / 4)
 #define SPRL_SONG_FRAMES_PER_BLOCK 505u
 
 /* tempo / key flags (header byte 31) */
@@ -184,7 +186,8 @@ struct sprl_song_hdr {
 	uint8_t notes_bits;
 	uint8_t pad1;
 	uint32_t orig_bpm;  /* Q16.16, pre-stretched only */
-	uint32_t reserved;
+	uint8_t hiss;       /* lo-fi tape bed level under the "other" stem, 0 = none */
+	uint8_t pad2[3];
 	uint32_t crc;       /* crc32 of bytes [0, 508) */
 } __packed;
 /* chord params (sprl_song_chord.params, CONTRACTS §12.2; 0 = the default) */
@@ -233,7 +236,7 @@ BUILD_ASSERT(offsetof(struct sprl_song_hdr, stem) == 48 &&
 static inline bool sprl_song_hdr_ok(const struct sprl_song_hdr *h, uint32_t crc, uint32_t blocks)
 {
 	if (__builtin_memcmp(h->magic, SPRL_SONG_MAGIC, 8) != 0 || h->version != SPRL_SONG_VERSION ||
-	    h->codec != SPRL_SONG_CODEC_IMA4 || h->rate != SPRL_SONG_RATE || h->crc != crc) {
+	    h->codec != SPRL_SONG_CODEC_IMA4 || !SPRL_SONG_RATE_OK(h->rate) || h->crc != crc) {
 		return false;
 	}
 	for (int i = 0; i < 4; i++) {

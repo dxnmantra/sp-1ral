@@ -233,7 +233,7 @@ def parse_song_header(h: bytes, blocks: int = None) -> dict:
         raise SongError("short header")
     (magic, ver, codec, rate, frames, bpm, downbeat, bpb, key, conf, tflags,
      *cue) = _HEAD.unpack_from(h, 0)
-    if magic != SONG_MAGIC or ver != SONG_VERSION or codec != CODEC_IMA4 or rate != RATE:
+    if magic != SONG_MAGIC or ver != SONG_VERSION or codec != CODEC_IMA4 or rate not in (RATE, RATE // 2, RATE // 4):
         raise SongError("not an sp-1ll song header (magic, version, codec or rate)")
     if struct.unpack_from("<I", h, 508)[0] != zlib.crc32(h[:508]):
         raise SongError("song header crc32 mismatch")

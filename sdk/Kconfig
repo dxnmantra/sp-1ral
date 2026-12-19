@@ -225,6 +225,15 @@ config SPRL_STORE
 	  (CONTRACTS.md §11). sprl_store_init() sets the eMMC write window
 	  to that window, so the app can write nothing else.
 
+config SPRL_STATUS
+	bool "Status patterns: loading / progress / ready / error (sprl/status.h)"
+	depends on PWM
+	depends on $(dt_nodelabel_enabled,led_track_1)
+	help
+	  sprl_status_loading(), _progress(), _ready(), _error(): the shared
+	  LED patterns (CONTRACTS.md §13), drawn by one lowest-priority thread
+	  (768 B stack) until ready/off hands the LEDs back.
+
 endif # SPRL_SAFETY
 
 module = SPRL

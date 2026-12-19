@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 zephyr_library()
-zephyr_library_sources(handoff.c tag.c)
+zephyr_library_sources(handoff.c tag.c status_pat.c)
+zephyr_library_sources_ifdef(CONFIG_SPRL_STATUS status.c)
 zephyr_library_sources_ifdef(CONFIG_SPRL_SAFETY safety.c gesture.c)
 zephyr_library_sources_ifdef(CONFIG_SPRL_CONSOLE_BOOT concmd.c)
 zephyr_library_sources_ifdef(CONFIG_SPRL_STORE store.c)

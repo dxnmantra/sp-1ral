@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sprl/status.h>
 #include "../src/core.h"
 
 static int fails, checks;
@@ -648,7 +649,25 @@ static void f_feed(void)
 	feeds++;
 }
 
-static const struct lk_io fio = {f_map, f_erase, f_write, f_read, f_feed};
+/* progress: calls, last report, any step that wasn't +1 or any total change */
+static uint32_t prog_calls, prog_done, prog_total, prog_bad;
+
+static void f_progress(uint32_t done, uint32_t total)
+{
+	if (done != prog_done + 1 || (prog_calls && total != prog_total) || done > total) {
+		prog_bad++;
+	}
+	prog_calls++;
+	prog_done = done;
+	prog_total = total;
+}
+
+static void prog_reset(void)
+{
+	prog_calls = prog_done = prog_total = prog_bad = 0;
+}
+
+static const struct lk_io fio = {f_map, f_erase, f_write, f_read, f_feed, f_progress};
 
 static void make_image(uint8_t *img, uint32_t size, uint32_t seed)
 {
@@ -733,7 +752,11 @@ static void test_install(void)
 		/* clean install */
 		put_old(OLD, lst);
 		reset_faults();
+		prog_reset();
 		CHECK(lk_install(&fio, 3, 0, iobuf) == 0);
+		/* copy progress: one step per page of each pass (hash, copy, verify), 1..54 */
+		CHECK(prog_calls == 3 * 18 && prog_done == 3 * 18 && prog_total == 3 * 18 &&
+		      prog_bad == 0);
 		clean_ops = ops;
 		clean_reads = reads;
 		CHECK(boot_result(OLD, NEW) == B_NEW);
@@ -800,8 +823,13 @@ static void test_install(void)
 	memcpy(snap_fl, fl, sizeof(fl));
 	mmc[SPRL_IMG_HDR_SIZE + NEW - 1] ^= 1;
 	reset_faults();
+	prog_reset();
 	CHECK(lk_install(&fio, 3, 0, iobuf) == -EBADMSG);
 	CHECK(ops == 0 && !memcmp(fl, snap_fl, sizeof(fl)));
+	CHECK(prog_calls == 18 && prog_done == 18 && prog_total == 54 && prog_bad == 0);
+	CHECK(lk_err_code(-EBADMSG) == SPRL_ERR_CORRUPT && lk_err_code(-ENOENT) == SPRL_ERR_NOIMAGE &&
+	      lk_err_code(-ENOEXEC) == SPRL_ERR_NOTAPP && lk_err_code(-EIO) == SPRL_ERR_IO &&
+	      lk_err_code(-EPERM) == SPRL_ERR_IO);
 	CHECK(boot_result(OLD, NEW) == B_OLD);
 	mmc[SPRL_IMG_HDR_SIZE + 5000] ^= 1;
 	mmc[SPRL_IMG_HDR_SIZE + NEW - 1] ^= 1;
@@ -832,7 +860,10 @@ static void test_install(void)
 	reset_faults();
 	CHECK(lk_install(&fio, 3, 0, iobuf) == 0);
 	reset_faults();
+	prog_reset();
+	prog_done = 2 * 18; /* the already-installed path reports the verify pass only */
 	CHECK(lk_install(&fio, 3, 0, iobuf) == 0 && ops == 0);
+	CHECK(prog_calls == 18 && prog_done == 54 && prog_total == 54 && prog_bad == 0);
 	reset_faults();
 	CHECK(lk_install(&fio, 9, 0, iobuf) == 0 && ops == 2);
 	CHECK(LSTATE_FL->selected_slot == 9 && boot_result(OLD, NEW) == B_NEW);

@@ -793,7 +793,7 @@ static int l_read(uint32_t lba, uint8_t *b, uint32_t n)
 static void test_launcher_installs_it(void)
 {
 	static uint8_t iobuf[LK_IO_BUF];
-	const struct lk_io lio = {l_map, l_erase, l_write, l_read, NULL};
+	const struct lk_io lio = {l_map, l_erase, l_write, l_read, NULL, NULL};
 	size_t total = make_sprl(123457, 13);
 	uint8_t want[32];
 

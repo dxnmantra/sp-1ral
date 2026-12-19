@@ -5,6 +5,7 @@
  */
 #include <errno.h>
 #include <string.h>
+#include <sprl/status.h>
 #include "core.h"
 
 /* ---- CRC-32 (IEEE 802.3, reflected 0xEDB88320, init/xorout 0xFFFFFFFF) ----
@@ -340,6 +341,14 @@ static uint32_t page_len(uint32_t p)
 	return left < LK_PAGE ? left : LK_PAGE;
 }
 
+/* Per page of pass `pass` (0 hash, 1 copy, 2 verify) of lk_install. */
+static void progress(const struct lk_io *io, uint32_t pass, uint32_t p, uint32_t pages)
+{
+	if (io->progress) {
+		io->progress(pass * pages + p + 1, 3 * pages);
+	}
+}
+
 static bool flash_sha_ok(const struct lk_io *io, uint32_t pages)
 {
 	uint8_t got[32];
@@ -348,6 +357,7 @@ static bool flash_sha_ok(const struct lk_io *io, uint32_t pages)
 	for (uint32_t p = 0; p < pages; p++) {
 		lk_sha256_update(&sha, io->map(SPRL_APP_ADDR + p * LK_PAGE), page_len(p));
 		feed(io);
+		progress(io, 2, p, pages);
 	}
 	lk_sha256_final(&sha, got);
 	return memcmp(got, hdr.sha256, 32) == 0;
@@ -407,6 +417,7 @@ int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t
 		lk_sha256_update(&sha, page, page_len(p));
 		lk_tag_chk_update(&tc, page, page_len(p)); /* a tiny image has no tag: refused */
 		feed(io);
+		progress(io, 0, p, pages);
 	}
 	lk_sha256_final(&sha, got);
 	if (memcmp(got, hdr.sha256, 32) != 0) {
@@ -439,6 +450,7 @@ int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t
 
 		err = page ? put(io, SPRL_APP_ADDR + p * LK_PAGE, page, LK_PAGE) : -EIO;
 		feed(io);
+		progress(io, 1, p - 1, pages); /* page 0 counts last, when it is written */
 	}
 	if (!err) {
 		const uint8_t *page = slot_page(io, slot_lba, 0, buf);
@@ -450,6 +462,7 @@ int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t
 		if (!err && memcmp(io->map(SPRL_APP_ADDR), page, LK_PAGE) != 0) {
 			err = -EIO;
 		}
+		progress(io, 1, pages - 1, pages);
 	}
 	if (err) {
 		return err;
@@ -461,6 +474,20 @@ int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t
 	}
 	LK_LSTATE_PENDING(&s) = 0;
 	return lstate_put(io, &s);
+}
+
+uint32_t lk_err_code(int err)
+{
+	switch (err) {
+	case -ENOENT:
+		return SPRL_ERR_NOIMAGE;
+	case -EBADMSG:
+		return SPRL_ERR_CORRUPT;
+	case -ENOEXEC:
+		return SPRL_ERR_NOTAPP;
+	default:
+		return SPRL_ERR_IO;
+	}
 }
 
 int lk_adopt(const struct lk_io *io)

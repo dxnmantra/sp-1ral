@@ -29,6 +29,7 @@
 #include <hal/nrf_power.h>
 #include <sprl/emmc.h>
 #include <sprl/sprl.h>
+#include <sprl/status.h>
 #include "core.h"
 
 /* fastpath.S uses literals; keep them equal to the ABI and the MDK. */
@@ -85,6 +86,7 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_SPRL_POWER_KEY) &&
 #define PAGE_FLASH_MS 400
 #define BLINK_MS      250 /* cursor on/off */
 #define FRAME_MS      25  /* menu LED update + WDT feed period, smooth enough for the fade */
+#define ERR_SHOW_MS   3000 /* a failed install shows its error code this long, then the menu */
 
 static const struct device *const flash = DEVICE_DT_GET(DT_CHOSEN(zephyr_flash_controller));
 static const struct gpio_dt_spec fn_btn = GPIO_DT_SPEC_GET(DT_NODELABEL(button_fnc), gpios);
@@ -163,12 +165,44 @@ static const uint8_t *io_map(uint32_t addr)
 	return (const uint8_t *)(uintptr_t)addr;
 }
 
+/* ---- status patterns (CONTRACTS §13, sprl/status.h) ---- */
+
+static void leds_status(int state, uint32_t arg, uint32_t t)
+{
+	uint8_t lvl[8];
+
+	(void)sprl_status_frame(state, arg, t, lvl);
+	for (uint32_t i = 0; i < 8; i++) {
+		(void)pwm_set_pulse_dt(&leds[i],
+				       (uint32_t)((uint64_t)leds[i].period * lvl[i] / SPRL_ST_FULL));
+	}
+}
+
+/* lk_install calls this per page (3 passes); the blink runs on uptime. */
+static void on_progress(uint32_t done, uint32_t total)
+{
+	leds_status(SPRL_ST_PROGRESS, done * 100u / total, k_uptime_get_32());
+}
+
+/* No console in the launcher: the code is on the LEDs only. WDT fed. */
+static void show_error(uint32_t code)
+{
+	int64_t t0 = k_uptime_get();
+
+	for (int64_t t = 0; t < ERR_SHOW_MS; t = k_uptime_get() - t0) {
+		sprl_wdt_feed();
+		leds_status(SPRL_ST_ERROR, code, (uint32_t)t);
+		k_msleep(FRAME_MS);
+	}
+}
+
 static const struct lk_io io = {
 	.map = io_map,
 	.erase = io_erase,
 	.write = io_write,
 	.read = sprl_emmc_read, /* read only: the launcher never calls sprl_emmc_write */
 	.feed = sprl_wdt_feed,
+	.progress = on_progress,
 };
 
 /* ---- eMMC library (CONTRACTS §4) ---- */
@@ -200,11 +234,23 @@ static bool slot_valid(uint32_t slot)
 	return lk_header_ok(&hdr);
 }
 
-static int install(uint32_t slot)
+/* 0 = installed and verified; else the error code, already shown for ERR_SHOW_MS. */
+static uint32_t install(uint32_t slot)
 {
-	int err = lib_ready();
+	uint32_t code;
 
-	return err ? err : lk_install(&io, slot, slot_lba(slot), buf);
+	leds_status(SPRL_ST_PROGRESS, 0, 0); /* t = 0: Track1 lit while the card starts */
+	if (lib_ready()) {
+		code = SPRL_ERR_NOCARD;
+	} else {
+		int err = lk_install(&io, slot, slot_lba(slot), buf);
+
+		code = err ? lk_err_code(err) : 0;
+	}
+	if (code) {
+		show_error(code);
+	}
+	return code;
 }
 
 /* ---- leave ---- */
@@ -362,8 +408,7 @@ static FUNC_NORETURN void menu(bool app_ok, bool safe)
 			} else if (k.code == INPUT_KEY_MENU && fn_down >= 0) {
 				/* release of a press seen in the menu (not the power-on press) */
 				if (k_uptime_get() - fn_down < CONFIRM_MS && (valid & BIT64(sel))) {
-					/* steady = installing */
-					leds_show(BIT(sel % LK_PAGE_SLOTS), 0xFF, false);
+					/* progress bar while copying, error code if it fails */
 					if (install(sel) == 0) {
 						launch();
 					}

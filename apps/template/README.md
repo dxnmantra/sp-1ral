@@ -2,8 +2,9 @@
 
 > **Status: never run on hardware.** Built and run on the host (`native_sim`) only.
 
-Smallest sp-1ral app: blinks Play 1 (the top Play LED), logs hello + the handoff block over
-USB CDC-ACM. The safety kit is on by default (WDT feeding, fatal error -> reboot, Function held
+Smallest sp-1ral app: shows the status patterns around a stand-in load (loading, a progress
+bar, the ready confirm; `sprl/status.h`, CONTRACTS §13), then blinks Play 1 (the top Play LED),
+logs hello + the handoff block over USB CDC-ACM. The safety kit is on by default (WDT feeding, fatal error -> reboot, Function held
 3 s -> power off, Track1+Track4 held -> back to the launcher, ~1.2 s by default).
 
 Copy this folder to start a new app. No `BOARD_ROOT` lines are needed: board `sp1` and the

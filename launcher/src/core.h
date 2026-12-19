@@ -134,6 +134,11 @@ struct lk_io {
 	int (*write)(uint32_t addr, const void *data, uint32_t len);
 	int (*read)(uint32_t lba, uint8_t *buf, uint32_t n); /* n eMMC blocks */
 	void (*feed)(void);                   /* WDT, called per page */
+	/* May be NULL. lk_install: after each page of its three passes (hash the eMMC
+	 * image, copy, hash the flash), done 1..total, total = 3 x pages; done == total
+	 * once the flash is verified (the already-installed path jumps to the last pass).
+	 */
+	void (*progress)(uint32_t done, uint32_t total);
 };
 #define LK_IO_BUF (9u * LK_BLOCK) /* one flash page + the 256 B header offset */
 
@@ -151,6 +156,10 @@ struct lk_io {
  * during 5, no lstate + a verified image.
  */
 int lk_install(const struct lk_io *io, uint32_t slot, uint32_t slot_lba, uint8_t *buf);
+/* lk_install's error -> the status error code shown on the LEDs (sprl/status.h, CONTRACTS
+ * §13): -EIO 1, -ENOENT 2, -EBADMSG 3, -ENOEXEC 4, anything else 1.
+ */
+uint32_t lk_err_code(int err);
 
 /* Boot decision (CONTRACTS §2/§5). */
 enum lk_action {

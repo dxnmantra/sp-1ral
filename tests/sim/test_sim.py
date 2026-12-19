@@ -51,10 +51,18 @@ class SimTest(unittest.TestCase):
         return s
 
     def test_template_blink(self):
-        """play_1: on 100 ms / off 900 ms, +-1 tick."""
+        """Status patterns first (sprl/status.h): loading, a progress bar, the ready fade to
+        all off; then play_1: on 100 ms / off 900 ms, +-1 tick."""
         s = self.sim(TEMPLATE)
-        self.assertIsNotNone(s.wait(lambda e: e.get("t", 0) > 5000, 6000))
-        led = [(e["t"], e["pulse"] > 0) for e in s.events if e.get("led") == "play_1"]
+        self.assertIsNotNone(s.wait(lambda e: e.get("t", 0) > 8000, 9000))
+        trk = [(e["t"], e["pulse"]) for e in s.events if e.get("led") == "track_4"]
+        p4 = [(e["t"], e["pulse"]) for e in s.events if e.get("led") == "play_4"]
+        self.assertTrue(any(p for _, p in trk) and trk[-1][1] == 0, trk)  # loading dot, then off
+        self.assertTrue(p4 and p4[-1][1] == 0, p4)  # the bar reached Play 4, ready ended off
+        ready_end = max(trk[-1][0], p4[-1][0])
+        self.assertLess(ready_end, 3000)
+        led = [(e["t"], e["pulse"] > 0) for e in s.events
+               if e.get("led") == "play_1" and e["t"] > ready_end]
         self.assertGreaterEqual(len(led), 8)
         for (t0, on), (t1, _) in zip(led, led[1:]):
             want = 100 if on else 900

@@ -19,6 +19,7 @@ the handoff block and `sprl_exit()`.
 | `include/sprl/handoff.h`, `lib/sprl/handoff.c` | CONTRACTS §2 handoff block at 0x2003FF00 + `sprl_exit()`. |
 | `include/sprl/sprl.h`, `lib/sprl/safety.c` | Safety kit. |
 | `include/sprl/store.h`, `lib/sprl/store.c` | CONTRACTS §11 app store (`CONFIG_SPRL_STORE`); host test in `lib/sprl/tests/`. |
+| `include/sprl/status.h`, `lib/sprl/status_pat.c`, `status.c` | CONTRACTS §13 status patterns: the generator (also used by the launcher) and the API (`CONFIG_SPRL_STATUS`); host test in `lib/sprl/tests/`. |
 
 ## Using it
 
@@ -129,6 +130,12 @@ See `apps/template/` for a full app.
       `sprl_store_save(buf, len, deadline)`. Sets the write window to that window, so the
       app can write nothing else; blank, corrupt or another app's data reads as empty.
       Host test: `sdk/lib/sprl/tests/run.sh`.
+  - `CONFIG_SPRL_STATUS` (default n): the shared status patterns, `sprl/status.h`
+    (CONTRACTS §13): `sprl_status_loading()`, `sprl_status_progress(pct)`,
+    `sprl_status_error(code)`, `sprl_status_off()`, and `sprl_status_ready()` (a 400 ms confirm,
+    then the LEDs are yours). One lowest-priority thread draws them (768 B stack); don't write
+    the LEDs yourself between a status call and ready / off. Same patterns as the launcher's
+    install. Host test of the generator: `sdk/lib/sprl/tests/run.sh`.
 - `sprl/sim.h`: `sprl_sim_audio(lr, frames)` appends 48 kHz stereo frames to
   `<sim dir>/audio.wav` when the sim runs with `--sprl-audio=wav` (native_sim only).
 - `sprl_exit()` always writes 0x5A (OPEN_MENU) to GPREGRET2, the primary handoff

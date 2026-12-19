@@ -1180,3 +1180,57 @@ dropped) are the source log, the pass logs what it applied, its own outcomes and
 Header flags 2 | 4, parent = the source's id, no master audio; an unedited save is the jam's
 own bytes. The studio sends it back with JAM_COMMIT (§6) at the pool's free tail under the
 pool's next id (index flags 8 | 16); the device plays it like any jam.
+
+## 13. Status patterns (`sprl/status.h`)
+
+One look on the 8 LEDs for "loading", "progress", "ready" and "error n", shared by the launcher,
+every app and every mod. Defined once, in `sprl_status_frame()` (`sdk/lib/sprl/status_pat.c`):
+the launcher calls it directly, apps reach it through the API below. LEDs in contract order:
+0-3 = Track1-4 left to right, 4-7 = Play1-4 top down (§3 icon order). "Low" = 1/8 of full, the
+launcher's normal "on" level.
+
+| State | Pattern | Ends |
+|---|---|---|
+| loading | one low dot walks the Track row, Track1 → Track4, 150 ms a step, then again; Play row dark | next call |
+| progress `pct` | a low bar: `floor(pct × 8 / 100)` LEDs steady, Track1-4 then Play1-4; the next LED blinks low (300 ms on, 300 off) to show it is alive; 100 = all 8 steady | next call |
+| ready | all 8 full at once, fading to off over 400 ms | by itself; LEDs off, the app's again |
+| error `code` | Track row = the code in binary at full, steady (Track1 = 8, Track2 = 4, Track3 = 2, Track4 = 1); the Play row blinks full, all four together, 250 ms on, 250 off | next call |
+
+They don't collide with the existing displays: the menu's slot view (steady low LEDs, a full
+blinking cursor, a breathing page LED) and page flash (one full LED); the kit's exit
+acknowledgment (all 8 at half, steady), restart countdown (all 8 blinking at 4 Hz) and power-off;
+sp-1ll's nack (all 8 flash twice) and its entry / power-off sweeps (all 8 in turn). Loading never
+lights more than one LED, progress never goes above low, and error keeps its Track LEDs steady
+while only the Play row blinks.
+
+**Error codes** 1-15 (anything else shows as 15). 1-6 mean the same everywhere; 7 is reserved;
+8-15 are the app's or mod's own.
+
+| Code | `SPRL_ERR_*` | Meaning |
+|---|---|---|
+| 1 | `IO` | storage read / write failed (eMMC, internal flash) |
+| 2 | `NOIMAGE` | nothing valid there (bad header, no image, no song) |
+| 3 | `CORRUPT` | a hash or crc check failed |
+| 4 | `NOTAPP` | not runnable here (no app tag, wrong ABI, refused mod) |
+| 5 | `NOCARD` | no eMMC (init failed, card too small) |
+| 6 | `NOMEM` | out of RAM or space |
+
+**Launcher.** An install (§5) shows progress 0 while the card starts, then one step per page of
+its three passes (hash the library image, copy, hash the flash): `done × 100 / (3 × pages)`.
+The WDT is fed per page as before. A failed install shows its error code for 3 s (no card 5,
+bad header 2, hash mismatch 3, no app tag 4, any read / write error 1), then the menu as before.
+The launcher has no console: the code is on the LEDs only. The handoff (§2) is unchanged.
+
+**SDK** (`CONFIG_SPRL_STATUS`, opt-in, needs the safety kit): `sprl_status_loading()`,
+`sprl_status_progress(pct)`, `sprl_status_error(code)` (also prints `sprl: error <code>` on the
+console) and `sprl_status_off()` from any context; `sprl_status_ready()` blocks the calling
+thread for the 400 ms confirm and returns with the LEDs off and the app's. One thread at the
+lowest preemptible priority (768 B stack) draws every 25 ms through `sprl_led_set()`, so the
+kit's exit / restart / power-off displays win. It sleeps until the first call, so an app that
+never calls one keeps its LEDs untouched. It runs only when nothing above it is runnable: a
+loader that never blocks or sleeps freezes the frames (the WDT rules are unchanged).
+Between a status call and ready / off, the app must not write the LEDs itself.
+
+**Mods.** Compiled mods: the runtime makes the calls around table parsing and pool fills. Lua
+mods (`apps/engine`): a `status` table in the host API wrapping the same four calls. Neither is
+built yet.

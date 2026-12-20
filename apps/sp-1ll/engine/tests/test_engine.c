@@ -1474,7 +1474,7 @@ static void test_fx_roles(void)
 		macro_to(n, 512);
 		const struct eng_slot *s = &E.slot[n];
 
-		CHECK(s->mac.v == mv && s->nmt == (n == 2 || n == 3 ? 4 : 4));
+		CHECK(s->mac.v == mv && s->nmt == (n == 3 ? 3 : 4));
 		switch (n) {
 		case 0: /* drums: DJ low-pass, resonance, drive (sq), beat repeat at the top */
 			CHECK(near(s->dj, ((128.0f + (41.0f - 128.0f) * (mv / (179.0f / 255.0f))) - 128.0f) / 128.0f));

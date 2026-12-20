@@ -4459,7 +4459,8 @@ static const uint8_t fx_def[ENG_FX_N][ENG_KNOBS] = {
 };
 
 /* Role default macros, in the song header's macro record format: drums dark -> broken,
- * bass warm, other (instrument) wash -> lift, vocals wash -> throw.
+ * bass warm, other (instrument) wash -> lift, vocals wash -> throw. Vocals had a 3rd target on the
+ * default chain's granular (0.17.0: its cost kept the spring out): gone since 0.17.0.
  */
 static const uint8_t mac_def[4][25] = {
 	{0x00, 0x48, 1, 0, 179, 128, 41, 0x04, 0, 102, 204, 38, 115,
@@ -4468,7 +4469,7 @@ static const uint8_t mac_def[4][25] = {
 	 0x05, 0, 128, 255, 0, 77, 0x44, 2, 179, 255, 0, 51},
 	{0x00, 0x40, 2, 0, 179, 0, 230, 0x16, 0, 77, 255, 170, 85,
 	 0x44, 2, 77, 255, 0, 153, 0x05, 0, 153, 255, 0, 102},
-	{0x00, 0x40, 2, 0, 179, 0, 217, 0x16, 0, 77, 255, 170, 102,
+	{0x00, 0x40, 2, 0, 179, 0, 217, 0xC0, 0, 0, 0, 0, 0,
 	 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201},
 };
 

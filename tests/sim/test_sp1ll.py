@@ -410,21 +410,25 @@ class Sp1llTest(unittest.TestCase):
         self.assertEqual(bad, [])
 
     def test_flavor_macro_vocals(self):
-        """Function + fader 4 up (vocals: send to the spring on the bus): a tail that
-        outlives the release (the macro springs back); once it dies the bus idles and the slot
-        is the dry mix again, sample-exact. Slots 1-3 (faders down) are cut first: with four
-        stems rendering and reading, the CPU cap has no room for the spring."""
+        """Function + fader 4 up (vocals: send to the spring on the bus): it latches (0.17.0: no
+        spring back), so the spring keeps going after Function is let go; Function again and the
+        fader to the bottom lets it go: a tail that outlives it; once it dies the bus idles and
+        the slot is the dry mix again, sample-exact. Slots 1-3 (faders down) are cut first: with
+        four stems rendering and reading, the CPU cap has no room for the spring."""
         cuts = [key(1200 + 60 * i + d, "track_%d" % (i + 1), not d)
                 for i in range(3) for d in (0, 30)]
         a, s0, fd = self.solo(4, cuts + [key(1500, "fn", True), {"at": 1600, "fader": 4, "v": 0.85},
-                                         key(2500, "fn", False)], 9300)
+                                         key(2500, "fn", False), key(3500, "fn", True),
+                                         {"at": 3600, "fader": 4, "v": 0.0}, key(3800, "fn", False)],
+                              9300)
 
         def diff(f0, f1):
             return sum(1 for f in range(f0, f1) if list(a[2 * f:2 * f + 2]) !=
                        mix(self.dec, f - s0, fd))
         self.assertEqual(diff(1200 * 48, 1500 * 48), 0)  # dry before
         self.assertGreater(diff(2000 * 48, 2400 * 48), 15000)  # the spring while up
-        self.assertGreater(diff(2700 * 48, 3000 * 48), 5000)  # its tail after the release
+        self.assertGreater(diff(2700 * 48, 3400 * 48), 15000)  # latched after Function
+        self.assertGreater(diff(3700 * 48, 4000 * 48), 5000)  # its tail after the let-go
         self.assertEqual(diff(7000 * 48, 8500 * 48), 0)  # tail gone: dry, bit for bit
 
 

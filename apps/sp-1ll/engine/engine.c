@@ -3534,7 +3534,13 @@ static void on_key(struct eng *e, int k, bool dn)
 				e->draw.show_rate = e->blk + ENG_MS(1000);
 			}
 		} else if (e->ctx == C_FN && chord_rocker(e, k, dn)) {
-			/* armed: strum / hold */
+			/* armed: strum / hold. A brake or echo out held since before the arm lets go
+			 * with the last rocker key, whichever layer took the release
+			 */
+			if (!dn && !(e->keys & ROCKER)) {
+				tape_off(e);
+				echo_off(e);
+			}
 		} else if (dn && e->ctx == C_FN && !(e->keys & ROCKER & ~bit)) {
 			if (k == ENG_FWD) {
 				echo_on(e); /* fwd: echo out */
@@ -4337,11 +4343,25 @@ static void arp_start(struct eng *e, int kind, int dir, uint64_t t)
 	}
 }
 
+/* The chord's tones let go at output frame at; a tone still to come (a strum's later tones, a
+ * strike on a grid point ahead) sounds a tap's length first: nothing queued is left ringing.
+ */
 static void chord_release(struct eng *e, uint64_t at)
 {
+	struct chord *d = &e->ch.dsp;
+
 	for (int k = 0; k < CH_TONES; k++) {
-		if (e->ch.dsp.t[k].stage) {
-			ch_post(&e->ch.dsp, at, CH_EV_OFF, k, 0.0f, 0);
+		uint64_t t = at;
+		bool on = d->t[k].stage;
+
+		for (int i = 0; i < d->nev; i++) {
+			if (d->ev[i].kind == CH_EV_ON && d->ev[i].tone == k && d->ev[i].at + GATE_MIN > t) {
+				t = d->ev[i].at + GATE_MIN;
+				on = true;
+			}
+		}
+		if (on) {
+			ch_post(d, t, CH_EV_OFF, k, 0.0f, 0);
 		}
 	}
 }

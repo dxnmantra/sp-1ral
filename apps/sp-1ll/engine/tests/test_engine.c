@@ -4240,6 +4240,81 @@ static void test_chord_revoice_release(void)
 	printf("  a re-voice leaves a releasing chord releasing: silent after the keys\n");
 }
 
+/* A brake (Function + rwd) held when a chord is armed under it: the other rocker key strums,
+ * and the brake lets go with the last rocker key. Through 0.23.0 the chord layer took both
+ * releases and the brake never let go (the same for echo out under fwd).
+ */
+static void test_chord_brake_under(void)
+{
+	for (int echo = 0; echo < 2; echo++) {
+		int held = echo ? ENG_FWD : ENG_RWD, other = echo ? ENG_RWD : ENG_FWD;
+
+		songs_plain();
+		song_chord(0, (const uint8_t[16]){CH_PLUCK}, 0);
+		setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+		chord_start();
+		key(ENG_FN, true);
+		step();
+		key(held, true);
+		run(20);
+		CHECK(echo ? E.echo.st != 0 : E.tape != 0);
+		key(ENG_T1, true); /* the arm */
+		run(20);
+		key(other, true); /* the chord's strum */
+		run(20);
+		CHECK(E.ch.armed && E.ch.rk == other);
+		key(held, false);
+		run(5);
+		key(other, false);
+		run(5);
+		key(ENG_T1, false);
+		key(ENG_FN, false);
+		run(3000);
+		CHECK(!E.tape && !E.echo.st && !E.ch.on);
+	}
+	printf("  a brake / echo out held under a chord arm lets go with the last rocker key\n");
+}
+
+/* The keys let go while a strum's tones are still to come (a strum waiting on a coarse grid
+ * past the tap's gate, the rocker and Function up as it fires): every tone gets its release.
+ * Through 0.23.0 only the tones already sounding did, and the rest rang on (seen with a
+ * ratchet hold, where a strike under the held rocker sounds nothing itself).
+ */
+static void test_chord_release_queued(void)
+{
+	for (int hold = ENG_HOLD_CHORDS; hold <= ENG_HOLD_RATCHET; hold += 2) {
+		int n;
+
+		songs_plain();
+		song_chord(0, NULL, 0x87); /* pad, G minor */
+		setup_chords(ENG_SRC_SONG, (uint8_t)hold, 0x2545F491u);
+		E.cfg.snap_grid = ENG_G4;
+		chord_start();
+		key(ENG_FN, true);
+		step();
+		key(ENG_T1, true);
+		run(10);
+		key(ENG_T1, false);
+		run(400); /* the strike rang out */
+		CHECK(E.ch.armed && ch_silent(&E.ch.dsp));
+		/* just past a grid point and its late window: the strum waits most of a beat */
+		while (E.M % 24000 < 2000 || E.M % 24000 > 2400) {
+			step();
+		}
+		key(ENG_FWD, true);
+		n = 0;
+		while (!E.ch.dsp.nev && n++ < 400) {
+			step();
+		}
+		CHECK(E.ch.dsp.nev >= 3 && n > (int)ENG_MS(250)); /* fired: its later tones queued */
+		key(ENG_FWD, false);
+		key(ENG_FN, false);
+		run(3000);
+		CHECK(!E.ch.on && ch_silent(&E.ch.dsp));
+	}
+	printf("  keys up while a strum's tones are still to come: every tone releases\n");
+}
+
 /* The pad at its measured cost (the default table): four 1.0x stems of a 48 kHz song leave no
  * room for it, so the strike is refused with the double flash and nothing sounds (at 216 it
  * was admitted and ran over the cap); with a slot cut it fits.
@@ -9308,6 +9383,8 @@ int main(int argc, char **argv)
 	test_chord_guard();
 	test_guard_chord_tail();
 	test_chord_revoice_release();
+	test_chord_brake_under();
+	test_chord_release_queued();
 	test_chord_pad_cap();
 	test_chord_source();
 	test_chord_notes();

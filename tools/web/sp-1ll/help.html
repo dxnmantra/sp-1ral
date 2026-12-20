@@ -136,7 +136,7 @@
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td><a href="#echo-out">echo out</a>: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out</td></tr>
           <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nudge the phase 5 ms back / forward, or cue the previous / next set-list item (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, a punch (<a href="#pad-modes">pad modes</a>)</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike a chord of the song's key: tracks 1 .. 4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting <code>chord layout</code> steps: chord n, pairs 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, a punch (<a href="#pad-modes">pad modes</a>)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain, arpeggiate or ratchet</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike, rocker held: fader 1 / fader 2</td><td colspan="2">an arpeggio's or ratchet's rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / gate (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">the song's two quality picks (tap latches, hold momentary)</td></tr>
@@ -517,7 +517,7 @@
       <h2>chords</h2>
       <p>play chords in the key of the song, in a sound the song names: pad, pluck, stem harmonizer (a stem shifted onto the chord notes) or stem arpeggio (the same, one note at a time).</p>
       <h3 class="sub">how to</h3>
-      <ul><li><kbd>function</kbd> + <kbd>track n</kbd>: chord n of the key. pairs 1+2 / 3+4 / 2+3 give chords 5 / 6 / 7. while playing it lands on the next 1/16.</li>
+      <ul><li><kbd>function</kbd> + <kbd>track 1 .. 4</kbd>: chords 1, 4, 5, 6 of the key. pairs 1+2 / 3+4 / 2+3 give chords 2 / 3 / 7 (the set's <code>chord layout</code> set to steps: chord n, pairs 5 / 6 / 7). while playing it lands on the next 1/16.</li>
         <li>keep <kbd>function</kbd> held after a strike: rocker tap strums (<kbd>fwd</kbd> up, <kbd>rwd</kbd> down), hold sustains, arpeggiates or ratchets (then fader 1 is the rate, fader 2 the gate);
           <kbd>vol+</kbd> / <kbd>vol-</kbd> pick the song's two chord qualities; fader 4 adds color (triad, 7th, 9th), fader 3 bends.</li>
         <li>in the studio's chords panel: pick the sound and its settings. the note track (found from the pitched stems) lets the harmonizer follow the melody.</li></ul>
@@ -739,6 +739,7 @@
         <dt>function + track</dt><dd>chords, hot cues, loop rolls, punch pads or granular: see <a href="#pad-modes">pad modes</a>.</dd>
         <dt>granular hold, granular loop</dt><dd>what track 4 does in the granular mode, and how long its loop is: see <a href="#pad-modes">pad modes</a>.</dd>
         <dt>rocker tap, rocker after a chord</dt><dd>see <a href="#rocker-settings">rocker settings</a>.</dd>
+        <dt>chord layout</dt><dd>which chords <kbd>function</kbd> + <kbd>track 1 .. 4</kbd> strike. <code>wide</code> (the default): chords 1, 4, 5, 6 of the key on the single keys, and the pairs 1+2 / 3+4 / 2+3 give chords 2 / 3 / 7. <code>steps</code>: chords 1, 2, 3, 4, the pairs 5 / 6 / 7. a set uploaded before this setting plays steps.</dd>
         <dt>chord replaces</dt><dd><code>other</code> (the default): while a chord sounds, the song's other stem is cut and the chord takes its place and its cpu, then the stem comes back in time. a pad chord over four playing stems needs this to fit. <code>off</code>: the chord plays on top of all four stems, when the cpu has room for it. a track you cut yourself stays cut; a harmonizer or stem arpeggio that plays the other stem leaves it on.</dd>
       </dl>
     </section>

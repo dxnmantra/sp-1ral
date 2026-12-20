@@ -107,6 +107,8 @@ test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker s
   assert.deepEqual([...SETM.setRecord({}).subarray(164, 169)], [0, 0, 0, 0, 0]);
   // bytes 169-171: a set packed now carries the new default (2); 0 is a set from before them
   assert.equal(SETM.setRecord({})[170], 2);
+  assert.deepEqual([SETM.setRecord({})[169], SETM.setRecord({ settings: { chord_layout: "steps" } })[169]], [2, 1]);
+  eqBytes(SETM.setRecord({ settings: { chord_layout: "steps" } }), pySet({ settings: { chord_layout: "steps" } }), "chord layout steps");
   assert.equal(SETM.setRecord({ settings: { chord_replaces: "off" } })[170], 1);
   eqBytes(SETM.setRecord({ settings: { chord_replaces: "off" } }), pySet({ settings: { chord_replaces: "off" } }), "chord replaces off");
   eqBytes(SETM.setRecord({}), pySet({}), "an empty set");

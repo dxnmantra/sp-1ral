@@ -4122,6 +4122,81 @@ static void test_chord_keys(void)
 	printf("  pairs 5 / 6 / 7, color zones with hysteresis, vol- flip held / latched\n");
 }
 
+/* A set record with the chord settings of bytes 169-171 (0 = a set from before them). */
+static void chord_set(uint8_t layout, uint8_t replaces, uint8_t f3)
+{
+	static uint8_t rec[512];
+
+	memset(rec, 0, sizeof(rec));
+	memcpy(rec, ENG_SET_MAGIC, 8);
+	rec[169] = layout;
+	rec[170] = replaces;
+	rec[171] = f3;
+	le32(rec + 508, eng_crc32(rec, 508));
+	eng_lanes_set(&E, rec);
+}
+
+static void strike(int k, int blocks)
+{
+	key(ENG_FN, true);
+	step();
+	key(k, true);
+	run(blocks);
+}
+
+static void let_go(int k, int blocks)
+{
+	key(k, false);
+	key(ENG_FN, false);
+	run(blocks);
+}
+
+/* Set setting `chord layout` = wide (byte 169 = 2): Tracks 1-4 strike degrees 1, 4, 5, 6 and
+ * the pairs 1+2 / 3+4 / 2+3 degrees 2 / 3 / 7; a set from before the byte (0), or steps (1):
+ * Track n = degree n, the pairs 5 / 6 / 7.
+ */
+static void test_chord_layout(void)
+{
+	static const uint8_t one[2][4] = {{1, 2, 3, 4}, {1, 4, 5, 6}};
+	static const uint8_t two[2][3] = {{5, 6, 7}, {2, 3, 7}};
+	static const uint8_t pk[3][2] = {{ENG_T1, ENG_T2}, {ENG_T3, ENG_T4}, {ENG_T2, ENG_T3}};
+
+	for (int b = 0; b < 3; b++) {
+		int w = b == 2;
+
+		songs_plain();
+		song_chord(0, (const uint8_t[16]){CH_PLUCK}, 0);
+		setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+		chord_set((uint8_t)b, 0, 0);
+		CHECK(E.cfg.ch_wide == w);
+		chord_start();
+		key(ENG_FN, true);
+		step();
+		for (int k = 0; k < 4; k++) {
+			key(ENG_T1 + k, true);
+			run(70);
+			CHECK(E.ch.deg == one[w][k]);
+			key(ENG_T1 + k, false);
+			run(10);
+		}
+		for (int p = 0; p < 3; p++) {
+			key(pk[p][0], true);
+			run(3);
+			key(pk[p][1], true);
+			run(70);
+			CHECK(E.ch.deg == two[w][p]);
+			key(pk[p][0], false);
+			key(pk[p][1], false);
+			run(10);
+		}
+		key(ENG_FN, false);
+		run(600);
+		CHECK(!E.ch.on);
+	}
+	songs_plain();
+	printf("  chord layout: wide = 1 4 5 6 and pairs 2 3 7; steps and an old set = 1 2 3 4, 5 6 7\n");
+}
+
 /* The CPU guard (or a late I2S block) takes a held chord: the double flash, as a refused strike
  * (it used to go silent unannounced, the 4 stems playing); a chord already releasing goes
  * without one.
@@ -4349,35 +4424,6 @@ static void test_chord_pad_cap(void)
 	run(600);
 	CHECK(!E.ch.on);
 	printf("  pad at 320: refused over four 1.0x stems (the cap), admitted with a slot cut\n");
-}
-
-/* A set record with the chord settings of bytes 169-171 (0 = a set from before them). */
-static void chord_set(uint8_t layout, uint8_t replaces, uint8_t f3)
-{
-	static uint8_t rec[512];
-
-	memset(rec, 0, sizeof(rec));
-	memcpy(rec, ENG_SET_MAGIC, 8);
-	rec[169] = layout;
-	rec[170] = replaces;
-	rec[171] = f3;
-	le32(rec + 508, eng_crc32(rec, 508));
-	eng_lanes_set(&E, rec);
-}
-
-static void strike(int k, int blocks)
-{
-	key(ENG_FN, true);
-	step();
-	key(k, true);
-	run(blocks);
-}
-
-static void let_go(int k, int blocks)
-{
-	key(k, false);
-	key(ENG_FN, false);
-	run(blocks);
 }
 
 /* Set setting `chord replaces` = other: the pad over four 1.0x stems of a 48 kHz song (the
@@ -9501,6 +9547,7 @@ int main(int argc, char **argv)
 	test_chord_ratchet();
 	test_chord_bend();
 	test_chord_keys();
+	test_chord_layout();
 	test_chord_guard();
 	test_guard_chord_tail();
 	test_chord_revoice_release();

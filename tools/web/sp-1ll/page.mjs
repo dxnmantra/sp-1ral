@@ -637,6 +637,9 @@ function showSet() {
     field("rocker after a chord", sel([["", "device default"], ...["strum", "voicing walk", "octave"].map((t) => [t, t])], s.settings.rocker_armed_tap || "",
       (v) => { s.settings.rocker_armed_tap = v || undefined; saveSet(); }),
       "strum (default); voicing walk = inversion up (fwd) / down (rwd); octave = up / down"),
+    field("chord layout", sel(SET.CHORD_LAYOUTS.toReversed().map((t) => [t, t]), s.settings.chord_layout || "wide",
+      (v) => { s.settings.chord_layout = v === "wide" ? undefined : v; saveSet(); }),
+      "function + track 1 2 3 4: wide (default) = chords 1 4 5 6 of the key, pairs 1+2 / 3+4 / 2+3 = chords 2 / 3 / 7; steps = chords 1 2 3 4, the pairs 5 / 6 / 7"),
     field("chord replaces", sel(SET.CHORD_REPLACES.map((t) => [t, t]), s.settings.chord_replaces || "other",
       (v) => { s.settings.chord_replaces = v === "other" ? undefined : v; saveSet(); }),
       "other (default) = while a chord sounds the song's other stem is cut, and its cpu is the chord's: a pad over 4 stems needs it; off = the chord plays over all 4, when there is room"));

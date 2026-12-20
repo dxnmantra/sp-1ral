@@ -137,6 +137,7 @@ class Formats(unittest.TestCase):
         self.assertEqual(ss.set_record(settings={"pads": "punch pads"})[164], 5)
         # bytes 169-171: packed now = the new default (2); 0 is a set from before them
         self.assertEqual(ss.set_record()[170], 2)
+        self.assertEqual((ss.set_record()[169], ss.set_record(settings={"chord_layout": "steps"})[169]), (2, 1))
         self.assertEqual(ss.set_record(settings={"chord_replaces": "off"})[170], 1)
         with self.assertRaises(ss.SongError):
             ss.set_record(settings={"chord_replaces": "bass"})

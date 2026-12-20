@@ -126,7 +126,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
 | fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
 | rwd held, then function | | the gesture loop goes, on the snap grid (a take: at once) |
-| function + track n | strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7) | same, snapped to 1/16 |
+| function + track n | strike a chord of the song's key: Tracks 1-4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting `chord layout` steps, and a set from before it: chord n, pairs 5 / 6 / 7) | same, snapped to 1/16 |
 | granular set: function + fader 1 / 2 / 3 / 4 | | the playhead / the macro (dry .. grains) / grain size / pitch |
 | granular set: function + track 1 / 2 / 3 held | | actions on the grains: stutter / an octave up / crush (snapped) |
 | granular set: function + track 4 | | the hold: the songs loop from the next bar line, again lets the loop go at its end (or, by the set: the freeze) |
@@ -632,7 +632,10 @@ back in, in time.
 
 **Chords.** Function + a Track strikes a chord of the lead song's key, in the sound the song
 names (its header's chord field; none = no chords). The strike arms the chord keys until
-Function is let go. Sounds: pad (2 detuned saws a tone through one filter), pluck (a plucked
+Function is let go. Which chord a key strikes is the set's `chord layout` (studio: set
+settings; set byte 169): wide (a set packed now) = degrees 1, 4, 5, 6 on Tracks 1-4 and 2 / 3 /
+7 on the pairs 1+2 / 3+4 / 2+3; steps (and a set from before the setting) = degree n on Track
+n, the pairs 5 / 6 / 7. Sounds: pad (2 detuned saws a tone through one filter), pluck (a plucked
 string), and two that play a stem: the harmonizer (the source stem pitch-shifted to the chord
 tones, following the song's note track) and the stem arpeggio (the same shift, one tone at a
 time on the arp grid). The arpeggio runs up, down, up-down or random (from a fixed seed: the

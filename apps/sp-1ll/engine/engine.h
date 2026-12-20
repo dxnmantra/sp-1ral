@@ -48,7 +48,8 @@
  * nack.
  *
  * Chords (chord.h has the theory and the sounds): Function + Track n strikes degree n of the
- * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms), snapped, and arms
+ * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms; the set's chord
+ * layout `wide`: Tracks 1-4 = degrees 1, 4, 5, 6, the pairs 2 / 3 / 7), snapped, and arms
  * the chord keys until Function is released: rocker tap = strum the whole chord (fwd up, rwd
  * down, the first tone on the grid point, then the song's spacing), rocker hold = the chord
  * sustains (rocker hold `chords`) or arpeggiates on the arp grid from step 2 (`arpeggiator`),
@@ -322,6 +323,8 @@ struct eng_cfg {
 	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
 	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap (default phase nudge) */
 	uint8_t rk_atap;      /* set setting: ENG_RA_* the rocker tap after a chord strike (strum) */
+	bool ch_wide;         /* set setting `chord layout` (byte 169): Tracks 1-4 strike degrees 1, 4, 5, 6
+			       * and the pairs 2 / 3 / 7; off (default: a set from before it) = steps */
 	uint8_t ch_cut;       /* set setting `chord replaces` (byte 170): a sounding chord cuts a slot,
 			       * 0 off (default: a set from before it), 1 the "other" stem's */
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */

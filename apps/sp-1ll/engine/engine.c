@@ -4499,11 +4499,17 @@ static void chord_strum(struct eng *e, int dir, int off)
 	c->gated = true;
 }
 
-/* Function + Track n (Function first): a degree, a pair re-voices; Track up. */
+/* Function + Track n (Function first): a degree, a pair re-voices; Track up. The degrees by
+ * the set's layout (byte 169): steps = Track n degree n, pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7;
+ * wide = Tracks 1-4 degrees 1, 4, 5, 6, the pairs 2 / 3 / 7.
+ */
 static void chord_key(struct eng *e, int k, bool dn)
 {
 	struct eng_chord *c = &e->ch;
-	static const int8_t pair[4][4] = {{0, 5, 0, 0}, {5, 0, 7, 0}, {0, 7, 0, 6}, {0, 0, 6, 0}};
+	static const int8_t pairs[2][4][4] = {{{0, 5, 0, 0}, {5, 0, 7, 0}, {0, 7, 0, 6}, {0, 0, 6, 0}},
+					      {{0, 2, 0, 0}, {2, 0, 7, 0}, {0, 7, 0, 3}, {0, 0, 3, 0}}};
+	static const int8_t one[2][4] = {{1, 2, 3, 4}, {1, 4, 5, 6}};
+	const int8_t (*pair)[4] = pairs[e->cfg.ch_wide];
 
 	if (!dn) {
 		c->dkeys &= (uint8_t)~(1u << k);
@@ -4560,7 +4566,7 @@ static void chord_key(struct eng *e, int k, bool dn)
 	c->dkeys = (uint8_t)(1u << k);
 	c->dfirst = (int8_t)k;
 	c->dat = e->blk;
-	trigger(e, A_CHORD, (int8_t)(k + 1), e->M);
+	trigger(e, A_CHORD, one[e->cfg.ch_wide][k], e->M);
 }
 
 /* Hot cue k (1-7) of a song: its song frame (header 36-47: cue k at bits 13 (k - 1), the beat
@@ -7893,6 +7899,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_NUDGE;
 		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
 		c->rocker_hold = set[167] == 2 ? ENG_HOLD_RATCHET : c->rocker_hold;
+		c->ch_wide = set[169] == 2; /* 0 (a set from before it) and 1: steps */
 		c->ch_cut = set[170] == 2; /* 0 (a set from before it) and 1: off */
 		if (proj != e->proj) {
 			e->proj = proj; /* the master: every gridded song plays at it */

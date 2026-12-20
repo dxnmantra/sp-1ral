@@ -133,7 +133,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function held, after a strike: rocker | tap: strum the phrase's next chord (fwd up, rwd down; one strike: that chord); hold: sustain, arpeggiate or ratchet it | same |
 | function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
-| function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / bend | same |
+| function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / the chord filter or bend (set setting `chord fader 3`) | same |
 
 **Snap-back hold.** Playing: Function + Play tapped, Function kept down. 250 ms after Play
 came up with Function still down (and nothing else held), the hold begins: the engine treats
@@ -641,7 +641,24 @@ phrase's next chord, fwd up and rwd down alike stepping on, around at the end; t
 after a strike plays the phrase from its first chord. With one strike that is the same chord
 at every press, as before the phrase. A rocker hold (sustain, arpeggio, ratchet), the faders
 and the quality picks act on the chord the press stepped to; a new Function hold starts a
-fresh phrase. A jam's log needs nothing new for it (the keys replay). Sounds: pad (2 detuned saws a tone through one filter), pluck (a plucked
+fresh phrase. A jam's log needs nothing new for it (the keys replay). Fader 3 after a strike is
+the set's `chord fader 3` (studio: set settings; set byte 171): filter (a set packed now) or
+bend (a set from before the setting). The chord filter is a resonant low-pass (a 2-pole state
+variable filter) on the chord alone: the fader's top is open, its bottom closed, 70 Hz x 2^(8
+x position), so 17.9 kHz down to 70 Hz. The resonance is fixed, Q = 2.0 (`CHF_DAMP` in
+engine.c, 128 / Q; tune it by ear there), eased in from none (Q 0.707) over the top eighth of
+the fader, so fully open is the chord unfiltered. It is open at the arm and waits for the
+fader to move (the macro pickup), follows it with the pickup glide and then by at most 1/12
+octave a 2 ms block (`CHF_SLEW`), stays where it is left while the chord rings, and is open
+again at the next Function hold. It runs in the pad's own low-pass state (the pad's filter
+takes the lower of its tone and the fader's cutoff, and the resonance: nothing more to pay,
+and untouched it is bit for bit the pad with bend); the other sounds run the same filter over
+their sum for `ENG_CHF_CY` = 25 cycles a frame more (an estimate from the pad filter's inner
+loop, to be measured on hardware), which the admission counts. No new static RAM (three bytes
+in a padding hole of the chord state) and no effect instance: the chain filters, tape color,
+spring, wah and whammy instances are each latched to a slot, the send or the master by a chain
+or a macro, and a chord bus through one of them would need a new target in that routing with
+its busy refusals, so only filter and bend are choices. Sounds: pad (2 detuned saws a tone through one filter), pluck (a plucked
 string), and two that play a stem: the harmonizer (the source stem pitch-shifted to the chord
 tones, following the song's note track) and the stem arpeggio (the same shift, one tone at a
 time on the arp grid). The arpeggio runs up, down, up-down or random (from a fixed seed: the

@@ -97,8 +97,18 @@ struct ch_ev {
 	float v;     /* ON / TUNE: note or tone; DIP: frames to the bottom */
 };
 
+/* The chord filter (the engine's fader 3, set setting): a resonant low-pass over the chord,
+ * in the pad's own low-pass state (the pad's filter takes the lower cutoff and the damping;
+ * the other sounds run it over their sum). The cutoff is CH_F_LO Hz x 2^(fc / 65535 x
+ * CH_F_OCT): 70 Hz .. 17.9 kHz.
+ */
+#define CH_F_LO  70.0f
+#define CH_F_OCT 8.0f
+
 struct chord {
 	uint8_t type;
+	uint8_t damp;  /* the chord filter: 128 / Q, 0 = off (the pad's own low-pass alone) */
+	uint16_t fc;   /* its cutoff, log (above) */
 	float level, att, rel, cut, det; /* from the song's params */
 	struct ch_tone t[CH_TONES];
 	struct ch_ev ev[CH_EVQ];

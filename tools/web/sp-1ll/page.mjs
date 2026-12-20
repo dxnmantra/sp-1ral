@@ -642,7 +642,10 @@ function showSet() {
       "function + track 1 2 3 4: wide (default) = chords 1 4 5 6 of the key, pairs 1+2 / 3+4 / 2+3 = chords 2 / 3 / 7; steps = chords 1 2 3 4, the pairs 5 / 6 / 7"),
     field("chord replaces", sel(SET.CHORD_REPLACES.map((t) => [t, t]), s.settings.chord_replaces || "other",
       (v) => { s.settings.chord_replaces = v === "other" ? undefined : v; saveSet(); }),
-      "other (default) = while a chord sounds the song's other stem is cut, and its cpu is the chord's: a pad over 4 stems needs it; off = the chord plays over all 4, when there is room"));
+      "other (default) = while a chord sounds the song's other stem is cut, and its cpu is the chord's: a pad over 4 stems needs it; off = the chord plays over all 4, when there is room"),
+    field("chord fader 3", sel(SET.CHORD_FADERS.toReversed().map((t) => [t, t]), s.settings.chord_fader3 || "filter",
+      (v) => { s.settings.chord_fader3 = v === "filter" ? undefined : v; saveSet(); }),
+      "fader 3 with function held after a strike: filter (default) = a resonant low-pass on the chord alone, top = open, bottom = closed; bend = pitch bend"));
   $("set-lanes").replaceChildren(...s.lanes.map(laneRow));
   $("set-shapes").replaceChildren(...s.shapes.map(shapeRow));
   $("set-scenes").replaceChildren(...s.scenes.map(sceneRow));

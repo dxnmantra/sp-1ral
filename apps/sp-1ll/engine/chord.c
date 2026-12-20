@@ -636,9 +636,18 @@ static void seg(struct chord *c, union ch_buf *b, float *y, uint32_t w0, int s0,
 	} else if (ns) {
 		shift_seg(b->st.line, st, se, sd, ns, w0, y, s0, s1);
 	}
-	if (pad) { /* the shared low-pass over the tones' sum */
-		float g = fx_tan(3.14159265f * (c->cut < 18000.0f ? c->cut : 18000.0f) * (1.0f / RATE));
-		float a1 = 1.0f / (1.0f + g * (g + 1.41421356f)), a2 = g * a1, a3 = g * a2;
+	if (pad || c->damp) { /* the shared low-pass over the tones' sum; the chord filter */
+		float cut = pad && c->cut < 18000.0f ? c->cut : 18000.0f, k = 1.41421356f;
+		float gain = pad ? 1600.0f : 1.0f;
+
+		if (c->damp) {
+			float f = CH_F_LO * fx_exp2((float)c->fc * (CH_F_OCT / 65535.0f));
+
+			cut = f < cut ? f : cut;
+			k = c->damp < 181 ? (float)c->damp * (1.0f / 128.0f) : k;
+		}
+		float g = fx_tan(3.14159265f * cut * (1.0f / RATE));
+		float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
 		float ic1 = c->ic1, ic2 = c->ic2;
 
 		for (int i = s0; i < s1; i++) {
@@ -646,7 +655,7 @@ static void seg(struct chord *c, union ch_buf *b, float *y, uint32_t w0, int s0,
 
 			ic1 = 2.0f * v1 - ic1;
 			ic2 = 2.0f * v2 - ic2;
-			y[i] = 1600.0f * v2;
+			y[i] = gain * v2;
 		}
 		c->ic1 = ic1;
 		c->ic2 = ic2;

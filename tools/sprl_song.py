@@ -422,6 +422,7 @@ SWINGS = ("straight", "54%", "58%", "62%", "66%")
 # packed now carries a choice, the second one unless the set says otherwise
 CHORD_LAYOUTS = ("steps", "wide")  # 169: Tracks 1-4 = degrees 1 2 3 4 (pairs 5 6 7) / 1 4 5 6 (pairs 2 3 7)
 CHORD_REPLACES = ("off", "other")  # 170: a sounding chord cuts the "other" stem's slot
+CHORD_FADERS = ("bend", "filter")  # 171: fader 3 after a strike
 
 
 def _opt(names, v, what):
@@ -461,6 +462,7 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
                         _opt(GRAIN_BARS, st.get("grain_bars"), "grain_bars")])
     b[169] = _opt_new(CHORD_LAYOUTS, st.get("chord_layout"), "chord_layout")
     b[170] = _opt_new(CHORD_REPLACES, st.get("chord_replaces"), "chord_replaces")
+    b[171] = _opt_new(CHORD_FADERS, st.get("chord_fader3"), "chord_fader3")
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))

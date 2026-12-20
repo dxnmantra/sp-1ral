@@ -423,7 +423,7 @@ try {
     await pickIn("#chord-fields", "0");
   });
 
-  await check("chord settings: chord layout packs set byte 169 (wide = 2 by default, steps = 1), chord replaces byte 170 (other = 2 by default, off = 1)", async () => {
+  await check("chord settings: chord layout packs set byte 169 (wide = 2 by default, steps = 1), chord replaces byte 170 (other = 2, off = 1), chord fader 3 byte 171 (filter = 2, bend = 1)", async () => {
     const pickIn = (label, v) => js(`(() => { const l = [...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === ${JSON.stringify(label)});
       const s = document.getElementById(l.htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change")); })()`);
     const packed = `(async () => { const d = await new Promise((res, rej) => { const r = indexedDB.open("sp-1ll"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
@@ -431,8 +431,8 @@ try {
       d.close();
       const rec = (await import(new URL("set.mjs", location.href).href)).setRecord({ settings: set.settings });
       return [...rec.subarray(169, 172)].join(","); })()`;
-    await until(`${packed}.then((x) => x === "2,2,0")`, "the defaults packed as 2,2,0", 5000);
-    for (const [label, v, want] of [["chord layout", "steps", "1,2,0"], ["chord replaces", "off", "1,1,0"], ["chord replaces", "other", "1,2,0"], ["chord layout", "wide", "2,2,0"]]) {
+    await until(`${packed}.then((x) => x === "2,2,2")`, "the defaults packed as 2,2,2", 5000);
+    for (const [label, v, want] of [["chord layout", "steps", "1,2,2"], ["chord replaces", "off", "1,1,2"], ["chord fader 3", "bend", "1,1,1"], ["chord replaces", "other", "1,2,1"], ["chord layout", "wide", "2,2,1"], ["chord fader 3", "filter", "2,2,2"]]) {
       await pickIn(label, v);
       await until(`${packed}.then((x) => x === "${want}")`, `${label} "${v}" packed as ${want}`, 5000);
     }

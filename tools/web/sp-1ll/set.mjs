@@ -27,6 +27,7 @@ export const SWINGS = ["straight", "54%", "58%", "62%", "66%"];
 // carries a choice, the second one unless the set says otherwise
 export const CHORD_LAYOUTS = ["steps", "wide"]; // 169: tracks 1-4 = degrees 1 2 3 4 (pairs 5 6 7) / 1 4 5 6 (pairs 2 3 7)
 export const CHORD_REPLACES = ["off", "other"]; // 170: a sounding chord cuts the "other" stem's slot
+export const CHORD_FADERS = ["bend", "filter"]; // 171: fader 3 after a strike
 const opt = (list, v, what) => { if (v === undefined || v === null) return 0; const i = list.indexOf(v); if (i < 0) throw new Error(`${what}: one of ${list.join(", ")}`); return i + 1; };
 const enc = new TextEncoder();
 const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -114,6 +115,7 @@ export function setRecord(j) {
   out.set([opt(GRAIN_HOLDS, st.grain_hold, "grain_hold"), opt(GRAIN_BARS, st.grain_bars, "grain_bars")], 176);
   out[169] = optNew(CHORD_LAYOUTS, st.chord_layout, "chord_layout");
   out[170] = optNew(CHORD_REPLACES, st.chord_replaces, "chord_replaces");
+  out[171] = optNew(CHORD_FADERS, st.chord_fader3, "chord_fader3");
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

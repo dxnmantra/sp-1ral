@@ -4123,6 +4123,8 @@ static void tick(struct eng *e)
 #define STEP_DIP   120   /* stem arpeggio: the dip before a step */
 #define SRC_LAG    720   /* the shifter's mean delay: the note lookup reads this far back */
 #define ROLE_OTHER 2
+#define CHF_DAMP   64    /* the chord filter's resonance: 128 / Q, Q = 2.0 (181 = no peak, Q 0.707) */
+#define CHF_SLEW   683   /* ... and its cutoff's step a block at most: 1/12 octave (of 65535 / 8 an octave) */
 
 static const struct eng_song *lead_song(const struct eng *e)
 {
@@ -4139,7 +4141,10 @@ static int chord_cost(const struct eng *e)
 	static const uint8_t cy[CH_TYPES] = {[CH_PAD] = ENG_CY_PAD, [CH_PLUCK] = ENG_CY_PLUCK,
 					     [CH_HARM] = ENG_CY_HARM, [CH_ARP] = ENG_CY_SARP};
 
-	return e->ch.on ? e->cfg.cost[cy[e->ch.type]] : 0;
+	/* the chord filter: the pad's own low-pass, a pass over the other sounds' sum */
+	return e->ch.on ? e->cfg.cost[cy[e->ch.type]] +
+				  (e->cfg.ch_f3 == ENG_F3_FILTER && e->ch.type != CH_PAD ? ENG_CHF_CY : 0)
+			: 0;
 }
 
 /* The voice of slot n that sounds (the incoming one past the middle of a crossfade), -1. */
@@ -4311,6 +4316,7 @@ static bool chord_admit(struct eng *e)
 		c->type = (uint8_t)type;
 		memcpy(c->prm, g ? g->chord + 1 : (const uint8_t[15]){0}, sizeof(c->prm));
 		ch_load(&c->dsp, &e->chb, type, c->prm);
+		c->dsp.fc = (uint16_t)(clampf(c->bend.v, 0.0f, 1.0f) * 65535.0f); /* where fader 3 left it */
 		for (int i = 0; i < CH_WINS; i++) {
 			e->nw[i] = (struct eng_nwin){.vn = -1};
 		}
@@ -4585,6 +4591,10 @@ static void chord_key(struct eng *e, int k, bool dn)
 		c->fref[0] = e->fpos[0];
 		c->fref[1] = e->fpos[1];
 		c->bend = (struct eng_ramp){.v = 0.5f, .tgt = 0.5f};
+		if (e->cfg.ch_f3 == ENG_F3_FILTER) { /* open; a tail still ringing opens at the slew */
+			c->bend = (struct eng_ramp){.v = 1.0f, .tgt = 1.0f};
+			c->dsp.fc = ch_silent(&c->dsp) ? 65535u : c->dsp.fc;
+		}
 		c->voiced = c->voiced && !ch_silent(&c->dsp);
 		ramp_hold(&e->slot[2].mac);
 		ramp_hold(&e->slot[3].mac);
@@ -5291,7 +5301,7 @@ static int zone6(float x)
 	return x < 0.0f ? 0 : x * 6.0f >= 5.0f ? 5 : (int)(x * 6.0f);
 }
 
-/* Faders 3 (bend) and 4 (color) while armed; false = the fader's macro as before. Faders 1 / 2,
+/* Faders 3 (bend, or the chord filter: chord_tick) and 4 (color) while armed; false = the fader's macro as before. Faders 1 / 2,
  * once moved the macro pickup from where they were at the arm, are a stepping rocker hold's
  * rate (6 zones: 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32; the next step takes it) and gate (1/8 of
  * the step .. all of it), absolute: under the hold they are only that, else their macros too.
@@ -5607,7 +5617,20 @@ static void chord_tick(struct eng *e)
 		c->gated = false;
 	}
 	ramp_adv(&c->bend, ENG_BLOCK);
-	c->dsp.bend = bend_st(c, c->bend.v);
+	if (e->cfg.ch_f3 == ENG_F3_FILTER) {
+		/* the cutoff follows fader 3 (its pickup glide), CHF_SLEW a block at most; the
+		 * resonance eases in over the top eighth, so fully open is the sound unfiltered
+		 */
+		int d = (int)(clampf(c->bend.v, 0.0f, 1.0f) * 65535.0f + 0.5f) - (int)c->dsp.fc;
+		int top = (int)c->dsp.fc + (d > CHF_SLEW ? CHF_SLEW : d < -CHF_SLEW ? -CHF_SLEW : d) - 57344;
+
+		c->dsp.fc = (uint16_t)(top + 57344);
+		c->dsp.damp = (uint8_t)(CHF_DAMP + (top > 0 ? (181 - CHF_DAMP) * top / 8191 : 0));
+		c->dsp.bend = 0.0f;
+	} else {
+		c->dsp.damp = 0;
+		c->dsp.bend = bend_st(c, c->bend.v);
+	}
 	if (e->lead >= 0) {
 		const struct eng_tl *t = &e->tl[e->lead];
 
@@ -7940,6 +7963,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->rocker_hold = set[167] == 2 ? ENG_HOLD_RATCHET : c->rocker_hold;
 		c->ch_wide = set[169] == 2; /* 0 (a set from before it) and 1: steps */
 		c->ch_cut = set[170] == 2; /* 0 (a set from before it) and 1: off */
+		c->ch_f3 = set[171] == 2 ? ENG_F3_FILTER : ENG_F3_BEND; /* 0 and 1: bend */
 		if (proj != e->proj) {
 			e->proj = proj; /* the master: every gridded song plays at it */
 			if (e->lead >= 0) {

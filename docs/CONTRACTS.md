@@ -1115,6 +1115,7 @@ Block 0:
 | 168 | u8 snap swing, the 1/16 grid's off points later: 0 default (straight), 1 straight, 2-5 = 1-4 twelfths of a step (54, 58, 62, 66 % of the 1/8) |
 | 169 | u8 chord layout: 0 steps (a set from before this byte), 1 steps (Function + Track n = degree n, pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7), 2 wide (Tracks 1-4 = degrees 1, 4, 5, 6, the pairs 2 / 3 / 7). The packers write 2 unless the set says steps |
 | 170 | u8 chord replaces: 0 off (a set from before this byte), 1 off, 2 other: while a chord sounds, the slot playing the lead song's "other" stem (none: the chord source slot, else slot 4) is cut and comes back when the chord ends. The packers write 2 unless the set says off |
+| 171 | u8 chord fader 3, fader 3 with Function held after a strike: 0 bend (a set from before this byte), 1 bend, 2 filter (a resonant low-pass on the chord alone, top = open). The packers write 2 unless the set says bend |
 | 176 | u8 granular hold (the granular pad mode's Track 4): 0 default (hold the song), 1 hold the song (the songs loop from the next bar line), 2 leave the song (freeze: the window holds, the stems stop, the return is to the bar it began in) |
 | 177 | u8 the held loop's length: 0 default (4 bars), 1 = 4 bars, 2 = 2 bars, 3 = 1 bar |
 | 508 | u32 crc32 of bytes 0-507 |

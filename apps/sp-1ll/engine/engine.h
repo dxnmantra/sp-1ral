@@ -56,7 +56,7 @@
  * the first again after a strike and around at the end; rocker hold = the chord
  * sustains (rocker hold `chords`) or arpeggiates on the arp grid from step 2 (`arpeggiator`),
  * vol- / vol+ = the song's quality picks (tap latches, hold momentary), fader 4 = color
- * (triad / 7th / 9th), fader 3 = bend. The chord sound is the lead song's, admitted at a
+ * (triad / 7th / 9th), fader 3 = bend or the chord filter (the set's). The chord sound is the lead song's, admitted at a
  * strike like a latch. The stem sounds (harmonizer, arpeggio) tap the chord source slot's
  * voices before its gain and read the song's note track, two 512-segment windows per voice
  * in the chord buffer, loaded through the read port at header priority.
@@ -128,6 +128,12 @@ enum { ENG_GR_HEAD, ENG_GR_MACRO, ENG_GR_SIZE, ENG_GR_PITCH };
 enum { ENG_RT_NUDGE, ENG_RT_CUE };
 enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
 enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP, ENG_HOLD_RATCHET };
+/* Fader 3 after a strike (set byte 171): bend, or the chord filter (a resonant low-pass on the
+ * chord alone, top = open; chord.h). A sound other than the pad pays ENG_CHF_CY for it (the
+ * pad's own low-pass does the work); an estimate, to be measured on hardware.
+ */
+enum { ENG_F3_BEND, ENG_F3_FILTER };
+#define ENG_CHF_CY 25
 
 /* Effect instances: the filter one per slot (that slot's chain filter node, which its DJ
  * value drives) + one for the master, tape color and the whammy shifter pools of 2, the rest
@@ -327,6 +333,8 @@ struct eng_cfg {
 	uint8_t rk_atap;      /* set setting: ENG_RA_* the rocker tap after a chord strike (strum) */
 	bool ch_wide;         /* set setting `chord layout` (byte 169): Tracks 1-4 strike degrees 1, 4, 5, 6
 			       * and the pairs 2 / 3 / 7; off (default: a set from before it) = steps */
+	uint8_t ch_f3;        /* set setting `chord fader 3` (byte 171): ENG_F3_* what fader 3 does after a
+			       * strike (default bend: a set from before it) */
 	uint8_t ch_cut;       /* set setting `chord replaces` (byte 170): a sounding chord cuts a slot,
 			       * 0 off (default: a set from before it), 1 the "other" stem's */
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
@@ -534,7 +542,7 @@ struct eng_chord {
 	uint32_t dat;      /* its press block */
 	bool cwait;        /* color: holds until fader 4 moves */
 	uint16_t cref;
-	struct eng_ramp bend; /* fader 3 position 0..1 (0.45-0.55 = 0) */
+	struct eng_ramp bend; /* fader 3 position 0..1 (bend: 0.45-0.55 = 0; the chord filter: 1 = open) */
 	bool bwait, bglide;
 	uint8_t rate;      /* a rocker hold's step from fader 1 (arp rate code), 0 = the song's: the
 			    * fader has not moved since the arm */

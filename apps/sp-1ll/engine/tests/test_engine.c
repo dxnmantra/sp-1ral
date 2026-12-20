@@ -4064,6 +4064,139 @@ static void test_chord_bend(void)
 	       "stays at the release\n");
 }
 
+/* A set record with the chord settings of bytes 169-171 (0 = a set from before them). */
+static void chord_set(uint8_t layout, uint8_t replaces, uint8_t f3)
+{
+	static uint8_t rec[512];
+
+	memset(rec, 0, sizeof(rec));
+	memcpy(rec, ENG_SET_MAGIC, 8);
+	rec[169] = layout;
+	rec[170] = replaces;
+	rec[171] = f3;
+	le32(rec + 508, eng_crc32(rec, 508));
+	eng_lanes_set(&E, rec);
+}
+
+static void strike(int k, int blocks)
+{
+	key(ENG_FN, true);
+	step();
+	key(k, true);
+	run(blocks);
+}
+
+static void let_go(int k, int blocks)
+{
+	key(k, false);
+	key(ENG_FN, false);
+	run(blocks);
+}
+
+/* The chord alone over n blocks (the slots' faders are down): its energy, the largest step
+ * between two samples, a hash of the samples.
+ */
+static double chord_out(int n, int *big, uint32_t *h)
+{
+	double sum = 0.0;
+	static int16_t last;
+
+	while (n--) {
+		step();
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			int d = out[2 * i] - last;
+
+			last = out[2 * i];
+			sum += (double)out[2 * i] * out[2 * i];
+			if (big && (d > *big || -d > *big)) {
+				*big = d > 0 ? d : -d;
+			}
+		}
+		if (h) {
+			*h = hash_out(*h);
+		}
+	}
+	return sum;
+}
+
+/* Set setting `chord fader 3` = filter (byte 171 = 2): fader 3 after a strike is a resonant
+ * low-pass on the chord alone, open at the arm until the fader moves, closed at the bottom;
+ * the pad untouched plays bit for bit what it plays with bend; no bend; a sweep at the
+ * fader's fastest steps no harder than the chord itself; a sound other than the pad costs
+ * ENG_CHF_CY more and is refused when that does not fit. Bend (bytes 0, 1): no filter.
+ */
+static void test_chord_filter(void)
+{
+	uint32_t hb = 0, hf = 0;
+	int cy[2];
+
+	for (int f = 0; f < 2; f++) { /* the pad, fader 3 untouched: bend == filter */
+		songs_plain();
+		song_chord(0, NULL, 0x87);
+		setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+		chord_set(0, 0, f ? 2 : 1);
+		CHECK(E.cfg.ch_f3 == (f ? ENG_F3_FILTER : ENG_F3_BEND));
+		chord_start();
+		strike(ENG_T1, 0);
+		CHECK(chord_out(200, NULL, f ? &hf : &hb) > 0.0 && (E.ch.dsp.damp != 0) == f);
+		cy[f] = eng_fx_cycles(&E);
+		let_go(ENG_T1, 10);
+	}
+	CHECK(hb == hf && cy[0] == cy[1]); /* the pad's own low-pass: nothing more to pay */
+	for (int type = CH_PAD; type <= CH_PLUCK; type += CH_PLUCK - CH_PAD) {
+		int flat = 0, sweep = 0;
+
+		songs_plain();
+		song_chord(0, (const uint8_t[16]){(uint8_t)type, [3] = type == CH_PLUCK ? 255 : 0}, 0x87);
+		setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+		chord_set(0, 0, 2);
+		chord_start();
+		strike(ENG_T1, 100);
+		CHECK(E.ch.dsp.fc == 65535 && E.ch.dsp.damp == 181 && E.ch.dsp.bend == 0.0f);
+		fader(2, 1023); /* picked up: still open */
+		run(150);
+		CHECK(E.ch.dsp.fc == 65535 && !E.ch.bwait);
+		double open = chord_out(100, &flat, NULL);
+
+		fader(2, 0); /* the fader's fastest: one read from the top to the bottom */
+		(void)chord_out(150, &sweep, NULL);
+		CHECK(E.ch.dsp.fc == 0 && E.ch.dsp.damp == 64 && E.ch.dsp.bend == 0.0f);
+		double shut = chord_out(100, NULL, NULL);
+
+		CHECK(open > 0.0 && shut < open / 50.0 && sweep <= flat * 3 / 2);
+		fader(2, 1023);
+		run(150);
+		CHECK(E.ch.dsp.fc == 65535 && (type == CH_PLUCK || chord_out(100, NULL, NULL) > open / 4.0));
+		CHECK(eng_fx_cycles(&E) - cy[0] ==
+		      (type == CH_PAD ? 0 : eng_cycles[ENG_CY_PLUCK] + ENG_CHF_CY - eng_cycles[ENG_CY_PAD]));
+		fader(2, 300);
+		run(150);
+		let_go(ENG_T1, 10);
+		CHECK(E.ch.dsp.fc < 30000); /* stays through the tail */
+		strike(ENG_T2, 100);
+		CHECK(E.ch.bend.v == 1.0f && E.ch.dsp.fc == 65535); /* the next arm: open again */
+		let_go(ENG_T2, 2000);
+		CHECK(!E.ch.on);
+		printf("  chord filter (%s): open %.3g, closed %.3g, largest step %d in the sweep, %d flat\n",
+		       type == CH_PAD ? "pad" : "pluck", open, shut, sweep, flat);
+	}
+	/* the cap: a pluck that fits by less than the filter's cycles is refused with it */
+	for (int f = 0; f < 2; f++) {
+		songs_plain();
+		song_chord(0, (const uint8_t[16]){CH_PLUCK}, 0);
+		setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+		chord_set(0, 0, f ? 2 : 1);
+		chord_start();
+		E.cfg.cost[ENG_CY_PLUCK] = (uint16_t)(eng_fx_budget(&E) - eng_fx_cycles(&E) - ENG_CHF_CY + 1);
+		uint32_t n = E.nacks;
+
+		strike(ENG_T1, 10);
+		CHECK(E.ch.on == !f && E.nacks == n + (uint32_t)f);
+		let_go(ENG_T1, 600);
+	}
+	songs_plain();
+}
+
 /* Color (fader 4) and quality (vol-) re-voice; pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7. */
 static void test_chord_keys(void)
 {
@@ -4120,35 +4253,6 @@ static void test_chord_keys(void)
 	key(ENG_FN, false);
 	run(300);
 	printf("  pairs 5 / 6 / 7, color zones with hysteresis, vol- flip held / latched\n");
-}
-
-/* A set record with the chord settings of bytes 169-171 (0 = a set from before them). */
-static void chord_set(uint8_t layout, uint8_t replaces, uint8_t f3)
-{
-	static uint8_t rec[512];
-
-	memset(rec, 0, sizeof(rec));
-	memcpy(rec, ENG_SET_MAGIC, 8);
-	rec[169] = layout;
-	rec[170] = replaces;
-	rec[171] = f3;
-	le32(rec + 508, eng_crc32(rec, 508));
-	eng_lanes_set(&E, rec);
-}
-
-static void strike(int k, int blocks)
-{
-	key(ENG_FN, true);
-	step();
-	key(k, true);
-	run(blocks);
-}
-
-static void let_go(int k, int blocks)
-{
-	key(k, false);
-	key(ENG_FN, false);
-	run(blocks);
 }
 
 /* Set setting `chord layout` = wide (byte 169 = 2): Tracks 1-4 strike degrees 1, 4, 5, 6 and
@@ -9643,6 +9747,7 @@ int main(int argc, char **argv)
 	test_chord_rate();
 	test_chord_ratchet();
 	test_chord_bend();
+	test_chord_filter();
 	test_chord_keys();
 	test_chord_layout();
 	test_chord_phrase();

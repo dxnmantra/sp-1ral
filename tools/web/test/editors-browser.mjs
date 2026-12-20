@@ -121,13 +121,13 @@ async function click(sel, i = 0) {
     await cdp("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button: "left", clickCount: 1 });
 }
 /** Type into a field (replacing its value) and leave it, as a user does: input + change events. */
-async function type(sel, text, i = 0, tries = 3) {
-  await click(sel, i);
+async function type(sel, text, i = 0) {
+  // focus by script: on a slow runner a click can land before the field takes focus, and the
+  // change event (fired on blur) never comes
+  await js((sel, i) => document.querySelectorAll(sel)[i].focus(), sel, i);
   await cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65, commands: ["selectAll"] });
   await cdp("Input.dispatchKeyEvent", { type: "keyUp", modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65 });
   await cdp("Input.insertText", { text: String(text) });
-  // a slow runner can land the click before the field takes focus: then the text went nowhere
-  if (await js((sel, i, t) => document.querySelectorAll(sel)[i].value !== t, sel, i, String(text)) && tries > 1) return type(sel, text, i, tries - 1);
   await js((sel, i) => document.querySelectorAll(sel)[i].blur(), sel, i);
 }
 const choose = (sel, value, i = 0) => js((sel, value, i) => {

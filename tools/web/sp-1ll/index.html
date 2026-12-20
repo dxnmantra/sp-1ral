@@ -95,7 +95,8 @@
       <h2><span>macro · <span id="mac-stem">no stem</span></span> <span class="muted mono" id="mac-name"></span></h2>
       <svg id="mac-big" viewBox="0 0 258 132" aria-hidden="true"></svg>
       <dl id="mac-legend" class="kv"></dl>
-      <p class="note">function + the fader moves every target along its curve. the bottom 2 % is the dry stem. click a stem's macro to see it here. each stem plays its role's default; other presets: <span class="soon">coming in a later firmware</span>.</p>
+      <div id="mac-pick" class="mac-pick"></div>
+      <p class="note">function + the fader moves every target along its curve. the bottom 2 % is the dry stem. click a stem's macro to see it here, and pick its preset: default is its role's own; custom keeps the targets shown, whatever the chain does next.</p>
     </section>
     <section class="plate" aria-label="sp-1ll on the device">
       <h2>sp-1ll on the device</h2>
@@ -146,7 +147,7 @@
       </div>
       <div class="fields">
         <div class="keys"><label for="lofi">lo-fi</label><select id="lofi">
-          <option value="0">off</option><option value="1">24k</option><option value="2">12k</option></select></div>
+          <option value="0">off</option><option value="1">24k</option><option value="2">12k</option><option value="mix" disabled>mixed</option></select></div>
         <div class="keys"><label for="bits">bits</label><select id="bits"><option value="16">16</option><option value="12">12</option><option value="8">8</option></select></div>
       </div>
       <div class="keys">

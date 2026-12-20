@@ -4,6 +4,7 @@
 //   { op: "pyin", id, x }                           -> { id, an: { f0, vp } }
 //   { op: "stretch", id, channels, alpha, mode }    -> { id, channels } (+ { id, progress })
 //   { op: "pack", id, pcm: [Int16Array], opts }     -> { id, image } (+ { id, progress } on the way)
+//   { op: "bake", id, wasm, pcm: [Int16Array], opts } -> { id, result: bake.mjs bakeStems }
 //   the jam editor's session (jamedit.mjs Session, one at a time):
 //   { op: "jam-open", id, wasm?, blocks?, bytes }   -> { id, result: Session.open } (wasm + blocks: a new session)
 //   { op: "jam-edit", id, events }                  -> { id, result: Session.open of the saved jam }
@@ -14,6 +15,7 @@ import { packSong } from "./song.mjs";
 import { pyin } from "./notes.mjs";
 import { stretch } from "./stretch.mjs";
 import { Session } from "./jamedit.mjs";
+import { bakeEngine, bakeStems } from "./bake.mjs";
 
 let jam = null;
 
@@ -28,6 +30,9 @@ self.onmessage = async ({ data: m }) => {
       const total = m.pcm.length;
       const image = packSong(m.pcm, m.opts, (stem, b, n) => self.postMessage({ id: m.id, progress: (stem + b / n) / total }));
       self.postMessage({ id: m.id, image }, [image.buffer]);
+    } else if (m.op === "bake") {
+      const result = bakeStems(await bakeEngine(m.wasm), m.pcm, m.opts);
+      self.postMessage({ id: m.id, result }, result.pcm.map((x) => x.buffer));
     } else if (m.op === "jam-open") {
       if (m.wasm) jam = new Session(m.wasm, m.blocks);
       self.postMessage({ id: m.id, result: await jam.open(m.bytes) });

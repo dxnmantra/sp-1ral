@@ -513,6 +513,48 @@ test("h: bake: static nodes on at start before the split, off the macro, rendere
   for (let k = 0; k < lo.length; k += 4) assert.ok(lo[k] === lo[k + 2] && lo[k + 1] === lo[k + 3]);
   assert.throws(() => BK.bakeNode(w, nd("granular", true), new Int16Array(8)), /not bakeable/);
 });
+test("h: the studio's stem choices: macro preset in the header, bake up to a node, the meter's cost of what the device plays", async () => {
+  const nd = (type, on) => C.node(type, on), x = new Int16Array(2 * 3000).map((_, k) => (k * 911 % 3001) - 1500);
+  const dark = { ...nd("filter", true), params: [40, 0, 0, 128, 0, 133, 0, 0, 255] };
+  const c = { ...C.defaultChain(), nodes: [dark, nd("color", true), nd("granular", true), nd("space")], split: 4 }, r = G.chainRecord(c);
+  // default: the role's record plays, nothing packed; a preset resolves on the chain; custom is the stem's own record
+  assert.deepEqual([...C.stemMacro("default", r, 1).rec], C.MAC_DEF[1]); assert.equal(C.stemMacro("default", r, 1).packed, null);
+  const rip = C.stemMacro("full rip", r, 0);
+  assert.deepEqual([...rip.packed], [...C.macroPreset("full rip", c)]);
+  const own = Uint8Array.from(C.MAC_DEF[0]); own[0] |= 1;
+  assert.equal(C.stemMacro("custom", r, 0, own).packed, own);
+  assert.equal(C.MACRO_CHOICES.length, 7);
+  const h = G.parseSongHeader(G.packSong([x, x], { chains: [r, null], macros: [rip.packed, null], mono: 0b10 }));
+  assert.deepEqual([...h.macros[0]], [...rip.packed]); assert.equal(h.mono, 0b10);
+  // full rip moves granular + space only: filter and color can bake; the role default moves the filter: nothing can
+  assert.equal(C.stemBake(r, C.stemMacro("default", r, 0).rec, 4).max, 0);
+  const b1 = C.stemBake(r, rip.rec, 1), b2 = C.stemBake(r, rip.rec, 9);
+  assert.deepEqual([b1.max, b1.m, b2.m], [2, 1, 2]);
+  assert.deepEqual(C.fromRecord(b1.chain).nodes.map((n) => n.type), ["color", "granular", "space", "empty"]);
+  assert.equal(C.stemBake(r, rip.rec, 0).chain, r);
+  // the meter: baked nodes cost nothing; mono saves; songCost = admit with nothing refused
+  for (const o of [{}, { mono: 1 }, { lofi: 1, mono: 1 }]) {
+    const k = C.songCost([b2.chain], undefined, o), a = C.admit([b2.chain], undefined, o);
+    assert.equal(k.model, a.model);
+    assert.ok(k.model < C.songCost([r], undefined, o).model);
+  }
+  assert.ok(C.songCost([r], undefined, { mono: 1 }).model < C.songCost([r]).model);
+  // bake up to the cap: the audio changes, the record loses that many nodes, the macro follows
+  const w = await BK.bakeEngine(fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url)));
+  const o = BK.bakeStems(w, [x], { chains: [r], macros: [rip.packed], roles: [0], bake: [1] });
+  assert.deepEqual(o.baked, [1]); assert.notDeepEqual(o.pcm[0], x);
+  assert.deepEqual([...o.chains[0]], [...b1.chain]); assert.deepEqual([...o.macros[0]], [...b1.mac]);
+});
+// per-stem lo-fi: the firmware side's format (lofi a number or an array of 4); skips until songCost takes an array
+test("h: per-stem lo-fi: the cost of a mixed song sits between all off and all on; packSong takes the array", () => {
+  const two = [null, null], at = (lofi) => C.songCost(two, undefined, { lofi }).model;
+  if (!Number.isFinite(at([1, 0]))) return console.log("     skip: per-stem lo-fi not in songCost yet");
+  assert.ok(at(0) > at([1, 0]) && at([1, 0]) > at(1), `${at(0)} ${at([1, 0])} ${at(1)}`);
+  assert.equal(at([1, 1]), at(1));
+  assert.equal(C.admit(two, undefined, { lofi: [1, 0] }).model, at([1, 0]));
+  const x = new Int16Array(2 * 4000).map((_, k) => (k * 37 % 2001) - 1000);
+  assert.ok(G.parseSongHeader(G.packSong([x, x], { lofi: [1, 0] })));
+});
 test("h: mono stems: byte 197 bit n, L = R = the mid; equal channels are mono anyway; the cost saves half a decode", () => {
   const st = new Int16Array(2 * 1010).map((_, k) => (k * 37 % 2001) - 1000), eq = G.toMono(st);
   assert.ok(G.isMono(eq) && !G.isMono(st) && eq[0] === Math.round((st[0] + st[1]) / 2));

@@ -29,7 +29,7 @@ export function bakeNode(w, x, y, hs = 0) {
 }
 
 /** pcm (per stem interleaved 48 kHz Int16Array), o: { chains (48 B records or null), macros (25 B or null), roles,
- *  lofi, mono } (packSong's). Returns { pcm, chains, macros, mono, baked (nodes baked per stem) } for packSong: the
+ *  lofi, mono } (packSong's), bake (per stem, at most that many nodes; default all bakeable). Returns { pcm, chains, macros, mono, baked (nodes baked per stem) } for packSong: the
  *  baked stems' audio, records without the baked nodes, macros shifted to match (custom), and o.mono without the
  *  stems a bake made stereo. lofi: a number or 4 (per stem); the nodes run at 24 kHz when every stem is lo-fi
  *  (the device's mix rate), else at 48. A lo-fi stem is baked at 24 kHz and handed back held (each frame twice), which
@@ -40,7 +40,7 @@ export function bakeStems(w, pcm, o = {}) {
   const out = pcm.map((x, i) => {
     const r = chains[i], role = (o.roles || [0, 1, 2, 3])[i];
     const mac = macros[i] && macros[i][0] & 1 ? macros[i] : Uint8Array.from(C.MAC_DEF[role < 4 ? role : 2]);
-    const c = r && !C.isDefault(r) ? C.fromRecord(r) : null, m = c ? C.bakeable(c, mac) : 0;
+    const c = r && !C.isDefault(r) ? C.fromRecord(r) : null, m = c ? Math.min(C.bakeable(c, mac), o.bake?.[i] ?? 4) : 0;
     baked.push(m);
     if (!m) return x;
     let y = hs ? down(x, 1, 16) : Int16Array.from(x);

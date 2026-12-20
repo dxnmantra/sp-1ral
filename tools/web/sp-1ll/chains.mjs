@@ -256,6 +256,24 @@ export function bakeChain(c, mac, m) {
   return { chain: { ...c, nodes: [...c.nodes.slice(m), ...Array.from({ length: m }, () => node())], split: c.split - m }, mac: r };
 }
 
+// ---- a stem's studio choices: its macro and its bake (rack.mjs, page.mjs) ------------------------------------
+export const MACRO_CHOICES = ["default", ...MACRO_PRESETS.map((p) => p.name), "custom"];
+/** Stem macro choice ("default", a MACRO_PRESETS name resolved on chain record r, "custom" = its own record rec) ->
+ *  { rec (what the device reads), packed (packSong's macros entry; null = the role default) }. */
+export function stemMacro(choice, r, role, rec) {
+  if (choice === "custom" && rec) return { rec, packed: rec };
+  const p = macroPreset(choice, fromRecord(r));
+  return p ? { rec: p, packed: p } : { rec: Uint8Array.from(MAC_DEF[role < 4 ? role : 2]), packed: null };
+}
+/** Record r with macro mac after a bake of up to cap leading nodes -> { max (bakeable), m (baked), chain (48 B, as the
+ *  device plays it), mac }. */
+export function stemBake(r, mac, cap) {
+  const c = fromRecord(r), max = isDefault(r) ? 0 : bakeable(c, mac), m = Math.min(max, cap || 0);
+  if (!m) return { max, m, chain: r, mac };
+  const b = bakeChain(c, mac, m);
+  return { max, m, chain: chainRecord(b.chain), mac: b.mac };
+}
+
 /** The heavy-song warning (lowercase), or "" when beat repeat (the costliest effect) still fits. */
 export function heavyLine(k, v = T.defaults()) {
   const brep = v[T.I.cy_brep];

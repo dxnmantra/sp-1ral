@@ -90,7 +90,9 @@ async function addFiles(files, roles) {
     for (const [i, f] of list.entries()) {
       // decodeAudioData on a 48 kHz context resamples; to48k() covers a browser that doesn't
       const buf = await to48k(await new OfflineAudioContext(2, 1, RATE).decodeAudioData(await f.arrayBuffer()));
-      st.stems.push({ name: f.name, buf, role: roles ? roles[i] : guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null, file: f });
+      const l = buf.getChannelData(0), r = buf.numberOfChannels > 1 ? buf.getChannelData(1) : l, same = l.every((v, k) => v === r[k]);
+      st.stems.push({ name: f.name, buf, role: roles ? roles[i] : guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null, file: f,
+        mono: same, monoSrc: same, macro: "default", macRec: null, bake: 0, lofi: $("lofi").value === "mix" ? 0 : +$("lofi").value }); // monoSrc: equal channels, packed mono anyway
     }
   } catch (e) {
     const msg = `can't decode ${roles ? list[st.stems.length].name : "that file"}: ${e.message || e}`.toLowerCase();
@@ -262,6 +264,7 @@ function packOptions() {
     tflags |= G.T_MANUAL; bpm = st.bpm; // no grid; a typed tempo for display/sync only
   }
   const chord = st.chord === null ? null : { type: st.chord, params: chordParams() };
+  const P = order.map((s) => played({ s, role: mix ? 0 : s.role }));
   return {
     order,
     opts: { title: $("title").value, artist: $("artist").value, bpm, downbeat, beats_per_bar: bpb, key,
@@ -269,8 +272,9 @@ function packOptions() {
       roles: mix ? [0] : order.map((s) => s.role), names: mix ? ["mix"] : order.map((s) => G.ROLES[s.role]),
       trims: order.map((s) => Math.round(s.trim * 4)), chord, chains: order.map((s) => s.chain),
       notes: noteTracks(order, bpm, downbeat, tflags), notes_cents: noteCents(order),
-      lofi: +$("lofi").value, bits: +$("bits").value, hiss: Math.max(0, Math.min(255, Math.round(+$("hiss").value) || 0)),
-      hot_cues: tflags & G.T_GRID ? hotCues($("hotcues").value, bpb) : undefined },
+      lofi: lofiOf(order), bits: +$("bits").value, hiss: Math.max(0, Math.min(255, Math.round(+$("hiss").value) || 0)),
+      hot_cues: tflags & G.T_GRID ? hotCues($("hotcues").value, bpb) : undefined,
+      macros: P.map((x) => x.mac.packed), mono: monoMask(order), bake: P.map((x) => x.m) }, // bake: nodes, packImage renders them
   };
 }
 
@@ -411,7 +415,7 @@ const costTable = () => (T.problem(tuneValues()) ? T.defaults() : tuneValues());
 function chainOf(s) { return C.fromRecord(s.chain); }
 function setChain(s, c, tag = 0) { s.chain = G.chainRecord({ ...c, tag }); showChains(); }
 
-function showChains() { RK.draw(); heavyShow(); }
+function showChains() { lofiRow(); RK.draw(); heavyShow(); }
 
 /** The rack's slots: the stems in the order they are packed (slot = fader), each with its role and name. */
 function slots() {
@@ -420,6 +424,21 @@ function slots() {
     : st.stems.slice().sort((a, b) => a.role - b.role).map((s) => ({ s, role: s.role, name: G.ROLES[s.role] }));
 }
 const resampled = () => st.project > 0 && st.match && st.bpm > 0 && st.stretch === "original" && Math.abs(st.project - st.bpm) > 0.005;
+/** A slot as the device plays it: its macro (chains.mjs stemMacro) and its chain after the bake (stemBake). */
+function played(x) {
+  const mac = C.stemMacro(x.s.macro, x.s.chain, x.role, x.s.macRec);
+  const { max, m, chain } = C.stemBake(x.s.chain, mac.rec, x.s.bake);
+  return { mac, max, m, chain };
+}
+const monoMask = (stems) => stems.reduce((a, s, i) => a | (s.mono ? 1 << i : 0), 0);
+/** Stems' lo-fi (0 off, 1 24k, 2 12k) as packSong / songCost take it: one number when every stem agrees, else per stem. */
+const lofiOf = (stems) => (stems.every((s) => s.lofi === stems[0]?.lofi) ? stems[0]?.lofi || 0 : stems.map((s) => s.lofi));
+const costOpts = () => ({ resample: resampled(), lofi: lofiOf(slots().map((x) => x.s)), mono: monoMask(slots().map((x) => x.s)) });
+function lofiRow() { // the upload's lo-fi row sets every stem; stems set apart show it as mixed
+  const sl = slots(), l = lofiOf(sl.map((x) => x.s));
+  if (sl.length) $("lofi").value = Array.isArray(l) ? "mix" : l;
+}
+function setStemLofi(s, v) { s.lofi = v; lofiRow(); RK.draw(); update(); }
 const applyPreset = (p, stems) => { for (const x of stems) x.chain = C.apply(p); showChains(); };
 function songInfo() {
   const secs = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) / RATE : 0;
@@ -704,9 +723,22 @@ async function packImage(p) {
   }
   const frames = Math.max(...bufs.map((b) => b.length)); // aligned: every stem padded to the longest
   const pcm = bufs.map((b) => pcmOf(b, frames));
+  const { bake, ...po } = opts;
+  if (bake.some(Boolean)) { // the baked nodes rendered into their stems by the engine's code, taken out of the records
+    const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer();
+    for (const [i, m] of bake.entries()) {
+      if (!m) continue;
+      const hs = C.songCost([], costTable(), { lofi: order[i].lofi }).hs; // the engine's rate for this stem
+      say("up-status", `baking ${po.names[i]}: ${m} node${m > 1 ? "s" : ""} into the audio…`);
+      const { result: r } = await work({ op: "bake", wasm, pcm: [pcm[i]], opts: { chains: [po.chains[i]], macros: [po.macros[i]], roles: [po.roles[i]],
+        lofi: hs, mono: po.mono >> i & 1, bake: [m] } }, [pcm[i].buffer]);
+      pcm[i] = r.pcm[0]; po.chains[i] = r.chains[0]; po.macros[i] = r.macros[0];
+      if (!(r.mono & 1)) po.mono &= ~(1 << i);
+    }
+  }
   say("up-status", "encoding…");
   const p0 = p.value;
-  const { image } = await work({ op: "pack", pcm, opts }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
+  const { image } = await work({ op: "pack", pcm, opts: po }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
   return image;
 }
 
@@ -1180,8 +1212,8 @@ function update() {
 
 // ---- heavy song (chains.mjs songCost: the device's cost table at the song's start) ---------------
 function heavyShow() {
-  const order = $("mix").checked ? st.stems.slice(0, 1) : st.stems;
-  const w = order.length ? C.heavyLine(C.songCost(order.map((s) => s.chain), costTable(), { resample: resampled(), lofi: +$("lofi").value }), costTable()) : "";
+  const sl = slots();
+  const w = sl.length ? C.heavyLine(C.songCost(sl.map((x) => played(x).chain), costTable(), costOpts()), costTable()) : "";
   RK.meter();
   say("heavy", w, !!w);
   $("heavy").hidden = !w;
@@ -1348,7 +1380,8 @@ $("nt-run").onclick = () => { for (const s of st.stems) s.an = null; runNotes();
 $("preset-export").onclick = presetExport;
 $("preset-import").onchange = (e) => { if (e.target.files[0]) presetImport(e.target.files[0]); e.target.value = ""; };
 $("first-ok").onchange = update;
-$("lofi").onchange = $("hiss").onchange = update;
+$("lofi").onchange = () => { if ($("lofi").value !== "mix") for (const s of st.stems) s.lofi = +$("lofi").value; RK.draw(); update(); }; // all stems
+$("hiss").onchange = update;
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
 $("refresh").onclick = () => task("lib-status", "library read", refresh);
@@ -1362,7 +1395,7 @@ $("set-export").onclick = setExport;
 $("set-import").onchange = (e) => { if (e.target.files[0]) setImport(e.target.files[0]); e.target.value = ""; };
 setting("set").then((v) => { if (v && Array.isArray(v.lanes)) st.set = { ...set0(), ...v }; showSet(); }).catch(() => showSet());
 $("title").oninput = () => RK.draw();
-RK.init({ slots, cost: costTable, opts: () => ({ resample: resampled(), lofi: +$("lofi").value }), set: () => st.set, setChanged,
+RK.init({ slots, cost: costTable, opts: costOpts, played, setStemLofi, set: () => st.set, setChanged,
   setChain: (s, c) => setChain(s, c), resetChain: (s) => { s.chain = new Uint8Array(48); showChains(); }, presets: allPresets,
   savePreset, applyPreset, song: songInfo, trim: setTrim, edited: heavyShow });
 chordFields();

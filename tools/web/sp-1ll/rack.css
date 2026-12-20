@@ -74,6 +74,7 @@
 .k[aria-pressed=true] > i { background: rgb(var(--led-rgb)); box-shadow: 0 0 2px 1px rgb(var(--led-rgb) / .9), 0 0 8px 2px rgb(var(--led-rgb) / .4), 0 0 18px 4px rgb(var(--led-rgb) / .14); }
 .k.refused > i { background: rgb(var(--led-rgb)); box-shadow: 0 0 2px 1px rgb(var(--led-rgb) / .9), 0 0 8px 2px rgb(var(--led-rgb) / .4); animation: dbl 1.2s steps(1, end) infinite; }
 .k[aria-disabled=true] { cursor: not-allowed; opacity: .45; }
+.k.held[aria-disabled=true] { cursor: default; opacity: 1; } /* held on by the source (a mono file): lit, not dimmed */
 .k:focus-visible > b { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 2px; }
 .k.flat { flex-direction: row; gap: 6px; }
 .k.flat > b { width: 22px; height: 14px; }
@@ -114,6 +115,9 @@
 .head .name h2 { margin: 0; font-size: 15px; }
 .head .name .mono { font-size: 11px; color: #ab9f91; }
 .head .sw { display: flex; gap: 14px; align-items: flex-end; }
+.head .sw .lofi { display: flex; flex-direction: column; gap: 6px; align-self: center; }
+.head .sw .bake { margin-left: auto; font-size: 10.5px; color: #ab9f91; align-self: center; }
+.mac-pick .choice { flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; }
 .head .macro { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .head .macro svg { width: 100%; height: 30px; display: block; border-radius: 3px; background: #15100c; box-shadow: var(--recess); }
 .head .macro svg path { fill: none; stroke: rgb(var(--light-rgb) / .62); stroke-width: 1.2; }

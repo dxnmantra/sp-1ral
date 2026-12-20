@@ -9,7 +9,8 @@
 // decode) picked through the folder input uploads unattended to the installer's real C core (fake
 // card) over a stand-in Web Serial port bridged through this test's server; picked again, it is skipped.
 // The rack: its meter equals chains.mjs admit() for the loaded song, a module's on-at-start toggle is in
-// the header of the song it uploads, a busy refusal shows on the module and the meter, no horizontal
+// the header of the song it uploads, as are a macro preset, the mono switches (byte 197) and a bake (the node out of
+// the record, its cycles free on the meter); lo-fi per stem, the upload's row sets all; a busy refusal shows on the module and the meter, no horizontal
 // overflow at 1440 / 1280 / 1100. The faders move under the pointer with no stem (nothing written) and set a
 // stem's trim with one. The panels: no native select or file input shows, each is drawn as the rack's controls
 // (lit selectors / encoder / key / knob), and every control the page had is still reachable.
@@ -25,6 +26,9 @@ import * as TUNE from "../sp-1ll/tune.mjs";
 import * as C from "../sp-1ll/chains.mjs";
 import * as G from "../sp-1ll/song.mjs";
 
+// per-stem lo-fi (songCost / admit / packSong take lofi as an array of 4) is the firmware side's format: until it is
+// in, songCost of an array is NaN and the mixed-lo-fi checks skip
+const PER_STEM_LOFI = Number.isFinite(C.songCost([null, null], undefined, { lofi: [1, 0] }).model);
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const has = (b) => { try { execFileSync("which", [b], { stdio: "ignore" }); return true; } catch { return false; } };
 const BIN = ["chromium", "google-chrome-stable", "google-chrome", "chromium-browser"].find(has);
@@ -252,9 +256,21 @@ try {
     await js(`(() => { const s = (${tex})("reversed grains"); s.value = "3"; s.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`(${tex})("reversed grains").value`), "3");
     assert.equal(await js(sum), "chain · granular > space"); // edited: no longer the preset's record
-    // features the firmware lacks are shown, disabled, with the note
-    for (const l of ["drums 24 khz, coming in a later firmware", "drums mono, coming in a later firmware", "bake, coming in a later firmware"])
-      assert.equal(await js(`document.querySelector("[aria-label='${l}']").getAttribute("aria-disabled")`), "true", l);
+    // the stem's switches: mono lit and held (a mono wav: its channels are equal), 24 khz is the song's lo-fi row, a moving node can't bake
+    assert.equal(await js(`document.querySelector("[aria-label='drums mono: its channels are equal']").getAttribute("aria-pressed")`), "true");
+    assert.equal(await js(`document.querySelector("[aria-label='drums mono: its channels are equal']").getAttribute("aria-disabled")`), "true");
+    // the stem's lo-fi selector; one stem: the upload's lo-fi row follows it, and the row sets the stem
+    const lofiSel = (t) => `[...document.querySelectorAll("[aria-label='drums lo-fi'] button")].find((b) => b.textContent === "${t}")`;
+    const m0 = +(await js(`document.getElementById("cpu-num").dataset.model`));
+    await js(`${lofiSel("24k")}.click()`);
+    assert.equal(await js(`document.getElementById("lofi").value`), "1");
+    assert.equal(await js(`${lofiSel("24k")}.getAttribute("aria-pressed")`), "true");
+    assert.notEqual(+(await js(`document.getElementById("cpu-num").dataset.model`)), m0, "lo-fi moves the meter");
+    await js(`[...document.querySelectorAll("#lofi + .hw-sel button")].find((b) => b.textContent === "off").click()`);
+    assert.equal(await js(`${lofiSel("off")}.getAttribute("aria-pressed")`), "true");
+    assert.equal(+(await js(`document.getElementById("cpu-num").dataset.model`)), m0);
+    assert.equal(await js(`document.querySelector("[aria-label='drums granular bake: no, it moves while playing']").getAttribute("aria-disabled")`), "true");
+    assert.equal(await js(`document.querySelector(".sw .soon")`), null);
     assert.equal(await js(`[...document.querySelectorAll("#brake button")].every((b) => b.disabled)`), true);
     await js(`document.getElementById("match").click()`); // tempo match back on
     await js(`(() => { const i = document.getElementById("project"); i.value = "126"; i.dispatchEvent(new Event("change")); })()`);
@@ -332,14 +348,14 @@ try {
     await cdp("DOM.setFileInputFiles", { nodeId, files: [wav, vox] });
     await until(`/^2 stems/.test(document.getElementById("stem-status").textContent) && document.querySelectorAll("[aria-label='vocals filter on at start']").length`, "2 stems in the rack");
     const model = async () => +(await js(`document.getElementById("cpu-num").dataset.model`));
-    const want = (recs) => C.admit(recs, TUNE.defaults(), { lofi: 0, resample: false });
+    const want = (recs) => C.admit(recs, TUNE.defaults(), { lofi: 0, resample: false, mono: 3 }); // both wavs mono: mono on
     const zero = new Uint8Array(48);
     assert.equal(await model(), want([zero, zero]).model);
     await js(`document.querySelector("[aria-label='drums filter on at start']").click()`);
     const c = C.fromRecord(zero); c.nodes[0].on = true;
     const rec = G.chainRecord({ ...c, tag: 0 });
     assert.equal(await model(), want([rec, zero]).model);
-    assert.equal(await model(), C.songCost([rec, zero]).model); // nothing refused, no split: the heavy-song model too
+    assert.equal(await model(), C.songCost([rec, zero], undefined, { mono: 3 }).model); // nothing refused, no split: the heavy-song model too
     assert.equal(await js(`document.getElementById("cpu-num").textContent`), `${want([rec, zero]).model} / ${want([rec, zero]).budget} · ${want([rec, zero]).room} left`);
     // upload: the toggle is in the song header the worker packed
     await until(`!document.getElementById("upload").disabled`, "upload ready");
@@ -350,6 +366,39 @@ try {
     const h = G.parseSongHeader(hdr);
     assert.deepEqual([...h.chains[0]], [...rec]);
     assert.deepEqual([...h.chains[1]], [...zero]);
+    assert.equal(h.mono, 3);
+    assert.ok(h.macros.every((r) => r.every((b) => !b)), "default macros: none packed");
+    // a macro preset and a bake: full rip leaves the filter free to bake; the meter counts it free; the upload carries both
+    await js(`document.querySelector('.col4[data-i="0"] .macbtn').click()`);
+    await js(`[...document.querySelectorAll("[aria-label='drums macro preset'] button")].find((b) => b.textContent === "full rip").click()`);
+    assert.equal(await js(`document.getElementById("mac-name").textContent`), "full rip");
+    assert.ok(await js(`document.querySelectorAll("#mac-legend dt").length`) > 0);
+    const rip = C.macroPreset("full rip", C.fromRecord(rec));
+    assert.equal(await model(), want([rec, zero]).model);
+    await js(`document.querySelector("[aria-label='drums filter bake']").click()`);
+    const bk = C.stemBake(rec, rip, 1);
+    assert.equal(bk.m, 1);
+    assert.equal(await model(), want([bk.chain, zero]).model);
+    assert.equal(await model(), C.songCost([bk.chain, zero], undefined, { mono: 3 }).model);
+    assert.ok(await model() < want([rec, zero]).model, "the baked filter is free");
+    assert.equal(await js(`document.querySelector("[aria-label='drums filter bake']").getAttribute("aria-pressed")`), "true");
+    assert.equal(await js(`document.getElementById("bake-0").textContent`), `bake saves ${want([rec, zero]).model - want([bk.chain, zero]).model} cy`);
+    await until(`!document.getElementById("upload").disabled`, "upload ready again");
+    const n1 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded baked", 60000);
+    const hb = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n1}]]`)));
+    assert.deepEqual([...hb.chains[0]], [...bk.chain]);
+    assert.deepEqual([...hb.macros[0]], [...bk.mac]);
+    assert.equal(hb.mono & 2, 2);
+    if (PER_STEM_LOFI) { // a stem set apart: the row shows mixed, the meter costs each stem at its own rate
+      await js(`[...document.querySelectorAll("[aria-label='drums lo-fi'] button")].find((b) => b.textContent === "24k").click()`);
+      assert.equal(await js(`document.getElementById("lofi").value`), "mix");
+      assert.equal(await model(), C.admit([bk.chain, zero], TUNE.defaults(), { lofi: [1, 0], mono: 3 }).model);
+      assert.equal(await model(), C.songCost([bk.chain, zero], undefined, { lofi: [1, 0], mono: 3 }).model);
+      await js(`[...document.querySelectorAll("#lofi + .hw-sel button")].find((b) => b.textContent === "off").click()`);
+      assert.equal(await model(), want([bk.chain, zero]).model);
+    } else console.log("     skip: per-stem lo-fi (needs the array lofi in songCost / packSong)");
     // a refusal: granular on both stems, the one instance goes to drums (slot 1 first); vocals' stays off, shown as refused
     await js(`(() => { const p = document.querySelector("[aria-label='drums preset to apply']"); p.value = "grain cloud"; p.dispatchEvent(new Event("change"));
       document.querySelector("[aria-label='drums apply to all stems']").click(); })()`);

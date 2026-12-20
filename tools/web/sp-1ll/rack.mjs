@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // sp-1ll's device zone and rack: the song plate, the rendered SP-1 (its faders = the stems' trims, the cpu
 // meter at the song's start from chains.mjs admit(), printed on the face), the flavor macro plate, and one
-// column per fader: the stem's macro, the set lanes bound to its slot, its chain as modules (on at start,
+// column per fader: its switches (lo-fi, mono, the bake readout), the stem's macro (preset picked on
+// the macro plate), the set lanes bound to its slot, its chain as modules (on at start,
 // params, filter mode, split / crossover / blend) written into the stem's 48 B record. The page (page.mjs)
 // owns the state and hands it in through init(ctx); draw() redraws from it.
 import * as C from "./chains.mjs";
@@ -148,10 +149,11 @@ function drawFaders() {
 }
 
 // ---- the cpu meter: the song's start as the device admits it ----
-let adm = null;
+let adm = null, P = []; // P: the slots as the device plays them (ctx.played: macro, bake)
 function drawCpu() {
-  const slots = ctx.slots(), v = ctx.cost();
-  adm = C.admit(slots.map((x) => x.s.chain), v, { ...ctx.opts(), names: slots.map((x) => x.name) });
+  const slots = ctx.slots(), v = ctx.cost(), o = ctx.opts();
+  P = slots.map(ctx.played);
+  adm = C.admit(P.map((p) => p.chain), v, { ...o, names: slots.map((x) => x.name) }); // a baked node is in the audio: free
   const a = adm, lit = slots.length ? Math.min(24, Math.round(24 * a.model / a.budget)) : 0, want = Math.min(24, Math.round(24 * a.wanted / a.budget));
   $("holes").querySelectorAll("i").forEach((h, i) => { h.className = i < lit ? "on" : i < want ? "over" : ""; });
   const num = $("cpu-num");
@@ -168,10 +170,28 @@ function drawCpu() {
   $("cpu-warn").hidden = !lines.length;
   $("cpu-warn-t").textContent = lines.slice(0, 2).join(" · ");
   for (const c of document.querySelectorAll("[data-cost]")) {
-    const [i, k] = c.dataset.cost.split(" ").map(Number), n = a.nodes[i]?.[k];
-    if (n) c.textContent = `${n.cost} cy`;
+    const [i, k] = c.dataset.cost.split(" ").map(Number), n = nodeAdm(i, k);
+    if (n) c.textContent = n.baked ? "baked" : `${n.cost} cy`;
   }
-  slots.forEach((_, i) => { const c = $(`cost-${i}`); if (c) c.textContent = `${a.per[i]} cy`; });
+  for (const b of document.querySelectorAll("[data-bake]")) { // a knob can make a node static or moving: the keys follow
+    const [i, k] = b.dataset.bake.split(" ").map(Number), p = P[i];
+    if (!p) continue;
+    b.setAttribute("aria-pressed", k < p.m);
+    if (k >= p.max) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
+  }
+  slots.forEach((x, i) => {
+    const c = $(`cost-${i}`); if (c) c.textContent = `${a.per[i]} cy`;
+    const r = $(`bake-${i}`), p = P[i];
+    if (!r) return;
+    const save = p.m ? C.songCost([x.s.chain], v, o).model - C.songCost([p.chain], v, o).model : 0;
+    r.textContent = p.m ? `bake saves ${save} cy` : p.max ? `bake: ${p.max} node${p.max > 1 ? "s" : ""} can bake` : "nothing to bake";
+    r.dataset.save = save;
+  });
+}
+/** Node k of slot i as admitted: a baked one is free, the rest sit m lower in the played chain. */
+function nodeAdm(i, k) {
+  const m = P[i]?.m || 0;
+  return k < m ? { state: "on", cost: 0, why: "", baked: true } : adm.nodes[i]?.[k - m];
 }
 
 // ---- the plates: song and macro ----
@@ -191,13 +211,21 @@ function drawSong() {
 
 function macroOf(i) {
   const x = ctx.slots()[i];
-  return x ? C.macroTargets(C.MAC_DEF[x.role < 4 ? x.role : 2], C.fromRecord(x.s.chain)) : [];
+  return x ? C.macroTargets(ctx.played(x).mac.rec, C.fromRecord(x.s.chain)) : [];
 }
-const SHADES = [0.75, 0.5, 0.32, 0.2];
+/** Stem x's macro choice; "custom" keeps the record it shows now (the role default made the stem's own). */
+function setMacro(x, name) {
+  if (name === "custom") { const r = Uint8Array.from(ctx.played(x).mac.rec); r[0] |= 1; x.s.macRec = r; }
+  x.s.macro = name;
+  draw(); ctx.edited();
+}
+const SHADES = [0.78, 0.6, 0.45, 0.34, 0.25, 0.18]; // a v2 macro has up to 6 targets
 function drawBigMacro() {
   const slots = ctx.slots(), x = slots[selMacro], W = 258, H = 132;
   $("mac-stem").textContent = x ? x.name : "no stem";
-  $("mac-name").textContent = x ? "default" : "";
+  $("mac-name").textContent = x ? x.s.macro : "";
+  const pk = $("mac-pick");
+  pk.replaceChildren(...(x ? [choice(C.MACRO_CHOICES, C.MACRO_CHOICES.indexOf(x.s.macro), (j) => setMacro(x, C.MACRO_CHOICES[j]), `${x.name} macro preset`)] : []));
   let g = "";
   for (let b = 1; b < 4; b++) g += `<line x1="${b * W / 4}" x2="${b * W / 4}" y1="0" y2="${H}" stroke="rgb(255 238 214 / .06)"/>`;
   g += `<rect x="0" y="0" width="${0.02 * W}" height="${H}" fill="rgb(255 238 214 / .05)"/>`;
@@ -211,6 +239,7 @@ function drawBigMacro() {
     dt.innerHTML = `<svg width="18" height="6" aria-hidden="true"><line x1="0" x2="18" y1="3" y2="3" stroke="rgb(255 238 214 / ${SHADES[j]})" stroke-width="1.6"/></svg>`;
     el("dd", "", lg, m.label).style.fontFamily = "Inter, sans-serif";
   });
+  if (x && !t.length) el("dd", "", lg, "no target on this chain: the preset's nodes are not in it");
   for (const b of document.querySelectorAll(".macbtn")) b.setAttribute("aria-pressed", +b.dataset.i === selMacro);
 }
 
@@ -222,7 +251,7 @@ const write = (s, k, j) => (v) => { const cc = C.fromRecord(s.chain); cc.nodes[k
 const page2 = (n) => [4, 5, 6, 7].filter((j) => C.PARAMS[n.type][j] && !(n.type === "filter" && j === 4)); // filter p2 f1 = its mode
 
 function moduleOf(i, x, c, k) {
-  const n = c.nodes[k], a = adm.nodes[i][k], st = a.state, s = x.s;
+  const n = c.nodes[k], a = nodeAdm(i, k), st = a.state, s = x.s, p = P[i];
   const m = el("div", `mod ${st === "on" ? "" : "off"}`); m.dataset.node = k;
   el("i", "screw l", m); el("i", "screw r", m);
   const mh = el("div", "mh", m);
@@ -230,14 +259,20 @@ function moduleOf(i, x, c, k) {
   on.setAttribute("aria-label", `${x.name} ${label(n.type)} on at start`);
   mh.append(on);
   el("h3", "", mh, label(n.type));
-  el("span", "mono", mh, `${a.cost} cy`).dataset.cost = `${i} ${k}`;
+  el("span", "mono", mh, a.baked ? "baked" : `${a.cost} cy`).dataset.cost = `${i} ${k}`;
   const ks = el("div", "knobs", m);
   for (const j of [0, 1, 2, 3, 8]) if (C.PARAMS[n.type][j]) ks.append(knob(C.PARAMS[n.type][j], n.params[j], write(s, k, j), FMT[n.type]?.[j] || pct));
   const f = el("div", "foot", m);
   if (n.type === "filter") f.append(choice(C.FILTER_MODES, Math.min(2, n.params[4]), (v) => editChain(s, (cc) => { cc.nodes[k].params[4] = v; }), `${x.name} filter mode`));
   else el("span", "engr", f, n.on ? "on at start" : "off at start");
-  const bk = key("bake", false, () => {}, "flat", true);
-  bk.setAttribute("aria-label", `bake, ${SOON}`);
+  // bake: this node and the ones before it rendered into the stem at upload (a prefix: the engine bakes leading nodes)
+  const why = k < p.max ? "" : !n.on ? "off at start" : !C.staticNode(n) ? "it moves while playing" : k >= c.split ? "after the split"
+    : C.macroList(p.mac.rec).some((t) => t.kind === 0 && t.node === k) ? "a macro target" : "a node before it stays live";
+  const bk = key("bake", k < p.m, () => {}, "flat", !!why);
+  bk.dataset.bake = `${i} ${k}`;
+  bk.setAttribute("aria-label", `${x.name} ${label(n.type)} bake${why ? `: no, ${why}` : ""}`);
+  bk.title = why ? `can't bake: ${why}` : "render into the stem at upload: costs nothing on the device, its knobs fixed";
+  bk.addEventListener("click", () => { if (bk.getAttribute("aria-disabled") === "true") return; s.bake = k < P[i].m ? k : k + 1; draw(); ctx.edited(); });
   f.append(bk);
   if (st === "refused") el("div", "note", m, a.why);
   return m;
@@ -315,13 +350,19 @@ function column(i) {
   if (!x) { cy.textContent = "no stem"; el("p", "engr", h, "drop a stem here, or load stems under the device: one per fader, drums to vocals."); return col; }
   el("span", "", cy).id = `cost-${i}`;
   const sw = el("div", "sw", h);
-  for (const t of ["24 khz", "mono"]) { const b = key(t, false, () => {}, "", true); b.setAttribute("aria-label", `${x.name} ${t}, ${SOON}`); sw.append(b); }
-  el("span", "soon", sw, `24 khz, mono, bake: ${SOON}`);
+  const lo = el("span", "lofi");
+  el("span", "engr", lo, "lo-fi");
+  lo.append(choice(["off", "24k", "12k"], x.s.lofi, (v) => ctx.setStemLofi(x.s, v), `${x.name} lo-fi`));
+  const mo = key("mono", x.s.mono, (v) => { x.s.mono = v; draw(); ctx.edited(); }, x.s.monoSrc ? "held" : "", x.s.monoSrc);
+  mo.setAttribute("aria-label", `${x.name} mono${x.s.monoSrc ? ": its channels are equal" : ""}`);
+  if (x.s.monoSrc) mo.title = "its channels are equal: stored mono anyway";
+  sw.append(lo, mo);
+  el("span", "mono bake", sw).id = `bake-${i}`;
   const m = el("button", "macbtn macro", h); m.type = "button"; m.style.display = "grid"; m.dataset.i = i;
   m.setAttribute("aria-label", `${x.name} macro: show it`);
   el("span", "engr", m, "macro");
   m.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true">${macroOf(i).map((t) => `<path d="${curvePath(t.pts, 120, 30)}"/>`).join("")}</svg>`);
-  el("b", "", el("span", "engr", m)).textContent = "default";
+  el("b", "", el("span", "engr", m)).textContent = x.s.macro;
   m.addEventListener("click", () => { selMacro = i; drawBigMacro(); });
   const lane = el("div", "lane", h), lf = laneFor(i)[0];
   const cap = el("div", "cap", lane);

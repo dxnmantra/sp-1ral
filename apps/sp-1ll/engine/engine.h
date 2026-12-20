@@ -124,9 +124,8 @@ enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER,
  * the defaults: the app's tuning record (tune.h) sets eng_cfg.cost, and every admission reads
  * that one table. A voice costs VOICE at 1.0x or RESAMPLE, + XFADE - VOICE while it
  * crossfades (a queued switch is admitted when it fires), CUT on a cut slot (not rendered once silent).
- * A shifter costs SHIFT, + SHIFT2 with its 2nd interval; granular GRAIN, + WARP off Hann, +
- * GSRC capturing from another source than its own input, + GSPR with texture spread on a mono
- * window (its grains go stereo). The chord sound costs PAD, PLUCK,
+ * A shifter costs SHIFT, + SHIFT2 with its 2nd interval; granular GRAIN, +
+ * GSRC capturing from another source than its own input (WARP, GSPR: unused since 0.17.0). The chord sound costs PAD, PLUCK,
  * HARM (3 copies) or SARP (the stem arpeggio) while it sounds; a stem sound's source slot
  * renders even when cut (a voice's cost, not CUT's). A modulation lane costs LANE, + LBIND per
  * extra binding (an all-slots lane has 4), + FOLLOW per followed source (shared), + BLEND for a
@@ -283,7 +282,7 @@ struct eng_cfg {
 	uint16_t cost[ENG_CY_N]; /* cycles per frame (eng_cycles) */
 	uint16_t rd_req_us;   /* eMMC read CPU, us per request (130) ... */
 	uint16_t rd_blk_us;   /* ... + us per 512 B block (120): SPIM, measured */
-	bool grain_mono;      /* granular window: 256 ms mono sum (else 128 ms stereo) */
+	bool grain_mono;      /* unused since 0.17.0 (the granular window is mono) */
 	uint8_t chord_src;    /* set setting: ENG_SRC_* (default song) */
 	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
 	bool mrec;            /* set setting: a jam records the master audio too (default off) */

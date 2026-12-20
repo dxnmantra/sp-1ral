@@ -121,10 +121,10 @@
 	X(LED_8, "led_8", 7, 0, 7, "Play 4 (bottom) LED output")                                     \
 	X(CY_SHIFT, "cy_shift", 245, 0, 1333, "cycles/frame: whammy, one interval")                  \
 	X(CY_SHIFT2, "cy_shift2", 165, 0, 1333, "cycles/frame: whammy, a 2nd interval")              \
-	X(CY_GRAIN, "cy_grain", 240, 0, 1333, "cycles/frame: granular, 4 grains")                    \
-	X(CY_WARP, "cy_warp", 10, 0, 1333, "cycles/frame: granular warp off hann")                   \
+	X(CY_GRAIN, "cy_grain", 270, 0, 1333, "cycles/frame: granular, 8 grains + its loop")                    \
+	X(CY_WARP, "cy_warp", 10, 0, 1333, "unused since 0.17.0 (was granular warp)")                   \
 	X(CY_GSRC, "cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source")              \
-	X(GRAIN_MONO, "grain_mono", 0, 0, 1, "1 = granular window 256 ms mono (else 128 ms stereo)")     \
+	X(GRAIN_MONO, "grain_mono", 0, 0, 1, "unused since 0.17.0 (the window is 1 s mono)")     \
 	X(CY_PAD, "cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones")                       \
 	X(CY_PLUCK, "cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings")               \
 	X(CY_HARM, "cy_harm", 300, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies")        \

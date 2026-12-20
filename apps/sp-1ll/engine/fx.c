@@ -1044,110 +1044,132 @@ void fx_shift_run(struct fx_shift *s, float *l, float *r, int n)
 
 /* ---- granular ---- */
 
-#define GRAIN_M   100u  /* frames kept clear of the write head and the oldest frame */
-#define GRAIN_MIN 240u  /* shortest grain: 5 ms */
-#define GRAIN_XF  240.0f /* the recapture's fade-in: 5 ms */
+#define GRAIN_M   100u /* window samples kept clear of the write head and the oldest sample */
+#define GRAIN_ENV 64
+#define GRAIN_OV  4    /* overlap: a new grain every size / 4 */
+
+/* G.711 mu-law without the line inversion, so a cleared window (0 bytes) is silence. */
+#define MU(b) (((b) & 0x80 ? -1.0f : 1.0f) * (float)((((((b) & 15) << 3) + 0x84) << ((b) >> 4 & 7)) - 0x84))
+#define MU4(b)  MU(b), MU((b) + 1), MU((b) + 2), MU((b) + 3)
+#define MU16(b) MU4(b), MU4((b) + 4), MU4((b) + 8), MU4((b) + 12)
+#define MU64(b) MU16(b), MU16((b) + 16), MU16((b) + 32), MU16((b) + 48)
+static const float mu_dec[256] = {MU64(0), MU64(64), MU64(128), MU64(192)};
+
+/* Hann, sin^2 (pi i / 64), + one pad entry for the interpolation at the end. */
+static const float hann[GRAIN_ENV + 2] = {
+	0.00000000f, 0.00240764f, 0.00960736f, 0.02152983f, 0.03806023f, 0.05903937f,
+	0.08426519f, 0.11349477f, 0.14644661f, 0.18280336f, 0.22221488f, 0.26430163f,
+	0.30865828f, 0.35485766f, 0.40245484f, 0.45099143f, 0.50000000f, 0.54900857f,
+	0.59754516f, 0.64514234f, 0.69134172f, 0.73569837f, 0.77778512f, 0.81719664f,
+	0.85355339f, 0.88650523f, 0.91573481f, 0.94096063f, 0.96193977f, 0.97847017f,
+	0.99039264f, 0.99759236f, 1.00000000f, 0.99759236f, 0.99039264f, 0.97847017f,
+	0.96193977f, 0.94096063f, 0.91573481f, 0.88650523f, 0.85355339f, 0.81719664f,
+	0.77778512f, 0.73569837f, 0.69134172f, 0.64514234f, 0.59754516f, 0.54900857f,
+	0.50000000f, 0.45099143f, 0.40245484f, 0.35485766f, 0.30865828f, 0.26430163f,
+	0.22221488f, 0.18280336f, 0.14644661f, 0.11349477f, 0.08426519f, 0.05903937f,
+	0.03806023f, 0.02152983f, 0.00960736f, 0.00240764f, 0.00000000f, 0.00000000f,
+};
+
+/* x (int16 scale, within +-32768) to mu-law: sign, segment, 4 mantissa bits. */
+static inline uint8_t mu_enc(float x)
+{
+	int32_t s = (int32_t)x;
+	uint32_t a = (uint32_t)(s < 0 ? -s : s);
+
+	a = (a > 32635u ? 32635u : a) + 0x84u;
+	uint32_t e = 24u - (uint32_t)__builtin_clz(a); /* a >= 0x84: bit 7..14 */
+
+	return (uint8_t)((s < 0 ? 0x80u : 0u) | e << 4 | (a >> (e + 3u) & 15u));
+}
 
 void fx_grain_init(struct fx_grain *g, uint32_t seed)
 {
 	memset(g, 0, sizeof(*g));
-	for (int i = 0; i <= FX_GRAIN_ENV; i++) {
-		float u = (float)i * (1.0f / FX_GRAIN_ENV), s = fx_sin1(0.5f * u);
-		float d = (fx_exp2(-8.0f * u) - fx_exp2(-8.0f)) / (1.0f - fx_exp2(-8.0f));
-
-		g->tab[0][i] = i ? d : 0.0f; /* percussive: one step up, exponential decay */
-		g->tab[1][i] = s * s;        /* Hann */
-		g->tab[2][FX_GRAIN_ENV - i] = g->tab[0][i]; /* swell: the percussive reversed */
-	}
 	g->rng = seed;
-	fx_grain_reset(g, false);
+	fx_grain_reset(g);
 }
 
-void fx_grain_reset(struct fx_grain *g, bool mono)
+void fx_grain_reset(struct fx_grain *g)
 {
 	memset(g->buf, 0, sizeof(g->buf));
 	memset(g->g, 0, sizeof(g->g));
-	g->mono = mono;
-	g->n = mono ? FX_GRAIN_WIN : FX_GRAIN_WIN / 2;
 	g->w = g->fill = g->next = 0;
-	g->frozen = false;
-	g->c = (float)(g->n - g->n / 4);
+	g->frozen = g->hold = g->wrote = false;
+	g->nfb = 0;
+	g->c = (float)(FX_GRAIN_LEN - FX_GRAIN_LEN / 4);
 	g->xg = 1.0f;
-	g->mw = -1.0f;
-	g->env = g->tab[1];
 	g->vs = 1.0f;
+	g->ic1 = g->ic2 = 0.0f;
 	g->e0 = g->e1 = 0.0f;
-}
-
-bool fx_grain_hann(float warp)
-{
-	float u = warp * 255.0f;
-
-	return u > 126.5f && u < 128.5f;
 }
 
 void fx_grain_set(struct fx_grain *g, float engage)
 {
-	float speed = (g->speed * 255.0f - 128.0f) * (1.0f / 64.0f);
-	float stretch = (g->stretch * 255.0f - 85.0f) * (1.0f / 85.0f);
-	float inc = fx_exp2(fx_shift_st(g->pitch) * (1.0f / 12.0f)) / (g->vs > 0.25f ? g->vs : 0.25f);
-	int d = 1 + (int)(g->dens * 3.999f);
+	float wr = 24000.0f / FX_FS; /* window samples a frame */
+	float sp = clampf(g->spread, 0.0f, 1.0f), mix = clampf(g->mix, 0.0f, 1.0f), t = bip(g->tone);
+	float r = fx_exp2(fx_shift_st(g->pitch) * (1.0f / 12.0f)) / (g->vs > 0.25f ? g->vs : 0.25f);
 
-	g->rate = speed * stretch;
-	g->inc = (uint32_t)(clampf(inc, 0.0625f, 8.0f) * 65536.0f + 0.5f);
-	g->len = (uint32_t)(240.0f * fx_exp2(4.0f * g->size));
-	g->iv = g->len / (uint32_t)d;
-	g->norm = d >= 2 ? 2.0f / (float)d : 1.0f;
-	g->spray_f = (uint32_t)(g->spray * 2304.0f);
-	if (fx_grain_hann(g->warp)) {
-		g->env = g->tab[1];
-	} else {
-		if (g->mw != g->warp) { /* percussive -> Hann -> swell */
-			const float *a = g->warp < 0.5f ? g->tab[0] : g->tab[1];
-			const float *b = g->warp < 0.5f ? g->tab[1] : g->tab[2];
-			float t = g->warp < 0.5f ? 2.0f * g->warp : 2.0f * g->warp - 1.0f;
+	g->rate = (g->speed * 255.0f - 128.0f) * (1.0f / 64.0f) * wr;
+	g->inc = (uint32_t)(clampf(r, 0.0625f, 8.0f) * wr * 65536.0f + 0.5f);
+	g->len = (uint32_t)(FX_FS * 0.01f * fx_exp2(6.643856f * clampf(g->size, 0.0f, 1.0f)));
+	g->iv = g->len / GRAIN_OV;
+	/* the overlap's gain: 2 / overlap for grains in phase (spread 0), 1 / sqrt(3 overlap / 8)
+	 * once sprayed apart (their powers add), from spread 0.05 on
+	 */
+	g->norm = 0.5f + 0.316f * (sp < 0.05f ? 20.0f * sp : 1.0f);
+	g->hold = g->fb >= 0.97f;
+	g->fbg = g->hold ? 0.0f : 0.98f * clampf(g->fb, 0.0f, 1.0f);
+	if (absf(t) < 0.004f) { /* 128: open */
+		g->fm[0] = 1.0f;
+		g->fm[1] = g->fm[2] = 0.0f;
+	} else { /* low-pass 10 kHz .. 250 Hz, high-pass 30 Hz .. 4 kHz; Q 0.7 .. 2 toward the end */
+		float u = absf(t), k = 1.4f - 0.9f * u * u, s = 1.0f - 0.25f * u * u;
+		float fc = t < 0.0f ? 250.0f * fx_exp2(5.321928f * (1.0f - u)) : 30.0f * fx_exp2(7.058894f * u);
+		float gg = fx_tan(PI * fc * (1.0f / 24000.0f));
 
-			for (int i = 0; i < FX_GRAIN_ENV + 2; i++) {
-				g->mt[i] = a[i] + t * (b[i] - a[i]);
-			}
-			g->mw = g->warp;
-		}
-		g->env = g->mt;
+		g->a1 = 1.0f / (1.0f + gg * (gg + k));
+		g->a2 = gg * g->a1;
+		g->a3 = gg * g->a2;
+		g->fm[0] = t < 0.0f ? 0.0f : s;
+		g->fm[1] = t < 0.0f ? 0.0f : -k * s;
+		g->fm[2] = t < 0.0f ? s : -s;
 	}
+	g->wet = fx_sin1(0.25f * mix);
+	g->dry = fx_sin1(0.25f * (1.0f - mix));
 	g->e0 = g->e1;
 	g->e1 = engage;
 }
 
 void fx_grain_write(struct fx_grain *g, const float *l, const float *r, int n)
 {
-	int m = g->fill && (uint32_t)n > g->fill ? (int)g->fill : n;
-	int16_t *b = g->buf;
-	uint32_t w = g->w, N = g->n;
+	int m = fx_hs ? n : n / 2; /* 24 kHz: one sample a frame, 48 kHz: a frame pair */
+	bool fb = !g->fill;
+	uint8_t *b = (uint8_t *)g->buf;
+	uint32_t w = g->w;
 
-	for (int i = 0; i < m;) { /* runs up to the wrap */
-		int k = m - i < (int)(N - w) ? m - i : (int)(N - w);
-
-		if (g->mono) {
-			for (int j = 0; j < k; j++) {
-				b[w + j] = sat16(0.5f * (l[i + j] + r[i + j]));
-			}
-			b[N] = b[0]; /* frame 0 mirrored past the end */
-		} else {
-			for (int j = 0; j < k; j++) {
-				b[2 * (w + j)] = sat16(l[i + j]);
-				b[2 * (w + j) + 1] = sat16(r[i + j]);
-			}
-			b[2 * N] = b[0];
-			b[2 * N + 1] = b[1];
-		}
-		i += k;
-		w = w + k == N ? 0 : w + k;
+	if (g->hold && fb) { /* the freeze hold: the window keeps what it holds */
+		g->nfb = 0;
+		return;
 	}
+	m = m > FX_GRAIN_BLK ? FX_GRAIN_BLK : m;
+	m = g->fill && (uint32_t)m > g->fill ? (int)g->fill : m;
+	for (int j = 0; j < m; j++) {
+		float x = fx_hs ? 0.5f * (l[j] + r[j])
+				: 0.25f * ((l[2 * j] + l[2 * j + 1]) + (r[2 * j] + r[2 * j + 1]));
+
+		x = fb && j < g->nfb ? x + g->fbk[j] : x;
+		b[w] = mu_enc(32768.0f * clip3(x * (1.0f / 49152.0f))); /* unity gain until it bends */
+		w = w + 1 == FX_GRAIN_LEN ? 0 : w + 1;
+	}
+	b[FX_GRAIN_LEN] = b[0]; /* sample 0 mirrored past the end */
 	g->w = w;
+	g->nfb = 0;
+	g->wrote = m > 0;
 	if (g->fill) {
 		g->fill -= (uint32_t)m;
 		if (!g->fill) { /* complete: freeze; the old grains are done, the new fade in */
 			g->frozen = true;
+			g->wrote = false;
 			g->xg = 0.0f;
 			g->next = 0;
 		}
@@ -1156,7 +1178,7 @@ void fx_grain_write(struct fx_grain *g, const float *l, const float *r, int n)
 
 void fx_grain_recap(struct fx_grain *g)
 {
-	g->fill = g->n; /* from the seam: the old window's oldest frame */
+	g->fill = FX_GRAIN_LEN; /* from the seam: the old window's oldest sample */
 	g->frozen = false;
 }
 
@@ -1166,17 +1188,45 @@ static float grain_u(struct fx_grain *g)
 	return (float)(fx_rng(&g->rng) >> 8) * (1.0f / 8388608.0f) - 1.0f;
 }
 
-/* A grain around the center. It reads len x inc frames; it must stay clear of the write head
- * whether the writer runs or stops (behind it: back >= M + inc len; and the oldest frame:
- * back <= N - M - (1 - inc) len), or during a fill inside the old part ahead of it.
- * A reversed grain reads the same span from its newest frame: behind the head its oldest-frame
- * bound is back <= N - M - len, ahead of a fill ahead >= M + len; so under = 1, k = inc + 1.
+/* The writer runs: it wrote since the last run and nothing stops it now. */
+static bool grain_live(const struct fx_grain *g)
+{
+	return g->wrote && !g->frozen && !g->hold;
+}
+
+/* The writer stopped: a forward grain behind the head that would come within M of it before
+ * its end ends early, its envelope sped up to close in time.
  */
-static void grain_spawn(struct fx_grain *g)
+static void grain_stop(struct fx_grain *g)
+{
+	for (int k = 0; k < FX_GRAIN_N; k++) {
+		struct fx_grain_v *v = &g->g[k];
+		uint32_t d = (g->w + FX_GRAIN_LEN - (v->pos >> 16) - 1u) % FX_GRAIN_LEN;
+		float step = (float)v->inc * (1.0f / 65536.0f);
+
+		if (v->left && !v->rev && (float)v->left * step > (float)d - (float)GRAIN_M) {
+			float f = (float)d > (float)GRAIN_M ? ((float)d - (float)GRAIN_M) / step : 1.0f;
+			uint32_t nl = f > 1.0f ? (uint32_t)f : 1u;
+
+			v->left = nl;
+			v->dep = ((float)GRAIN_ENV - v->ep) / (float)nl;
+		}
+	}
+}
+
+/* A grain around the center. Over its len frames it reads a span S = len x step and the writer
+ * writes W = len x wr (if it runs); x is the span's oldest sample's distance from the head.
+ * Behind the head: x <= N - M - U, U = W - S if the writer outruns a forward grain (else 0),
+ * W for a reversed one (it reads from its newest sample); x >= M + S with the writer stopped,
+ * M + R + (S - W if > 0) while it runs (forward; R = 10 ms of travel, grain_stop's reserve).
+ * During a fill, ahead of the head inside the old part: x >= M + U, x <= fill - M - S.
+ */
+static void grain_spawn(struct fx_grain *g, float cn)
 {
 	struct fx_grain_v *v = NULL;
 	uint32_t vi = g->inc;
-	bool rev = false;
+	float sp = g->spread, o = 0.0f;
+	bool rev = false, sc = false;
 
 	for (int i = 0; i < FX_GRAIN_N && !v; i++) {
 		v = g->g[i].left ? NULL : &g->g[i];
@@ -1184,52 +1234,67 @@ static void grain_spawn(struct fx_grain *g)
 	if (!v) {
 		return;
 	}
-	if (g->tex >> 4 & 3u) { /* pitch scatter: +-0.025 / 0.25 octave, or an octave choice */
+	if (sp > 0.4f) { /* pitch scatter up to +-0.6 st; the shimmer: up to 40 % an octave up */
+		o = grain_u(g) * (sp - 0.4f) * (1.0f / 12.0f);
+		o += sp > 0.8f && (float)(fx_rng(&g->rng) >> 8) < (sp - 0.8f) * 2.0f * 16777216.0f ? 1.0f : 0.0f;
+		sc = true;
+	}
+	if (g->tex >> 4 & 3u) { /* texture scatter: +-0.025 / 0.25 octave, or an octave choice */
 		uint32_t ps = g->tex >> 4 & 3u;
-		float o = ps == 3 ? (float)(int)(fx_rng(&g->rng) % 3u) - 1.0f
-				  : grain_u(g) * (ps == 1 ? 0.025f : 0.25f);
-		float f = (float)vi * fx_exp2(o);
 
-		vi = (uint32_t)(clampf(f, 4096.0f, 524288.0f) + 0.5f);
+		o += ps == 3 ? (float)(int)(fx_rng(&g->rng) % 3u) - 1.0f
+			     : grain_u(g) * (ps == 1 ? 0.025f : 0.25f);
+		sc = true;
+	}
+	if (sc) {
+		vi = (uint32_t)(clampf((float)vi * fx_exp2(o), 2048.0f, 524288.0f) + 0.5f);
 	}
 	if (g->tex >> 6) { /* reversed: 1 in 4, 1 in 2, all */
 		uint32_t rl = g->tex >> 6;
 
 		rev = rl == 3 || fx_rng(&g->rng) >> 30 < rl;
 	}
-	float inc = (float)vi * (1.0f / 65536.0f);
-	float under = rev ? 1.0f : inc < 1.0f ? 1.0f - inc : 0.0f;
-	float k = rev ? inc + 1.0f : inc > 1.0f ? inc : 1.0f;
-	uint32_t room = g->fill ? g->fill : g->n, len = g->len;
+	float wr = 24000.0f / FX_FS, step = (float)vi * (1.0f / 65536.0f);
+	float k = rev ? step + wr : step > wr ? step : wr;
+	uint32_t room = g->fill ? g->fill : FX_GRAIN_LEN, len = g->len;
 	float lmax = (float)room - 2.0f * GRAIN_M;
 
-	if (lmax < (float)GRAIN_MIN * k) {
+	if (lmax < 0.005f * FX_FS * k) { /* 5 ms at least */
 		return;
 	}
 	len = (float)len * k > lmax ? (uint32_t)(lmax / k) : len;
-	float spray = (float)(fx_rng(&g->rng) >> 8) * (1.0f / 16777216.0f) * (float)g->spray_f;
-	int32_t N = (int32_t)g->n, s = (int32_t)(g->c - 0.5f * (float)len * inc - spray);
+	float S = (float)len * step, W = (float)len * wr, U = rev ? W : W > S ? W - S : 0.0f;
+	float spray = grain_u(g) * sp;
+	float s0 = cn - 0.5f * S; /* its start, a fraction kept: grains in phase stay in phase */
+	int32_t N = FX_GRAIN_LEN, s = (int32_t)s0 - (s0 < (float)(int32_t)s0), x;
+	uint32_t fr = (uint32_t)((s0 - (float)s) * 65536.0f) & 0xFFFFu;
 	float lo, hi;
-	int32_t x;
 
 	s = s < 0 ? s + N * (1 + (-s) / N) : s;
 	s %= N;
-	if (g->fill) { /* ahead of the head, inside the old part */
+	if (g->fill) {
 		x = s - (int32_t)g->w;
-		lo = (float)GRAIN_M + under * (float)len;
-		hi = (float)g->fill - (float)GRAIN_M - inc * (float)len;
-	} else {          /* behind the head */
+		lo = (float)GRAIN_M + U;
+		hi = (float)g->fill - (float)GRAIN_M - S;
+	} else {
 		x = (int32_t)g->w - s;
-		lo = (float)GRAIN_M + inc * (float)len;
-		hi = (float)N - (float)GRAIN_M - under * (float)len;
+		lo = !grain_live(g) || rev ? (float)GRAIN_M + S
+					   : (float)GRAIN_M + 0.01f * FX_FS * step + (S > W ? S - W : 0.0f);
+		hi = (float)N - (float)GRAIN_M - U;
 	}
 	x = x < 0 ? x + N : x;
 	x = (float)x < lo ? (int32_t)lo + 1 : (float)x > hi ? (int32_t)hi : x;
+	if (sp > 0.0f) { /* spray: up to the whole room either way, reflected at its ends */
+		float y = (float)x + spray * (hi - lo);
+
+		y = y > hi ? hi - (y - hi) : y < lo ? lo + (lo - y) : y;
+		x = y < lo ? (int32_t)lo + 1 : y > hi ? (int32_t)hi : (int32_t)y;
+	}
 	s = g->fill ? (int32_t)g->w + x : (int32_t)g->w - x;
 	s = s < 0 ? s + N : s >= N ? s - N : s;
-	v->pos = (uint32_t)s << 16;
-	if (rev) { /* from the span's last frame: len x inc <= N, so no overflow */
-		uint32_t nq = g->n << 16, p = v->pos + (len - 1u) * vi;
+	v->pos = (uint32_t)s << 16 | fr;
+	if (rev) { /* from the span's last sample: S <= N, so no overflow */
+		uint32_t nq = (uint32_t)FX_GRAIN_LEN << 16, p = v->pos + (len - 1u) * vi;
 
 		v->pos = p >= nq ? p - nq : p;
 	}
@@ -1237,74 +1302,62 @@ static void grain_spawn(struct fx_grain *g)
 	v->rev = rev;
 	v->left = len;
 	v->ep = 0.0f;
-	v->dep = (float)FX_GRAIN_ENV / (float)len;
+	v->dep = (float)GRAIN_ENV / (float)len;
 	v->gl = v->gr = 1.0f;
-	if (g->tex >> 2 & 3u) { /* spread: pan p = s u1, level a = 1 - s u2 / 2; L a(1 - p), R a(1 + p) */
-		uint32_t sl = g->tex >> 2 & 3u;
-		float sp = sl == 3 ? 1.0f : 0.25f * (float)sl, p = sp * grain_u(g);
-		float a = 1.0f - 0.25f * sp * (grain_u(g) + 1.0f);
+	if (sp > 0.0f || g->tex >> 2 & 3u) { /* pan p, level a: L, R = a sqrt 2 (cos, sin)(pi / 4 (1 + p)) */
+		float p = sp > 0.0f ? sp * grain_u(g) : 0.0f, a = 1.0f;
 
-		v->gl = a * (1.0f - p);
-		v->gr = a * (1.0f + p);
+		if (g->tex >> 2 & 3u) {
+			uint32_t sl = g->tex >> 2 & 3u;
+			float ts = sl == 3 ? 1.0f : 0.25f * (float)sl;
+
+			p += ts * grain_u(g);
+			a = 1.0f - 0.25f * ts * (grain_u(g) + 1.0f);
+		}
+		float th = 0.125f * (1.0f + clampf(p, -1.0f, 1.0f));
+
+		v->gl = a * 1.41421356f * fx_sin1(0.25f - th);
+		v->gr = a * 1.41421356f * fx_sin1(th);
 	}
 }
 
-static inline float env_at(const float *t, float ep)
+static inline float env_at(float ep)
 {
 	int ie = (int)ep;
 
-	return t[ie] + (ep - (float)ie) * (t[ie + 1] - t[ie]);
+	return hann[ie] + (ep - (float)ie) * (hann[ie + 1] - hann[ie]);
 }
 
-/* Grain v over m frames into wl (and wr: stereo), in runs of up to 16 frames between the
- * window's wraps: the envelope is linear over a run (from the table at both ends), the read
- * interpolates in integers (Q15 fraction), one float conversion per channel.
+/* Grain v over m frames into wl, wr, in runs of up to 16 frames between the window's wraps:
+ * the envelope is linear over a run (from the table at both ends).
  */
-static inline __attribute__((always_inline)) void grain_seg(const struct fx_grain *g,
-							    struct fx_grain_v *v, float *wl, float *wr,
-							    int m, bool st, bool sp)
+static inline __attribute__((always_inline)) void grain_seg(const uint8_t *b, struct fx_grain_v *v,
+							    float *wl, float *wr, int m)
 {
 	static const float rk[17] = {0.0f, 1.0f, 1.0f / 2, 1.0f / 3, 1.0f / 4, 1.0f / 5, 1.0f / 6,
 				     1.0f / 7, 1.0f / 8, 1.0f / 9, 1.0f / 10, 1.0f / 11, 1.0f / 12,
 				     1.0f / 13, 1.0f / 14, 1.0f / 15, 1.0f / 16};
-	const int16_t *b = g->buf;
-	const float *t = g->env;
-	uint32_t nq = g->n << 16, pos = v->pos, inc = v->inc, step = v->rev ? 0u - inc : inc;
+	uint32_t nq = (uint32_t)FX_GRAIN_LEN << 16, pos = v->pos, inc = v->inc;
+	uint32_t step = v->rev ? 0u - inc : inc;
 	float ep = v->ep, dep = v->dep, gl = v->gl, gr = v->gr;
 
-	while (m > 0) { /* frames before the wrap (reversed: before it passes frame 0) */
+	while (m > 0) { /* frames before the wrap (reversed: before it passes sample 0) */
 		int k = v->rev ? (int)(pos / inc) + 1 : (int)((nq - pos + inc - 1) / inc);
 
 		k = k < m ? k : m;
 		k = k < 16 ? k : 16;
-		float ep1 = ep + dep * (float)k, en = env_at(t, ep), den = (env_at(t, ep1) - en) * rk[k];
-		float el = en * gl, del = den * gl, er = en * gr, der = den * gr; /* gains 1: exact */
+		float ep1 = ep + dep * (float)k, en = env_at(ep), den = (env_at(ep1) - en) * rk[k];
+		float el = en * gl, del = den * gl, er = en * gr, der = den * gr;
 
 		for (int j = 0; j < k; j++) {
-			uint32_t ix = pos >> 16, v0, v1;
-			int32_t fq = (int32_t)(pos >> 1 & 0x7FFFu);
+			uint32_t ix = pos >> 16;
+			float f = (float)(pos & 0xFFFFu) * (1.0f / 65536.0f);
+			float x0 = mu_dec[b[ix]], x = x0 + f * (mu_dec[b[ix + 1]] - x0);
 
-			if (st) {
-				memcpy(&v0, b + 2 * ix, 4);
-				memcpy(&v1, b + 2 * ix + 2, 4);
-				int32_t l0 = (int16_t)v0, l1 = (int16_t)v1;
-				int32_t r0 = (int32_t)v0 >> 16, r1 = (int32_t)v1 >> 16;
-
-				wl[j] += el * (float)(l0 + ((l1 - l0) * fq >> 15));
-				wr[j] += er * (float)(r0 + ((r1 - r0) * fq >> 15));
-				er += der;
-			} else {
-				memcpy(&v0, b + ix, 4);
-				int32_t x0 = (int16_t)v0, x1 = (int32_t)v0 >> 16;
-				float x = (float)(x0 + ((x1 - x0) * fq >> 15));
-
-				wl[j] += el * x;
-				if (sp) { /* a mono window spread to stereo */
-					wr[j] += er * x;
-					er += der;
-				}
-			}
+			wl[j] += el * x;
+			wr[j] += er * x;
 			el += del;
+			er += der;
 			pos += step;
 		}
 		ep = ep1;
@@ -1317,19 +1370,24 @@ static inline __attribute__((always_inline)) void grain_seg(const struct fx_grai
 	v->ep = ep;
 }
 
-static inline __attribute__((always_inline)) void grain_loop(struct fx_grain *g, float *l,
-							     float *r, int n, bool st, bool sp)
+void fx_grain_run(struct fx_grain *g, float *l, float *r, int n)
 {
 	float wl[96] = {0}, wr[96] = {0}; /* n <= 96: the engine's block */
-	float inv = 1.0f / (float)n, de = (g->e1 - g->e0) * inv, e = g->e0, gn = g->norm;
+	const uint8_t *b = (const uint8_t *)g->buf;
+	float sp = g->spread;
 
+	if (!grain_live(g)) {
+		grain_stop(g);
+	}
 	for (int i = 0; i < n;) {
 		if (!g->next) {
-			grain_spawn(g);
+			grain_spawn(g, g->c + g->rate * (float)i); /* the center at this frame */
 			g->next = g->iv ? g->iv : 1;
-			if (g->tex & 3u) { /* timing jitter: iv (1 + j u), j = 1/4, 1/2, 1 */
-				uint32_t jl = g->tex & 3u;
-				float j = jl == 3 ? 1.0f : 0.25f * (float)jl;
+			/* timing jitter: iv (1 + j u), j = spread / 2 + the texture's 1/4, 1/2, 1 */
+			uint32_t jl = g->tex & 3u;
+			float j = clampf(0.5f * sp + (jl == 3 ? 1.0f : 0.25f * (float)jl), 0.0f, 1.0f);
+
+			if (j > 0.0f) {
 				int32_t nx = (int32_t)g->next + (int32_t)(j * (float)g->next * grain_u(g));
 
 				g->next = nx < 1 ? 1u : (uint32_t)nx;
@@ -1342,47 +1400,49 @@ static inline __attribute__((always_inline)) void grain_loop(struct fx_grain *g,
 			int m = v->left < (uint32_t)seg ? (int)v->left : seg;
 
 			if (m) {
-				grain_seg(g, v, wl + i, wr + i, m, st, sp);
+				grain_seg(b, v, wl + i, wr + i, m);
 				v->left -= (uint32_t)m;
 			}
 		}
 		i += seg;
 		g->next -= (uint32_t)seg;
 	}
-	if (g->xg >= 1.0f) {
-		for (int i = 0; i < n; i++) {
-			float yl = gn * wl[i], yr = gn * (st || sp ? wr[i] : wl[i]);
+	float de = (g->e1 - g->e0) / (float)n, e = g->e0, gn = g->norm, x = g->xg;
+	float dx = 1.0f / (0.005f * FX_FS), dry = g->dry, wet = g->wet;
 
-			e += de;
-			l[i] += e * (yl - l[i]);
-			r[i] += e * (yr - r[i]);
-		}
-	} else {
-		float x = g->xg;
+	for (int i = 0; i < n; i++) {
+		x = x + dx < 1.0f ? x + dx : 1.0f; /* the recapture's fade-in */
+		float yl = gn * x * wl[i], yr = gn * x * wr[i];
 
-		for (int i = 0; i < n; i++) {
-			x = x + 1.0f / GRAIN_XF < 1.0f ? x + 1.0f / GRAIN_XF : 1.0f;
-			float yl = gn * x * wl[i], yr = gn * x * (st || sp ? wr[i] : wl[i]);
-
-			e += de;
-			l[i] += e * (yl - l[i]);
-			r[i] += e * (yr - r[i]);
-		}
-		g->xg = x;
+		wl[i] = yl + yr; /* twice the mono sum, for the feedback */
+		e += de;
+		l[i] += e * (dry * l[i] + wet * yl - l[i]);
+		r[i] += e * (dry * r[i] + wet * yr - r[i]);
 	}
-}
+	g->xg = x;
+	/* the feedback, 24 kHz mono through the SVF, written with the next block's input */
+	int m = fx_hs ? n : n / 2;
+	float ic1 = g->ic1, ic2 = g->ic2, a1 = g->a1, a2 = g->a2, a3 = g->a3;
+	float fg = g->fbg * (1.0f + 0.15f * g->spread); /* the pan's loss in the mono sum */
+	float f0 = fg * g->fm[0], f1 = fg * g->fm[1], f2 = fg * g->fm[2];
 
-void fx_grain_run(struct fx_grain *g, float *l, float *r, int n)
-{
-	if (!g->mono) {
-		grain_loop(g, l, r, n, true, false);
-	} else if (g->tex >> 2 & 3u) { /* spread: the mono window's grains to stereo */
-		grain_loop(g, l, r, n, false, true);
-	} else {
-		grain_loop(g, l, r, n, false, false);
+	m = m > FX_GRAIN_BLK ? FX_GRAIN_BLK : m;
+	for (int j = 0; j < m; j++) {
+		float s = fx_hs ? 0.5f * wl[j] : 0.25f * (wl[2 * j] + wl[2 * j + 1]);
+		float v3 = s - ic2, v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3;
+
+		ic1 = 2.0f * v1 - ic1;
+		ic2 = 2.0f * v2 - ic2;
+		g->fbk[j] = f0 * s + f1 * v1 + f2 * v2;
 	}
+	flush(&ic1);
+	flush(&ic2);
+	g->ic1 = ic1;
+	g->ic2 = ic2;
+	g->nfb = (uint8_t)m;
+	g->wrote = false;
 	g->c += g->rate * (float)n;
-	g->c = g->c >= (float)g->n ? g->c - (float)g->n : g->c < 0.0f ? g->c + (float)g->n : g->c;
+	g->c = g->c >= (float)FX_GRAIN_LEN ? g->c - (float)FX_GRAIN_LEN : g->c < 0.0f ? g->c + (float)FX_GRAIN_LEN : g->c;
 }
 
 /* ---- split ---- */

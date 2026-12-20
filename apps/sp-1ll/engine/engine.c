@@ -4433,7 +4433,7 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
 	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 95, [ENG_CY_RESAMPLE] = 225,
 	[ENG_CY_XFADE] = 152, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
-	[ENG_CY_GRAIN] = 240, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
+	[ENG_CY_GRAIN] = 270, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
 	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 300, [ENG_CY_SARP] = 78, [ENG_CY_LANE] = 2,
 	[ENG_CY_LBIND] = 1, [ENG_CY_FOLLOW] = 3, [ENG_CY_GSPR] = 20,
 	/* live input: the stock udc_nrf's ISO OUT path (~4 thread wake-ups a 1 ms packet, ~18 % of
@@ -4457,7 +4457,7 @@ static const uint8_t fx_def[ENG_FX_N][ENG_KNOBS] = {
 	{191, 0, 0, 0, 0, 0, 0, 0, 255},       /* beat repeat: 1/4 beat, until released */
 	{191, 64, 0, 0, 0, 0, 0, 0, 255},      /* whammy: +12 st, 250 ms glide, shifted only */
 	{191, 64, 0, 0, 0, 0, 0, 0, 255},
-	{192, 128, 128, 32, 128, 170, 0, 0, 255}, /* granular: speed 1, 20 ms, Hann, stretch 1, 4 */
+	{192, 128, 138, 89, 64, 128, 0, 0, 153}, /* granular: speed 1, 120 ms, spread 0.35, fb 0.25, open, mix 0.6 */
 };
 
 /* Role default macros, in the song header's macro record format: drums dark -> broken,
@@ -4536,9 +4536,7 @@ static int fx_cost(const struct eng *e, int id, const float *k)
 		return e->cfg.cost[ENG_CY_SHIFT] + (fx_shift_iv2(k[2]) ? e->cfg.cost[ENG_CY_SHIFT2] : 0);
 	}
 	if (id == ENG_FX_GRAIN) {
-		return e->cfg.cost[ENG_CY_GRAIN] + (fx_grain_hann(k[4]) ? 0 : e->cfg.cost[ENG_CY_WARP]) +
-		       (e->gcap ? e->cfg.cost[ENG_CY_GSRC] : 0) +
-		       (e->cfg.grain_mono && e->grain.tex >> 2 & 3u ? e->cfg.cost[ENG_CY_GSPR] : 0);
+		return e->cfg.cost[ENG_CY_GRAIN] + (e->gcap ? e->cfg.cost[ENG_CY_GSRC] : 0);
 	}
 	return e->cfg.cost[id <= ENG_FX_COLOR2 ? ENG_CY_COLOR
 			  : id == ENG_FX_SPRING ? ENG_CY_SPRING
@@ -4906,7 +4904,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 		fx_shift_init(&e->shift[id - ENG_FX_SHIFT]);
 		break;
 	case ENG_FX_GRAIN:
-		fx_grain_reset(&e->grain, e->cfg.grain_mono);
+		fx_grain_reset(&e->grain); /* cfg.grain_mono: no longer used, the window is mono */
 		break;
 	default:
 		fx_filter_init(&e->filt[id]);
@@ -5693,10 +5691,10 @@ static void fx_set(struct eng *e, int id)
 		g->speed = k[0];
 		g->pitch = k[1];
 		g->size = k[2];
-		g->spray = k[3];
-		g->warp = k[4];
-		g->stretch = k[5];
-		g->dens = k[8];
+		g->spread = k[3];
+		g->fb = k[4];
+		g->tone = k[5];
+		g->mix = k[8];
 		g->vs = x->tgt < ENG_SLOTS && e->slot[x->tgt].half ? 0.5f : 1.0f;
 		fx_grain_set(g, eg);
 	} else { /* beat repeat: its low-pass closes an octave per repeat at full */

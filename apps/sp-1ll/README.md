@@ -174,13 +174,19 @@ gliding there over f2 (0 .. 1 s). f3 adds a 2nd copy at a fixed interval (off, +
 the dry at full and the copies at half. A 2nd interval costs more CPU; turning it on is
 admitted like a latch.
 
-**Granular** plays 4 grains from a window of the recent signal: 128 ms stereo, or 256 ms mono
-(the tuning record's `grain_mono`). Page 1: f1 speed through the window (-2 .. +2), f2 pitch
-(+-24 semitones), f3 grain size (5 .. 80 ms), f4 spray (0 .. 48 ms); the node's vol is the
-density (1 .. 4 grains). Page 2: f1 warp (the grain shape: percussive, smooth, swell), f2
-stretch (-1 .. +2, scales the speed), f3 / f4 the chance of a recapture / a freeze on the
-node's grid. The window takes the node's own input, or (the chain's capture source) another
-slot or the master mix.
+**Granular** (0.17.0) is built for long, evolving pads. Its window is the last 1.02 s of the
+node's input as a 24 kHz mono line, stored 8-bit (mu-law): about 38 dB of signal to noise and a
+12 kHz band, which fits a pad and keeps the window in the 24 KiB it had (it shares that buffer
+with the brake's wash, as before). Up to 8 overlapping Hann grains (a new one every quarter
+grain). Page 1: f1 speed through the window (-2 .. +2), f2 pitch (+-24 semitones), f3 grain
+size (10 ms .. 1 s), f4 spread (spray, timing jitter and pan; above 0.4 each grain's pitch
+scatters, above 0.8 up to 40 % of grains play an octave up: shimmer); the node's vol is the
+mix (dry .. wet, equal power). Page 2: f1 feedback (the wet back into the window, 0 .. 0.95;
+at the very top, 248+, the window holds: freeze), f2 tone (a resonant filter in the feedback
+loop: 128 open, down a low-pass to 250 Hz, up a high-pass to 4 kHz), f3 / f4 the chance of a
+recapture / a freeze on the node's grid. The window takes the node's own input, or (the chain's
+capture source) another slot or the master mix. The tuning record's `grain_mono` and
+`cy_warp` are no longer read; `cy_grain` is 270.
 
 **Texture** (the chain's, set in the studio; a scene's chain carries its own): four per-grain
 choices, each drawn when a grain starts and kept for its life, so every grain has its own
@@ -188,16 +194,16 @@ place, level and pitch rather than a glide.
 - grain timing: regular, or each interval ±25 / 50 / 100 % at random (same density). Regular
   grains are an amplitude modulation at the grain rate, heard as a tone; jitter breaks it.
 - grain spread: each grain panned at random (±0.25 / 0.5 / 1) with a little level variation
-  (down to -1.2 / -2.5 / -6 dB); the mono sum keeps no pan. On the 256 ms mono window the
-  grains become stereo (20 cycles a frame more).
+  (down to -1.2 / -2.5 / -6 dB), on top of the spread knob's.
 - grain pitch: each grain ±0.3 st (a shimmer), ±3 st (a cloud of tones), or an octave down,
   none or up, around the pitch knob.
 - reversed grains: 1 in 4, 1 in 2 or all grains play their span backward. The speed knob moves
   the read point; this turns the grains around: speed -1 with forward grains is not the same.
 
-The studio's preset picker has four granular chains from the granular lessons: grain cloud,
-drone wall (freeze a sustained moment first), percussive grains and grain stretch. For
-movement, bind a lane to size, spray or speed at depth 1/8 and raise it.
+The studio's preset picker has five granular chains: grain cloud, drone wall (freeze a
+sustained moment first), percussive grains, grain stretch and full rip (1 s grains, full
+spread with shimmer, feedback 0.92, all wet, into the spring: a pad from anything). For
+movement, bind a lane to size, spread or speed at depth 1/8 and raise it.
 
 - **Freeze** (Track n held + rwd): the window stops being written. Holding a Track cuts its
   slot, and a cut slot's window is not written either, so the freeze keeps exactly the window

@@ -11,7 +11,7 @@ export const PARAMS = {
   empty: ["", "", "", "", "", "", "", "", ""],
   filter: ["cutoff", "resonance", "lfo depth", "lfo rate", "mode", "scoop width", "", "", "mix"],
   color: ["drive", "wow", "crush", "tone", "", "", "", "", "mix"],
-  granular: ["speed", "pitch", "size", "spray", "warp", "stretch", "recapture chance", "freeze chance", "density"],
+  granular: ["speed", "pitch", "size", "spread", "feedback", "tone", "recapture chance", "freeze chance", "mix"],
   space: ["decay", "tone", "dispersion", "drip", "", "", "knock chance", "crash chance", "mix"],
   "auto-wah": ["sensitivity", "range", "q", "mode", "", "", "", "", "mix"],
   whammy: ["interval", "glide", "2nd interval", "harmonizer mix", "", "", "", "", "vol"],
@@ -20,7 +20,7 @@ export const DEFAULTS = {
   empty: [0, 0, 0, 0, 0, 0, 0, 0, 0],
   filter: [128, 0, 0, 128, 0, 133, 0, 0, 255],
   color: [0, 0, 0, 255, 0, 0, 0, 0, 255],
-  granular: [192, 128, 128, 32, 128, 170, 0, 0, 255],
+  granular: [192, 128, 138, 89, 64, 128, 0, 0, 153],
   space: [170, 149, 128, 64, 0, 0, 0, 0, 255],
   "auto-wah": [128, 128, 128, 0, 0, 0, 0, 0, 255],
   whammy: [191, 64, 0, 0, 0, 0, 0, 0, 255],
@@ -233,11 +233,13 @@ const gran = (p, texture, space = false) => ({ nodes: [{ type: "granular", on: t
   space ? { type: "space", on: true, params: DEFAULTS.space.slice(), grid: 1 } : node(), node(), node()],
   split: 4, crossover: "off", freq: 0, blend: 255, capture: 0, texture });
 const tex = (timing, spread, pitch, rev) => timing | spread << 2 | pitch << 4 | rev << 6;
-// params: speed (128 = 0, 64 a unit), pitch (64 = -12 st), size (5 ms x 2^(4k/255)), spray (48 ms x k/255), warp (0 percussive,
-// 128 hann), stretch (170 = 1), recapture / freeze chance, density (0 = 1 .. 255 = 4 grains)
+// params (fx.h, 0.17.0): speed (128 = 0, 64 a unit), pitch (64 = -12 st), size (10 ms x 100^(k/255): 128 ~ 100 ms, 255 = 1 s),
+// spread (spray, jitter, pan; 102+ pitch scatter, 204+ octave shimmer), feedback (0.98 k; 248+ = freeze hold), tone (128 open,
+// below low-pass, above high-pass, in the loop), recapture / freeze chance, mix (0 dry .. 255 wet)
 export const BUILTIN = [
-  { name: "grain cloud", chain: gran([144, 64, 191, 106, 128, 170, 0, 0, 255], tex(2, 2, 1, 0), true) },
-  { name: "drone wall", chain: gran([128, 64, 64, 53, 128, 170, 0, 0, 255], tex(3, 2, 0, 1), true) },
-  { name: "percussive grains", chain: gran([192, 128, 243, 0, 0, 170, 0, 0, 0], tex(2, 2, 0, 0)) },
-  { name: "grain stretch", chain: gran([141, 128, 229, 27, 128, 170, 0, 0, 255], tex(1, 0, 0, 0)) },
+  { name: "grain cloud", chain: gran([144, 64, 166, 180, 140, 100, 0, 0, 200], tex(2, 2, 1, 0), true) },
+  { name: "drone wall", chain: gran([128, 64, 255, 220, 230, 90, 0, 0, 255], tex(3, 2, 0, 1), true) },
+  { name: "percussive grains", chain: gran([192, 128, 61, 0, 0, 128, 0, 0, 200], tex(2, 2, 0, 0)) },
+  { name: "grain stretch", chain: gran([141, 128, 204, 70, 100, 128, 0, 0, 230], tex(1, 0, 0, 0)) },
+  { name: "full rip", chain: gran([160, 128, 243, 255, 235, 110, 0, 0, 255], tex(2, 2, 0, 0), true) },
 ];

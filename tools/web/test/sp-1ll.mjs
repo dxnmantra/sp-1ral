@@ -334,7 +334,7 @@ test("h: granular texture: fields in byte 45, built-in presets valid and importa
   assert.equal(t, 0b10_11_00_01);
   assert.deepEqual(C.TEXTURE.map(([, sh]) => C.texField(t, sh)), [1, 0, 3, 2]);
   assert.equal(C.apply({ name: "t", chain: { ...C.defaultChain(), texture: t } })[45], t);
-  assert.deepEqual(C.BUILTIN.map((p) => p.name), ["grain cloud", "drone wall", "percussive grains", "grain stretch"]);
+  assert.deepEqual(C.BUILTIN.map((p) => p.name), ["grain cloud", "drone wall", "percussive grains", "grain stretch", "full rip"]);
   const back = C.importJson(C.exportJson(C.BUILTIN));
   C.BUILTIN.forEach((p, i) => {
     const r = C.apply(p), c = C.fromRecord(r);
@@ -343,7 +343,7 @@ test("h: granular texture: fields in byte 45, built-in presets valid and importa
     assert.ok(c.nodes[0].on && r[45] === p.chain.texture && r[45] !== 0, p.name);
     // fits at the start of a lo-fi song (U1's measured table, 0.16.2): the light two with 4
     // stems, the granular-heavy two (spread, a 2nd source) with 2
-    assert.ok(C.songCost(i < 2 ? [r, null] : [r, null, null, null], undefined, { lofi: 1 }).room >= 0, p.name);
+    assert.ok(C.songCost(i < 2 || i === 4 ? [r, null] : [r, null, null, null], undefined, { lofi: 1 }).room >= 0, p.name);
   });
   const old = JSON.parse(C.exportJson([C.BUILTIN[0]]));
   delete old.presets[0].chain.texture;
@@ -381,7 +381,7 @@ test("h: cost line, summary, single-instance warnings", () => {
   const def = C.apply({ name: "d", chain: C.defaultChain() });
   assert.equal(C.summary(new Uint8Array(48)), "default");
   assert.equal(C.summary(def), "filter > color > granular > space");
-  assert.equal(C.costLine(def), "720 / 337 at 4 voices; does not fit at 8");
+  assert.equal(C.costLine(def), "750 / 337 at 4 voices; does not fit at 8");
   const split = C.defaultChain(); split.split = 2; split.crossover = "lr4"; split.nodes[2] = C.node(); split.nodes[3] = C.node();
   assert.equal(C.summary(C.apply({ name: "s", chain: split })), "filter > color |");
   assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 165 + 120, room4: 337, room8: -120 });
@@ -596,7 +596,7 @@ test("f: fields, defaults, pack == sprl_tune.py", () => {
   assert.equal(hexOf(T.pack(T.defaults())), def);
   assert.deepEqual([T.OWNER, T.storeWindow(CAP), T.storeWindow(262144)], [owner, win, 0]);
   assert.equal(win, 7569600);
-  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74, 75, 78, 79, 80, 81, 81, 82, 85]); // every field, in order
+  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74, 75, 78, 79, 80, 81, 81, 82, 85, 86, 88]); // every field, in order
   assert.equal(T.N, 89);
 });
 

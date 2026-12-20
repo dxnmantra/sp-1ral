@@ -158,6 +158,7 @@ static void p_off(void *ctx)
 static struct eng E;
 static struct tport P;
 static int16_t out[ENG_BLOCK * 2];
+#define ECHO_LEN FX_GRAIN_LEN /* echo out's line (engine.c ECHO_LINE) */
 
 static void setup_cfg(int lat, const struct eng_cfg *c)
 {
@@ -1138,17 +1139,63 @@ static void test_brake(void)
 		step();
 	}
 	CHECK(!E.echo.st);
-	run(30); /* the window is emptied a slice a block */
-	int nz = 0;
+	/* the line goes on as the history; granular takes the window at once (and its history) */
+	uint16_t w0 = E.echo.w;
 
-	for (int i = 0; i < FX_GRAIN_WIN; i++) {
-		nz += E.grain.buf[i] != 0;
+	step();
+	CHECK(E.echo.w != w0 && E.echo.fill == ECHO_LEN);
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.echo.fill == 0);
+	w0 = E.echo.w;
+	run(5);
+	CHECK(E.echo.w == w0 && E.echo.fill == 0); /* granular's: nothing written */
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
+	for (int b = 0; b < 2000 && E.fx[ENG_FX_GRAIN].tgt >= 0; b++) {
+		step(); /* it fades out, then lets go */
 	}
-	CHECK(nz == 0);
+	run(5);
+	/* refilled from empty (the block granular let go in wrote too) */
+	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && E.echo.fill >= 5 * ENG_BLOCK / 2 && E.echo.fill <= 6 * ENG_BLOCK / 2);
 	key(ENG_FN, false);
 	run(200);
 	CHECK(E.underruns == 0 && P.bad == 0);
 	tape_normal("after echo out");
+}
+
+/* Echo out with no gap: the line runs as the mix's history while echo is off, so the repeats
+ * sound from the press block (the audio a delay ago), not one delay later. The same session
+ * with and without the press differs from its first block; the first repeat is the history.
+ */
+static void test_echo_nogap(void)
+{
+	int16_t o[2][ENG_BLOCK * 2];
+	int64_t hit = 0;
+
+	for (int r = 0; r < 2; r++) {
+		setup(1, 65536);
+		play_from_start();
+		run(1000);
+		key(ENG_FN, true);
+		step();
+		CHECK(E.echo.fill == ECHO_LEN); /* 2 s of history: the line is full */
+		if (r) {
+			key(ENG_FWD, true);
+		}
+		step();
+		memcpy(o[r], out, sizeof(out));
+		CHECK(r ? E.echo.st == 1 && E.echo.dry.v == 1.0f : E.echo.st == 0); /* fed, dry still on */
+		key(ENG_FN, false);
+		if (r) {
+			key(ENG_FWD, false);
+		}
+		run(10);
+	}
+	for (int i = 0; i < ENG_BLOCK * 2; i++) {
+		hit += o[1][i] != o[0][i];
+	}
+	CHECK(hit > ENG_BLOCK); /* the repeats from the press block on, under the dry */
+	CHECK(E.underruns == 0 && P.bad == 0);
+	printf("  echo out: repeats from the press block (%lld of %d samples differ), the line's history\n",
+	       (long long)hit, ENG_BLOCK * 2);
 }
 
 /* Brake / echo out over the budget (the brake's bus cost does not fit): refused with a
@@ -1170,7 +1217,7 @@ static void test_brake_refused(void)
 		uint32_t nk = E.nacks;
 
 		if (i) { /* echo out: ENG_ECHO_CY more than is left */
-			E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) - ENG_ECHO_CY + 1;
+			E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) + ENG_HIST_CY - ENG_ECHO_CY + 1;
 		}
 		key(ENG_FN, true);
 		step();
@@ -2488,7 +2535,7 @@ static void test_chain_load(void)
 		}
 		CHECK(nref == want && E.refusals == (uint32_t)want && E.nacks == (uint32_t)want);
 		CHECK(want != 1 || (ref_ev[0][0] == 1 && ref_ev[0][1] == wnode));
-		CHECK(eng_fx_cycles(&E) == sum && sum <= eng_fx_budget(&E));
+		CHECK(eng_fx_cycles(&E) == sum + ENG_HIST_CY && sum <= eng_fx_budget(&E)); /* + the line's history */
 		rows++;
 	}
 	/* switches (take all, roll order 4, 3, 2, 1; 5 voices while the next one fills): slot 2
@@ -3053,7 +3100,7 @@ static void test_grain_texture(void)
 		int c0 = eng_fx_cycles(&E);
 
 		CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.grain.tex == 0x0D);
-		CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN]);
+		CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN] - ENG_HIST_CY); /* the history stops */
 	}
 	setup(1, 65536); /* slot 1 keeps the texture chain, slot 2 the default chain: texture 0 */
 	play_from_start();
@@ -3776,7 +3823,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0x5c919ea7u /* 0.17.0: the vocals macro latches (no spring back) */
+#define CHORD_HASH 0xc33ee866u /* 0.19.0: echo out on the mu-law line, its history the first repeats */
 
 static uint32_t script_chords(void)
 {
@@ -5178,7 +5225,7 @@ static void test_half(void)
 		E.cfg.half = true;
 		int dv = E.cfg.cost[ENG_CY_VDEC], v24 = (90 - dv + 1) / 2 + dv;
 
-		CHECK(eng_hs(&E) == 1 && b1 - b0 == 4 * (90 - v24) && c1 - c0 == E.cfg.cost[ENG_CY_UP]);
+		CHECK(eng_hs(&E) == 1 && b1 - b0 == 4 * (90 - v24) && c1 - c0 == E.cfg.cost[ENG_CY_UP] - ENG_HIST_CY / 2);
 		printf("  24 kHz mix (%d kHz stored): even frames exact after %d, a voice 90 -> %d, "
 		       "+ upsampler %d\n", 48 >> sh, lat, v24, E.cfg.cost[ENG_CY_UP]);
 	}
@@ -6640,6 +6687,7 @@ int main(int argc, char **argv)
 	test_eight();
 	test_nudge();
 	test_brake();
+	test_echo_nogap();
 	test_brake_refused();
 	test_late_window();
 	test_random_loops();

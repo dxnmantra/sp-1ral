@@ -1236,8 +1236,37 @@ static void test_cycles(void)
 	fx_hs = 0;
 }
 
+/* The mu-law line (granular's window, echo out's line; fx.h): the SNR of a round trip of a
+ * three-tone mix stored at half scale as the line does, at a few levels (dB below a full-scale
+ * mix). int16 at half scale would give ~92 dB at 0 dB.
+ */
+static void test_mulaw(void)
+{
+	static const int db[] = {0, -10, -20, -30, -40};
+	double snr[5];
+
+	for (int k = 0; k < 5; k++) {
+		double a = 32768.0 * 0.5 * pow(10.0, db[k] / 20.0) / 3.0, s = 0.0, n = 0.0;
+
+		for (int i = 0; i < 24000; i++) {
+			double t = i / 24000.0;
+			float x = (float)(a * (sin(PI2 * 110.0 * t) + sin(PI2 * 440.0 * t + 1.0) +
+					      sin(PI2 * 2500.0 * t + 2.0)));
+			double y = fx_mu_dec[fx_mu_enc(x)];
+
+			s += (double)x * x;
+			n += (y - x) * (y - x);
+		}
+		snr[k] = 10.0 * log10(s / n);
+	}
+	CHECK(snr[0] > 35.0 && snr[1] > 35.0 && snr[2] > 35.0 && snr[3] > 30.0);
+	printf("  mu-law line SNR: %.1f / %.1f / %.1f / %.1f / %.1f dB at 0 / -10 / -20 / -30 / -40 dB\n",
+	       snr[0], snr[1], snr[2], snr[3], snr[4]);
+}
+
 int main(void)
 {
+	test_mulaw();
 	test_lphp();
 	test_scoop();
 	test_mids();

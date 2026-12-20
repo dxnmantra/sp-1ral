@@ -191,6 +191,38 @@ int fx_shift_iv2(float k);
  */
 #define FX_GRAIN_WIN  12288 /* int16 values: 24 KiB, shared (engine.c's echo line) */
 #define FX_GRAIN_LEN  24576 /* window samples: the same bytes as mu-law, 1.02 s at 24 kHz */
+
+/* The window's 24 KiB is shared, one owner at a time (engine.c arbitrates, nothing is copied):
+ *   granular   while it is latched: its window (the latch clears it, fx_grain_reset).
+ *   the line   otherwise: echo out's delay line and the brake wash's, mu-law too, 24,576
+ *              samples (1.02 s) of the master mix, mono at 24 kHz, at half scale. While echo out
+ *              and the wash are off it still runs as a plain history of the mix (no feedback,
+ *              ~14 cycles a frame), so echo out's first repeat is the audio already played (no
+ *              wait for the line to fill) and the wash has the 100-300 ms before the brake.
+ * Why not both: a separate history needs 12-24 KiB more (sp-1ll has < 1 KiB free). Why not
+ * hold the history across granular: granular writes every window sample within a second of
+ * its latch. So granular's latch takes the window (the line's history is gone: fill = 0), and
+ * granular cannot latch while echo out or the wash runs, nor echo out start while granular is
+ * engaged (refused with a nack, as before). After granular lets go the history refills from
+ * empty: unwritten samples read as silence (the line's fill count), so no clear is needed.
+ * The mu-law trade (test_fx test_mulaw, a 3-tone mix): SNR 37.7 dB at a full-scale mix, 36.2
+ * at -20 dB, 28.6 at -40 (int16 at half scale: ~92 dB, but 512 ms of line in these bytes, so
+ * no room for a history); the loop's own low-pass (~2.5 kHz) darkens every repeat anyway. The
+ * smallest step (-66 dBFS) is held by the feedback, so the tail counts it as silence.
+ */
+extern const float fx_mu_dec[256];
+
+/* x (int16 scale, within +-32768) to mu-law: sign, segment, 4 mantissa bits. */
+static inline uint8_t fx_mu_enc(float x)
+{
+	int32_t s = (int32_t)x;
+	uint32_t a = (uint32_t)(s < 0 ? -s : s);
+
+	a = (a > 32635u ? 32635u : a) + 0x84u;
+	uint32_t e = 24u - (uint32_t)__builtin_clz(a); /* a >= 0x84: bit 7..14 */
+
+	return (uint8_t)((s < 0 ? 0x80u : 0u) | e << 4 | (a >> (e + 3u) & 15u));
+}
 #define FX_GRAIN_N    8
 #define FX_GRAIN_BLK  48    /* window samples a 2 ms block */
 

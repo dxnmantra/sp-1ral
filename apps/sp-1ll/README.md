@@ -105,7 +105,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + play 1 s | | stop |
 | function + vol+ / vol- | cue the next / previous song (Track row: its group of 4, Play row: its place in it; 1.5 s) | same |
 | function + rwd held | | brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock |
-| function + fwd held | | echo out: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out |
+| function + fwd held | | echo out: a 3/4-beat dub echo, repeating from the press (the last 3/4 beat already played), the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out |
 | rwd / fwd tap | | nudge the phase 5 ms back / forward |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
 | function + track n | strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7) | same, snapped to 1/16 |
@@ -441,7 +441,8 @@ line `jam N: playback version V, this sp-1ll plays W`; the studio marks it `othe
 version`). Jams from before 0.15.0 all count as another version (a backspin recorded on 0.13
 now replays as echo out). Version 7 (0.18.0): each song has its own uid (the header's crc32;
 before, every song had the same one), which the replay's checkpoints cover: a version 6 jam
-plays the same, but its checkpoints no longer match.
+plays the same, but its checkpoints no longer match. Version 8 (0.19.0): echo out and the wash
+on the 8-bit line with its history.
 
 **Master record** (the set's `master record` setting, off by default). A jam then also records
 what is heard: the output after the limiter, IMA-ADPCM (the song format's 512 B blocks, a
@@ -495,9 +496,24 @@ tuning record's `brake_style`; records before 0.16.2 have no such field and play
 - `2` wash: the mix keeps time; it washes out into grains of its last 100-300 ms (two
   triangle grains of 50-100 ms, one an octave up, in granular's window as a 24 kHz mono line)
   whose feedback rises from 0.3 to 0.9 while the dry goes (gone at half the ramp), then fades
-  out over the last quarter. With echo out running the wash reads echo out's line instead of
-  writing its own. With granular engaged (its window taken) it plays as crush. Values above 2
+  out over the last quarter. It goes on from the line's history (below), so its first grains
+  are the mix just before the brake; with echo out running it reads echo out's line instead of
+  writing. With granular engaged (its window taken) it plays as crush. Values above 2
   are kept for later styles; this firmware plays them as tape.
+
+**Echo out and its line** (0.19.0). Echo out's delay line is granular's 24 KiB window, stored as
+8-bit mu-law like granular's: 1.02 s of the mix, mono at 24 kHz. While echo out, the wash and
+granular are all off, the line keeps running as a history of what was heard (no feedback,
+nothing added to the sound, `ENG_HIST_CY` 14 cycles a frame, an estimate), so echo out's first
+repeat comes at the press: the last 3/4 beat already played, not silence until the line has
+filled. Granular engaging takes the window (the history is dropped; granular is refused while
+echo out or the wash runs, and echo out while granular is engaged, as before); after granular
+lets go the history fills again from empty, so an echo out within a second of that still has a
+short gap. A jam's recording starts the history empty, as its replay does. The trade of 8 bits:
+SNR 37.7 dB on a full-scale mix, 36.2 dB at -20 dB, 28.6 dB at -40 dB (int16 gave ~92 dB but
+only 512 ms in the same bytes: no room for a history); the repeats go through the loop's
+~2.5 kHz low-pass anyway. Echo out costs `ENG_ECHO_CY` 73 cycles a frame (67 before the
+mu-law encode), an estimate until the `cost echo` line re-measures it.
 
 Each style is admitted like a latch at its own cost: `cy_brake_tape` 60, `cy_brake_crush` 50,
 `cy_brake_wash` 130 cycles a frame on top of the mix (estimates from the host model and the M4

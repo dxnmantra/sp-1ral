@@ -1053,7 +1053,7 @@ void fx_shift_run(struct fx_shift *s, float *l, float *r, int n)
 #define MU4(b)  MU(b), MU((b) + 1), MU((b) + 2), MU((b) + 3)
 #define MU16(b) MU4(b), MU4((b) + 4), MU4((b) + 8), MU4((b) + 12)
 #define MU64(b) MU16(b), MU16((b) + 16), MU16((b) + 32), MU16((b) + 48)
-static const float mu_dec[256] = {MU64(0), MU64(64), MU64(128), MU64(192)};
+const float fx_mu_dec[256] = {MU64(0), MU64(64), MU64(128), MU64(192)};
 
 /* Hann, sin^2 (pi i / 64), + one pad entry for the interpolation at the end. */
 static const float hann[GRAIN_ENV + 2] = {
@@ -1069,18 +1069,6 @@ static const float hann[GRAIN_ENV + 2] = {
 	0.22221488f, 0.18280336f, 0.14644661f, 0.11349477f, 0.08426519f, 0.05903937f,
 	0.03806023f, 0.02152983f, 0.00960736f, 0.00240764f, 0.00000000f, 0.00000000f,
 };
-
-/* x (int16 scale, within +-32768) to mu-law: sign, segment, 4 mantissa bits. */
-static inline uint8_t mu_enc(float x)
-{
-	int32_t s = (int32_t)x;
-	uint32_t a = (uint32_t)(s < 0 ? -s : s);
-
-	a = (a > 32635u ? 32635u : a) + 0x84u;
-	uint32_t e = 24u - (uint32_t)__builtin_clz(a); /* a >= 0x84: bit 7..14 */
-
-	return (uint8_t)((s < 0 ? 0x80u : 0u) | e << 4 | (a >> (e + 3u) & 15u));
-}
 
 void fx_grain_init(struct fx_grain *g, uint32_t seed)
 {
@@ -1158,7 +1146,7 @@ void fx_grain_write(struct fx_grain *g, const float *l, const float *r, int n)
 				: 0.25f * ((l[2 * j] + l[2 * j + 1]) + (r[2 * j] + r[2 * j + 1]));
 
 		x = fb && j < g->nfb ? x + g->fbk[j] : x;
-		b[w] = mu_enc(32768.0f * clip3(x * (1.0f / 49152.0f))); /* unity gain until it bends */
+		b[w] = fx_mu_enc(32768.0f * clip3(x * (1.0f / 49152.0f))); /* unity gain until it bends */
 		w = w + 1 == FX_GRAIN_LEN ? 0 : w + 1;
 	}
 	b[FX_GRAIN_LEN] = b[0]; /* sample 0 mirrored past the end */
@@ -1352,7 +1340,7 @@ static inline __attribute__((always_inline)) void grain_seg(const uint8_t *b, st
 		for (int j = 0; j < k; j++) {
 			uint32_t ix = pos >> 16;
 			float f = (float)(pos & 0xFFFFu) * (1.0f / 65536.0f);
-			float x0 = mu_dec[b[ix]], x = x0 + f * (mu_dec[b[ix + 1]] - x0);
+			float x0 = fx_mu_dec[b[ix]], x = x0 + f * (fx_mu_dec[b[ix + 1]] - x0);
 
 			wl[j] += el * x;
 			wr[j] += er * x;

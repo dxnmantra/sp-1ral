@@ -581,9 +581,14 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  */
 #define ENG_MREC_CY   70
 /* echo out's cycles per frame: the line's loop on the M4 listing (a pair of frames: ~40
- * instructions, 4 loads, 1 store) + the dry ramp. Re-baseline from the cost line ("echo").
+ * instructions, 4 loads, 1 store) + the dry ramp + the mu-law encode (~12 instructions a stored
+ * sample). Re-baseline from the cost line ("echo").
  */
-#define ENG_ECHO_CY   67
+#define ENG_ECHO_CY   73
+/* the line's history while echo out is off (fx.h): ~25 instructions a stored sample (4 loads,
+ * the mu-law encode, 1 byte store), an estimate. Re-baseline from the device's cycle meter.
+ */
+#define ENG_HIST_CY   14
 #define ENG_JAM_CK    512  /* blocks between checkpoints (~1 s) */
 #define ENG_JST_MAGIC "SP1LJST1"
 /* The playback version a jam is keyed to (its header and index entry): + 1 with every change
@@ -591,7 +596,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  7u
+#define ENG_PLAY_VER  8u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -756,22 +761,21 @@ struct eng {
 		uint8_t st;          /* ENG_BRAKE_* while the tape is not off */
 		bool src;            /* rendering a source block (tape): the timelines hold */
 		bool fade;           /* tape: the block before the landing fades out */
-		bool wr;             /* wash: it writes granular's window (echo out is off) */
+		bool wr;             /* wash: it writes the line (echo out is off; engine.c echo) */
 		uint8_t cn;          /* crush: frames the held sample has been held */
 		int16_t k;           /* tape: the source frame in hold (ENG_BLOCK: none yet) */
 		uint32_t frac;       /* tape: the position's fraction */
 		int16_t hold[ENG_BLOCK][2]; /* tape: the last source block; crush: [0] the held one */
 		int16_t prev[2];     /* tape: the frame before hold[0]; else the last output frame */
-		uint16_t w, fill;    /* wash: write index, stored samples written (24 kHz mono) */
 		uint16_t gb[2], ga[2], gl[2]; /* wash: grain delay, age, length (stored samples) */
 		float gi[2];         /* wash: 2 / grain length */
 		float lp;            /* wash: the feedback's low-pass */
 	} brk;
-	struct {                 /* echo out: a dub delay in granular's window (engine.c) */
+	struct {                 /* echo out: a dub delay in granular's window (engine.c, fx.h) */
 		uint8_t st;          /* ECHO_* in engine.c */
-		uint16_t w, d;       /* write index, delay (stored samples, 24 kHz) */
+		uint16_t w, d;       /* the line's write index (echo, wash, history), the delay */
 		uint16_t quiet;      /* tail blocks silent */
-		uint16_t fill;       /* stored samples written since the start (older ones read 0) */
+		uint16_t fill;       /* stored samples written since granular last held the window */
 		int64_t at;          /* master frame of the dry cut / return */
 		float lp;            /* the loop's low-pass */
 		struct eng_ramp dry;
@@ -799,7 +803,6 @@ struct eng {
 	struct fx_grain grain;
 	uint8_t gcap;      /* granular capture source: 0 its input, 1-4 slot, 5 master */
 	int8_t gmove;      /* the freeze gesture moving granular: the slot it goes to, -1 none */
-	uint16_t gclr;     /* granular's window cleared up to here (FX_GRAIN_WIN: empty), a slice a block */
 	bool grecap;       /* ... and its recapture, due once it is there */
 	bool gwr;          /* the granular window is written this block */
 	struct {

@@ -212,4 +212,7 @@ uint32_t lk_breath(uint32_t ms, uint32_t lo, uint32_t hi);
  */
 bool lk_gpregret2_ours(uint8_t g);
 
+/* The handoff's boot_reason: RESETREAS, plus SPRL_BOOT_FAULT after the SDK fatal handler's reset. */
+uint32_t lk_boot_reason(const struct lk_inputs *in);
+
 #endif /* LAUNCHER_CORE_H_ */

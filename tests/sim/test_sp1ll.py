@@ -231,7 +231,7 @@ class Sp1llTest(unittest.TestCase):
         """The first sp-1ll line after boot names the reset before it, decoded (here the sim's
         RESETREAS: no launcher handoff), so a logger catches a crash's reboot."""
         for hexv, want in (("2", "watchdog"), ("6", "watchdog"), ("8", "lockup"),
-                           ("4", "soft reset (exit or fault)"), ("1", "reset pin"),
+                           ("4", "soft reset (exit or fault)"), ("80000004", "fault"), ("1", "reset pin"),
                            ("0", "power on / brownout")):
             s, d = self.sim([], args=("--sprl-resetreas=" + hexv,))
             s.wait(lambda e: e.get("t", 0) >= 300, timeout_sim_ms=300)

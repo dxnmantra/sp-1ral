@@ -36,6 +36,12 @@ extern "C" {
 
 #define SPRL_SLOT_UNKNOWN  0xFFFFFFFFu
 
+/* handoff boot_reason: the RESETREAS copy, plus this bit (not a RESETREAS bit) when the reset
+ * was the SDK fatal handler's (GPREGRET2 = FAULT with SREQ). A launcher that sets it marks a
+ * plain SREQ as an exit; an older launcher never sets it.
+ */
+#define SPRL_BOOT_FAULT    (1u << 31)
+
 /* §2 primary channel: GPREGRET2 carries the request code. Honored by the
  * launcher only after a plain soft reset (RESETREAS = SREQ, nothing else but DIF). The
  * launcher clears its own codes after reading and leaves other values alone. GPREGRET

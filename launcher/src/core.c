@@ -558,6 +558,13 @@ bool lk_gpregret2_ours(uint8_t g)
 	       sprl_gpregret2_slot(g) >= 0;
 }
 
+uint32_t lk_boot_reason(const struct lk_inputs *in)
+{
+	bool fault = (in->resetreas & LK_RR_SREQ) && in->gpregret2 == SPRL_GPREGRET2_FAULT;
+
+	return (in->resetreas & ~SPRL_BOOT_FAULT) | (fault ? SPRL_BOOT_FAULT : 0u);
+}
+
 enum lk_action lk_decide(const struct lk_inputs *in, uint32_t *slot)
 {
 	uint32_t r = in->resetreas;

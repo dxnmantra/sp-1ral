@@ -441,6 +441,7 @@ int main(void)
 	};
 	uint32_t slot = 0;
 
+	boot_reason = lk_boot_reason(&in); /* lk_decide() keeps reading in.resetreas */
 	sprl_wdt_feed();
 	/* Consume our codes; other firmwares' codes are left for them. */
 	if (lk_gpregret2_ours(in.gpregret2)) {

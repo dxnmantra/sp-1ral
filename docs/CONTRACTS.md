@@ -112,7 +112,7 @@ struct sprl_handoff {            /* 64 bytes, packed, LE */
     uint32_t request;            /* app->launcher: 0 none, 1 OPEN_MENU, 2 BOOT_SLOT */
     uint32_t request_arg;        /* slot index for BOOT_SLOT */
     uint32_t image_slot;         /* launcher->app: library slot that was booted, 0xFFFFFFFF = unknown */
-    uint32_t boot_reason;        /* launcher->app: copy of RESETREAS seen by the launcher */
+    uint32_t boot_reason;        /* launcher->app: RESETREAS seen by the launcher; bit 31 = SPRL_BOOT_FAULT */
     uint64_t volume_off;         /* launcher->app: app's private eMMC byte range; 0/0 in v1 */
     uint64_t volume_len;
     uint32_t boot_count;         /* launcher increments on every boot */
@@ -122,6 +122,10 @@ struct sprl_handoff {            /* 64 bytes, packed, LE */
 ```
 
 If the block is invalid (bad magic or bad crc), the reader treats it as empty.
+
+`boot_reason` bit 31 (`SPRL_BOOT_FAULT`, not a RESETREAS bit): the launcher sets it when the reset
+was the SDK fatal handler's (GPREGRET2 = FAULT with SREQ, §2a). Under a launcher that sets it, SREQ
+without it is an exit or another soft reset; an older launcher never sets it, so there SREQ is either.
 
 `sprl_exit()` (SDK): GPREGRET2 = 0x5A (always), also write the RAM block with
 `request = OPEN_MENU`, clear RESETREAS, `sys_reboot(SYS_REBOOT_COLD)`. The RAM block is read

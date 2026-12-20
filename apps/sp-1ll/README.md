@@ -308,7 +308,8 @@ Events, one line each:
   again). Once per thing per boot. These are the numbers for the tuning record's `cy_*`.
 - `boot reason=<why> launcher=<hex> own=<hex> (<why>) handoff=<0|1> count=<n>`: the first line
   (before the first report), then once a minute: the reset before this boot as the launcher saw
-  it, decoded (`watchdog`, `lockup`, `soft reset (exit or fault)`: a fault lands in the
+  it, decoded (`fault`: the launcher's bit 31, from a launcher that passes it; then a plain
+  `soft reset (exit or fault)` is an exit; `watchdog`, `lockup`; a fault lands in the
   launcher's safe menu, `reset pin`, `wake from off`, `usb wake`, `power on / brownout`), from
   the RAM handoff (best effort: handoff=0 when the bootloader cleared it; then `own`, this
   app's RESETREAS, decides).

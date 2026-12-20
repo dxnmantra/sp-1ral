@@ -561,6 +561,15 @@ static void test_decide(void)
 	D(LK_MENU, .resetreas = SREQ, .app_ok = false);
 
 	/* codes main consumes vs leaves for other firmwares */
+	{
+		struct lk_inputs f = {.resetreas = SREQ, .gpregret2 = SPRL_GPREGRET2_FAULT};
+		struct lk_inputs e = {.resetreas = SREQ, .gpregret2 = MENU};
+		struct lk_inputs d = {.resetreas = DOG, .gpregret2 = SPRL_GPREGRET2_FAULT};
+
+		CHECK(lk_boot_reason(&f) == (SREQ | SPRL_BOOT_FAULT));
+		CHECK(lk_boot_reason(&e) == SREQ); /* an exit: no fault bit */
+		CHECK(lk_boot_reason(&d) == DOG);  /* FAULT counts with SREQ only (§2a) */
+	}
 	CHECK(lk_gpregret2_ours(MENU) && lk_gpregret2_ours(SLOT0) && lk_gpregret2_ours(0x9F));
 	CHECK(lk_gpregret2_ours(0xD0) && lk_gpregret2_ours(0xEF));
 	CHECK(lk_gpregret2_ours(SPRL_GPREGRET2_LAUNCH) && lk_gpregret2_ours(SPRL_GPREGRET2_REFUSED) &&

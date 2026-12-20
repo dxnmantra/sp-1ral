@@ -1379,7 +1379,8 @@ static char boot_txt[160];
 
 static const char *reset_why(uint32_t r)
 {
-	return r & BIT(1)    ? "watchdog"
+	return r & SPRL_BOOT_FAULT ? "fault"
+	       : r & BIT(1)    ? "watchdog"
 	       : r & BIT(3)  ? "lockup"
 	       : r & BIT(2)  ? "soft reset (exit or fault)"
 	       : r & BIT(0)  ? "reset pin"

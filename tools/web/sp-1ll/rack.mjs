@@ -14,7 +14,6 @@ import { loadManifest } from "../assets/device.mjs";
 import * as PV from "./preview.mjs";
 import { K } from "./live.mjs";
 
-const SOON = "coming in a later firmware";
 const LABEL = { space: "spring", color: "tape color" };
 const label = (t) => LABEL[t] || t;
 const RATE_BARS = [4, 2, 1, 1 / 2, 1 / 4, 1 / 8, 1 / 16, 1 / 32]; // set lane / shape rates
@@ -102,7 +101,7 @@ async function mountDevice() {
   place(brk, 704, 505);
   el("span", "", brk, "brake");
   for (const b of ["tape", "crush", "wash"]) { const x = el("button", "", brk, b); x.type = "button"; x.disabled = true; x.setAttribute("aria-pressed", b === "tape"); }
-  el("span", "soon", brk, SOON);
+  el("span", "soon", brk, "set in device tuning"); // one style for every song (tune.mjs), shown here, not switched here
   if (!HB) return;
   for (let i = 0; i < 4; i++) {
     caps[i] = el("div", "o cap", dev);

@@ -625,7 +625,11 @@ void sprl_emmc_off(void)
 
 int sprl_emmc_init(uint32_t *blocks)
 {
+#if defined(CONFIG_SPRL_EMMC_SPIM) && defined(CONFIG_SPRL_EMMC_WRITE)
+	uint8_t *ext_csd = dma; /* the write path's block: idle until init is done (512 B of RAM) */
+#else
 	static uint8_t ext_csd[SPRL_EMMC_BLOCK];
+#endif
 	uint8_t resp[17];
 	int i;
 

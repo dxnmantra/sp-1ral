@@ -38,6 +38,7 @@ import * as Z from "../sp-1ll/stretch.mjs";
 import * as SETM from "../sp-1ll/set.mjs";
 import * as BK from "../sp-1ll/bake.mjs";
 import * as ME from "../sp-1ll/macedit.mjs";
+import * as LV from "../sp-1ll/live.mjs";
 
 const require = createRequire(import.meta.url);
 const S = require("../sprl.js");
@@ -1294,6 +1295,150 @@ test("n: queue: 10 songs unattended, one fails, retry, re-import skips what is o
   assert.equal(mix.state, "done");
   assert.deepEqual(c.filter((x) => x.state === "failed").map((x) => x.why), ["device closed the connection"]);
   assert.ok(c.some((x) => x.state === "queued"));
+});
+
+// ---- (p) the preview: render.wasm's live API (live.mjs), the worklet ------------------------------
+const WASM = () => new WebAssembly.Module(fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url)));
+function previewSong(o = {}) { // 4 stems, 6 s, 120 bpm on the grid; chains on stems 1-3 unless o.dry
+  const F = 6 * 48000, stems = [0, 1, 2, 3].map((n) => {
+    const x = new Int16Array(2 * F);
+    for (let f = 0; f < F; f++) { const v = Math.round(5000 * Math.sin(2 * Math.PI * 110 * (n + 1) * f / 48000)) + ((f * (40 + 17 * n)) % 4000 - 2000); x[2 * f] = v; x[2 * f + 1] = -v >> 1; }
+    return x;
+  });
+  const ch = (types) => { const c = C.fromRecord(new Uint8Array(48)); types.forEach((t, k) => { c.nodes[k] = C.node(t, true); }); return G.chainRecord(c); };
+  const chains = o.dry ? [] : [ch(["filter", "color"]), ch(["space"]), ch(["whammy"]), null];
+  return G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, chains, lofi: o.lofi || 0 });
+}
+/** The live API through events [block, type (1 key, 2 fader, 3 header hdrs[a]), a, v]: n blocks of int16 stereo. */
+function liveRun(L, ev, n, at = 0, hdrs = []) {
+  assert.equal(L.begin(at), 0);
+  const out = new Int16Array(n * 192);
+  for (let b = 0; b < n; b++) {
+    for (const [bb, t, a, v] of ev) if (bb === b) { if (t === 3) L.header(hdrs[a]); else if (t === 1) L.key(a, v); else L.fader(a, v); }
+    out.set(L.step(), b * 192);
+  }
+  return out;
+}
+const withChain = (img, n, types) => { // img's header with stem n's chain replaced
+  const h = img.slice(0, 512), c = C.fromRecord(new Uint8Array(48));
+  types.forEach((t, k) => { c.nodes[k] = C.node(t, true); c.nodes[k].params[0] = 20; });
+  h.set(G.chainRecord(c), 200 + 48 * n);
+  new DataView(h.buffer).setUint32(508, G.crc32(h.subarray(0, 508)), true);
+  return h;
+};
+const PV_EVENTS = [[200, 2, 1, 300], [400, 1, LV.K.fn, 1], ...Array.from({ length: 30 }, (_, j) => [410 + 10 * j, 2, 0, Math.round(1023 * Math.abs(Math.cos(j / 5)))]),
+  [750, 1, LV.K.fn, 0], [800, 1, LV.K.t2, 1], [810, 1, LV.K.t2, 0], [1000, 1, LV.K.t2, 1], [1010, 1, LV.K.t2, 0], [1200, 3, 0, 0]];
+
+test("p: the preview's live API (render.wasm) == the engine built for the host, sample for sample: faders, function + fader, track cut, a chain change, a start inside the song", () => {
+  const img = previewSong(), hdr = withChain(img, 3, ["filter"]);
+  const src = path.join(TMP, "live.c"), exe = path.join(TMP, "live"), eng = path.join(REPO, "apps/sp-1ll/engine"), rd = path.join(REPO, "apps/sp-1ll/render");
+  fs.writeFileSync(src, `#include <stdio.h>
+#include <stdlib.h>
+#include "engine.h"
+#include "render.h"
+static uint8_t *img, hdr[4][512];
+static long len;
+int sp1ll_card_read(uint32_t lba, uint32_t n, uint8_t *dst) {
+	if ((long)(lba + n) * 512 > len) return 1;
+	memcpy(dst, img + (size_t)lba * 512, (size_t)n * 512);
+	return 0;
+}
+int main(int argc, char **argv) {
+	static int ev[4096][4];
+	static int16_t out[192];
+	uint32_t s[18], at = (uint32_t)strtoul(argv[2], 0, 0), n = (uint32_t)strtoul(argv[3], 0, 0);
+	int ne = 0;
+	FILE *f = fopen(argv[1], "rb");
+	fseek(f, 0, SEEK_END); len = ftell(f); rewind(f); img = malloc((size_t)len);
+	if (fread(img, 1, (size_t)len, f) != (size_t)len) return 2;
+	for (int i = 4; i < argc; i++) { FILE *h = fopen(argv[i], "rb"); if (fread(hdr[i - 4], 1, 512, h) != 512) return 2; }
+	while (ne < 4096 && scanf("%d %d %d %d", &ev[ne][0], &ev[ne][1], &ev[ne][2], &ev[ne][3]) == 4) ne++;
+	if (sp1ll_live_begin(0, (uint32_t)(len / 512), at, NULL, 0)) return 1;
+	for (int i = 0; i < 4; i++) sp1ll_live_ev(2, i, 1023);
+	for (int i = 0; i < 48; i++) sp1ll_live_step(out);
+	sp1ll_live_stats(s);
+	sp1ll_live_ev(1, ENG_PLAY, 1);
+	for (uint32_t b = 0; b < n; b++) {
+		for (int e = 0; e < ne; e++) if ((uint32_t)ev[e][0] == b) { if (ev[e][1] == 3) sp1ll_live_hdr(hdr[ev[e][2]]); else sp1ll_live_ev(ev[e][1], ev[e][2], ev[e][3]); }
+		sp1ll_live_step(out);
+		if (b == 0) sp1ll_live_ev(1, ENG_PLAY, 0);
+		fwrite(out, 2, 192, stdout);
+	}
+	return 0;
+}
+`);
+  const srcs = ["engine.c", "chord.c", "fx.c", "song.c", "adpcm.c", "tune.c", "live.c"].map((f) => path.join(eng, f));
+  execFileSync("cc", ["-std=c11", "-DSP1LL_TAPS", "-D_DEFAULT_SOURCE", "-O1", "-ffp-contract=off", "-include", "string.h", "-I" + eng, "-I" + rd, ...srcs, path.join(rd, "render.c"), src, "-o", exe]);
+  fs.writeFileSync(path.join(TMP, "live.img"), img); fs.writeFileSync(path.join(TMP, "live.h0"), hdr);
+  const mod = WASM();
+  for (const [at, n] of [[0, 1500], [48000 + 777, 600]]) {
+    const ev = at ? PV_EVENTS.filter((e) => e[0] < 600) : PV_EVENTS;
+    const host = execFileSync(exe, [path.join(TMP, "live.img"), String(at), String(n), path.join(TMP, "live.h0")], { input: ev.map((e) => e.join(" ")).join("\n") + "\n", maxBuffer: 64 << 20 });
+    const w = liveRun(new LV.Live(mod, img.slice(0)), ev, n, at, [hdr]);
+    assert.equal(host.length, w.length * 2);
+    eqBytes(new Uint8Array(w.buffer), host, `at ${at}: wasm and host differ`);
+    assert.ok(w.some((v) => v !== 0), "silent");
+  }
+});
+
+test("p: a fader event changes the output from its block on; a new header's chain takes effect and plays on; a lo-fi song mixes at 24 kHz", () => {
+  const img = previewSong(), mod = WASM(), n = 700;
+  const base = liveRun(new LV.Live(mod, img.slice(0)), [], n);
+  const fad = liveRun(new LV.Live(mod, img.slice(0)), [[300, 2, 1, 0]], n);
+  const rms = (x, a, b) => Math.sqrt(x.subarray(a * 192, b * 192).reduce((s, v) => s + v * v, 0) / ((b - a) * 192));
+  eqBytes(new Uint8Array(base.buffer, 0, 300 * 384), new Uint8Array(fad.buffer, 0, 300 * 384), "before the fader moved");
+  assert.ok(rms(fad, 400, 700) < 0.9 * rms(base, 400, 700), `fader 2 down: ${rms(fad, 400, 700)} vs ${rms(base, 400, 700)}`);
+  const L = new LV.Live(mod, img.slice(0)), hdr = withChain(img, 3, ["filter"]);
+  let reloaded = -9;
+  const ch = (() => { assert.equal(L.begin(0), 0); const out = new Int16Array(n * 192); for (let b = 0; b < n; b++) { if (b === 300) reloaded = L.header(hdr); out.set(L.step(), b * 192); } return out; })();
+  assert.equal(reloaded, 1, "one slot reloaded");
+  eqBytes(new Uint8Array(base.buffer, 0, 300 * 384), new Uint8Array(ch.buffer, 0, 300 * 384), "before the chain change");
+  assert.ok(rms(ch, 400, 700) < 0.97 * rms(base, 400, 700), "the low-pass on stem 4 took effect");
+  const s = L.stat();
+  assert.ok(s.playing && s.pos >= (n - 2) * 96 && s.pos <= n * 96, `playback ran on: ${JSON.stringify(s.pos)}`);
+  assert.ok(s.model > 0 && s.model <= s.cap, `model ${s.model} / ${s.cap}`);
+  const lo = new LV.Live(mod, previewSong({ lofi: 1 }));
+  liveRun(lo, [], 50);
+  assert.equal(lo.stat().hs, 1, "a lo-fi song: the 24 kHz mix");
+  // a start inside a dry song: the same samples the whole run has there (whole stem blocks)
+  const dry = previewSong({ dry: true }), at = 100 * 505, full = liveRun(new LV.Live(mod, dry.slice(0)), [], 1200), mid = liveRun(new LV.Live(mod, dry.slice(0)), [], 400, at);
+  let worst = 0;
+  for (let i = 2 * 2000; i < mid.length; i++) worst = Math.max(worst, Math.abs(mid[i] - full[2 * at + i]));
+  assert.ok(worst <= 2, `a start at ${at}: off by ${worst}`);
+});
+
+test("p: the worklet (preview-worklet.js) plays the live API's samples exactly at 48 kHz, resampled at 44.1 kHz; stop is silence", async () => {
+  const sent = [];
+  let Proc = null;
+  globalThis.AudioWorkletProcessor = class { constructor() { this.port = { postMessage: (m) => sent.push(m) }; } };
+  globalThis.registerProcessor = (_, c) => { Proc = c; };
+  globalThis.sampleRate = 48000;
+  await import("../sp-1ll/preview-worklet.js");
+  const img = previewSong(), wasm = fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url));
+  const run = (rate, quanta, msgs = {}) => {
+    globalThis.sampleRate = rate;
+    const p = new Proc(), out = [];
+    p.port.onmessage({ data: { op: "load", wasm, image: img.slice(0), at: 0, frames: 6 * 48000 } });
+    for (let q = 0; q < quanta; q++) {
+      if (msgs[q]) p.port.onmessage({ data: msgs[q] });
+      const o = [[new Float32Array(128), new Float32Array(128)]];
+      p.process([], o);
+      out.push(o[0]);
+    }
+    return out;
+  };
+  const q = run(48000, 300, { 100: { op: "fader", n: 0, v: 200 } }), ref = liveRun(new LV.Live(WASM(), img.slice(0)), [], 300 * 128 / 96 + 2);
+  // the fader message lands before the block that fills quantum 100's first missing frame: compare up to there exactly
+  for (let f = 0; f < 100 * 128; f++) {
+    const qf = q[f >> 7], i = f & 127;
+    assert.equal(qf[0][i], ref[2 * f] / 32768, `frame ${f} l`); assert.equal(qf[1][i], ref[2 * f + 1] / 32768, `frame ${f} r`);
+  }
+  assert.ok(sent.some((m) => m.stat && m.stat.playing && m.peak), "reports flow");
+  const r = run(44100, 200);
+  assert.ok(r.every(([l, rr]) => l.every(Number.isFinite) && rr.every(Number.isFinite)) && r.some(([l]) => l.some((v) => v !== 0)), "44.1 kHz: sound, no NaN");
+  const s = run(48000, 20, { 10: { op: "stop" } });
+  assert.ok(s.slice(10).every(([l, rr]) => l.every((v) => v === 0) && rr.every((v) => v === 0)), "stopped: silence");
+  delete globalThis.AudioWorkletProcessor; delete globalThis.registerProcessor; delete globalThis.sampleRate;
 });
 
 // ---- run ---------------------------------------------------------------------------------------

@@ -18,6 +18,8 @@ clang --target=wasm32 -DSP1LL_TAPS -nostdlib -ffreestanding -mbulk-memory -std=c
 	-Wl,--export=sp1ll_render_adpcm -Wl,--export=sp1ll_render_rerec -Wl,--export=sp1ll_render_drain \
 	-Wl,--export=sp1ll_render_logbuf -Wl,--export=sp1ll_render_ost -Wl,--export=sp1ll_render_clock \
 	-Wl,--export=sp1ll_render_snap -Wl,--export=sp1ll_render_size -Wl,--export=sp1ll_render_taps \
+		-Wl,--export=sp1ll_live_begin -Wl,--export=sp1ll_live_ev -Wl,--export=sp1ll_live_hdr \
+		-Wl,--export=sp1ll_live_buf -Wl,--export=sp1ll_live_next -Wl,--export=sp1ll_live_stat \
 	-Wl,--import-undefined \
 	-Wl,--allow-undefined -Wl,-z,stack-size=65536 -Wl,--initial-memory=1048576 \
 	$src -o "$out/render.wasm"

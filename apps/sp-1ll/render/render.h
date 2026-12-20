@@ -47,6 +47,18 @@ void *sp1ll_render_state(uint32_t *size);
 /* checkpoints, bad, first bad block, snap mismatches, late events, underruns, blocks, jam id */
 void sp1ll_render_stats(uint32_t s[8]);
 
+/* Live (the studio's preview): the song at lba (blocks) as the device plays it, from 48 kHz
+ * frame skip (whole stem blocks; the grid kept), tune: a tuning record (tune.h; NULL or bad: the
+ * defaults). Then keys and faders (sp1ll_live_ev: type 1 key a v 1 down / 0 up, type 2 fader a
+ * 0-3 v 0..1023), a new header for chains and macros (sp1ll_live_hdr: the slots reloaded), one
+ * 2 ms block a step (reads served at once). Same calls = the same samples, on every build.
+ */
+int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t *tune, uint32_t tlen);
+int sp1ll_live_ev(int type, int a, int v);
+int sp1ll_live_hdr(const uint8_t *hdr);
+int sp1ll_live_step(int16_t *out);
+void sp1ll_live_stats(uint32_t s[18]);
+
 /* The studio's bake (render.c): node types as the chain record's (1 filter .. 6 whammy). */
 enum { SP1LL_BAKE_FILTER = 1, SP1LL_BAKE_COLOR, SP1LL_BAKE_GRAIN, SP1LL_BAKE_SPACE, SP1LL_BAKE_WAH,
        SP1LL_BAKE_WHAMMY };

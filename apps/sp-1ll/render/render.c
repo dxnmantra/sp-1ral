@@ -358,6 +358,175 @@ void sp1ll_bake_run(int n)
 	fx_hs = 0;
 }
 
+/* ---- live: one song played as the device plays it, keys and faders as they come (the studio's
+ * preview). The engine is the jam render's (R.E), the card the caller's (sp1ll_card_read).
+ */
+static struct {
+	uint32_t skip; /* 48 kHz song frames the start was moved on by */
+	uint64_t mean; /* the cycle model's sum since the last stat */
+	uint32_t n, refused; /* refused: bit 5 x slot + node (4 = the split) since the last stat */
+} LV;
+
+static void p_trace(void *ctx, uint32_t block, const struct eng_ev *ev)
+{
+	(void)ctx;
+	(void)block;
+	if (ev->type == ENG_EV_REFUSE && ev->a < ENG_SLOTS && ev->v <= 4) {
+		LV.refused |= 1u << (5 * ev->a + ev->v);
+	}
+}
+
+int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t *tune, uint32_t tlen)
+{
+	struct eng_cfg c;
+	struct sp1ll_tune t;
+	struct eng_song s;
+
+	sp1ll_tune_default(&t);
+	if (tune && sp1ll_tune_load(&t, tune, tlen) > SP1LL_TUNE_CLAMPED) {
+		sp1ll_tune_default(&t); /* a bad record: the device runs the defaults too */
+	}
+	eng_cfg_default(&c);
+	sp1ll_tune_cfg(&t, &c);
+	c.pair_blocks = 25;
+	eng_init(&R.E, &c,
+		 &(struct eng_port){.read = p_read, .playing = p_playing, .poweroff = p_off, .trace = p_trace});
+	memset(&R.rq, 0, sizeof(R.rq));
+	R.err = 0;
+	R.blocks = 0;
+	memset(&LV, 0, sizeof(LV));
+	if (sp1ll_card_read(lba, 1, R.ev) || eng_song_parse(R.ev, lba, blocks, &s)) {
+		return R.err = -1;
+	}
+	/* a start inside the song: every stem's extent on by whole blocks (ADPCM blocks stand
+	 * alone), the frames, the downbeat and the cue with it
+	 */
+	uint32_t per = ENG_FPB << s.sh, k = skip / per;
+
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		if (s.stem[i].blocks && k >= s.stem[i].blocks) {
+			k = s.stem[i].blocks - 1;
+		}
+	}
+	if (k) {
+		LV.skip = k * per;
+		for (int i = 0; i < ENG_SLOTS; i++) {
+			if (s.stem[i].blocks) {
+				s.stem[i].lba += k;
+				s.stem[i].blocks -= k;
+			}
+		}
+		s.frames = s.frames > LV.skip ? s.frames - LV.skip : 1;
+		if (s.bpm) { /* the grid where it was: downbeat - skip, modulo a bar */
+			double bar = (double)ENG_RATE * 60.0 * 65536.0 * (s.beats_per_bar ? s.beats_per_bar : 4) / s.bpm;
+			double r = (double)LV.skip - (double)(uint64_t)((double)LV.skip / bar) * bar, d = s.downbeat - r;
+
+			s.downbeat = (uint32_t)(d < 0.0 ? d + bar + 0.5 : d + 0.5);
+		}
+		s.cue = 0;
+	}
+	R.item = (struct eng_item){.lba = lba, .blocks = blocks, .kind = ENG_IT_SONG};
+	eng_load(&R.E, &s);
+	eng_set_list(&R.E, &R.item, 1, 0);
+	return 0;
+}
+
+/* A key (type 1, a = enum eng_key, v = 1 down) or a fader (type 2, a = 0-3, v = 0..1023). */
+int sp1ll_live_ev(int type, int a, int v)
+{
+	return eng_post_input(&R.E, (struct eng_ev){.type = (uint8_t)type, .a = (uint8_t)a, .v = (uint16_t)v}) ? 0 : -1;
+}
+
+/* A new header (hdr, 512 B) for the song playing: the chains and macros that changed go in as
+ * a scene's would (eng_chain_set: on-at-start nodes admitted in order, a 20 ms fade), playback
+ * runs on. The stems' audio must be the same. The slots reloaded, or < 0.
+ */
+int sp1ll_live_hdr(const uint8_t *hdr)
+{
+	struct eng_song s;
+	int n = 0;
+
+	if (eng_song_parse(hdr, R.item.lba, R.item.blocks, &s)) {
+		return -1;
+	}
+	for (int j = 0; j < ENG_SONGS; j++) {
+		struct eng_tl *t = &R.E.tl[j];
+
+		if (!t->used || t->song.lba != R.item.lba) {
+			continue;
+		}
+		for (int i = 0; i < ENG_SLOTS; i++) {
+			bool ch = memcmp(t->song.stem[i].chain, s.stem[i].chain, 48) != 0;
+
+			if (!ch && !memcmp(t->song.stem[i].macro, s.stem[i].macro, 25)) {
+				continue;
+			}
+			memcpy(t->song.stem[i].chain, s.stem[i].chain, 48);
+			memcpy(t->song.stem[i].macro, s.stem[i].macro, 25);
+			for (int k = 0; k < ENG_SLOTS; k++) {
+				if (R.E.slot[k].mtl == j && R.E.slot[k].mstem == i) {
+					eng_chain_set(&R.E, k, t->song.stem[i].chain);
+					n++;
+				}
+			}
+		}
+	}
+	return n;
+}
+
+int sp1ll_live_step(int16_t *out)
+{
+	if (R.err) {
+		return R.err;
+	}
+	if (R.rq.busy) { /* reads are served at once */
+		R.rq.busy = false;
+		int ok = sp1ll_card_read(R.rq.lba, R.rq.n, R.rq.dst) == 0;
+
+		(void)eng_post_io(&R.E, (struct eng_ev){.type = ENG_EV_READ, .v = (uint16_t)ok});
+	}
+	eng_render(&R.E, out);
+	R.blocks++;
+	LV.mean += (uint64_t)(eng_fx_cycles(&R.E) - eng_fx_budget(&R.E));
+	LV.n++;
+	return 0;
+}
+
+/* s[18]: song frame (48 kHz, from the song's start), cycle model per frame (the device's
+ * report: the effects + what the voices and reads take), its cap, the model's mean since the
+ * last call, nacks, refusals, playing, hs, the 8 LEDs (0..1023), blocks, the refused nodes since
+ * the last call (bit 5 x slot + node, 4 = the split).
+ */
+void sp1ll_live_stats(uint32_t s[18])
+{
+	const struct eng *e = &R.E;
+	int cap = ENG_CPU_FRAME * e->cfg.budget_pct / 100;
+	uint32_t pos = 0;
+
+	for (int j = 0; j < ENG_SONGS; j++) {
+		if (e->tl[j].used && e->tl[j].song.lba == R.item.lba) {
+			pos = (uint32_t)(e->tl[j].S > 0 ? e->tl[j].S : 0) + LV.skip;
+			break;
+		}
+	}
+	s[0] = pos;
+	s[1] = (uint32_t)(eng_fx_cycles(e) + cap - eng_fx_budget(e));
+	s[2] = (uint32_t)cap;
+	s[3] = LV.n ? (uint32_t)((int64_t)LV.mean / LV.n + cap) : s[1];
+	s[4] = e->nacks;
+	s[5] = e->refusals;
+	s[6] = e->playing;
+	s[7] = (uint32_t)eng_hs(e);
+	for (int i = 0; i < 8; i++) {
+		s[8 + i] = e->led[i];
+	}
+	s[16] = R.blocks;
+	s[17] = LV.refused;
+	LV.mean = 0;
+	LV.n = 0;
+	LV.refused = 0;
+}
+
 #ifdef __wasm__
 /* freestanding, built with bulk memory: these lower to memory.copy / memory.fill */
 void *memcpy(void *d, const void *s, size_t n)
@@ -436,5 +605,25 @@ uint32_t sp1ll_render_size(void)
 float *sp1ll_render_taps(void)
 {
 	return &eng_tap[0][0][0];
+}
+
+/* live: a 512 B buffer for the tune record and headers going in; one block out (wout) */
+static uint8_t wbuf[512];
+static uint32_t wlive[18];
+
+uint8_t *sp1ll_live_buf(void)
+{
+	return wbuf;
+}
+
+int sp1ll_live_next(void)
+{
+	return sp1ll_live_step(wout);
+}
+
+uint32_t *sp1ll_live_stat(void)
+{
+	sp1ll_live_stats(wlive);
+	return wlive;
 }
 #endif

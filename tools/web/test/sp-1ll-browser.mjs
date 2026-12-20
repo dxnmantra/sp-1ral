@@ -16,6 +16,8 @@
 // (lit selectors / readout + lit menu / key / knob; no -/+ stepper anywhere), and every control the page had is still
 // reachable. The lit menus: the song key by keyboard, a module's type menu (costs and refusals as admit() has them,
 // take out, position), the split notch, the preset menu, the macro target editor (its record in the upload).
+// The preview: play runs the engine in the AudioWorklet (blocks and position move, the live cycle model and the output
+// level show), the faders and keys go live, a knob's chain reaches the engine as a new header, stop stops it.
 //   node tools/web/test/sp-1ll-browser.mjs
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -103,7 +105,7 @@ fs.writeFileSync(path.join(FOLDER, "notes.txt"), "not a song");
 
 const profile = path.join(tmp, "profile");
 const chrome = spawn(BIN, ["--headless=new", "--remote-debugging-pipe", `--user-data-dir=${profile}`, "--no-first-run",
-  "--no-default-browser-check", "--mute-audio", "--ignore-gpu-blocklist", "--enable-gpu", "--window-size=1400,1000", ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"],
+  "--no-default-browser-check", "--mute-audio", "--autoplay-policy=no-user-gesture-required", "--ignore-gpu-blocklist", "--enable-gpu", "--window-size=1400,1000", ...(process.env.CI ? ["--no-sandbox"] : []), "about:blank"],
 { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
 const [, , , toChrome, fromChrome] = chrome.stdio;
 const pending = new Map(), events = [];
@@ -505,6 +507,42 @@ try {
     assert.match(await js(`document.querySelector("#dev .fhit").getAttribute("aria-valuetext")`), /^\+\d+\.\d\d db$/);
   });
 
+  await check("the preview: play runs the device's engine in the worklet, frames flow, the faders and keys go live, a knob reaches the engine, stop", async () => {
+    await js(`import("/sp-1ll/preview.mjs").then((m) => { window.__pv = m.state; })`);
+    await js(`document.getElementById("play").click()`);
+    await until(`window.__pv().on && window.__pv().stat?.blocks > 200`, "engine blocks flowing", 60000);
+    const a = await js(`({ blocks: window.__pv().stat.blocks, pos: window.__pv().pos, since: window.__pv().since })`);
+    await sleep(600);
+    const b = await js(`({ blocks: window.__pv().stat.blocks, pos: window.__pv().pos, since: window.__pv().since, model: window.__pv().stat.model, cap: window.__pv().stat.cap })`);
+    assert.ok(b.blocks - a.blocks > 150 && b.pos > a.pos && b.since > a.since, `frames flow: ${JSON.stringify([a, b])}`);
+    assert.ok(b.model > 0 && b.model <= b.cap, `the live model ${b.model} / ${b.cap}`);
+    assert.equal(await js(`document.getElementById("play").getAttribute("aria-pressed")`), "true");
+    assert.match(await js(`document.getElementById("cpu-label").textContent`), /^cpu live/);
+    assert.equal(+(await js(`document.getElementById("cpu-num").dataset.model`)), (await js(`window.__pv().stat.model`)));
+    assert.ok(await js(`document.getElementById("vu").dataset.peak.split(" ").some((p) => +p > 0)`), "the output meter moves");
+    assert.match(await js(`document.getElementById("bar").textContent`), /^bar \d+ · beat \d$/);
+    // the faders are the engine's now; the keys are live
+    assert.equal(await js(`document.getElementById("fader-legend").textContent`), "level · live, as on the device");
+    await drag(1, 0.9, 0.2);
+    assert.equal(await js(`document.querySelectorAll("#dev .fhit")[1].ariaLabel`), "fader 2, live");
+    assert.ok(+(await js(`document.querySelectorAll("#dev .fhit")[1].getAttribute("aria-valuenow")`)) < 400);
+    assert.equal(await js(`[...document.querySelectorAll("#dev .khit")].filter((b) => !b.hidden).length`), 5);
+    // a knob on vocals' first module: the chain goes to the engine as a new header, playback runs on
+    const h0 = await js(`window.__pv().headers || 0`);
+    await js(`(() => { const k = document.querySelector('.col4[data-i="1"] .mod .knob'); k.focus(); k.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })); })()`);
+    await until(`(window.__pv().headers || 0) > ${h0}`, "the header reached the engine", 5000);
+    assert.equal(await js(`window.__pv().reloaded`), 1, "one slot reloaded");
+    assert.ok(await js(`window.__pv().on`));
+    await js(`document.getElementById("stop").click()`);
+    assert.equal(await js(`window.__pv().on`), false);
+    const st = await js(`window.__pv().stat.blocks`);
+    await sleep(400);
+    assert.equal(await js(`window.__pv().stat.blocks`), st, "stopped: no more blocks");
+    assert.equal(await js(`document.getElementById("fader-legend").textContent`), "level · stem trim");
+    assert.equal(await js(`[...document.querySelectorAll("#dev .khit")].filter((b) => !b.hidden).length`), 0);
+    assert.equal(await js(`document.getElementById("pv-time").textContent.split(" / ")[0]`), "0:00.0");
+  });
+
   await check("panels: no native select or file input shows, each drawn as ours; every control reachable; lit selectors work", async () => {
     const bad = await js(`[...document.querySelectorAll("select, input[type=file], input[data-knob]")].filter((e) => { const r = e.getBoundingClientRect();
       return e.checkVisibility() && (r.width > 1 || r.height > 1); }).map((e) => e.id || e.ariaLabel)`);
@@ -565,5 +603,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`note: ${e.message}`); }
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (15 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (16 checks)");
 process.exit(fail ? 1 : 0);

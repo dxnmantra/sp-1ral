@@ -11,6 +11,8 @@ import { chainRecord, CROSSOVERS } from "./song.mjs";
 import * as ME from "./macedit.mjs";
 import { readout as pickOf, closeMenu, focusPick, keepOpen } from "./panel.mjs";
 import { loadManifest } from "../assets/device.mjs";
+import * as PV from "./preview.mjs";
+import { K } from "./live.mjs";
 
 const SOON = "coming in a later firmware";
 const LABEL = { space: "spring", color: "tape color" };
@@ -24,7 +26,8 @@ const FMT = {
 };
 const hz = (k) => { const f = 40 * 50 ** (k / 255); return f >= 1000 ? `${(f / 1000).toFixed(1)} khz` : `${Math.round(f)} hz`; };
 
-let ctx = null, R = null, HB = null, dev = null, selMacro = 0, playing = false, t0 = 0, readout = -1;
+let ctx = null, R = null, HB = null, dev = null, selMacro = 0, readout = -1;
+let live = false, nacks = 0; const liveF = [1, 1, 1, 1], keyHits = []; // the preview: faders 0..1 (engine levels), key hit areas
 const open = new Set(); // columns whose chain sheet is open
 const caps = [], hits = [], trackLeds = [], playLeds = [], laneBoxes = [], free = [0, 0, 0, 0]; // free: a fader with no stem, 0..1
 const $ = (id) => document.getElementById(id);
@@ -89,7 +92,7 @@ async function mountDevice() {
   const meter = el("div", "o ink meter", dev); meter.id = "meter";
   place(meter, 168, 300, 470);
   const hd = el("div", "", meter); hd.style.cssText = "display:flex; justify-content:space-between";
-  el("span", "", hd, "cpu at song start"); el("span", "mono", hd).id = "cpu-num";
+  el("span", "", hd, "cpu at song start").id = "cpu-label"; el("span", "mono", hd).id = "cpu-num";
   const holes = el("div", "holes", meter); holes.id = "holes";
   for (let i = 0; i < 24; i++) el("i", "", holes);
   el("div", "stems mono", meter).id = "cpu-stems";
@@ -110,10 +113,10 @@ async function mountDevice() {
     const [lx, ly, lw, lh] = HB[`led_track_${i + 1}`];
     trackLeds[i] = el("div", "o glow", dev); place(trackLeds[i], lx + lw / 2, ly + lh / 2);
     const stem = () => ctx.slots()[i]?.s;
-    const set = (ev) => { // with no stem the cap still follows the hand; nothing is written
+    const set = (ev) => { // with no stem the cap still follows the hand; nothing is written. previewing: the engine's fader
       const s = stem(), r = hit.getBoundingClientRect(), pad = 30 * R.s;
       const v = Math.min(1, Math.max(0, 1 - (ev.clientY - r.top - pad) / (r.height - 2 * pad)));
-      if (s) ctx.trim(s, dbOf(v)); else free[i] = v;
+      if (live) { liveF[i] = v; PV.fader(i, v * 1023); } else if (s) ctx.trim(s, dbOf(v)); else free[i] = v;
       drawFaders();
     };
     hit.addEventListener("pointerdown", (ev) => { hit.setPointerCapture(ev.pointerId); readout = i; set(ev); });
@@ -122,7 +125,7 @@ async function mountDevice() {
     hit.addEventListener("keydown", (ev) => {
       const d = { ArrowUp: 0.25, ArrowDown: -0.25, PageUp: 3, PageDown: -3 }[ev.key], s = stem();
       if (!d) return;
-      if (s) ctx.trim(s, Math.min(31.75, Math.max(-32, s.trim + d))); else free[i] = Math.min(1, Math.max(0, free[i] + d / 63.75));
+      if (live) { liveF[i] = Math.min(1, Math.max(0, liveF[i] + d / 63.75)); PV.fader(i, liveF[i] * 1023); } else if (s) ctx.trim(s, Math.min(31.75, Math.max(-32, s.trim + d))); else free[i] = Math.min(1, Math.max(0, free[i] + d / 63.75));
       drawFaders(); ev.preventDefault();
     });
   }
@@ -131,6 +134,24 @@ async function mountDevice() {
     lv.id = "fader-legend"; place(lv, x1, y1 - 46, x4 + w4 - x1);
   }
   for (let p = 1; p <= 4; p++) { const [x, y, ww, hh] = HB[`led_play_${p}`]; playLeds.push(el("div", "o glow", dev)); place(playLeds.at(-1), x + ww / 2, y + hh / 2); }
+  // previewing, the keys play the engine: Track n held = its key down (a tap cuts / uncuts the stem), Function latches
+  for (const [id, k, latch] of [["track_1", K.t1], ["track_2", K.t2], ["track_3", K.t3], ["track_4", K.t4], ["fn", K.fn, true]]) {
+    if (!HB[id]) continue;
+    const [x, y, w, h] = HB[id], b = el("button", "o khit", dev); b.type = "button"; b.hidden = true; b.dataset.key = id;
+    b.setAttribute("aria-label", latch ? "function: held while lit (+ a fader plays its stem's macro)" : `track ${k + 1}`);
+    if (latch) b.setAttribute("aria-pressed", "false");
+    place(b, x, y, w, h);
+    const down = (v) => {
+      if (latch) { if (!v) return; v = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", v); } else b.classList.toggle("down", v);
+      PV.key(k, v);
+    };
+    b.addEventListener("pointerdown", (e) => { if (e.isPrimary) b.setPointerCapture(e.pointerId); down(true); });
+    b.addEventListener("pointerup", () => down(false));
+    b.addEventListener("pointercancel", () => down(false));
+    b.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { down(true); e.preventDefault(); } });
+    b.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { down(false); e.preventDefault(); } });
+    keyHits.push(b);
+  }
   el("div", "o readout", dev).id = "readout";
 }
 
@@ -138,14 +159,14 @@ function drawFaders() {
   if (!HB) return;
   const slots = ctx.slots(), ro = $("readout");
   for (let i = 0; i < 4; i++) {
-    const s = slots[i]?.s, [x, y, w, h] = HB[`fader_${i + 1}`], cx = x + w / 2 + 7.5, cy = y + (1 - (s ? fader(s) : free[i])) * h;
+    const s = slots[i]?.s, [x, y, w, h] = HB[`fader_${i + 1}`], v = live ? liveF[i] : s ? fader(s) : free[i], cx = x + w / 2 + 7.5, cy = y + (1 - v) * h;
     place(caps[i], cx, cy);
-    caps[i].dataset.v = (s ? fader(s) : free[i]).toFixed(3);
-    hits[i].setAttribute("aria-label", s ? `${slots[i].name} level` : `fader ${i + 1}, no stem`);
-    hits[i].setAttribute("aria-valuenow", s ? s.trim : 0);
-    hits[i].setAttribute("aria-valuetext", s ? db(s.trim) : "no stem");
-    trackLeds[i].classList.toggle("on", !!s);
-    if (readout === i) { place(ro, cx, cy); ro.textContent = s ? `${slots[i].name} ${db(s.trim)}` : `fader ${i + 1} · drop a stem here`; }
+    caps[i].dataset.v = v.toFixed(3);
+    hits[i].setAttribute("aria-label", live ? `fader ${i + 1}, live` : s ? `${slots[i].name} level` : `fader ${i + 1}, no stem`);
+    hits[i].setAttribute("aria-valuenow", live ? Math.round(v * 1023) : s ? s.trim : 0);
+    hits[i].setAttribute("aria-valuetext", live ? `${Math.round(v * 100)}%` : s ? db(s.trim) : "no stem");
+    if (!live) trackLeds[i].classList.toggle("on", !!s);
+    if (readout === i) { place(ro, cx, cy); ro.textContent = live ? `fader ${i + 1} · ${Math.round(v * 100)}%` : s ? `${slots[i].name} ${db(s.trim)}` : `fader ${i + 1} · drop a stem here`; }
   }
   ro.hidden = readout < 0;
 }
@@ -537,22 +558,54 @@ export const faders = () => ctx && R && drawFaders();
 /** The admission the meter shows (tests). */
 export const admission = () => adm;
 
-// ---- the clock: a visual playhead at the song's tempo (play LEDs on the beat, lanes); no audio ----
+// ---- the preview (preview.mjs): the device face plays the engine ----
+/** Previewing or not: the faders become the engine's (where they were left), the keys live, the LEDs and the meter the engine's. */
+export function preview(on) {
+  if (!R || live === on) return;
+  live = on;
+  for (const b of keyHits) { b.hidden = !on; if (b.getAttribute("aria-pressed") === "true") { b.setAttribute("aria-pressed", "false"); PV.key(K.fn, false); } }
+  for (const l of [...trackLeds, ...playLeds]) l.style.opacity = "";
+  $("fader-legend").textContent = on ? "level · live, as on the device" : "level · stem trim";
+  $("meter").classList.toggle("live", on);
+  $("cpu-label").textContent = on ? "cpu live, the device's model" : "cpu at song start";
+  if (!on) drawCpu();
+  drawFaders();
+}
+/** The faders' engine values (0..1023) the preview starts with. */
+export const liveFaders = () => liveF.map((v) => Math.round(v * 1023));
+/** A report of the engine (live.mjs stat): its LEDs, its cycle model, its refusals (a double flash on the meter and
+ *  on the module the load left bypassed). */
+export function liveStat(s) {
+  if (!R || !live) return;
+  s.leds.forEach((v, i) => { const l = i < 4 ? trackLeds[i] : playLeds[i - 4]; if (l) l.style.opacity = (v / 1023).toFixed(3); });
+  const lit = Math.min(24, Math.round(24 * s.model / s.cap));
+  $("holes").querySelectorAll("i").forEach((h, i) => { h.className = i < lit ? "on" : ""; });
+  const num = $("cpu-num");
+  num.replaceChildren(el("b", "", null, String(s.model)), ` / ${s.cap} · live${s.hs ? " · 24 khz mix" : ""}`);
+  num.dataset.model = s.model;
+  $("cpu-stems").replaceChildren(...[`mean ${s.mean}`, `room ${s.cap - s.model}`, `nacks ${s.nacks}`, `refused ${s.refusals}`, s.hs ? "24 khz mix" : "48 khz mix"].map((t) => el("span", "", null, t)));
+  if (s.nacks !== nacks) { nacks = s.nacks; flash($("meter")); }
+  for (let i = 0; i < 4; i++) for (let k = 0; k <= 4; k++) {
+    if (!(s.refused >> (5 * i + k) & 1)) continue;
+    const col = document.querySelector(`.col4[data-i="${i}"]`), m = P[i]?.m || 0; // the engine's node k sits m lower than the rack's
+    flash(k === 4 ? col?.querySelector("[data-split=end] .joint") : col?.querySelector(`.mod[data-node="${k + m}"]`));
+  }
+}
+function flash(e) { if (!e) return; e.classList.remove("nack"); void e.offsetWidth; e.classList.add("nack"); setTimeout(() => e.classList.remove("nack"), 700); }
+
+// ---- the clock: bar and beat, the lanes' playhead; previewing, the engine's position, else stopped ----
 function tick() {
-  const bpm = ctx.song().bpm || 120, loop = 4 * 4 * 60000 / bpm, ph = playing ? ((performance.now() - t0) % loop) / loop : 0;
-  const beat = Math.floor(ph * 16);
-  playLeds.forEach((l, i) => l.classList.toggle("on", playing && i === beat % 4));
-  $("bar").textContent = playing ? `bar ${Math.floor(beat / 4) + 1} · beat ${beat % 4 + 1}` : "stopped";
-  for (const l of document.querySelectorAll(".lane .head-line")) { const x = playing ? ph * 300 : -9; l.setAttribute("x1", x); l.setAttribute("x2", x); }
+  const g = ctx.song(), pv = PV.state(), on = pv.on && g.bpm > 0, beatF = 60 / (g.bpm || 120) * 48000;
+  const k = on ? Math.floor((pv.pos - (g.downbeat || 0)) / beatF) : 0, bpb = g.bpb || 4, ph = on ? (((pv.pos - (g.downbeat || 0)) / (16 * beatF)) % 1 + 1) % 1 : 0;
+  if (pv.on) $("bar").textContent = on ? `bar ${Math.floor(k / bpb) + 1} · beat ${((k % bpb) + bpb) % bpb + 1}` : "playing";
+  for (const l of document.querySelectorAll(".lane .head-line")) { const x = pv.on ? ph * 300 : -9; l.setAttribute("x1", x); l.setAttribute("x2", x); }
   requestAnimationFrame(tick);
 }
 
 export async function init(c) {
   ctx = c;
   await mountDevice();
-  const play = $("play"), rec = $("rec");
-  play.onclick = () => { playing = !playing; t0 = performance.now(); play.setAttribute("aria-pressed", playing); };
-  rec.setAttribute("aria-disabled", "true");
+  $("rec").setAttribute("aria-disabled", "true");
   addEventListener("resize", drawFan);
   draw();
   requestAnimationFrame(tick);

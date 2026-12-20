@@ -2,7 +2,8 @@
 <!-- sp-1ll songs: the device zone and the rack (rack.mjs: trims on the faders, the cpu meter at the song's start,
      the stems' chains as modules), stems in, tempo/downbeat/key detection with overrides, chord sound, note track, chains
      and presets, pre-stretch to a project tempo, ADPCM in a worker, upload (one song, or a folder queue)
-     to the song region through the installer (proto 4, ../sprl.js), the song library, and the device
+     to the song region through the installer (proto 4, ../sprl.js), a live preview through the device's engine
+     (preview.mjs: an AudioWorklet running render.wasm), the song library, and the device
      tuning record (proto 5, tune.mjs). Every panel is a plate in the rack's hardware language (panel.mjs
      shows the native controls as keys, lit selectors, encoders and knobs). Serve
      tools/web (`sprl web`) and open /sp-1ll/. SPDX-License-Identifier: Apache-2.0 -->
@@ -32,11 +33,18 @@
       <h2>song <span class="muted mono" id="song-len">no stems</span></h2>
       <dl id="song-kv"></dl>
       <div class="keys" style="margin-top:14px">
-        <button class="k" id="play" type="button" aria-pressed="false"><i></i><b></b><span>play</span></button>
+        <button class="k" id="play" type="button" aria-pressed="false" aria-label="preview: play the song as the device will"><i></i><b></b><span>play</span></button>
+        <button class="k" id="stop" type="button" aria-label="stop, back to the start"><b></b><span>stop</span></button>
+        <button class="k" id="loop" type="button" aria-pressed="false" aria-label="loop four bars, or the marked stretch"><i></i><b></b><span>loop</span></button>
         <button class="k" id="rec" type="button" aria-pressed="false" aria-label="rec, coming in a later firmware"><i></i><b></b><span>rec</span></button>
         <span class="engr mono" id="bar">stopped</span>
       </div>
-      <p class="note">a fader on the device is its stem's level (trim): drag it. play runs the playhead at the song's tempo.
+      <div class="strip" id="strip" role="slider" tabindex="0" aria-label="song position" aria-valuemin="0"><i class="sz"></i><i class="sg"></i><i class="sh"></i></div>
+      <div class="pvrow"><span class="engr mono" id="pv-time">0:00.0 / 0:00.0</span>
+        <div class="meter vu" id="vu" role="img" aria-label="output level, left and right"><div class="holes"></div><div class="holes"></div></div></div>
+      <p class="note">play hears the song through the device's own engine, as it will be uploaded: chains, macros, lo-fi, mono, bake.
+        while it plays the faders on the device are its faders, a track key cuts its stem, function + a fader plays the stem's macro,
+        and an edit in the rack is heard at once. drag the strip to move, shift + drag to mark a loop.
         recording a fader gesture into a lane: <span class="soon">coming in a later firmware</span>.</p>
 
       <h3 class="sub">tempo</h3>

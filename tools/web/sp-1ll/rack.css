@@ -59,7 +59,7 @@
 .studio .brake .soon { width: 50px; color: #6a5d51; text-shadow: none; font-size: 8.5px; }
 
 /* theme.css styles every .studio button as a raised key; these controls draw their own */
-.studio :is(.k, .choice button, .brake button, button.clr, .macbtn):is(*, :hover, :active, [aria-pressed], [disabled]) {
+.studio :is(.k, .choice button, .brake button, button.clr, .macbtn, .khit):is(*, :hover, :active, [aria-pressed], [disabled]) {
   background: none; box-shadow: none; padding: 0; margin: 0; min-height: 0; border: 0; border-radius: 0; text-align: left; }
 .studio .head .macbtn:is(*, :hover) { padding: 6px 8px 6px 10px; border-radius: 5px; background: #19130f; box-shadow: var(--recess); cursor: pointer; }
 .studio .head .macbtn[aria-pressed=true] { box-shadow: var(--recess), 0 0 0 1px rgb(var(--accent-rgb) / .35); }
@@ -380,3 +380,29 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 .studio .mt button.clr:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 2px; }
 #mac-edit > .ck { justify-self: start; }
 .studio .sr { width: 1px !important; height: 1px !important; min-height: 0 !important; min-width: 0 !important; padding: 0 !important; margin: 0 !important; border: 0 !important; }
+
+/* ---- the preview (preview.mjs): the transport on the song plate, the device face live ---- */
+/* the position strip: a recessed groove, what has played a faint wash, the loop a lit stretch, the head a hairline */
+.strip { position: relative; height: 24px; margin-top: 12px; border-radius: 4px; background: #15100c; box-shadow: var(--recess); cursor: pointer; touch-action: none; overflow: hidden; }
+.strip:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 2px; }
+.strip i { position: absolute; top: 0; bottom: 0; }
+.strip .sg { left: 0; width: calc(var(--at, 0) * 100%); background: rgb(var(--light-rgb) / .05); }
+.strip .sz { left: calc(var(--la, 0) * 100%); width: calc((var(--lb, 0) - var(--la, 0)) * 100%); background: rgb(var(--led-rgb) / .12); box-shadow: inset 1px 0 0 rgb(var(--led-rgb) / .6), inset -1px 0 0 rgb(var(--led-rgb) / .6); display: none; }
+.strip.looped .sz { display: block; }
+.strip .sh { left: calc(var(--at, 0) * 100%); width: 2px; margin-left: -1px; background: rgb(var(--led-rgb)); box-shadow: 0 0 6px 1px rgb(var(--led-rgb) / .45); }
+.pvrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.meter.vu { gap: 3px; flex: 1; max-width: 190px; }
+.meter.vu .holes { grid-template-columns: repeat(16, 1fr); height: 9px; }
+.meter.vu .holes i { width: 6px; height: 6px; }
+.meter.vu .holes i.over { animation: none; }
+/* the device's keys, live while previewing: pressed sinks, function latched glows */
+.dev .khit { border-radius: 9px; cursor: pointer; touch-action: none; }
+.studio .dev .khit:hover { background: rgb(var(--light-rgb) / .08); }
+.studio .dev .khit.down { border-radius: 9px; background: rgb(var(--shade-rgb) / .28); box-shadow: inset 0 2px 4px rgb(var(--shade-rgb) / .5); }
+.studio .dev .khit[aria-pressed=true] { border-radius: 9px; box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / .8), 0 0 14px 3px rgb(var(--accent-rgb) / .35), inset 0 2px 4px rgb(var(--shade-rgb) / .4); }
+.dev .khit:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); }
+/* a refusal while previewing: the engine's double flash (2 x 80 ms) on the meter and the module it left bypassed */
+@keyframes nack { 0% { opacity: 1; } 25% { opacity: .08; } 50% { opacity: 1; } 75% { opacity: .08; } 100% { opacity: 1; } }
+.meter.nack .holes i { background: rgb(var(--led-rgb)); animation: nack .32s steps(1, end) 1; }
+.mod.nack .mh .k > i, .joint.nack { animation: nack .32s steps(1, end) 2; }
+.mod.nack .mh .k > i { background: rgb(var(--led-rgb)); }

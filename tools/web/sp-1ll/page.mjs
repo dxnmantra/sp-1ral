@@ -11,6 +11,7 @@ import * as X from "./jamedit.mjs";
 import * as SP from "./split.mjs";
 import * as B from "./batch.mjs";
 import * as RK from "./rack.mjs";
+import * as PV from "./preview.mjs";
 import { hardware } from "./panel.mjs";
 
 const S = globalThis.SPRL;
@@ -445,7 +446,7 @@ const applyPreset = (p, stems) => { for (const x of stems) x.chain = C.apply(p);
 function songInfo() {
   const secs = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) / RATE : 0;
   const key = st.key !== "auto" ? keyLabel(+st.key) : st.det ? keyLabel(st.det.key) : "--";
-  return { title: $("title").value, bpm: st.bpm, key, secs, len: fmtTime(secs) };
+  return { title: $("title").value, bpm: st.match ? st.bpm : 0, key, secs, len: fmtTime(secs), downbeat: st.downbeat, bpb: st.bpb };
 }
 function setTrim(s, v) {
   s.trim = v;
@@ -718,15 +719,15 @@ function pcmOf(buf, frames) {
   return out;
 }
 
-/** The loaded song, packed (pre-stretched to the project tempo where it says so): progress 0..0.4. */
-async function packImage(p) {
+/** The loaded song, packed (pre-stretched to the project tempo where it says so): progress 0..0.4; tell(status). */
+async function packImage(p, tell = (t) => say("up-status", t)) {
   const { order, opts } = packOptions();
   let bufs = order.map((s) => s.buf);
   if (st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID) { // pre-stretch to the project tempo
     const alpha = opts.bpm / st.project;
     bufs = [];
     for (const [i, s] of order.entries()) {
-      say("up-status", `stretching ${opts.names[i]} to ${st.project} bpm…`);
+      tell(`stretching ${opts.names[i]} to ${st.project} bpm…`);
       const ch = [...Array(s.buf.numberOfChannels).keys()].map((c) => s.buf.getChannelData(c).slice());
       const { channels } = await work({ op: "stretch", channels: ch, alpha, mode: s.role === 0 && !$("mix").checked ? "wsola" : "pv" }, ch.map((x) => x.buffer),
         (f) => { p.value = 0.2 * (i + f) / order.length; });
@@ -742,14 +743,14 @@ async function packImage(p) {
     for (const [i, m] of bake.entries()) {
       if (!m) continue;
       const hs = C.songCost([], costTable(), { lofi: order[i].lofi }).hs; // the engine's rate for this stem
-      say("up-status", `baking ${po.names[i]}: ${m} node${m > 1 ? "s" : ""} into the audio…`);
+      tell(`baking ${po.names[i]}: ${m} node${m > 1 ? "s" : ""} into the audio…`);
       const { result: r } = await work({ op: "bake", wasm, pcm: [pcm[i]], opts: { chains: [po.chains[i]], macros: [po.macros[i]], roles: [po.roles[i]],
         lofi: hs, mono: po.mono >> i & 1, bake: [m] } }, [pcm[i].buffer]);
       pcm[i] = r.pcm[0]; po.chains[i] = r.chains[0]; po.macros[i] = r.macros[0];
       if (!(r.mono & 1)) po.mono &= ~(1 << i);
     }
   }
-  say("up-status", "encoding…");
+  tell("encoding…");
   const p0 = p.value;
   const { image } = await work({ op: "pack", pcm, opts: po }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
   return image;
@@ -1229,6 +1230,7 @@ function heavyShow() {
   const sl = slots();
   const w = sl.length ? C.heavyLine(C.songCost(sl.map((x) => played(x).chain), costTable(), costOpts()), costTable()) : "";
   RK.meter();
+  PV.touch(); // previewing: the edit reaches the engine
   say("heavy", w, !!w);
   $("heavy").hidden = !w;
   return w;
@@ -1412,6 +1414,36 @@ $("title").oninput = () => RK.draw();
 RK.init({ slots, cost: costTable, opts: costOpts, played, setStemLofi, set: () => st.set, setChanged,
   setChain: (s, c) => setChain(s, c), resetChain: (s) => { s.chain = new Uint8Array(48); showChains(); }, presets: allPresets,
   savePreset, applyPreset, song: songInfo, trim: setTrim, edited: heavyShow });
+// ---- the preview (preview.mjs): the upload's image through the device's engine ----
+/** What the stems' audio in the image depends on (all of the packing but the chains and macros of unbaked stems): the
+ *  same key, an edit is a new header; another, a repack. */
+function audioKey() {
+  const { order, opts } = packOptions(), { chains, macros, ...rest } = opts;
+  return JSON.stringify({ ...rest, notes: (rest.notes || []).map((t) => (t ? [...t] : null)), stems: order.map((s) => [s.buf.length, s.buf.numberOfChannels, s.name]),
+    stretch: st.stretch, project: st.project, baked: rest.bake.map((m, i) => (m ? [[...chains[i]], macros[i] ? [...macros[i]] : null] : null)) });
+}
+/** The image's header with the unbaked stems' chains and macros as they are now (a baked stem's are the bake's). */
+function previewHeader(image) {
+  const { opts } = packOptions(), h = image.slice(0, G.BLOCK), z = new Uint8Array(48);
+  opts.bake.forEach((m, i) => {
+    if (m || i > 3) return;
+    h.set(opts.chains[i] || z, 200 + 48 * i);
+    h.set([...(opts.macros[i] || z)].slice(0, 25), 392 + 25 * i);
+  });
+  new DataView(h.buffer).setUint32(508, G.crc32(h.subarray(0, 508)), true);
+  return h;
+}
+PV.init({
+  pack: async () => {
+    const key = audioKey(), image = await packImage({ value: 0 }, () => {});
+    return { image, key, frames: G.parseSongHeader(image).frames };
+  },
+  audioKey, header: previewHeader, tune: () => T.pack(costTable()), faders: RK.liveFaders,
+  frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
+  barFrames: () => (st.match && st.bpm ? 60 / st.bpm * RATE * st.bpb : 0),
+  ready: () => st.stems.length > 0 && !stemError(),
+  onStat: RK.liveStat, onState: RK.preview,
+});
 chordFields();
 loadPresets();
 Promise.all([setting("tempoMatch"), setting("projectTempo")]).then(([v, pt]) => {

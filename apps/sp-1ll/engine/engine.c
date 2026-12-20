@@ -1776,17 +1776,35 @@ static void cue_step(struct eng *e, int d)
 {
 	int i = (int)e->cue_idx + d;
 
-	if (e->lv.cued) { /* the live entry sits before the first item */
-		if (d > 0 && e->nitems) {
+	bool live = e->lv.cued;
+
+	if (live) { /* the live entry sits before the first item */
+		if (e->nitems && d > 0) {
 			e->lv.cued = false;
 			e->show_cue = e->blk + CUE_SHOW;
-		} else {
+		} else if (!e->nitems) {
 			nack(e);
 		}
-		return;
+		if (d > 0 || !e->nitems) {
+			return;
+		}
+		i = e->nitems; /* vol-: around to the last item */
 	}
 	while (i >= 0 && i < e->nitems && e->items[i].kind == ENG_IT_NONE) {
 		i += d; /* separators, jams (not played yet), songs that are gone */
+	}
+	/* past an end: around to the other end (vol- past the first: `live` first, if open) */
+	if (e->nitems && (i >= e->nitems || (i < 0 && (live || !e->lv.armed)))) {
+		i = d > 0 ? 0 : e->nitems - 1;
+		while (i >= 0 && i < e->nitems && e->items[i].kind == ENG_IT_NONE) {
+			i += d;
+		}
+		if (i == (int)e->cue_idx && !live) {
+			i = e->nitems; /* the only entry: nothing else to cue */
+		}
+	}
+	if (live && i >= 0 && i < e->nitems) {
+		e->lv.cued = false;
 	}
 	if ((!e->nitems || i < 0) && d < 0 && e->lv.armed) {
 		e->lv.cued = true; /* "usb 1-2": the app receives the stream from here (ENG_CY_USB) */

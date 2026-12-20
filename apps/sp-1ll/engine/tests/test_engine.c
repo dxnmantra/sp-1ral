@@ -914,6 +914,30 @@ static void test_pickup(void)
 }
 
 /* Mix-in Track tap: the swap starts on the next beat; tap again parks, again resumes. */
+/* Function + vol past an end goes around: vol- from the first item cues the last, vol+ from
+ * the last the first (vol+ is broken on one unit: vol- alone must reach every song); a list of
+ * one song has nothing else to cue (nack).
+ */
+static void test_cue_wrap(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	uint32_t nk = E.nacks;
+
+	cue_next(-1);
+	CHECK(E.cue_idx == NSONG - 1 && E.cue >= 0 && E.nacks == nk);
+	cue_next(-1);
+	CHECK(E.cue_idx == NSONG - 2 && E.nacks == nk);
+	cue_next(1);
+	cue_next(1);
+	CHECK(E.cue_idx == 0 && E.nacks == nk);
+	eng_set_list(&E, items, 1, 0);
+	cue_next(-1);
+	CHECK(E.cue_idx == 0 && E.nacks == nk + 1);
+	eng_set_list(&E, items, NSONG, 0);
+	printf("  cue wraps: vol- from the first cues the last, vol+ from the last the first\n");
+}
+
 static void test_swap(void)
 {
 	setup(1, 65536);
@@ -7203,6 +7227,7 @@ int main(int argc, char **argv)
 	test_beat_clock();
 	test_take_all();
 	test_pickup();
+	test_cue_wrap();
 	test_swap();
 	test_roll();
 	test_eight();

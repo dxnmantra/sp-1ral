@@ -106,7 +106,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
 | function + fader | the slot's flavor macro (absolute) | same |
 | function + play 1 s | | stop |
-| function + vol+ / vol- | cue the next / previous song (Track row: its group of 4, Play row: its place in it; 1.5 s) | same |
+| function + vol+ / vol- | cue the next / previous song, around past either end (Track row: its group of 4, Play row: its place in it; 1.5 s) | same |
 | function + rwd held | | brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock |
 | function + fwd held | | echo out: a 3/4-beat dub echo, repeating from the press (the last 3/4 beat already played), the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out |
 | rwd / fwd tap | | nudge the phase 5 ms back / forward |

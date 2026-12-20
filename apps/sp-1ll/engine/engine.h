@@ -737,6 +737,7 @@ struct eng {
 
 	/* master loop */
 	bool loop_on, loop_latch, loop_mom;
+	bool rew;       /* the songs ended: rewind once the stop has faded */
 	int8_t loop_e;  /* length = beat * 2^loop_e */
 
 	/* transitions */

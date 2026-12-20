@@ -7356,10 +7356,23 @@ static void recover(struct eng *e)
 	}
 }
 
-/* The end of every song that sounds: stop and rewind. */
+/* The end of every song that sounds: stop, and rewind once the stop's fade is done (rewound
+ * at once, the fade block would play the songs' first frames and move them on a block).
+ */
 static void song_end(struct eng *e)
 {
 	bool any = false, all = true;
+
+	if (e->rew && (e->playing || (!e->tg.left && e->tg.v <= 0.0f))) {
+		for (int j = 0; !e->playing && j < ENG_SONGS; j++) {
+			if (e->tl[j].used) {
+				e->tl[j].S = 0;
+				e->tl[j].sfrac = 0;
+				reprime_aligned(e, j);
+			}
+		}
+		e->rew = false; /* played on in the fade: from the end (it ends again) */
+	}
 
 	for (int n = 0; n < ENG_VOICES; n++) {
 		const struct eng_voice *v = &e->voice[n];
@@ -7374,13 +7387,7 @@ static void song_end(struct eng *e)
 	}
 	transport(e, false);
 	loop_off(e);
-	for (int j = 0; j < ENG_SONGS; j++) {
-		if (e->tl[j].used) {
-			e->tl[j].S = 0;
-			e->tl[j].sfrac = 0;
-			reprime_aligned(e, j);
-		}
-	}
+	e->rew = true;
 }
 
 /* ---- the brake on the master bus (tape_on) ---- */

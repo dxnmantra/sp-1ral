@@ -4900,6 +4900,70 @@ static void test_triple_taps(void)
  * 1.0x is the held stored frames, sample for sample; the reads and the decode drop by 2^sh;
  * the tape bed sounds under the "other" stem (and only there) at its gain.
  */
+/* The end of the songs: at 48, 24 and 12 kHz, a lo-fi mix at 24 kHz, and granular on drums and
+ * vocals: the output follows the songs to their last frame, then silence (granular: its tail,
+ * gone in 4 s); the transport stops, the songs rewind to frame 0 (not a block on: the stop's fade
+ * block no longer plays their first frames), and play again from there, frame exact.
+ */
+static void test_song_end(void)
+{
+	uint8_t gr[48];
+
+	rec_make(gr, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
+	for (int k = 0; k < 5; k++) {
+		int sh = k >= 3 ? 1 : k, stop = -1, after = 0, tail = 0, rbad = 0;
+
+		lofi_sh = sh;
+		lofi_half = k >= 3;
+		make_songs();
+		if (k == 4) {
+			song_chain(0, 0, gr);
+			song_chain(0, 3, gr);
+		}
+		setup(0, 65536);
+		play_from_start();
+		for (int b = 1; b < FRAMES / ENG_BLOCK + 2500; b++) {
+			step();
+			stop = stop < 0 && !E.playing ? b : stop;
+			for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+				int a = abs(out[i]);
+
+				after = b > FRAMES / ENG_BLOCK + (k >= 3) && a > after ? a : after;
+				tail = b > FRAMES / ENG_BLOCK + 2000 && a > tail ? a : tail;
+			}
+		}
+		CHECK(stop == FRAMES / ENG_BLOCK - 1 && E.tl[0].S == 0 && E.tl[0].sfrac == 0);
+		CHECK(k == 4 ? tail == 0 : after == 0);
+		CHECK(E.underruns == 0 && P.bad == 0);
+		if (k < 3) { /* play again: from frame 0, exact */
+			faders(1023, 0, 0, 0);
+			run(300);
+			key(ENG_PLAY, true);
+			step();
+			key(ENG_PLAY, false);
+			for (int b = 1; b < 500; b++) {
+				step();
+				for (int i = 0; i < ENG_BLOCK; i++) {
+					int f = (b * ENG_BLOCK + i) >> sh;
+
+					rbad += out[2 * i] != expect((float)ref[0][0][2 * f]) ||
+						out[2 * i + 1] != expect((float)ref[0][0][2 * f + 1]);
+				}
+			}
+			CHECK(rbad == 0);
+		}
+		printf("  song end, %d kHz%s: stops at its last block, then %s; rewound to 0%s\n",
+		       48 >> sh, k == 3 ? ", 24 kHz mix" : k == 4 ? ", 24 kHz mix, granular" : "",
+		       k == 4 ? "granular's tail (gone in 4 s)" : "silence",
+		       k < 3 ? ", plays again frame exact" : "");
+	}
+	lofi_sh = 0;
+	lofi_half = false;
+	song_chain(0, 0, NULL);
+	song_chain(0, 3, NULL);
+	make_songs();
+}
+
 static void test_lofi(void)
 {
 	for (int sh = 1; sh <= 2; sh++) {
@@ -6538,6 +6602,7 @@ int main(int argc, char **argv)
 	test_cpu_cap();
 	test_cpu_model();
 	test_triple_taps();
+	test_song_end();
 	test_lofi();
 	test_half();
 	test_mono();

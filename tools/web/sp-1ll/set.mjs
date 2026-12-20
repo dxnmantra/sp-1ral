@@ -12,7 +12,10 @@ export const GRIDS = ["1/4", "1/8", "1/16", "1/32", "1/4t", "1/8t", "1/16t", "1/
 export const SCENE_TRANSITIONS = ["roll", "all on the bar", "cut"]; // a scene's take all (byte 91)
 export const KEY_ROUTINGS = ["stock", "vol+ out", "vol- out"]; // a broken vol key (byte 95)
 // bytes 164-167, 0 = the default (sprl_song PAD_MODES ...): stem stabs, key pads, bass walk play the default for now
-export const PAD_MODES = ["chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "key pads"];
+export const PAD_MODES = ["chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "key pads", "granular"];
+// bytes 176, 177: the granular mode's track 4 and its held loop
+export const GRAIN_HOLDS = ["hold the song", "leave the song"];
+export const GRAIN_BARS = ["4 bars", "2 bars", "1 bar"];
 /** The pad mode of a saved set: the fx throws of 0.20.0 are punch pads. */
 export const padMode = (v) => (v === "fx throws" ? "punch pads" : v);
 export const ROCKER_TAPS = ["nudge", "cue"];
@@ -103,6 +106,7 @@ export function setRecord(j) {
   out.set([opt(PAD_MODES, padMode(st.pads), "pads"), opt(ROCKER_TAPS, st.rocker_tap, "rocker_tap"),
     opt(ROCKER_ARMED_TAPS, st.rocker_armed_tap, "rocker_armed_tap"), opt(ROCKER_ARMED_HOLDS, st.rocker_armed_hold, "rocker_armed_hold"),
     opt(SWINGS, st.swing, "swing")], 164);
+  out.set([opt(GRAIN_HOLDS, st.grain_hold, "grain_hold"), opt(GRAIN_BARS, st.grain_bars, "grain_bars")], 176);
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

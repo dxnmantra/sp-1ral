@@ -311,6 +311,12 @@
         <dt>punch pads</dt><dd>held: that slot's macro punched in at its stored depth; let go and it is back at the bottom. both land on the snap grid (snap off: at the press), and several pads punch several slots.
           the depth is where the macro last rested when you let function go: set it with function + fader, then bring the fader back down under function. never set: the macro's full travel.
           a macro that is already up is punched the other way: out while held, back where it was at the release. no room for its effects: the nack, and nothing engages.</dd>
+        <dt>granular</dt><dd>the whole mix in grains. while the set plays, the last second of the mix (after the cuts: cut a stem to keep it out) is kept in a rolling window.
+          under <kbd>function</kbd> the faders are: 1 the playhead through that window (top: now, bottom: a second ago), 2 the macro (bottom: dry; up: the grains take over and spread), 3 grain size, 4 pitch.
+          <kbd>track 1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> held are actions on the grains, on the snap grid like punch pads: stutter, an octave up, crush. the flavor macros and chords are not played in this mode.
+          <kbd>track 4</kbd> is the hold (set setting <code>granular hold</code>). hold the song: from the next bar line the song loops (<code>granular loop</code>: 4, 2 or 1 bars) while you wash it out; again and the loop lets go at its end, the song carries on.
+          leave the song: a freeze. the window stops, the stems stop playing (their cpu goes to the grains) and the bar is marked; again and the song comes back from that bar on the next bar line, grains off.
+          no cpu room for the grains: the nack, and the macro waits until it has been back at the bottom. echo out is not played in a granular set (the window is its line).</dd>
       </dl>
       <h3 class="sub">why</h3>
       <p>one gesture, four jobs: pick the one your set needs. a jam keeps the mode it was recorded with.</p>
@@ -730,7 +736,8 @@
         <dt>master record</dt><dd>jams also keep the sound.</dd>
         <dt>scene take</dt><dd>roll, all on the bar, or cut.</dd>
         <dt>key routing</dt><dd>a broken vol key: see <a href="#key-routing">key routing</a>.</dd>
-        <dt>function + track</dt><dd>chords, hot cues, loop rolls or punch pads: see <a href="#pad-modes">pad modes</a>.</dd>
+        <dt>function + track</dt><dd>chords, hot cues, loop rolls, punch pads or granular: see <a href="#pad-modes">pad modes</a>.</dd>
+        <dt>granular hold, granular loop</dt><dd>what track 4 does in the granular mode, and how long its loop is: see <a href="#pad-modes">pad modes</a>.</dd>
         <dt>rocker tap, rocker after a chord</dt><dd>see <a href="#rocker-settings">rocker settings</a>.</dd>
       </dl>
     </section>

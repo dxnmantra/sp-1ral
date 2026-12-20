@@ -409,7 +409,10 @@ KEY_ROUTINGS = ("stock", "vol+ out", "vol- out")
 # set bytes 164-167 (0 = the default): Function + Track pad mode, the home rocker tap, the
 # rocker tap and hold after a chord strike (README "pad modes"); sp-1ll 0.20.0 plays the
 # modes not marked later (stem stabs, key pads, bass walk: the default for now)
-PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "key pads")
+PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "key pads", "granular")
+# set bytes 176, 177: the granular mode's Track 4 and its held loop (README "granular mode")
+GRAIN_HOLDS = ("hold the song", "leave the song")
+GRAIN_BARS = ("4 bars", "2 bars", "1 bar")
 ROCKER_TAPS = ("nudge", "cue")
 ROCKER_ARMED_TAPS = ("strum", "voicing walk", "octave", "bass walk")
 ROCKER_ARMED_HOLDS = ("sustain", "ratchet")
@@ -446,6 +449,8 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
                         _opt(ROCKER_ARMED_TAPS, st.get("rocker_armed_tap"), "rocker_armed_tap"),
                         _opt(ROCKER_ARMED_HOLDS, st.get("rocker_armed_hold"), "rocker_armed_hold"),
                         _opt(SWINGS, st.get("swing"), "swing")])
+    b[176:178] = bytes([_opt(GRAIN_HOLDS, st.get("grain_hold"), "grain_hold"),
+                        _opt(GRAIN_BARS, st.get("grain_bars"), "grain_bars")])
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))

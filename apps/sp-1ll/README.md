@@ -127,6 +127,9 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
 | rwd held, then function | | the gesture loop goes, on the snap grid (a take: at once) |
 | function + track n | strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7) | same, snapped to 1/16 |
+| granular set: function + fader 1 / 2 / 3 / 4 | | the playhead / the macro (dry .. grains) / grain size / pitch |
+| granular set: function + track 1 / 2 / 3 held | | actions on the grains: stutter / an octave up / crush (snapped) |
+| granular set: function + track 4 | | the hold: the songs loop from the next bar line, again lets the loop go at its end (or, by the set: the freeze) |
 | function held, after a strike: rocker | tap: strum (fwd up, rwd down); hold: sustain, arpeggiate or ratchet | same |
 | function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
@@ -478,6 +481,56 @@ lo-fi song (its rate check) rather than play it wrong.
   (a fixed full send to the spring): a set that chose them plays punch pads, and a send
   macro at full depth is that throw.
 - **stem stabs** and **key pads**: not played yet (they play chords).
+- **granular** (byte 164 = 7): granular on the master mix; below.
+
+**Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
+before the rest of the master chain: cut a stem and it stays out of the grains. While the set
+plays, the 1.02 s window (the one echo out's line uses) keeps rolling as a history of the mix,
+written the way granular writes it, at the history's cost (`ENG_HIST_CY`, 14). Under Function
+the faders are the mode's, each waiting for a move like a macro (the flavor macros and chords
+are not played in this mode):
+
+| fader | |
+|---|---|
+| 1 | the playhead: where in the window the grains read. Top: at the write head (now); bottom: a window back |
+| 2 | the macro: the bottom 2 % is dry and nothing runs; above it granular latches on the master (20 ms in) over the window as it is, and the travel is the mix (dry .. grains, equal power) and the spread (spray, pan, shimmer at the top) |
+| 3 | grain size, 10 ms .. 1 s |
+| 4 | pitch, +-24 semitones (the middle: none) |
+
+Function + Track 1 / 2 / 3 held are actions on running grains, pressed and let go on the snap
+grid like punch pads (a gesture loop keeps them as it keeps punches): **stutter** (20 ms
+grains, all wet, fed back at 0.85), **octave** (the grains 12 semitones up), **crush** (tape
+color on the master after the grains: drive 0.8, crush 0.6; admitted like a latch). With no
+grains running an action is the double flash. The fader rides are not kept by a gesture loop.
+
+Function + Track 4 is the hold, by the set's `granular hold` (byte 176):
+
+- **hold the song** (default): from the next bar line the songs loop (the master loop,
+  latched; `granular loop`, byte 177: 4 bars, 2 or 1) and the window keeps rolling on the
+  loop, so the section stays while it is washed out and brought back. Track 4 again: the loop
+  lets go in its last block and the song carries on past it, no jump (once more before that
+  takes the release back). One loop at a time: over a loop of the player's own, or without a
+  tempo, the double flash; Play releases it like any latched loop.
+- **leave the song**: a freeze. The window stops being written, the stems stop rendering
+  (each slot as a cut: its position runs on, its voice costs `cy_cut`), and the lead song's
+  frame at the last bar line is the marker. Track 4 again: on the next bar line the song is
+  back at the marker, in phase, and the grains go (20 ms); until the line the freeze holds;
+  pressed once more before it, or without a tempo: at once. Frozen, the grains are all wet
+  whatever the macro says. A stop clears the freeze and its marker. After the return the
+  macro stays out until its fader has been at the bottom.
+
+LEDs under Function: Track 1-3 lit while their action is held, dim while grains run; Track 4
+lit while the hold is on, blinking while its release (or the freeze's return) waits for its
+line.
+
+The CPU: granular is admitted at `cy_grain` (270) like any latch; refused, the double flash
+once, and the macro stays out until it has been back at its bottom. Rolling over four 48 kHz
+stems the model says 1,076 of 1,133 (820 - the history's 14 + 270): nothing else fits. Frozen
+(leave the song), the four stems cost `cy_cut` instead of `cy_voice` (4 x 85 back): 736, so
+the crush action's color (165) fits. When the freeze ends the stems come back as soon as the
+cap has room: what the master chain holds beside the grains lets go first, then the grains.
+The CPU guard taking the grains ends the mode's hold on the master the same way. Echo out is
+refused in a granular set (the window is its line), and the wash brake plays as crush.
 
 The home rocker tap (byte 165): **phase nudge** (default) or **cue**: fwd = next set-list item,
 rwd = previous (the rocker hold stays mix-in). The rocker tap after a chord strike (byte 166):

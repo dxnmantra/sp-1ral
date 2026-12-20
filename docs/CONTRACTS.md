@@ -1108,11 +1108,13 @@ Block 0:
 | 95 | u8 key routing, for a broken vol key: 0 stock (default), 1 vol+ out, 2 vol- out (the other key taps its own action and holds the broken one's; restart = Track 2 + Track 3 + the working key 2 s; sp-1ll README "key routing"). Other values: stock |
 | 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
 | 160 | u32 crc32 of the items (count x 16 B, from block 1) |
-| 164 | u8 Function + Track pad mode (sp-1ll 0.20.0), 0 default (chords): 1 chords, 2 hot cues, 3 loop-roll pads, 4 stem stabs, 5 punch pads (the fx throws of 0.20.0), 6 key pads. sp-1ll 0.20.0 plays 1, 2, 3, 5; 4, 6 and others: chords |
+| 164 | u8 Function + Track pad mode (sp-1ll 0.20.0), 0 default (chords): 1 chords, 2 hot cues, 3 loop-roll pads, 4 stem stabs, 5 punch pads (the fx throws of 0.20.0), 6 key pads. sp-1ll 0.20.0 plays 1, 2, 3, 5; 4, 6 and others: chords; 7 granular on the master mix |
 | 165 | u8 home rocker tap: 0 default (phase nudge), 1 phase nudge, 2 cue next (fwd) / previous (rwd) item |
 | 166 | u8 rocker tap after a chord strike: 0 default (strum), 1 strum, 2 voicing walk (inversion up fwd / down rwd), 3 octave up / down, 4 bass walk (not played yet: strum) |
 | 167 | u8 rocker hold after a chord strike: 0 default (the rocker hold setting, 77), 1 the same, 2 ratchet (the chord struck again every step; over 77) |
 | 168 | u8 snap swing, the 1/16 grid's off points later: 0 default (straight), 1 straight, 2-5 = 1-4 twelfths of a step (54, 58, 62, 66 % of the 1/8) |
+| 176 | u8 granular hold (the granular pad mode's Track 4): 0 default (hold the song), 1 hold the song (the songs loop from the next bar line), 2 leave the song (freeze: the window holds, the stems stop, the return is to the bar it began in) |
+| 177 | u8 the held loop's length: 0 default (4 bars), 1 = 4 bars, 2 = 2 bars, 3 = 1 bar |
 | 508 | u32 crc32 of bytes 0-507 |
 
 Lane record (16 B): u8 source (0 off, 1 shape, 2 follow, 3 random, 4 envelope); u8 rate (0-7 =

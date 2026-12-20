@@ -112,6 +112,11 @@ test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker s
   assert.throws(() => SETM.setRecord({ settings: { pads: "drums" } }), /pads/);
   assert.equal(SETM.setRecord({ settings: { pads: "fx throws" } })[164], 5); assert.equal(SETM.setRecord({ settings: { pads: "punch pads" } })[164], 5); // the 0.20.0 name loads as punch pads
   for (const p of SETM.PAD_MODES) eqBytes(SETM.setRecord({ settings: { pads: p } }), pySet({ settings: { pads: p } }), p);
+  const gs = { pads: "granular", grain_hold: "leave the song", grain_bars: "1 bar" }, gr = SETM.setRecord({ settings: gs });
+  assert.deepEqual([gr[164], gr[176], gr[177]], [7, 2, 3]); // the granular mode, its track 4 and its loop
+  assert.deepEqual([...SETM.setRecord({ settings: { pads: "granular" } }).subarray(176, 178)], [0, 0]);
+  eqBytes(gr, pySet({ settings: gs }), "granular set");
+  assert.throws(() => SETM.setRecord({ settings: { grain_bars: "8 bars" } }), /grain_bars/);
 });
 
 test("n: pan per stem (bytes 505-507), == sprl_song.pack; macro target and lane bind; its cost", () => {

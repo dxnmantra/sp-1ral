@@ -694,6 +694,10 @@ Version 11: the snap-back hold lets go by itself 25 s after its last key press o
 Function went down (before: after 16 bars or 20 s; a jam with a hold longer than that replays
 its end at the new limits). A rocker side held, then Function, is the gesture loop's key
 (controls; before: nothing. A jam that pressed it replays with a take or a drop).
+Version 12: the CPU guard cuts a releasing chord's tail before it cuts a stem, and a slot it
+cut comes back by itself (a jam whose guard cut stems replays with them back a second later);
+the pad is admitted at 320 (a jam that struck it over four playing stems replays the refusal);
+a re-voice leaves a releasing tone alone (a jam where one rang on replays it ending).
 
 **Snap.** A snapped action (a loop, a chord or strum, a freeze, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

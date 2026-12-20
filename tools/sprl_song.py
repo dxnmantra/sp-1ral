@@ -36,6 +36,24 @@ SONG_MAGIC, SONG_VERSION, CODEC_IMA4, RATE, FRAMES = b"SP1LSNG1", 1, 0, 48000, 5
 SONG_VERSION_STEMS = 2  # stems at different lo-fi rates (byte 198); older readers refuse it
 
 
+def hot_cue_bytes(cues) -> bytes:
+    """Up to 7 hot cues, beats from the downbeat (None = none) -> header bytes 36-47."""
+    if len(cues) > 7:
+        raise SongError("at most 7 hot cues")
+    u = 0
+    for k, b in enumerate(cues):
+        if b is not None:
+            if not 0 <= b < 8191:
+                raise SongError("hot cue: a beat 0-8190")
+            u |= (b + 1) << 13 * k
+    return u.to_bytes(12, "little")
+
+
+def hot_cue_list(h) -> list:
+    u = int.from_bytes(h[36:48], "little")
+    return [(u >> 13 * k & 0x1FFF) - 1 if u >> 13 * k & 0x1FFF else None for k in range(7)]
+
+
 def pan_bytes(pan) -> bytes:
     """4 pans -1..1 (None = center) -> bytes 505-507: 6 bits a stem, signed -31..31."""
     u = 0
@@ -120,13 +138,14 @@ def key_name(k: int) -> str:
 def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_conf=0,
                 tflags=0, cue=(0, 0, 0, 0), title="", artist="", roll=ROLL_DEFAULT,
                 chord=None, chain=None, macro=None, orig_bpm=0, notes=(0, 0, 0), lofi=0,
-                pan=None) -> bytes:
+                pan=None, hot_cues=None) -> bytes:
     """512-byte header. bpm/orig_bpm in BPM (float, stored Q16.16); stems = up to 4 dicts
     (start, len, role, trim, name), blocks from the song start; notes = the note track
     (start, len, bits); lofi: a number (every stem) or 4 (per stem): 0-2 = 48 / 24 / 12 kHz.
     Stems at one rate: version 1, rate = theirs; else version 2, rate = the fastest stem's,
     byte 198 the stems' (2 bits each). pan: 4 values -1 (left) .. 1 (right), 0 = center (bytes
-    505-507: 6 bits a stem, -31..31)."""
+    505-507: 6 bits a stem, -31..31). hot_cues: up to 7 beats from the downbeat (None = no
+    cue; bytes 36-47, 13 bits each: beat + 1), replacing cue[1..3]."""
     h = bytearray(BLOCK)
     sh = lofi_list(lofi, len(stems[:4]))
     used = [x for i, x in enumerate(sh) if i < len(stems) and stems[i]["len"]] or [0]
@@ -151,6 +170,8 @@ def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_co
     struct.pack_into("<IHB", h, 492, *notes)
     struct.pack_into("<I", h, 500, round(orig_bpm * 65536))
     h[505:508] = pan_bytes(pan)
+    if hot_cues is not None:
+        h[36:48] = hot_cue_bytes(hot_cues)
     struct.pack_into("<I", h, 508, zlib.crc32(h[:508]))
     return bytes(h)
 
@@ -296,7 +317,7 @@ def parse_song_header(h: bytes, blocks: int = None) -> dict:
                 macro=[h[392 + 25 * i:417 + 25 * i] for i in range(4)],
                 notes=(notes_start, notes_len, notes_bits),
                 orig_bpm=struct.unpack_from("<I", h, 500)[0] / 65536, uid=uid_of(h),
-                lofi=(RATE // rate).bit_length() - 1, pan=pan_list(h),
+                lofi=(RATE // rate).bit_length() - 1, pan=pan_list(h), hot_cues=hot_cue_list(h),
                 lofis=[h[198] >> 2 * i & 3 for i in range(4)] if ver == SONG_VERSION_STEMS
                 else [(RATE // rate).bit_length() - 1] * 4)
 
@@ -385,6 +406,21 @@ def scene_record(slots, bpm=0.0, lead=None, loop=0, lanes=(None,) * 4) -> bytes:
 
 # set byte 95: which vol key is broken (its actions move to the other one; README "key routing")
 KEY_ROUTINGS = ("stock", "vol+ out", "vol- out")
+# set bytes 164-167 (0 = the default): Function + Track pad mode, the home rocker tap, the
+# rocker tap and hold after a chord strike (README "pad modes"); sp-1ll 0.20.0 plays the
+# modes not marked later (stem stabs, key pads, bass walk, ratchet: the default for now)
+PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "fx throws", "key pads")
+ROCKER_TAPS = ("nudge", "cue")
+ROCKER_ARMED_TAPS = ("strum", "voicing walk", "octave", "bass walk")
+ROCKER_ARMED_HOLDS = ("sustain", "ratchet")
+
+
+def _opt(names, v, what):
+    if v is None:
+        return 0
+    if v not in names:
+        raise SongError(f"{what}: one of {', '.join(names)}")
+    return names.index(v) + 1
 
 
 def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=(),
@@ -401,6 +437,11 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
     b[74:92] = settings_bytes(settings)
     struct.pack_into("<HB", b, 92, len(items), len(scenes))
     b[95] = KEY_ROUTINGS.index((settings or {}).get("key_routing") or "stock")
+    st = settings or {}
+    b[164:168] = bytes([_opt(PAD_MODES, st.get("pads"), "pads"),
+                        _opt(ROCKER_TAPS, st.get("rocker_tap"), "rocker_tap"),
+                        _opt(ROCKER_ARMED_TAPS, st.get("rocker_armed_tap"), "rocker_armed_tap"),
+                        _opt(ROCKER_ARMED_HOLDS, st.get("rocker_armed_hold"), "rocker_armed_hold")])
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))
@@ -712,7 +753,8 @@ def _round_half_up(v):  # JS Math.round
 
 def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0, key_hand=False,
          roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None,
-         chord=None, notes=None, notes_cents=0, orig_bpm=0.0, lofi=0, pan=None) -> bytes:
+         chord=None, notes=None, notes_cents=0, orig_bpm=0.0, lofi=0, pan=None,
+         hot_cues=None) -> bytes:
     """stems: interleaved stereo int16 arrays (1-4). bpm 0 = no grid. cue: the bar a cue
     starts the song at (0 = bar 1). roll: the roll order byte. chains: per stem a chain dict
     (chain_record), a 48-byte record or None (the default chain). chord: chord_field().
@@ -745,7 +787,7 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
     hdr = song_header(frames, ext, bpm=bpm, downbeat=downbeat, beats_per_bar=beats_per_bar,
                       key=key, key_conf=255 if key_hand else 0, tflags=tflags, title=title,
                       artist=artist, cue=(cue, 0, 0, 0), roll=roll, chord=chord, notes=notes_hdr,
-                      orig_bpm=orig_bpm if bpm else 0, lofi=lofi, pan=pan,
+                      orig_bpm=orig_bpm if bpm else 0, lofi=lofi, pan=pan, hot_cues=hot_cues,
                       chain=[chain_record(c) if isinstance(c, dict) else bytes(c or bytes(48))
                              for c in (chains or [])])
     return hdr + bytes(data) + nt

@@ -859,6 +859,39 @@ class JamTest(unittest.TestCase):
         self.assertGreater(sum(1 for x in outs[0] if x), 48000)
         self.assertEqual(outs[0], outs[1])
 
+    def test_pad_modes_replay(self):
+        """A jam recorded in hot-cue mode (Function + Track 1 jumps to beat 16 on the next
+        beat), the set then switched to chords: the replay keeps the recorded mode (its start
+        state) and matches every checkpoint, twice bit-identical."""
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, sprl_song.pack(stems(12, 0), bpm=120, hot_cues=[16]))
+        sprl_song.sim_put_pool(d, 512)
+        sprl_song.sim_put_set(d, sprl_song.set_record(settings={"pads": "hot cues"}))
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
+        script += [key(4000, "fn", True), key(4100, "track_1", True), key(4300, "track_1", False),
+                   key(4400, "fn", False)]
+        log = self.run_sim(d, script + self.tap(7000), 9500)
+        # the jump reads ahead from the press (the cue's first blocks), the rest of the ring
+        # after it: the sim's read model leaves a short gap (README, hot cues)
+        self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns [0-2], rc=0")
+        sprl_song.sim_put_set(d, sprl_song.set_record(settings={"pads": "chords"}))
+        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        outs = []
+        for _ in range(2):
+            e = tempfile.mkdtemp(prefix="sprl-sim-")
+            self.addCleanup(shutil.rmtree, e, True)
+            shutil.copy(os.path.join(d, "emmc.img"), e)
+            log = self.run_sim(e, take, 11000)
+            m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+            self.assertEqual(len(m), 1, log[-2000:])
+            self.assertIn(", 0 bad", m[0])
+            outs.append(wav(e))
+        self.assertEqual(outs[0], outs[1])
+
     def test_midi_clock_jam(self):
         """A USB-MIDI host's clock at 128 BPM (from 0.5 s, its Start at 2.5 s; each message at
         the next 1 ms USB frame + 0-150 us) holds the master; a jam recorded from before the

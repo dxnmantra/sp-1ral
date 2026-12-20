@@ -11,6 +11,12 @@ export const ITEM_KINDS = ["none", "song", "scene", "jam"];
 export const GRIDS = ["1/4", "1/8", "1/16", "1/32", "1/4t", "1/8t", "1/16t", "1/32t"];
 export const SCENE_TRANSITIONS = ["roll", "all on the bar", "cut"]; // a scene's take all (byte 91)
 export const KEY_ROUTINGS = ["stock", "vol+ out", "vol- out"]; // a broken vol key (byte 95)
+// bytes 164-167, 0 = the default (sprl_song PAD_MODES ...): stem stabs, key pads, bass walk, ratchet play the default for now
+export const PAD_MODES = ["chords", "hot cues", "loop rolls", "stem stabs", "fx throws", "key pads"];
+export const ROCKER_TAPS = ["nudge", "cue"];
+export const ROCKER_ARMED_TAPS = ["strum", "voicing walk", "octave", "bass walk"];
+export const ROCKER_ARMED_HOLDS = ["sustain", "ratchet"];
+const opt = (list, v, what) => { if (v === undefined || v === null) return 0; const i = list.indexOf(v); if (i < 0) throw new Error(`${what}: one of ${list.join(", ")}`); return i + 1; };
 const enc = new TextEncoder();
 const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
 const tri = (v) => (v === undefined || v === null ? 0 : v ? 1 : 2);
@@ -89,6 +95,9 @@ export function setRecord(j) {
   out.set(settingsBytes(j.settings), 74);
   d.setUint16(92, items.length, true); out[94] = scenes.length;
   out[95] = Math.max(0, KEY_ROUTINGS.indexOf(j.settings?.key_routing));
+  const st = j.settings || {};
+  out.set([opt(PAD_MODES, st.pads, "pads"), opt(ROCKER_TAPS, st.rocker_tap, "rocker_tap"),
+    opt(ROCKER_ARMED_TAPS, st.rocker_armed_tap, "rocker_armed_tap"), opt(ROCKER_ARMED_HOLDS, st.rocker_armed_hold, "rocker_armed_hold")], 164);
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

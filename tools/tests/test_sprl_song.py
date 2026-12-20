@@ -124,6 +124,19 @@ class Formats(unittest.TestCase):
         with self.assertRaises(ss.SongError):
             song(pan=[1.5])
 
+    def test_hot_cues_and_pads(self):
+        cues = [4, None, 0, 8190, None, None, 12]
+        h = ss.check(song(bpm=120, hot_cues=cues))
+        self.assertEqual((h["hot_cues"], h["cue"][0]), (cues, 0))
+        self.assertEqual(ss.check(song())["hot_cues"], [None] * 7)
+        with self.assertRaises(ss.SongError):
+            song(hot_cues=[0] * 8)
+        b = ss.set_record(settings={"pads": "fx throws", "rocker_tap": "cue",
+                                    "rocker_armed_tap": "octave"})
+        self.assertEqual(b[164:168], bytes([5, 2, 3, 0]))
+        with self.assertRaises(ss.SongError):
+            ss.set_record(settings={"pads": "drums"})
+
     def test_c_header_agrees(self):
         need_cc(self)
         s = ss.song_header(1234, [dict(start=1, len=10, role=0), dict(start=11, len=29, role=3)],

@@ -5463,6 +5463,218 @@ static void test_pan(void)
 	printf("  pan: macro target -1 -> +1 (right only), lane +1\n");
 }
 
+/* Song 0's hot cue k (1-7) at beat b (header 36-47, 13 bits each: beat + 1, 0 = none). */
+static void hc_put(int k, int beat)
+{
+	int bit = 13 * (k - 1);
+	uint32_t v = (uint32_t)(beat + 1) << bit % 8;
+
+	for (int i = 0; i < 3 && bit / 8 + i < 12; i++) {
+		img[36 + bit / 8 + i] |= (uint8_t)(v >> 8 * i);
+	}
+	le32(img + 508, eng_crc32(img, 508));
+}
+
+/* Function + Track pad modes (set byte 164) and the rocker settings (165, 166). */
+static void test_pads(void)
+{
+	struct eng_song g;
+
+	/* the set bytes: 0 = defaults; a mode this firmware does not play (stabs, pitch) = chords */
+	memset(setrec, 0, sizeof(setrec));
+	for (int v = 0; v <= 7; v++) {
+		static const uint8_t want[8] = {ENG_PAD_CHORDS, ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL,
+						ENG_PAD_CHORDS, ENG_PAD_THROW, ENG_PAD_CHORDS, ENG_PAD_CHORDS};
+
+		setup(0, 65536);
+		setrec[164] = (uint8_t)v;
+		setrec[165] = v == 2 ? 2 : 1;
+		setrec[166] = (uint8_t)(v < 4 ? v : 0);
+		eng_lanes_set(&E, set_seal());
+		CHECK(E.cfg.pads == want[v] && E.cfg.rk_tap == (v == 2 ? ENG_RT_CUE : ENG_RT_NUDGE));
+		CHECK(E.cfg.rk_atap == (v >= 1 && v <= 3 ? v - 1 : ENG_RA_STRUM));
+	}
+	memset(setrec, 0, sizeof(setrec));
+
+	/* hot cues: cue 1 at beat 20, cue 5 (Track 1 + 2) at beat 40; cue 3 empty */
+	make_song(0, 120, 0);
+	memset(img + 36, 0, 12);
+	hc_put(1, 20);
+	hc_put(5, 40);
+	hc_put(7, 8190);
+	CHECK(eng_song_parse(img, 0, SLEN, &g) == 0);
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	play_from_start();
+	run_to(30000); /* beat 1 + */
+	key(ENG_FN, true);
+	step();
+	int64_t beat = (E.M / 24000 + 1) * 24000;
+
+	key(ENG_T1, true);
+	step();
+	CHECK(E.tl[0].S < 24000 * 3); /* not yet: on the next beat */
+	run_to(beat + ENG_BLOCK);
+	int64_t want = 20 * 24000 + (E.M - beat);
+
+	CHECK(E.tl[0].S >= want - ENG_BLOCK && E.tl[0].S <= want + ENG_BLOCK);
+	key(ENG_T1, false);
+	run(20);
+	uint32_t n0 = E.nacks;
+
+	beat = (E.M / 24000 + 1) * 24000;
+	key(ENG_T1, true); /* + Track 2 within 30 ms: cue 5 */
+	step();
+	key(ENG_T2, true);
+	run_to(beat + ENG_BLOCK);
+	want = 40 * 24000 + (E.M - beat);
+	CHECK(E.tl[0].S >= want - ENG_BLOCK && E.tl[0].S <= want + ENG_BLOCK && E.nacks == n0);
+	key(ENG_T1, false);
+	key(ENG_T2, false);
+	run(20);
+	key(ENG_T3, true); /* empty: a nack, the song goes on */
+	run(300);
+	key(ENG_T3, false);
+	CHECK(E.nacks == n0 + 1);
+	key(ENG_T2, true);
+	step();
+	key(ENG_T3, true); /* 2 + 3 = cue 7: past the song's end, none */
+	run(300);
+	CHECK(E.nacks == n0 + 2);
+	key(ENG_T2, false);
+	key(ENG_T3, false);
+	key(ENG_FN, false);
+	run(10);
+	CHECK(E.ch.armed == false && !E.ch.on); /* no chord in this mode */
+	printf("  hot cues: Function + Track 1 -> beat 20 on the next beat, 1 + 2 -> cue 5, empty / past the end nack\n");
+
+	/* loop-roll pads: 1/8 (Track 2) while held, Track 4 = 1/32 now; slip at release */
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_ROLL;
+	play_from_start();
+	run_to(50000);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T2, true);
+	run(100);
+	CHECK(E.loop_on && E.tl[0].lz - E.tl[0].la == 12000 && E.pad.fired);
+	int64_t m0 = E.pad.m, la = E.tl[0].la;
+
+	key(ENG_T4, true);
+	run(10);
+	CHECK(E.loop_on && E.tl[0].lz - E.tl[0].la == 3000 && E.tl[0].S >= la && E.tl[0].S < la + 3000);
+	key(ENG_T4, false); /* Track 2 still held: back to its 1/8 */
+	run(10);
+	CHECK(E.loop_on && E.tl[0].lz - E.tl[0].la == 12000);
+	key(ENG_T2, false);
+	step();
+	CHECK(!E.loop_on && E.loop_e == 0 && !E.pad.key);
+	want = la + (E.M - m0);
+	CHECK(E.tl[0].S >= want - ENG_BLOCK && E.tl[0].S <= want + ENG_BLOCK); /* slip */
+	key(ENG_PLAY, true); /* under Function: jam / stop, not a loop */
+	key(ENG_PLAY, false);
+	key(ENG_FN, false);
+	step();
+	/* a latched master loop of the player's own: the pads nack */
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_PLAY, false);
+	run(300);
+	n0 = E.nacks;
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	step();
+	CHECK(E.nacks == n0 + 1 && !E.pad.key);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	step();
+	printf("  roll pads: 1/8 held, 1/32 by another pad, the song slips on at release\n");
+
+	/* fx throws: slot 2 into the spring while held, the tail after */
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_THROW;
+	play_from_start();
+	run(50);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T2, true);
+	run(5);
+	CHECK(E.slot[1].send == 1.0f && E.slot[0].send == 0.0f);
+	CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND && E.fx[ENG_FX_SPRING].on);
+	key(ENG_T2, false);
+	run(5);
+	CHECK(E.slot[1].send == 0.0f && E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
+	key(ENG_T3, true);
+	run(5);
+	key(ENG_FN, false); /* Function up ends a throw too */
+	run(5);
+	CHECK(E.slot[2].send == 0.0f);
+	key(ENG_T3, false);
+	run(5);
+	printf("  throws: send 1 while held, the spring stays for the tail\n");
+
+	/* the home rocker tap as cue: fwd = the next item */
+	make_song(0, 120, 0);
+	songs_plain();
+	setup(0, 65536);
+	E.cfg.rk_tap = ENG_RT_CUE;
+	uint16_t c0 = E.cue_idx;
+
+	run(5);
+	key(ENG_FWD, true);
+	run(5);
+	key(ENG_FWD, false);
+	run(5);
+	CHECK(E.nitems < 2 || E.cue_idx == c0 + 1);
+	key(ENG_RWD, true);
+	run(5);
+	key(ENG_RWD, false);
+	run(5);
+	CHECK(E.cue_idx == c0);
+	printf("  rocker tap = cue: fwd next, rwd previous (items %d)\n", E.nitems);
+}
+
+/* The armed rocker tap as a walk: inversion up / down, octave up / down; the chord retunes. */
+static void test_chord_walk(void)
+{
+	static const uint8_t pad[16] = {CH_PAD};
+
+	songs_plain();
+	song_chord(0, pad, 0);
+	for (int m = ENG_RA_INV; m <= ENG_RA_OCT; m++) {
+		setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+		E.cfg.rk_atap = (uint8_t)m;
+		chord_start();
+		key(ENG_FN, true);
+		step();
+		key(ENG_T1, true);
+		run(20);
+		uint8_t v0[4];
+
+		memcpy(v0, E.ch.vo, 4);
+		key(ENG_FWD, true);
+		step();
+		key(ENG_FWD, false);
+		step();
+		if (m == ENG_RA_OCT) {
+			CHECK(E.ch.vo[0] == v0[0] + 12 && E.ch.vo[3] == v0[3] + 12);
+		} else {
+			CHECK(E.ch.vo[3] == v0[0] + 12 && E.ch.vo[0] == v0[1]);
+		}
+		key(ENG_RWD, true);
+		step();
+		key(ENG_RWD, false);
+		step();
+		CHECK(!memcmp(E.ch.vo, v0, 4) && E.ch.on);
+		CHECK(E.ch.dsp.nev > 0 || E.ch.dsp.t[0].stage); /* the sounding chord took it */
+		key(ENG_T1, false);
+		key(ENG_FN, false);
+		run(400);
+	}
+	printf("  rocker walk: inversion and octave up / down, and back\n");
+}
+
 static void test_half(void)
 {
 	const int lat = 2 * ENG_UP_K; /* output frames */
@@ -7013,6 +7225,8 @@ int main(int argc, char **argv)
 	test_grain_texture();
 	test_cut_release();
 	test_chord_strum();
+	test_chord_walk();
+	test_pads();
 	test_chord_sustain();
 	test_chord_arp();
 	test_chord_bend();

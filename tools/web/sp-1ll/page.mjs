@@ -269,8 +269,18 @@ function packOptions() {
       roles: mix ? [0] : order.map((s) => s.role), names: mix ? ["mix"] : order.map((s) => G.ROLES[s.role]),
       trims: order.map((s) => Math.round(s.trim * 4)), chord, chains: order.map((s) => s.chain),
       notes: noteTracks(order, bpm, downbeat, tflags), notes_cents: noteCents(order),
-      lofi: +$("lofi").value, bits: +$("bits").value, hiss: Math.max(0, Math.min(255, Math.round(+$("hiss").value) || 0)) },
+      lofi: +$("lofi").value, bits: +$("bits").value, hiss: Math.max(0, Math.min(255, Math.round(+$("hiss").value) || 0)),
+      hot_cues: tflags & G.T_GRID ? hotCues($("hotcues").value, bpb) : undefined },
   };
+}
+
+/** "9 17 33.3" (bar, or bar.beat, 1-based) -> up to 7 beats from the downbeat, snapped to the beat. */
+export function hotCues(text, bpb = 4) {
+  return text.split(/[\s,]+/).filter(Boolean).slice(0, 7).map((t) => {
+    const [bar, beat = 1] = t.split(".").map(Number);
+    const b = (Math.round(bar) - 1) * bpb + Math.round(beat) - 1;
+    return b >= 0 && b < 8191 ? b : null;
+  });
 }
 
 // ---- note track (notes.mjs): pyin per analyzed stem in the worker; segments on the song's grid ---------
@@ -571,7 +581,15 @@ function showSet() {
       "from the next bar: roll = one slot a bar (default); all on the bar = every slot's 1-beat crossfade; cut = every slot at once, no crossfade"),
     field("key routing", sel(SET.KEY_ROUTINGS.map((t) => [t, t]), s.settings.key_routing || "stock",
       (v) => { s.settings.key_routing = v === "stock" ? undefined : v; saveSet(); }),
-      "a broken vol key: the other one taps its own action and holds the broken one's; restart = track 2 + track 3 + the working vol key, 2 s"));
+      "a broken vol key: the other one taps its own action and holds the broken one's; restart = track 2 + track 3 + the working vol key, 2 s"),
+    field("function + track", sel([["", "device default"], ...["chords", "hot cues", "loop rolls", "fx throws"].map((t) => [t, t])], s.settings.pads || "",
+      (v) => { s.settings.pads = v || undefined; saveSet(); }),
+      "one at a time: chords (default); hot cues = the song jumps to cue n on the next beat (pairs 1+2, 3+4, 2+3 = cues 5-7); loop rolls = 1/4 .. 1/32 while held, the song slips on; fx throws = the stem into the spring while held"),
+    field("rocker tap", sel([["", "device default"], ["nudge", "phase nudge"], ["cue", "cue next / previous"]], s.settings.rocker_tap || "",
+      (v) => { s.settings.rocker_tap = v || undefined; saveSet(); })),
+    field("rocker after a chord", sel([["", "device default"], ...["strum", "voicing walk", "octave"].map((t) => [t, t])], s.settings.rocker_armed_tap || "",
+      (v) => { s.settings.rocker_armed_tap = v || undefined; saveSet(); }),
+      "strum (default); voicing walk = inversion up (fwd) / down (rwd); octave = up / down"));
   $("set-lanes").replaceChildren(...s.lanes.map(laneRow));
   $("set-shapes").replaceChildren(...s.shapes.map(shapeRow));
   $("set-scenes").replaceChildren(...s.scenes.map(sceneRow));

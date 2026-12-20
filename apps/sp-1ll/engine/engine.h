@@ -110,6 +110,16 @@ enum eng_ev_type {
 
 /* Chord settings of the set (the start state): the chord source and the rocker hold. */
 enum { ENG_SRC_SONG, ENG_SRC_TRACK, ENG_SRC_TOUCH };
+/* Function + Track pad modes (set byte 164), exactly one: chords; hot cues (the lead song jumps
+ * to cue n on the next beat; pairs 1+2 / 3+4 / 2+3 = cues 5 / 6 / 7); loop-roll pads (a
+ * momentary 1/4, 1/8, 1/16, 1/32 roll while held, slip: the song goes on where it would have
+ * been); fx throws (slot n into the spring send while held, the tail rings out). The home rocker
+ * tap (byte 165): phase nudge, or cue next / previous item. The armed rocker tap (byte 166):
+ * strum, voicing walk (inversion up / down), octave up / down.
+ */
+enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_THROW, ENG_PAD_PITCH };
+enum { ENG_RT_NUDGE, ENG_RT_CUE };
+enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
 enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP };
 
 /* Effect instances: the filter one per slot (that slot's chain filter node, which its DJ
@@ -298,6 +308,9 @@ struct eng_cfg {
 	bool mrec;            /* set setting: a jam records the master audio too (default off) */
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
+	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
+	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap (default phase nudge) */
+	uint8_t rk_atap;      /* set setting: ENG_RA_* the rocker tap after a chord strike (strum) */
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
 	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
 	bool half;            /* a lo-fi mix runs at 24 kHz (tuning record: lofi_24k; default on) */
@@ -319,6 +332,7 @@ struct eng_song {
 	uint32_t lba, frames, bpm, downbeat; /* bpm Q16.16, 0 = no tempo */
 	uint8_t beats_per_bar, tflags, roll;
 	uint8_t sh;                          /* lo-fi: header rate 48 / 24 / 12 kHz = 0 / 1 / 2 */
+	uint8_t hcue[12];                    /* hot cues: header bytes 36-47 (7 x 13 bits) */
 	uint8_t mono;                        /* stems stored mono: bit n stem n (header byte 197) */
 	uint8_t hiss;                        /* lo-fi: tape bed level on the "other" stem, 0 off */
 	uint8_t key;                         /* tonic 0-11, bit 7 minor */
@@ -851,6 +865,15 @@ struct eng {
 	float rs[7][ENG_BLOCK];
 	/* chords */
 	struct eng_chord ch;
+	struct {             /* Function + Track in a pad mode other than chords */
+		int8_t key;      /* the roll pad held + 1, 0 = none */
+		int8_t e0;       /* the loop length before it */
+		bool fired;      /* its loop started: slip from anchor m on release */
+		int64_t m;
+		int8_t first;    /* hot cues: the first key of a pair + 1, 0 = none */
+		uint32_t at;     /* its press block */
+		uint8_t thr;     /* fx throws held (bits) */
+	} pad;
 	union ch_buf chb;                  /* the chord buffer: shifter line + note windows, or strings */
 	struct eng_nwin nw[CH_WINS];
 	float csig[ENG_BLOCK];             /* the stem source this block (mono, before gain) */

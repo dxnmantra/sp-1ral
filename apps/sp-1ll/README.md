@@ -324,6 +324,38 @@ measured 765 playing: `cy_voice` is 95 since 0.16.2 (`cy_resample` 225, `cy_xfad
 their offsets). Firmware before 0.14.0 refuses a
 lo-fi song (its rate check) rather than play it wrong.
 
+**Pad modes and rocker settings (0.20.0).** What Function + Track plays is one set setting
+(studio: set settings, `function + track`; set byte 164), exactly one mode at a time:
+
+- **chords** (default): degrees, as above.
+- **hot cues**: Function + Track n = the lead song jumps to hot cue n on the next beat (its
+  position from then, a latched loop moves with it); pairs within 30 ms as the degrees: 1+2 =
+  cue 5, 3+4 = cue 6, 2+3 = cue 7. Up to 7 cues a song, placed in the studio on the song's grid
+  (upload: `hot cues`, bar or bar.beat) and stored in the song header. An empty cue (or one past
+  the end, or a song without a grid): the double flash. The jump reads the cue's first blocks
+  ahead from the press; the rest of the ring after it (the sim's read model leaves a short gap
+  of a few ms at a far jump: listen on the device). There is no device gesture to set a cue:
+  the device never writes a song header, and every Function + Track combination is the jump.
+- **loop rolls**: Function + Track 1 / 2 / 3 / 4 held = a roll of 1/4 (a beat), 1/8, 1/16, 1/32
+  from the next grid point (snap), momentary; another pad while one is held changes the length
+  at once, letting it go goes back to the one still held. At the release the songs go on where
+  they would have been (slip). A master loop latched by the player: the pads nack (stop it
+  first). Function up ends the roll too.
+- **fx throws**: Function + Track n held = slot n's send to the spring at full (the spring on
+  the send bus is latched at the press, admitted like any latch: refused = the double flash);
+  let go, the send drops and the tail rings out. A send macro on that slot waits while thrown.
+- **stem stabs** and **key pads**: not played yet (they play chords).
+
+The home rocker tap (byte 165): **phase nudge** (default) or **cue**: fwd = next set-list item,
+rwd = previous (the rocker hold stays mix-in). The rocker tap after a chord strike (byte 166):
+**strum** (default), **voicing walk** (fwd = the lowest tone an octave up, rwd = the highest an
+octave down) or **octave** (up / down); in the two walks the press moves the voicing at once (the
+sounding chord retunes, later strikes lead from it) and the rocker does not strum or arpeggiate.
+Bass walk and ratchet are not played yet. A jam's start state keeps the pad mode and rocker
+settings, so a replay plays what was recorded whatever the set says now. No cycles of their own
+(hot cues and rolls move the timeline, a throw is the send bus); RAM 128 bytes (hot cues 12 B per
+song held, the pad state).
+
 **Pan (0.19.0).** Each stem has a pan, set in the studio and stored with the song (default
 center; header bytes 505-507). A mono stem pans as a point (constant power: -3 dB per side at the
 center, normalized to 1 there, so a hard pan is +3 dB on its side and off on the other); a stereo

@@ -23,7 +23,7 @@
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
 enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE,
-       A_SPEED, A_RESET };
+       A_SPEED, A_RESET, A_HCUE };
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
 #define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 enum { ST_EMPTY, ST_PEND, ST_READY };
@@ -110,6 +110,13 @@ static void grain_drop(struct eng *e, int n);
 static void grain_act(struct eng *e, int n);
 static void grain_arrive(struct eng *e);
 static void chord_strike(struct eng *e, int deg, int off);
+static void hcue_jump(struct eng *e, int k);
+static int64_t hcue_frame(const struct eng_song *s, int k);
+static void roll_pad_end(struct eng *e);
+static void pad_key(struct eng *e, int k, bool dn);
+static void chord_walk(struct eng *e, int dir);
+static bool latch(struct eng *e, int id, int tgt, int by, int node);
+static void chord_retune(struct eng *e, const uint8_t *old, const int8_t *oh, uint64_t at);
 static void chord_strum(struct eng *e, int dir, int off);
 static void chord_key(struct eng *e, int k, bool dn);
 static bool chord_rocker(struct eng *e, int k, bool dn);
@@ -910,7 +917,7 @@ static bool ring_ready(const struct eng *e, int n)
 	return true;
 }
 
-/* Jump prefetch: where a voice goes next. A Track setup held (the timeline when it rejoins,
+/* Jump prefetch: where a voice goes next. A hot cue jump due on the beat; a Track setup held (the timeline when it rejoins,
  * else the same place in its new direction); a brake about to land (the
  * timeline at the landing).
  */
@@ -918,10 +925,17 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 {
 	const struct eng_voice *v = &e->voice[n];
 	const struct eng_slot *s = &e->slot[v->slot];
-	int64_t base;
+	int64_t base = -1;
 	int dir = 1, cnt = 0;
 
-	if (v->br) {
+	for (int i = 0; v->tl == e->lead && i < e->npend; i++) { /* a hot cue jump on the beat */
+		if (e->pend[i].act == A_HCUE) {
+			base = hcue_frame(&e->tl[v->tl].song, e->pend[i].arg);
+		}
+	}
+	if (base >= 0) {
+		/* the cue: read ahead of the jump */
+	} else if (v->br) {
 		base = e->tl[v->tl].S; /* a beat repeat rejoins its timeline */
 	} else if (e->rejoin && (s->rev || s->half) && !s->setup) {
 		const struct eng_tl *t = &e->tl[v->tl];
@@ -2754,7 +2768,15 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		e->flash_fire = e->blk + ENG_MS(40);
 		return;
 	}
+	if (a == A_HCUE) {
+		hcue_jump(e, arg);
+		return;
+	}
 	if (a == A_LOOP) {
+		if (e->pad.key) { /* a roll pad's: slip from here */
+			e->pad.fired = true;
+			e->pad.m = anchor;
+		}
 		for (int j = 0; j < ENG_SONGS; j++) {
 			struct eng_tl *t = &e->tl[j];
 
@@ -3117,7 +3139,11 @@ static void mix_leave(struct eng *e)
 	int k = e->kdown[ENG_FWD] > e->kdown[ENG_RWD] ? ENG_FWD : ENG_RWD;
 
 	if (!e->mix_touched && e->blk - e->kdown[k] < TAP_BLOCKS) {
-		nudge(e, e->mixdir); /* a clean rocker tap: phase nudge at the release */
+		if (e->cfg.rk_tap == ENG_RT_CUE) {
+			cue_step(e, k == ENG_FWD ? 1 : -1); /* a clean rocker tap: cue next / previous */
+		} else {
+			nudge(e, e->mixdir); /* a clean rocker tap: phase nudge at the release */
+		}
 	}
 	if (e->roll == ROLL_HOLD) {
 		roll_pause(e);
@@ -3175,11 +3201,18 @@ static void on_key(struct eng *e, int k, bool dn)
 		} else if (!dn && e->ch.armed) {
 			chord_fn_up(e);
 		}
+		if (!dn) { /* Function up: a roll pad lets go, throws end (their tails ring out) */
+			roll_pad_end(e);
+			e->pad.thr = 0;
+			e->pad.first = 0;
+		}
 	} else if (k <= ENG_T4) {
 		if (e->ctx == C_FN && e->draw.on) {
 			if (dn) {
 				draw_key(e, k); /* select lane n */
 			}
+		} else if (e->ctx == C_FN && e->cfg.pads != ENG_PAD_CHORDS) {
+			pad_key(e, k, dn);
 		} else if (e->ctx == C_FN) {
 			chord_key(e, k, dn);
 		} else if (e->ctx == C_TRACK) {
@@ -3772,6 +3805,16 @@ static void chord_revoice(struct eng *e, uint64_t at)
 	memcpy(old, c->vo, sizeof(old));
 	memcpy(oh, c->hv, sizeof(oh));
 	chord_calc(e);
+	chord_retune(e, old, oh, at);
+}
+
+/* The sounding chord's tones that changed from old / oh: they dip 5 ms and retune (a pluck's
+ * string retunes as it rings; an arpeggio takes them at its next step).
+ */
+static void chord_retune(struct eng *e, const uint8_t *old, const int8_t *oh, uint64_t at)
+{
+	struct eng_chord *c = &e->ch;
+
 	if (!c->on || c->arp || c->type == CH_ARP) {
 		return;
 	}
@@ -4007,6 +4050,172 @@ static void chord_key(struct eng *e, int k, bool dn)
 	trigger(e, A_CHORD, (int8_t)(k + 1), e->M);
 }
 
+/* Hot cue k (1-7) of a song: its song frame (header 36-47: cue k at bits 13 (k - 1), the beat
+ * from the downbeat + 1, 0 = none), -1 = none or no tempo.
+ */
+static int64_t hcue_frame(const struct eng_song *s, int k)
+{
+	int bit = 13 * (k - 1);
+	uint32_t w = 0;
+
+	for (int i = 0; i < 3 && bit / 8 + i < 12; i++) {
+		w |= (uint32_t)s->hcue[bit / 8 + i] << 8 * i;
+	}
+	uint32_t v = w >> bit % 8 & 0x1FFFu;
+
+	if (!v || !s->bpm || k < 1 || k > 7) {
+		return -1;
+	}
+	int64_t f = (int64_t)s->downbeat + (int64_t)(v - 1) * (int64_t)((uint64_t)2880000u * 65536u / s->bpm);
+
+	return f < (int64_t)s->frames ? f : -1;
+}
+
+/* The lead song jumps to hot cue k (a loop moves with it); none = a nack. */
+static void hcue_jump(struct eng *e, int k)
+{
+	struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
+	int64_t f = t && t->used && t->run ? hcue_frame(&t->song, k) : -1;
+
+	if (f < 0) {
+		nack(e);
+		return;
+	}
+	if (t->lp) {
+		t->la += f - t->S;
+		t->lz += f - t->S;
+	}
+	t->S = f;
+	t->sfrac = 0;
+	reprime_aligned(e, e->lead);
+	e->flash_fire = e->blk + ENG_MS(40);
+}
+
+/* A roll pad lets go: the loop ends and the songs go on where they would have been (slip). */
+static void roll_pad_end(struct eng *e)
+{
+	if (!e->pad.key) {
+		return;
+	}
+	unqueue(e, A_LOOP, -1);
+	for (int j = 0; e->pad.fired && j < ENG_SONGS; j++) {
+		struct eng_tl *t = &e->tl[j];
+
+		if (t->used && t->lp) {
+			t->S = t->la + tl_frames(t, e->M - e->pad.m);
+			t->sfrac = 0;
+			reprime_aligned(e, j);
+		}
+	}
+	loop_off(e);
+	e->loop_e = e->pad.e0;
+	e->pad.key = 0;
+	e->pad.fired = false;
+}
+
+/* Function + Track n in a pad mode (cfg.pads): hot cues, loop-roll pads, fx throws. */
+static void pad_key(struct eng *e, int k, bool dn)
+{
+	static const int8_t pair[4][4] = {{0, 5, 0, 0}, {5, 0, 7, 0}, {0, 7, 0, 6}, {0, 0, 6, 0}};
+	struct eng_inst *x = &e->fx[ENG_FX_SPRING];
+
+	if (e->cfg.pads == ENG_PAD_HCUE && dn) {
+		int f = e->pad.first - 1;
+
+		if (f >= 0 && pair[f][k] && e->blk - e->pad.at <= PAIR_BLOCKS && down(e, f)) {
+			e->pad.first = 0;
+			for (int i = 0; i < e->npend; i++) { /* the first key's jump not fired yet */
+				if (e->pend[i].act == A_HCUE) {
+					e->pend[i].arg = pair[f][k];
+					return;
+				}
+			}
+			hcue_jump(e, pair[f][k]); /* fired already (stopped, or on the beat): again */
+			return;
+		}
+		e->pad.first = (int8_t)(k + 1);
+		e->pad.at = e->blk;
+		if (!e->playing || !e->beat_q || e->npend == ENG_PEND) {
+			hcue_jump(e, k + 1);
+		} else {
+			int64_t at = next_point(e, e->M, false); /* on the next beat */
+
+			pend_add(e, A_HCUE, (int8_t)(k + 1), at, at);
+		}
+	} else if (e->cfg.pads == ENG_PAD_ROLL && dn) {
+		if (e->pad.key) { /* another pad while one is held: its length, now */
+			e->pad.key = (int8_t)(k + 1);
+			act(e, A_LEN, (int8_t)(-k - e->loop_e), e->M, 0);
+			return;
+		}
+		if (!e->playing || e->loop_on || pending_on(e, A_LOOP, -1)) {
+			nack(e); /* a master loop of the player's own: the pads keep off it */
+			return;
+		}
+		e->pad.key = (int8_t)(k + 1);
+		e->pad.e0 = e->loop_e;
+		e->loop_e = (int8_t)-k; /* 1 beat, 1/8, 1/16, 1/32 */
+		trigger(e, A_LOOP, 0, e->M);
+	} else if (e->cfg.pads == ENG_PAD_ROLL && e->pad.key) {
+		unsigned held = e->keys & TRACKS & ~(1u << k);
+
+		if (held) { /* another pad still held: its length */
+			int k2 = __builtin_ctz(held);
+
+			e->pad.key = (int8_t)(k2 + 1);
+			act(e, A_LEN, (int8_t)(-k2 - e->loop_e), e->M, 0);
+		} else {
+			roll_pad_end(e);
+		}
+	} else if (e->cfg.pads == ENG_PAD_THROW && dn) {
+		if (!(x->tgt == ENG_TGT_SEND && x->on) && !latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1)) {
+			nack(e);
+			return;
+		}
+		e->pad.thr |= (uint8_t)(1u << k);
+	} else if (e->cfg.pads == ENG_PAD_THROW) {
+		e->pad.thr &= (uint8_t)~(1u << k);
+	}
+}
+
+/* The armed rocker in a walk mode (cfg.rk_atap): the voicing's inversion up / down (fwd / rwd)
+ * or an octave; the sounding chord retunes, the next strikes lead from it. Out of range: a nack.
+ */
+static void chord_walk(struct eng *e, int dir)
+{
+	struct eng_chord *c = &e->ch;
+	uint8_t old[4], vo[4];
+	int8_t oh[3];
+
+	memcpy(old, c->vo, sizeof(old));
+	memcpy(oh, c->hv, sizeof(oh));
+	memcpy(vo, c->vo, sizeof(vo));
+	if (e->cfg.rk_atap == ENG_RA_OCT) {
+		for (int i = 0; i < 4; i++) {
+			vo[i] = (uint8_t)(vo[i] + 12 * dir);
+		}
+	} else if (dir > 0) { /* the lowest tone an octave up, on top */
+		uint8_t lo = (uint8_t)(vo[0] + 12);
+
+		memmove(vo, vo + 1, 3);
+		vo[3] = lo;
+	} else { /* the highest an octave down, at the bottom */
+		uint8_t hi = (uint8_t)(vo[3] - 12);
+
+		memmove(vo + 1, vo, 3);
+		vo[0] = hi;
+	}
+	if (vo[0] < 24 || vo[3] > 108) {
+		nack(e);
+		return;
+	}
+	memcpy(c->vo, vo, sizeof(vo));
+	for (int i = 0; e->cfg.rk_atap == ENG_RA_OCT && i < 3; i++) {
+		c->hv[i] = (int8_t)(c->hv[i] + 12 * dir);
+	}
+	chord_retune(e, old, oh, e->T);
+}
+
 /* The rocker while Function is held: armed = strum / hold, else the tape (false). */
 static bool chord_rocker(struct eng *e, int k, bool dn)
 {
@@ -4038,6 +4247,12 @@ static bool chord_rocker(struct eng *e, int k, bool dn)
 	}
 	if (c->rk >= 0) {
 		return true; /* the other rocker key: one strum at a time */
+	}
+	if (e->cfg.rk_atap != ENG_RA_STRUM) { /* walk: the press moves the voicing, no strum */
+		chord_walk(e, dir);
+		c->rk = (int8_t)k;
+		c->rk_at = e->blk;
+		return true;
 	}
 	int mode = c->prm[12] ? c->prm[12] - 1 : e->cfg.rocker_hold;
 
@@ -5853,7 +6068,7 @@ static void mac_step(struct eng *e, int n)
 		}
 		s->mout = out;
 	}
-	s->send = 0.0f;
+	s->send = e->pad.thr >> n & 1u ? 1.0f : 0.0f; /* an fx throw: all of it into the spring */
 	s->dj = 0.0f;
 	s->pan = src >= 0 ? (float)e->tl[src].song.stem[stem].pan * (1.0f / 31.0f) : 0.0f;
 	s->blend = s->mblend ? s->blend : s->rblend;
@@ -5878,6 +6093,8 @@ static void mac_step(struct eng *e, int n)
 			}
 		} else if (m->kind == MT_SLOT && m->param == SP_BLEND) {
 			s->blend = s->mblend ? v : s->blend;
+		} else if (m->kind == MT_SLOT && m->param == SP_SEND && e->pad.thr >> n & 1u) {
+			continue; /* thrown: the send is full */
 		} else if (m->kind == MT_SLOT && m->param == SP_SEND) {
 			const struct eng_inst *x = &e->fx[ENG_FX_SPRING];
 
@@ -6302,6 +6519,11 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->mrec = set[89] ? set[89] == 1 : c->mrec;
 		c->scene_take = set[91] && set[91] <= 3 ? (uint8_t)(set[91] - 1) : c->scene_take;
 		c->vroute = set[95] <= ENG_VR_NO_DN ? set[95] : ENG_VR_STOCK;
+		/* 0 = default; a mode this firmware does not play: the default */
+		c->pads = set[164] >= 1 && set[164] <= 1 + ENG_PAD_PITCH && set[164] - 1 != ENG_PAD_STAB &&
+				  set[164] - 1 != ENG_PAD_PITCH ? (uint8_t)(set[164] - 1) : ENG_PAD_CHORDS;
+		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_NUDGE;
+		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
 		if (proj != e->proj) {
 			e->proj = proj; /* the master: every gridded song plays at it */
 			if (e->lead >= 0) {
@@ -8294,6 +8516,8 @@ static void jam_capture(const struct eng *e, uint8_t *b)
 	b[JST_EXT + 46] = e->bpb;
 	b[JST_EXT + 47] = (uint8_t)(e->playing | e->started << 1 | (e->jam.ar != 0) << 2 | e->ck.on << 3);
 	b[JST_EXT + 48] = (uint8_t)e->ch.src;
+	b[JST_EXT + 49] = e->cfg.pads; /* the pad and rocker settings: 0 = the defaults (older jams) */
+	b[JST_EXT + 50] = (uint8_t)(e->cfg.rk_tap | e->cfg.rk_atap << 1);
 	wr32(b + 508, eng_crc32(b, 508));
 }
 
@@ -8592,6 +8816,9 @@ static void jam_recall(struct eng *e)
 	}
 	e->draw.drawn = (uint8_t)st[8];
 	e->ch.src = (int8_t)b[JST_EXT + 48];
+	e->cfg.pads = b[JST_EXT + 49] <= ENG_PAD_PITCH ? b[JST_EXT + 49] : ENG_PAD_CHORDS;
+	e->cfg.rk_tap = b[JST_EXT + 50] & 1u;
+	e->cfg.rk_atap = (uint8_t)((b[JST_EXT + 50] >> 1 & 3u) <= ENG_RA_OCT ? b[JST_EXT + 50] >> 1 & 3u : 0u);
 	uint16_t cue = rd16(b + JST_EXT + 42);
 
 	if (cue < e->nitems) { /* the cue as it was: its header (or scene) read again */

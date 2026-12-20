@@ -980,7 +980,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 20 | u32 bpm, Q16.16 |
 | 24 | u32 downbeat (frame of the first downbeat) |
 | 28 | u8 beats per bar, u8 key (as 12.1), u8 key confidence (255 = set by hand), u8 tempo flags: 0x01 grid, 0x02 manual bpm (tempo match off), 0x04 bpm set by hand, 0x08 key set by hand, 0x10 pre-stretched |
-| 32 | u32 cue[4] (bars) |
+| 32 | u32 cue (bar), then 12 B hot cues (sp-1ll 0.20.0; were cue[1..3], unused): 7 × 13 bits little-endian, cue k (1-7) in bits 13(k-1)..13(k-1)+12 = its beat from the downbeat + 1, 0 = none (a song without a grid has none) |
 | 48 | 4 × stem {u32 start, u32 len, u8 role (0 drums, 1 bass, 2 other, 3 vocals), i8 trim (0.25 dB), char name[6]} |
 | 112 | u32 beat map start (blocks from the song start), u32 beat map count |
 | 120 | chord sound {u8 type, u8 params[15], u32 slice start, u32 slice len, u8 root, i8 cents, u24 loop start, u24 loop end} |
@@ -1104,6 +1104,10 @@ Block 0:
 | 95 | u8 key routing, for a broken vol key: 0 stock (default), 1 vol+ out, 2 vol- out (the other key taps its own action and holds the broken one's; restart = Track 2 + Track 3 + the working key 2 s; sp-1ll README "key routing"). Other values: stock |
 | 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
 | 160 | u32 crc32 of the items (count x 16 B, from block 1) |
+| 164 | u8 Function + Track pad mode (sp-1ll 0.20.0), 0 default (chords): 1 chords, 2 hot cues, 3 loop-roll pads, 4 stem stabs, 5 fx throws, 6 key pads. sp-1ll 0.20.0 plays 1, 2, 3, 5; 4, 6 and others: chords |
+| 165 | u8 home rocker tap: 0 default (phase nudge), 1 phase nudge, 2 cue next (fwd) / previous (rwd) item |
+| 166 | u8 rocker tap after a chord strike: 0 default (strum), 1 strum, 2 voicing walk (inversion up fwd / down rwd), 3 octave up / down, 4 bass walk (not played yet: strum) |
+| 167 | u8 rocker hold after a chord strike: 0 default (the rocker hold setting, 77), 1 the same, 2 ratchet (not played yet) |
 | 508 | u32 crc32 of bytes 0-507 |
 
 Lane record (16 B): u8 source (0 off, 1 shape, 2 follow, 3 random, 4 envelope); u8 rate (0-7 =
@@ -1168,7 +1172,10 @@ Data from block 66, jams back to back (a full pool takes no more). A jam:
   seed; u32 project tempo; u16 read rate; u16 cued item; u8 master volume; u8 grid origin kind;
   u8 beats per bar; u8 flags (1 playing, 2 started, 4 master record: voices 7-8 and their read
   and CPU room reserved, the replay admits under the same reserve; 8 a USB-MIDI clock holds the
-  tempo: its taps nack and its CPU is reserved); u8 chord source; from 388, per slot 28 B:
+  tempo: its taps nack and its CPU is reserved); u8 chord source; u8 pad mode (0-5: chords, hot
+  cues, loop rolls, stabs, throws, key pads; the set's at the start, so a replay plays the mode it
+  was recorded in; 0 in older jams); u8 rocker settings (bit 0 tap: 1 cue; bits 1-2 armed tap:
+  0 strum, 1 voicing walk, 2 octave); 1 × 0; from 388, per slot 28 B:
   i64 song position, u32 its fraction, f32 volume, f32 macro, u16 fader, u16 its pickup
   reference, u16 last touch; 508 u32 crc32 of bytes 0-507.
 - blocks 2.., the log: an 8 B head (u16 jam id, u16 block seq from 0, u16 crc16 of the 504 B

@@ -87,8 +87,25 @@ o = json.loads(sys.argv[1]); st = []
 for f in sys.argv[3:]:
     a = array.array("h"); a.frombytes(open(f, "rb").read()); st.append(a)
 img = s.pack(st, title=o["title"], artist=o["artist"], bpm=o["bpm"], downbeat=o["downbeat"], beats_per_bar=o["bpb"],
-             key=o["key"], key_hand=o["key_hand"], roles=o.get("roles"), names=o.get("names"), trims=o.get("trims"), lofi=o.get("lofi", 0), pan=o.get("pan"))
+             key=o["key"], key_hand=o["key_hand"], roles=o.get("roles"), names=o.get("names"), trims=o.get("trims"), lofi=o.get("lofi", 0), pan=o.get("pan"), hot_cues=o.get("hot_cues"))
 open(sys.argv[2], "wb").write(img)`;
+
+test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker settings -> set 164-167", () => {
+  const pcm = [stem(600, 1)];
+  const o = { title: "hc", artist: "", bpm: 120, downbeat: 0, bpb: 4, key: 0, key_hand: false, hot_cues: [0, null, 16, null, 40, 8190, 3] };
+  const js = G.packSong(pcm, { title: "hc", bpm: 120, tflags: G.T_GRID, hot_cues: o.hot_cues }), out = path.join(TMP, "hc.sp1l");
+  py(PYPACK, JSON.stringify(o), out, ...pcm.map(raw));
+  eqBytes(js, fs.readFileSync(out), "image bytes (hot cues)");
+  assert.deepEqual(G.parseSongHeader(js).hot_cues, o.hot_cues);
+  assert.deepEqual([js[36], js[37]], [1, 0]); // cue 1: beat 0 + 1 in bits 0-12
+  assert.deepEqual(G.parseSongHeader(G.packSong(pcm)).hot_cues, Array(7).fill(null));
+  assert.throws(() => G.packSong(pcm, { hot_cues: [8191] }), /hot cue/);
+  const r = SETM.setRecord({ settings: { pads: "loop rolls", rocker_tap: "nudge", rocker_armed_tap: "voicing walk", rocker_armed_hold: "ratchet" } });
+  assert.deepEqual([...r.subarray(164, 168)], [3, 1, 2, 2]);
+  assert.deepEqual([...SETM.setRecord({}).subarray(164, 168)], [0, 0, 0, 0]);
+  assert.throws(() => SETM.setRecord({ settings: { pads: "drums" } }), /pads/);
+  for (const p of SETM.PAD_MODES) eqBytes(SETM.setRecord({ settings: { pads: p } }), pySet({ settings: { pads: p } }), p);
+});
 
 test("n: pan per stem (bytes 505-507), == sprl_song.pack; macro target and lane bind; its cost", () => {
   const pcm = [stem(600, 1), stem(600, 2), stem(600, 3), stem(600, 4)];
@@ -849,7 +866,8 @@ print(json.dumps([t.newest(w)[0], t.newest(w)[1]['seq'], t.load(t.record(w))[1]]
 // ---- k: set record (set.mjs == sprl_song.set_from_json) ---------------------------------------
 const SET = {
   settings: { snap: false, grid: "1/8t", late_ms: 12, rocker_hold: "arpeggiator", chord_source: "last touched",
-    pickup_hint: true, project_bpm: 110.5, capture: "mono", live_key: "F#m", scene_transition: "all on the bar", key_routing: "vol+ out" },
+    pickup_hint: true, project_bpm: 110.5, capture: "mono", live_key: "F#m", scene_transition: "all on the bar", key_routing: "vol+ out",
+    pads: "hot cues", rocker_tap: "cue", rocker_armed_tap: "octave", rocker_armed_hold: "sustain" },
   lanes: [{ src: "shape", rate: 4, depth: -3, bind: "chord", param: 1, points: [1, 2, 3, 4], morph: 9 },
     { src: "follow", bind: "node", slot: 4, node: 2, param: 3 }],
   shapes: [...Array(8)].map((_, i) => ({ points: [10 * i, 1, 2, 3], morph: i, rate: i % 8, triplet: i === 3 })),

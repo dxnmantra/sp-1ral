@@ -107,6 +107,7 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 	s->beats_per_bar = h[28] ? h[28] : 4;
 	s->tflags = h[31];
 	s->cue = le32(h + 32);
+	memcpy(s->hcue, h + 36, sizeof(s->hcue));
 	s->roll = h[196] ? h[196] : 0xE4u; /* 0 = drums, bass, other, vocals */
 	s->mono = h[197] & 15u;            /* stems stored mono (0.17.0; 0 before) */
 	s->key = (uint8_t)((h[29] & 0x80u) | ((h[29] & 15u) < 12 ? h[29] & 15u : 0u));

@@ -409,7 +409,7 @@ KEY_ROUTINGS = ("stock", "vol+ out", "vol- out")
 # set bytes 164-167 (0 = the default): Function + Track pad mode, the home rocker tap, the
 # rocker tap and hold after a chord strike (README "pad modes"); sp-1ll 0.20.0 plays the
 # modes not marked later (stem stabs, key pads, bass walk, ratchet: the default for now)
-PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "fx throws", "key pads")
+PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "key pads")
 ROCKER_TAPS = ("nudge", "cue")
 ROCKER_ARMED_TAPS = ("strum", "voicing walk", "octave", "bass walk")
 ROCKER_ARMED_HOLDS = ("sustain", "ratchet")
@@ -440,7 +440,8 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
     struct.pack_into("<HB", b, 92, len(items), len(scenes))
     b[95] = KEY_ROUTINGS.index((settings or {}).get("key_routing") or "stock")
     st = settings or {}
-    b[164:169] = bytes([_opt(PAD_MODES, st.get("pads"), "pads"),
+    pads = "punch pads" if st.get("pads") == "fx throws" else st.get("pads")  # the 0.20.0 name
+    b[164:169] = bytes([_opt(PAD_MODES, pads, "pads"),
                         _opt(ROCKER_TAPS, st.get("rocker_tap"), "rocker_tap"),
                         _opt(ROCKER_ARMED_TAPS, st.get("rocker_armed_tap"), "rocker_armed_tap"),
                         _opt(ROCKER_ARMED_HOLDS, st.get("rocker_armed_hold"), "rocker_armed_hold"),

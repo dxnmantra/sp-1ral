@@ -1108,7 +1108,7 @@ Block 0:
 | 95 | u8 key routing, for a broken vol key: 0 stock (default), 1 vol+ out, 2 vol- out (the other key taps its own action and holds the broken one's; restart = Track 2 + Track 3 + the working key 2 s; sp-1ll README "key routing"). Other values: stock |
 | 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
 | 160 | u32 crc32 of the items (count x 16 B, from block 1) |
-| 164 | u8 Function + Track pad mode (sp-1ll 0.20.0), 0 default (chords): 1 chords, 2 hot cues, 3 loop-roll pads, 4 stem stabs, 5 fx throws, 6 key pads. sp-1ll 0.20.0 plays 1, 2, 3, 5; 4, 6 and others: chords |
+| 164 | u8 Function + Track pad mode (sp-1ll 0.20.0), 0 default (chords): 1 chords, 2 hot cues, 3 loop-roll pads, 4 stem stabs, 5 punch pads (the fx throws of 0.20.0), 6 key pads. sp-1ll 0.20.0 plays 1, 2, 3, 5; 4, 6 and others: chords |
 | 165 | u8 home rocker tap: 0 default (phase nudge), 1 phase nudge, 2 cue next (fwd) / previous (rwd) item |
 | 166 | u8 rocker tap after a chord strike: 0 default (strum), 1 strum, 2 voicing walk (inversion up fwd / down rwd), 3 octave up / down, 4 bass walk (not played yet: strum) |
 | 167 | u8 rocker hold after a chord strike: 0 default (the rocker hold setting, 77), 1 the same, 2 ratchet (not played yet) |
@@ -1178,11 +1178,11 @@ Data from block 66, jams back to back (a full pool takes no more). A jam:
   u8 beats per bar; u8 flags (1 playing, 2 started, 4 master record: voices 7-8 and their read
   and CPU room reserved, the replay admits under the same reserve; 8 a USB-MIDI clock holds the
   tempo: its taps nack and its CPU is reserved); u8 chord source; u8 pad mode (0-5: chords, hot
-  cues, loop rolls, stabs, throws, key pads; the set's at the start, so a replay plays the mode it
+  cues, loop rolls, stabs, punch pads, key pads; the set's at the start, so a replay plays the mode it
   was recorded in; 0 in older jams); u8 rocker settings (bit 0 tap: 1 cue; bits 1-2 armed tap:
   0 strum, 1 voicing walk, 2 octave); 1 × 0; from 388, per slot 28 B:
   i64 song position, u32 its fraction, f32 volume, f32 macro, u16 fader, u16 its pickup
-  reference, u16 last touch; 508 u32 crc32 of bytes 0-507.
+  reference, u16 last touch, u8 punch depth (of 255; 0 = never set: full, and older jams), 1 × 0; 508 u32 crc32 of bytes 0-507.
 - blocks 2.., the log: an 8 B head (u16 jam id, u16 block seq from 0, u16 crc16 of the 504 B
   payload, u16: bits 0-8 bytes used, bits 9-15 the master audio blocks that follow this block,
   0-127) and up to 504 B of events. The next log block is the one after those audio blocks. The

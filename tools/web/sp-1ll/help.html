@@ -131,7 +131,7 @@
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td><a href="#echo-out">echo out</a>: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out</td></tr>
           <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nudge the phase 5 ms back / forward, or cue the previous / next set-list item (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, an fx throw (<a href="#pad-modes">pad modes</a>)</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, a punch (<a href="#pad-modes">pad modes</a>)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain or arpeggiate</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">the song's two quality picks (tap latches, hold momentary)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: fader 4 / fader 3</td><td colspan="2">color (triad, 7th, 9th) / bend</td></tr>
@@ -264,7 +264,9 @@
         <dt>hot cues</dt><dd>the song jumps to cue n on the snap grid, like every snapped action (snap off: at the press); pairs 1+2, 3+4, 2+3 are cues 5, 6, 7. a latched loop moves with it.
           place up to 7 cues in the upload panel (<code>hot cues</code>, as bar or bar.beat; the song needs a beat grid). an empty cue: the nack. there is no key to set a cue on the device.</dd>
         <dt>loop rolls</dt><dd>held: track 1 / 2 / 3 / 4 roll 1/4, 1/8, 1/16, 1/32 of a beat from the next grid point. another pad while one is held changes the length; let go and the song carries on where it would have been. a latched loop: the pads nack (stop it first).</dd>
-        <dt>fx throws</dt><dd>held: that slot's send to the spring at full; let go and the tail rings out. no room for the spring: the nack.</dd>
+        <dt>punch pads</dt><dd>held: that slot's macro punched in at its stored depth; let go and it is back at the bottom. both land on the snap grid (snap off: at the press), and several pads punch several slots.
+          the depth is where the macro last rested when you let function go: set it with function + fader, then bring the fader back down under function. never set: the macro's full travel.
+          a macro that is already up is punched the other way: out while held, back where it was at the release. no room for its effects: the nack, and nothing engages.</dd>
       </dl>
       <h3 class="sub">why</h3>
       <p>one gesture, four jobs: pick the one your set needs. a jam keeps the mode it was recorded with.</p>
@@ -668,7 +670,7 @@
         <dt>master record</dt><dd>jams also keep the sound.</dd>
         <dt>scene take</dt><dd>roll, all on the bar, or cut.</dd>
         <dt>key routing</dt><dd>a broken vol key: see <a href="#key-routing">key routing</a>.</dd>
-        <dt>function + track</dt><dd>chords, hot cues, loop rolls or fx throws: see <a href="#pad-modes">pad modes</a>.</dd>
+        <dt>function + track</dt><dd>chords, hot cues, loop rolls or punch pads: see <a href="#pad-modes">pad modes</a>.</dd>
         <dt>rocker tap, rocker after a chord</dt><dd>see <a href="#rocker-settings">rocker settings</a>.</dd>
       </dl>
     </section>

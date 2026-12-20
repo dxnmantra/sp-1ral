@@ -5764,7 +5764,8 @@ static void test_pads(void)
 	memset(setrec, 0, sizeof(setrec));
 	for (int v = 0; v <= 7; v++) {
 		static const uint8_t want[8] = {ENG_PAD_CHORDS, ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL,
-						ENG_PAD_CHORDS, ENG_PAD_THROW, ENG_PAD_CHORDS, ENG_PAD_CHORDS};
+						ENG_PAD_CHORDS, ENG_PAD_PUNCH, ENG_PAD_CHORDS, ENG_PAD_CHORDS};
+		/* 5 was the fx throws of 0.20.0: a set that chose them plays punch pads */
 
 		setup(0, 65536);
 		setrec[164] = (uint8_t)v;
@@ -5850,6 +5851,23 @@ static void test_pads(void)
 		key(ENG_FN, false);
 		step();
 	}
+	/* a pair whose first key fell in the late window: the pair's cue, placed as one jump */
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	play_from_start();
+	run_to(36000 + 480);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	step();
+	key(ENG_T2, true);
+	step();
+	want = 40 * 24000 + (E.M - 36000);
+	CHECK(E.npend == 0 && E.tl[0].S >= want - ENG_BLOCK && E.tl[0].S <= want + ENG_BLOCK);
+	key(ENG_T1, false);
+	key(ENG_T2, false);
+	key(ENG_FN, false);
+	step();
 	printf("  hot cues: Function + Track 1 -> beat 20 on the next 1/16 (late window: at once, on the grid; snap off: at the press), 1 + 2 -> cue 5, empty / past the end nack\n");
 
 	/* loop-roll pads: 1/8 (Track 2) while held, Track 4 = 1/32 now; slip at release */
@@ -5895,28 +5913,116 @@ static void test_pads(void)
 	step();
 	printf("  roll pads: 1/8 held, 1/32 by another pad, the song slips on at release\n");
 
-	/* fx throws: slot 2 into the spring while held, the tail after */
+	/* punch pads: slot n's macro at its stored depth while held, out of a macro that is up */
+	for (int off = 0; off < 2; off++) {
+		setup(0, 65536);
+		E.cfg.pads = ENG_PAD_PUNCH;
+		E.cfg.snap_on = off ? ENG_SNAP_OFF : ENG_SNAP_FULL;
+		play_from_start();
+		run(50);
+		key(ENG_FN, true);
+		step();
+		fader(1, 600); /* Function + fader 2: the depth */
+		run(200);
+		key(ENG_FN, false);
+		run(5);
+		float d = E.slot[1].mac.v;
+		uint8_t dep = E.pad.dep[1];
+
+		CHECK(d > 0.55f && d < 0.62f && E.slot[1].mout && dep == (uint8_t)(d * 255.0f + 0.5f));
+		/* the macro is up: the pad punches it out, the release brings it back */
+		for (int dn = 1; dn >= 0; dn--) {
+			run_to((E.M / 6000 + 1) * 6000 + 2000); /* past the late window */
+			if (dn) {
+				key(ENG_FN, true);
+				step();
+			}
+			int64_t pt = (E.M / 6000 + 1) * 6000;
+			float was = E.slot[1].mac.v;
+
+			key(ENG_T2, dn);
+			step();
+			if (!off) { /* on the snap grid */
+				CHECK(E.slot[1].mac.v == was && E.npend == 1);
+				run_to(pt - ENG_BLOCK);
+				CHECK(E.slot[1].mac.v == was);
+				run_to(pt + ENG_BLOCK);
+			}
+			run(2);
+			CHECK(dn ? E.slot[1].mac.v == 0.0f && !E.slot[1].mout
+				 : fabsf(E.slot[1].mac.v - d) < 1.0f / 255.0f && E.slot[1].mout);
+			CHECK(E.npend == 0 && E.pad.dep[1] == dep && E.slot[1].mwait);
+		}
+		/* the fader takes it to the bottom: the depth stays, two pads punch two slots in */
+		run(50); /* past the release's thaw window: the next read is a move */
+		fader(1, 0);
+		run(200);
+		key(ENG_FN, false);
+		run(5);
+		CHECK(E.slot[1].mac.v == 0.0f && E.pad.dep[1] == dep && !E.pad.dep[2]);
+		run_to((E.M / 6000 + 1) * 6000 + 2000);
+		key(ENG_FN, true);
+		step();
+		key(ENG_T2, true);
+		key(ENG_T3, true);
+		run(off ? 3 : 70);
+		CHECK(fabsf(E.slot[1].mac.v - d) < 1.0f / 255.0f && E.slot[1].mout);
+		CHECK(E.slot[2].mac.v == 1.0f && E.slot[2].mout); /* never set: full */
+		CHECK(E.slot[0].mac.v == 0.0f && E.slot[3].mac.v == 0.0f);
+		key(ENG_T2, false);
+		run(off ? 3 : 70);
+		CHECK(E.slot[1].mac.v == 0.0f && !E.slot[1].mout && E.slot[2].mac.v == 1.0f);
+		key(ENG_FN, false); /* Function up ends a punch too */
+		run(off ? 3 : 70);
+		CHECK(E.slot[2].mac.v == 0.0f && !E.slot[2].mout && !E.pad.thr && !E.pad.out);
+		CHECK(E.pad.dep[1] == dep && !E.pad.dep[2]); /* the depths survive */
+		key(ENG_T3, false);
+		run(5);
+		CHECK(E.slot[2].mac.v == 0.0f && E.npend == 0);
+	}
+	/* let go before the press landed: the punch keeps its length from the grid point */
 	setup(0, 65536);
-	E.cfg.pads = ENG_PAD_THROW;
+	E.cfg.pads = ENG_PAD_PUNCH;
 	play_from_start();
-	run(50);
+	run_to(32000);
 	key(ENG_FN, true);
 	step();
-	key(ENG_T2, true);
+	key(ENG_T1, true);
+	run(4);
+	key(ENG_T1, false);
+	step();
+	CHECK(E.npend == 2 && E.slot[0].mac.v == 0.0f);
+	run_to(36000 + ENG_BLOCK);
+	CHECK(E.slot[0].mac.v == 1.0f && E.npend == 1);
+	run(6);
+	CHECK(E.slot[0].mac.v == 0.0f && E.npend == 0);
+	key(ENG_FN, false);
 	run(5);
-	CHECK(E.slot[1].send == 1.0f && E.slot[0].send == 0.0f);
-	CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND && E.fx[ENG_FX_SPRING].on);
-	key(ENG_T2, false);
+	/* no room for the macro's effects: the nack, nothing engages, and the release clears it */
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_PUNCH;
+	E.cfg.snap_on = ENG_SNAP_OFF;
+	play_from_start();
+	run(50);
+	E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) + 1;
+	uint32_t pn = E.nacks;
+	int pcy = eng_fx_cycles(&E);
+
+	key(ENG_FN, true);
+	step();
+	key(ENG_T4, true);
 	run(5);
-	CHECK(E.slot[1].send == 0.0f && E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
-	key(ENG_T3, true);
+	CHECK(E.nacks > pn && E.slot[3].mno && eng_fx_cycles(&E) == pcy && E.slot[3].send == 0.0f);
+	CHECK(E.slot[3].dj == 0.0f && !E.slot[3].mblend && !E.pad.dep[3]);
+	for (int i = 0; i < ENG_FX_N; i++) {
+		CHECK(!(E.fx[i].on && E.fx[i].by == 3));
+	}
+	pn = E.nacks;
+	key(ENG_T4, false);
+	key(ENG_FN, false);
 	run(5);
-	key(ENG_FN, false); /* Function up ends a throw too */
-	run(5);
-	CHECK(E.slot[2].send == 0.0f);
-	key(ENG_T3, false);
-	run(5);
-	printf("  throws: send 1 while held, the spring stays for the tail\n");
+	CHECK(E.nacks == pn && E.slot[3].mac.v == 0.0f && !E.slot[3].mno && !E.slot[3].mout);
+	printf("  punch pads: the macro at its stored depth while held (snap: both edges on the grid), out of a macro that is up, two pads, never set = full, refused = the nack\n");
 
 	/* the home rocker tap as cue: fwd = the next item */
 	make_song(0, 120, 0);

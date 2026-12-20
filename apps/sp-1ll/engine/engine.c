@@ -23,7 +23,7 @@
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
 enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE,
-       A_SPEED, A_RESET, A_HCUE };
+       A_SPEED, A_RESET, A_HCUE, A_PUNCH };
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
 #define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 enum { ST_EMPTY, ST_PEND, ST_READY };
@@ -119,6 +119,8 @@ static void chord_strike(struct eng *e, int deg, int off);
 static void hcue_jump(struct eng *e, int k, int64_t late);
 static int64_t hcue_frame(const struct eng_song *s, int k);
 static void roll_pad_end(struct eng *e);
+static void punch(struct eng *e, int n, bool on);
+static void punch_key(struct eng *e, int k, bool dn);
 static void pad_key(struct eng *e, int k, bool dn);
 static void chord_walk(struct eng *e, int dir);
 static bool latch(struct eng *e, int id, int tgt, int by, int node);
@@ -2811,6 +2813,10 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		hcue_jump(e, arg, 0);
 		return;
 	}
+	if (a == A_PUNCH) {
+		punch(e, arg & 3, !(arg & 4));
+		return;
+	}
 	if (a == A_LOOP) {
 		if (e->pad.key) { /* a roll pad's: slip from here */
 			e->pad.fired = true;
@@ -3156,6 +3162,10 @@ static void fn_leave(struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		e->slot[n].mglide = false;
 		ramp_hold(&e->slot[n].mac);
+		/* up: where it rests is the depth its punch pad plays (a punch in rests there too) */
+		if (e->slot[n].mac.v > MAC_BOTTOM) {
+			e->pad.dep[n] = (uint8_t)(clampf(e->slot[n].mac.v, 0.0f, 1.0f) * 255.0f + 0.5f);
+		}
 	}
 }
 
@@ -3241,9 +3251,11 @@ static void on_key(struct eng *e, int k, bool dn)
 		} else if (!dn && e->ch.armed) {
 			chord_fn_up(e);
 		}
-		if (!dn) { /* Function up: a roll pad lets go, throws end (their tails ring out) */
+		if (!dn) { /* Function up: a roll pad lets go, the punches end */
 			roll_pad_end(e);
-			e->pad.thr = 0;
+			for (int n = 0; n < ENG_SLOTS; n++) {
+				punch_key(e, n, false);
+			}
 			e->pad.first = 0;
 		}
 	} else if (k <= ENG_T4) {
@@ -3433,7 +3445,7 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 		}
 		e->touched_at = e->blk;
 		e->fn_touched |= e->ctx == C_FN;
-		e->draw.arm = 0; /* a throw moves a fader: never draw */
+		e->draw.arm = 0; /* a macro move: never draw */
 		if (e->ctx == C_MIX) {
 			e->mix_touched = true;
 			s->noroll = true; /* moved by hand: off the roll queue */
@@ -4189,11 +4201,66 @@ static void roll_pad_end(struct eng *e)
 	e->pad.fired = false;
 }
 
-/* Function + Track n in a pad mode (cfg.pads): hot cues, loop-roll pads, fx throws. */
+/* A punch on slot n: its macro jumps to the stored depth (never set: full), or, when it is up,
+ * out to the bottom (its value becomes the depth); off: back to where it was. The fader takes
+ * the macro again at its next move (pickup). Its effects are admitted like any macro's.
+ */
+static void punch(struct eng *e, int n, bool on)
+{
+	struct eng_slot *s = &e->slot[n];
+	uint8_t bit = (uint8_t)(1u << n);
+	float dep, x;
+
+	if (on && s->mac.tgt > MAC_BOTTOM) {
+		e->pad.dep[n] = (uint8_t)(clampf(s->mac.tgt, 0.0f, 1.0f) * 255.0f + 0.5f);
+	}
+	dep = e->pad.dep[n] ? (float)e->pad.dep[n] * (1.0f / 255.0f) : 1.0f;
+	if (on) {
+		e->pad.out = (uint8_t)(s->mac.tgt > MAC_BOTTOM ? e->pad.out | bit : e->pad.out & ~bit);
+		x = e->pad.out & bit ? 0.0f : dep;
+	} else {
+		x = e->pad.out & bit ? dep : 0.0f;
+		e->pad.out &= (uint8_t)~bit;
+	}
+	s->mac.v = s->mac.tgt = x;
+	s->mac.left = 0;
+	s->mwait = true;
+	s->mglide = false;
+	s->mref = e->fpos[n];
+	e->flash_fire = e->blk + ENG_MS(40);
+}
+
+/* A punch pad: the press and the release each land on the snap grid (late window, snap off,
+ * stopped: at once). Let go before the press landed, the punch keeps the length it was held.
+ */
+static void punch_key(struct eng *e, int k, bool dn)
+{
+	int64_t raw = e->M, anchor, at;
+
+	if (!dn && !(e->pad.thr >> k & 1u)) {
+		return;
+	}
+	e->pad.thr = (uint8_t)(dn ? e->pad.thr | 1u << k : e->pad.thr & ~(1u << k));
+	for (int i = 0; !dn && i < e->npend; i++) {
+		if (e->pend[i].act == A_PUNCH && e->pend[i].arg == k) {
+			raw = e->pend[i].at + (int64_t)(e->blk - e->kdown[k]) * ENG_BLOCK;
+		}
+	}
+	at = e->playing ? snap(e, raw, &anchor) : raw;
+	if (at <= e->M) {
+		punch(e, k, dn);
+	} else if (e->npend < ENG_PEND) {
+		pend_add(e, A_PUNCH, (int8_t)(dn ? k : k | 4), at, at);
+	} else if (!dn) { /* no room to queue the release: the punch never lands */
+		unqueue(e, A_PUNCH, k);
+		punch(e, k, false);
+	}
+}
+
+/* Function + Track n in a pad mode (cfg.pads): hot cues, loop-roll pads, punch pads. */
 static void pad_key(struct eng *e, int k, bool dn)
 {
 	static const int8_t pair[4][4] = {{0, 5, 0, 0}, {5, 0, 7, 0}, {0, 7, 0, 6}, {0, 0, 6, 0}};
-	struct eng_inst *x = &e->fx[ENG_FX_SPRING];
 
 	if (e->cfg.pads == ENG_PAD_HCUE && dn) {
 		int f = e->pad.first - 1;
@@ -4206,12 +4273,16 @@ static void pad_key(struct eng *e, int k, bool dn)
 					return;
 				}
 			}
-			hcue_jump(e, pair[f][k], 0); /* fired already (stopped, or at its point): again */
+			/* fired already (stopped, or at its point): the pair's cue, placed from the
+			 * first key's grid point, as one jump there would have left it */
+			hcue_jump(e, pair[f][k], e->M - e->pad.m);
 			return;
 		}
 		e->pad.first = (int8_t)(k + 1);
 		e->pad.at = e->blk;
 		int64_t anchor = e->M, at = e->playing ? snap(e, e->M, &anchor) : e->M;
+
+		e->pad.m = at <= e->M ? anchor : at;
 
 		if (at <= e->M || e->npend == ENG_PEND) { /* stopped, snap off, the late window */
 			hcue_jump(e, k + 1, e->M - anchor);
@@ -4243,14 +4314,8 @@ static void pad_key(struct eng *e, int k, bool dn)
 		} else {
 			roll_pad_end(e);
 		}
-	} else if (e->cfg.pads == ENG_PAD_THROW && dn) {
-		if (!(x->tgt == ENG_TGT_SEND && x->on) && !latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1)) {
-			nack(e);
-			return;
-		}
-		e->pad.thr |= (uint8_t)(1u << k);
-	} else if (e->cfg.pads == ENG_PAD_THROW) {
-		e->pad.thr &= (uint8_t)~(1u << k);
+	} else if (e->cfg.pads == ENG_PAD_PUNCH) {
+		punch_key(e, k, dn);
 	}
 }
 
@@ -6214,7 +6279,7 @@ static void mac_step(struct eng *e, int n)
 		}
 		s->mout = out;
 	}
-	s->send = e->pad.thr >> n & 1u ? 1.0f : 0.0f; /* an fx throw: all of it into the spring */
+	s->send = 0.0f;
 	s->dj = 0.0f;
 	s->pan = src >= 0 ? (float)e->tl[src].song.stem[stem].pan * (1.0f / 31.0f) : 0.0f;
 	s->blend = s->mblend ? s->blend : s->rblend;
@@ -6239,8 +6304,6 @@ static void mac_step(struct eng *e, int n)
 			}
 		} else if (m->kind == MT_SLOT && m->param == SP_BLEND) {
 			s->blend = s->mblend ? v : s->blend;
-		} else if (m->kind == MT_SLOT && m->param == SP_SEND && e->pad.thr >> n & 1u) {
-			continue; /* thrown: the send is full */
 		} else if (m->kind == MT_SLOT && m->param == SP_SEND) {
 			const struct eng_inst *x = &e->fx[ENG_FX_SPRING];
 
@@ -8642,6 +8705,7 @@ static void jam_capture(const struct eng *e, uint8_t *b)
 		wr16(q + 20, e->fpos[n]);
 		wr16(q + 22, s->fref);
 		wr16(q + 24, s->ftouch);
+		q[26] = e->pad.dep[n]; /* the punch depth: 0 = never set (older jams) */
 		memcpy(b + 80 + 48 * n, s->ch, 48);
 	}
 	wr32(b + 72, e->bpm);
@@ -8944,6 +9008,7 @@ static void jam_recall(struct eng *e)
 		e->fpos[n] = rd16(q + 20);
 		s->fref = rd16(q + 22);
 		s->ftouch = rd16(q + 24);
+		e->pad.dep[n] = q[26];
 		s->wait = p[13] & JF_WAIT;
 	}
 	if (b[76] < ENG_SLOTS && e->slot[b[76]].va >= 0) {

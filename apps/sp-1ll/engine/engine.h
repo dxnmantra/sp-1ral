@@ -113,11 +113,12 @@ enum { ENG_SRC_SONG, ENG_SRC_TRACK, ENG_SRC_TOUCH };
 /* Function + Track pad modes (set byte 164), exactly one: chords; hot cues (the lead song jumps
  * to cue n on the next beat; pairs 1+2 / 3+4 / 2+3 = cues 5 / 6 / 7); loop-roll pads (a
  * momentary 1/4, 1/8, 1/16, 1/32 roll while held, slip: the song goes on where it would have
- * been); fx throws (slot n into the spring send while held, the tail rings out). The home rocker
+ * been); punch pads (slot n's flavor macro at its stored depth while held, or out to the bottom
+ * when it is up; value 4 was the fx throws of 0.20.0). The home rocker
  * tap (byte 165): phase nudge, or cue next / previous item. The armed rocker tap (byte 166):
  * strum, voicing walk (inversion up / down), octave up / down.
  */
-enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_THROW, ENG_PAD_PITCH };
+enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_PUNCH, ENG_PAD_PITCH };
 enum { ENG_RT_NUDGE, ENG_RT_CUE };
 enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
 enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP };
@@ -880,8 +881,10 @@ struct eng {
 		bool fired;      /* its loop started: slip from anchor m on release */
 		int64_t m;
 		int8_t first;    /* hot cues: the first key of a pair + 1, 0 = none */
-		uint32_t at;     /* its press block */
-		uint8_t thr;     /* fx throws held (bits) */
+		uint32_t at;     /* its press block (m: the grid point its jump counted from) */
+		uint8_t thr;     /* punch pads held (bits) */
+		uint8_t out;     /* punches that took a macro out, to its depth at the release (bits) */
+		uint8_t dep[ENG_SLOTS]; /* a slot's punch depth, of 255: 0 = never set (full) */
 	} pad;
 	union ch_buf chb;                  /* the chord buffer: shifter line + note windows, or strings */
 	struct eng_nwin nw[CH_WINS];

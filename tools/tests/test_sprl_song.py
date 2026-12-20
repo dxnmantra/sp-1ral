@@ -134,6 +134,7 @@ class Formats(unittest.TestCase):
         b = ss.set_record(settings={"pads": "fx throws", "rocker_tap": "cue",
                                     "rocker_armed_tap": "octave"})
         self.assertEqual(b[164:169], bytes([5, 2, 3, 0, 0]))
+        self.assertEqual(ss.set_record(settings={"pads": "punch pads"})[164], 5)
         b = ss.set_record(settings={"snap": "loose", "swing": "58%"})
         self.assertEqual((b[74], b[168]), (3, 3))
         with self.assertRaises(ss.SongError):

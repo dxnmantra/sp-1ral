@@ -110,6 +110,7 @@ test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker s
   eqBytes(sw, pySet({ settings: { snap: "loose", swing: "66%" } }), "loose snap, swing");
   assert.throws(() => SETM.setRecord({ settings: { swing: "70%" } }), /swing/);
   assert.throws(() => SETM.setRecord({ settings: { pads: "drums" } }), /pads/);
+  assert.equal(SETM.setRecord({ settings: { pads: "fx throws" } })[164], 5); assert.equal(SETM.setRecord({ settings: { pads: "punch pads" } })[164], 5); // the 0.20.0 name loads as punch pads
   for (const p of SETM.PAD_MODES) eqBytes(SETM.setRecord({ settings: { pads: p } }), pySet({ settings: { pads: p } }), p);
 });
 

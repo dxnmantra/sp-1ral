@@ -352,9 +352,22 @@ lo-fi song (its rate check) rather than play it wrong.
   at once, letting it go goes back to the one still held. At the release the songs go on where
   they would have been (slip). A master loop latched by the player: the pads nack (stop it
   first). Function up ends the roll too.
-- **fx throws**: Function + Track n held = slot n's send to the spring at full (the spring on
-  the send bus is latched at the press, admitted like any latch: refused = the double flash);
-  let go, the send drops and the tail rings out. A send macro on that slot waits while thrown.
+- **punch pads**: Function + Track n held = slot n's flavor macro punched in at its stored
+  depth; let go and it is back at the bottom. Press and release each land on the snap grid
+  (late window, snap off, stopped: at once); a pad let go before its press landed keeps the
+  length it was held, counted from that grid point. The macro moves in one step, no glide.
+  Several pads punch several slots. The **stored depth** is where the macro last rested above
+  the bottom when Function was let go (set it once with Function + fader, bring the fader
+  back down under Function: the depth stays), or the value a punch found it at; never set, it
+  is the macro's full travel. A macro that is **up** (it latches) is punched the other way:
+  the pad takes it out to the bottom while held and the release puts it back where it was (to
+  1/255), so a pad always plays the opposite of what the fader left. No fader is read while
+  the pad is held; afterwards the fader takes the macro again at its next move, as after any
+  layer change. The macro's effects are admitted exactly as under the fader: with no CPU room
+  the refused target stays out (the double flash) until the macro is back at the bottom, and
+  nothing else changes. Function up ends every punch. These replace the fx throws of 0.20.0
+  (a fixed full send to the spring): a set that chose them plays punch pads, and a send
+  macro at full depth is that throw.
 - **stem stabs** and **key pads**: not played yet (they play chords).
 
 The home rocker tap (byte 165): **phase nudge** (default) or **cue**: fwd = next set-list item,
@@ -540,10 +553,11 @@ end, and the CPU guard passes a releasing chord over and, with nothing left, she
 jam that pressed Function + vol past an end, or met the guard, replays differently). Version
 10: a fader moved under a Track, Play or vol key on the same layer is taken at the release
 (above); before, it held until moved again. A hot cue jumps on the snap grid (before: always
-on the next beat).
+on the next beat), and a hot-cue pair whose first key acted at once is placed from that key's
+grid point. Punch pads replace the fx throws (a jam that threw replays as punches).
 
 **Snap.** A snapped action (a loop, a chord or strum, a freeze, a beat repeat, a loop roll, a
-hot cue) waits for the next point of the grid (default 1/16), except within the late window
+hot cue, a punch and its release) waits for the next point of the grid (default 1/16), except within the late window
 (default 30 ms, at most half a step) after a point: then it acts at once and counts as that
 point. The set's snap setting is a dial to turn down with practice: **on** (the default, as
 described); **loose**: a press within the same window before a point also acts at the press

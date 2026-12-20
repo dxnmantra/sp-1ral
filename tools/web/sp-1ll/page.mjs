@@ -94,7 +94,7 @@ async function addFiles(files, roles) {
       const buf = await to48k(await new OfflineAudioContext(2, 1, RATE).decodeAudioData(await f.arrayBuffer()));
       const l = buf.getChannelData(0), r = buf.numberOfChannels > 1 ? buf.getChannelData(1) : l, same = l.every((v, k) => v === r[k]);
       st.stems.push({ name: f.name, buf, role: roles ? roles[i] : guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null, file: f,
-        mono: same, monoSrc: same, macro: "default", macRec: null, bake: 0, lofi: $("lofi").value === "mix" ? 0 : +$("lofi").value }); // monoSrc: equal channels, packed mono anyway
+        mono: same, monoSrc: same, macro: "default", macRec: null, bake: 0, pan: 0, lofi: $("lofi").value === "mix" ? 0 : +$("lofi").value }); // monoSrc: equal channels, packed mono anyway
     }
   } catch (e) {
     const msg = `can't decode ${roles ? list[st.stems.length].name : "that file"}: ${e.message || e}`.toLowerCase();
@@ -279,6 +279,7 @@ function packOptions() {
       notes: noteTracks(order, bpm, downbeat, tflags), notes_cents: noteCents(order),
       lofi: lofiOf(order), bits: +$("bits").value, hiss: Math.max(0, Math.min(255, Math.round(+$("hiss").value) || 0)),
       hot_cues: tflags & G.T_GRID ? hotCues($("hotcues").value, bpb) : undefined,
+      pan: mix ? undefined : order.map((s) => s.pan || 0),
       macros: P.map((x) => x.mac.packed), mono: monoMask(order), bake: P.map((x) => x.m) }, // bake: nodes, packImage renders them
   };
 }
@@ -437,7 +438,7 @@ function played(x) {
 const monoMask = (stems) => stems.reduce((a, s, i) => a | (s.mono ? 1 << i : 0), 0);
 /** Stems' lo-fi (0 off, 1 24k, 2 12k) as packSong / songCost take it: one number when every stem agrees, else per stem. */
 const lofiOf = (stems) => (stems.every((s) => s.lofi === stems[0]?.lofi) ? stems[0]?.lofi || 0 : stems.map((s) => s.lofi));
-const costOpts = () => ({ resample: resampled(), lofi: lofiOf(slots().map((x) => x.s)), mono: monoMask(slots().map((x) => x.s)) });
+const costOpts = () => ({ resample: resampled(), lofi: lofiOf(slots().map((x) => x.s)), mono: monoMask(slots().map((x) => x.s)), pan: slots().map((x) => x.s.pan || 0) });
 function lofiRow() { // the upload's lo-fi row sets every stem; stems set apart show it as mixed
   const sl = slots(), l = lofiOf(sl.map((x) => x.s));
   if (sl.length) $("lofi").value = Array.isArray(l) ? "mix" : l;

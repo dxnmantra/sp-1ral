@@ -284,7 +284,7 @@ function drawMacEdit(x) {
     r1.append(menu(`macro target ${n} node`, where(t), [
       ...c.nodes.map((nd, k) => ({ text: `slot ${k + 1}`, note: nd.type === "empty" ? "empty" : label(nd.type), disabled: nd.type === "empty",
         on: t.kind === 0 && t.node === k, act: () => { ts[j] = ME.retarget(t, 0, k, c); put(); } })),
-      { text: "the stem", note: "blend, send, dj filter", on: t.kind === 1, act: () => { ts[j] = ME.retarget(t, 1, 0, c); put(); } },
+      { text: "the stem", note: "blend, send, dj filter, pan", on: t.kind === 1, act: () => { ts[j] = ME.retarget(t, 1, 0, c); put(); } },
       { text: "beat repeat", note: "", on: t.kind === 2, act: () => { ts[j] = ME.retarget(t, 2, 0, c); put(); } }]));
     const ps = ME.paramsOf(t, c);
     if (t.kind !== 2) r1.append(menu(`macro target ${n} param`, ps.find(([p]) => p === t.param)?.[1] || `param ${t.param + 1}`,
@@ -470,7 +470,11 @@ function column(i) {
   const mo = key("mono", x.s.mono, (v) => { x.s.mono = v; draw(); ctx.edited(); }, x.s.monoSrc ? "held" : "", x.s.monoSrc);
   mo.setAttribute("aria-label", `${x.name} mono${x.s.monoSrc ? ": its channels are equal" : ""}`);
   if (x.s.monoSrc) mo.title = "its channels are equal: stored mono anyway";
-  sw.append(lo, mo);
+  // pan: -1 .. 1 in the header's 31 steps a side (song.mjs panBytes); a knob of 0..255, 128 = center
+  const pn = knob("pan", Math.round(128 + (x.s.pan || 0) * 127), (k) => { x.s.pan = Math.round(Math.max(-1, (k - 128) / 127) * 31) / 31; ctx.edited(); },
+    (k) => { const p = Math.round(Math.max(-1, (k - 128) / 127) * 31); return p ? `${p < 0 ? "l" : "r"} ${Math.abs(p)}` : "c"; });
+  pn.setAttribute("aria-label", `${x.name} pan`);
+  sw.append(lo, mo, pn);
   el("span", "mono bake", sw).id = `bake-${i}`;
   const m = el("button", "macbtn macro", h); m.type = "button"; m.style.display = "grid"; m.dataset.i = i;
   m.setAttribute("aria-label", `${x.name} macro: show it`);

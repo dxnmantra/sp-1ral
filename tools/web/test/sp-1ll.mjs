@@ -573,15 +573,14 @@ test("h: the studio's stem choices: macro preset in the header, bake up to a nod
   assert.deepEqual(o.baked, [1]); assert.notDeepEqual(o.pcm[0], x);
   assert.deepEqual([...o.chains[0]], [...b1.chain]); assert.deepEqual([...o.macros[0]], [...b1.mac]);
 });
-// per-stem lo-fi: the firmware side's format (lofi a number or an array of 4); skips until songCost takes an array
+// per-stem lo-fi: lofi a number or an array of 4 (header version 2, byte 198)
 test("h: per-stem lo-fi: the cost of a mixed song sits between all off and all on; packSong takes the array", () => {
   const two = [null, null], at = (lofi) => C.songCost(two, undefined, { lofi }).model;
-  if (!Number.isFinite(at([1, 0]))) return console.log("     skip: per-stem lo-fi not in songCost yet");
   assert.ok(at(0) > at([1, 0]) && at([1, 0]) > at(1), `${at(0)} ${at([1, 0])} ${at(1)}`);
   assert.equal(at([1, 1]), at(1));
   assert.equal(C.admit(two, undefined, { lofi: [1, 0] }).model, at([1, 0]));
   const x = new Int16Array(2 * 4000).map((_, k) => (k * 37 % 2001) - 1000);
-  assert.ok(G.parseSongHeader(G.packSong([x, x], { lofi: [1, 0] })));
+  assert.deepEqual(G.parseSongHeader(G.packSong([x, x], { lofi: [1, 0] })).lofis.slice(0, 2), [1, 0]);
 });
 test("h: mono stems: byte 197 bit n, L = R = the mid; equal channels are mono anyway; the cost saves half a decode", () => {
   const st = new Int16Array(2 * 1010).map((_, k) => (k * 37 % 2001) - 1000), eq = G.toMono(st);

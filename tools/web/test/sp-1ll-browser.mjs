@@ -33,7 +33,6 @@ import * as ME from "../sp-1ll/macedit.mjs";
 
 // per-stem lo-fi (songCost / admit / packSong take lofi as an array of 4) is the firmware side's format: until it is
 // in, songCost of an array is NaN and the mixed-lo-fi checks skip
-const PER_STEM_LOFI = Number.isFinite(C.songCost([null, null], undefined, { lofi: [1, 0] }).model);
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const has = (b) => { try { execFileSync("which", [b], { stdio: "ignore" }); return true; } catch { return false; } };
 const BIN = ["chromium", "google-chrome-stable", "google-chrome", "chromium-browser"].find(has);
@@ -472,14 +471,24 @@ try {
     assert.deepEqual([...hb.chains[0]], [...bk.chain]);
     assert.deepEqual([...hb.macros[0]], [...bk.mac]);
     assert.equal(hb.mono & 2, 2);
-    if (PER_STEM_LOFI) { // a stem set apart: the row shows mixed, the meter costs each stem at its own rate
+    { // a stem set apart: the row shows mixed, the meter costs each stem at its own rate
       await js(`[...document.querySelectorAll("[aria-label='drums lo-fi'] button")].find((b) => b.textContent === "24k").click()`);
       assert.equal(await js(`document.getElementById("lofi").value`), "mix");
       assert.equal(await model(), C.admit([bk.chain, zero], TUNE.defaults(), { lofi: [1, 0], mono: 3 }).model);
       assert.equal(await model(), C.songCost([bk.chain, zero], undefined, { lofi: [1, 0], mono: 3 }).model);
       await js(`[...document.querySelectorAll("#lofi + .hw-sel button")].find((b) => b.textContent === "off").click()`);
       assert.equal(await model(), want([bk.chain, zero]).model);
-    } else console.log("     skip: per-stem lo-fi (needs the array lofi in songCost / packSong)");
+    }
+    { // pan: a stem off center costs the pan's cycles; the knob reads its side in the header's steps
+      const pk = (key) => js(`document.querySelector("[aria-label='drums pan']").dispatchEvent(new KeyboardEvent("keydown", { key: "${key}" }))`);
+      await pk("ArrowRight");
+      assert.equal(await js(`document.querySelector("[aria-label='drums pan'] em").textContent`), "r 1");
+      assert.equal(await model(), C.admit([bk.chain, zero], TUNE.defaults(), { mono: 3, pan: [1 / 31, 0] }).model);
+      assert.ok(await model() > want([bk.chain, zero]).model, "pan costs");
+      await pk("ArrowLeft");
+      assert.equal(await js(`document.querySelector("[aria-label='drums pan'] em").textContent`), "c");
+      assert.equal(await model(), want([bk.chain, zero]).model);
+    }
     // a refusal: granular on both stems, the one instance goes to drums (slot 1 first); vocals' stays off, shown as refused
     await js(`document.querySelector("[aria-label='drums preset']").click()`);
     await js(`[...document.querySelectorAll("[aria-label='drums apply to'] button")].find((b) => b.textContent === "all stems").click()`); // the menu stays open

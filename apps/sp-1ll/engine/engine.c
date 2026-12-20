@@ -4672,7 +4672,7 @@ static void leds(struct eng *e)
 
 enum { NT_EMPTY, NT_FILTER, NT_COLOR, NT_GRAIN, NT_SPACE, NT_WAH, NT_WHAMMY };
 enum { MT_NODE, MT_SLOT, MT_BREP };      /* macro target kinds */
-enum { SP_BLEND, SP_SEND, SP_DJ };       /* slot params */
+enum { SP_BLEND, SP_SEND, SP_DJ, SP_PAN }; /* slot params */
 #define FADE     10                      /* dirty-path fade: blocks each way (20 ms) */
 
 #define FILT_DEF  {128, 0, 0, 128, 0, 133, 0, 0, 255} /* lp / hp, off, Q 0.707, LFO 1 bar */
@@ -4871,6 +4871,9 @@ int eng_fx_cycles(const struct eng *e)
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		c += e->slot[n].sc ? rc(e->cfg.cost[e->slot[n].sc], h) : 0;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		c += e->slot[n].pan != 0.0f ? rc(ENG_PAN_CY, h) : 0;
 	}
 	/* the chord sound and the lanes run at 48 kHz / per block at either rate */
 	return c + chord_cost(e) + lane_cost(e) + hist_cost(e) +
@@ -5558,7 +5561,7 @@ static void mac_load(struct eng *e, int n)
 
 		t1 = !t0 && !t1 ? 255 : t1;
 		if (kind == 3 || t1 <= t0 || cv > 5 || (kind == MT_NODE && par >= ENG_KNOBS) ||
-		    (kind == MT_SLOT && par > SP_DJ)) {
+		    (kind == MT_SLOT && par > SP_PAN)) {
 			continue; /* empty or not valid: no target */
 		}
 		s->mt[s->nmt++] = (struct eng_mt){.kind = kind, .node = b[0] & 3u, .param = par,
@@ -5852,6 +5855,7 @@ static void mac_step(struct eng *e, int n)
 	}
 	s->send = 0.0f;
 	s->dj = 0.0f;
+	s->pan = src >= 0 ? (float)e->tl[src].song.stem[stem].pan * (1.0f / 31.0f) : 0.0f;
 	s->blend = s->mblend ? s->blend : s->rblend;
 	for (int i = 0; i < s->nmt; i++) {
 		const struct eng_mt *m = &s->mt[i];
@@ -5887,7 +5891,12 @@ static void mac_step(struct eng *e, int n)
 		} else if (m->kind == MT_SLOT) {
 			float u = v * 255.0f - 128.0f; /* bipolar knob, 128 = off */
 
-			s->dj = u < 0.0f ? u / 128.0f : u / 127.0f;
+			u = u < 0.0f ? u / 128.0f : u / 127.0f;
+			if (m->param == SP_PAN) { /* an offset on the stem's pan: the whole width */
+				s->pan = clampf(s->pan + 2.0f * u, -1.0f, 1.0f);
+			} else {
+				s->dj = u;
+			}
 		} else if (out && id >= 0 && e->fx[id].tgt == n && !knob_set(e, id, m->param, v)) {
 			s->mno |= (uint8_t)(1u << i); /* a dearer filter mode over the budget */
 			nack(e);
@@ -6175,7 +6184,8 @@ static float lane_shape(const uint8_t *r, float ph)
  */
 static float lane_off(const struct eng_lane *L)
 {
-	float d = (float)(int8_t)L->rec[2] * 0.125f * (L->rec[3] == ENG_LB_DJ ? 2.0f : 1.0f);
+	float d = (float)(int8_t)L->rec[2] * 0.125f *
+		  (L->rec[3] == ENG_LB_DJ || L->rec[3] == ENG_LB_PAN ? 2.0f : 1.0f);
 
 	return L->rec[0] == ENG_LS_FOLLOW || L->rec[0] == ENG_LS_ENV ? d * L->v : d * (L->v - 0.5f);
 }
@@ -6185,8 +6195,8 @@ static bool lane_valid(const uint8_t *r)
 	int8_t d = (int8_t)r[2];
 
 	return r[0] >= ENG_LS_SHAPE && r[0] <= ENG_LS_ENV && d != 0 && d >= -8 && d <= 8 &&
-	       r[3] >= ENG_LB_VOL && r[3] <= ENG_LB_CHORD &&
-	       (r[4] < ENG_SLOTS || (r[4] == ENG_SLOTS && r[3] <= ENG_LB_BLEND) ||
+	       r[3] >= ENG_LB_VOL && r[3] <= ENG_LB_PAN &&
+	       (r[4] < ENG_SLOTS || (r[4] == ENG_SLOTS && (r[3] <= ENG_LB_BLEND || r[3] == ENG_LB_PAN)) ||
 		(r[4] == ENG_SLOTS && r[3] == ENG_LB_NODE && r[5] >= 1 && r[5] <= 6)) &&
 	       (r[5] < 4 || r[4] == ENG_SLOTS) && r[6] < (r[3] == ENG_LB_CHORD ? 2 : ENG_KNOBS);
 }
@@ -6527,6 +6537,8 @@ static void lanes_apply(struct eng *e)
 				lv[n] += off;
 			} else if (r[3] == ENG_LB_DJ) {
 				s->dj = clampf(s->dj + off, -1.0f, 1.0f);
+			} else if (r[3] == ENG_LB_PAN) {
+				s->pan = clampf(s->pan + off, -1.0f, 1.0f);
 			} else if (r[3] == ENG_LB_BLEND) {
 				s->blend = clampf(s->blend + off, 0.0f, 1.0f);
 			} else if (r[3] == ENG_LB_SEND) {
@@ -6745,7 +6757,8 @@ static void fx_control(struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		const struct eng_slot *s = &e->slot[n];
 
-		if (s->send > 0.0f || s->sendv > 0.0f || split_on(s)) {
+		if (s->send > 0.0f || s->sendv > 0.0f || split_on(s) || s->pan != 0.0f || s->pnl != 0.0f ||
+		    s->pnr != 0.0f) {
 			e->fxs |= (uint8_t)(1u << n);
 		}
 	}
@@ -6764,6 +6777,40 @@ static void fx_control(struct eng *e)
  * holds outside the chain in the fixed order, its send tap, the slot into the mix; the send
  * bus; the master chain.
  */
+/* sin(t x pi / 2), 0 <= t <= 1, within 2e-4 (Taylor to t^7, libm-free) */
+static float sin_q(float t)
+{
+	float t2 = t * t;
+
+	return t * (1.5707963f + t2 * (-0.6459641f + t2 * (0.0796926f - t2 * 0.0046818f)));
+}
+
+/* Pan, constant power (-3 dB at the center, normalized to 1 there): a mono stem pans as a point
+ * (+3 dB at either end), a stereo one as a balance (the far side down, the near one at 1). The
+ * gains ramp over the block from the last block's.
+ */
+static void pan_run(const struct eng *e, struct eng_slot *s, float *l, float *r, int nb)
+{
+	float x = (s->pan + 1.0f) * 0.5f, gl = 1.4142136f * sin_q(1.0f - x), gr = 1.4142136f * sin_q(x);
+
+	if (!(s->va >= 0 && e->voice[s->va].mono)) {
+		gl = gl < 1.0f ? gl : 1.0f;
+		gr = gr < 1.0f ? gr : 1.0f;
+	}
+	gl -= 1.0f;
+	gr -= 1.0f;
+	float al = s->pnl, ar = s->pnr, dl = (gl - al) * INV_NB(e), dr = (gr - ar) * INV_NB(e);
+
+	for (int i = 0; i < nb; i++) {
+		al += dl;
+		ar += dr;
+		l[i] += al * l[i];
+		r[i] += ar * r[i];
+	}
+	s->pnl = s->pan != 0.0f ? gl : 0.0f; /* center: exactly 0, so the stage turns off */
+	s->pnr = s->pan != 0.0f ? gr : 0.0f;
+}
+
 static void fx_post(struct eng *e, float *L, float *R)
 {
 	static const uint8_t fixed[] = {ENG_FX_DUCK, ENG_FX_FM, ENG_FX_WAH, ENG_FX_COLOR,
@@ -6831,6 +6878,9 @@ static void fx_post(struct eng *e, float *L, float *R)
 				r[i] = e->cy[1][i] + g * (r[i] - e->cy[1][i]);
 			}
 			s->fg0 = s->fg1 = 1.0f;
+		}
+		if (s->pan != 0.0f || s->pnl != 0.0f || s->pnr != 0.0f) {
+			pan_run(e, s, l, r, nb);
 		}
 		if (s->send > 0.0f || s->sendv > 0.0f) { /* post-fader send, ramped per block */
 			float g = s->sendv, dg = (s->send - s->sendv) * INV_NB(e);

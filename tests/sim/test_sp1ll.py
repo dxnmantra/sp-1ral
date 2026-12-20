@@ -164,6 +164,24 @@ class Sp1llTest(unittest.TestCase):
         self.assertEqual([f for f in range(f0, f0 + 48000) if list(a[2 * f:2 * f + 2]) !=
                           mix(dec, f - s0)], [])
 
+    def test_pan(self):
+        """Stem 1 stored hard left (header 505): a stereo stem pans as a balance, so its left
+        stays sample-exact and its right is silent."""
+        song = sprl_song.pack(stems(3), title="pan", bpm=120, pan=[-1, 0, 0, 0])
+        dec = decoded(song)
+        script = [{"at": 0, "fader": 1, "v": 1.0}, key(1000, "play", True), key(1100, "play", False)]
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, song)
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + self.stop_and_exit(3500))
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        k = next(i for i, x in enumerate(a) if x) // 2
+        s0, f0 = k - k % BLOCK, k - k % BLOCK + 4 * BLOCK  # past the pan ramp
+        self.assertEqual([f for f in range(f0, f0 + 48000) if a[2 * f] != mix(dec, f - s0, (1, 0, 0, 0))[0]], [])
+        self.assertEqual(rms(a[1:] + (0,), f0, f0 + 48000), 0.0)
+
     def test_stream_down(self):
         """The audio stream down while playing (--sp1ll-stall, as after an underrun or a lost
         frame clock): the engine runs on. Function + Play stops it during the stall (silence

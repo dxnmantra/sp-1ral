@@ -115,6 +115,15 @@ class Formats(unittest.TestCase):
         with self.assertRaises(ss.SongError):
             song(lofi=[0, 3])
 
+    def test_pan(self):
+        s = song(pan=[-1, 0.5])
+        self.assertEqual([round(p * 31) for p in ss.check(s)["pan"]], [-31, 16, 0, 0])
+        self.assertEqual(ss.check(song())["pan"], [0.0] * 4)
+        self.assertEqual(ss.pan_bytes([0, 0, 0, -1]), bytes([0, 0, 33 << 2]))
+        self.assertEqual(ss.lane_record(bind="pan", depth=8)[3], 8)
+        with self.assertRaises(ss.SongError):
+            song(pan=[1.5])
+
     def test_c_header_agrees(self):
         need_cc(self)
         s = ss.song_header(1234, [dict(start=1, len=10, role=0), dict(start=11, len=29, role=3)],

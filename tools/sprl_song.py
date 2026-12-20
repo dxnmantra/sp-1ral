@@ -36,6 +36,21 @@ SONG_MAGIC, SONG_VERSION, CODEC_IMA4, RATE, FRAMES = b"SP1LSNG1", 1, 0, 48000, 5
 SONG_VERSION_STEMS = 2  # stems at different lo-fi rates (byte 198); older readers refuse it
 
 
+def pan_bytes(pan) -> bytes:
+    """4 pans -1..1 (None = center) -> bytes 505-507: 6 bits a stem, signed -31..31."""
+    u = 0
+    for i, p in enumerate((list(pan or []) + [0] * 4)[:4]):
+        if not -1 <= (p or 0) <= 1:
+            raise SongError("pan: -1 .. 1")
+        u |= (math.floor((p or 0) * 31 + 0.5) & 63) << 6 * i
+    return u.to_bytes(3, "little")
+
+
+def pan_list(h) -> list:
+    u = int.from_bytes(h[505:508], "little")
+    return [(-31 if v == 32 else v - 64 if v > 32 else v) / 31 for v in (u >> 6 * i & 63 for i in range(4))]
+
+
 def lofi_list(lofi, n=4) -> list:
     """lofi as a number (every stem) or a list of 4: 0-2 = stored at 48 / 24 / 12 kHz."""
     v = list(lofi) if isinstance(lofi, (list, tuple)) else [lofi or 0] * 4
@@ -104,12 +119,14 @@ def key_name(k: int) -> str:
 # --- song header ---------------------------------------------------------------------------
 def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_conf=0,
                 tflags=0, cue=(0, 0, 0, 0), title="", artist="", roll=ROLL_DEFAULT,
-                chord=None, chain=None, macro=None, orig_bpm=0, notes=(0, 0, 0), lofi=0) -> bytes:
+                chord=None, chain=None, macro=None, orig_bpm=0, notes=(0, 0, 0), lofi=0,
+                pan=None) -> bytes:
     """512-byte header. bpm/orig_bpm in BPM (float, stored Q16.16); stems = up to 4 dicts
     (start, len, role, trim, name), blocks from the song start; notes = the note track
     (start, len, bits); lofi: a number (every stem) or 4 (per stem): 0-2 = 48 / 24 / 12 kHz.
     Stems at one rate: version 1, rate = theirs; else version 2, rate = the fastest stem's,
-    byte 198 the stems' (2 bits each)."""
+    byte 198 the stems' (2 bits each). pan: 4 values -1 (left) .. 1 (right), 0 = center (bytes
+    505-507: 6 bits a stem, -31..31)."""
     h = bytearray(BLOCK)
     sh = lofi_list(lofi, len(stems[:4]))
     used = [x for i, x in enumerate(sh) if i < len(stems) and stems[i]["len"]] or [0]
@@ -133,6 +150,7 @@ def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_co
         h[392 + 25 * i:417 + 25 * i] = bytes(rec).ljust(25, b"\0")[:25]
     struct.pack_into("<IHB", h, 492, *notes)
     struct.pack_into("<I", h, 500, round(orig_bpm * 65536))
+    h[505:508] = pan_bytes(pan)
     struct.pack_into("<I", h, 508, zlib.crc32(h[:508]))
     return bytes(h)
 
@@ -278,7 +296,7 @@ def parse_song_header(h: bytes, blocks: int = None) -> dict:
                 macro=[h[392 + 25 * i:417 + 25 * i] for i in range(4)],
                 notes=(notes_start, notes_len, notes_bits),
                 orig_bpm=struct.unpack_from("<I", h, 500)[0] / 65536, uid=uid_of(h),
-                lofi=(RATE // rate).bit_length() - 1,
+                lofi=(RATE // rate).bit_length() - 1, pan=pan_list(h),
                 lofis=[h[198] >> 2 * i & 3 for i in range(4)] if ver == SONG_VERSION_STEMS
                 else [(RATE // rate).bit_length() - 1] * 4)
 
@@ -286,7 +304,7 @@ def parse_song_header(h: bytes, blocks: int = None) -> dict:
 # --- set record (CONTRACTS §12.4; sp-1ll engine.h) ------------------------------------------
 LANE_SRC = {"off": 0, "shape": 1, "follow": 2, "random": 3, "env": 4}
 LANE_BIND = {"none": 0, "vol": 1, "dj": 2, "send": 3, "blend": 4, "macro": 5, "node": 6,
-             "chord": 7}
+             "chord": 7, "pan": 8}
 SET_MAGIC, SCENE_MAGIC = b"SP1LSET1", b"SP1LSCN1"
 SET_ITEMS, SET_SCENES, SCENES, SET_ITEM_MAX = 1, 9, 16, 256
 ITEM_KINDS = {"none": 0, "song": 1, "scene": 2, "jam": 3}
@@ -694,14 +712,14 @@ def _round_half_up(v):  # JS Math.round
 
 def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0, key_hand=False,
          roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None,
-         chord=None, notes=None, notes_cents=0, orig_bpm=0.0, lofi=0) -> bytes:
+         chord=None, notes=None, notes_cents=0, orig_bpm=0.0, lofi=0, pan=None) -> bytes:
     """stems: interleaved stereo int16 arrays (1-4). bpm 0 = no grid. cue: the bar a cue
     starts the song at (0 = bar 1). roll: the roll order byte. chains: per stem a chain dict
     (chain_record), a 48-byte record or None (the default chain). chord: chord_field().
     notes: per stem the note-track bytes (note_entry per segment: 1/16 beat, or 50 ms without
     a grid) or None. orig_bpm: the stems were stretched from this BPM to bpm (the project
     tempo). lofi: a number (every stem) or 4 (per stem), 0-2: stored at 48 / 24 / 12 kHz (each
-    2^lofi frames averaged into one). Returns the song image: header block + stems (each padded
+    2^lofi frames averaged into one). pan: per stem -1..1 (0 center). Returns the song image: header block + stems (each padded
     to the longest at its rate) + the note track."""
     if not 1 <= len(stems) <= 4:
         raise SongError("want 1 to 4 stems")
@@ -727,7 +745,7 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
     hdr = song_header(frames, ext, bpm=bpm, downbeat=downbeat, beats_per_bar=beats_per_bar,
                       key=key, key_conf=255 if key_hand else 0, tflags=tflags, title=title,
                       artist=artist, cue=(cue, 0, 0, 0), roll=roll, chord=chord, notes=notes_hdr,
-                      orig_bpm=orig_bpm if bpm else 0, lofi=lofi,
+                      orig_bpm=orig_bpm if bpm else 0, lofi=lofi, pan=pan,
                       chain=[chain_record(c) if isinstance(c, dict) else bytes(c or bytes(48))
                              for c in (chains or [])])
     return hdr + bytes(data) + nt

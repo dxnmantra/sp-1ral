@@ -87,8 +87,27 @@ o = json.loads(sys.argv[1]); st = []
 for f in sys.argv[3:]:
     a = array.array("h"); a.frombytes(open(f, "rb").read()); st.append(a)
 img = s.pack(st, title=o["title"], artist=o["artist"], bpm=o["bpm"], downbeat=o["downbeat"], beats_per_bar=o["bpb"],
-             key=o["key"], key_hand=o["key_hand"], roles=o.get("roles"), names=o.get("names"), trims=o.get("trims"), lofi=o.get("lofi", 0))
+             key=o["key"], key_hand=o["key_hand"], roles=o.get("roles"), names=o.get("names"), trims=o.get("trims"), lofi=o.get("lofi", 0), pan=o.get("pan"))
 open(sys.argv[2], "wb").write(img)`;
+
+test("n: pan per stem (bytes 505-507), == sprl_song.pack; macro target and lane bind; its cost", () => {
+  const pcm = [stem(600, 1), stem(600, 2), stem(600, 3), stem(600, 4)];
+  const o = { title: "pan", artist: "", bpm: 0, downbeat: 0, bpb: 4, key: 0, key_hand: false, pan: [-1, -0.5, 0, 1] };
+  const js = G.packSong(pcm, { title: "pan", names: G.ROLES, pan: o.pan }), out = path.join(TMP, "pan.sp1l");
+  py(PYPACK, JSON.stringify(o), out, ...pcm.map(raw));
+  eqBytes(js, fs.readFileSync(out), "image bytes (pan)");
+  const u = js[505] | js[506] << 8 | js[507] << 16;
+  assert.deepEqual([0, 1, 2, 3].map((i) => u >> 6 * i & 63), [33, 49, 0, 31]); // -31, -15 (6 bits), 0, 31: -0.5 x 31 rounds half up
+  assert.deepEqual(G.parseSongHeader(js).pan.map((p) => Math.round(p * 31)), [-31, -15, 0, 31]);
+  assert.deepEqual(G.parseSongHeader(G.packSong(pcm)).pan, [0, 0, 0, 0]);
+  assert.throws(() => G.packSong(pcm, { pan: [2] }), /pan/);
+  const m = C.macroList(C.macroRecord([{ kind: 1, param: 3, curve: 0, zone: 0, from: 128, to: 255 }]));
+  assert.deepEqual(m.map((t) => [t.kind, t.param]), [[1, 3]]);
+  assert.equal(SETM.LANE_BIND.indexOf("pan"), 8);
+  const n4 = [null, null, null, null], a = C.songCost(n4), b = C.songCost(n4, undefined, { pan: o.pan });
+  assert.equal(b.model - a.model, 3 * C.CY_PAN);
+  assert.equal(C.admit(n4, undefined, { pan: o.pan }).model, b.model);
+});
 
 test("n: lo-fi per stem: packSong / parseSongHeader (a number or 4), == sprl_song.pack, cost per stem", () => {
   const pcm = [stem(1200, 1), stem(1100, 2), stem(1300, 3), stem(900, 4)];

@@ -128,6 +128,9 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 			return -1;
 		}
 		s->stem[i].sh = sh;
+		int p = (int)((h[505] | h[506] << 8 | h[507] << 16) >> 6 * i & 63u);
+
+		s->stem[i].pan = (int8_t)(p >= 32 ? (p == 32 ? -31 : p - 64) : p);
 		s->stem[i].role = st[8];
 		memcpy(s->stem[i].chain, h + 200 + 48 * i, 48);
 		memcpy(s->stem[i].macro, h + 392 + 25 * i, 25);

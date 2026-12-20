@@ -90,15 +90,18 @@ export const rc = (c, h) => (c + h) >> h;
 /** A voice's cost at rate shift h (engine.c voice_cost): halved but for its decode share cy_vdec. */
 export const voiceAt = (c, cy, h) => { const d = Math.min(cy.cy_vdec, c); return h ? rc(c - d, h) + d : c; };
 
+/** A slot panned off center (engine.h ENG_PAN_CY), cycles a frame at 48 kHz. */
+export const CY_PAN = 4;
+const panCost = (pan, n, h) => (pan || []).slice(0, n).filter((p) => Math.floor((p || 0) * 31 + 0.5)).length * rc(CY_PAN, h);
 /** What mono stems save (engine.c voice_cost): half a decode each, cy_vdec >> lofi; mono = header byte 197. */
 export const monoSave = (mono, n, cy, lofi) => [0, 1, 2, 3].filter((i) => i < n && mono >> i & 1).reduce((a, i) => a + (cy.cy_vdec >> shOf(lofi, i)), 0);
 /** A song at its start on the device (engine.c eng_fx_cycles): { model, budget, room, hs } cycles a frame, the
  *  overhead, its stems' voices (resampling when the device plays it off its tempo) and reads (lo-fi:
  *  2^lofi fewer) and the chain nodes on at the start; a lo-fi song runs at 24 kHz (hs 1): each voice and node
  *  halved (a voice but for its decode), + the upsampler. */
-export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0 } = {}) {
+export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0, pan = [] } = {}) {
   const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, h = rateShift(lofi, cy, n);
-  let model = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, h) + readCost(n, cy, lofi) + (h ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
+  let model = panCost(pan, n, h) + cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, h) + readCost(n, cy, lofi) + (h ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
   for (const r of recs) if (r && !isDefault(r)) model += fromRecord(r).nodes.filter((x) => x.on).reduce((a, x) => a + rc(nodeCost(x, cy), h), 0);
   const budget = Math.floor(1333 * cy.budget_pct / 100);
   return { model, budget, room: budget - model, hs: h };
@@ -109,9 +112,9 @@ export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0, m
  *  { base, model, wanted, budget, room, per (cycles a slot), nodes[slot][k] ({ state: "" empty | "off" |
  *  "on" | "refused", cost, why }), split[slot] (same, state "" = no split) }. model = songCost's when nothing
  *  is refused, no record splits and no slot holds an instance twice. */
-export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0, names = [] } = {}) {
+export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0, pan = [], names = [] } = {}) {
   const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, hs = rateShift(lofi, cy, n);
-  const base = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, hs) + readCost(n, cy, lofi) + (hs ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
+  const base = panCost(pan, n, hs) + cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, hs) + readCost(n, cy, lofi) + (hs ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
   const budget = Math.floor(1333 * cy.budget_pct / 100), held = {}, POOL = { color: 2, whammy: 2 };
   let model = base, wanted = base;
   const per = recs.map(() => 0), nodes = recs.map(() => []), split = recs.map(() => ({ state: "", cost: 0, why: "" }));
@@ -151,7 +154,7 @@ export const MAC_DEF = [
   [0x00, 0x40, 2, 0, 179, 0, 230, 0x16, 0, 77, 255, 170, 85, 0x44, 2, 77, 255, 0, 153, 0x05, 0, 153, 255, 0, 102],
   [0x00, 0x40, 2, 0, 179, 0, 217, 0xC0, 0, 0, 0, 0, 0, 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201],
 ];
-const SLOT_PARAMS = ["blend", "spring send", "dj filter"];
+const SLOT_PARAMS = ["blend", "spring send", "dj filter", "pan"]; // pan: an offset, 128 none, 0 / 255 = -2 / +2
 export const CURVES = ["lin", "exp", "sq", "sqrt", "step4", "step8"]; // exp plays as lin (engine.c mcurve)
 /** v2 zones (engine.c mac_load Z8): [start, end] in 1/8 of the fader travel, by index 0-15. */
 export const ZONES = [[0, 8], [0, 4], [4, 8], [0, 2], [2, 4], [4, 6], [6, 8], [0, 6], [2, 8], [2, 6], [0, 1], [1, 8], [4, 7], [6, 7], [7, 8], [3, 8]];
@@ -167,7 +170,7 @@ export function macroList(rec) {
     const curve = v2 ? b[1] & 15 : b[1] & 7, t0 = v2 ? z8(ZONES[b[1] >> 4][0]) : b[2];
     let t1 = v2 ? z8(ZONES[b[1] >> 4][1]) : b[3];
     t1 = !t0 && !t1 ? 255 : t1;
-    if (kind === 3 || t1 <= t0 || curve > 5 || (kind === 0 && param >= 9) || (kind === 1 && param > 2)) continue;
+    if (kind === 3 || t1 <= t0 || curve > 5 || (kind === 0 && param >= 9) || (kind === 1 && param > 3)) continue;
     out.push({ kind, node: b[0] & 3, param, curve, t0, t1, from: v2 ? b[2] : b[4], to: v2 ? b[3] : b[5] });
   }
   return out;

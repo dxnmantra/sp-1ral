@@ -6,7 +6,7 @@ import { BLOCK, ROLES, crc32, keyByte } from "./song.mjs";
 
 export const SET_ITEMS = 1, SET_SCENES = 9, SCENES = 16, ITEM_MAX = 256, SHAPES = 8;
 export const LANE_SRC = ["off", "shape", "follow", "random", "env"];
-export const LANE_BIND = ["none", "vol", "dj", "send", "blend", "macro", "node", "chord"];
+export const LANE_BIND = ["none", "vol", "dj", "send", "blend", "macro", "node", "chord", "pan"];
 export const ITEM_KINDS = ["none", "song", "scene", "jam"];
 export const GRIDS = ["1/4", "1/8", "1/16", "1/32", "1/4t", "1/8t", "1/16t", "1/32t"];
 export const SCENE_TRANSITIONS = ["roll", "all on the bar", "cut"]; // a scene's take all (byte 91)

@@ -324,6 +324,20 @@ measured 765 playing: `cy_voice` is 95 since 0.16.2 (`cy_resample` 225, `cy_xfad
 their offsets). Firmware before 0.14.0 refuses a
 lo-fi song (its rate check) rather than play it wrong.
 
+**Pan (0.19.0).** Each stem has a pan, set in the studio and stored with the song (default
+center; header bytes 505-507). A mono stem pans as a point (constant power: -3 dB per side at the
+center, normalized to 1 there, so a hard pan is +3 dB on its side and off on the other); a stereo
+stem pans as a balance (the far side comes down to off, the near side stays at 1, so a hard pan
+keeps one channel of the stem). Pan is also a target: a flavor macro's slot param `pan` (an
+offset on the stored pan, the whole width over its from / to) and a modulation lane's `pan`
+binding (one slot or all four). So the live pan gesture is **Function + fader n** on a stem whose
+macro has a pan target, with the macro's fader safety (held until the fader moves, then the
+grid-timed glide; pickup hint). There is no dedicated pan gesture: every layer whose faders read
+(home volume, Function macros and chord color / bend, draw points, mix-in crossfade) is taken,
+and faders do not read under Track, Play or vol (the rail). A panned slot renders apart (a gain
+pair per frame, ramped per block): 4 cycles a frame in the model (`ENG_PAN_CY`, an estimate),
+counted while the slot is off center; RAM 12 bytes a slot.
+
 **Lo-fi per stem (0.19.0).** Each stem can have its own rate (48, 24 or 12 kHz) and bit depth
 (16, 12 or 8, baked in by the studio): a crunchy 12 kHz drum stem next to clean 48 kHz vocals.
 The mix rate rule: the mix runs at 24 kHz only when every stem of the playing song(s) is lo-fi

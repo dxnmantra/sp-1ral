@@ -990,7 +990,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 392 | u8 macro[4][25] |
 | 492 | u32 notes start, u16 notes len, u8 notes bits, u8 0 |
 | 500 | u32 orig_bpm, Q16.16 (pre-stretched songs) |
-| 504 | u8 tape bed (0 none, 1-255: brown noise under the "other" stem at its gain, 255 ~ -45 dBFS rms), 3 × 0 |
+| 504 | u8 tape bed (0 none, 1-255: brown noise under the "other" stem at its gain, 255 ~ -45 dBFS rms); u24 stem pans (sp-1ll 0.19.0; 0 = all centered, older firmware plays them centered): 6 bits per stem, stem n in bits 6n..6n+5, two's complement -31 (left) .. 31 (right), -32 reads as -31; a mono stem (byte 197) pans as a point (constant power, +3 dB at either end), a stereo one as a balance (the far side down to off, the near side at 1) |
 | 508 | u32 crc32 of bytes [0, 508) |
 
 A reader accepts a header when magic, version (1 or 2; version 2 with no stem rate of 3), codec, rate (one of the three) and crc pass and every stem with
@@ -1049,7 +1049,8 @@ preset id, display only: 0 none, 1 wash, 2 dub, 3 close, 4 lift, 5 full rip).
 
 v1 (bit2 0): 4 targets of 6 B: byte 0 kind (bits 6-7: 0 node param, 1 slot param, 2 beat
 repeat length, 3 empty) + node 1-4 (bits 0-1) + param (bits 2-5: p1-p8, vol; slot params 0
-blend, 1 send, 2 filter DJ value); byte 1 curve (0 lin, 1 exp, 2 sq, 3 sqrt, 4 step4, 5 step8;
+blend, 1 send, 2 filter DJ value, 3 pan (sp-1ll 0.19.0: an offset on the stem's pan, 128 = none,
+0 / 255 = -2 / +2 the whole width, clamped; older firmware drops the target)); byte 1 curve (0 lin, 1 exp, 2 sq, 3 sqrt, 4 step4, 5 step8;
 exp plays as lin); byte 2 / 3 the zone t0 / t1 over the fader travel (t0 = t1 = 0: all of it);
 byte 4 / 5 from / to, over the param's u8 range.
 
@@ -1107,7 +1108,9 @@ Block 0:
 
 Lane record (16 B): u8 source (0 off, 1 shape, 2 follow, 3 random, 4 envelope); u8 rate (0-7 =
 4 bars .. 1/32, bit 3 triplet); i8 depth (-8..8, eighths); u8 binding (0 none, 1 volume, 2 DJ
-filter, 3 send, 4 blend, 5 macro, 6 node param, 7 chord); u8 slot (0-3, 4 = all slots; a node
+filter, 3 send, 4 blend, 5 macro, 6 node param, 7 chord, 8 pan (sp-1ll 0.19.0: an offset, depth 8
+= +/-1 around the stem's pan, as the DJ filter's range 2; older firmware leaves the lane off));
+u8 slot (0-3, 4 = all slots: volume, DJ, send, blend, pan; a node
 binding on 4 = that effect on the master, node = its type 1-6); u8 node; u8 param (chord: 0
 level, 1 tone); u8 p1-p4; u8 morph; 3 source bytes; 0.
 

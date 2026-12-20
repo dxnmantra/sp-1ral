@@ -148,6 +148,18 @@ export function parseChainRecord(r) {
 /** h: { frames, stems: [{start, len, role, trim, name}], bpm, downbeat, beats_per_bar, key,
  *  key_conf, tflags, cue, title, artist, roll, chord ({type, params}), chains (4 x 48 B or null),
  *  macros (4 x 25 B or null), notes ([start, len, bits]), orig_bpm }. The beat map stays 0. */
+/** 4 pans -1 (left) .. 1 (right), 0 = center -> header bytes 505-507: 6 bits a stem, -31..31 (sprl_song.pan_bytes). */
+export function panBytes(pan = []) {
+  let u = 0;
+  for (let i = 0; i < 4; i++) {
+    const p = pan[i] || 0;
+    if (!(p >= -1 && p <= 1)) throw new Error("pan: -1 .. 1");
+    u |= (Math.floor(p * 31 + 0.5) & 63) << 6 * i;
+  }
+  return [u & 255, u >> 8 & 255, u >> 16 & 255];
+}
+const panList = (b) => { const u = b[505] | b[506] << 8 | b[507] << 16; return [0, 1, 2, 3].map((i) => { const v = u >> 6 * i & 63; return (v === 32 ? -31 : v > 32 ? v - 64 : v) / 31; }); };
+
 /** lofi as a number (every stem) or an array of 4 (per stem), 0-2 = 48 / 24 / 12 kHz -> 4 numbers. */
 export const lofiList = (lofi) => [0, 1, 2, 3].map((i) => (Array.isArray(lofi) ? lofi[i] : lofi) || 0);
 
@@ -172,7 +184,7 @@ export function songHeader(h) {
   (h.macros || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 25), 392 + 25 * i));
   const [ns, nl, nb] = h.notes || [0, 0, 0];
   d.setUint32(492, ns, true); d.setUint16(496, nl, true); b[498] = nb;
-  d.setUint32(500, q16(h.orig_bpm || 0), true); b[504] = h.hiss || 0;
+  d.setUint32(500, q16(h.orig_bpm || 0), true); b[504] = h.hiss || 0; b.set(panBytes(h.pan), 505);
   d.setUint32(508, crc32(b.subarray(0, 508)), true);
   return b;
 }
@@ -202,7 +214,7 @@ export function parseSongHeader(b, blocks) {
     chains: [0, 1, 2, 3].map((i) => b.slice(200 + 48 * i, 248 + 48 * i)),
     macros: [0, 1, 2, 3].map((i) => b.slice(392 + 25 * i, 417 + 25 * i)),
     notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
-    lofi, lofis, hiss: b[504], // lofi: the fastest stem's (version 1: every stem's); lofis: per stem
+    lofi, lofis, hiss: b[504], pan: panList(b), // pan: per stem -1..1 // lofi: the fastest stem's (version 1: every stem's); lofis: per stem
     uid: d.getUint32(508, true), // the header's crc32: each song its own
   };
 }
@@ -215,7 +227,7 @@ export function parseSongHeader(b, blocks) {
  *      cue, roll, chord, chains (per stem a chain record or null), notes (per stem segment bytes or
  *      null: 1/16 beat with a grid, else 50 ms), notes_cents, orig_bpm,
  *      lofi (0-2: stored at 48 / 24 / 12 kHz, each stored frame held 2^lofi; a number for every stem
- *      or an array of 4, per stem), bits (16 = full; 8-15 baked in; a number or an array of 4), hiss (0-255: the device's tape bed under the "other" stem), mono (bit n: stem n stored
+ *      or an array of 4, per stem), bits (16 = full; 8-15 baked in; a number or an array of 4), pan (4 x -1 left .. 1 right, 0 = center), hiss (0-255: the device's tape bed under the "other" stem), mono (bit n: stem n stored
  *      mono, L = R = the mid; a stem whose channels are equal is mono anyway) }
  */
 /** Lo-fi: every 2^sh frames averaged into one stored frame (the device holds it 2^sh frames), then

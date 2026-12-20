@@ -208,7 +208,7 @@ struct eng_ev {
 #define ENG_DRAWS     48 /* the device draws record: "SLD1", u32 set id, 4 x 8 B, u32 crc32 */
 enum { ENG_LS_OFF, ENG_LS_SHAPE, ENG_LS_FOLLOW, ENG_LS_RANDOM, ENG_LS_ENV };
 enum { ENG_LB_NONE, ENG_LB_VOL, ENG_LB_DJ, ENG_LB_SEND, ENG_LB_BLEND, ENG_LB_MACRO,
-       ENG_LB_NODE, ENG_LB_CHORD };
+       ENG_LB_NODE, ENG_LB_CHORD, ENG_LB_PAN };
 #define ENG_SET_ITEMS  1  /* first block of the set list, 32 items a block */
 #define ENG_SET_SCENES 9  /* first scene block */
 #define ENG_SCENES     16
@@ -331,6 +331,7 @@ struct eng_song {
 		uint32_t lba, blocks; /* absolute; 0 blocks = no stem */
 		float gain;           /* header trim */
 		uint8_t role;
+		int8_t pan;           /* -31 (left) .. 31 (right), 0 = center (header 505, 6 bits a stem) */
 		uint8_t sh;           /* its lo-fi shift (version 2: byte 198; version 1: the song's) */
 		uint8_t chain[48];    /* chain record (all zero = the default chain) */
 		uint8_t macro[25];    /* flavor macro record (flags bit0 0 = the role default) */
@@ -442,6 +443,8 @@ struct eng_slot {
 	uint8_t nmt;
 	float dj;             /* filter DJ value -1..1 (0 = off) */
 	float send, sendv;    /* send level: target, value at the last block end */
+	float pan;            /* pan -1..1 this block: the stem's, + its macro and lanes (0 = center) */
+	float pnl, pnr;       /* the pan gains applied at the last block end, - 1 (0 = center) */
 
 	/* the chain (node order, split, crossover) loaded from the stem or a scene override */
 	uint8_t ch[48];       /* the live chain record */
@@ -599,6 +602,10 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * the mu-law encode, 1 byte store), an estimate. Re-baseline from the device's cycle meter.
  */
 #define ENG_HIST_CY   14
+/* a slot panned off center (song header 505, a macro or lane target): 2 multiplies and the
+ * gain ramp a frame, an estimate. Re-baseline from the device's cycle meter.
+ */
+#define ENG_PAN_CY    4
 #define ENG_JAM_CK    512  /* blocks between checkpoints (~1 s) */
 #define ENG_JST_MAGIC "SP1LJST1"
 /* The playback version a jam is keyed to (its header and index entry): + 1 with every change

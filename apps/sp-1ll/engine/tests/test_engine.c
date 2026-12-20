@@ -5344,6 +5344,125 @@ static void test_mono(void)
 	printf("  mono stem: left into both, exact; its voice %d cycles less\n", E.cfg.cost[ENG_CY_VDEC]);
 }
 
+/* Song 0 with stem pans (header 505, 6 bits a stem) and mono bits (197), a macro on stem 0. */
+static void pan_song(const int8_t p[4], uint8_t mono, const uint8_t *mac)
+{
+	uint32_t u = 0;
+
+	make_song(0, 120, 0);
+	for (int n = 0; n < 4; n++) {
+		u |= (uint32_t)(p[n] & 63) << 6 * n;
+	}
+	img[505] = (uint8_t)u;
+	img[506] = (uint8_t)(u >> 8);
+	img[507] = (uint8_t)(u >> 16);
+	img[197] = mono;
+	if (mac) {
+		memcpy(img + 392, mac, 25);
+	}
+	le32(img + 508, eng_crc32(img, 508));
+}
+
+/* Stem 0 alone from the start: its energy per side over blocks 300-800 (after the pan ramp). */
+static void pan_play(double en[2], int *cy)
+{
+	setup(3, 65536);
+	faders(1023, 0, 0, 0);
+	run(100);
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_PLAY, false);
+	en[0] = en[1] = 0.0;
+	for (int b = 1; b < 800; b++) {
+		step();
+		for (int i = 0; b >= 300 && i < ENG_BLOCK; i++) {
+			en[0] += (double)out[2 * i] * out[2 * i];
+			en[1] += (double)out[2 * i + 1] * out[2 * i + 1];
+		}
+	}
+	*cy = eng_fx_cycles(&E);
+}
+
+/* Pan (header 505; a macro's slot param 3; a lane bound to pan): a stereo stem as a balance (the
+ * near side untouched, the far side off at the end), a mono one as a point (constant power:
+ * +3 dB at the end, L^2 + R^2 the same anywhere); a panned slot costs ENG_PAN_CY. Center = the
+ * exact output of before.
+ */
+static void test_pan(void)
+{
+	static const int8_t C0[4] = {0}, LEFT[4] = {-31}, RIGHT[4] = {31}, MID[4] = {-16};
+	double c[2], m[2], x[2];
+	int cy0, cy1, cyx;
+
+	pan_song(C0, 0, NULL);
+	pan_play(c, &cy0);
+	pan_song(LEFT, 0, NULL);
+	pan_play(x, &cy1);
+	CHECK(x[1] == 0.0 && x[0] == c[0] && E.slot[0].pan == -1.0f); /* balance: right off, left as is */
+	CHECK(cy1 - cy0 == ENG_PAN_CY);
+	pan_song(C0, 1, NULL);
+	pan_play(m, &cyx);
+	pan_song(RIGHT, 1, NULL);
+	pan_play(x, &cyx);
+	CHECK(x[0] == 0.0 && x[1] / m[1] > 1.99 && x[1] / m[1] < 2.01); /* a point: +3 dB */
+	pan_song(MID, 1, NULL);
+	pan_play(x, &cyx);
+	double pw = (x[0] + x[1]) / (m[0] + m[1]);
+
+	CHECK(pw > 0.998 && pw < 1.002 && x[0] > 2.0 * x[1]);
+	printf("  pan: stereo balance exact; mono point +3 dB at the end, power %.4f at -16/31\n", pw);
+
+	/* a macro target: slot param 3, 128 = no change .. 255 = +1 (Function + fader 1) */
+	static const uint8_t mac[25] = {0x05, 0x4C, 0x00, 128, 255, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0,
+					0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0};
+
+	pan_song(LEFT, 0, mac);
+	pan_play(x, &cyx);
+	CHECK(E.slot[0].pan == -1.0f);
+	key(ENG_FN, true);
+	run(5);
+	fader(0, 0);
+	run(50);
+	fader(0, 1023);
+	run(400);
+	key(ENG_FN, false);
+	run(50);
+	CHECK(E.slot[0].pan == 1.0f); /* -1 + 2 */
+	double r0 = 0.0;
+
+	for (int b = 0; b < 100; b++) {
+		step();
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			r0 += (double)out[2 * i] * out[2 * i];
+		}
+	}
+	CHECK(r0 == 0.0);
+
+	/* a lane bound to pan, slot 1, a flat top shape at full depth: +1 */
+	pan_song(C0, 0, NULL);
+	setup(3, 65536);
+	memset(setrec, 0, sizeof(setrec));
+	set_lane(0, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_PAN, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0));
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.lane[0].on);
+	faders(1023, 0, 0, 0);
+	run(100);
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_PLAY, false);
+	run(100);
+	CHECK(E.slot[0].pan == 1.0f);
+	set_lane(0, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_PAN, ENG_SLOTS, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+	eng_lanes_set(&E, set_seal()); /* all slots: valid (another set: reloads on the next song) */
+	memset(setrec, 0, sizeof(setrec));
+	eng_lanes_set(&E, NULL);
+	img[197] = 0;
+	memset(img + 505, 0, 3);
+	memset(img + 392, 0, 25);
+	make_song(0, 120, 0);
+	printf("  pan: macro target -1 -> +1 (right only), lane +1\n");
+}
+
 static void test_half(void)
 {
 	const int lat = 2 * ENG_UP_K; /* output frames */
@@ -6867,6 +6986,7 @@ int main(int argc, char **argv)
 	test_lofi_stems();
 	test_half();
 	test_mono();
+	test_pan();
 	test_lofi_echo_brake();
 	test_guard_trigger();
 	test_guard_tape_echo();

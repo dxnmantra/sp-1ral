@@ -203,6 +203,30 @@ class Sp1llTest(unittest.TestCase):
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         self.assertLess(s.now(), 5000)
 
+    def test_overload_runs_on(self):
+        """Renders slower than real time (--sp1ll-slow, from 1.5 s): the stream runs dry again
+        and again (as the device's I2S), yet the audio thread gives the other threads time:
+        the watchdog stays fed (a feed every ~500 ms) and the keys work. At 4x real time (8 ms a
+        2 ms block) nothing resets for 15 s (before the fix: a watchdog reset at 7 s); at 1.25x
+        Function + Play (held 2.5 s: fewer blocks a second) stops and Track1+4 exits."""
+        def feeds_ok(s, until):
+            feeds = [1500] + [e["t"] for e in s.events if "wdt" in e and 1500 <= e["t"] <= until]
+            self.assertLess(max(b - a for a, b in zip(feeds, feeds[1:] + [until])), 1200, feeds)
+
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        s, _ = self.sim(script, args=("--sp1ll-slow=1500:60000:8000",))
+        self.assertIsNone(s.wait(lambda e: "exit" in e, timeout_sim_ms=15000))
+        self.assertGreaterEqual(s.now(), 15000)
+        feeds_ok(s, 15000)
+        s.stop()
+        script += [key(5900, "fn", True), key(6000, "play", True), key(8500, "play", False),
+                   key(8500, "fn", False), key(9000, "track_1", True), key(9000, "track_4", True),
+                   key(11000, "track_1", False), key(11000, "track_4", False)]
+        s, _ = self.sim(script, args=("--sp1ll-slow=1500:60000:2500",))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        feeds_ok(s, s.now() - 100)
+
     def test_live_input(self):
         """USB audio in (--sp1ll-live: a host 120 ppm fast opens the stream at 0.5 s): Function
         + vol- cues the live entry, rocker fwd + Track 2 takes it into slot 2 next to the 3

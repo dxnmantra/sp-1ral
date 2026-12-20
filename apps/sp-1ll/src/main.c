@@ -1704,18 +1704,40 @@ static void render(int16_t *out)
 	sprl_wdt_channel_feed(ch_audio);
 }
 
+/* The audio thread (priority 0) renders the next block as soon as the I2S queue has room, so
+ * renders slower than real time never let it wait: the system workqueue (keys, the kit's
+ * heartbeat), the eMMC thread and the watchdog's channels would starve until the WDT resets
+ * the device. After PACE_SPIN blocks in a row without a wait it sleeps 1 ms (the queue holds
+ * 4-6 blocks: costs 1 ms of it), so those threads always run.
+ */
+#define PACE_SPIN 25
+
+static void pace_block(bool waited)
+{
+	static uint32_t spin;
+
+	spin = waited ? 0 : spin + 1;
+	if (spin >= PACE_SPIN) {
+		spin = 0;
+		k_msleep(1);
+	}
+}
+
 #ifdef CONFIG_ARCH_POSIX
 
 /* Test hook --sp1ll-stall=from:to (ms of sim time; to 0 = for good): the stream is down
  * then, as on the device after an underrun or a lost frame clock (silence is written).
  */
-static char *stall_opt;
+static char *stall_opt, *slow_opt;
 
 static void stall_args(void)
 {
 	static struct args_struct_t opts[] = {
 		{.option = "sp1ll-stall", .name = "from:to", .type = 's', .dest = &stall_opt,
 		 .descript = "test hook: the audio stream is down from..to ms (to 0 = for good)"},
+		{.option = "sp1ll-slow", .name = "from:to:us", .type = 's', .dest = &slow_opt,
+		 .descript = "test hook: each render takes us more of sim time from..to ms (an "
+			     "overload; the stream runs dry as on the device's I2S)"},
 		ARG_TABLE_ENDMARKER};
 
 	native_add_command_line_opts(opts);
@@ -1728,16 +1750,39 @@ NATIVE_TASK(stall_args, PRE_BOOT_1, 30);
 static int run_audio(void)
 {
 	static int16_t out[ENG_BLOCK * 2];
-	int64_t next = k_uptime_get(), from = -1, to = 0;
+	static struct eng_late late;
+	int64_t next = k_uptime_get(), from = -1, to = 0, sf = -1, st = 0, sus = 0;
 	char *end = stall_opt;
 
 	if (stall_opt) {
 		from = strtoll(stall_opt, &end, 10);
 		to = *end == ':' ? strtoll(end + 1, NULL, 10) : 0;
 	}
+	if (slow_opt) {
+		sf = strtoll(slow_opt, &end, 10);
+		st = *end == ':' ? strtoll(end + 1, &end, 10) : 0;
+		sus = *end == ':' ? strtoll(end + 1, NULL, 10) : 0;
+	}
 	while (!atomic_get(&stopping)) {
+		bool waited = true;
+
 		while (next <= k_uptime_get()) {
 			bool down = from >= 0 && next >= from && (!to || next < to);
+			int64_t now = k_uptime_get();
+
+			if (now - next > 12) { /* the device's I2S queue (6 blocks) ran dry: -EIO */
+				sp1ll_diag.write_errors++;
+				if (eng_late_step(&late, (uint32_t)now)) {
+					post_in((struct eng_ev){.type = ENG_EV_CPU});
+				}
+				k_msleep(2);  /* the device's down path (render_idle), then a fresh stream: */
+				next = k_uptime_get(); /* the lost blocks are gone */
+				waited = true;
+				continue;
+			}
+			if (sf >= 0 && now >= sf && now < st) {
+				k_busy_wait((uint32_t)sus); /* the render's own time */
+			}
 
 			if (down != stream_down) {
 				set_down(down);
@@ -1751,6 +1796,8 @@ static int run_audio(void)
 			}
 			sprl_sim_audio(out, ENG_BLOCK);
 			next += 2;
+			pace_block(waited);
+			waited = false;
 		}
 		k_sleep(K_TIMEOUT_ABS_MS(next));
 	}
@@ -1875,6 +1922,8 @@ static int run_audio(void)
 			retry = now + wait;
 			continue;
 		}
+		bool waited = k_mem_slab_num_free_get(&tx_slab) == 0; /* the queue is full: a wait */
+
 		if (k_mem_slab_alloc(&tx_slab, &blk, K_MSEC(10))) {
 			continue;
 		}
@@ -1882,6 +1931,7 @@ static int run_audio(void)
 		rc = i2s_write(i2s, blk, BLOCK_BYTES);
 		if (rc == 0) {
 			last = k_uptime_get();
+			pace_block(waited);
 			continue;
 		}
 		k_mem_slab_free(&tx_slab, blk);
@@ -1899,7 +1949,7 @@ static int run_audio(void)
 				post_in((struct eng_ev){.type = ENG_EV_CPU});
 			}
 			since = now;
-			retry = now;
+			retry = now + 1; /* the down path first: render_idle sleeps 2 ms */
 			wait = 5;
 		}
 	}

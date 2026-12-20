@@ -64,6 +64,7 @@ jobs:
         run: |
           node sp-1ral/tools/web/test/sp-1ll.mjs
           node sp-1ral/tools/web/test/sp-1ll-browser.mjs
+          node sp-1ral/tools/web/test/help.mjs
       - name: Close-up flight state machine tests (no DOM)
         run: node sp-1ral/tools/web/test/flight.mjs
       - name: Desktop shell tests (no electron, no window)

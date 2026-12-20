@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* sp-1ll help (help.html) on the studio's plates (rack.css), and the "?" key the studio's panel heads carry (index.html) */
+
+/* the "?" key: a small round cap, engraved like the device's own keys */
+.studio a.qk { display: inline-grid; place-items: center; flex: none; width: 17px; height: 17px; margin-left: 8px; border-radius: 50%;
+  font: 500 10px/1 var(--mono); color: #ab9f91; text-decoration: none; text-shadow: var(--engrave); vertical-align: 1px;
+  background: #2a221c; box-shadow: var(--hi), var(--lo), var(--well); }
+.studio a.qk:hover, .studio a.qk:focus-visible { color: #f6eee3; }
+
+/* the help page: one column of chapters, each an engraved ear over a grid of plates */
+.manual .drawer { max-width: 1180px; padding-bottom: 60px; }
+.manual [id] { scroll-margin-top: 16px; }
+.manual .pages { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 18px; align-items: start; margin-bottom: 34px; }
+.manual .pages > .wide { grid-column: 1 / -1; }
+.manual .drawer > .ear { margin-top: 6px; }
+.manual .plate p, .manual .plate li, .manual .plate dd, .manual .plate td { font: 12.5px/1.55 Inter, sans-serif; color: #d6cdc1; }
+.manual .plate p { max-width: 82ch; }
+.manual .plate ol, .manual .plate ul { margin: 0 0 8px; padding-left: 18px; }
+.manual .plate li { margin: 0 0 4px; }
+.manual .plate li::marker { color: #8d8276; font-family: var(--mono); font-size: 11px; }
+.manual .plate h3.sub { margin-top: 14px; }
+.manual .plate .kv { gap: 6px 16px; }
+.manual .plate .kv dt { font: 500 10.5px/1.6 Inter, sans-serif; letter-spacing: .05em; color: #ab9f91; text-shadow: var(--engrave); }
+.manual .plate .kv dd { margin: 0; }
+.manual .plate .note { font-size: 11.5px; }
+
+/* keys as small caps on the panel */
+.manual kbd { display: inline-block; padding: 0 5px; border-radius: 3px; font: 500 10.5px/1.6 var(--mono); color: #e6dccf;
+  background: #2c241e; box-shadow: var(--hi), var(--lo); white-space: nowrap; }
+
+/* the contents: four engraved columns */
+.manual .contents { margin-bottom: 30px; }
+.manual .contents .cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 18px; }
+.manual .contents ul { list-style: none; padding: 0; margin: 0; }
+.manual .contents li { margin: 0; }
+.manual .contents a { font: 12px/1.9 Inter, sans-serif; color: #d6cdc1; text-decoration: none; }
+.manual .contents a:hover { color: #f6eee3; }
+
+/* the controls map: rows split by grooves, no fills */
+.manual table.map { width: 100%; border-collapse: collapse; margin: 6px 0 4px; }
+.manual table.map th { padding: 0 10px 6px 0; text-align: left; font: 500 10px/1.2 Inter, sans-serif; letter-spacing: .1em; color: #ab9f91; text-shadow: var(--engrave); }
+.manual table.map td { padding: 6px 12px 6px 0; vertical-align: top; border-top: 1px solid #0e0a07; box-shadow: inset 0 1px 0 rgb(var(--light-rgb) / .04); }
+.manual table.map td:first-child { width: 30%; white-space: normal; }

@@ -15,10 +15,11 @@
 <link rel="stylesheet" href="../assets/theme.css">
 <link rel="stylesheet" href="rack.css">
 <link rel="stylesheet" href="tunepanel.css">
+<link rel="stylesheet" href="help.css">
 </head>
 <body class="studio page">
 <nav class="tabs" aria-label="areas">
-  <a href="../device/">01 device</a><a href="../editors/">02 mods</a><a href="../preview/">03 preview</a><span aria-current="page">[sp-1ll]</span>
+  <a href="../device/">01 device</a><a href="../editors/">02 mods</a><a href="../preview/">03 preview</a><span aria-current="page">[sp-1ll]</span><a href="help.html">help</a>
 </nav>
 <p class="banner" id="unsupported" hidden role="alert"><strong>web serial is not available.</strong>
   open this page in a chromium-family desktop browser from <code>http://localhost</code> or an <code>https://</code> host.</p>
@@ -31,7 +32,7 @@
 <div class="zone" id="zone">
   <div class="wing" aria-label="song rack">
     <section class="plate" aria-label="song and transport">
-      <h2>song <span class="muted mono" id="song-len">no stems</span></h2>
+      <h2><span>song<a class="qk" href="help.html#studio-song" aria-label="help: song">?</a></span> <span class="muted mono" id="song-len">no stems</span></h2>
       <dl id="song-kv"></dl>
       <div class="keys" style="margin-top:14px">
         <button class="k" id="play" type="button" aria-pressed="false" aria-label="preview: play the song as the device will"><i></i><b></b><span>play</span></button>
@@ -93,7 +94,7 @@
         <button id="split" type="button" hidden>split into stems</button>
       </div>
       <p class="note">drop 1-4 stems (drums, bass, other, vocals) or one mix here, or a stem onto its column below:
-        wav, flac, mp3, aac/m4a, ogg. a folder dropped here goes to the folder queue.</p>
+        wav, flac, mp3, aac/m4a, ogg. a folder dropped here goes to the folder queue.<a class="qk" href="help.html#stems" aria-label="help: stems">?</a></p>
       <ul class="list" id="stems" aria-label="stems"></ul>
       <div id="stem-status" class="status" role="status" aria-live="polite">no stems yet.</div>
     </section>
@@ -101,7 +102,7 @@
 
   <div class="wing" aria-label="device rack">
     <section class="plate" aria-label="flavor macro">
-      <h2><span>macro · <span id="mac-stem">no stem</span></span> <span class="muted mono" id="mac-name"></span></h2>
+      <h2><span>macro · <span id="mac-stem">no stem</span><a class="qk" href="help.html#macros" aria-label="help: flavor macros">?</a></span> <span class="muted mono" id="mac-name"></span></h2>
       <svg id="mac-big" viewBox="0 0 258 132" aria-hidden="true"></svg>
       <dl id="mac-legend" class="kv"></dl>
       <div id="mac-pick" class="mac-pick"></div>
@@ -109,7 +110,7 @@
       <p class="note">function + the fader moves every target along its curve. the bottom 2 % is the dry stem. click a stem's macro to see it here, and pick its preset: default is its role's own; custom copies the targets shown and edits them here: up to 6, each a node's param (by slot), a stem param or beat repeat, with its curve, its stretch of the fader and the values it moves between.</p>
     </section>
     <section class="plate" aria-label="sp-1ll on the device">
-      <h2>sp-1ll on the device</h2>
+      <h2><span>sp-1ll on the device<a class="qk" href="help.html#library" aria-label="help: sp-1ll on the device">?</a></span></h2>
       <div class="keys"><button id="connect" type="button">connect installer…</button>
         <button id="refresh" type="button" hidden>refresh</button></div>
       <dl class="kv" id="space"></dl>
@@ -125,15 +126,15 @@
 
 <!-- the drawers under the rack: song, performance, tuning -->
 <div class="drawer" aria-label="song drawer">
-  <h2 class="ear">song</h2>
+  <h2 class="ear">song<a class="qk" href="help.html#studio" aria-label="help: the studio">?</a></h2>
   <div class="bay">
     <section class="plate span-all" aria-label="beat grid">
-      <h2>beat grid</h2>
+      <h2><span>beat grid<a class="qk" href="help.html#studio-song" aria-label="help: beat grid">?</a></span></h2>
       <canvas id="wave" width="900" height="120" aria-label="waveform with the beat grid"></canvas>
     </section>
 
     <section class="plate span2" aria-label="chords and note track">
-      <h2>chords <span class="muted mono" id="chord-cost"></span></h2>
+      <h2><span>chords<a class="qk" href="help.html#chords" aria-label="help: chords">?</a></span> <span class="muted mono" id="chord-cost"></span></h2>
       <div class="keys"><label for="chord-type" class="sr">chord sound</label><select id="chord-type">
         <option value="0" selected>pad</option><option value="1">pluck</option>
         <option value="3">stem harmonizer</option><option value="4">stem arpeggio</option></select></div>
@@ -150,7 +151,7 @@
     </section>
 
     <section class="plate" aria-label="upload">
-      <h2>upload</h2>
+      <h2><span>upload<a class="qk" href="help.html#upload" aria-label="help: upload">?</a></span></h2>
       <div class="tape">
         <label for="title">title</label><input id="title" type="text" maxlength="28">
         <label for="artist">artist</label><input id="artist" type="text" maxlength="16">
@@ -180,7 +181,7 @@
     </section>
 
     <section class="plate" aria-label="a folder of songs">
-      <h2>a folder of songs</h2>
+      <h2><span>a folder of songs<a class="qk" href="help.html#folder" aria-label="help: a folder of songs">?</a></span></h2>
       <div class="keys"><label for="folder">load folder</label><input id="folder" type="file" webkitdirectory multiple></div>
       <p class="note">pick or drop a folder (a flash drive too): stems that share a folder and a name (drums, bass, other, vocals)
         are one song, every other audio file is one mix. each song runs through the song rack in turn, unattended: detection as found,
@@ -193,7 +194,7 @@
     </section>
 
     <section class="plate" aria-label="defaults">
-      <h2>defaults</h2>
+      <h2><span>defaults<a class="qk" href="help.html#defaults" aria-label="help: defaults">?</a></span></h2>
       <div class="keys"><input type="checkbox" id="match-default" checked><label for="match-default">tempo match on for new songs</label></div>
       <div class="keys"><span class="lcd"><input id="project" type="number" min="0" max="300" step="0.01" value="0" aria-label="project tempo"><em>bpm</em></span>
         <label for="project">project tempo</label></div>
@@ -202,7 +203,7 @@
     </section>
 
     <section class="plate" aria-label="chain presets">
-      <h2>chain presets</h2>
+      <h2><span>chain presets<a class="qk" href="help.html#chains" aria-label="help: chains">?</a></span></h2>
       <p class="note">kept in this browser. applying one writes its values into the song; editing it later changes no uploaded song.</p>
       <ul class="list" id="presets" aria-label="chain presets"></ul>
       <div class="keys"><button id="preset-export" type="button">export json</button>
@@ -213,15 +214,15 @@
 </div>
 
 <div class="drawer" aria-label="performance drawer">
-  <h2 class="ear">performance</h2>
+  <h2 class="ear">performance<a class="qk" href="help.html#set-list" aria-label="help: set list">?</a></h2>
   <p class="note ear-note">the set sp-1ll plays: settings, 4 lanes, 8 shapes, 16 scenes and the set list (groups of 4, as the cue leds show them). songs come from the device's list; the project tempo goes with it. one set on the device at a time: uploading replaces it, and device draws made for the old set are dropped. kept in this browser.</p>
   <div class="bay">
     <section class="plate span2" aria-label="set settings">
-      <h2>settings</h2>
+      <h2><span>settings<a class="qk" href="help.html#set-settings" aria-label="help: set settings">?</a></span></h2>
       <div id="set-settings" class="fields"></div>
     </section>
     <section class="plate" aria-label="set list">
-      <h2>set list</h2>
+      <h2><span>set list<a class="qk" href="help.html#set-list" aria-label="help: set list">?</a></span></h2>
       <ul class="list" id="set-items" aria-label="set list"></ul>
       <div class="keys"><label for="item-pick" class="sr">song to add</label><select data-menu id="item-pick" aria-label="song to add"></select><button id="item-add" type="button">add song</button>
         <button id="sep-add" type="button">add separator</button></div>
@@ -232,29 +233,29 @@
       <div id="set-status" class="status" role="status" aria-live="polite">connect the installer to upload the set.</div>
     </section>
     <section class="plate span2" aria-label="lanes">
-      <h2>lanes</h2>
+      <h2><span>lanes<a class="qk" href="help.html#lanes" aria-label="help: lanes">?</a></span></h2>
       <ul class="list cards" id="set-lanes" aria-label="lanes"></ul>
     </section>
     <section class="plate" aria-label="jams">
-      <h2>jams</h2>
+      <h2><span>jams<a class="qk" href="help.html#jams" aria-label="help: jams">?</a></span></h2>
       <p class="note">recorded on the device (function + play tap: record, again: stop) into the jam pool, made here once. a jam plays from the set list; here it renders with the device's own engine, as wav (on the songs it started with).</p>
       <div class="keys"><button id="pool-create" type="button" disabled>make the jam pool</button></div>
       <ul class="list" id="jams" aria-label="jams on the device"></ul>
       <div id="jam-status" class="status" role="status" aria-live="polite">connect the installer to list the jams.</div>
     </section>
     <section class="plate span2" aria-label="shapes">
-      <h2>shapes</h2>
+      <h2><span>shapes<a class="qk" href="help.html#lanes" aria-label="help: shapes">?</a></span></h2>
       <p class="note">4 points, morph, rate. a lane picks one; a scene can swap a lane to one.</p>
       <ul class="list" id="set-shapes" aria-label="shapes"></ul>
     </section>
     <section class="plate span-all" aria-label="scenes">
-      <h2>scenes</h2>
+      <h2><span>scenes<a class="qk" href="help.html#scenes" aria-label="help: scenes">?</a></span></h2>
       <p class="note">taken with take all on the device: the slots roll to the scene one a bar from the next bar. no scene moves a volume.</p>
       <ul class="list cards" id="set-scenes" aria-label="scenes"></ul>
       <div class="keys"><button id="scene-add" type="button">add scene</button></div>
     </section>
     <section class="plate span-all" id="jam-edit" hidden aria-label="jam editor">
-      <h2 id="je-title">jam editor</h2>
+      <h2><span><span id="je-title">jam editor</span><a class="qk" href="help.html#jam-editor" aria-label="help: jam editor">?</a></span></h2>
       <p class="note">every edit is re-performed by the device's own engine: its outcomes and checkpoints are new, a recording is left out. a gesture moves whole, from a key down to all keys up, with the faders inside it; faders moved with no key held never quantize.</p>
       <div class="keys"><span class="lcd small"><input id="je-bar" type="number" min="1" step="1" value="1" aria-label="from bar"><em>from bar</em></span>
         <span class="lcd small"><input id="je-bars" type="number" min="1" max="64" step="1" value="8" aria-label="bars"><em>bars</em></span>
@@ -282,7 +283,7 @@
 </div>
 
 <div class="drawer" aria-label="tuning drawer">
-  <h2 class="ear">device tuning</h2>
+  <h2 class="ear">device tuning<a class="qk" href="help.html#tuning" aria-label="help: device tuning">?</a></h2>
   <div class="bay">
     <section class="plate span-all tune" aria-label="device tuning">
       <!-- the values sp-1ll reads at boot from its record on the card, drawn by tunepanel.mjs. a record that breaks

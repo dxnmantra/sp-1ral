@@ -1,0 +1,647 @@
+<!doctype html>
+<!-- sp-1ll help: a player's guide to the firmware and the studio, in plain words. Sourced from
+     apps/sp-1ll/README.md (button combos copied from its controls table), docs/CONTRACTS.md and the
+     studio modules; where they disagree the code wins. Each studio panel heading links here with a "?"
+     key (index.html); tools/web/test/help.mjs checks those anchors and that every effect type
+     (chains.mjs NODE_TYPES: fx-<type>) and macro preset (MACRO_PRESETS: macro-<name>) has an entry.
+     SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sp-1ll help</title>
+<link rel="stylesheet" href="../assets/theme.css">
+<link rel="stylesheet" href="rack.css">
+<link rel="stylesheet" href="help.css">
+</head>
+<body class="studio page manual">
+<nav class="tabs" aria-label="areas">
+  <a href="../device/">01 device</a><a href="../editors/">02 mods</a><a href="../preview/">03 preview</a><a href="./">sp-1ll</a><span aria-current="page">[help]</span>
+</nav>
+<div class="top">
+  <span class="engr">sp-1ll help</span>
+  <span class="engr">a 4-stem song player for the sp-1</span>
+</div>
+
+<div class="drawer">
+  <section class="plate contents" aria-label="contents">
+    <h2>contents</h2>
+    <div class="cols">
+      <ul><li><a href="#start">getting started</a></li><li><a href="#way-out">the way out</a></li><li><a href="#loading">loading songs</a></li>
+        <li><a href="#controls">controls</a></li><li><a href="#layers">layers</a></li><li><a href="#leds">what the leds mean</a></li>
+        <li><a href="#stems">stems and roles</a></li></ul>
+      <ul><li><a href="#play-cut">play and cut</a></li><li><a href="#loops">loops and speed</a></li><li><a href="#mix-in">moving between songs</a></li>
+        <li><a href="#set-list">set list</a></li><li><a href="#scenes">scenes</a></li><li><a href="#effects">effects</a></li><li><a href="#chains">chains and the split</a></li></ul>
+      <ul><li><a href="#macros">flavor macros</a></li><li><a href="#chords">chords</a></li><li><a href="#lanes">lanes and shapes</a></li>
+        <li><a href="#jams">jams</a></li><li><a href="#live">live input</a></li><li><a href="#midi-clock">midi clock</a></li></ul>
+      <ul><li><a href="#lofi">lo-fi, mono, bake</a></li><li><a href="#cpu">the cpu meter</a></li><li><a href="#studio">the studio</a></li>
+        <li><a href="#tuning">device tuning</a></li><li><a href="#troubleshooting">troubleshooting</a></li></ul>
+    </div>
+    <p class="note">key names: <kbd>track 1</kbd>-<kbd>track 4</kbd> are the four keys under the faders, <kbd>play</kbd> the key below them,
+      <kbd>rwd</kbd> / <kbd>fwd</kbd> the two sides of the rocker, <kbd>vol+</kbd> / <kbd>vol-</kbd> the volume keys, <kbd>function</kbd> the shift key.
+      "tap" is a short press, "hold" keeps it down. a "nack" is all 8 leds flashing twice: the device said no.</p>
+  </section>
+
+  <!-- ===================================================================== getting started -->
+  <h2 class="ear" id="start">getting started</h2>
+  <div class="pages">
+    <section class="plate" id="install">
+      <h2>install</h2>
+      <p>sp-1ll is an app for the sp-1ral launcher. the launcher and its installer go on the device first
+        (see the device page). <strong>doing that replaces the stock teenage engineering firmware for good.</strong></p>
+      <h3 class="sub">how to</h3>
+      <ol><li>start the installer: hold <kbd>function</kbd> + <kbd>play</kbd> while powering on to open the launcher menu, pick slot 0, short <kbd>function</kbd> press.</li>
+        <li>in the studio's device page, launcher slots: connect installer, pick a slot, install the sp-1ll .sprl, start.</li>
+        <li>later, start sp-1ll from the launcher menu: <kbd>track n</kbd> picks a column, <kbd>play</kbd> switches rows, a short <kbd>function</kbd> press boots it.</li></ol>
+      <h3 class="sub">why</h3>
+      <p>the launcher keeps several apps on the card and always gives you a way back to its menu.</p>
+    </section>
+
+    <section class="plate" id="way-out">
+      <h2>the way out</h2>
+      <p>learn these before anything else. each one works without the computer.</p>
+      <dl class="kv">
+        <dt><kbd>track 1</kbd> + <kbd>track 4</kbd></dt><dd>held 1.2 s, then released, while stopped: back to the launcher menu. while playing it does nothing (it would cut slots 1 and 4): stop first.</dd>
+        <dt><kbd>function</kbd> + <kbd>play</kbd> 1 s</dt><dd>stop.</dd>
+        <dt><kbd>function</kbd> alone</dt><dd>held 3 s while stopped, then 1 s more (the leds sweep down; let go to cancel): power off.</dd>
+        <dt><kbd>vol+</kbd> &amp; <kbd>vol-</kbd> 2 s</dt><dd>restart the app. off by default: it works once the pair's level is set in <a href="#tuning">device tuning</a>.</dd>
+        <dt><kbd>function</kbd> about 35 s</dt><dd>if the app hangs: the watchdog resets into the launcher's menu.</dd>
+        <dt>from the computer</dt><dd><code>sprl_install.py to-installer</code> leaves sp-1ll for the installer in any state, playing or recording (a jam being recorded is saved).</dd>
+      </dl>
+      <h3 class="sub">why</h3>
+      <p>the sp-1 has no reset pin. these gestures are built into the launcher's kit and cannot be tuned away,
+        so a stuck app is never a stuck device.</p>
+      <p class="note">a setting to move a broken <kbd>vol+</kbd> key to another key is being added.</p>
+    </section>
+
+    <section class="plate" id="loading">
+      <h2>loading songs</h2>
+      <h3 class="sub">how to</h3>
+      <ol><li>start the installer on the device (launcher menu, slot 0) and plug in usb.</li>
+        <li>open this studio's sp-1ll page, <a href="#library">sp-1ll on the device</a>: connect installer.</li>
+        <li>drop 1-4 stems (drums, bass, other, vocals) or one mix onto the device picture, check tempo and key, then <a href="#upload">upload</a>.</li>
+        <li>optional: build a <a href="#set-list">set list</a> in the performance drawer and upload it.</li>
+        <li>go back to the launcher menu and start sp-1ll. the first song loads.</li></ol>
+      <h3 class="sub">why</h3>
+      <p>songs live on the card in their own area. <strong>the first upload overwrites the stock album area for good</strong>: the stock album will not play again.
+        without a set list the songs play in the order they were stored.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== controls -->
+  <h2 class="ear" id="controls">controls</h2>
+  <div class="pages">
+    <section class="plate wide" id="controls-map">
+      <h2>the controls map</h2>
+      <p>every combo, as the firmware reads it. "playing" rows do nothing while stopped unless they say so.</p>
+      <table class="map">
+        <thead><tr><th>keys</th><th>stopped</th><th>playing</th></tr></thead>
+        <tbody>
+          <tr><td>faders</td><td>slot volume</td><td>slot volume</td></tr>
+          <tr><td><kbd>track</kbd> tap</td><td>cut on / off</td><td>cut on / off (latched)</td></tr>
+          <tr><td><kbd>track</kbd> hold</td><td>momentary cut</td><td>momentary cut; 3 tracks held: solo the 4th</td></tr>
+          <tr><td><kbd>track</kbd> held + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">reverse / half speed, applied when the track is let go</td></tr>
+          <tr><td><kbd>track</kbd> held + <kbd>vol-</kbd> / <kbd>vol+</kbd> triple tap</td><td></td><td>the whole mix to half speed / back to full speed, on the next beat</td></tr>
+          <tr><td><kbd>track</kbd> held + <kbd>rwd</kbd> tap</td><td></td><td>granular: freeze the window that ended at the press; frozen: recapture</td></tr>
+          <tr><td><kbd>track</kbd> held + <kbd>fwd</kbd> tap</td><td></td><td>granular: release the freeze when the track is let go</td></tr>
+          <tr><td><kbd>play</kbd></td><td>start</td><td>loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases</td></tr>
+          <tr><td><kbd>play</kbd> triple tap</td><td></td><td>reset on the next beat: loop off, full speed, forward, freezes released; cuts, effects and macros stay</td></tr>
+          <tr><td><kbd>play</kbd> held + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td></td><td>loop length x2 / /2 (1/32 beat .. 4 bars)</td></tr>
+          <tr><td><kbd>play</kbd> held + rocker</td><td></td><td>move the loop back / forward by its length</td></tr>
+          <tr><td><kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">master volume (16 steps, repeats when held)</td></tr>
+          <tr><td><kbd>function</kbd> + fader</td><td colspan="2">the slot's <a href="#macros">flavor macro</a></td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>play</kbd> 1 s</td><td></td><td>stop</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap</td><td colspan="2">arm / stop a <a href="#jams">jam</a> recording</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">cue the next / previous song (1.5 s: the track row shows its group of 4, the play row its place in it)</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td><a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td><a href="#echo-out">echo out</a>: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out</td></tr>
+          <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nudge the phase 5 ms back / forward</td></tr>
+          <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7)</td><td>same, snapped to 1/16</td></tr>
+          <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum (fwd up, rwd down); hold: sustain or arpeggiate</td></tr>
+          <tr><td><kbd>function</kbd> held, after a strike: <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">the song's two quality picks (tap latches, hold momentary)</td></tr>
+          <tr><td><kbd>function</kbd> held, after a strike: fader 4 / fader 3</td><td colspan="2">color (triad, 7th, 9th) / bend</td></tr>
+          <tr><td><kbd>function</kbd> tap, then press again and hold</td><td colspan="2"><a href="#lanes">draw</a> a lane's shape with the faders</td></tr>
+        </tbody>
+      </table>
+      <h3 class="sub">triple taps</h3>
+      <p>taps 1 and 2 act at once as always; a 3rd tap inside a short window (about an eighth note at 120 bpm) swaps its own
+        action for the reset or the whole-mix speed change, on the next beat. so you hear taps 1 and 2 before the 3rd lands.</p>
+    </section>
+
+    <section class="plate" id="layers">
+      <h2>layers</h2>
+      <p>the same keys do different things depending on what you hold. let go and you are home again.</p>
+      <dl class="kv">
+        <dt>home</dt><dd>nothing held: faders are volumes, tracks cut, play loops.</dd>
+        <dt><kbd>function</kbd> held</dt><dd>faders play the flavor macros; tracks strike chords; vol cues songs; rocker brakes or echoes out.</dd>
+        <dt><kbd>function</kbd> tap + hold</dt><dd>draw: the faders draw a lane's 4 points.</dd>
+        <dt>rocker held</dt><dd>mix-in: the faders become crossfaders to the cued song.</dd>
+        <dt><kbd>play</kbd> held</dt><dd>loop length and loop position.</dd>
+        <dt><kbd>track n</kbd> held</dt><dd>that slot's setup: reverse, half speed, freeze. the slot is cut while held and drops back in when you let go.</dd>
+      </dl>
+      <h3 class="sub">faders after a layer change</h3>
+      <p>a fader keeps its old value until you move it a little, then glides to where your hand is, landing on the next 1/16 of the beat.
+        while a track, play or vol key is down the faders read nothing.</p>
+      <h3 class="sub">why</h3>
+      <p>one fader serves several jobs. the wait stops a value from jumping just because you pressed <kbd>function</kbd>.</p>
+    </section>
+
+    <section class="plate" id="leds">
+      <h2>what the leds mean</h2>
+      <dl class="kv">
+        <dt>track row</dt><dd>each slot's level. off: cut. breathing: the slot is not clean (a macro is up, reversed, half speed, a parked mix, frozen). a soft blink: the fader is away from the value it will pick up.</dd>
+        <dt>play row, playing</dt><dd>one led walks with the beat; all four flash on bar 1. a latched loop: all lit, the beat led dark.</dd>
+        <dt>vol keys</dt><dd>the play row shows the master volume for 1 s.</dd>
+        <dt><kbd>function</kbd> held</dt><dd>track row = macro amounts; play row dim with the beat.</dd>
+        <dt><kbd>play</kbd> held</dt><dd>lit count = loop length: 1 up to 1/4 beat, 2 up to a beat, 3 up to a bar, 4 longer.</dd>
+        <dt><kbd>track n</kbd> held</dt><dd>play 1 reversed, play 2 half speed, play 3 frozen, play 4 fast blink while a recapture fills.</dd>
+        <dt>mix-in</dt><dd>track dim = old song, bright = new, fast blink = filling; play row = roll progress.</dd>
+        <dt>cue</dt><dd>1.5 s: track row = the group, play row = the place in it.</dd>
+        <dt>stop</dt><dd>the play row fills over 1 s.</dd>
+        <dt>all 8 flash twice</dt><dd>a nack: refused (no room, busy, nothing to take). nothing changed.</dd>
+        <dt>play row flash</dt><dd>the card was late for a moment.</dd>
+        <dt>jams</dt><dd>play row blinks: armed. all 8 on 300 ms: recording starts. all 8 blink 3 times: saved.</dd>
+        <dt>at boot, all 8 flash twice</dt><dd>the tuning record was refused or clamped: see <a href="#tuning">device tuning</a>.</dd>
+      </dl>
+      <!-- TODO: the README says the cue shows "its group of 4" on the track row; engine.c leds() draws the group number in binary (track 1 = 1, track 2 = 2, ...). confirm what to tell players. -->
+    </section>
+
+    <section class="plate" id="stems">
+      <h2>stems and roles</h2>
+      <p>a song is up to four stems: drums, bass, other, vocals. each stem plays in a slot, one slot per fader, drums on fader 1 to vocals on fader 4.</p>
+      <h3 class="sub">how to</h3>
+      <p>drop 1-4 stems onto the device picture, or one onto its column. files named <code>drums</code>, <code>bass</code>, <code>other</code>, <code>vocals</code> find their role by name.
+        one finished mix: tick "one mix, no separation", or in the desktop studio use "split into stems".</p>
+      <h3 class="sub">why</h3>
+      <p>the role picks the stem's default <a href="#macros">flavor macro</a> and its place in the roll when songs change. during a <a href="#mix-in">mix-in</a> a slot can hold a stem from another song.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== playing -->
+  <h2 class="ear" id="playing">playing</h2>
+  <div class="pages">
+    <section class="plate" id="play-cut">
+      <h2>play and cut</h2>
+      <h3 class="sub">how to</h3>
+      <p><kbd>play</kbd> starts. <kbd>function</kbd> + <kbd>play</kbd> held 1 s stops. a <kbd>track</kbd> tap cuts that slot on or off, a hold cuts it only while held, and 3 tracks held solo the 4th.
+        <kbd>rwd</kbd> / <kbd>fwd</kbd> taps nudge the beat 5 ms to line up with another player.</p>
+      <h3 class="sub">why</h3>
+      <p>a cut is immediate, with a 2 ms ramp so it does not click. there is no fade-out cut on purpose: fade with the fader, then cut.
+        a cut slot keeps its place and comes back exactly in time. the song's end stops and rewinds to its start.</p>
+    </section>
+
+    <section class="plate" id="loops">
+      <h2>loops and speed</h2>
+      <h3 class="sub">how to</h3>
+      <ul><li><kbd>play</kbd> while playing: a 1-beat loop from the press. tap to latch, hold for a momentary loop, <kbd>play</kbd> again to release.</li>
+        <li><kbd>play</kbd> held + <kbd>vol+</kbd> / <kbd>vol-</kbd>: loop twice as long / half as long (1/32 beat .. 4 bars).</li>
+        <li><kbd>play</kbd> held + rocker: move the loop back or forward by its own length.</li>
+        <li><kbd>track n</kbd> held + <kbd>vol+</kbd>: reverse that slot; + <kbd>vol-</kbd>: half speed. both apply when you let go of the track.</li>
+        <li><kbd>track</kbd> held + <kbd>vol-</kbd> triple tap: the whole mix to half speed; <kbd>vol+</kbd> triple tap: back to full speed.</li>
+        <li><kbd>play</kbd> triple tap: reset on the next beat (loop off, full speed, forward, freezes released). cuts, effects and macros stay.</li></ul>
+      <h3 class="sub">why</h3>
+      <p>the loop is on the master: all slots loop together, on the beat. half speed drops the pitch an octave, like a slowed tape.</p>
+    </section>
+
+    <section class="plate" id="mix-in">
+      <h2>moving between songs</h2>
+      <h3 class="sub">how to</h3>
+      <ol><li>cue a song: <kbd>function</kbd> + <kbd>vol+</kbd> (next) or <kbd>vol-</kbd> (previous).</li>
+        <li>hold <kbd>fwd</kbd>: mix-in. each fader now crossfades its slot from the old stem (bottom) to the new one (top).
+          a fader does nothing until it crosses where the blend sits; from a fader at the top, go to the bottom, then back up.</li>
+        <li>inside mix-in: a <kbd>track</kbd> tap swaps that slot over one beat; tap again to park or resume.
+          a <kbd>play</kbd> tap takes all: one slot per bar in the song's roll order (drums, bass, other, vocals by default).
+          hold the rocker a bar without touching anything and it rolls the same way; let go to pause.</li>
+        <li>let go of the rocker: a half-done crossfade stays parked, both stems playing: a mashup.</li></ol>
+      <p>hold <kbd>rwd</kbd> instead to go back to each slot's previous song.</p>
+      <h3 class="sub">why</h3>
+      <p>songs change stem by stem, on the bar, at one shared tempo. when one song holds 3 of the 4 slots it leads, and the tempo glides to it over 2 bars.
+        if the card or the cpu cannot carry another stem the move is refused with a nack and nothing changes; take all and the roll try that slot again on the next bar.</p>
+    </section>
+
+    <section class="plate" id="set-list">
+      <h2>set list</h2>
+      <p>the order of songs, scenes and jams you cue through, made in the studio's performance drawer.</p>
+      <h3 class="sub">how to</h3>
+      <p>add songs from the device's list, separators, scenes and jams; a song can swap roles (slot n plays the stem of another role).
+        upload the set. on the device, <kbd>function</kbd> + <kbd>vol</kbd> steps through it in groups of 4, as the cue leds show them.</p>
+      <h3 class="sub">why</h3>
+      <p>one set on the device at a time: uploading replaces it, and lane shapes drawn on the device for the old set are dropped.
+        without a set the songs on the card are the list, in their stored order.</p>
+    </section>
+
+    <section class="plate" id="scenes">
+      <h2>scenes</h2>
+      <p>a snapshot of what each slot plays: its song and stem, reverse and half speed, chain, macro position, plus the loop, tempo, lead and lane changes.</p>
+      <h3 class="sub">how to</h3>
+      <p>build scenes in the performance drawer and put them in the set list. on the device, cue one and take it with take all (rocker held + <kbd>play</kbd> tap).
+        the set's scene take picks how: roll (one slot a bar, the default), all on the bar, or cut. a slot marked keep stays as it is.</p>
+      <h3 class="sub">why</h3>
+      <p>a whole change of mood in one move. a scene never moves a volume: your faders stay yours.
+        a scene that would not fit is refused whole (nack), never half done.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== effects -->
+  <h2 class="ear" id="effects">effects</h2>
+  <div class="pages">
+    <section class="plate wide" id="effects-intro">
+      <h2>how effects work here</h2>
+      <p>each stem carries its own <a href="#chains">chain</a> of up to 4 effects, set in the studio's rack. on the device you play them with the
+        <a href="#macros">flavor macros</a> and a few master gestures (brake, echo out). most effects exist once: the filter one per slot, color and whammy twice,
+        the rest once on the whole device. an effect busy on another slot, or one there is no <a href="#cpu">room</a> for, is refused with a nack and stays off.</p>
+    </section>
+
+    <section class="plate" id="fx-filter">
+      <h2>filter</h2>
+      <p>the dj filter. below the middle it is a low-pass (the top end goes, the sound gets dark and far away); above the middle a high-pass (the bass goes, the sound gets thin).
+        two other modes: scoop cuts a band out of the middle, mids keeps only that band.</p>
+      <h3 class="sub">how to</h3>
+      <p>knobs: cutoff, resonance (a peak at the cutoff), lfo depth and rate (the cutoff moves by itself), mode, scoop width, mix. every slot has one, and the master has one more.</p>
+      <h3 class="sub">why</h3>
+      <p>the quickest way to take a stem out of the way or build tension before a drop. the drums and bass macros close it by default.</p>
+    </section>
+
+    <section class="plate" id="fx-color">
+      <h2>color</h2>
+      <p>tape color: wow and flutter (the pitch wobbles like an old tape), drive (warm overdrive), crush (fewer bits, gritty) and tone.</p>
+      <h3 class="sub">how to</h3>
+      <p>knobs: drive, wow, crush, tone, mix. two can run at once.</p>
+      <h3 class="sub">why</h3>
+      <p>makes a clean stem sound worn, warm or broken. good after a filter, or on the dirty side of a <a href="#chains">split</a>.</p>
+    </section>
+
+    <section class="plate" id="fx-space">
+      <h2>spring</h2>
+      <p>a spring reverb, called space in the chain editor: the boingy, dripping room of a guitar amp or a dub mixer.</p>
+      <h3 class="sub">how to</h3>
+      <p>knobs: decay, tone, dispersion, drip, mix; on page 2 the chance of a knock or a crash (as if someone kicked the tank), rolled on a grid you pick.
+        without a chain holding it, the spring sits on the send: each slot's send amount feeds it.</p>
+      <h3 class="sub">why</h3>
+      <p>space and dub throws. the chances fire from a fixed seed, so the same session plays the same knocks.</p>
+    </section>
+
+    <section class="plate" id="fx-granular">
+      <h2>granular</h2>
+      <p>keeps the last second of sound and replays it as many small overlapping grains. made for long, evolving pads: turn any stem into a cloud, a drone or a shimmer.</p>
+      <h3 class="sub">how to</h3>
+      <ul><li>page 1: speed through the second (backward to forward), pitch (±24 semitones), grain size (10 ms .. 1 s), spread (pan and timing scatter; high up, grains jump an octave: shimmer), mix.</li>
+        <li>page 2: feedback (the grains feed back into the second; at the very top it holds: freeze), tone (darker or brighter in the loop), and the chance of a recapture or a freeze on a grid.</li>
+        <li>texture: grain timing, spread, pitch and reversed grains, chosen per grain.</li>
+        <li>on the device: <kbd>track n</kbd> held + <kbd>rwd</kbd> tap freezes slot n's second (again: grab a new one); <kbd>track n</kbd> held + <kbd>fwd</kbd> tap lets it run again when you let go.</li>
+        <li>presets in the chain editor: grain cloud, drone wall (freeze a sustained moment first), percussive grains, grain stretch and full rip, a full wet pad from anything.</li></ul>
+      <h3 class="sub">why</h3>
+      <p>a pad that keeps going after the stem stops. it listens to its own stem, another slot or the whole mix. one granular on the device:
+        the freeze gesture moves it to the slot you hold. its memory is a little lo-fi (a 12 kHz band), which suits a pad.</p>
+    </section>
+
+    <section class="plate" id="fx-whammy">
+      <h2>whammy</h2>
+      <p>a pitch shifter: moves the stem up or down to 2 octaves, gliding there, with an optional second voice for harmonies.</p>
+      <h3 class="sub">how to</h3>
+      <p>knobs: interval (−24 .. +24 semitones, snapping near whole steps), glide (0 .. 1 s), 2nd interval (off, +3, +4, +5, +7, +12, −12), harmonizer mix (low: only the shifted copies; top: the dry stem with the copies at half), vol.</p>
+      <h3 class="sub">why</h3>
+      <p>octave drops, risers, instant harmonies. the second voice costs more cpu, so it can be refused when the device is busy.</p>
+    </section>
+
+    <section class="plate" id="fx-auto-wah">
+      <h2>auto-wah</h2>
+      <p>a filter that opens and closes by itself between 300 Hz and 3 kHz: the funky "wah".</p>
+      <h3 class="sub">how to</h3>
+      <p>knobs: sensitivity, range, q (how sharp), mode, mix. mode in the lower half follows the stem's loudness; the upper half moves with the beat.</p>
+      <h3 class="sub">why</h3>
+      <p>gives a static stem a talking, rhythmic movement.</p>
+    </section>
+
+    <section class="plate" id="beat-repeat">
+      <h2>beat repeat</h2>
+      <p>grabs a slice of the beat and repeats it, shorter and shorter: the stutter roll before a drop.</p>
+      <h3 class="sub">how to</h3>
+      <p>push the drums' flavor macro to the top: it repeats from 1/4 to 1/16 of a beat. a macro can also target it in the studio.</p>
+      <h3 class="sub">why</h3>
+      <p>the costliest effect on the device, so it is the first to be refused on a heavy song.</p>
+    </section>
+
+    <section class="plate" id="duck">
+      <h2>duck</h2>
+      <p>a sidechain duck: a stem dips in level every time another slot hits (the kick, say), or pumps with the beat.</p>
+      <h3 class="sub">why</h3>
+      <p>the breathing, pumping sound of dance music, and room for the kick.</p>
+      <!-- TODO: duck is not a chain node type in the studio (chains.mjs NODE_TYPES) and no default macro engages it; how does a player turn it on today? -->
+    </section>
+
+    <section class="plate" id="brake">
+      <h2>brake</h2>
+      <p>stops the whole mix over 2 beats, like pulling the plug on a turntable or a tape.</p>
+      <h3 class="sub">how to</h3>
+      <p><kbd>function</kbd> + <kbd>rwd</kbd> held while playing. let go and it comes back over half a beat, landing on the beat as if the song had run on. three sounds, picked in <a href="#tuning">device tuning</a> (brake style):</p>
+      <dl class="kv">
+        <dt>tape</dt><dd>the default: slows down, the pitch falling with the speed, to silence.</dd>
+        <dt>crush</dt><dd>keeps time; its bits and sample rate fall away, then it fades out.</dd>
+        <dt>wash</dt><dd>keeps time; dissolves into grains of its last moment, swelling as the dry goes. with granular on it plays as crush.</dd>
+      </dl>
+      <h3 class="sub">why</h3>
+      <p>an ending or a break with drama. each style needs some cpu: no room means a nack, and the mix plays on.</p>
+      <!-- TODO: the brake switch on the studio's device picture is marked "coming in a later firmware"; today the style is set through the tuning record. confirm the wording once the switch is live. -->
+    </section>
+
+    <section class="plate" id="echo-out">
+      <h2>echo out</h2>
+      <p>the dub exit: the mix becomes its own echo.</p>
+      <h3 class="sub">how to</h3>
+      <p><kbd>function</kbd> + <kbd>fwd</kbd> held while playing: a 3/4-beat echo, and the dry sound cuts from the next beat. let go: the dry returns on the next bar while the echo rings out.</p>
+      <h3 class="sub">why</h3>
+      <p>a clean way out of a phrase or into the next song.</p>
+    </section>
+
+    <section class="plate" id="chains">
+      <h2>chains and the split</h2>
+      <p>a chain is a stem's row of up to 4 effects, in any order, saved in the song.</p>
+      <h3 class="sub">how to</h3>
+      <ul><li>in the rack under the device picture: pick each effect, set its knobs, and whether it is on at start.</li>
+        <li>the default chain is filter, color, granular, spring, all off: the stem plays dry until a macro turns something on.</li>
+        <li>the split sits between two effects: everything after it is the dirty side. blend mixes clean and dirty. with a crossover only the highs go dirty and the lows stay clean.</li>
+        <li>chain presets are kept in this browser; export and import them as json.</li></ul>
+      <h3 class="sub">why</h3>
+      <p>the split lets you wreck the top of a bass and keep its weight. when a stem enters a slot its "on at start" effects are tried in order;
+        one that is busy elsewhere or does not fit stays off with a nack. an effect held by a cut slot moves to a slot that asks for it.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== macros -->
+  <h2 class="ear" id="macros">flavor macros</h2>
+  <div class="pages">
+    <section class="plate wide" id="macros-how">
+      <h2>one fader, many knobs</h2>
+      <p>under <kbd>function</kbd>, each fader turns its slot's flavor macro: one move that drives up to 6 knobs of the stem's chain at once.</p>
+      <h3 class="sub">how to</h3>
+      <ul><li>hold <kbd>function</kbd> and push a fader. the bottom 2 % is the dry stem, exactly; leaving it turns the macro on.</li>
+        <li>pressing <kbd>function</kbd> never moves a macro: each one waits until its fader moves a little from where it was.</li>
+        <li>macros latch: let go of <kbd>function</kbd> and the macro holds its value. to let it go, hold <kbd>function</kbd> and bring that fader back to the bottom.</li>
+        <li>each stem plays its role's default. the studio's macro panel shows it; five presets (below) resolve to the stem's chain.</li></ul>
+      <p class="note">picking a preset in the macro panel is coming in a later firmware.</p>
+      <!-- TODO: index.html's macro note says "other presets: coming in a later firmware" while the README lists the five presets as a studio feature; confirm when a player can pick them. -->
+
+      <table class="map">
+        <thead><tr><th>role</th><th>the default macro, bottom to top</th></tr></thead>
+        <tbody>
+          <tr><td>drums</td><td>low-pass closing to 300 Hz, resonance, drive, then a beat repeat 1/4 → 1/16 beat at the top</td></tr>
+          <tr><td>bass</td><td>low-pass to 180 Hz, drive, tape wow, a little spring</td></tr>
+          <tr><td>other</td><td>blend toward the dirty path, send to the spring, wow</td></tr>
+          <tr><td>vocals</td><td>blend toward the dirty path, send to the spring, high-pass to 700 Hz at the top</td></tr>
+        </tbody>
+      </table>
+      <h3 class="sub">why</h3>
+      <p>one hand, one gesture, a whole sound. a preset only drives effects that are in the stem's chain; a target with no such effect is left out.</p>
+    </section>
+    <section class="plate" id="macro-wash">
+      <h2>wash</h2>
+      <p>spring in, darker, longer; grains under it. for sending a stem into the distance.</p>
+    </section>
+    <section class="plate" id="macro-dub">
+      <h2>dub</h2>
+      <p>spring with a high-pass sweep, resonance, tape wow, and the spring send at the top. the classic dub throw.</p>
+    </section>
+    <section class="plate" id="macro-close">
+      <h2>close</h2>
+      <p>the low-pass shuts with resonance and drive, with crush in the last eighth. a stem falling into a box.</p>
+    </section>
+    <section class="plate" id="macro-lift">
+      <h2>lift</h2>
+      <p>the high-pass rises, the spring opens, grains an octave up at the top. a build-up.</p>
+    </section>
+    <section class="plate" id="macro-full-rip">
+      <h2>full rip</h2>
+      <p>granular to a full wet pad: 1 s grains, shimmer, heavy feedback, darker loop, into the spring. a pad from anything.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== chords, lanes -->
+  <h2 class="ear" id="harmony">chords and lanes</h2>
+  <div class="pages">
+    <section class="plate" id="chords">
+      <h2>chords</h2>
+      <p>play chords in the key of the song, in a sound the song names: pad, pluck, stem harmonizer (a stem shifted onto the chord notes) or stem arpeggio (the same, one note at a time).</p>
+      <h3 class="sub">how to</h3>
+      <ul><li><kbd>function</kbd> + <kbd>track n</kbd>: chord n of the key. pairs 1+2 / 3+4 / 2+3 give chords 5 / 6 / 7. while playing it lands on the next 1/16.</li>
+        <li>keep <kbd>function</kbd> held after a strike: rocker tap strums (<kbd>fwd</kbd> up, <kbd>rwd</kbd> down), hold sustains or arpeggiates;
+          <kbd>vol+</kbd> / <kbd>vol-</kbd> pick the song's two chord qualities; fader 4 adds color (triad, 7th, 9th), fader 3 bends.</li>
+        <li>in the studio's chords panel: pick the sound and its settings. the note track (found from the pitched stems) lets the harmonizer follow the melody.</li></ul>
+      <h3 class="sub">why</h3>
+      <p>adds harmony over any song without knowing its key: the key comes with the song. a song with chord sound none has no chords.
+        a chord needs cpu like an effect and is refused with a nack when there is no room.</p>
+    </section>
+
+    <section class="plate" id="lanes">
+      <h2>lanes and shapes</h2>
+      <p>four lanes move knobs for you, locked to the bar: a filter that breathes every 2 bars, a send that swells.</p>
+      <h3 class="sub">how to</h3>
+      <ul><li>in the performance drawer, each lane has a source (a drawn shape of 4 points, a follower of a slot's loudness, random, or an envelope on the beat or on a slot's hits),
+          a rate (4 bars .. 1/32, triplets too), a depth, and a target (a slot's volume, filter, spring send or blend, a macro, a chain knob, a chord setting).</li>
+        <li>shapes: 8 shared 4-point shapes, stepped to smooth. a scene can swap a lane to another shape.</li>
+        <li>draw on the device: tap <kbd>function</kbd>, then press it again within 300 ms and hold. the leds sweep up; the faders set the 4 points; a <kbd>track</kbd> tap picks the lane;
+          rocker tap: slower / faster; <kbd>vol-</kbd>: stepped or smooth; <kbd>vol+</kbd>: tap tempo (3+ taps). let go of <kbd>function</kbd> to leave.</li></ul>
+      <h3 class="sub">why</h3>
+      <p>movement without a hand on it. every move is ramped, never stepped. without a set the lanes are drawable but bound to nothing: silent.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== jams -->
+  <h2 class="ear" id="jams">jams</h2>
+  <div class="pages">
+    <section class="plate" id="jams-record">
+      <h2>record and replay</h2>
+      <p>a jam records what your hands did, not the sound: every key and fader, in time. replayed, the device plays it again exactly.</p>
+      <h3 class="sub">how to</h3>
+      <ol><li>once, in the studio's jams panel: make the jam pool on the card.</li>
+        <li><kbd>function</kbd> + <kbd>play</kbd> tap (under 250 ms): armed, the play row blinks. recording starts at the next bar where nothing is held (all 8 light 300 ms).</li>
+        <li>the same tap stops; the jam is saved (all 8 blink 3 times). no pool, or a full one: a nack.</li>
+        <li>to replay: jams are listed after the set list, newest first. cue one (<kbd>function</kbd> + <kbd>vol</kbd>) and take it with <kbd>fwd</kbd> + <kbd>play</kbd>: it starts on the next bar.</li>
+        <li>in the studio: list, download, and render a jam to wav with the device's own engine.</li></ol>
+      <h3 class="sub">why</h3>
+      <p>tiny files, and a jam can be edited later. turn on master record in the set's settings to also keep the sound (about 175 MB an hour; it borrows 2 of the device's 8 voices, so fewer stems can crossfade at once while it records).
+        a recording cut by a power loss is kept up to its last written moment. a jam made on another engine version still plays, but may sound different.</p>
+    </section>
+
+    <section class="plate" id="overdub">
+      <h2>overdub</h2>
+      <h3 class="sub">how to</h3>
+      <p>cue a jam (<kbd>function</kbd> + <kbd>vol</kbd>), arm (<kbd>function</kbd> + <kbd>play</kbd> tap), then take it (<kbd>fwd</kbd> + <kbd>play</kbd>).
+        the jam plays and a new one records. the first touch of a key or fader takes that control over for the rest of the pass; controls you never touch play on from the old jam.</p>
+      <h3 class="sub">why</h3>
+      <p>fix one part, or add a layer, without playing the rest again. the old jam stays as it was.</p>
+    </section>
+
+    <section class="plate" id="jam-editor">
+      <h2>jam editor</h2>
+      <p>a jam's gestures (a key down to all keys up, with the fader moves inside it), each at its bar and beat.</p>
+      <h3 class="sub">how to</h3>
+      <p>open a jam with edit in the jams panel. quantize (1/4 .. 1/32, triplets, strength, swing), move, duplicate, delete, trim the end. play a bar range, loop it,
+        export the mix or one track as wav, download, or send back: the edited jam goes to the card as a new jam (installer 0.10.0 or later). the original stays.</p>
+      <h3 class="sub">why</h3>
+      <p>every edit is played again by the device's own engine in the browser, so what you hear is what the device will do. faders moved with no key held never quantize.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== live -->
+  <h2 class="ear" id="live-in">live input</h2>
+  <div class="pages">
+    <section class="plate" id="live">
+      <h2>live input over usb</h2>
+      <p>sp-1ll is also a usb sound card. play from a phone or a computer into a slot, through its fader, chain and the master.</p>
+      <h3 class="sub">how to</h3>
+      <ol><li>plug in usb and pick <code>sp-1ll</code> as the audio output on the phone or computer, then play.</li>
+        <li><kbd>function</kbd> + <kbd>vol-</kbd> with nothing cued (or from the first entry) cues <code>live</code> (it has no led of its own yet).</li>
+        <li><kbd>fwd</kbd> + <kbd>track n</kbd> takes it into slot n. the host's volume keys set its level.</li></ol>
+      <h3 class="sub">why</h3>
+      <p>latency is about 5 ms. it sounds while stopped too. when the host stops sending, the slot fades and waits. jams do not record the live input.</p>
+    </section>
+
+    <section class="plate" id="midi-clock">
+      <h2>midi clock</h2>
+      <p>a daw (or any usb-midi host) that sends its clock to <code>sp-1ll</code> sets the tempo.</p>
+      <h3 class="sub">how to</h3>
+      <p>send clock to the <code>sp-1ll</code> midi port. start: the songs go to bar 1 and play on the next clock. stop: stop at once. song position and continue work too.
+        taps are refused (nack) while a clock holds. with no clock for 250 ms the device lets go and glides back to its own tempo over 2 bars.</p>
+      <h3 class="sub">why</h3>
+      <p>play in time with other gear. notes and ccs are ignored.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== lo-fi, cpu -->
+  <h2 class="ear" id="room">sound and room</h2>
+  <div class="pages">
+    <section class="plate" id="lofi">
+      <h2>lo-fi</h2>
+      <p>store a song at a lower rate or fewer bits. set in the upload panel, for the whole song.</p>
+      <dl class="kv">
+        <dt>24k</dt><dd>saves: half the card reads and decoding, and the song mixes at 24 kHz, which leaves clearly more room for effects. costs: the very top end (air, cymbal sheen).</dd>
+        <dt>12k</dt><dd>saves: a quarter of the reads and decoding. costs: muffled, like an old sampler.</dd>
+        <dt>bits 12 / 8</dt><dd>a sound, not a saving: grit and noise.</dd>
+        <dt>tape bed</dt><dd>brown noise under the other stem, following its fader and cuts. a sound, not a saving.</dd>
+      </dl>
+      <p class="note">per-stem lo-fi (the 24 khz key on each stem in the rack) is coming in a later firmware.</p>
+      <!-- TODO: the brief says lo-fi is "now per stem"; in this code the rack's per-stem 24 khz key is a placeholder and lo-fi is per song (upload panel). update when it lands. -->
+    </section>
+
+    <section class="plate" id="mono">
+      <h2>mono</h2>
+      <p>a stem whose left and right are the same is stored mono, and the device decodes one side only.</p>
+      <h3 class="sub">why</h3>
+      <p>saves a little cpu per stem, at no cost in sound when the stem was mono already. forcing a stereo stem to mono loses its width.</p>
+      <p class="note">the per-stem mono key in the rack is coming in a later firmware.</p>
+    </section>
+
+    <section class="plate" id="bake">
+      <h2>bake</h2>
+      <p>effects that never move (a filter without lfo, color, a spring without chances, auto-wah following loudness, whammy), on from the start and before the split,
+        can be rendered into the stem before upload by the device's own effect code.</p>
+      <h3 class="sub">why</h3>
+      <p>saves: the device spends nothing on them. costs: they can no longer be changed or turned off on the device, and a macro cannot touch them. granular never bakes.</p>
+      <p class="note">the bake key on each effect in the rack is coming in a later firmware.</p>
+      <!-- TODO: the README lists bake as a studio feature; in this code bake.mjs exists but page.mjs does not call it and the rack's bake key is a placeholder. -->
+    </section>
+
+    <section class="plate" id="cpu">
+      <h2>the cpu meter</h2>
+      <p>the device has a fixed amount of work it can do every 2 ms. each stem, effect, chord and lane takes a share. sp-1ll's rule: refuse, never stutter.</p>
+      <h3 class="sub">how to read it</h3>
+      <p>the meter on the device picture, "cpu at song start", shows how full the song is with its chains as uploaded. the rack shows each effect's cost.
+        a heavy song warns before upload: some effects and macros will be refused.</p>
+      <h3 class="sub">why did my effect not turn on</h3>
+      <ul><li>no room: the nack (all 8 flash twice). the effect stays off; what plays is untouched.</li>
+        <li>busy: that effect is already on another slot. cut that slot and the effect can move to yours.</li>
+        <li>faded: if the device runs hot for a moment, the newest effect fades out. it stays out until its macro has been back to the bottom.</li></ul>
+      <h3 class="sub">making room</h3>
+      <p>lo-fi 24k, fewer stems, fewer chain effects on at start, a lighter brake style. a cut slot costs next to nothing once it is silent.</p>
+    </section>
+  </div>
+
+  <!-- ===================================================================== studio -->
+  <h2 class="ear" id="studio">the studio</h2>
+  <div class="pages">
+    <section class="plate" id="studio-song">
+      <h2>song: tempo, downbeat, key</h2>
+      <p>the studio finds each song's tempo, first beat and key. check them before upload.</p>
+      <h3 class="sub">how to</h3>
+      <p>tempo: type it, tap it, or fix a wrong guess with x2 / ÷2. tempo match keeps the song on the shared beat. downbeat: move it a beat or 10 ms at a time until the grid sits on the hits.
+        key: pick it if the guess is wrong. stored: original lets the device change speed (the pitch follows), pre-stretched stores it at the project tempo with its key kept.</p>
+      <h3 class="sub">why</h3>
+      <p>loops, cuts, cues and chords all land on this grid. a wrong downbeat makes every change land off the bar.</p>
+    </section>
+
+    <section class="plate" id="upload">
+      <h2>upload</h2>
+      <p>title, artist, <a href="#lofi">lo-fi</a>, bits and tape bed, then upload to sp-1ll. the chains in the rack go with the song.</p>
+      <h3 class="sub">why</h3>
+      <p>the first upload overwrites the stock album area for good: the studio asks you to confirm.</p>
+    </section>
+
+    <section class="plate" id="folder">
+      <h2>a folder of songs</h2>
+      <p>pick or drop a folder: files named as stems that share a folder and a name prefix become one song; every other audio file is one mix.
+        the queue runs them one after another with the settings you set. a song already on the card is skipped; a full card stops the queue; retry failed runs the failed ones again.</p>
+      <h3 class="sub">why</h3>
+      <p>the sp-1 cannot read a flash drive itself, so the drive goes in the computer.</p>
+    </section>
+
+    <section class="plate" id="defaults">
+      <h2>defaults</h2>
+      <p>tempo match on or off for new songs, and the project tempo: one tempo for the set. songs with a beat grid are stored stretched to it, so they play at their own speed, in their own key.
+        change it and the studio lists the songs stretched to the old one.</p>
+    </section>
+
+    <section class="plate" id="library">
+      <h2>sp-1ll on the device</h2>
+      <p>connect the installer (launcher menu, slot 0) to see the songs on the card, the free space, and delete songs.</p>
+    </section>
+
+    <section class="plate" id="set-settings">
+      <h2>set settings</h2>
+      <dl class="kv">
+        <dt>snap, grid, late window</dt><dd>actions wait for the next grid point; a press just after one fires at once.</dd>
+        <dt>rocker hold</dt><dd>a held strum sustains the chord, or arpeggiates.</dd>
+        <dt>chord source</dt><dd>which stem the harmonizer and arpeggio use.</dd>
+        <dt>pickup hint</dt><dd>the soft track blink when a fader is away from its value.</dd>
+        <dt>capture</dt><dd>granular listens in stereo or mono.</dd>
+        <dt>master record</dt><dd>jams also keep the sound.</dd>
+        <dt>scene take</dt><dd>roll, all on the bar, or cut.</dd>
+      </dl>
+    </section>
+  </div>
+
+  <!-- ===================================================================== tuning, troubleshooting -->
+  <h2 class="ear" id="device">the device</h2>
+  <div class="pages">
+    <section class="plate" id="tuning">
+      <h2>device tuning</h2>
+      <p>every value that depends on a real sp-1: the key levels, the fader range, the cpu cost of each effect, the card speed, how far a fader must move to wake a macro, the brake style.</p>
+      <h3 class="sub">when to touch it</h3>
+      <p>keys that misread, faders that do not reach zero or the top, effects refused too often (or the device too hot), the restart gesture (vol+ &amp; vol-), or a brake style.
+        otherwise leave it: the defaults fit a normal sp-1.</p>
+      <h3 class="sub">how to</h3>
+      <p>in the tuning drawer, with the installer connected: read from device, edit within the ranges, write to device. reset to defaults deletes the record.
+        sp-1ll reads it at boot. writing it also clears the lane shapes drawn on the device.</p>
+      <h3 class="sub">why it is safe</h3>
+      <p>a broken record is ignored and the defaults run; a value out of range is clamped. both flash all 8 twice at boot. the way out is never tunable.</p>
+    </section>
+
+    <section class="plate wide" id="troubleshooting">
+      <h2>troubleshooting</h2>
+      <dl class="kv">
+        <dt>no sound</dt><dd>master volume up (<kbd>vol+</kbd>); faders up; track leds lit (off = cut: tap the track); is a song playing (<kbd>play</kbd>)? the song's end stops and rewinds: press <kbd>play</kbd> again.
+          live input: is <code>live</code> cued and taken, and is the host playing to <code>sp-1ll</code>?</dd>
+        <dt>effect refused</dt><dd>see <a href="#cpu">the cpu meter</a>: no room, busy on another slot, or faded by the guard.</dd>
+        <dt>glitch at song end</dt><dd>at its end the song plays to its last moment, then silence (a granular tail rings out for a few seconds), then it stops and rewinds to the start.
+          on a lo-fi song, an echo's tail can glitch once where the mix changes rate (a live take switches it).</dd>
+        <dt>everything flashes twice</dt><dd>a nack: the device refused what you asked. nothing changed.</dd>
+        <dt>device stuck</dt><dd>stop (<kbd>function</kbd> + <kbd>play</kbd> 1 s), then <kbd>track 1</kbd> + <kbd>track 4</kbd> held 1.2 s and released. still stuck: hold <kbd>function</kbd> about 35 s for the watchdog.
+          from the computer: <code>sprl_install.py to-installer</code>. see <a href="#way-out">the way out</a>.</dd>
+      </dl>
+      <!-- TODO: "glitch at song end": the cause the owner means is unconfirmed. sources: the end rewinds after the stop's fade (play starts at frame 0) and the lo-fi rate-change tail glitch (README, 24 kHz mix). -->
+    </section>
+  </div>
+</div>
+</body>
+</html>

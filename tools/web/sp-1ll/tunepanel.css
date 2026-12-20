@@ -1,0 +1,99 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* the device tuning drawer (tunepanel.mjs), on top of theme.css + rack.css */
+.tune #tune-fields { display: block; margin: 0; } /* not rack.css's grid of number rows */
+.tune .hd { display: flex; align-items: center; gap: 18px; }
+/* a segment readout: lit digits over their unlit ghosts, in a recessed window */
+.tune .seg { position: relative; display: inline-flex; align-items: baseline; gap: 8px; padding: 9px 12px 8px; border-radius: 4px; background: #0c0907;
+  box-shadow: var(--recess); }
+.tune .seg > s { position: relative; text-decoration: none; white-space: pre; font: 400 30px/1 var(--mono); letter-spacing: .04em;
+  color: rgb(var(--led-rgb)); text-shadow: 0 0 6px rgb(var(--led-rgb) / .45); }
+.tune .seg > s::before { content: attr(data-ghost); position: absolute; inset: 0; color: rgb(var(--led-rgb) / .07); text-shadow: none; }
+.tune .seg > em { font: 500 10px/1 Inter, sans-serif; font-style: normal; letter-spacing: .08em; color: #8d8276; }
+.tune .seg.sm > s { font-size: 14px; }
+.tune .seg.sm { padding: 5px 7px 4px; gap: 5px; }
+/* a recessed line of text: the hint, the status */
+.tune :is(.line, #tune-status) { flex: 1; min-width: 0; margin: 0; padding: 8px 12px; border-radius: 4px; background: #120d0a; box-shadow: var(--recess);
+  font: 11px/1.4 var(--mono); color: #ab9f91; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tune .line b { font-weight: 400; color: #ece4d9; }
+.tune #tune-status { white-space: normal; }
+.tune #tune-status.error { color: #ece4d9; }
+.studio .tune #tune-status:empty { display: block; }
+
+/* the ladders: an svg on the sheet's width */
+.tune svg.dia { display: block; width: 100%; overflow: visible; user-select: none; }
+.dia .axis line { stroke: #6a5d51; stroke-width: 1; }
+.dia .axis line.maj { stroke: #ab9f91; }
+.dia text { font: 500 9.5px Inter, sans-serif; letter-spacing: .07em; fill: #ab9f91; }
+.dia text.n { font: 10px var(--mono); letter-spacing: 0; fill: #d8cec1; }
+.dia text.wl { fill: #ece4d9; pointer-events: none; }
+.dia .stile { stroke: #0e0a07; stroke-width: 5; stroke-linecap: round; }
+.dia .rung { stroke: #8d8276; stroke-width: 2; }
+.dia .rung.p { stroke: #c7c3bd; }
+.dia .groove { fill: rgb(var(--light-rgb) / .06); }
+.dia .h { cursor: ew-resize; outline: none; touch-action: none; }
+.dia .h rect.cap { fill: #d6d2cc; stroke: #110d0a; stroke-width: 3; paint-order: stroke; }
+.dia .h:hover rect.cap, .dia .h.sel rect.cap { fill: #f0ede8; }
+.dia .h.sel .rung { stroke: rgb(var(--led-rgb)); }
+.dia .h:focus-visible rect.cap { stroke: rgb(var(--accent-rgb)); }
+.dia .win { fill: #0c0907; }
+.dia .winlit { fill: rgb(var(--light-rgb) / .1); }
+.dia .lampc { fill: rgb(var(--led-rgb)); filter: drop-shadow(0 0 3px rgb(var(--led-rgb) / .8)); }
+
+/* the frame budget: a recessed track, each cost in the load a cream block laid end to end */
+.tune .bud { position: relative; height: 58px; margin: 34px 0 0; border-radius: 4px; background: #0c0907; box-shadow: var(--recess); }
+.tune .blk { position: absolute; top: 9px; bottom: 9px; border-radius: 2px; background: var(--keycap); box-shadow: var(--bevel-hi), var(--bevel-lo);
+  font: 500 9.5px/40px Inter, sans-serif; letter-spacing: .05em; color: #3b3129; text-align: center; overflow: hidden; white-space: nowrap;
+  cursor: ew-resize; outline: none; touch-action: none; }
+.tune .blk[hidden] { display: none; }
+.tune .blk.sel { box-shadow: var(--bevel-hi), var(--bevel-lo), 0 0 0 2px rgb(var(--led-rgb) / .8); }
+.tune .blk.over { animation: dbl 1.2s steps(1, end) infinite; }
+.tune .blk:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); }
+.tune .lim { position: absolute; top: -26px; bottom: -8px; width: 0; margin-left: -1px; border-left: 2px solid rgb(var(--led-rgb)); cursor: ew-resize; outline: none; touch-action: none; }
+.tune .lim::after { content: ""; position: absolute; inset: 0 -6px; } /* a wider grip than the line */
+.tune .lim:focus-visible { border-color: rgb(var(--accent-rgb)); }
+.tune .lim span { position: absolute; left: 6px; top: -2px; white-space: nowrap; }
+.tune .budax { position: relative; height: 26px; }
+.tune .budax i { position: absolute; top: 4px; width: 1px; height: 6px; background: #8d8276; }
+.tune .budax span { position: absolute; top: 12px; transform: translateX(-50%); font: 10px var(--mono); color: #ab9f91; }
+.tune .sum { display: flex; gap: 22px; align-items: center; margin-top: 12px; }
+.tune .sum .hint2 { margin-left: auto; }
+.tune .load { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px 16px; margin-top: 16px; }
+.studio .tune .load button:is(*, :hover, :active) { display: flex; align-items: center; gap: 8px; min-height: 0; margin: 0; padding: 4px 2px; background: none; box-shadow: none;
+  border-radius: 0; font: 500 10.5px/1 Inter, sans-serif; letter-spacing: .04em; color: #8d8276; text-shadow: var(--engrave); text-align: left; }
+.studio .tune .load button[aria-pressed=true] { color: #ece4d9; }
+.studio .tune .load button[aria-pressed=true] .lamp { background: rgb(var(--led-rgb));
+  box-shadow: 0 0 2px 1px rgb(var(--led-rgb) / .9), 0 0 8px 2px rgb(var(--led-rgb) / .4); }
+.studio .tune .load button:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 2px; }
+.tune .load .mono { margin-left: auto; font-size: 10.5px; color: #d8cec1; }
+.tune .load .x { color: rgb(var(--led-rgb)); }
+
+/* the rest: each group's plate of parts */
+.tune .rest { display: flex; flex-wrap: wrap; gap: 22px 30px; }
+.tune .grp { flex: 1 1 auto; min-width: 140px; }
+.tune .grp h3.sub { margin-top: 0; }
+.tune .knobs { display: flex; flex-wrap: wrap; gap: 12px 4px; }
+.tune .knobs .knob { width: 80px; }
+.tune .knobs .knob span { white-space: normal; min-height: 2.3em; font-size: 9.5px; line-height: 1.15; }
+.tune .knob.sel em { color: rgb(var(--led-rgb)); }
+.tune .ledrow { display: grid; grid-template-columns: repeat(8, minmax(26px, 1fr)); gap: 4px; margin-bottom: 14px; text-align: center; cursor: pointer; }
+.tune .ledrow > div { display: flex; flex-direction: column; align-items: center; gap: 5px; outline: none; touch-action: none; }
+.tune .ledrow > div:focus-visible .seg { outline: 2px solid rgb(var(--accent-rgb)); }
+.tune .vchoice { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; margin: 4px 0 14px; }
+.studio .tune .vchoice button:is(*, :hover) { font-size: 10.5px; min-height: 0; padding: 2px 0; margin: 0; background: none; box-shadow: none; }
+.tune .keys { margin-top: 12px; }
+.tune .unused { opacity: .4; }
+
+/* the service row: cream keys (lamp, cap, label drawn around the button's text) + the status line */
+.tune .svc { display: flex; align-items: flex-end; gap: 22px; margin-top: 22px; padding-top: 16px; border-top: 2px solid #0e0a07;
+  box-shadow: 0 1px 0 rgb(var(--light-rgb) / .05) inset; }
+.studio .tune .svc button:is(.k, .hw-file):is(*, :hover, :active, [disabled]) { display: inline-flex; flex-direction: column; align-items: center; gap: 4px;
+  min-height: 0; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none;
+  font: 500 10px/1 Inter, sans-serif; letter-spacing: .07em; color: #ab9f91; text-shadow: var(--engrave); white-space: nowrap; }
+.tune .svc button::before { content: ""; order: -2; width: 6px; height: 6px; border-radius: 50%; background: #0b0806;
+  box-shadow: inset calc(var(--light-x) * 1px) calc(var(--light-y) * 1px) 1px rgb(var(--shade-rgb) / .9), calc(var(--light-x) * .6px) calc(var(--light-y) * .6px) 0 rgb(var(--light-rgb) / .14); }
+.tune .svc button::after { content: ""; order: -1; width: 14px; height: 22px; border-radius: 3px; background: var(--keycap); box-shadow: var(--bevel-hi), var(--bevel-lo), var(--well); }
+.tune .svc button:active::after { box-shadow: var(--pit), var(--well); }
+.tune .svc button[data-armed="1"]::before { background: rgb(var(--led-rgb)); box-shadow: 0 0 2px 1px rgb(var(--led-rgb) / .9), 0 0 8px 2px rgb(var(--led-rgb) / .4); }
+.studio .tune .svc button[disabled] { cursor: not-allowed; opacity: .45; }
+.tune .svc button[disabled]:active::after { box-shadow: var(--bevel-hi), var(--bevel-lo), var(--well); }
+.tune .svc button:focus-visible::after { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 2px; }

@@ -238,16 +238,45 @@ try {
     assert.match(await js(`document.getElementById("up-status").textContent`), /connect the installer first/);
   });
 
-  await check("device tuning: every field in every group, an insane edit says why, device buttons need a link", async () => {
-    // counts from tune.mjs (sp-1ll.mjs pins them against sprl_tune.py): the page draws them all
+  await check("device tuning: every field in every group set by its control, keys keep focus, an insane edit says why, device buttons need a link", async () => {
+    // counts from tune.mjs (sp-1ll.mjs pins them against sprl_tune.py): a hidden input per field, and a control for each
     assert.equal(await js(`document.querySelectorAll("#tune-fields input[type=number]").length`), TUNE.N);
-    assert.equal(await js(`document.querySelectorAll("#tune-fields section h3").length`), TUNE.GROUPS.length);
+    assert.equal(await js(`new Set([...document.querySelectorAll("#tune-fields [data-i]")].map((e) => e.dataset.i)).size`), TUNE.N);
     assert.equal(await js(`document.getElementById("tune-led_1").value`), "0");
     for (const id of ["tune-read", "tune-write", "tune-reset"]) assert.equal(await js(`document.getElementById("${id}").disabled`), true);
-    await js(`(() => { const i = document.getElementById("tune-led_2"); i.value = "0"; i.dispatchEvent(new Event("input")); })()`);
+    // each field through its own control (a cost lit into the load first, so its block shows), then back to its default
+    const unset = await js(`(() => {
+      const bad = [], key = (e, k) => e.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+      for (const [i, [name, def, , hi]] of ${JSON.stringify(TUNE.FIELDS)}.entries()) {
+        const input = document.getElementById("tune-" + name), els = [...document.querySelectorAll('#tune-fields [data-i="' + i + '"]')];
+        const load = els.find((e) => e.matches("[data-load]")), lit = load?.getAttribute("aria-pressed") === "true";
+        if (load && !lit) load.click();
+        const c = els.find((e) => e.getAttribute("role") === "slider" && e.checkVisibility());
+        if (c) { c.focus(); key(c, def < hi ? "ArrowUp" : "ArrowDown"); }
+        else els.find((e) => e.matches("button.k") || (e.matches("button:not([data-load])") && e.getAttribute("aria-pressed") !== "true"))?.click(); // a key toggles
+        if (+input.value === def) bad.push(name);
+        input.value = def; input.dispatchEvent(new Event("input"));
+        if (load && !lit) load.click();
+      }
+      return bad;
+    })()`);
+    assert.deepEqual(unset, []);
+    // real arrow keys step the same control twice: the drawer redraws without taking focus away
+    const t4 = TUNE.I.track_mv_4, def4 = TUNE.FIELDS[t4][1];
+    await js(`document.querySelector('#tune-fields .h[data-i="${t4}"]').focus()`);
+    for (let k = 0; k < 2; k++) await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
+    assert.equal(await js(`document.activeElement.dataset.i`), String(t4));
+    assert.equal(await js(`document.getElementById("tune-track_mv_4").value`), String(def4 + 2));
+    assert.equal(await js(`document.querySelector("#tune-hint b").textContent`), "track_mv_4");
+    assert.equal(await js(`document.querySelector("#tune-ro s").textContent.trim()`), String(def4 + 2));
+    await js(`(() => { const i = document.getElementById("tune-track_mv_4"); i.value = "${def4}"; i.dispatchEvent(new Event("input")); })()`);
+    // led_2 stepped down onto led_1's output: the status says why it can't be written
+    const led2 = `document.querySelector('#tune-fields [data-i="${TUNE.I.led_2}"]')`;
+    await js(`${led2}.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`);
     assert.match(await js(`document.getElementById("tune-status").textContent`), /^can't write: led_1\.\.led_8/);
     assert.equal(await js(`document.getElementById("tune-status").classList.contains("error")`), true);
-    await js(`(() => { const i = document.getElementById("tune-led_2"); i.value = "1"; i.dispatchEvent(new Event("input")); })()`);
+    await js(`${led2}.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))`);
+    assert.equal(await js(`document.getElementById("tune-led_2").value`), "1");
     assert.equal(await js(`document.getElementById("tune-status").classList.contains("error")`), false);
   });
 

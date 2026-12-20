@@ -3,6 +3,7 @@
 // library over ../sprl.js (window.SPRL, loaded first). Formats and flows: song.mjs.
 import * as G from "./song.mjs";
 import * as T from "./tune.mjs";
+import { tunePanel } from "./tunepanel.mjs";
 import * as C from "./chains.mjs";
 import * as N from "./notes.mjs";
 import * as SET from "./set.mjs";
@@ -844,21 +845,8 @@ async function disconnect() {
 const tuneId = (name) => `tune-${name}`;
 const tuneValues = () => T.FIELDS.map(([name]) => { const s = $(tuneId(name)).value; return s === "" ? NaN : +s; });
 
-function tuneFields() {
-  $("tune-fields").replaceChildren(...T.GROUPS.map(([title, first, last]) => {
-    const sec = document.createElement("section");
-    sec.append(Object.assign(document.createElement("h3"), { textContent: title }));
-    for (const [name, def, lo, hi, units] of T.FIELDS.slice(T.I[first], T.I[last] + 1)) {
-      const row = Object.assign(document.createElement("div"), { className: "row" });
-      const input = Object.assign(document.createElement("input"), { type: "number", id: tuneId(name), min: lo, max: hi, step: 1, value: def });
-      input.oninput = tuneCheck;
-      row.append(Object.assign(document.createElement("label"), { htmlFor: input.id, textContent: name, className: "mono" }), input,
-        Object.assign(document.createElement("span"), { className: "muted", textContent: `${lo}..${hi} ${units}` }));
-      sec.append(row);
-    }
-    return sec;
-  }));
-}
+// drawn as what each field sets (tunepanel.mjs), over a hidden input#tune-<name> per field
+const tuneFields = () => tunePanel($("tune-fields"), tuneCheck);
 
 function tuneShow(v) {
   T.FIELDS.forEach(([name], i) => { $(tuneId(name)).value = v[i]; });
@@ -1218,7 +1206,7 @@ function update() {
   const tuneReady = !!st.link && st.tune && !st.busy;
   $("tune-read").disabled = $("tune-reset").disabled = !tuneReady;
   $("tune-write").disabled = !tuneReady || !!T.problem(tuneValues());
-  if (!tuneReady) { $("tune-reset").dataset.armed = ""; $("tune-reset").textContent = "reset to defaults"; }
+  if (!tuneReady) { $("tune-reset").dataset.armed = ""; $("tune-reset").textContent = "reset"; }
   for (const id of ["tap", "x2", "half", "bpm"]) $(id).disabled = !st.stems.length;
   for (const id of ["db-beat-", "db-beat+", "db-ms-", "db-ms+", "bpb"]) $(id).disabled = !st.stems.length || !st.match || !st.bpm;
   if (!st.busy && !$("up-status").classList.contains("error") && !/^uploaded/.test($("up-status").textContent))
@@ -1319,7 +1307,7 @@ $("tune-write").onclick = tuneWrite;
 $("tune-reset").onclick = () => {
   const b = $("tune-reset");
   if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.textContent = "reset: sure?"; return; }
-  b.dataset.armed = ""; b.textContent = "reset to defaults";
+  b.dataset.armed = ""; b.textContent = "reset";
   tuneReset();
 };
 $("tune-export").onclick = tuneExport;

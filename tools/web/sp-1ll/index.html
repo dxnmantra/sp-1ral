@@ -14,6 +14,7 @@
 <title>sp-1ll songs</title>
 <link rel="stylesheet" href="../assets/theme.css">
 <link rel="stylesheet" href="rack.css">
+<link rel="stylesheet" href="tunepanel.css">
 </head>
 <body class="studio page">
 <nav class="tabs" aria-label="areas">
@@ -283,15 +284,16 @@
 <div class="drawer" aria-label="tuning drawer">
   <h2 class="ear">device tuning</h2>
   <div class="bay">
-    <section class="plate span-all" aria-label="device tuning">
-      <p class="note">the values sp-1ll reads at boot from its record on the card. a record that breaks the rules below is ignored and the defaults run; a value out of range is clamped. both blink a nack at boot.</p>
-      <div class="keys"><button id="tune-read" type="button" disabled>read from device</button>
-        <button id="tune-write" type="button" disabled>write to device</button>
-        <button id="tune-reset" type="button" disabled>reset to defaults</button>
-        <button id="tune-export" type="button">export json</button>
-        <label for="tune-import">import json</label><input id="tune-import" type="file" accept=".json,application/json"></div>
-      <div id="tune-status" class="status" role="status" aria-live="polite">showing the defaults. connect the installer (0.6.0 or later) to read the record.</div>
-      <div id="tune-fields" class="fields"></div>
+    <section class="plate span-all tune" aria-label="device tuning">
+      <!-- the values sp-1ll reads at boot from its record on the card, drawn by tunepanel.mjs. a record that breaks
+           the rules is ignored and the defaults run; a value out of range is clamped. both blink a nack at boot. -->
+      <div id="tune-fields"></div>
+      <div class="svc"><button id="tune-read" class="k" type="button" disabled>read</button>
+        <button id="tune-write" class="k" type="button" disabled>write</button>
+        <button id="tune-reset" class="k" type="button" disabled>reset</button>
+        <button id="tune-export" class="k" type="button">export json</button>
+        <label for="tune-import">import json</label><input id="tune-import" type="file" accept=".json,application/json">
+        <div id="tune-status" class="status" role="status" aria-live="polite">showing the defaults. connect the installer (0.6.0 or later) to read the record.</div></div>
     </section>
   </div>
 </div>

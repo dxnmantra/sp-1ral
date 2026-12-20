@@ -61,6 +61,7 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 #define SB_IDLE        ENG_MS(25000) /* the hold lets go by itself this long after its last key
 				      * press (the Play tap that began it, then any key but Function) */
 #define SB_MAX         ENG_MS(100000) /* ... or this long after Function went down */
+#define GBACK          ENG_MS(1000)  /* a slot the CPU guard cut is back this long after its last event */
 #define SB_WARN        ENG_MS(2000)  /* the Play row blinks this long before either */
 #define OFF_ARM_BLOCKS ENG_MS(3000)  /* Function alone, stopped: power-off arms */
 #define OFF_BLOCKS     ENG_MS(4000)  /* ... then 1 s animation, release cancels */
@@ -3065,6 +3066,7 @@ static void track_key(struct eng *e, int n, bool dn)
 
 	if (dn) {
 		chord_pick(e, n, ENG_SRC_TOUCH);
+		e->gcut &= (uint8_t)~(1u << n); /* the hand's from here: the guard's cut does not return */
 		s->pre = s->cut;
 		s->cut = !s->cut;
 		s->tdown = e->blk;
@@ -4011,6 +4013,25 @@ static void tick(struct eng *e)
 	if (e->stop_at && e->blk >= e->stop_at) {
 		e->stop_at = 0;
 		transport(e, false);
+	}
+	/* The guard's cuts come back by themselves, a slot each GBACK the guard stayed quiet, when
+	 * the cap has room for it (an un-cut's admission, without the flash); a slot the hand cut
+	 * or un-cut meanwhile is the hand's.
+	 */
+	if (e->gcut && e->blk - e->gdry_at >= GBACK) {
+		struct eng_slot *s = &e->slot[__builtin_ctz(e->gcut)];
+		float m = s->mute.tgt;
+
+		s->mute.tgt = 1.0f;
+		bool ok = cpu_ok(e);
+
+		s->mute.tgt = m;
+		e->gdry_at = e->blk;
+		if (ok) {
+			e->gcut &= (uint8_t)(e->gcut - 1u);
+			s->cut = false;
+			update_mutes(e);
+		}
 	}
 	if (e->snb.at && (int32_t)(e->blk - e->snb.at) >= 0) {
 		e->snb.at = 0;
@@ -6570,6 +6591,15 @@ static int cpu_shed(struct eng *e, bool live)
 		} else if (live && e->lv.vn >= 0 && e->lv.to >= 0) {
 			c = e->cfg.cost[ENG_CY_LIVE];
 			live_release(e);
+		} else if (e->ch.on && !ch_silent(&e->ch.dsp)) {
+			/* a chord's release is all that is left: it costs what the held chord did, so
+			 * its tail is cut (the stems were, one by one, while it rang out)
+			 */
+			c = chord_cost(e);
+			ch_cancel(&e->ch.dsp, 0, 0);
+			for (int k = 0; k < CH_TONES; k++) {
+				e->ch.dsp.t[k].stage = 0;
+			}
 		} else {
 			return 0;
 		}
@@ -6627,6 +6657,7 @@ static void shed_voice(struct eng *e)
 
 			if (s->va >= 0 && !s->cut && s->mute.tgt > 0.0f) {
 				s->cut = true;
+				e->gcut |= (uint8_t)(1u << best); /* it comes back by itself (tick) */
 				update_mutes(e);
 				break;
 			}
@@ -6643,6 +6674,7 @@ static void cpu_guard(struct eng *e)
 {
 	if (cpu_shed(e, true)) {
 		e->gdry = 0;
+		e->gdry_at = e->blk;
 		return;
 	}
 	e->gdry = e->gdry && e->blk - e->gdry_at <= GDRY_BLOCKS ? (uint8_t)(e->gdry + 1) : 1;
@@ -9453,7 +9485,7 @@ static bool jam_quiet(const struct eng *e)
 {
 	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
-	    e->gmove >= 0 || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st) {
+	    e->gmove >= 0 || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
 		return false;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {

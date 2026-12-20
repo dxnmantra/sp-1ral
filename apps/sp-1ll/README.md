@@ -359,10 +359,15 @@ in a mean of 800) is not an overload: the I2S queue holds 4 blocks. 0.16.1 acted
 blocks over 90 % and faded effects the moment they were engaged. What the guard takes stays out: no
 latch takes it while it fades, and a macro that engaged it (or drives its send or its beat
 repeat) leaves it alone until the macro has been back to its bottom. A chord already releasing is
-passed over (it frees nothing more). When the guard finds nothing left to fade twice within
+passed over while anything else is left (its release costs what the held chord did); with
+nothing else left its tail is cut. When the guard finds nothing left to fade twice within
 250 ms, the voices are the overload: the roll stops, the least-done crossfade's incoming stem fades
 out (its fader is inert until the next mix-in), else the last uncut slot is cut; each with the
-double flash.
+double flash. A slot the guard cut comes back by itself: one slot each second the guard has
+stayed quiet, when the cap has room for it (no flash); a Track key pressed meanwhile makes the
+cut the hand's, and a jam's arm waits for the last one. Through 0.23.0 a releasing chord was
+passed over to the end, so the guard cut all four stems while a pad rang out, and they stayed
+cut until each Track was tapped.
 
 **CPU report.** The device measures what the model guesses and prints it on its USB console
 (the CDC ACM serial port, 2fe3:0004; any terminal, any baud; nothing waits for a host). A line

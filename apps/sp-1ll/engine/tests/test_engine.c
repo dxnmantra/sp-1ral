@@ -4174,6 +4174,43 @@ static void test_chord_guard(void)
 	printf("  guard takes a held chord: nack once; a releasing chord is passed over\n");
 }
 
+/* The guard and a chord's release: the held chord is taken (it releases), and while its tail
+ * rings (it costs what the held chord did) the next events cut the tail, not the stems (through
+ * 0.23.0 the releasing chord was passed over and the four slots were cut one by one while a
+ * pad rang out: U1, the log of the 0.23.0 play test).
+ */
+static void test_guard_chord_tail(void)
+{
+	songs_plain();
+	song_chord(0, NULL, 0x87); /* pad, G minor */
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(70);
+	CHECK(E.ch.on && E.ch.gated && !ch_silent(&E.ch.dsp));
+	uint32_t n = E.nacks, f = E.cpu_fades;
+
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(10);
+	CHECK(E.cpu_fades == f + 1 && E.nacks == n + 1 && !E.ch.gated && !ch_silent(&E.ch.dsp));
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU}); /* 20 ms on: the tail goes */
+	run(10);
+	CHECK(E.cpu_fades == f + 2 && E.nacks == n + 1 && ch_silent(&E.ch.dsp));
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(10);
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		CHECK(!E.slot[i].cut && E.slot[i].mute.tgt == 1.0f);
+	}
+	CHECK(E.nacks == n + 1);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(600);
+	CHECK(!E.ch.on);
+	printf("  guard and a releasing chord: its tail is cut before any stem\n");
+}
+
 /* A re-voice while the chord releases (the keys up, then the quality flip): the tones go on
  * releasing. Through 0.23.0 the dip took a releasing tone back up at the retune, with nothing
  * left to let it go: it rang on after Function came up.
@@ -7526,6 +7563,38 @@ static void test_guard_voices(void)
 	printf("  guard on the voices: a crossfade's incoming stem, then a cut, only when sustained\n");
 }
 
+/* A slot the guard cut comes back by itself, 1 s after the guard's last event, without a
+ * flash (through 0.23.0 it stayed cut until its Track was tapped: "everything muted"); a slot
+ * whose Track the hand pressed meanwhile stays as the hand left it.
+ */
+static void test_guard_back(void)
+{
+	for (int hand = 0; hand < 2; hand++) {
+		setup(1, 65536);
+		play_from_start();
+		run(1000);
+		uint32_t n = E.nacks;
+
+		for (int i = 0; i < 4; i++) { /* sustained, nothing to fade: slots 4 and 3 are cut */
+			eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+			run(20);
+		}
+		CHECK(E.slot[3].cut && E.slot[2].cut && !E.slot[1].cut && E.nacks == n + 2);
+		if (hand) { /* slot 4: un-cut and cut again by hand */
+			tap(ENG_T4);
+			tap(ENG_T4);
+			CHECK(E.slot[3].cut);
+		}
+		run(ENG_MS(1000) - 40);
+		CHECK(E.slot[2].cut); /* not before a second without an event */
+		run(40);
+		CHECK(!E.slot[2].cut && E.slot[2].mute.tgt == 1.0f && E.slot[3].cut);
+		run(ENG_MS(1000) + 2); /* one a second */
+		CHECK(!E.slot[2].cut && E.slot[3].cut == !!hand && E.nacks == n + 2 && E.underruns == 0);
+	}
+	printf("  guard cuts return by themselves, a slot a second; the hand's cut stays\n");
+}
+
 /* Late audio (an I2S write error) sheds only as the 3rd within 1 s, then counts again. */
 static void test_late_step(void)
 {
@@ -8739,6 +8808,7 @@ int main(int argc, char **argv)
 	test_pickup();
 	test_cue_wrap();
 	test_guard_voices();
+	test_guard_back();
 	test_late_step();
 	test_swap();
 	test_roll();
@@ -8803,6 +8873,7 @@ int main(int argc, char **argv)
 	test_chord_bend();
 	test_chord_keys();
 	test_chord_guard();
+	test_guard_chord_tail();
 	test_chord_revoice_release();
 	test_chord_pad_cap();
 	test_chord_source();

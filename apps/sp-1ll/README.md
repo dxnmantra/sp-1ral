@@ -525,7 +525,9 @@ version`). Jams from before 0.15.0 all count as another version (a backspin reco
 now replays as echo out). Version 7 (0.18.0): each song has its own uid (the header's crc32;
 before, every song had the same one), which the replay's checkpoints cover: a version 6 jam
 plays the same, but its checkpoints no longer match. Version 8 (0.19.0): echo out and the wash
-on the 8-bit line with its history.
+on the 8-bit line with its history. Version 9 (0.21.0): the cue goes around past either
+end, and the CPU guard passes a releasing chord over and, with nothing left, sheds a voice (a
+jam that pressed Function + vol past an end, or met the guard, replays differently).
 
 **Master record** (the set's `master record` setting, off by default). A jam then also records
 what is heard: the output after the limiter, IMA-ADPCM (the song format's 512 B blocks, a

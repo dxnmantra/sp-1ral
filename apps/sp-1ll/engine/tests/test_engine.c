@@ -5196,8 +5196,9 @@ static void test_snapback(void)
 	run(100);
 	CHECK(!E.loop_on);
 
-	/* it lets go by itself: 20 s after Function went down (16 bars at 120 are 32 s), the Play
-	 * row blinking over its last bar; Function still down does nothing more */
+	/* it lets go by itself: 25 s after its last key press (the Play tap, then any key but
+	 * Function: a fader is none), or 100 s after Function went down with a key every 10 s; the
+	 * Play row blinking over its last 2 s; Function still down does nothing more */
 	for (int fast = 0; fast < 2; fast++) {
 		setup(0, fast ? 131072 : 65536);
 		play_from_start();
@@ -5205,18 +5206,25 @@ static void test_snapback(void)
 		uint32_t b0 = E.blk, b1;
 
 		sb_enter();
-		b1 = E.blk;
-		CHECK(E.snb.st == 1);
+		CHECK(E.snb.st == 1 && E.snb.end == b0 + 1 + ENG_MS(25000)); /* from the Play press */
 		if (fast) {
 			tap(ENG_PLAY); /* a loop: the 15 s song does not end under the hold */
 		}
-		if (fast) { /* 240 BPM: 16 bars of hold are 16 s */
-			CHECK(E.snb.end - b1 > 8000 - 6 && E.snb.end - b1 <= 8000);
-		} else {
-			CHECK(E.snb.end == b0 + ENG_MS(20000));
-		}
+		b1 = E.blk;
 		tap(ENG_T2);
+		CHECK(E.snb.end == b1 + ENG_MS(25000));
+		faders(1023, 1023, 900, 1023);
 		run(1000);
+		CHECK(E.snb.end == b1 + ENG_MS(25000)); /* a fader move is no key press */
+		while (fast && E.blk + ENG_MS(10000) < b0 + ENG_MS(100000)) {
+			run(ENG_MS(10000) - 4); /* a key every 10 s: only the cap ends it */
+			tap(ENG_T3);
+			tap(ENG_T3);
+			CHECK(E.snb.st == 1);
+		}
+		if (fast) {
+			CHECK(E.snb.end == b0 + ENG_MS(100000));
+		}
 		int lit = 0, dim = 0;
 
 		for (int i = 4; i < 8; i++) { /* held: Function's Play row (dim, the beat lit) */
@@ -5227,7 +5235,7 @@ static void test_snapback(void)
 		while (E.blk < E.snb.end - 300) {
 			step();
 		}
-		for (int i = 0; i < 250; i++) { /* the last bar: all four blink together */
+		for (int i = 0; i < 250; i++) { /* the last 2 s: all four blink together */
 			step();
 			CHECK(E.led[4] == ((E.blk - 1) % ENG_MS(250) < ENG_MS(125) ? 1023 : 0));
 			CHECK(E.led[5] == E.led[4] && E.led[6] == E.led[4] && E.led[7] == E.led[4]);
@@ -5272,7 +5280,8 @@ static void test_snapback(void)
 	run(5);
 	printf("  snap-back hold: Function + Play tap, Function down 250 ms more; volumes, cuts, "
 	       "reverse, half speed and loops return on the grid (snap off: at the release), a "
-	       "latched loop comes back in phase, it lets go by itself at 20 s / 16 bars\n");
+	       "latched loop comes back in phase, it lets go by itself 25 s after its last key press "
+	       "or 100 s after Function went down\n");
 }
 
 /* ---- jams ---- */

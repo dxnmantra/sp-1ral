@@ -54,9 +54,14 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 #define STOP_BLOCKS    ENG_MS(1000)  /* Function + Play hold (or the vol pair's): transport stop */
 #define SB_BLOCKS      ENG_MS(250)   /* a Function + Play tap, Function still down this long after
 				      * Play came up: the snap-back hold (up sooner: the jam tap) */
-#define SB_MAX         ENG_MS(20000) /* the hold lets go by itself this long after Function went
-				      * down (the kit's dead-man resets at 30 s of Function) ... */
-#define SB_BARS        16            /* ... or after this many bars of hold, whichever is first */
+/* The hold's own limits, each inside one of the kit's dead-man's (which resets the device):
+ * SB_IDLE under CONFIG_SPRL_DEADMAN_MS (30 s of Function with no other key pressed: a press
+ * restarts it), SB_MAX under CONFIG_SPRL_DEADMAN_MAX_MS (120 s of one Function hold, whatever is
+ * pressed). A change to either Kconfig value moves these with it. */
+#define SB_IDLE        ENG_MS(25000) /* the hold lets go by itself this long after its last key
+				      * press (the Play tap that began it, then any key but Function) */
+#define SB_MAX         ENG_MS(100000) /* ... or this long after Function went down */
+#define SB_WARN        ENG_MS(2000)  /* the Play row blinks this long before either */
 #define OFF_ARM_BLOCKS ENG_MS(3000)  /* Function alone, stopped: power-off arms */
 #define OFF_BLOCKS     ENG_MS(4000)  /* ... then 1 s animation, release cancels */
 #define AUTO_OFF       ENG_MS(600000) /* stopped and untouched 10 min */
@@ -3325,6 +3330,14 @@ static void sb_release(struct eng *e)
 	e->jam.snap = sn;
 }
 
+/* The hold's end: SB_IDLE after the key press at block `at`, SB_MAX after Function went down. */
+static void sb_limit(struct eng *e, uint32_t at)
+{
+	uint32_t idle = at + SB_IDLE - e->blk, max = e->fn_at + SB_MAX - e->blk;
+
+	e->snb.end = e->blk + (idle < max ? idle : max);
+}
+
 static void on_key(struct eng *e, int k, bool dn)
 {
 	unsigned bit = 1u << k;
@@ -3349,6 +3362,9 @@ static void on_key(struct eng *e, int k, bool dn)
 	e->touched_at = e->blk;
 	if (dn) {
 		e->kdown[k] = e->blk;
+		if (e->snb.st == 1) {
+			sb_limit(e, e->blk); /* a key press: the idle limit counts from here */
+		}
 		if (k != ENG_FN) {
 			e->draw.arm = 0; /* draw enters only from a clean tap and a press, nothing between */
 		}
@@ -3499,12 +3515,9 @@ static void on_key(struct eng *e, int k, bool dn)
  */
 static void sb_begin(struct eng *e)
 {
-	uint32_t left = e->fn_at + SB_MAX - e->blk;
-	uint64_t bars = e->beat_q ? (bar_q(e) >> 32) * SB_BARS / ENG_BLOCK : left;
-
 	on_key(e, ENG_FN, false);
 	e->snb.st = 1;
-	e->snb.end = e->blk + (uint32_t)(bars < left ? bars : left);
+	sb_limit(e, e->kdown[ENG_PLAY]);
 	e->snb.cut = e->snb.rev = e->snb.half = 0;
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		const struct eng_slot *s = &e->slot[n];
@@ -5264,9 +5277,8 @@ static void leds(struct eng *e)
 			L[4 + i] = (unsigned)i == e->cue_idx % 4u ? 1023 : 0;
 		}
 	}
-	if (e->snb.st == 1 && e->snb.end - t <= (e->beat_q ? (uint32_t)((bar_q(e) >> 32) / ENG_BLOCK)
-							 : ENG_MS(2000))) {
-		for (int i = 0; i < 4; i++) { /* its last bar: the Play row blinks (as an armed jam's) */
+	if (e->snb.st == 1 && e->snb.end - t <= SB_WARN) {
+		for (int i = 0; i < 4; i++) { /* its last 2 s: the Play row blinks (as an armed jam's) */
 			L[4 + i] = t % ENG_MS(250) < ENG_MS(125) ? 1023 : 0;
 		}
 	}

@@ -178,7 +178,7 @@
         <dt>mix-in</dt><dd>track dim = old song, bright = new, fast blink = filling; play row = roll progress.</dd>
         <dt>cue</dt><dd>1.5 s. the set list counts in groups of 4: the track row is the group number in binary (track 1 = group 1, track 2 = 2, tracks 1 + 2 = 3, track 3 = 4, ...), the play row lights the song's place in its group.</dd>
         <dt>stop</dt><dd>the play row fills over 1 s.</dd>
-        <dt>snap-back hold</dt><dd>play row dim with the beat lit, as under function; its last bar: the play row blinks.</dd>
+        <dt>snap-back hold</dt><dd>play row dim with the beat lit, as under function; its last 2 s: the play row blinks.</dd>
         <dt>all 8 flash twice</dt><dd>a nack: refused (no room, busy, nothing to take). nothing changed.</dd>
         <dt>play row flash</dt><dd>the card was late for a moment.</dd>
         <dt>jams</dt><dd>play row blinks: armed. all 8 on 300 ms: recording starts. all 8 blink 3 times: saved.</dd>
@@ -231,7 +231,7 @@
         <li>the controls are the home layer's: faders are volumes, <kbd>track</kbd> cuts (three held: solo), <kbd>track</kbd> held + <kbd>vol</kbd> reverses or halves the speed, <kbd>play</kbd> loops.</li>
         <li>let <kbd>function</kbd> go: volumes, cuts, reverse, half speed and the loop return, on the next snap point (snap off: at once). a loop you made goes; a latched loop that was on before comes back.</li>
         <li>the faders then wait for a move, as after any layer: nothing jumps.</li>
-        <li>it lets go by itself after 16 bars, or 20 s after <kbd>function</kbd> went down: the play row blinks through the last bar. let <kbd>function</kbd> go then.</li></ul>
+        <li>it lets go by itself 25 s after the last key you pressed inside it (a fader move does not count), or 100 s after <kbd>function</kbd> went down: the play row blinks through the last 2 s. let <kbd>function</kbd> go then.</li></ul>
       <h3 class="sub">what it leaves alone</h3>
       <p>macros, chords, pads, cue, brake and echo out are function's: not reachable inside the hold, and a macro or punch depth set before it stays as it was.
         the granular freeze, the rocker alone and the triple-tap reset are left out (they cannot be undone): a nack, or nothing. the master volume stays where you put it.</p>

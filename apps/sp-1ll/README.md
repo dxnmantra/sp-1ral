@@ -145,10 +145,12 @@ holds. Not reachable inside it: macros, chords, pads, cue, brake and echo out (t
 Function's). Left out, because they are not undone: the granular freeze (Track held + rocker
 nacks), the rocker alone (nudge, cue, mix-in: nothing), the triple-tap reset (a nack). Not
 part of it: the master volume (it stays where you put it), macros and punch depths (as they
-were), a chord source picked by touch. It lets go by itself, as if Function came up, 16 bars
-after it began or 20 s after Function went down, whichever is first (the kit's dead-man resets
-the device at 30 s of Function): the Play row blinks through its last bar, and the controls
-stay home until Function is let go. A stop ends it at once. The tap itself is still the jam
+were), a chord source picked by touch. It lets go by itself, as if Function came up, 25 s
+after the last key press inside it (the Play tap that began it counts; a fader move does not)
+or 100 s after Function went down, whichever is first (the kit's dead-man resets the device at
+30 s of Function with no other key pressed, and at 120 s of one Function hold whatever is
+pressed): the Play row blinks through its last 2 s (a key press then gives it 25 s more, up to
+the 100), and the controls stay home until Function is let go. A stop ends it at once. The tap itself is still the jam
 tap (jams, below): Function let go inside those 250 ms, or another key pressed, makes it one.
 
 **Key routing** (the set's `key routing` setting, set byte 95; studio: set settings). For a
@@ -613,6 +615,9 @@ tap acts at the Function release, and with Function kept down 250 ms it is the s
 (a jam that tapped and kept Function down replays the hold: its keys on the home layer, undone
 at the release). The vol pair held 1 s stops (a jam can only hold one from a unit whose pair
 decodes; there a Function + Play hold did not stop, which a replay on another unit does).
+Version 11: the snap-back hold lets go by itself 25 s after its last key press or 100 s after
+Function went down (before: after 16 bars or 20 s; a jam with a hold longer than that replays
+its end at the new limits).
 
 **Snap.** A snapped action (a loop, a chord or strum, a freeze, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

@@ -4351,6 +4351,127 @@ static void test_chord_pad_cap(void)
 	printf("  pad at 320: refused over four 1.0x stems (the cap), admitted with a slot cut\n");
 }
 
+/* A set record with the chord settings of bytes 169-171 (0 = a set from before them). */
+static void chord_set(uint8_t layout, uint8_t replaces, uint8_t f3)
+{
+	static uint8_t rec[512];
+
+	memset(rec, 0, sizeof(rec));
+	memcpy(rec, ENG_SET_MAGIC, 8);
+	rec[169] = layout;
+	rec[170] = replaces;
+	rec[171] = f3;
+	le32(rec + 508, eng_crc32(rec, 508));
+	eng_lanes_set(&E, rec);
+}
+
+static void strike(int k, int blocks)
+{
+	key(ENG_FN, true);
+	step();
+	key(k, true);
+	run(blocks);
+}
+
+static void let_go(int k, int blocks)
+{
+	key(k, false);
+	key(ENG_FN, false);
+	run(blocks);
+}
+
+/* Set setting `chord replaces` = other: the pad over four 1.0x stems of a 48 kHz song (the
+ * default table: refused without it, test_chord_pad_cap) is admitted, because the "other"
+ * stem's slot is cut first and a cut slot's voice is skipped (CUT in the cost table); the slot
+ * comes back in phase when the chord ends. A hand's cut is the hand's; a chord refused anyway
+ * leaves nothing cut; a harmonizer on that stem cuts nothing; an old set (byte 170 = 0): off.
+ */
+static void test_chord_replaces(void)
+{
+	songs_plain();
+	song_chord(0, NULL, 0x87); /* pad, G minor */
+	setup_cap(0);
+	chord_set(0, 2, 0);
+	CHECK(E.cfg.ch_cut == 1);
+	chord_start();
+	uint32_t n = E.nacks;
+	int full = eng_fx_cycles(&E) + (ENG_CPU_FRAME * E.cfg.budget_pct / 100 - eng_fx_budget(&E));
+
+	CHECK(voices_used() == 4 && E.ch.xs == -1);
+	strike(ENG_T1, 70);
+	int with = eng_fx_cycles(&E) + (ENG_CPU_FRAME * E.cfg.budget_pct / 100 - eng_fx_budget(&E));
+
+	CHECK(E.nacks == n && E.ch.on && E.ch.gated && E.ch.xs == 2 && E.slot[2].cut &&
+	      E.slot[2].mute.v == 0.0f && E.voice[E.slot[2].va].stale &&
+	      eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	CHECK(with == full - (eng_cycles[ENG_CY_VOICE] - eng_cycles[ENG_CY_CUT]) + eng_cycles[ENG_CY_PAD]);
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		CHECK(E.slot[i].cut == (i == 2));
+	}
+	let_go(ENG_T1, 1500);
+	CHECK(!E.ch.on && E.ch.xs == -1 && !E.slot[2].cut && E.slot[2].mute.v == 1.0f && !E.gcut &&
+	      E.nacks == n);
+	run(4);
+	CHECK(!E.voice[E.slot[2].va].stale && E.voice[E.slot[2].va].ipos == E.voice[E.slot[0].va].ipos &&
+	      E.voice[E.slot[2].va].frac == E.voice[E.slot[0].va].frac); /* in phase */
+	/* the hand cut that slot: the chord fits, the cut stays the hand's */
+	tap(ENG_T3);
+	run(10);
+	strike(ENG_T2, 70);
+	CHECK(E.ch.on && E.ch.xs == -1 && E.slot[2].cut);
+	let_go(ENG_T2, 1500);
+	CHECK(!E.ch.on && E.slot[2].cut && E.nacks == n);
+	tap(ENG_T3);
+	run(10);
+	CHECK(!E.slot[2].cut);
+	/* a Track key on the slot while the chord's tail rings: the hand's from there */
+	strike(ENG_T1, 70);
+	let_go(ENG_T1, 10);
+	CHECK(E.ch.on && E.ch.xs == 2);
+	tap(ENG_T3); /* un-cut: no room under the chord, the double flash; it stays cut */
+	CHECK(E.ch.xs == -1 && E.slot[2].cut && E.nacks == n + 1);
+	run(1500);
+	CHECK(!E.ch.on && E.slot[2].cut);
+	tap(ENG_T3);
+	run(10);
+	CHECK(!E.slot[2].cut && E.nacks == n + 1);
+	/* refused anyway (no room even with the slot cut): the double flash, nothing left cut */
+	E.cfg.cost[ENG_CY_PAD] = 600;
+	strike(ENG_T1, 70);
+	CHECK(E.nacks == n + 2 && !E.ch.on && E.ch.xs == -1 && !E.slot[2].cut && E.slot[2].mute.tgt == 1.0f);
+	let_go(ENG_T1, 10);
+	/* an old set: off, the strike is refused */
+	chord_set(0, 0, 0);
+	E.cfg.cost[ENG_CY_PAD] = eng_cycles[ENG_CY_PAD];
+	CHECK(E.cfg.ch_cut == 0);
+	strike(ENG_T1, 70);
+	CHECK(E.nacks == n + 3 && !E.ch.on && !E.slot[2].cut);
+	let_go(ENG_T1, 10);
+	/* a harmonizer whose source is the "other" stem plays that stem: no cut */
+	songs_plain();
+	song_chord(0, (const uint8_t[16]){CH_HARM, [12] = 1 + 2}, 0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_set(0, 2, 0);
+	chord_start();
+	strike(ENG_T1, 70);
+	CHECK(E.ch.on && E.ch.csrc == 2 && E.ch.xs == -1 && !E.slot[2].cut);
+	let_go(ENG_T1, 10);
+	/* ... on another stem: the "other" slot is cut */
+	songs_plain();
+	song_chord(0, (const uint8_t[16]){CH_HARM}, 0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_set(0, 2, 0);
+	chord_start();
+	strike(ENG_T1, 70);
+	CHECK(E.ch.on && E.ch.csrc == 3 && E.ch.xs == 2 && E.slot[2].cut);
+	let_go(ENG_T1, 1500);
+	CHECK(!E.ch.on && !E.slot[2].cut);
+	songs_plain();
+	printf("  chord replaces other: 4 stems %d, the pad over them %d of %d (a cut slot %d, was %d): "
+	       "admitted, the slot back in phase\n", full, with, ENG_CPU_FRAME * 85 / 100,
+	       eng_cycles[ENG_CY_CUT], eng_cycles[ENG_CY_VOICE]);
+}
+
 /* Chord source: track select (Track n, then Function) and last touched (home faders and Track
  * taps only) pick slots, Track n flashes twice; song mode = the role's slot; none = nack.
  */
@@ -9386,6 +9507,7 @@ int main(int argc, char **argv)
 	test_chord_brake_under();
 	test_chord_release_queued();
 	test_chord_pad_cap();
+	test_chord_replaces();
 	test_chord_source();
 	test_chord_notes();
 	test_chord_notes_modes();

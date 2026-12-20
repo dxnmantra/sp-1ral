@@ -3090,6 +3090,9 @@ static void track_key(struct eng *e, int n, bool dn)
 	if (dn) {
 		chord_pick(e, n, ENG_SRC_TOUCH);
 		e->gcut &= (uint8_t)~(1u << n); /* the hand's from here: the guard's cut does not return */
+		if (e->ch.xs == n) {
+			e->ch.xs = -1; /* nor the chord's */
+		}
 		s->pre = s->cut;
 		s->cut = !s->cut;
 		s->tdown = e->blk;
@@ -4029,6 +4032,25 @@ static void apply(struct eng *e, const struct eng_ev *ev)
 }
 
 /* Per-block timers: pair windows, repeats, Function holds, the roll's idle bar. */
+/* Slot n's cut (the guard's, a chord's) ends when the cap has room for its voices: an un-cut's
+ * admission, without the flash. false = no room yet.
+ */
+static bool cut_back(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+	float m = s->mute.tgt;
+
+	s->mute.tgt = 1.0f;
+	bool ok = cpu_ok(e);
+
+	s->mute.tgt = m;
+	if (ok) {
+		s->cut = false;
+		update_mutes(e);
+	}
+	return ok;
+}
+
 static void tick(struct eng *e)
 {
 	for (int up = 0; up < 2; up++) {
@@ -4054,18 +4076,9 @@ static void tick(struct eng *e)
 	 * or un-cut meanwhile is the hand's.
 	 */
 	if (e->gcut && e->blk - e->gdry_at >= GBACK) {
-		struct eng_slot *s = &e->slot[__builtin_ctz(e->gcut)];
-		float m = s->mute.tgt;
-
-		s->mute.tgt = 1.0f;
-		bool ok = cpu_ok(e);
-
-		s->mute.tgt = m;
 		e->gdry_at = e->blk;
-		if (ok) {
+		if (cut_back(e, __builtin_ctz(e->gcut))) {
 			e->gcut &= (uint8_t)(e->gcut - 1u);
-			s->cut = false;
-			update_mutes(e);
 		}
 	}
 	if (e->snb.at && (int32_t)(e->blk - e->snb.at) >= 0) {
@@ -4109,6 +4122,7 @@ static void tick(struct eng *e)
 #define DIP_FRAMES 240   /* re-voice: a tone dips over 5 ms, then retunes */
 #define STEP_DIP   120   /* stem arpeggio: the dip before a step */
 #define SRC_LAG    720   /* the shifter's mean delay: the note lookup reads this far back */
+#define ROLE_OTHER 2
 
 static const struct eng_song *lead_song(const struct eng *e)
 {
@@ -4156,6 +4170,47 @@ static int chord_source(const struct eng *e)
 		}
 	}
 	return -1;
+}
+
+/* The slot a chord of sound type cuts while it sounds (set setting `chord replaces`): the lead
+ * song's "other" stem, else the chord source slot, else the last slot. -1 = off, the sound
+ * plays that stem itself, or the slot is silent already (a hand's cut stays the hand's).
+ */
+static int chord_cut_slot(const struct eng *e, int type)
+{
+	const struct eng_song *g = lead_song(e);
+	int n = -1, src = chord_source(e);
+
+	if (!e->cfg.ch_cut) {
+		return -1;
+	}
+	for (int i = 0; g && n < 0 && i < ENG_SLOTS; i++) {
+		int v = src_voice(e, i);
+
+		if (v >= 0 && e->voice[v].tl == e->lead && g->stem[e->voice[v].stem].role == ROLE_OTHER) {
+			n = i;
+		}
+	}
+	n = n >= 0 ? n : src >= 0 ? src : ENG_SLOTS - 1;
+	const struct eng_slot *s = &e->slot[n];
+
+	return (ch_stem(type) && src == n) || s->va < 0 || s->cut || s->setup || s->mute.tgt == 0.0f ? -1 : n;
+}
+
+/* The chord sound ends: its cost goes, and the slot it cut comes back (in phase: a cut voice's
+ * position runs on) when the cap has room, else by itself like a slot the guard cut.
+ */
+static void chord_off(struct eng *e)
+{
+	struct eng_chord *c = &e->ch;
+	int n = c->xs;
+
+	c->on = false;
+	c->csrc = -1;
+	c->xs = -1;
+	if (n >= 0 && e->slot[n].cut && !cut_back(e, n)) {
+		e->gcut |= (uint8_t)(1u << n);
+	}
 }
 
 /* A source pick (track select, last touched): Track n flashes twice at a change. */
@@ -4262,11 +4317,23 @@ static bool chord_admit(struct eng *e)
 		c->lok = false;
 		c->dsp.par = true;
 		c->csrc = (int8_t)src;
+		/* the slot the chord replaces is cut first: its voices' cycles are the chord's room */
+		int xs = c->xs < 0 ? chord_cut_slot(e, type) : -1;
+
+		if (xs >= 0) {
+			e->slot[xs].cut = true;
+			update_mutes(e);
+		}
 		if (!cpu_ok(e)) {
-			c->on = false;
-			c->csrc = -1;
+			c->on = false; /* refused anyway: the slot is not left cut */
+			if (xs >= 0) {
+				e->slot[xs].cut = false;
+				update_mutes(e);
+			}
+			chord_off(e);
 			return false;
 		}
+		c->xs = xs >= 0 ? (int8_t)xs : c->xs;
 		c->seq = ++e->fx_seq;
 	}
 	c->key = g ? g->key : 0;
@@ -5559,8 +5626,7 @@ static void chord_mix(struct eng *e, float *L, float *R)
 	}
 	if (!c->armed && !c->gated && !c->arp && ch_silent(&c->dsp) && !pending_on(e, A_CHORD, -1) &&
 	    !pending_on(e, A_STRUM, -1)) {
-		c->on = false;
-		c->csrc = -1;
+		chord_off(e);
 	}
 }
 
@@ -7827,6 +7893,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_NUDGE;
 		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
 		c->rocker_hold = set[167] == 2 ? ENG_HOLD_RATCHET : c->rocker_hold;
+		c->ch_cut = set[170] == 2; /* 0 (a set from before it) and 1: off */
 		if (proj != e->proj) {
 			e->proj = proj; /* the master: every gridded song plays at it */
 			if (e->lead >= 0) {
@@ -8517,7 +8584,6 @@ static bool fast_bounds(const struct eng *e, int n, int64_t *lo, int64_t *hi)
  * gain (fader, cut, transport, crossfade), level 1-255 = up to ~ -40 dBFS rms. White noise from the
  * master frame (a replay hears the same), through a leaky integrator (brown, -6 dB/octave).
  */
-#define ROLE_OTHER 2
 
 static void hiss_add(struct eng *e, int vn, int s0, int s1, const float *g, const float *x, int xs,
 		     float *l, float *r)
@@ -10754,7 +10820,7 @@ static void init_state(struct eng *e)
 	e->gmove = -1;
 	gr_reset(e);
 	e->ctap = -1;
-	e->ch.src = e->ch.csrc = e->ch.rk = e->ch.dfirst = -1;
+	e->ch.src = e->ch.csrc = e->ch.rk = e->ch.dfirst = e->ch.xs = -1;
 	for (int i = 0; i < CH_WINS; i++) {
 		e->nw[i].vn = -1;
 	}

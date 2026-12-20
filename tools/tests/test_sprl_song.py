@@ -135,6 +135,11 @@ class Formats(unittest.TestCase):
                                     "rocker_armed_tap": "octave"})
         self.assertEqual(b[164:169], bytes([5, 2, 3, 0, 0]))
         self.assertEqual(ss.set_record(settings={"pads": "punch pads"})[164], 5)
+        # bytes 169-171: packed now = the new default (2); 0 is a set from before them
+        self.assertEqual(ss.set_record()[170], 2)
+        self.assertEqual(ss.set_record(settings={"chord_replaces": "off"})[170], 1)
+        with self.assertRaises(ss.SongError):
+            ss.set_record(settings={"chord_replaces": "bass"})
         b = ss.set_record(settings={"snap": "loose", "swing": "58%"})
         self.assertEqual((b[74], b[168]), (3, 3))
         with self.assertRaises(ss.SongError):

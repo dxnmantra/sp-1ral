@@ -636,7 +636,10 @@ function showSet() {
       (v) => { s.settings.rocker_tap = v || undefined; saveSet(); })),
     field("rocker after a chord", sel([["", "device default"], ...["strum", "voicing walk", "octave"].map((t) => [t, t])], s.settings.rocker_armed_tap || "",
       (v) => { s.settings.rocker_armed_tap = v || undefined; saveSet(); }),
-      "strum (default); voicing walk = inversion up (fwd) / down (rwd); octave = up / down"));
+      "strum (default); voicing walk = inversion up (fwd) / down (rwd); octave = up / down"),
+    field("chord replaces", sel(SET.CHORD_REPLACES.map((t) => [t, t]), s.settings.chord_replaces || "other",
+      (v) => { s.settings.chord_replaces = v === "other" ? undefined : v; saveSet(); }),
+      "other (default) = while a chord sounds the song's other stem is cut, and its cpu is the chord's: a pad over 4 stems needs it; off = the chord plays over all 4, when there is room"));
   $("set-lanes").replaceChildren(...s.lanes.map(laneRow));
   $("set-shapes").replaceChildren(...s.shapes.map(shapeRow));
   $("set-scenes").replaceChildren(...s.scenes.map(sceneRow));

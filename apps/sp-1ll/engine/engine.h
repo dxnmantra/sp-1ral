@@ -322,6 +322,8 @@ struct eng_cfg {
 	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
 	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap (default phase nudge) */
 	uint8_t rk_atap;      /* set setting: ENG_RA_* the rocker tap after a chord strike (strum) */
+	uint8_t ch_cut;       /* set setting `chord replaces` (byte 170): a sounding chord cuts a slot,
+			       * 0 off (default: a set from before it), 1 the "other" stem's */
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
 	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
 	bool half;            /* a lo-fi mix runs at 24 kHz (tuning record: lofi_24k; default on) */
@@ -539,6 +541,7 @@ struct eng_chord {
 	bool rkdead;       /* Function went up first: the rocker does nothing until it is up */
 	uint32_t rk_at;    /* its press block */
 	bool gated;        /* struck tones sound until the keys let go (and gate_min) */
+	int8_t xs;         /* the slot the sounding chord cut (set setting `chord replaces`), -1 */
 	uint64_t gate_min; /* output frame */
 	uint8_t arp;       /* 0 off, 1 rocker hold (arpeggio / ratchet), 2 a stem arpeggio's degree pass */
 	int8_t adir;

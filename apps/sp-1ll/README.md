@@ -644,7 +644,21 @@ block) takes away flashes the same way. Costs (cycles a frame): pad 320 (measure
 lines 284 and 319; 216, a static model's, through 0.23.0), pluck 155, harmonizer 300, stem
 arpeggio 78 (the pluck and the arpeggio still the static model's, to be measured on hardware).
 With four 1.0x stems of a 48 kHz song playing (the model: 820 of 1,133) the pad does not fit
-and the strike is refused; with one slot cut, or on a lo-fi song, it does. A re-voice (a
+and the strike is refused; with one slot cut, or on a lo-fi song, it does. The set setting
+`chord replaces` (studio: set settings; set byte 170; `other` in a set packed now, off in one
+from before it) makes that cut itself: at the strike that admits the chord, the slot playing
+the lead song's "other" stem (no such slot: the chord source slot, else slot 4) is cut like a
+Track key's cut, first, and then the chord is admitted against the cap (refused anyway: the
+slot is not left cut). A cut slot's voice is skipped (no decode, no render; its reads and its
+position run on), 10 cycles in the model against 95 for a 1.0x voice (225 resampling), so the
+pad over four stems is 820 - 85 + 320 = 1,055 of 1,133 and fits. On U1 a playing mix measured
+831 mean with no slot cut and 734 / 655 / 504 / 415 with 1 / 2 / 3 / 4 cut: about 100 a slot,
+more than the model credits. The slot's chain and macro effects are not freed by a cut (they
+run on silence, their tails ring, and they stay in the model). When the chord has rung out the
+slot comes back in phase, by the un-cut's admission without the flash (no room: it comes back
+by itself later, like a slot the CPU guard cut). A slot the hand cut is the hand's: the chord
+does not take it or return it, and a Track key pressed on the chord's slot makes the cut the
+hand's. A harmonizer or stem arpeggio whose source is that slot cuts nothing. A re-voice (a
 quality pick, the color fader, a pair) leaves a tone that is already releasing alone: through
 0.23.0 it came back up at the retune and rang on after every key was let go. Slice, sample and streamed-sample sounds are not built: a strike with
 one of them is refused.

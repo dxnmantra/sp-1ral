@@ -418,6 +418,9 @@ ROCKER_ARMED_TAPS = ("strum", "voicing walk", "octave", "bass walk")
 ROCKER_ARMED_HOLDS = ("sustain", "ratchet")
 # set byte 168: the 1/16 snap grid's off points, as the share of the 1/8 before them
 SWINGS = ("straight", "54%", "58%", "62%", "66%")
+# set bytes 169-171: 0 = a set from before them (it plays as it did: the first choice); a set
+# packed now carries a choice, the second one unless the set says otherwise
+CHORD_REPLACES = ("off", "other")  # 170: a sounding chord cuts the "other" stem's slot
 
 
 def _opt(names, v, what):
@@ -426,6 +429,10 @@ def _opt(names, v, what):
     if v not in names:
         raise SongError(f"{what}: one of {', '.join(names)}")
     return names.index(v) + 1
+
+
+def _opt_new(names, v, what):
+    return _opt(names, names[1] if v is None else v, what)
 
 
 def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=(),
@@ -451,6 +458,7 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
                         _opt(SWINGS, st.get("swing"), "swing")])
     b[176:178] = bytes([_opt(GRAIN_HOLDS, st.get("grain_hold"), "grain_hold"),
                         _opt(GRAIN_BARS, st.get("grain_bars"), "grain_bars")])
+    b[170] = _opt_new(CHORD_REPLACES, st.get("chord_replaces"), "chord_replaces")
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))

@@ -423,6 +423,20 @@ try {
     await pickIn("#chord-fields", "0");
   });
 
+  await check("chord settings: chord replaces packs set byte 170 (other = 2 by default, off = 1)", async () => {
+    const pickIn = (label, v) => js(`(() => { const l = [...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === ${JSON.stringify(label)});
+      const s = document.getElementById(l.htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change")); })()`);
+    const packed = `(async () => { const d = await new Promise((res, rej) => { const r = indexedDB.open("sp-1ll"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const set = await new Promise((res, rej) => { const r = d.transaction("settings").objectStore("settings").get("set"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      d.close();
+      const rec = (await import(new URL("set.mjs", location.href).href)).setRecord({ settings: set.settings });
+      return [...rec.subarray(169, 172)].join(","); })()`;
+    for (const [label, v, want] of [["chord replaces", "off", "0,1,0"], ["chord replaces", "other", "0,2,0"]]) {
+      await pickIn(label, v);
+      await until(`${packed}.then((x) => x === "${want}")`, `${label} "${v}" packed as ${want}`, 5000);
+    }
+  });
+
   await check("jams: the panel; making the pool and adding a jam need a link and a pool", async () => {
     assert.equal(await js(`document.getElementById("pool-create").disabled`), true);
     assert.equal(await js(`document.getElementById("jam-add").disabled`), true);

@@ -148,10 +148,16 @@ export function parseChainRecord(r) {
 /** h: { frames, stems: [{start, len, role, trim, name}], bpm, downbeat, beats_per_bar, key,
  *  key_conf, tflags, cue, title, artist, roll, chord ({type, params}), chains (4 x 48 B or null),
  *  macros (4 x 25 B or null), notes ([start, len, bits]), orig_bpm }. The beat map stays 0. */
+/** lofi as a number (every stem) or an array of 4 (per stem), 0-2 = 48 / 24 / 12 kHz -> 4 numbers. */
+export const lofiList = (lofi) => [0, 1, 2, 3].map((i) => (Array.isArray(lofi) ? lofi[i] : lofi) || 0);
+
 export function songHeader(h) {
-  const b = new Uint8Array(BLOCK), d = dv(b);
+  const b = new Uint8Array(BLOCK), d = dv(b), sh = lofiList(h.lofi);
+  // stems at one rate: version 1 (any sp-1ll); else version 2: the fastest stem's rate, byte 198 per stem
+  const used = sh.filter((_, i) => h.stems[i]?.len), mixed = new Set(used).size > 1;
   b.set(enc.encode(SONG_MAGIC), 0);
-  d.setUint16(8, 1, true); d.setUint16(10, 0, true); d.setUint32(12, RATE >> (h.lofi || 0), true);
+  d.setUint16(8, mixed ? 2 : 1, true); d.setUint16(10, 0, true); d.setUint32(12, RATE >> (used.length ? Math.min(...used) : 0), true);
+  b[198] = mixed ? sh.reduce((a, x, i) => a | x << 2 * i, 0) : 0;
   d.setUint32(16, h.frames, true); d.setUint32(20, q16(h.bpm || 0), true); d.setUint32(24, h.downbeat || 0, true);
   b[28] = h.beats_per_bar ?? 4; b[29] = h.key || 0; b[30] = h.key_conf || 0; b[31] = h.tflags || 0;
   (h.cue || [0, 0, 0, 0]).forEach((c, i) => d.setUint32(32 + 4 * i, c, true));
@@ -175,14 +181,17 @@ export function songHeader(h) {
 export function parseSongHeader(b, blocks) {
   if (b.length < BLOCK) throw new Error("short header");
   const d = dv(b);
-  if (ascii(b, 0, 8) !== SONG_MAGIC || d.getUint16(8, true) !== 1 || d.getUint16(10, true) !== 0 || ![RATE, RATE / 2, RATE / 4].includes(d.getUint32(12, true)))
+  const ver = d.getUint16(8, true);
+  if (ascii(b, 0, 8) !== SONG_MAGIC || (ver !== 1 && ver !== 2) || d.getUint16(10, true) !== 0 || ![RATE, RATE / 2, RATE / 4].includes(d.getUint32(12, true)) ||
+    (ver === 2 && [0, 1, 2, 3].some((i) => (b[198] >> 2 * i & 3) === 3)))
     throw new Error("not an sp-1ll song header (magic, version, codec or rate)");
   if (d.getUint32(508, true) !== crc32(b.subarray(0, 508))) throw new Error("song header crc32 mismatch");
-  const stems = [];
+  const stems = [], lofi = Math.log2(RATE / d.getUint32(12, true));
+  const lofis = [0, 1, 2, 3].map((i) => (ver === 2 ? b[198] >> 2 * i & 3 : lofi));
   for (let i = 0; i < 4; i++) {
     const o = 48 + 16 * i, start = d.getUint32(o, true), len = d.getUint32(o + 4, true);
     if (len && blocks !== undefined && !(start >= 1 && start < blocks && len <= blocks - start)) throw new Error(`stem ${i + 1} extent outside the song`);
-    stems.push({ start, len, role: b[o + 8], trim: d.getInt8(o + 9), name: getText(b, o + 10, 6) });
+    stems.push({ start, len, role: b[o + 8], trim: d.getInt8(o + 9), name: getText(b, o + 10, 6), lofi: lofis[i] });
   }
   return {
     frames: d.getUint32(16, true), bpm: d.getUint32(20, true) / 65536, downbeat: d.getUint32(24, true), beats_per_bar: b[28],
@@ -193,7 +202,7 @@ export function parseSongHeader(b, blocks) {
     chains: [0, 1, 2, 3].map((i) => b.slice(200 + 48 * i, 248 + 48 * i)),
     macros: [0, 1, 2, 3].map((i) => b.slice(392 + 25 * i, 417 + 25 * i)),
     notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
-    lofi: Math.log2(RATE / d.getUint32(12, true)), hiss: b[504],
+    lofi, lofis, hiss: b[504], // lofi: the fastest stem's (version 1: every stem's); lofis: per stem
     uid: d.getUint32(508, true), // the header's crc32: each song its own
   };
 }
@@ -205,8 +214,8 @@ export function parseSongHeader(b, blocks) {
  * o: { title, artist, bpm, downbeat, beats_per_bar, key, key_conf, tflags, roles, names, trims,
  *      cue, roll, chord, chains (per stem a chain record or null), notes (per stem segment bytes or
  *      null: 1/16 beat with a grid, else 50 ms), notes_cents, orig_bpm,
- *      lofi (0-2: stored at 48 / 24 / 12 kHz, each stored frame held 2^lofi), bits (16 = full; 8-15
- *      baked in), hiss (0-255: the device's tape bed under the "other" stem), mono (bit n: stem n stored
+ *      lofi (0-2: stored at 48 / 24 / 12 kHz, each stored frame held 2^lofi; a number for every stem
+ *      or an array of 4, per stem), bits (16 = full; 8-15 baked in; a number or an array of 4), hiss (0-255: the device's tape bed under the "other" stem), mono (bit n: stem n stored
  *      mono, L = R = the mid; a stem whose channels are equal is mono anyway) }
  */
 /** Lo-fi: every 2^sh frames averaged into one stored frame (the device holds it 2^sh frames), then
@@ -247,7 +256,8 @@ export function packSong(pcm, o = {}, progress) {
     if (s.length !== 2 * frames) { x = new Int16Array(2 * frames); x.set(s); }
     if (o.mono >> i & 1) x = toMono(x);
     if (isMono(x)) mono |= 1 << i;
-    const e = encodeStem(lofi(x, o.lofi || 0, o.bits || 16), progress && ((b, n) => progress(i, b, n)));
+    const bits = (Array.isArray(o.bits) ? o.bits[i] : o.bits) || 16;
+    const e = encodeStem(lofi(x, lofiList(o.lofi)[i], bits), progress && ((b, n) => progress(i, b, n)));
     const n = e.length / BLOCK;
     stems.push({ start: at, len: n, role: (o.roles || [0, 1, 2, 3])[i], trim: (o.trims || [])[i] || 0,
       name: o.names ? o.names[i] : pcm.length > 1 ? ROLES[i] : "mix" });

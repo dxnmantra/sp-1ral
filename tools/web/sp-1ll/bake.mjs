@@ -3,7 +3,7 @@
 // stem's audio before upload by the engine's own effect code (render.wasm sp1ll_bake_*), at the song's engine
 // rate (a lo-fi song: 24 kHz), and taken out of its chain record, so the device spends nothing on them. No DOM.
 import * as C from "./chains.mjs";
-import { lofi as down, isMono, chainRecord } from "./song.mjs";
+import { lofi as down, isMono, chainRecord, lofiList } from "./song.mjs";
 
 const N = 4096; // render.h SP1LL_BAKE_N
 const TYPE = { filter: 1, color: 2, granular: 3, space: 4, "auto-wah": 5, whammy: 6 };
@@ -31,10 +31,11 @@ export function bakeNode(w, x, y, hs = 0) {
 /** pcm (per stem interleaved 48 kHz Int16Array), o: { chains (48 B records or null), macros (25 B or null), roles,
  *  lofi, mono } (packSong's). Returns { pcm, chains, macros, mono, baked (nodes baked per stem) } for packSong: the
  *  baked stems' audio, records without the baked nodes, macros shifted to match (custom), and o.mono without the
- *  stems a bake made stereo. A lo-fi stem is baked at 24 kHz and handed back held (each frame twice), which
+ *  stems a bake made stereo. lofi: a number or 4 (per stem); the nodes run at 24 kHz when every stem is lo-fi
+ *  (the device's mix rate), else at 48. A lo-fi stem is baked at 24 kHz and handed back held (each frame twice), which
  *  packSong's lofi() stores as the same 24 kHz frames. */
 export function bakeStems(w, pcm, o = {}) {
-  const hs = o.lofi ? 1 : 0, chains = [...(o.chains || [])], macros = [...(o.macros || [])], baked = [];
+  const hs = lofiList(o.lofi).slice(0, pcm.length).every(Boolean) ? 1 : 0, chains = [...(o.chains || [])], macros = [...(o.macros || [])], baked = [];
   let mono = o.mono || 0;
   const out = pcm.map((x, i) => {
     const r = chains[i], role = (o.roles || [0, 1, 2, 3])[i];

@@ -89,7 +89,10 @@ void eng_chain_pack(const struct eng_chain *c, uint8_t *r)
 int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_song *s)
 {
 	memset(s, 0, sizeof(*s));
-	if (memcmp(h, "SP1LSNG1", 8) != 0 || (h[8] | h[9] << 8) != 1 || (h[10] | h[11] << 8) != 0 ||
+	unsigned ver = h[8] | h[9] << 8;
+
+	/* version 2: stems at their own rates (byte 198); version 1 firmware refuses it */
+	if (memcmp(h, "SP1LSNG1", 8) != 0 || (ver != 1 && ver != 2) || (h[10] | h[11] << 8) != 0 ||
 	    (le32(h + 12) != ENG_RATE && le32(h + 12) != ENG_RATE / 2 && le32(h + 12) != ENG_RATE / 4) ||
 	    le32(h + 508) != eng_crc32(h, 508)) {
 		return -1;
@@ -115,12 +118,16 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 		s->notes_len = (uint16_t)nlen;
 		s->notes_bits = h[498] & 0x1Fu;
 	}
-	uint32_t stored = (s->frames + (1u << s->sh) - 1) >> s->sh, need = (stored + ENG_FPB - 1) / ENG_FPB;
-
 	for (int i = 0; i < ENG_SLOTS; i++) {
 		const uint8_t *st = h + 48 + 16 * i;
 		uint32_t start = le32(st), len = le32(st + 4);
+		uint8_t sh = ver == 2 ? (uint8_t)(h[198] >> 2 * i & 3u) : s->sh;
+		uint32_t stored = (s->frames + (1u << sh) - 1) >> sh, need = (stored + ENG_FPB - 1) / ENG_FPB;
 
+		if (sh > 2) {
+			return -1;
+		}
+		s->stem[i].sh = sh;
 		s->stem[i].role = st[8];
 		memcpy(s->stem[i].chain, h + 200 + 48 * i, 48);
 		memcpy(s->stem[i].macro, h + 392 + 25 * i, 25);

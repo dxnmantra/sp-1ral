@@ -51,6 +51,7 @@ static bool kick_mode; /* make_song: stem 0 a 60 Hz kick (100 ms) on every beat,
 static bool lofi_half; /* setup(): a lo-fi mix runs at 24 kHz (the exact 48 kHz tests: off) */
 static int lofi_sh;    /* make_song: lo-fi, 48 kHz >> sh stored (stem n's stored frame k = frame k << sh) */
 static uint8_t lofi_hiss; /* make_song: header byte 504 */
+static int8_t stem_sh[4] = {-1, -1, -1, -1}; /* make_song: stem n's own lo-fi (version 2), -1 = lofi_sh */
 
 static void le32(uint8_t *p, uint32_t v)
 {
@@ -72,6 +73,17 @@ static void make_song(int i, uint32_t bpm, uint8_t roll)
 	memcpy(h, "SP1LSNG1", 8);
 	h[8] = 1;
 	le32(h + 12, ENG_RATE >> lofi_sh);
+	h[198] = 0;
+	if (stem_sh[0] >= 0) { /* version 2: the stems' rates in byte 198, the header's the fastest */
+		int lo = 2;
+
+		h[8] = 2;
+		for (int n = 0; n < 4; n++) {
+			h[198] |= (uint8_t)(stem_sh[n] << 2 * n);
+			lo = stem_sh[n] < lo ? stem_sh[n] : lo;
+		}
+		le32(h + 12, ENG_RATE >> lo);
+	}
 	le32(h + 16, FRAMES);
 	h[504] = lofi_hiss;
 	le32(h + 20, bpm << 16);
@@ -81,13 +93,14 @@ static void make_song(int i, uint32_t bpm, uint8_t roll)
 	h[196] = roll;
 	for (int n = 0; n < 4; n++) {
 		uint8_t idx[2] = {0, 0};
+		int sh = stem_sh[n] >= 0 ? stem_sh[n] : lofi_sh;
 
 		le32(h + 48 + 16 * n, 1 + (uint32_t)n * SBLK);
-		le32(h + 52 + 16 * n, (SBLK + (1 << lofi_sh) - 1) >> lofi_sh);
+		le32(h + 52 + 16 * n, (SBLK + (1 << sh) - 1) >> sh);
 		h[56 + 16 * n] = (uint8_t)n;
-		for (int b = 0; b < (SBLK + (1 << lofi_sh) - 1) >> lofi_sh; b++) {
+		for (int b = 0; b < (SBLK + (1 << sh) - 1) >> sh; b++) {
 			for (int f = 0; f < ENG_FPB; f++) {
-				int t = (b * ENG_FPB + f) << lofi_sh;
+				int t = (b * ENG_FPB + f) << sh;
 
 				x ^= x << 13;
 				x ^= x >> 17;
@@ -5231,6 +5244,61 @@ static void test_lofi(void)
 	make_song(0, 120, 0);
 }
 
+/* Lo-fi per stem (header version 2, byte 198): each stem's stored frames held 2^sh of its own,
+ * exact, in a 48 kHz mix while any stem is at 48 kHz; the mix runs at 24 kHz once every stem is
+ * lo-fi (24 or 12). A version 1 header gives every stem its rate; a stem rate of 3 is refused.
+ */
+static void test_lofi_stems(void)
+{
+	static const int8_t mix[4] = {0, 1, 2, 1}, low[4] = {1, 2, 2, 1};
+	struct eng_song s;
+
+	memcpy(stem_sh, mix, 4);
+	make_song(0, 120, 0);
+	CHECK(eng_song_parse(img, 0, SLEN, &s) == 0 && s.sh == 0);
+	CHECK(s.stem[0].sh == 0 && s.stem[1].sh == 1 && s.stem[2].sh == 2 && s.stem[3].sh == 1);
+	for (int n = 0; n < 4; n++) {
+		int bad = 0, sh = mix[n];
+
+		lofi_half = true;
+		setup(3, 65536);
+		faders(n == 0 ? 1023 : 0, n == 1 ? 1023 : 0, n == 2 ? 1023 : 0, n == 3 ? 1023 : 0);
+		run(100);
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		CHECK(eng_hs(&E) == 0); /* a 48 kHz stem: the mix stays at 48 */
+		for (int b = 1; b < 800; b++) {
+			step();
+			for (int i = 0; i < ENG_BLOCK; i++) {
+				int f = (b * ENG_BLOCK + i) >> sh;
+
+				bad += out[2 * i] != expect((float)ref[0][n][2 * f]) ||
+				       out[2 * i + 1] != expect((float)ref[0][n][2 * f + 1]);
+			}
+		}
+		CHECK(bad == 0 && E.underruns == 0 && P.bad == 0);
+		CHECK(E.voice[n].sh == sh);
+	}
+	memcpy(stem_sh, low, 4);
+	make_song(0, 120, 0);
+	setup(0, 65536);
+	play_from_start();
+	CHECK(eng_hs(&E) == 1 && E.voice[0].sh == 1 && E.voice[1].sh == 2 && E.underruns == 0);
+	lofi_half = false;
+	img[198] |= 3u << 2; /* a stem at "3": not a rate */
+	le32(img + 508, eng_crc32(img, 508));
+	CHECK(eng_song_parse(img, 0, SLEN, &s) != 0);
+	memset(stem_sh, -1, 4);
+	lofi_sh = 2;
+	make_song(0, 120, 0); /* version 1: every stem at the song's rate */
+	CHECK(eng_song_parse(img, 0, SLEN, &s) == 0 && s.stem[0].sh == 2 && s.stem[3].sh == 2);
+	lofi_sh = 0;
+	lofi_half = false;
+	make_song(0, 120, 0);
+	printf("  lo-fi per stem: 48/24/12/24 exact each in a 48 kHz mix; all lo-fi -> 24 kHz mix\n");
+}
+
 /* A lo-fi mix at 24 kHz (eng_hs): every stored frame is one sample (24 kHz) or two (12 kHz),
  * the upsampler's even output frames are its input UP_K samples back, exactly; the admission
  * halves each rendered item (a voice but for its decode share) and adds the upsampler; resampling (off tempo)
@@ -6796,6 +6864,7 @@ int main(int argc, char **argv)
 	test_triple_taps();
 	test_song_end();
 	test_lofi();
+	test_lofi_stems();
 	test_half();
 	test_mono();
 	test_lofi_echo_brake();

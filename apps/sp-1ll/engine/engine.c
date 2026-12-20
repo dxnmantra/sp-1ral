@@ -1287,7 +1287,7 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 	v->slot = (uint8_t)slot;
 	v->lba = s->stem[k].lba;
 	v->blocks = s->stem[k].blocks;
-	v->sh = s->sh;
+	v->sh = s->stem[k].sh;
 	v->mono = s->mono >> k & 1u;
 	v->trim = s->stem[k].gain;
 	v->dir = e->slot[slot].rev ? -1 : 1;

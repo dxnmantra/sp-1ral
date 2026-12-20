@@ -318,7 +318,7 @@ struct eng_song {
 	uint32_t uid;                        /* the header's crc32 (of bytes 0-507, at 508) */
 	uint32_t lba, frames, bpm, downbeat; /* bpm Q16.16, 0 = no tempo */
 	uint8_t beats_per_bar, tflags, roll;
-	uint8_t sh;                          /* lo-fi: rate 48 / 24 / 12 kHz = 0 / 1 / 2 */
+	uint8_t sh;                          /* lo-fi: header rate 48 / 24 / 12 kHz = 0 / 1 / 2 */
 	uint8_t mono;                        /* stems stored mono: bit n stem n (header byte 197) */
 	uint8_t hiss;                        /* lo-fi: tape bed level on the "other" stem, 0 off */
 	uint8_t key;                         /* tonic 0-11, bit 7 minor */
@@ -331,6 +331,7 @@ struct eng_song {
 		uint32_t lba, blocks; /* absolute; 0 blocks = no stem */
 		float gain;           /* header trim */
 		uint8_t role;
+		uint8_t sh;           /* its lo-fi shift (version 2: byte 198; version 1: the song's) */
 		uint8_t chain[48];    /* chain record (all zero = the default chain) */
 		uint8_t macro[25];    /* flavor macro record (flags bit0 0 = the role default) */
 	} stem[ENG_SLOTS];

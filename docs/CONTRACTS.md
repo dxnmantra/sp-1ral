@@ -974,7 +974,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | Off | Header field (512 B) |
 |---|---|
 | 0 | char magic[8] = `SP1LSNG1` |
-| 8 | u16 version (1), u16 codec (0 = IMA-ADPCM 4-bit stereo) |
+| 8 | u16 version (1; 2 = stems at their own rates, byte 198, sp-1ll 0.19.0: older readers refuse it), u16 codec (0 = IMA-ADPCM 4-bit stereo) |
 | 12 | u32 rate: 48000, or lo-fi 24000 / 12000 (the stems store every 2nd / 4th frame, the device holds each 2 / 4 frames; `frames`, positions, cues and the downbeat stay in 48 kHz frames, and a stem's blocks hold 505 stored frames) |
 | 16 | u32 frames |
 | 20 | u32 bpm, Q16.16 |
@@ -985,7 +985,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 112 | u32 beat map start (blocks from the song start), u32 beat map count |
 | 120 | chord sound {u8 type, u8 params[15], u32 slice start, u32 slice len, u8 root, i8 cents, u24 loop start, u24 loop end} |
 | 152 | char title[28], char artist[16] |
-| 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals); u8 mono stems (sp-1ll 0.17.0: bit n = stem n stored mono, its blocks carry L = R and the device decodes the left only; bits 4-7 0; older firmware plays the same blocks as stereo); 2 × 0 |
+| 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals); u8 mono stems (sp-1ll 0.17.0: bit n = stem n stored mono, its blocks carry L = R and the device decodes the left only; bits 4-7 0; older firmware plays the same blocks as stereo); u8 stem rates (version 2 only, else 0: 2 bits per stem, stem n in bits 2n..2n+1: 0 / 1 / 2 = 48 / 24 / 12 kHz, 3 refused; `rate` at 12 is then the fastest stem's, and stem n's blocks hold 505 frames at its own rate); 1 × 0 |
 | 200 | u8 chain[4][48] |
 | 392 | u8 macro[4][25] |
 | 492 | u32 notes start, u16 notes len, u8 notes bits, u8 0 |
@@ -993,7 +993,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 504 | u8 tape bed (0 none, 1-255: brown noise under the "other" stem at its gain, 255 ~ -45 dBFS rms), 3 × 0 |
 | 508 | u32 crc32 of bytes [0, 508) |
 
-A reader accepts a header when magic, version, codec, rate (one of the three) and crc pass and every stem with
+A reader accepts a header when magic, version (1 or 2; version 2 with no stem rate of 3), codec, rate (one of the three) and crc pass and every stem with
 len > 0 lies inside the entry's len (`sprl_song_hdr_ok`). Fields a host does not set are 0.
 
 **Chord sound** (offset 120). Type: 0 pad, 1 pluck, 2 slice, 3 stem harmonizer, 4 stem

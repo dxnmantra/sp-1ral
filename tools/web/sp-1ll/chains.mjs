@@ -66,7 +66,7 @@ const BLK_PER_S_Q16 = 95 * 65536 + 3277; // engine.c: 48000 / 505 blocks a secon
 /** The eMMC reads' CPU of n voices at 1.0x, cycles a frame (engine.c read_cost: rd_req_us a request, at most
  *  one per 2 ms block, + rd_blk_us a block). */
 export function readCost(n, cy, sh = 0) {
-  const b = n * BLK_PER_S_Q16 / 2 ** sh, rq = Math.min(b / 4, 500 * 65536); // a request per 4 blocks (READ_BATCH)
+  const b = [...Array(n)].reduce((a, _, i) => a + BLK_PER_S_Q16 / 2 ** shOf(sh, i), 0), rq = Math.min(b / 4, 500 * 65536); // a request per 4 blocks (READ_BATCH)
   return Math.floor(Math.floor((rq * cy.rd_req_us + b * cy.rd_blk_us) * 1333 / 1e6) / 65536);
 }
 
@@ -80,21 +80,24 @@ export function cost(r, v = T.defaults()) {
   const room = (n) => budget - n * cy.cy_voice - readCost(n, cy);
   return { cycles, room4: room(4), room8: room(8) };
 }
-/** The engine's rate for a song (engine.c eng_hs): 1 = 24 kHz for a lo-fi song (tuning lofi_24k on), else 0. */
-export const rateShift = (lofi, cy) => (lofi && cy.lofi_24k ? 1 : 0);
+/** Stem i's lo-fi shift from lofi, a number (every stem) or an array of 4 (per stem). */
+const shOf = (lofi, i) => (Array.isArray(lofi) ? lofi[i] : lofi) || 0;
+/** The engine's rate for a song (engine.c eng_hs): 1 = 24 kHz when every one of its n stems is lo-fi (tuning
+ *  lofi_24k on), else 0. lofi: a number or an array of 4. */
+export const rateShift = (lofi, cy, n = 4) => (cy.lofi_24k && [...Array(n)].every((_, i) => shOf(lofi, i)) ? 1 : 0);
 /** A cost of what renders at the engine's rate, at rate shift h (engine.c rc): halved, rounded up, item by item. */
 export const rc = (c, h) => (c + h) >> h;
 /** A voice's cost at rate shift h (engine.c voice_cost): halved but for its decode share cy_vdec. */
 export const voiceAt = (c, cy, h) => { const d = Math.min(cy.cy_vdec, c); return h ? rc(c - d, h) + d : c; };
 
 /** What mono stems save (engine.c voice_cost): half a decode each, cy_vdec >> lofi; mono = header byte 197. */
-export const monoSave = (mono, n, cy, lofi) => [0, 1, 2, 3].filter((i) => i < n && mono >> i & 1).length * (cy.cy_vdec >> lofi);
+export const monoSave = (mono, n, cy, lofi) => [0, 1, 2, 3].filter((i) => i < n && mono >> i & 1).reduce((a, i) => a + (cy.cy_vdec >> shOf(lofi, i)), 0);
 /** A song at its start on the device (engine.c eng_fx_cycles): { model, budget, room, hs } cycles a frame, the
  *  overhead, its stems' voices (resampling when the device plays it off its tempo) and reads (lo-fi:
  *  2^lofi fewer) and the chain nodes on at the start; a lo-fi song runs at 24 kHz (hs 1): each voice and node
  *  halved (a voice but for its decode), + the upsampler. */
 export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0 } = {}) {
-  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, h = rateShift(lofi, cy);
+  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, h = rateShift(lofi, cy, n);
   let model = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, h) + readCost(n, cy, lofi) + (h ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
   for (const r of recs) if (r && !isDefault(r)) model += fromRecord(r).nodes.filter((x) => x.on).reduce((a, x) => a + rc(nodeCost(x, cy), h), 0);
   const budget = Math.floor(1333 * cy.budget_pct / 100);
@@ -107,7 +110,7 @@ export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0, m
  *  "on" | "refused", cost, why }), split[slot] (same, state "" = no split) }. model = songCost's when nothing
  *  is refused, no record splits and no slot holds an instance twice. */
 export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0, names = [] } = {}) {
-  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, hs = rateShift(lofi, cy);
+  const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, hs = rateShift(lofi, cy, n);
   const base = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, hs) + readCost(n, cy, lofi) + (hs ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
   const budget = Math.floor(1333 * cy.budget_pct / 100), held = {}, POOL = { color: 2, whammy: 2 };
   let model = base, wanted = base;

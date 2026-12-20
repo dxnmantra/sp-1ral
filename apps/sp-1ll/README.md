@@ -324,6 +324,17 @@ measured 765 playing: `cy_voice` is 95 since 0.16.2 (`cy_resample` 225, `cy_xfad
 their offsets). Firmware before 0.14.0 refuses a
 lo-fi song (its rate check) rather than play it wrong.
 
+**Lo-fi per stem (0.19.0).** Each stem can have its own rate (48, 24 or 12 kHz) and bit depth
+(16, 12 or 8, baked in by the studio): a crunchy 12 kHz drum stem next to clean 48 kHz vocals.
+The mix rate rule: the mix runs at 24 kHz only when every stem of the playing song(s) is lo-fi
+(24 or 12; `lofi_24k` on), else at 48 kHz, where each lo-fi stem's stored frames are held 2 or 4
+frames, sample-exact. Per voice: a 24 kHz stem decodes and reads half a 48 kHz stem's (decode ~32
+-> 16 cycles a frame, reads ~19 -> ~10), a 12 kHz stem a quarter; the voice's render is a 48 kHz
+voice's while the mix is at 48. The studio's cost line and admission count each stem at its own
+rate. A song whose stems share one rate is written as before (header version 1); stems at two or
+more rates make a version 2 header that firmware before 0.19.0 refuses (its version check) rather
+than play wrong.
+
 **24 kHz mix (0.16.3).** A lo-fi song mixes at 24 kHz: voices, chains, splits, echo out and the
 brake render one sample per 24 kHz frame (a 12 kHz song holds each stored frame for 2), and a
 half-band upsampler (Kaiser, 8 taps a side: flat to 9.6 kHz within 0.04 dB, images 52 dB down)

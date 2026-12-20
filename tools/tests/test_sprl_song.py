@@ -103,11 +103,24 @@ class Formats(unittest.TestCase):
         self.assertFalse(nogrid["tflags"] & ss.T_GRID)
         self.assertTrue(ss.entry_for(song(), 16384)["flags"] & ss.F_NOGRID)
 
+    def test_lofi_per_stem(self):
+        h = ss.check(song(lofi=[0, 2]))
+        self.assertEqual((h["lofi"], h["lofis"][:2]), (0, [0, 2]))
+        self.assertEqual(h["stems"][1]["len"], (h["stems"][0]["len"] + 3) // 4)
+        one = song(lofi=[1, 1])
+        self.assertEqual((one[8], one[198]), (1, 0))      # one rate: version 1, as before
+        self.assertEqual(one, song(lofi=1))
+        self.assertEqual(ss.check(one)["lofis"], [1] * 4)
+        self.assertEqual(ss._lofi([1, 2, 4, -6, 9, 9], 1), [3, -2, 9, 9])
+        with self.assertRaises(ss.SongError):
+            song(lofi=[0, 3])
+
     def test_c_header_agrees(self):
         need_cc(self)
         s = ss.song_header(1234, [dict(start=1, len=10, role=0), dict(start=11, len=29, role=3)],
                            bpm=98.25, downbeat=5, key=0x89, tflags=ss.T_GRID, title="abc",
-                           artist="xyz", chord=dict(loop_end=0x123456))
+                           artist="xyz", chord=dict(loop_end=0x123456), lofi=[0, 1])
+        self.assertEqual(s[8], ss.SONG_VERSION_STEMS)     # stems at two rates: sprl/song.h takes it
         e = dict(start=16384, len=40, uid=zlib.crc32(s), bpm=98.25, key=0x89, duration=3,
                  title="abc")
         cat = ss.cat_header(9, [e], END).ljust(512, b"\0")

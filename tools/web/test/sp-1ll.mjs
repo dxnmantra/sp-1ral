@@ -87,8 +87,36 @@ o = json.loads(sys.argv[1]); st = []
 for f in sys.argv[3:]:
     a = array.array("h"); a.frombytes(open(f, "rb").read()); st.append(a)
 img = s.pack(st, title=o["title"], artist=o["artist"], bpm=o["bpm"], downbeat=o["downbeat"], beats_per_bar=o["bpb"],
-             key=o["key"], key_hand=o["key_hand"], roles=o.get("roles"), names=o.get("names"), trims=o.get("trims"))
+             key=o["key"], key_hand=o["key_hand"], roles=o.get("roles"), names=o.get("names"), trims=o.get("trims"), lofi=o.get("lofi", 0))
 open(sys.argv[2], "wb").write(img)`;
+
+test("n: lo-fi per stem: packSong / parseSongHeader (a number or 4), == sprl_song.pack, cost per stem", () => {
+  const pcm = [stem(1200, 1), stem(1100, 2), stem(1300, 3), stem(900, 4)];
+  const o = { title: "lo", artist: "", bpm: 0, downbeat: 0, bpb: 4, key: 0, key_hand: false, lofi: [0, 1, 2, 1] };
+  const js = G.packSong(pcm, { title: "lo", names: G.ROLES, lofi: o.lofi, bits: [16, 8, 16, 12] });
+  const h = G.parseSongHeader(js), d = new DataView(js.buffer, js.byteOffset);
+  assert.deepEqual([d.getUint16(8, true), d.getUint32(12, true), js[198], h.lofi, h.lofis], [2, 48000, 0b01100100, 0, [0, 1, 2, 1]]);
+  assert.deepEqual(h.stems.map((x) => [x.lofi, x.len]), [[0, 3], [1, 2], [2, 1], [1, 2]]);
+  const nb = G.packSong(pcm, { title: "lo", names: G.ROLES, lofi: o.lofi }), out = path.join(TMP, "lo.sp1l");
+  py(PYPACK, JSON.stringify(o), out, ...pcm.map(raw));
+  eqBytes(nb, fs.readFileSync(out), "image bytes (per stem lo-fi)");
+  assert.deepEqual(JSON.parse(py("import json, sprl_song as s; h = s.check(open(sys.argv[1],'rb').read()); print(json.dumps(h['lofis']))", out)), [0, 1, 2, 1]);
+  // one rate for all: version 1 (older firmware plays it), same as a number
+  const one = G.packSong(pcm, { lofi: [1, 1, 1, 1] });
+  assert.deepEqual([new DataView(one.buffer).getUint16(8, true), one[198]], [1, 0]);
+  eqBytes(one, G.packSong(pcm, { lofi: 1 }), "lofi [1,1,1,1] == 1");
+  assert.deepEqual(G.parseSongHeader(one).lofis, [1, 1, 1, 1]);
+  const bad = js.slice(0, 512); bad[198] |= 3; new DataView(bad.buffer).setUint32(508, G.crc32(bad.subarray(0, 508)), true);
+  assert.throws(() => G.parseSongHeader(bad), /not an sp-1ll/);
+  // the mix rate: 24 kHz only when every stem is lo-fi; reads and mono savings per stem
+  const n4 = [null, null, null, null], cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], T.defaults()[i]]));
+  assert.equal(C.songCost(n4, undefined, { lofi: [0, 1, 2, 1] }).hs, 0);
+  assert.equal(C.songCost(n4, undefined, { lofi: [1, 2, 2, 1] }).hs, 1);
+  assert.equal(C.songCost(n4, undefined, { lofi: [1, 1, 1, 1] }).room, C.songCost(n4, undefined, { lofi: 1 }).room);
+  assert.equal(C.admit(n4, undefined, { lofi: [0, 1, 1, 1] }).model, C.songCost(n4, undefined, { lofi: [0, 1, 1, 1] }).model);
+  assert.ok(C.readCost(4, cy, [0, 1, 2, 1]) < C.readCost(4, cy, 0) && C.readCost(4, cy, [0, 1, 2, 1]) > C.readCost(4, cy, 1));
+  assert.equal(C.monoSave(0b0110, 4, cy, [0, 1, 2, 0]), (cy.cy_vdec >> 1) + (cy.cy_vdec >> 2));
+});
 
 test("b: packSong == sprl_song.pack (4 stems, grid, key by hand, trims, utf-8 title)", () => {
   const pcm = [stem(1200, 1), stem(1100, 2), stem(1300, 3), stem(20, 4)];

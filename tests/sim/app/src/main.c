@@ -12,6 +12,8 @@
  *   wqblock / spin / noend: the system workqueue blocks / a cooperative thread spins /
  *         the kit's end thread is suspended (main keeps feeding)
  *   gate  sprl_exit_enable(false) at boot: Track1+Track4 must never exit
+ *   defer / deferloop: sprl_deadman_defer() for every key press but Function's / every 1 s
+ *         from main, pressed or not (an app that defers by mistake)
  *   none  feeds forever; the bridge reports every decoded key (transport ladder enabled here)
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -20,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <zephyr/kernel.h>
+#include <zephyr/input/input.h>
 #include <cmdline.h>
 #include <sprl/emmc.h>
 #include <sprl/sprl.h>
@@ -182,6 +185,16 @@ static void spin_fn(void *a, void *b, void *c)
 
 extern const k_tid_t sprl_end_tid; /* noend: the kit's end thread, suspended */
 
+static bool defer_keys; /* defer */
+static void on_key(struct input_event *evt, void *user)
+{
+	ARG_UNUSED(user);
+	if (defer_keys && evt->type == INPUT_EV_KEY && evt->value && evt->code != INPUT_KEY_MENU) {
+		sprl_deadman_defer();
+	}
+}
+INPUT_CALLBACK_DEFINE(NULL, on_key, NULL);
+
 int main(void)
 {
 	const char *rr = arg("rr=");
@@ -228,12 +241,17 @@ int main(void)
 		sprl_exit_enable(false);
 	}
 
+	defer_keys = arg("defer") != NULL;
+
 	/* Channel 0 like apps/engine: feed every 1 s; hang=T stops feeding at sim time T. */
 	const char *hang = arg("hang=");
 	int64_t stop = hang ? strtoll(hang, NULL, 10) : INT64_MAX;
 
 	while (k_uptime_get() < stop) {
 		sprl_wdt_feed();
+		if (arg("deferloop")) {
+			sprl_deadman_defer();
+		}
 		k_msleep(1000);
 	}
 	k_sleep(K_FOREVER);

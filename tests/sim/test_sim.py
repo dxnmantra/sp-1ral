@@ -224,6 +224,28 @@ class SimTest(unittest.TestCase):
         self.assertEqual(kconfig(TESTAPP_RK, "CONFIG_SPRL_DEADMAN_MS"), 30000)
         self.assertTrue(1000 + 30000 + 4500 <= t <= 1000 + 30500 + 5000 + TICK, t)
 
+    def test_deadman_defer(self):
+        """30 s dead-man build, end thread stuck, Function held from 1000 ms. An app that
+        defers on key presses (defer): a Track press every 20 s and Function up 29 s after the
+        last = nothing; pressed on for good = WDT exit at the 120 s cap + ~5 s; one press at
+        11 s, the key then stuck down = 30 s after that press. An app that defers every second
+        with no key (deferloop) = the cap. An app that never defers = the plain 30 s, presses
+        or not."""
+        fn = [{"at": 1000, "key": "fn", "down": True}]
+        taps = [{"at": 1000 + 20000 * i + d, "key": "track_2", "down": not d}
+                for i in range(1, 8) for d in (0, 100)]
+        self.assertEqual(kconfig(TESTAPP_RK, "CONFIG_SPRL_DEADMAN_MAX_MS"), 120000)
+        s = self.sim(TESTAPP_RK, ["-testargs", "noend", "gate", "defer"],
+                     script=fn + taps[:6] + [{"at": 90000, "key": "fn", "down": False}])
+        self.assertIsNone(s.wait(lambda e: "exit" in e, 100000))
+        for args, script, base in ((["defer"], taps, 1000 + 120000), (["deferloop"], [], 1000 + 120000),
+                                   (["defer"], [{"at": 11000, "key": "track_2", "down": True}], 11500 + 30000),
+                                   ([], taps, 1000 + 30000)):
+            s = self.sim(TESTAPP_RK, ["-testargs", "noend", "gate"] + args, script=fn + script)
+            self.assertEqual(s.exit_code(), EXIT_WDT, args)
+            t = self.exit_t(s)
+            self.assertTrue(base + 4500 <= t <= base + 500 + 5000 + TICK, (args, len(script), t))
+
     def test_healthy_not_reset(self):
         """(d) A healthy app is fed for 30 s: the template (input thread, no channel) and
         the test app (channel 0 fed every 1 s), with a short Function press and Track1+4 tap."""

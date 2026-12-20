@@ -153,3 +153,19 @@ int z_sprl_gesture_take(struct z_sprl_gesture *g)
 	g->req = Z_GS_REQ_NONE;
 	return r;
 }
+
+bool z_sprl_deadman_tick(struct z_sprl_deadman *d, uint32_t now, bool down, bool defer,
+			 uint32_t hold_ms, uint32_t max_ms)
+{
+	if (d->dead) {
+		return true;
+	}
+	if (down && !d->was_down) {
+		d->since = d->from = now;
+	} else if (down && defer) {
+		d->from = now;
+	}
+	d->was_down = down;
+	d->dead = down && (now - d->from >= hold_ms || now - d->since >= max_ms);
+	return d->dead;
+}

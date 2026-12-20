@@ -75,6 +75,8 @@ Times are virtual.
 | `g-sp-1ll` | Play (start), Track1+Track4 held 2 s while playing; then Function + Play held 1.2 s (stop), Track1+Track4 held 2 s | no exit during the first hold (the exit is gated while playing); exit <= 0.5 s after the second release; no WDT timeout |
 | `s-sp-1ll` | Play (start), then the I2S frame clock stops for good (`i2s Stalled true`: no TXPTRUPD, a STOP never sees STOPPED); 2 s later Function + Play held 1.2 s (stop), Track1+Track4 held 2 s | exit <= 0.5 s after the release; no WDT timeout (the stream is down: the engine runs on, the exit is open) |
 | `r-sp-1ll` | `gate-sp-1ll-rk` image; Play, then vol+ & vol- held 2.2 s (AIN1 at the stand-in pair level, 2600 mV) | restart: GPREGRET2 <- 0x00 <= 0.5 s after the release, the launcher relaunches the app (0x5B), no WDT timeout |
+| `h-sp-1ll` | Play, then Function held alone (a live app: nothing stalls) | dead-man: DOG reset 34 to 36.5 s after Function went down (30 s + the ~5 s WDT); the launcher sees DOG and stays in its menu |
+| `hk-sp-1ll` | the same hold, Track 2 tapped every 10 s (each press defers the dead-man) | no reset before 124 s; DOG reset by 126.5 s (the 120 s cap that no press moves); launcher menu |
 | `b-sp-1ll` | Play, then the kit's console polls are answered with the boot line for slot 0 (a hook on `cdc_acm_poll_in`, one byte a call: the model has no USB host) | BOOT_SLOT 0: GPREGRET2 <- 0x80 <= 1 s after, no WDT timeout, the launcher stays (no card, no relaunch) |
 
 The model has no codecs: in the sp66 cases `sp1_codecs_start()` returns 0 at once (a CPU hook),

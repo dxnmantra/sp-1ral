@@ -54,8 +54,12 @@ sh sp-1ral/apps/sp-1ll/render/build.sh <out>   # <out>/sp1ll-render, <out>/rende
   app again). It needs no measured pair level, so it works on a unit whose pair is off.
   It is not a stop: Tracks 2 and 3 cut their slots while held, so a stop on its way would be
   a second of half a mix first. With a routing the stop is Function + Play.
-- **Function** held about 35 s (the app hung): the watchdog resets into the launcher's menu.
-  The dead-man is 30 s here (`CONFIG_SPRL_DEADMAN_MS`), not 8 s, because Function is a shift.
+- **Function** held about 35 s with nothing else pressed (the app hung): the watchdog resets
+  into the launcher's menu. The dead-man is 30 s here (`CONFIG_SPRL_DEADMAN_MS`), not 8 s,
+  because Function is a shift. A key press under Function (Track, Play, rocker, vol; not a
+  fader) restarts the 30 s, so playing with Function held does not reset; one unbroken hold
+  still resets after 2 min (`CONFIG_SPRL_DEADMAN_MAX_MS`) whatever is pressed, so let go of
+  Function once in a while.
 - **From the host** (0.14.1+), any state, playing or recording: `tools/sprl_install.py
   to-installer` writes the console boot line (`CONFIG_SPRL_CONSOLE_BOOT`, CONTRACTS §2d) to
   the USB console (2fe3:0004). sp-1ll exits as on Track 1 + Track 4 (a jam being recorded is

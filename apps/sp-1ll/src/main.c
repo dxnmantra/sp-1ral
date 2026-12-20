@@ -254,6 +254,9 @@ static void ladder_scan(int c, struct sp1ll_ladder *l)
 			continue;
 		}
 		post_in((struct eng_ev){.type = ENG_EV_KEY, .a = (uint8_t)k, .v = dn});
+		if (dn && atomic_get(&fn_down)) {
+			sprl_deadman_defer(); /* a press under Function: the layer is in use */
+		}
 		if (vol_code[k] && !(atomic_get(&vroute) && k == route_dead())) {
 			(void)input_report_key(NULL, vol_code[k], dn, true, K_FOREVER);
 		}

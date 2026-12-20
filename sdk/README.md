@@ -74,7 +74,11 @@ See `apps/template/` for a full app.
     safe menu on a WDT reset. On a healthy app the 3 s power-off comes first. Tell users: "no
     response to any key: hold Function until the device restarts (up to ~13 s)". Kconfig
     keeps it at 8000 unless `CONFIG_SPRL_RESTART_KEY=y`, and at most 60000 (an app that uses
-    Function as a long shift, with the restart as its everyday way out).
+    Function as a long shift, with the restart as its everyday way out). Such an app may
+    call `sprl_deadman_defer()` for each key press it sees under Function: the count starts
+    again, so playing with Function held does not reset, while one continuous hold still
+    resets after `CONFIG_SPRL_DEADMAN_MAX_MS` (120 s) and a hold with nothing else pressed
+    after `CONFIG_SPRL_DEADMAN_MS` (rules and failure cases: `docs/SAFETY.md`).
   - Implies `CONFIG_REGULATOR` + `CONFIG_REGULATOR_FIXED`, so every app drives the button
     rail P1.10 (ladders, faders, Function), and `CONFIG_ARM_MPU` +
     `CONFIG_HW_STACK_PROTECTION`, so a stack overflow faults (reboot) instead of silently

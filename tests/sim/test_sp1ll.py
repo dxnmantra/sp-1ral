@@ -22,7 +22,7 @@ import wave
 import zlib
 
 sys.path.insert(0, os.path.dirname(__file__))
-from simlib import Sim, EXIT_EXIT, EXIT_POWEROFF  # noqa: E402
+from simlib import Sim, EXIT_EXIT, EXIT_POWEROFF, EXIT_WDT  # noqa: E402
 
 WS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(WS, "tools"))
@@ -344,6 +344,17 @@ class Sp1llTest(unittest.TestCase):
         s, _ = self.sim([key(500, "play", True), key(600, "play", False), key(1000, "fn", True),
                          key(6000, "fn", False)] + self.stop_and_exit(6500), song=False)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
+
+    def test_deadman_layer(self):
+        """Function held while playing (from 1000 ms). Alone: the dead-man, WDT exit 30 s +
+        ~5 s later. With a Track press under it every 10 s: nothing for 120 s, then the cap."""
+        play = [key(500, "play", True), key(600, "play", False), key(1000, "fn", True)]
+        taps = [key(1000 + 10000 * i + d, "track_2", not d) for i in range(1, 14) for d in (0, 100)]
+        for script, base in ((play, 30000), (play + taps, 120000)):
+            s, _ = self.sim(script, args=(), song=False)
+            self.assertEqual(s.exit_code(), EXIT_WDT, base)
+            t = [e["t"] for e in s.events if "exit" in e][0]
+            self.assertTrue(1000 + base + 4500 <= t <= 1000 + base + 500 + 5000 + 10, (base, t))
 
     def leds(self, rec, script):
         """LED events [(t, led, pulse)] of 2 s with tuning record rec (None: no record)."""

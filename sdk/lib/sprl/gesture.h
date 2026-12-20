@@ -53,4 +53,17 @@ bool z_sprl_gesture_busy(const struct z_sprl_gesture *g);
 /* The pending request, cleared. */
 int z_sprl_gesture_take(struct z_sprl_gesture *g);
 
+/* Dead-man: Function held hold_ms with no deferral, or max_ms whatever was deferred ->
+ * latched. One call per timer tick, ISR state only. down: Function as the ISR reads it;
+ * defer: sprl_deadman_defer() ran since the last tick (it restarts the hold_ms count, only
+ * while Function is down, and never moves the max_ms count). Function up resets both counts.
+ */
+struct z_sprl_deadman {
+	bool dead, was_down;
+	uint32_t since, from; /* Function went down; the hold_ms count restarted */
+};
+
+bool z_sprl_deadman_tick(struct z_sprl_deadman *d, uint32_t now, bool down, bool defer,
+			 uint32_t hold_ms, uint32_t max_ms);
+
 #endif /* SPRL_GESTURE_H_ */

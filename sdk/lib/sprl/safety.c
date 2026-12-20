@@ -16,6 +16,7 @@
 #include <zephyr/logging/log_ctrl.h>
 #include <zephyr/pm/device.h>
 #include <sprl/sprl.h>
+#include "gesture.h"
 #include "hw.h"
 
 LOG_MODULE_REGISTER(sprl, CONFIG_SPRL_LOG_LEVEL);
@@ -38,6 +39,14 @@ LOG_MODULE_REGISTER(sprl, CONFIG_SPRL_LOG_LEVEL);
  * bounds it to 8-60 s, and to 8 s unless the app has the restart gesture.
  */
 #define DEADMAN_MS           CONFIG_SPRL_DEADMAN_MS
+/* One Function hold fires by then, whatever sprl_deadman_defer() did. Without the restart
+ * gesture there is no deferral: the cap is the dead-man itself.
+ */
+#if defined(CONFIG_SPRL_RESTART_KEY)
+#define DEADMAN_MAX_MS       CONFIG_SPRL_DEADMAN_MAX_MS
+#else
+#define DEADMAN_MAX_MS       DEADMAN_MS
+#endif
 /* End sequence budget past CONFIG_SPRL_HOOK_MAX_MS (driver calls, LEDs, reboot). */
 #define END_REST_MS          1000
 #define WDT_CHANNELS         4 /* [0] = the app's sprl_wdt_feed() */
@@ -115,24 +124,35 @@ void sprl_wdt_feed(void)
 	sprl_wdt_channel_feed(0);
 }
 
-/* Dead-man (ISR state only): Function held DEADMAN_MS -> latched, never fed again. Works
- * when every thread is stuck; under irq_lock the ISR doesn't run, but then nothing feeds.
+/* Dead-man: Function held DEADMAN_MS with no other key press -> latched, never fed again.
+ * The counts and the latch are ISR state (the WDT timer); a thread reaches them only through
+ * one flag, which the timer takes once a tick: sprl_deadman_defer() restarts the DEADMAN_MS
+ * count while Function is down, and nothing restarts the DEADMAN_MAX_MS count but Function
+ * up. The way out of a hung app, case by case:
+ *  (a) every thread stuck: nobody defers, latched at DEADMAN_MS as before.
+ *  (b) the thread that reads the keys runs, the app is otherwise broken: an app defers on a
+ *      key-down edge only, so Function held with nothing else touched latches at DEADMAN_MS.
+ *  (c) phantom presses (a stuck key, a noisy ladder), or an app that defers in a loop or
+ *      from a timer by mistake: 1000 calls in a tick are one restart, calls from an ISR are
+ *      dropped, and the hold still latches at DEADMAN_MAX_MS.
+ *  (d) irq_lock: the timer ISR doesn't run, so nothing feeds (as before).
+ * An app that never defers gets the plain DEADMAN_MS hold.
  */
+static atomic_t dm_defer;
+
+void sprl_deadman_defer(void)
+{
+	if (!k_is_in_isr()) {
+		atomic_set(&dm_defer, 1);
+	}
+}
+
 static bool deadman(uint32_t now)
 {
-	static bool dead, was_down;
-	static uint32_t since;
+	static struct z_sprl_deadman dm;
 
-	if (!dead) {
-		bool down = z_sprl_hw_fn_down();
-
-		if (down && !was_down) {
-			since = now;
-		}
-		was_down = down;
-		dead = down && now - since >= DEADMAN_MS;
-	}
-	return dead;
+	return z_sprl_deadman_tick(&dm, now, z_sprl_hw_fn_down(), atomic_clear(&dm_defer) != 0,
+				   DEADMAN_MS, DEADMAN_MAX_MS);
 }
 
 /* Why the timer must not feed now, or NULL. */

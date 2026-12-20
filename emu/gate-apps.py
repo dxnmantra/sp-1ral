@@ -42,6 +42,12 @@ Cases (times are virtual):
   r-sp-1ll    restart (PREFIX-sp-1ll-rk: -S sprl-volpair-test, a stand-in pair level of 2600 mV
               on AIN1): vol+ & vol- held 2.2 s while playing, released. Pass: GPREGRET2 <- 0x00
               within 0.5 s of the release, the launcher relaunches the app (0x5B), no WDT timeout.
+  h-sp-1ll    dead-man, live app: Play (starts), then Function held alone. Pass: DOG reset 34 to
+              36.5 s after Function went down (CONFIG_SPRL_DEADMAN_MS 30 s + the ~5 s WDT), into
+              the launcher's menu.
+  hk-sp-1ll   the same hold with Track 2 tapped every 10 s (each press defers the dead-man).
+              Pass: no reset before 124 s, DOG reset by 126.5 s (CONFIG_SPRL_DEADMAN_MAX_MS
+              120 s: the cap no press moves).
   b-sp-1ll    console boot line (CONFIG_SPRL_CONSOLE_BOOT): Play (starts), then the kit's console
               polls are answered with the line for slot 0 (a hook on cdc_acm_poll_in: the model
               has no USB host). Pass: GPREGRET2 <- 0x80 within 1 s, no WDT timeout, the launcher
@@ -246,6 +252,21 @@ def build(case, prefix):
         s.run(2.0)
         s.L += ["adc SetMv 0 0", f'echo "@release {s.t:.3f}"']
         s.run(3.0)
+    elif kind in ("h", "hk"):
+        s.run(1.0)
+        s.L.append(f"adc SetMv 0 {PLAY_MV}")  # Play: start (stopped, Function alone powers off)
+        s.run(0.2)
+        s.L.append("adc SetMv 0 0")
+        s.run(1.0)
+        s.L += ["gpio0 OnGPIO 27 false", f'echo "@fn {s.t:.3f}"']
+        for _ in range(13 if kind == "hk" else 4):
+            s.run(9.8)
+            if kind == "hk":
+                s.L.append(f"adc SetMv 0 {TRACK[2]}")  # Track 2
+            s.run(0.2)
+            s.L.append("adc SetMv 0 0")
+        s.L.append("gpio0 OnGPIO 27 true")
+        s.run(6.0)  # launcher after the reset: must stay in its menu
     elif kind == "b":
         s.run(1.0)
         s.L.append(f"adc SetMv 0 {PLAY_MV}")  # Play: start (the line works while playing)
@@ -394,17 +415,22 @@ def check(case, log):
         elif kind == "p":
             info.append(f"SYSTEM_OFF at {off[0]:.3f} s")
     else:
-        m = re.search(r"DropEnd=True " + VT, text)
+        hold = kind in ("h", "hk")  # no stall: counted from Function down
+        m = re.search(r"@fn (\d+\.\d+)" if hold else r"DropEnd=True " + VT, text)
         th = float(m.group(1)) if m else None
-        limit = 14.0 if kind == "cfn" else 8.0
+        limit = {"cfn": 14.0, "h": 36.5, "hk": 126.5}.get(kind, 8.0)
+        least = {"h": 34.0, "hk": 124.0}.get(kind, 0.0)
+        what = "Function down" if hold else "stall"
         dog = [t for r, t in resets if r & DOG and th is not None and t > th]
         if th is None or not wdt:
             fails.append("no WDT reset")
         else:
             dt = wdt[0] - th
-            info.append(f"stall at {th:.3f} s, WDT reset {dt:.3f} s later")
+            info.append(f"{what} at {th:.3f} s, WDT reset {dt:.3f} s later")
             if dt > limit:
-                fails.append(f"WDT reset {dt:.3f} s after the stall (> {limit} s)")
+                fails.append(f"WDT reset {dt:.3f} s after the {what} (> {limit} s)")
+            if dt < least:
+                fails.append(f"WDT reset {dt:.3f} s after the {what} (< {least} s)")
         if not dog:
             fails.append("no reset with RESETREAS.DOG")
         br = after("@boot_reason")
@@ -451,7 +477,8 @@ def main():
                          "c-emmcbench cfn-midi cfn-template cfn-sp66 cfn-wakes cfn-emmcbench "
                          "d-midi d-sp66 d-wakes d-emmcbench e-sp66 e-wakes e-emmcbench p-sp66 "
                          "p-wakes p-emmcbench a-sp-1ll c-sp-1ll cfn-sp-1ll d-sp-1ll e-sp-1ll "
-                         "p-sp-1ll g-sp-1ll s-sp-1ll r-sp-1ll b-sp-1ll e-installer p-installer")
+                         "p-sp-1ll g-sp-1ll s-sp-1ll r-sp-1ll b-sp-1ll h-sp-1ll hk-sp-1ll e-installer "
+                         "p-installer")
     ap.add_argument("-j", "--jobs", type=int, default=4)
     a = ap.parse_args()
     cases = a.case or ["a-midi", "a-launcher", "a-installer", "a-template", "a-engine", "a-sp66",
@@ -460,7 +487,8 @@ def main():
                        "cfn-wakes", "cfn-emmcbench", "d-midi", "d-sp66", "d-wakes", "d-emmcbench",
                        "e-sp66", "e-wakes", "e-emmcbench", "p-sp66", "p-wakes", "p-emmcbench",
                        "a-sp-1ll", "c-sp-1ll", "cfn-sp-1ll", "d-sp-1ll", "e-sp-1ll", "p-sp-1ll",
-                       "g-sp-1ll", "s-sp-1ll", "r-sp-1ll", "b-sp-1ll", "e-installer", "p-installer"]
+                       "g-sp-1ll", "s-sp-1ll", "r-sp-1ll", "b-sp-1ll", "h-sp-1ll", "hk-sp-1ll", "e-installer",
+                       "p-installer"]
     prefix = os.path.abspath(a.prefix)
     os.makedirs(OUT, exist_ok=True)
     open(os.path.join(OUT, "ff.bin"), "wb").write(b"\xff" * 0x100000)

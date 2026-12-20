@@ -26,7 +26,8 @@ uint32_t sprl_reset_reason(void);
  *  - every app channel is within its deadline. A kit gesture in progress (Track1+4 or
  *    vol+ & vol- held or armed, Function held) overrides late channels for at most 10 s;
  *  - Function has not been held CONFIG_SPRL_DEADMAN_MS (8 s by default; dead-man, for good:
- *    WDT reset ~5 s later, launcher safe menu, even with every thread frozen);
+ *    WDT reset ~5 s later, launcher safe menu, even with every thread frozen), see
+ *    sprl_deadman_defer();
  *  - once exit/power-off has started: only its deadline counts (CONFIG_SPRL_HOOK_MAX_MS).
  * A blocked system workqueue or a spinning cooperative thread therefore resets in ~7 s.
  */
@@ -42,6 +43,18 @@ void sprl_wdt_feed(void);
  */
 int sprl_wdt_channel_add(const char *name, uint32_t deadline_ms);
 void sprl_wdt_channel_feed(int id);
+
+/* Function as a held layer (needs CONFIG_SPRL_RESTART_KEY; without it this does nothing):
+ * restart the dead-man's CONFIG_SPRL_DEADMAN_MS count. Call it from the thread that reads
+ * the keys, once for each key-down edge of another key (Track, Play, rocker, vol) seen
+ * while Function is down. Never for a fader, a timer or a key that is merely still held: a
+ * hung app must stop deferring, so that Function held with nothing else pressed still
+ * resets it. Does nothing while Function is up and from an ISR. The kit takes at most one
+ * restart per 500 ms tick, and one continuous Function hold resets the device after
+ * CONFIG_SPRL_DEADMAN_MAX_MS (120 s by default) however often it was deferred. An app that
+ * never calls this keeps the plain dead-man.
+ */
+void sprl_deadman_defer(void);
 
 /* pwm_set_pulse_dt() under the kit's LED lock, so app LED writes don't race the kit's
  * exit ack and power-off. Threads only (-EWOULDBLOCK in an ISR: the PWM driver waits for

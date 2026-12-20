@@ -159,7 +159,21 @@ config SPRL_DEADMAN_MS
 	  WDT resets ~5 s later (launcher safe menu), even with every thread
 	  stuck. It cannot be turned off. Above 8 s only with
 	  SPRL_RESTART_KEY: an app that raises it must give the restart
-	  gesture as its normal way out.
+	  gesture as its normal way out. An app may restart this count on a
+	  key press with sprl_deadman_defer(), see SPRL_DEADMAN_MAX_MS.
+
+config SPRL_DEADMAN_MAX_MS
+	int "Dead-man: longest Function hold, whatever was deferred (ms)"
+	depends on SPRL_RESTART_KEY
+	range SPRL_DEADMAN_MS 120000
+	default 120000
+	help
+	  sprl_deadman_defer() restarts the SPRL_DEADMAN_MS count (an app
+	  that uses Function as a held layer calls it for each key press
+	  under Function). This count it cannot restart: one continuous
+	  Function hold stops the feeding after this long, so a stuck key or
+	  an app that defers by mistake still resets. Only Function up
+	  restarts it.
 
 config SPRL_HOOK_MAX_MS
 	int "Hook share of the exit/poweroff WDT deadline (ms)"

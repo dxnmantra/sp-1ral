@@ -19,6 +19,20 @@ Every firmware and tool in this repo follows these. Breaking one can brick a uni
   launcher opens its safe menu on a WDT reset). Only an app with the vol+ & vol- restart
   (`CONFIG_SPRL_RESTART_KEY`) may lengthen the dead-man, and to at most 60 s. Keep the
   button rail P1.10 driven: the kit ignores Function while it is off.
+- The dead-man is "Function held with no other key press". An app that plays with Function
+  held (a layer) may call `sprl_deadman_defer()` for each key-down edge of another key
+  (Track, Play, rocker, vol) it sees while Function is down; each call restarts the
+  `CONFIG_SPRL_DEADMAN_MS` count. Never call it for a fader, from a timer, or for a key that
+  is merely still held. The counts stay in the timer ISR, and one continuous Function hold
+  resets after `CONFIG_SPRL_DEADMAN_MAX_MS` (120 s by default and at most) however often it
+  was deferred; only Function up restarts that count. An app that never calls it keeps the
+  plain hold. Why a hung app still gets out:
+  - every thread stuck: nothing defers, reset after `CONFIG_SPRL_DEADMAN_MS` as before;
+  - the thread that reads the keys runs but the app is broken: only a new key press defers,
+    so Function held with nothing else touched resets after `CONFIG_SPRL_DEADMAN_MS`;
+  - a stuck key or a noisy ladder making presses, or an app that defers in a loop by mistake:
+    the kit takes one restart per 500 ms tick, drops calls from an ISR, and resets at the cap;
+  - interrupts locked: the timer does not run, so nothing feeds (as before).
 - Don't re-initialize what the bootloader already started (LFCLK/HFCLK, PWM2/3, SAADC) unless
   it has been verified on hardware.
 - Flashing wipes the stock TE firmware for good. Say so before suggesting a flash.

@@ -241,7 +241,7 @@ try {
     assert.equal(await js(`document.querySelector("[aria-label='drums filter on at start']").getAttribute("aria-pressed")`), "true");
     await js(`(() => { document.querySelector("[aria-label='drums preset name']").value = "dark"; document.querySelector("[aria-label='drums save as preset']").click(); })()`);
     await until(`/saved "dark"/.test(document.getElementById("preset-status").textContent)`, "preset saved");
-    assert.equal(await js(`document.querySelector("#presets li span").textContent`), "dark");
+    await until(`document.querySelector("#presets li span")?.textContent === "dark"`, "the preset listed"); // listed after the status
     await until(`/\\(dark\\)$/.test(${sum})`, "tagged: it is the preset's record");
     // a built-in granular preset: its texture shows in the 4 per-grain selects, and they edit it
     await js(`(() => { const p = document.querySelector("[aria-label='drums preset to apply']"); p.value = "drone wall"; p.dispatchEvent(new Event("change"));

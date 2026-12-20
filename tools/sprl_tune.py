@@ -110,7 +110,7 @@ FIELDS = (
     ("cy_warp", 10, 0, 1333, "unused since 0.17.0 (was granular warp)"),
     ("cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source"),
     ("grain_mono", 0, 0, 1, "unused since 0.17.0 (the window is 1 s mono)"),
-    ("cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones"),
+    ("cy_pad", 320, 0, 1333, "cycles/frame: chord pad, 4 tones"),
     ("cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings"),
     ("cy_harm", 300, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"),
     ("cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"),

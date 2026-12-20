@@ -38,7 +38,7 @@ export const FIELDS = [
   ["cy_shift", 245, 0, 1333, "cycles/frame: whammy, one interval"], ["cy_shift2", 165, 0, 1333, "cycles/frame: whammy, a 2nd interval"],
   ["cy_grain", 270, 0, 1333, "cycles/frame: granular, 8 grains + its loop"], ["cy_warp", 10, 0, 1333, "unused since 0.17.0 (was granular warp)"], ["cy_gsrc", 3, 0, 1333, "cycles/frame: granular from another source"],
   ["grain_mono", 0, 0, 1, "unused since 0.17.0 (the window is 1 s mono)"],
-  ["cy_pad", 216, 0, 1333, "cycles/frame: chord pad, 4 tones"], ["cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings"],
+  ["cy_pad", 320, 0, 1333, "cycles/frame: chord pad, 4 tones"], ["cy_pluck", 155, 0, 1333, "cycles/frame: chord pluck, 4 strings"],
   ["cy_harm", 300, 0, 1333, "cycles/frame: chord stem harmonizer, 3 copies"], ["cy_sarp", 78, 0, 1333, "cycles/frame: chord stem arpeggio"],
   ["rd_req_us", 130, 0, 2500, "us: eMMC read CPU per request"], ["rd_blk_us", 120, 0, 2500, "us: eMMC read CPU per block"],
   ["mac_pickup", 20, 2, 200, "of 1023: a Function macro waits for this move"],

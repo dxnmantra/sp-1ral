@@ -5751,6 +5751,10 @@ enum { SP_BLEND, SP_SEND, SP_DJ, SP_PAN }; /* slot params */
  * bus, by style (on top of the mix: tape renders it at most once an output block, and less
  * as it slows): BTAPE the bus resampler, BCRUSH, BWASH (host model and the M4 listing, with
  * margin); LIVE a live voice playing the jitter buffer's PCM (linear, no codec): <= a VOICE.
+ * U1, 0.23.0, a 48 kHz song, 4 stems playing (the model 820, the mean 838): the chord pad's
+ * cost lines 284 and 319 while the table said 216, so a strike was admitted at 1,036 of 1,133,
+ * ran at 1,122-1,157 with single blocks past 1,333, and the guard took the chord and then the
+ * stems: PAD 216 -> 320 (the larger line: what does not fit is refused).
  */
 const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_FILTER] = 55, [ENG_CY_SCOOP] = 55, [ENG_CY_MIDS] = 60, [ENG_CY_COLOR] = 165,
@@ -5758,7 +5762,7 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
 	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 95, [ENG_CY_RESAMPLE] = 225,
 	[ENG_CY_XFADE] = 152, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
-	[ENG_CY_GRAIN] = 270, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 216,
+	[ENG_CY_GRAIN] = 270, [ENG_CY_WARP] = 10, [ENG_CY_GSRC] = 3, [ENG_CY_PAD] = 320,
 	[ENG_CY_PLUCK] = 155, [ENG_CY_HARM] = 300, [ENG_CY_SARP] = 78, [ENG_CY_LANE] = 2,
 	[ENG_CY_LBIND] = 1, [ENG_CY_FOLLOW] = 3, [ENG_CY_GSPR] = 20,
 	/* live input: the stock udc_nrf's ISO OUT path (~4 thread wake-ups a 1 ms packet, ~18 % of

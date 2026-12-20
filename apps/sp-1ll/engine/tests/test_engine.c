@@ -4203,6 +4203,42 @@ static void test_chord_revoice_release(void)
 	printf("  a re-voice leaves a releasing chord releasing: silent after the keys\n");
 }
 
+/* The pad at its measured cost (the default table): four 1.0x stems of a 48 kHz song leave no
+ * room for it, so the strike is refused with the double flash and nothing sounds (at 216 it
+ * was admitted and ran over the cap); with a slot cut it fits.
+ */
+static void test_chord_pad_cap(void)
+{
+	songs_plain();
+	song_chord(0, NULL, 0x87); /* pad, G minor */
+	setup_cap(0);
+	chord_start();
+	CHECK(voices_used() == 4 && eng_fx_cycles(&E) + 284 <= eng_fx_budget(&E) &&
+	      eng_fx_cycles(&E) + 319 > eng_fx_budget(&E)); /* U1's two cost lines straddle the cap */
+	uint32_t n = E.nacks;
+
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(70);
+	CHECK(E.nacks == n + 1 && !E.ch.on && !E.ch.armed);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(10);
+	tap(ENG_T4); /* slot 4 cut */
+	run(10);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(70);
+	CHECK(E.nacks == n + 1 && E.ch.on && E.ch.gated && eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(600);
+	CHECK(!E.ch.on);
+	printf("  pad at 320: refused over four 1.0x stems (the cap), admitted with a slot cut\n");
+}
+
 /* Chord source: track select (Track n, then Function) and last touched (home faders and Track
  * taps only) pick slots, Track n flashes twice; song mode = the role's slot; none = nack.
  */
@@ -8768,6 +8804,7 @@ int main(int argc, char **argv)
 	test_chord_keys();
 	test_chord_guard();
 	test_chord_revoice_release();
+	test_chord_pad_cap();
 	test_chord_source();
 	test_chord_notes();
 	test_chord_notes_modes();

@@ -581,10 +581,12 @@ same session plays the same notes) over 1 .. 4 octaves. The stem source is the s
 the slot of a held Track (Function pressed while one Track is held), or the last-touched slot;
 its Track flashes when it changes. A chord is admitted like a latch against the CPU cap and
 refused with the double flash when it does not fit; a held chord the CPU guard (or a late audio
-block) takes away flashes the same way. Estimated costs (cycles a frame, a static
-model, to be measured on hardware): pad 216, pluck 155, harmonizer 140, stem arpeggio 78; pad
-and pluck are over their planned 150 / 60, so with stems and effects playing they are refused
-more often until tuned. A re-voice (a quality pick, the color fader, a pair) leaves a tone that is already releasing alone: through
+block) takes away flashes the same way. Costs (cycles a frame): pad 320 (measured on U1: cost
+lines 284 and 319; 216, a static model's, through 0.23.0), pluck 155, harmonizer 300, stem
+arpeggio 78 (the pluck and the arpeggio still the static model's, to be measured on hardware).
+With four 1.0x stems of a 48 kHz song playing (the model: 820 of 1,133) the pad does not fit
+and the strike is refused; with one slot cut, or on a lo-fi song, it does. A re-voice (a
+quality pick, the color fader, a pair) leaves a tone that is already releasing alone: through
 0.23.0 it came back up at the retune and rang on after every key was let go. Slice, sample and streamed-sample sounds are not built: a strike with
 one of them is refused.
 

@@ -2215,8 +2215,9 @@ static void test_fx_pickup(void)
 }
 
 /* Back on the home layer a slot's volume holds until its fader moves there: a fader moved
- * under a Track page (the rail freeze: its first read after the release is where it was left)
- * or under Function (then a touch's noise as it lets go) never jumps the volume.
+ * under Function (then a touch's noise as it lets go), or under a Track pressed inside the
+ * Function hold and let go after it (the rail freeze: its first read after the release is where
+ * it was left), never jumps the volume.
  */
 static void test_layer_pickup(void)
 {
@@ -2226,13 +2227,17 @@ static void test_layer_pickup(void)
 	run(50);
 	faders(600, 600, 600, 600); /* picked up: the volumes follow */
 	run(100);
-	key(ENG_T1, true); /* Track 1's page: the faders read nothing */
+	key(ENG_FN, true); /* Function, then a Track inside it: the faders read nothing */
+	run(5);
+	key(ENG_T1, true);
 	run(20);
-	key(ENG_T1, false);
-	step();
-	fader(0, 900); /* the first read after the freeze: moved under the page */
+	key(ENG_FN, false);
+	run(5);
+	key(ENG_T1, false); /* the layer ends here, with the freeze */
+	run(12);
+	fader(0, 900); /* the first read after the freeze: moved under the keys */
 	run(100);
-	CHECK(E.slot[0].wait && E.slot[0].vol.v == 600.0f / 1023.0f);
+	CHECK(E.slot[0].wait && E.slot[0].vol.v == 600.0f / 1023.0f && E.slot[0].mac.v == 0.0f);
 	fader(0, 930); /* a move on the home layer: picks up */
 	run(100);
 	CHECK(!E.slot[0].wait && E.slot[0].vol.v > 0.9f);
@@ -2255,7 +2260,139 @@ static void test_layer_pickup(void)
 	CHECK(E.slot[0].mwait);
 	key(ENG_FN, false);
 	run(20);
-	printf("  layer pickup: a fader moved under a page or Function holds its volume until moved\n");
+	printf("  layer pickup: a fader moved under Function holds its volume until moved\n");
+}
+
+/* Cuts and rides overlap: a fader that followed the hand before a Track, Play or vol key keeps
+ * following after it, on the same layer. Its first read after the release (moved under the key)
+ * is not acted on; once it has held still THAW_SCANS scans, or the next read agrees with it,
+ * the value glides 20 ms to the hand: no pickup wait, no step. A reading that still moves
+ * (the rail settling, a fast hand) is not taken before it is still or the 60 ms window ends.
+ */
+static void test_thaw_ride(void)
+{
+	struct eng_slot *s = &E.slot[1];
+	float v0, top = 0.0f;
+	int b, t0 = -1, t1 = -1, ms20 = 10; /* blocks */
+
+	setup(0, 65536);
+	play_from_start();
+	faders(500, 500, 500, 500);
+	run(50);
+	faders(600, 600, 600, 600); /* picked up: the volumes follow */
+	run(100);
+	CHECK(!s->wait && s->vol.v == 600.0f / 1023.0f);
+	/* (a) a still hand: taken after the stable time, then a 20 ms ramp */
+	key(ENG_T1, true);
+	run(20);
+	key(ENG_T1, false);
+	run(12); /* the scan's settle */
+	fader(1, 900);
+	v0 = s->vol.v;
+	for (b = 0; b < 40; b++) {
+		step();
+		float d = s->vol.v - v0;
+
+		top = d > top ? d : top;
+		t0 = t0 < 0 && d > 0.0f ? b : t0;
+		t1 = t1 < 0 && s->vol.v == 900.0f / 1023.0f ? b : t1;
+		v0 = s->vol.v;
+	}
+	CHECK(t0 == 9 && t1 - t0 == ms20 - 1 && !s->wait); /* 2 scans and 2 ms; 20 ms */
+	CHECK(top < 1.05f * (300.0f / 1023.0f) / (float)ms20); /* linear: no step */
+	printf("  thaw ride: a fader moved under a Track is taken %d ms after its first read, "
+	       "%d ms glide, largest block step %.4f\n", 2 * t0, 2 * (t1 - t0 + 1), (double)top);
+	/* (b) the next read agrees: taken at once */
+	key(ENG_VDN, true);
+	run(20);
+	key(ENG_VDN, false);
+	run(12);
+	fader(1, 700);
+	run(4);
+	CHECK(s->vol.v == 900.0f / 1023.0f);
+	fader(1, 704);
+	step();
+	CHECK(s->vol.v < 900.0f / 1023.0f);
+	run(ms20);
+	CHECK(s->vol.v == 704.0f / 1023.0f);
+	/* (c) the rail still settling: reads that disagree are not acted on */
+	key(ENG_T2, true);
+	run(20);
+	key(ENG_T2, false);
+	key(ENG_T2, true); /* (Track 2's latch back off) */
+	run(20);
+	key(ENG_T2, false);
+	run(12);
+	fader(1, 300);
+	run(4);
+	fader(1, 350);
+	run(4);
+	fader(1, 380);
+	run(3);
+	CHECK(s->vol.v == 704.0f / 1023.0f);
+	fader(1, 384);
+	run(ms20 + 1);
+	CHECK(s->vol.v == 384.0f / 1023.0f);
+	/* (d) a hand that never stops: held to the end of the 60 ms window, then it follows */
+	key(ENG_T1, true);
+	run(20);
+	key(ENG_T1, false);
+	run(12);
+	for (b = 0; b < 8; b++) {
+		fader(1, 400 + 40 * b);
+		run(4);
+		CHECK(b > 3 || s->vol.v == 384.0f / 1023.0f);
+		CHECK(b < 6 || s->vol.v != 384.0f / 1023.0f);
+	}
+	run(ms20);
+	CHECK(s->vol.v == 680.0f / 1023.0f);
+	/* (e) a cut rhythm with a ride: at the end of every gap the volume is at the hand */
+	for (b = 0; b < 8; b++) {
+		key(ENG_T1, true);
+		run(30);
+		key(ENG_T1, false);
+		run(12);
+		fader(1, 650 - 30 * b); /* 30 of 1023 under each press, then on in the gap */
+		run(40);
+		CHECK(s->vol.v == (float)(650 - 30 * b) / 1023.0f && !s->wait);
+		fader(1, 640 - 30 * b);
+		run(10);
+		CHECK(s->vol.v == (float)(640 - 30 * b) / 1023.0f);
+	}
+	/* (f) a key before the read is taken: frozen again, nothing acted on */
+	key(ENG_T1, true);
+	run(20);
+	key(ENG_T1, false);
+	run(12);
+	fader(1, 900);
+	run(5);
+	key(ENG_T1, true);
+	run(40);
+	CHECK(s->vol.v == 430.0f / 1023.0f);
+	key(ENG_T1, false);
+	run(12 + ms20 + ms20 + 1); /* no read (the fader did not move again): it holds */
+	CHECK(s->vol.v == 430.0f / 1023.0f && !s->wait);
+	fader(1, 903); /* the next read is a move */
+	run(2);
+	CHECK(s->vol.v == 903.0f / 1023.0f);
+	/* (g) under Function the macro rides the same way */
+	key(ENG_FN, true);
+	step();
+	fader(1, 100);
+	run(200);
+	CHECK(!s->mwait && s->mac.v == 100.0f / 1023.0f);
+	key(ENG_T3, true);
+	run(20);
+	key(ENG_T3, false);
+	run(12);
+	fader(1, 500);
+	run(ms20 + ms20 + 1);
+	CHECK(!s->mwait && s->mac.v == 500.0f / 1023.0f && s->vol.v == 903.0f / 1023.0f);
+	key(ENG_FN, false);
+	run(20);
+	CHECK(s->wait);
+	printf("  thaw ride: agreeing reads take at once, settling reads wait, a moving hand follows "
+	       "after 60 ms, 8 cuts with a ride land every gap, macros too\n");
 }
 
 /* The CPU guard over a macro: what it fades stays out while the macro is held up (the beat
@@ -4004,7 +4141,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0xc33ee866u /* 0.19.0: echo out on the mu-law line, its history the first repeats */
+#define CHORD_HASH 0x7fc6a048u /* a macro that followed its fader takes it after a Track inside Function */
 
 static uint32_t script_chords(void)
 {
@@ -7347,6 +7484,7 @@ int main(int argc, char **argv)
 	test_fx_guard();
 	test_fx_pickup();
 	test_layer_pickup();
+	test_thaw_ride();
 	test_fx_sweeps();
 	test_determinism_fx();
 	test_chain_record();

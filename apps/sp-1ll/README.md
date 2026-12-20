@@ -426,7 +426,13 @@ fires. At its bottom a macro leaves the chain as loaded.
 After Function (or a mix-in) the faders hold their values until moved `mac_pickup` (20 of
 1023) from where they were left, as the macros do; a move then glides to the fader, landing on
 the next 1/16 of the beat at least 30 ms later. The faders read nothing while a Track, Play or
-vol key is down: a fader moved under one holds its value too, from where the release finds it.
+vol key is down (the rail). A fader moved under one on the same layer (a volume at home, a macro
+or a draw point inside one Function hold) is taken when the key is let go: its first read
+after the release is not acted on, and once it has held still for two scans (or the next read
+agrees within 8 of 1023; at the latest 60 ms after the release) the value glides to the fader
+in 20 ms, no pickup. So a cut rhythm on the Tracks and a fader ride overlap: the ride catches
+up in every gap. A value that was already waiting, or a layer that ended with the key (a Track
+pressed inside Function and let go after it), still holds until its fader moves.
 The song's end stops and rewinds. A read the card can't keep up with fades the slot out and
 back in, in time.
 
@@ -528,7 +534,9 @@ before, every song had the same one), which the replay's checkpoints cover: a ve
 plays the same, but its checkpoints no longer match. Version 8 (0.19.0): echo out and the wash
 on the 8-bit line with its history. Version 9 (0.21.0): the cue goes around past either
 end, and the CPU guard passes a releasing chord over and, with nothing left, sheds a voice (a
-jam that pressed Function + vol past an end, or met the guard, replays differently).
+jam that pressed Function + vol past an end, or met the guard, replays differently). Version
+10: a fader moved under a Track, Play or vol key on the same layer is taken at the release
+(above); before, it held until moved again.
 
 **Master record** (the set's `master record` setting, off by default). A jam then also records
 what is heard: the output after the limiter, IMA-ADPCM (the song format's 512 B blocks, a

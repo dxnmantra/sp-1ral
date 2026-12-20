@@ -273,21 +273,39 @@ class Sp1llTest(unittest.TestCase):
         self.assertEqual(runs[0], runs[1])
 
     def test_fader_freeze(self):
-        """Fader 1 pulled down while Track 3 is held: no change under the key, nor at the
-        release (the read after it is where the fader was left); a move after it picks up."""
+        """Fader 1 pulled down while Track 3 is held: no change under the key; at the release
+        the volume glides to where the fader was left, with no further move (same layer)."""
         script = [{"at": 0, "fader": 1, "v": 1.0}] + [
             {"at": 0, "fader": n, "v": 0.0} for n in (2, 3, 4)]
         script += [key(1000, "play", True), key(1100, "play", False),
                    key(2000, "track_3", True), {"at": 2100, "fader": 1, "v": 0.0},
-                   key(2600, "track_3", False), {"at": 3000, "fader": 1, "v": 0.05},
-                   {"at": 3050, "fader": 1, "v": 0.0}]
+                   key(2600, "track_3", False)]
         script += self.stop_and_exit(3500)
         s, d = self.sim(script)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         a = wav(d)
         self.assertGreater(rms(a, 2200 * 48, 2550 * 48), 300)  # still at 1.0
-        self.assertGreater(rms(a, 2700 * 48, 2950 * 48), 300)  # holds after the release
-        self.assertEqual(rms(a, 3300 * 48, 3450 * 48), 0.0)  # moved: picked up
+        self.assertEqual(rms(a, 2750 * 48, 3450 * 48), 0.0)  # taken within 150 ms, nothing moved
+
+    def test_cut_ride(self):
+        """A cut rhythm on Track 3 while fader 1 rides down in steps under the presses: the
+        volume is at the fader in every gap (no stall), and never steps up."""
+        script = [{"at": 0, "fader": 1, "v": 1.0}] + [
+            {"at": 0, "fader": n, "v": 0.0} for n in (2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        for i in range(4):
+            t = 2000 + 400 * i
+            script += [key(t, "track_3", True), {"at": t + 50, "fader": 1, "v": 0.75 - 0.25 * i},
+                       key(t + 150, "track_3", False)]
+        script += self.stop_and_exit(4000)
+        s, d = self.sim(script)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        lv = [rms(a, 1700 * 48, 1950 * 48)] + [
+            rms(a, (2000 + 400 * i + 280) * 48, (2000 + 400 * i + 390) * 48) for i in range(4)]
+        for hi, lo in zip(lv, lv[1:]):
+            self.assertLess(lo, hi * 0.8, lv)  # each gap quieter than the one before
+        self.assertEqual(lv[-1], 0.0, lv)
 
     def test_poweroff_stopped(self):
         """Function alone 4 s while stopped powers off; held while playing it does not."""

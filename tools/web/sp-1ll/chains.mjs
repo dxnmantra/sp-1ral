@@ -146,24 +146,81 @@ export const MAC_DEF = [
   [0x00, 0x48, 1, 0, 179, 128, 41, 0x04, 0, 102, 204, 38, 115, 0x01, 2, 64, 255, 0, 165, 0x80, 4, 217, 255, 191, 64],
   [0x00, 0x48, 1, 0, 204, 128, 31, 0x01, 0, 0, 255, 0, 128, 0x05, 0, 128, 255, 0, 77, 0x44, 2, 179, 255, 0, 51],
   [0x00, 0x40, 2, 0, 179, 0, 230, 0x16, 0, 77, 255, 170, 85, 0x44, 2, 77, 255, 0, 153, 0x05, 0, 153, 255, 0, 102],
-  [0x02, 0x40, 2, 0, 179, 0, 217, 0x16, 0, 77, 255, 170, 102, 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201],
+  [0x00, 0x40, 2, 0, 179, 0, 217, 0x16, 0, 77, 255, 170, 102, 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201],
 ];
 const SLOT_PARAMS = ["blend", "spring send", "dj filter"];
+export const CURVES = ["lin", "exp", "sq", "sqrt", "step4", "step8"]; // exp plays as lin (engine.c mcurve)
+/** v2 zones (engine.c mac_load Z8): [start, end] in 1/8 of the fader travel, by index 0-15. */
+export const ZONES = [[0, 8], [0, 4], [4, 8], [0, 2], [2, 4], [4, 6], [6, 8], [0, 6], [2, 8], [2, 6], [0, 1], [1, 8], [4, 7], [6, 7], [7, 8], [3, 8]];
+const z8 = (k) => Math.floor((k * 255 + 4) / 8);
 const mcurve = (c, t) => (c === 2 ? t * t : c === 3 ? Math.sqrt(t) : c === 4 ? Math.min(1, Math.floor(t * 4) / 3) : c === 5 ? Math.min(1, Math.floor(t * 8) / 7) : t);
+
+/** A macro record's valid targets as engine.c mac_load reads them (v1: 4 x 6 B; v2, flags bit 2: 6 x 4 B with
+ *  a zone index): [{ kind (0 node, 1 slot, 2 beat repeat), node, param, curve, t0, t1, from, to }] (u8). */
+export function macroList(rec) {
+  const v2 = rec[0] & 4, out = [];
+  for (let i = 0; i < (v2 ? 6 : 4); i++) {
+    const b = v2 ? rec.slice(1 + 4 * i, 5 + 4 * i) : rec.slice(1 + 6 * i, 7 + 6 * i), kind = b[0] >> 6, param = b[0] >> 2 & 15;
+    const curve = v2 ? b[1] & 15 : b[1] & 7, t0 = v2 ? z8(ZONES[b[1] >> 4][0]) : b[2];
+    let t1 = v2 ? z8(ZONES[b[1] >> 4][1]) : b[3];
+    t1 = !t0 && !t1 ? 255 : t1;
+    if (kind === 3 || t1 <= t0 || curve > 5 || (kind === 0 && param >= 9) || (kind === 1 && param > 2)) continue;
+    out.push({ kind, node: b[0] & 3, param, curve, t0, t1, from: v2 ? b[2] : b[4], to: v2 ? b[3] : b[5] });
+  }
+  return out;
+}
+
+/** A v2 macro record (25 B) from up to 6 targets { kind, node, param, curve, zone, from, to }; id = the preset
+ *  (flags bits 3-7, display only). */
+export function macroRecord(targets, id = 0) {
+  const r = new Uint8Array(25);
+  r[0] = 0x05 | (id & 31) << 3;
+  for (let i = 0; i < 6; i++) {
+    const t = targets[i], o = 1 + 4 * i;
+    if (!t) { r[o] = 0xC0; continue; }
+    r[o] = t.kind << 6 | t.param << 2 | (t.node || 0); r[o + 1] = (t.zone || 0) << 4 | (t.curve || 0); r[o + 2] = t.from; r[o + 3] = t.to;
+  }
+  return r;
+}
+
+/** Built-in performance macros (S-4 style): a target names a node type (resolved to the first such node of the
+ *  stem's chain; none = the target is dropped) or a slot param. [type | "slot", param, curve, zone, from, to]. */
+export const MACRO_PRESETS = [
+  { name: "wash", id: 1, t: [["space", 8, 3, 0, 0, 255], ["space", 0, 0, 8, 120, 240], ["filter", 0, 2, 2, 128, 70],
+    ["space", 3, 0, 15, 64, 200], ["granular", 8, 2, 12, 0, 140], ["granular", 4, 0, 6, 64, 200]] },
+  { name: "dub", id: 2, t: [["space", 8, 0, 0, 0, 200], ["space", 0, 2, 2, 150, 250], ["filter", 0, 0, 1, 128, 185],
+    ["filter", 1, 0, 0, 0, 150], ["color", 1, 0, 8, 0, 140], ["slot", 1, 2, 15, 0, 180]] },
+  { name: "close", id: 3, t: [["filter", 0, 2, 0, 128, 25], ["filter", 1, 0, 0, 0, 170], ["color", 0, 0, 2, 0, 110],
+    ["color", 3, 0, 0, 255, 120], ["color", 2, 4, 14, 0, 80]] },
+  { name: "lift", id: 4, t: [["filter", 0, 3, 0, 128, 235], ["filter", 1, 0, 0, 0, 140], ["space", 8, 0, 2, 0, 170],
+    ["space", 0, 0, 2, 120, 220], ["granular", 1, 4, 14, 128, 160]] },
+  { name: "full rip", id: 5, t: [["granular", 8, 3, 0, 0, 255], ["granular", 2, 0, 0, 138, 243], ["granular", 3, 0, 8, 89, 255],
+    ["granular", 4, 0, 0, 64, 235], ["granular", 5, 0, 2, 128, 100], ["space", 8, 0, 2, 0, 200]] },
+];
+
+/** A preset's macro record for chain c (fromRecord or defaultChain), or null if the name is unknown. */
+export function macroPreset(name, c) {
+  const p = MACRO_PRESETS.find((x) => x.name === name);
+  if (!p) return null;
+  const ts = [];
+  for (const [ty, param, curve, zone, from, to] of p.t) {
+    if (ty === "slot") { ts.push({ kind: 1, node: 0, param, curve, zone, from, to }); continue; }
+    const node = c.nodes.findIndex((x) => x.type === ty);
+    if (node >= 0) ts.push({ kind: 0, node, param, curve, zone, from, to });
+  }
+  return macroRecord(ts, p.id);
+}
+
 /** A macro record's targets (engine.c mac_load) as { label, pts: [[fader, amount 0..1], ...] } over 33 points;
  *  node targets named from chain c (fromRecord). */
 export function macroTargets(rec, c) {
-  const out = [];
-  for (let i = 0; i < 4; i++) {
-    const b = rec.slice(1 + 6 * i, 7 + 6 * i), kind = b[0] >> 6, par = b[0] >> 2 & 15, t0 = b[2] / 255;
-    const t1 = (!b[2] && !b[3] ? 255 : b[3]) / 255, curve = b[1] & 7;
-    if (kind === 3 || t1 <= t0 || curve > 5 || (kind === 0 && par >= 9) || (kind === 1 && par > 2)) continue;
-    const node = c.nodes[b[0] & 3], label = kind === 2 ? "beat repeat" : kind === 1 ? SLOT_PARAMS[par]
+  return macroList(rec).map(({ kind, node: nd, param: par, curve, t0, t1 }) => {
+    const node = c.nodes[nd], label = kind === 2 ? "beat repeat" : kind === 1 ? SLOT_PARAMS[par]
       : `${node.type === "space" ? "spring" : node.type === "color" ? "tape color" : node.type} ${PARAMS[node.type][par] || `param ${par + 1}`}`;
-    const pts = Array.from({ length: 33 }, (_, j) => { const x = j / 32; return [x, mcurve(curve, Math.min(1, Math.max(0, (x - t0) / (t1 - t0))))]; });
-    out.push({ label, pts });
-  }
-  return out;
+    const a = t0 / 255, b = t1 / 255;
+    const pts = Array.from({ length: 33 }, (_, j) => { const x = j / 32; return [x, mcurve(curve, Math.min(1, Math.max(0, (x - a) / (b - a))))]; });
+    return { label, pts };
+  });
 }
 
 /** The heavy-song warning (lowercase), or "" when beat repeat (the costliest effect) still fits. */

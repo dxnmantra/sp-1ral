@@ -150,14 +150,22 @@ song from the list starts on its cue bar, lined up with the master bar.
 bottom 2 % is the dry slot, bit for bit; leaving it engages what the macro touches (20 ms
 fade), returning to it lets go. Pressing Function never moves a macro: each one waits until
 its fader moves at least `mac_pickup` (20 of 1023) from where Function found it. The song can store a macro per stem; without one, the stem's
-role picks a default:
+role picks a default. Every macro latches (0.17.0): after Function it holds its value, and lets
+go only when its fader is back at the bottom under Function (the vocals' glide back to 0 is gone).
+A stored macro has up to 6 targets (each a node param, the blend, the spring send or the DJ
+filter), each with its own zone of the travel, curve (lin, sq, sqrt, 4 or 8 steps) and from / to
+values. The studio has five presets (S-4 style performance macros) that resolve to the stem's
+chain: wash (spring in, darker, longer; grains under it), dub (spring with a high-pass sweep,
+resonance, wow, the send at the top), close (the low-pass shuts with resonance, drive, crush in
+the last eighth), lift (high-pass rises, spring opens, grains an octave up at the top) and full
+rip (granular to a full wet pad: 1 s grains, shimmer, feedback 0.92, darker loop, into the spring).
 
 | role | the macro, bottom to top | after Function |
 |---|---|---|
 | drums | low-pass closing to 300 Hz, resonance, drive, then a beat repeat 1/4 -> 1/16 beat at the top | stays |
 | bass | low-pass to 180 Hz, drive, tape wow, a little spring | stays |
 | other | blend toward the dirty path, send to the spring, wow | stays |
-| vocals | blend toward the dirty path, send to the spring, high-pass to 700 Hz at the top | glides back to 0 (the spring tail rings out) |
+| vocals | blend toward the dirty path, send to the spring, high-pass to 700 Hz at the top | stays |
 
 The effects: a filter per slot and one for the master (low-pass / high-pass around a center,
 a scoop that cuts a band, or the mids band alone), tape color (wow and flutter, drive,

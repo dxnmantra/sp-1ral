@@ -1495,23 +1495,167 @@ static void test_fx_roles(void)
 			CHECK(near(s->send, 153.0f * t * t / 255.0f));
 			CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
 			break;
-		default: /* vocals: blend, send, high-pass not yet; springs back at release */
-			CHECK(s->springs);
+		default: /* vocals: blend, send, high-pass not yet */
 			t = (mv - 51.0f / 255.0f) / (204.0f / 255.0f);
 			CHECK(near(s->send, 204.0f * t * t / 255.0f) && s->dj == 0.0f);
 			CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
-			key(ENG_FN, false);
-			run(30); /* 50 ms glide to 0, then the 20 ms fade */
-			CHECK(s->mac.v == 0.0f && s->send == 0.0f && !s->mout);
 			break;
 		}
-		if (n < 3) { /* stays: keeps its value after Function */
+		{ /* every role latches: keeps its value after Function (0.17.0: no spring back) */
 			key(ENG_FN, false);
 			run(30);
 			CHECK(s->mac.v == mv && s->mout);
 		}
 	}
-	printf("  fx: role default macros map their targets (4 roles)\n");
+	printf("  fx: role default macros map their targets and latch (4 roles)\n");
+}
+
+/* A v2 macro record (flags bit 2): 6 targets of 4 B, zones by index (in 1/8 of the travel),
+ * curves; it latches after Function and lets go at the bottom under Function.
+ */
+static float zv(int z0, int z1, int curve, int from, int to, float v)
+{
+	float t0 = (float)((z0 * 255 + 4) / 8) / 255.0f, t1 = (float)((z1 * 255 + 4) / 8) / 255.0f;
+	float t = (v - t0) / (t1 - t0);
+
+	t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+	t = curve == 2 ? t * t : curve == 3 ? sqrtf(t) : curve == 4 ? fminf((float)(int)(t * 4.0f) / 3.0f, 1.0f) : t;
+	return ((float)from + (float)(to - from) * t) / 255.0f;
+}
+
+static void test_macro_v2(void)
+{
+	static const uint8_t rec[25] = {0x05, 0x04, 0x20, 0, 255, 0x48, 0x02, 128, 0,
+					0x01, 0x13, 0, 200, 0x09, 0xF4, 0, 100,
+					0x20, 0x00, 255, 128, 0x0D, 0xE0, 255, 60};
+	float mv = 700.0f / 1023.0f;
+
+	setup(0, 65536);
+	memcpy(E.tl[0].song.stem[0].macro, rec, 25);
+	play_from_start();
+	run(50);
+	key(ENG_FN, true);
+	step();
+	macro_to(0, 700);
+	const struct eng_slot *s = &E.slot[0];
+	const struct eng_inst *f = &E.fx[ENG_FX_F1], *c = &E.fx[ENG_FX_COLOR];
+
+	CHECK(s->nmt == 6 && s->mout && f->tgt == 0 && c->tgt == 0);
+	CHECK(near(f->k[1], zv(4, 8, 0, 0, 255, mv)) && near(s->dj, (zv(0, 8, 2, 128, 0, mv) * 255.0f - 128.0f) / 128.0f));
+	CHECK(near(c->k[0], zv(0, 4, 3, 0, 200, mv)) && near(c->k[2], zv(3, 8, 4, 0, 100, mv)));
+	CHECK(near(f->k[8], zv(0, 8, 0, 255, 128, mv)) && near(c->k[3], zv(7, 8, 0, 255, 60, mv)));
+	key(ENG_FN, false); /* latched */
+	run(100);
+	CHECK(s->mac.v == mv && s->mout && c->tgt == 0);
+	key(ENG_FN, true); /* under Function, the fader to the bottom: lets go */
+	step();
+	macro_to(0, 0);
+	run(50);
+	CHECK(s->mac.v < 0.02f && !s->mout && c->tgt < 0);
+	key(ENG_FN, false);
+	run(10);
+	printf("  fx: v2 macro, 6 targets, zones and curves; latches, lets go at the bottom\n");
+}
+
+/* Each chain effect, and each of the studio's macro presets (chains.mjs MACRO_PRESETS on the
+ * default chain), at the macro's top on slot 1 of the test song: the change from the dry slot
+ * (the output minus the dry run, over the dry's level) is clearly audible, at least AUDIT_DB.
+ */
+#define AUDIT_DB (-10.0)
+static double audit(const uint8_t *chain, const uint8_t *mac)
+{
+	static int16_t dry[300][2 * ENG_BLOCK];
+	double e2d = 0, e2w = 0;
+
+	for (int pass = 0; pass < 2; pass++) {
+		setup(0, 65536);
+		memcpy(E.tl[0].song.stem[0].chain, chain, 48);
+		memcpy(E.tl[0].song.stem[0].macro, mac, 25);
+		faders(1023, 0, 0, 0);
+		play_from_start();
+		run(20);
+		if (pass) {
+			key(ENG_FN, true);
+			step();
+			macro_to(0, 900); /* the fader moves: the macro layer takes it */
+			macro_to(0, 1023);
+			CHECK(E.slot[0].mac.v == 1.0f && E.slot[0].mout);
+			key(ENG_FN, false);
+		} else {
+			run(201); /* the same blocks as the excursion */
+		}
+		run(200);
+		for (int b = 0; b < 300; b++) {
+			step();
+			for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+				if (!pass) {
+					dry[b][i] = out[i];
+					e2d += (double)out[i] * out[i];
+				} else {
+					double d = (double)out[i] - dry[b][i];
+
+					e2w += d * d;
+				}
+			}
+		}
+	}
+	return 10.0 * log10(e2w / (e2d + 1e-9) + 1e-12);
+}
+
+static void test_fx_audit(void)
+{
+	static const struct {
+		const char *name;
+		uint8_t type, p[9], mac[25];
+	} fx[] = {
+		{"filter", 1, {128, 0, 0, 128, 0, 133, 0, 0, 255},
+		 {0x05, 0x00, 0x00, 128, 30, 0x04, 0x00, 0, 120, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
+		{"color", 2, {0, 0, 0, 255, 0, 0, 0, 0, 255},
+		 {0x05, 0x00, 0x00, 0, 255, 0x08, 0x00, 0, 150, 0x04, 0x00, 0, 200, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
+		{"granular", 3, {192, 128, 138, 89, 64, 128, 0, 0, 153},
+		 {0x05, 0x20, 0x03, 0, 255, 0x08, 0x00, 138, 243, 0x10, 0x00, 64, 200, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
+		{"space", 4, {170, 149, 128, 64, 0, 0, 0, 0, 255},
+		 {0x05, 0x20, 0x03, 0, 255, 0x00, 0x00, 170, 230, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
+		{"auto-wah", 5, {128, 128, 128, 0, 0, 0, 0, 0, 255},
+		 {0x05, 0x00, 0x00, 128, 255, 0x04, 0x00, 128, 255, 0x08, 0x00, 128, 230, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
+		{"whammy", 6, {191, 64, 0, 0, 0, 0, 0, 0, 255},
+		 {0x05, 0x20, 0x00, 255, 255, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
+	};
+	/* chains.mjs: apply(defaultChain()) and macroPreset(name, defaultChain()) */
+	static const uint8_t defc[48] = {33, 0, 33, 67, 0, 255, 17, 17, 128, 0, 0, 128, 0, 133, 0, 0, 255, 0,
+					 0, 0, 255, 0, 0, 0, 0, 255, 192, 128, 138, 89, 64, 128, 0, 0, 153,
+					 170, 149, 128, 64, 0, 0, 0, 0, 255, 0, 0, 210, 205};
+	static const struct {
+		const char *name;
+		uint8_t mac[25];
+	} pre[] = {
+		{"wash", {13, 35, 3, 0, 255, 3, 128, 120, 240, 0, 34, 128, 70, 15, 240, 64, 200, 34, 194, 0, 140, 18, 96, 64, 200}},
+		{"dub", {21, 35, 0, 0, 200, 3, 34, 150, 250, 0, 16, 128, 185, 4, 0, 0, 150, 5, 128, 0, 140, 68, 242, 0, 180}},
+		{"close", {29, 0, 2, 128, 25, 4, 0, 0, 170, 1, 32, 0, 110, 13, 0, 255, 120, 9, 228, 0, 80, 192, 0, 0, 0}},
+		{"lift", {37, 0, 3, 128, 235, 4, 0, 0, 140, 35, 32, 0, 170, 3, 32, 120, 220, 6, 228, 128, 160, 192, 0, 0, 0}},
+		{"full rip", {45, 34, 3, 0, 255, 10, 0, 138, 243, 14, 128, 89, 255, 18, 0, 64, 235, 22, 32, 128, 100, 35, 32, 0, 200}},
+	};
+
+	static const uint8_t none[25] = {0x05, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0,
+					 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0};
+	double d0 = audit(defc, none);
+
+	CHECK(d0 < -100.0); /* the measure: a macro with no target is the dry slot */
+	for (size_t q = 0; q < sizeof(fx) / sizeof(fx[0]); q++) {
+		uint8_t c[48] = {0x21, 0, fx[q].type, 0, 0, 255, 0x11, 0x11};
+
+		memcpy(c + 8, fx[q].p, 9);
+		double db = audit(c, fx[q].mac);
+
+		CHECK(db > AUDIT_DB);
+		printf("  audit %s at the macro's top: %.1f dB from dry\n", fx[q].name, db);
+	}
+	for (size_t q = 0; q < sizeof(pre) / sizeof(pre[0]); q++) {
+		double db = audit(defc, pre[q].mac);
+
+		CHECK(db > AUDIT_DB);
+		printf("  audit preset %s at the top: %.1f dB from dry\n", pre[q].name, db);
+	}
 }
 
 /* Function entry: the macro holds until its fader moves, then glides onto a 1/16 point. */
@@ -3581,7 +3725,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0xb915032fu /* 0.16.2: the brake on the master bus, the U1 cost table */
+#define CHORD_HASH 0x5c919ea7u /* 0.17.0: the vocals macro latches (no spring back) */
 
 static uint32_t script_chords(void)
 {
@@ -6045,6 +6189,8 @@ int main(int argc, char **argv)
 	test_fx_bottom();
 	test_fx_roles();
 	test_fx_macro_glide();
+	test_macro_v2();
+	test_fx_audit();
 	test_cpu_cap();
 	test_cpu_model();
 	test_triple_taps();

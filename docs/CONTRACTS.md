@@ -1043,12 +1043,23 @@ Granular texture (byte 45; 0 = none, the grains as before it), 2 bits each, draw
 
 **Macro record** (`macro[i]`, stem i's flavor macro, 25 B): byte 0 flags (bit0 custom, 0 =
 the stem role's default, the rest ignored; bit1 springs back to 0 when Function is released,
-0 = stays), then 4 targets of 6 B: byte 0 kind (bits 6-7: 0 node param, 1 slot param, 2 beat
+ignored from sp-1ll 0.17.0: every macro latches; bit2 v2 layout below; bits 3-7 in v2: the
+preset id, display only: 0 none, 1 wash, 2 dub, 3 close, 4 lift, 5 full rip).
+
+v1 (bit2 0): 4 targets of 6 B: byte 0 kind (bits 6-7: 0 node param, 1 slot param, 2 beat
 repeat length, 3 empty) + node 1-4 (bits 0-1) + param (bits 2-5: p1-p8, vol; slot params 0
-blend, 1 send, 2 filter DJ value); byte 1 curve (0 lin, 1 exp, 2 sq, 3 sqrt, 4 step4, 5 step8);
-byte 2 / 3 the zone t0 / t1 over the fader travel (t0 = t1 = 0: all of it); byte 4 / 5 from /
-to, over the param's u8 range. Params are u8 with 128 = center for the bipolar ones (filter
-DJ / cutoff). sp-1ll reads both; it writes neither.
+blend, 1 send, 2 filter DJ value); byte 1 curve (0 lin, 1 exp, 2 sq, 3 sqrt, 4 step4, 5 step8;
+exp plays as lin); byte 2 / 3 the zone t0 / t1 over the fader travel (t0 = t1 = 0: all of it);
+byte 4 / 5 from / to, over the param's u8 range.
+
+v2 (bit2 1, sp-1ll 0.17.0; older firmware reads it as v1 and gets other targets): 6 targets of
+4 B: byte 0 as v1; byte 1 bits 0-3 curve (as v1), bits 4-7 zone index; byte 2 / 3 from / to. The
+zones, [start, end] in eighths of the travel (t = (k × 255 + 4) / 8 in u8): 0 [0,8], 1 [0,4],
+2 [4,8], 3 [0,2], 4 [2,4], 5 [4,6], 6 [6,8], 7 [0,6], 8 [2,8], 9 [2,6], 10 [0,1], 11 [1,8],
+12 [4,7], 13 [6,7], 14 [7,8], 15 [3,8]. An empty target: byte 0 = 0xC0.
+
+Params are u8 with 128 = center for the bipolar ones (filter DJ / cutoff). sp-1ll reads both
+layouts; it writes neither (the studio writes v2).
 
 ### 12.3 ADPCM block
 

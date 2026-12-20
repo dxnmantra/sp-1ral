@@ -118,6 +118,7 @@ enum { ENG_TGT_MASTER = 4, ENG_TGT_SEND = 5 }; /* targets: slots 0-3, master, se
 enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER, ENG_ACT_RECAP,
 		  ENG_ACT_FREEZE, ENG_ACTS };
 #define ENG_KNOBS 9 /* p1-p4, page 2 p5-p8, vol */
+#define ENG_MT    6 /* a flavor macro's targets (a v2 record; v1 has 4) */
 
 /* Admission costs, cycles per 48 kHz frame (1,333 at 64 MHz; the cap is budget_pct of it):
  * measured on the M4 instruction model; re-baseline from the device cycle bench. These are
@@ -424,10 +425,9 @@ struct eng_slot {
 	uint8_t mstem;
 	struct eng_mt {
 		uint8_t kind, node, param, curve;
-		float t0, t1, from, to; /* zone (travel), values (knobs 0..1) */
-	} mt[4];
+		uint8_t t0, t1, from, to; /* zone (travel) and values (knobs), / 255 */
+	} mt[ENG_MT];
 	uint8_t nmt;
-	bool springs;
 	float dj;             /* filter DJ value -1..1 (0 = off) */
 	float send, sendv;    /* send level: target, value at the last block end */
 

@@ -377,6 +377,30 @@ test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, 
   assert.equal(new DataView(img.buffer).getUint32(12, true), 12000);
   assert.deepEqual([h.lofi, h.hiss, h.frames, h.stems[0].len], [2, 200, 1010, 1]);
 });
+test("o: macro presets: v2 records (6 x 4 B, zone index, curve), resolved to the chain's nodes, through the header", () => {
+  const c = C.defaultChain();
+  for (const p of C.MACRO_PRESETS) {
+    const r = C.macroPreset(p.name, c), l = C.macroList(r);
+    assert.equal(r.length, 25); assert.equal(r[0], 0x05 | p.id << 3);
+    assert.equal(l.length, p.t.length, p.name); // the default chain has every node type a preset names
+    l.forEach((t, i) => {
+      const [ty, param, curve, zone, from, to] = p.t[i];
+      assert.deepEqual([t.param, t.curve, t.from, t.to, t.t0, t.t1], [param, curve, from, to,
+        Math.floor((C.ZONES[zone][0] * 255 + 4) / 8), Math.floor((C.ZONES[zone][1] * 255 + 4) / 8)], p.name);
+      if (ty !== "slot") assert.equal(c.nodes[t.node].type, ty);
+    });
+    assert.equal(C.macroTargets(r, c).length, l.length);
+  }
+  // a chain without granular: those targets drop
+  const nog = { ...c, nodes: c.nodes.map((n) => (n.type === "granular" ? { ...n, type: "empty" } : n)) };
+  assert.equal(C.macroList(C.macroPreset("full rip", nog)).length, 1);
+  assert.equal(C.macroPreset("nope", c), null);
+  // v1 records still read; through the song header byte for byte
+  assert.equal(C.macroList(Uint8Array.from(C.MAC_DEF[0])).length, 4);
+  const x = new Int16Array(2020), r = C.macroPreset("wash", c);
+  const h = G.parseSongHeader(G.packSong([x, x], { macros: [r, null] }));
+  assert.deepEqual([...h.macros[0]], [...r]); assert.ok(h.macros[1].every((b) => b === 0));
+});
 test("h: mono stems: byte 197 bit n, L = R = the mid; equal channels are mono anyway; the cost saves half a decode", () => {
   const st = new Int16Array(2 * 1010).map((_, k) => (k * 37 % 2001) - 1000), eq = G.toMono(st);
   assert.ok(G.isMono(eq) && !G.isMono(st) && eq[0] === Math.round((st[0] + st[1]) / 2));

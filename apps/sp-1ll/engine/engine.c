@@ -3071,18 +3071,14 @@ static void fn_enter(struct eng *e)
 	}
 }
 
-/* Function released: a macro that stays keeps its value, one that springs glides to 0. */
+/* Function released: every macro keeps its value (it lets go only at the bottom, under
+ * Function); a v1 record's "springs back" flag is ignored since 0.17.0.
+ */
 static void fn_leave(struct eng *e)
 {
 	for (int n = 0; n < ENG_SLOTS; n++) {
-		struct eng_slot *s = &e->slot[n];
-
-		s->mglide = false;
-		if (s->springs) {
-			ramp_to(&s->mac, 0.0f, 2400); /* 50 ms */
-		} else {
-			ramp_hold(&s->mac);
-		}
+		e->slot[n].mglide = false;
+		ramp_hold(&e->slot[n].mac);
 	}
 }
 
@@ -4463,7 +4459,7 @@ static const uint8_t fx_def[ENG_FX_N][ENG_KNOBS] = {
 };
 
 /* Role default macros, in the song header's macro record format: drums dark -> broken,
- * bass warm, other (instrument) wash -> lift, vocals wash -> throw (springs back).
+ * bass warm, other (instrument) wash -> lift, vocals wash -> throw.
  */
 static const uint8_t mac_def[4][25] = {
 	{0x00, 0x48, 1, 0, 179, 128, 41, 0x04, 0, 102, 204, 38, 115,
@@ -4472,7 +4468,7 @@ static const uint8_t mac_def[4][25] = {
 	 0x05, 0, 128, 255, 0, 77, 0x44, 2, 179, 255, 0, 51},
 	{0x00, 0x40, 2, 0, 179, 0, 230, 0x16, 0, 77, 255, 170, 85,
 	 0x44, 2, 77, 255, 0, 153, 0x05, 0, 153, 255, 0, 102},
-	{0x02, 0x40, 2, 0, 179, 0, 217, 0x16, 0, 77, 255, 170, 102,
+	{0x00, 0x40, 2, 0, 179, 0, 217, 0x16, 0, 77, 255, 170, 102,
 	 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201},
 };
 
@@ -5243,7 +5239,6 @@ static void mac_load(struct eng *e, int n)
 	const uint8_t *rec = NULL;
 
 	s->nmt = 0;
-	s->springs = false;
 	if (s->mtl >= 0) {
 		const struct eng_song *g = &e->tl[s->mtl].song;
 		uint8_t role = g->stem[s->mstem].role;
@@ -5254,22 +5249,27 @@ static void mac_load(struct eng *e, int n)
 	if (!rec) {
 		return;
 	}
-	s->springs = rec[0] & 2u;
-	for (int i = 0; i < 4; i++) {
-		const uint8_t *b = rec + 1 + 6 * i;
-		uint8_t kind = b[0] >> 6, par = b[0] >> 2 & 15u, t0 = b[2], t1 = b[3];
+	/* v2 (flags bit 2): 6 targets of 4 B, the zone an index into Z8 (in 1/8 of the travel);
+	 * v1: 4 of 6 B, the zone in bytes
+	 */
+	static const uint8_t Z8[16][2] = {{0, 8}, {0, 4}, {4, 8}, {0, 2}, {2, 4}, {4, 6}, {6, 8}, {0, 6},
+					  {2, 8}, {2, 6}, {0, 1}, {1, 8}, {4, 7}, {6, 7}, {7, 8}, {3, 8}};
+	bool v2 = rec[0] & 4u;
+
+	for (int i = 0; i < (v2 ? ENG_MT : 4); i++) {
+		const uint8_t *b = v2 ? rec + 1 + 4 * i : rec + 1 + 6 * i;
+		uint8_t kind = b[0] >> 6, par = b[0] >> 2 & 15u, cv = v2 ? b[1] & 15u : b[1] & 7u;
+		uint8_t t0 = v2 ? (uint8_t)((Z8[b[1] >> 4][0] * 255 + 4) / 8) : b[2];
+		uint8_t t1 = v2 ? (uint8_t)((Z8[b[1] >> 4][1] * 255 + 4) / 8) : b[3];
 
 		t1 = !t0 && !t1 ? 255 : t1;
-		if (kind == 3 || t1 <= t0 || (b[1] & 7u) > 5 || (kind == MT_NODE && par >= ENG_KNOBS) ||
+		if (kind == 3 || t1 <= t0 || cv > 5 || (kind == MT_NODE && par >= ENG_KNOBS) ||
 		    (kind == MT_SLOT && par > SP_DJ)) {
 			continue; /* empty or not valid: no target */
 		}
-		struct eng_mt *m = &s->mt[s->nmt++];
-
-		*m = (struct eng_mt){.kind = kind, .node = b[0] & 3u, .param = par,
-				     .curve = b[1] & 7u, .t0 = (float)t0 / 255.0f,
-				     .t1 = (float)t1 / 255.0f, .from = (float)b[4] / 255.0f,
-				     .to = (float)b[5] / 255.0f};
+		s->mt[s->nmt++] = (struct eng_mt){.kind = kind, .node = b[0] & 3u, .param = par,
+						  .curve = cv, .t0 = t0, .t1 = t1,
+						  .from = v2 ? b[2] : b[4], .to = v2 ? b[3] : b[5]};
 	}
 }
 
@@ -5400,9 +5400,11 @@ static float mcurve(int c, float t)
 
 static float mvalue(const struct eng_mt *m, float v)
 {
-	float t = clampf((v - m->t0) / (m->t1 - m->t0), 0.0f, 1.0f);
+	float t0 = (float)m->t0 / 255.0f, t1 = (float)m->t1 / 255.0f;
+	float from = (float)m->from / 255.0f, to = (float)m->to / 255.0f;
+	float t = clampf((v - t0) / (t1 - t0), 0.0f, 1.0f);
 
-	return m->from + (m->to - m->from) * mcurve(m->curve, t);
+	return from + (to - from) * mcurve(m->curve, t);
 }
 
 /* The instance a macro target engages, and where (-1: none). */
@@ -5533,14 +5535,14 @@ static void mac_step(struct eng *e, int n)
 	s->blend = s->mblend ? s->blend : s->rblend;
 	for (int i = 0; i < s->nmt; i++) {
 		const struct eng_mt *m = &s->mt[i];
-		float v = out ? mvalue(m, mv) : m->from;
+		float v = out ? mvalue(m, mv) : (float)m->from / 255.0f;
 		int tgt, id = mt_inst(e, n, m, &tgt);
 
 		if (s->mno >> i & 1u) {
 			continue; /* refused: inert until the macro is back at the bottom */
 		}
 		if (m->kind == MT_BREP) {
-			brz = out && mv > m->t0;
+			brz = out && mv > (float)m->t0 / 255.0f;
 			if (brz && !s->mbr && !latch(e, ENG_FX_BREP, n, n, -1)) {
 				s->mno |= (uint8_t)(1u << i);
 				nack(e);

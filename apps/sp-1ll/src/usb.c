@@ -11,8 +11,8 @@
  * ISO OUT buffers are queued and the SOF interrupt is on (the driver marks the ISO endpoint
  * ready at SOF); otherwise neither, and the driver never wakes for the host's packets (the
  * host still plays into the endpoint; nothing is heard). CONFIG_UDC_ENABLE_SOF stays off, so
- * no SOF message reaches the usbd thread. MIDI in is received and counted; its clock is a
- * later phase.
+ * no SOF message reaches the usbd thread. MIDI in: the clock, Start / Continue / Stop and Song
+ * Position go to the engine stamped at arrival (sp1ll_usb_midi); notes and CCs are counted only.
  *
  * Descriptors after the USB Audio 1.0 spec (bcdADC 1.00) and the USB-MIDI 1.0 spec, in the
  * shape of apps/sp66/src/usb_midi.c (feldd's MIDI descriptors).
@@ -209,9 +209,17 @@ static int uac_request(struct usbd_class_data *c, struct net_buf *b, int err)
 		}
 		return 0;
 	}
-	if (!err) { /* MIDI: 4-byte event packets; counted (the clock is a later phase) */
+	if (!err) { /* MIDI: 4-byte event packets; the clock, transport and Song Position taken */
 		for (unsigned i = 0; i + 4 <= b->len; i += 4) {
-			sp1ll_usb.midi += (b->data[i] & 0x0F) != 0;
+			const uint8_t *p = &b->data[i];
+			uint8_t cin = p[0] & 0x0F;
+
+			sp1ll_usb.midi += cin != 0;
+			if (cin == 0x0F && p[1] >= 0xF8) { /* a single byte: System Real Time */
+				sp1ll_usb_midi(p[1], 0);
+			} else if (cin == 0x03 && p[1] == 0xF2) { /* Song Position: 14 bits, 16ths */
+				sp1ll_usb_midi(0xF2, (uint16_t)((p[2] & 0x7F) | (p[3] & 0x7F) << 7));
+			}
 		}
 	}
 	net_buf_unref(b);

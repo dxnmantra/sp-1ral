@@ -141,6 +141,7 @@ enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPR
 	      ENG_CY_BTAPE, ENG_CY_BCRUSH, ENG_CY_BWASH, /* the brake, by style (ENG_BRAKE_*) */
 	      ENG_CY_UP,   /* the 24 -> 48 kHz upsampler (a 24 kHz block) */
 	      ENG_CY_VDEC, /* a lo-fi voice's decode: what a 24 kHz block does not halve */
+	      ENG_CY_MIDI, /* a USB-MIDI clock (24 ppqn): the USB stack's wake-ups, while it holds */
 	      ENG_CY_N };
 /* The brake's sound (eng_cfg.brake, the tuning record's brake_style): the whole mix on the
  * master bus. Values only append; an unknown one plays tape.
@@ -539,6 +540,8 @@ struct eng_pend {
  *   0x14-0x17 fader n, int8 delta        0x18-0x1B fader n, u16 absolute
  *   0x1C read rate u16   0x1D cpu guard   0x1E nack (outcome)   0x1F underrun (outcome) u8 voice
  *   0x20 checkpoint u16  0x21 end
+ *   0x22 tempo (outcome, applied on replay) u32 BPM Q16.16 (0: the clock let go)
+ *   0x23 transport (outcome, applied on replay) u8 ENG_XP_*, u16 position (16ths), u16 frames
  *
  * Master record (eng_cfg.mrec, opt-in): arming takes voices 7-8 (free, or the arm nacks), + 2
  * voices of read rate and ENG_MREC_CY of the CPU budget, until the recording ends; the start
@@ -589,7 +592,11 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  */
 #define ENG_PLAY_VER  6u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
-       ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END };
+       ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
+/* transport outcomes (0x23): stop; locate the songs to a position; play from the located
+ * position (+ the frames the clock was ahead); play on from here (+ those frames)
+ */
+enum { ENG_XP_STOP, ENG_XP_LOCATE, ENG_XP_PLAY, ENG_XP_CONT };
 /* jam.mode: who owns what. The app's eMMC thread drains the ring in REC / RECEND (then commits
  * and sets jam.done), fills it in FILL / PLAY (jam.lba / blocks, a new jam.gen each take).
  */
@@ -662,12 +669,39 @@ struct eng_live {
 	uint32_t retry, drop_at, refused;
 };
 
+/* USB-MIDI in (the clock and the transport; notes and CCs are not taken). The app's USB thread
+ * puts System Real Time / Song Position messages with its counter (eng_midi_put; the counter of
+ * eng_live.now, at eng_cfg.live_hz); each block drains them at its claim, so a clock's time is
+ * known to the frame. A clock (0xF8, 24 ppqn) holds the master BPM over the tap, the project
+ * and the lead (a least-squares fit of the clocks' times, growing to ENG_CK_MEM clocks, then a
+ * fixed alpha-beta tracker), committed at most twice a second (+ 3 times in the first beat)
+ * keeping the grid continuous; while playing, each commit trims the BPM (up to 4 %) to pull
+ * the beat onto every 24th clock. Start: the songs locate to bar 1 and play on the next clock;
+ * Continue: play on the next clock (from a Song Position if one came while stopped); Stop:
+ * stop. No clock for ENG_CK_LOST blocks: the clock lets go (the master glides back to the
+ * project tempo or the lead's BPM over 2 bars). Taps nack while it holds. Every commit and
+ * transport change is a jam outcome (0x22, 0x23): a replay applies them, never the live clock.
+ */
+#define ENG_MIDI_Q  8
+#define ENG_CK_MEM  96              /* clocks the fit grows to (4 beats) */
+#define ENG_CK_LOST ENG_MS(250)     /* blocks without a clock: it is gone */
+struct eng_midi {
+	struct {
+		uint32_t t;  /* the app's counter at its arrival */
+		uint16_t pos; /* Song Position: 16ths */
+		uint8_t st;  /* status byte */
+	} q[ENG_MIDI_Q];
+	atomic_uint head, tail;
+	uint32_t lost;  /* a full queue: dropped */
+};
+
 struct eng {
 	struct eng_port port;
 	struct eng_cfg cfg;
 	struct eng_q qin, qio;
 	struct eng_live lv;     /* kept across a replay's fresh start, like the jam */
 	struct eng_jam jam;     /* kept across a replay's fresh start (with everything above) */
+	struct eng_midi mi;     /* USB-MIDI in (kept: the USB thread's) */
 
 	/* songs, set list, cue */
 	struct eng_tl tl[ENG_SONGS];
@@ -828,6 +862,18 @@ struct eng {
 	} draw;
 	uint32_t tap_bpm;         /* tapped master BPM (Q16.16), 0 = none: over the lead's */
 	uint32_t proj;            /* the set's project tempo (Q16.16), 0 = none: over the lead's */
+	struct {                  /* the USB-MIDI clock (struct eng_midi) */
+		bool on;          /* it holds the master (its commits; a replay's from the log) */
+		bool loc;         /* stopped: a Start / Song Position located the songs */
+		bool due;         /* ... once the transport's fade is out */
+		uint8_t pend;     /* ENG_XP_PLAY / CONT: on the next clock */
+		uint8_t nx;       /* the fit's clock count of the next early commit */
+		uint16_t spp;     /* the position located (16ths) */
+		uint32_t n;       /* clocks in the fit */
+		int32_t k;        /* clocks since bar 1 (the DAW's position; < 0 = not anchored) */
+		uint32_t seen, at; /* blocks: the last clock, the last commit */
+		int64_t x, v;     /* the fit: the last clock's time (Q32.32 output frames), a clock's length */
+	} ck;
 	float lch[2];             /* the lanes' offsets on the chord level / tone this block */
 	float lchg;               /* the chord gain at the last block end (-1 = none yet) */
 	bool ltone;               /* a tone lane moved the chord filter: restore it once off */
@@ -939,6 +985,11 @@ bool eng_guard_step(struct eng_guard *g, uint32_t cyc);
  * Call between blocks.
  */
 bool eng_live_take(struct eng *e, int n);
+/* The USB thread: a MIDI message (0xF8 clock, 0xFA Start, 0xFB Continue, 0xFC Stop; 0xF2 Song
+ * Position with pos in 16ths; others ignored) that arrived at counter `now` (struct eng_midi).
+ * false = the queue was full (dropped, counted).
+ */
+bool eng_midi_put(struct eng *e, uint8_t st, uint16_t pos, uint32_t now);
 
 /* A set record's block 0 (NULL or a bad block: the defaults): its settings, then its lanes,
  * admitted in order like latches after the first song is loaded (a refused lane stays off,

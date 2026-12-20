@@ -662,8 +662,8 @@ test("f: fields, defaults, pack == sprl_tune.py", () => {
   assert.equal(hexOf(T.pack(T.defaults())), def);
   assert.deepEqual([T.OWNER, T.storeWindow(CAP), T.storeWindow(262144)], [owner, win, 0]);
   assert.equal(win, 7569600);
-  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74, 75, 78, 79, 80, 81, 81, 82, 85, 86, 88]); // every field, in order
-  assert.equal(T.N, 89);
+  assert.deepEqual(T.GROUPS.flatMap(([, a, b]) => [T.I[a], T.I[b]]), [0, 27, 28, 38, 39, 56, 57, 58, 59, 68, 69, 74, 75, 78, 79, 80, 81, 81, 82, 85, 86, 88, 89, 89]); // every field, in order
+  assert.equal(T.N, 90);
 });
 
 test("f: load == sprl_tune.load (ok, clamped, insane, corrupt, short, long, empty)", () => {
@@ -947,6 +947,20 @@ test("m: the studio's playback version is the engine's; an edited jam is stamped
   assert.equal(dv(X.packJam(hdr, st, new Uint8Array(4), { id: 2, flags: 0, parent: 0 })).getUint32(16, true), 0xDEADBEEF);
   assert.equal(dv(X.packJam(hdr, st, new Uint8Array(4), { id: 2, flags: 0, parent: 0, ver: J.PLAY_VER })).getUint32(16, true), J.PLAY_VER);
   assert.equal(J.POOL_DEFAULT * 512, 512 * 1048576); // 512 MiB
+});
+
+test("m: a MIDI clock's outcomes (tempo 0x22, transport 0x23) parse, re-encode byte for byte, and stay in an edit's source", () => {
+  const h = fs.readFileSync(path.join(REPO, "apps/sp-1ll/engine/engine.h"), "utf8");
+  assert.match(h, /ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT \}/);
+  // key 0 down (snap 0), tempo 128.5 BPM, transport play pos 32 fr 17, checkpoint, end
+  const s = Uint8Array.from([5, 0x01, 0, 3, X.E_TEMPO, 0x00, 0x80, 0x80, 0x00, 1, X.E_XPORT, 2, 32, 0, 17, 0, 0, X.E_CK, 1, 2, 2, X.E_END]);
+  const ev = X.parseLog(s);
+  assert.deepEqual(ev.map((e) => [e.t, e.code]), [[5, 1], [8, X.E_TEMPO], [9, X.E_XPORT], [9, X.E_CK], [11, X.E_END]]);
+  assert.deepEqual(ev[1].v, [0x00, 0x80, 0x80, 0x00]);
+  assert.deepEqual(X.encodeLog(ev), s);
+  const hdr = new Uint8Array(512); hdr.set(new TextEncoder().encode("SP1LJAM1"));
+  const src = X.parseJam(X.sourceJam({ hdr, st: new Uint8Array(512), id: 3 }, ev).slice()).events;
+  assert.deepEqual(src.map((e) => e.code), [1, X.E_TEMPO, X.E_XPORT, X.E_END]);
 });
 
 // (n) split into stems (split.mjs) against a fake desktop host: the button's rule, progress, the 4 stems, errors

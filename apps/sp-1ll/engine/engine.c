@@ -153,6 +153,7 @@ static bool jam_take(struct eng *e, bool now);
 static void mrec_block(struct eng *e, const int16_t *out);
 static void mrec_end(struct eng *e);
 static void transport(struct eng *e, bool on);
+static void wr32(uint8_t *p, uint32_t v);
 static void set_lead(struct eng *e, int j, bool glide);
 static void retempo(struct eng *e);
 static void chain_load(struct eng *e, int n, const uint8_t *rec);
@@ -2064,7 +2065,7 @@ static void scene_apply(struct eng *e, int64_t anchor, int off)
 		e->loop_e = (int8_t)(ex < -5 ? -5 : ex > mx ? mx : ex);
 		act(e, A_LOOP, 0, anchor, off);
 	}
-	if (c->bpm && !e->proj && e->lead >= 0) {
+	if (c->bpm && !e->proj && !e->ck.on && e->lead >= 0) { /* a MIDI clock holds over it */
 		e->tap_bpm = c->bpm; /* holds over the lead's, like a tap */
 		set_lead(e, e->lead, true);
 	}
@@ -3330,6 +3331,255 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 	follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, &s->fref, val, ENG_BLOCK, pickup, thaw);
 }
 
+/* ---- USB-MIDI clock and transport (engine.h: struct eng_midi, eng.ck) ---- */
+
+bool eng_midi_put(struct eng *e, uint8_t st, uint16_t pos, uint32_t now)
+{
+	struct eng_midi *q = &e->mi;
+	unsigned h = atomic_load_explicit(&q->head, memory_order_relaxed);
+	unsigned t = atomic_load_explicit(&q->tail, memory_order_acquire);
+
+	if (st != 0xF8 && st != 0xFA && st != 0xFB && st != 0xFC && st != 0xF2) {
+		return true; /* notes, CCs, the rest: not taken */
+	}
+	if (h - t >= ENG_MIDI_Q) {
+		q->lost++;
+		return false;
+	}
+	q->q[h % ENG_MIDI_Q].t = now;
+	q->q[h % ENG_MIDI_Q].pos = pos;
+	q->q[h % ENG_MIDI_Q].st = st;
+	atomic_store_explicit(&q->head, h + 1, memory_order_release);
+	return true;
+}
+
+/* A clock outcome (live, or a replay's): the master to bpm (Q16.16) now, the grid continuous
+ * through the change (the beat's phase kept); 0 = the clock lets go: the project tempo or the
+ * lead's BPM again (over 2 bars while playing).
+ */
+static void ck_tempo(struct eng *e, uint32_t bpm)
+{
+	uint8_t b[4];
+
+	wr32(b, bpm);
+	jam_out(e, ENG_JE_TEMPO, b, 4);
+	e->ck.on = bpm != 0;
+	e->tap_bpm = bpm;
+	if (!bpm) {
+		if (e->lead >= 0) {
+			set_lead(e, e->lead, true);
+		}
+		return;
+	}
+	e->bpm_steps = 0;
+	if (!e->beat_q || !e->started) {
+		e->bpm = bpm;
+		retempo(e);
+		return;
+	}
+	grid_rebase(e);
+	int64_t m = (int64_t)((uint64_t)e->M << 32);
+	double f = (double)(m - e->g0_q) / (double)e->beat_q; /* into the beat: kept */
+
+	e->bpm = bpm;
+	retempo(e);
+	e->g0_q = m - (int64_t)(f * (double)e->beat_q);
+}
+
+/* Every running song to master frame m of bar 1 (its cue point), the grid's bar 1 at 0. */
+static void ck_locate(struct eng *e, int64_t m)
+{
+	loop_off(e);
+	e->M = m;
+	e->started = true;
+	e->g0_q = 0;
+	e->g0_k = 0;
+	for (int j = 0; j < ENG_SONGS; j++) {
+		struct eng_tl *t = &e->tl[j];
+
+		if (t->used && t->run) {
+			t->S = cue_start(&t->song) + tl_frames(t, m);
+			t->sfrac = 0;
+		}
+	}
+	for (int n = 0; n < ENG_VOICES; n++) {
+		if (e->voice[n].tl >= 0 && !e->voice[n].hold && aligned(e, n)) {
+			voice_start(e, n);
+		}
+	}
+}
+
+/* A transport outcome (live, or a replay's): ENG_XP_*, pos in 16ths, fr frames the clock is
+ * ahead of this block (the play's clock came that long ago).
+ */
+static void ck_xport(struct eng *e, uint8_t kind, uint16_t pos, uint16_t fr)
+{
+	uint8_t b[5] = {kind, (uint8_t)pos, (uint8_t)(pos >> 8), (uint8_t)fr, (uint8_t)(fr >> 8)};
+	int64_t m = (int64_t)(((uint64_t)pos * (beat_or_nominal(e) >> 2)) >> 32);
+
+	jam_out(e, ENG_JE_XPORT, b, 5);
+	switch (kind) {
+	case ENG_XP_STOP:
+		transport(e, false);
+		break;
+	case ENG_XP_LOCATE:
+		ck_locate(e, m);
+		break;
+	case ENG_XP_PLAY:
+		ck_locate(e, m + fr);
+		transport(e, true);
+		break;
+	case ENG_XP_CONT: /* the songs and the clock on by fr from where they are */
+		e->M += fr;
+		for (int j = 0; j < ENG_SONGS; j++) {
+			if (e->tl[j].used && e->tl[j].run) {
+				e->tl[j].S += tl_frames(&e->tl[j], fr);
+			}
+		}
+		for (int n = 0; n < ENG_VOICES; n++) {
+			if (e->voice[n].tl >= 0 && !e->voice[n].hold && aligned(e, n)) {
+				voice_start(e, n);
+			}
+		}
+		transport(e, true);
+		break;
+	default:
+		break;
+	}
+}
+
+/* A clock at Q32.32 output frame z: the fit (least squares over the clocks so far, growing to
+ * ENG_CK_MEM, then a fixed alpha-beta tracker of that memory). A clock off by over half a
+ * clock (a jump, a restart) starts the fit over.
+ */
+static void ck_clock(struct eng *e, int64_t z)
+{
+	int64_t p = e->ck.x + e->ck.v, d = z - p, m = e->ck.n < ENG_CK_MEM ? e->ck.n : ENG_CK_MEM;
+
+	if (e->ck.n >= 2 && (d > e->ck.v / 2 || d < -(e->ck.v / 2))) {
+		e->ck.n = 0;
+	}
+	if (!e->ck.n) {
+		e->ck.x = z;
+		e->ck.v = 0;
+		e->ck.nx = 3;
+	} else { /* sample m: alpha = 2 (2m + 1) / ((m + 1)(m + 2)), beta = 6 / ((m + 1)(m + 2)) */
+		int64_t q = (m + 1) * (m + 2);
+
+		e->ck.x = p + d * (4 * m + 2) / q;
+		e->ck.v += d * 6 / q;
+	}
+	e->ck.n++;
+	e->ck.k += e->ck.k >= 0;
+	e->ck.seen = e->blk;
+}
+
+/* The fit's BPM into the master: at clocks 3, 6, 12 and 24, then at most every 0.5 s. While
+ * playing on an anchored clock, the BPM is trimmed (up to 4 %) by the beat's phase against the
+ * clock's (k mod 24 = 0 on the DAW's beat): the error closes over 1 s (0.5 s while over 2 ms).
+ */
+static void ck_commit(struct eng *e)
+{
+	double bpm = 120000.0 * 4294967296.0 / (double)e->ck.v; /* 2,880,000 frames a minute / 24 */
+
+	if (e->playing && e->started && e->ck.k >= 0 && e->beat_q) {
+		int64_t m = e->ck.x - (int64_t)((uint64_t)(e->T - (uint64_t)e->M) << 32);
+		int64_t o = (m - e->g0_q) % (int64_t)e->beat_q;
+		double d = (double)(e->ck.k % 24) / 24.0 - (double)(o < 0 ? o + (int64_t)e->beat_q : o) /
+								   (double)e->beat_q;
+
+		d = d >= 0.5 ? d - 1.0 : d < -0.5 ? d + 1.0 : d;
+		d *= (double)(e->beat_q >> 32); /* frames the clock is ahead of us: over 1 s, 0.5 s if > 2 ms */
+		d /= d > 96.0 || d < -96.0 ? 24000.0 : 48000.0;
+		bpm *= 1.0 + (d > 0.04 ? 0.04 : d < -0.04 ? -0.04 : d);
+	}
+	bpm = bpm < 30.0 ? 30.0 : bpm > 300.0 ? 300.0 : bpm;
+	e->ck.at = e->blk;
+	e->ck.nx = e->ck.n < 24 ? (uint8_t)(e->ck.n * 2 > 24 ? 24 : e->ck.n * 2) : 0;
+	ck_tempo(e, (uint32_t)(bpm * 65536.0 + 0.5));
+}
+
+/* Each block: the messages that came (a replay takes the log's outcomes instead), the clock's
+ * loss, a located position once the transport's fade is out, the commit.
+ */
+static void midi_step(struct eng *e)
+{
+	struct eng_midi *q = &e->mi;
+	unsigned t = atomic_load_explicit(&q->tail, memory_order_relaxed);
+	unsigned h = atomic_load_explicit(&q->head, memory_order_acquire);
+	bool replay = e->jam.mode >= ENG_JAM_LOAD, ticked = false;
+	uint64_t sc = (uint64_t)(48000.0f / e->cfg.live_hz * 4294967296.0f); /* Q32 frames a count */
+
+	for (; t != h; t++) {
+		uint8_t st = q->q[t % ENG_MIDI_Q].st;
+		int32_t a = (int32_t)(e->lv.now - q->q[t % ENG_MIDI_Q].t);
+		int64_t age = (int64_t)((uint64_t)(a > 0 ? a : 0) * sc);
+
+		if (replay) {
+			continue;
+		}
+		if (st == 0xF8) {
+			ck_clock(e, (int64_t)(e->T << 32) - age);
+			ticked = true;
+			if (e->ck.pend) {
+				uint16_t fr = (uint16_t)((age >> 32) > 0xFFFF ? 0xFFFF : age >> 32);
+				bool at = e->ck.loc || !e->started;
+
+				if (!at) { /* Continue from here: the clock's place = ours */
+					int64_t st24 = (int64_t)(e->beat_q / 24);
+
+					e->ck.k = st24 ? (int32_t)(((int64_t)((uint64_t)e->M << 32) - bar_org(e) +
+								    st24 / 2) / st24)
+						       : 0;
+				}
+				e->ck.k = at ? (int32_t)e->ck.spp * 6 : e->ck.k < 0 ? 0 : e->ck.k;
+				ck_xport(e, at ? ENG_XP_PLAY : ENG_XP_CONT, at ? e->ck.spp : 0, fr);
+				e->ck.pend = 0;
+				e->ck.loc = e->ck.due = false;
+			} else if (e->ck.k < 0 && e->playing && e->started && e->beat_q) {
+				int64_t st24 = (int64_t)(e->beat_q / 24); /* unanchored: our place, then locked */
+				int64_t m = (int64_t)((uint64_t)e->M << 32) - age;
+
+				e->ck.k = (int32_t)((m - bar_org(e) + st24 / 2) / st24);
+				e->ck.k = e->ck.k < 0 ? 0 : e->ck.k;
+			}
+		} else if (st == 0xFA || st == 0xFC) { /* Start: bar 1 on the next clock; Stop */
+			if (e->playing) {
+				ck_xport(e, ENG_XP_STOP, 0, 0);
+			}
+			e->ck.k = -1;
+			e->ck.pend = st == 0xFA ? ENG_XP_PLAY : 0;
+			e->ck.spp = 0;
+			e->ck.loc = e->ck.due = st == 0xFA;
+		} else if (st == 0xFB) {
+			e->ck.pend = e->playing ? 0 : ENG_XP_CONT;
+		} else if (st == 0xF2 && !e->playing) {
+			e->ck.spp = q->q[t % ENG_MIDI_Q].pos & 0x3FFF;
+			e->ck.loc = e->ck.due = true;
+		}
+	}
+	atomic_store_explicit(&q->tail, t, memory_order_release);
+	if (replay) {
+		return;
+	}
+	if ((e->ck.n || e->ck.on) && e->blk - e->ck.seen > ENG_CK_LOST) {
+		e->ck.n = 0;
+		e->ck.k = -1;
+		e->ck.pend = 0;
+		if (e->ck.on) {
+			ck_tempo(e, 0);
+		}
+	}
+	if (e->ck.due && !e->playing && !e->tg.left) {
+		e->ck.due = false;
+		ck_xport(e, ENG_XP_LOCATE, e->ck.spp, 0);
+	}
+	if (ticked && e->ck.n >= 3 &&
+	    ((e->ck.nx && e->ck.n >= e->ck.nx) || (e->ck.n > 24 && e->blk - e->ck.at >= ENG_MS(500)))) {
+		ck_commit(e);
+	}
+}
+
 static void apply(struct eng *e, const struct eng_ev *ev)
 {
 	if (e->port.trace) {
@@ -4444,6 +4694,10 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 	 * stems at 24 kHz, test_lofi)
 	 */
 	[ENG_CY_UP] = 16, [ENG_CY_VDEC] = 16,
+	/* a USB-MIDI clock: ~110 us of the stock driver's thread wake-ups a message (measured by
+	 * Wakes for MIDI in), 80 a second at 200 BPM: 12 cycles a frame (+ the fit, < 1)
+	 */
+	[ENG_CY_MIDI] = 12,
 };
 
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
@@ -4635,7 +4889,7 @@ int eng_fx_budget(const struct eng *e)
 	int c = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - e->cfg.cost[ENG_CY_OVERHEAD] - read_cost(e) -
 		(e->jam.ar ? ENG_MREC_CY : 0) -
 		(e->lv.armed && (e->lv.cued || e->lv.vn >= 0) ? e->cfg.cost[ENG_CY_USB] : 0) -
-		(e->lv.vn >= 0 ? e->cfg.cost[ENG_CY_LIVE] : 0);
+		(e->lv.vn >= 0 ? e->cfg.cost[ENG_CY_LIVE] : 0) - (e->ck.on ? e->cfg.cost[ENG_CY_MIDI] : 0);
 
 	for (int n = 0; n < ENG_VOICES; n++) {
 		c -= voice_cost(e, n, h);
@@ -6316,6 +6570,10 @@ static void tap_tempo(struct eng *e, uint32_t raw)
 {
 	uint32_t *t = e->draw.tap;
 
+	if (e->ck.on) {
+		nack(e); /* a MIDI clock holds the master */
+		return;
+	}
 	if (e->draw.ntap && raw - t[e->draw.ntap - 1] > ENG_MS(2000)) {
 		e->draw.ntap = 0;
 	}
@@ -7479,6 +7737,7 @@ void eng_render(struct eng *e, int16_t *out)
 	while (q_get(&e->qio, &ev)) {
 		jam_in(e, &ev);
 	}
+	midi_step(e);
 	jam_post(e);
 	tick(e);
 	chord_tick(e);
@@ -7878,7 +8137,7 @@ static void jam_capture(const struct eng *e, uint8_t *b)
 	b[JST_EXT + 44] = e->mvol;
 	b[JST_EXT + 45] = e->g0_k;
 	b[JST_EXT + 46] = e->bpb;
-	b[JST_EXT + 47] = (uint8_t)(e->playing | e->started << 1 | (e->jam.ar != 0) << 2);
+	b[JST_EXT + 47] = (uint8_t)(e->playing | e->started << 1 | (e->jam.ar != 0) << 2 | e->ck.on << 3);
 	b[JST_EXT + 48] = (uint8_t)e->ch.src;
 	wr32(b + 508, eng_crc32(b, 508));
 }
@@ -8170,6 +8429,7 @@ static void jam_recall(struct eng *e)
 	e->g0_k = b[JST_EXT + 45];
 	e->bpb = b[JST_EXT + 46] ? b[JST_EXT + 46] : 4;
 	e->started = b[JST_EXT + 47] >> 1 & 1u;
+	e->ck.on = b[JST_EXT + 47] >> 3 & 1u; /* a MIDI clock held the master: its taps nacked */
 	J->run = b[JST_EXT + 47] & 1u;
 	for (int i = 0; i < ENG_LANES; i++) {
 		lane_load(e, i, b + 272 + ENG_LANE_REC * i);
@@ -8296,7 +8556,9 @@ static void jam_play(struct eng *e)
 
 		if (a > 0 && (unsigned)a < av) {
 			np = code < ENG_JE_FDELTA ? jam_uleb(e, (unsigned)a + 1, av, &x)
-			     : code > ENG_JE_END  ? -1
+			     : code > ENG_JE_XPORT ? -1
+			     : code == ENG_JE_TEMPO ? 4
+			     : code == ENG_JE_XPORT ? 5
 			     : code == ENG_JE_CPU || code == ENG_JE_NACK || code == ENG_JE_END ? 0
 			     : code < ENG_JE_FABS || code == ENG_JE_UNDER ? 1
 									 : 2;
@@ -8317,8 +8579,11 @@ static void jam_play(struct eng *e)
 			return; /* not due yet */
 		}
 		J->late += J->last + d < J->at;
-		uint8_t pay[2] = {np >= 1 && code >= ENG_JE_FDELTA ? jam_byte(e, (unsigned)a + 1) : 0,
-				  np >= 2 ? jam_byte(e, (unsigned)a + 2) : 0};
+		uint8_t pay[5] = {0};
+
+		for (int i = 0; code >= ENG_JE_FDELTA && i < np; i++) {
+			pay[i] = jam_byte(e, (unsigned)a + 1 + (unsigned)i);
+		}
 
 		atomic_store_explicit(&J->tail,
 				      atomic_load_explicit(&J->tail, memory_order_relaxed) +
@@ -8361,6 +8626,12 @@ static void jam_play(struct eng *e)
 		} else if (code == ENG_JE_END) {
 			jam_end(e);
 			return;
+		} else if (code == ENG_JE_TEMPO) { /* the clock's outcomes: applied, never re-decided */
+			ck_tempo(e, rd32(pay));
+			continue;
+		} else if (code == ENG_JE_XPORT) {
+			ck_xport(e, pay[0], rd16(pay + 1), rd16(pay + 3));
+			continue;
 		} else {
 			continue; /* outcomes: marks on the jam's timeline, not re-applied */
 		}

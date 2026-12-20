@@ -6159,6 +6159,320 @@ static void test_live(void)
 	printf("  determinism (live): %08x\n", a);
 }
 
+/* ---- USB-MIDI clock and transport ---- */
+
+/* A DAW's clock: 24 a beat from us0; each clock reaches the device at the next 1 ms USB frame
+ * + 0-150 us of the USB thread (jit), stamped in us (live_hz 1 MHz). Block b's claim is b x
+ * 2,000 us, so a stamp's output frame is stamp x 0.048 (T = b x 96). A Start goes just before
+ * clock start_at; ideal times measure the errors.
+ */
+static struct {
+	double us0, per, arr, start_stamp;
+	uint32_t i, x;
+	int start_at;
+	bool on, jit;
+} daw;
+
+/* The USB delivery's mean delay (us): half a 1 ms frame + half the thread's 0-150 us. The device
+ * sees only arrivals: a constant latency (nudged like any output latency) is not a phase error.
+ */
+#define DAW_LAT 575.0
+
+static double daw_t(uint32_t i)
+{
+	return daw.us0 + daw.per * i;
+}
+
+static void daw_set(double bpm, double us0, bool jit, int start_at)
+{
+	daw.per = 60e6 / bpm / 24.0;
+	daw.us0 = us0;
+	daw.i = 0;
+	daw.on = true;
+	daw.jit = jit;
+	daw.x = 0x9E3779B9u;
+	daw.arr = -1.0;
+	daw.start_at = start_at;
+}
+
+/* The DAW changes tempo from its next clock on. */
+static void daw_tempo(double bpm)
+{
+	double t = daw_t(daw.i);
+
+	daw.per = 60e6 / bpm / 24.0;
+	daw.us0 = t - daw.per * daw.i;
+}
+
+static void mdstep(void)
+{
+	uint32_t now = E.blk * 2000u;
+
+	E.lv.now = now;
+	while (daw.on) {
+		if (daw.arr < 0.0) {
+			double t = daw_t(daw.i);
+
+			daw.x ^= daw.x << 13;
+			daw.x ^= daw.x >> 17;
+			daw.x ^= daw.x << 5;
+			daw.arr = daw.jit ? ceil(t / 1000.0) * 1000.0 + (double)(daw.x % 151u) : t;
+		}
+		if (daw.arr > now) {
+			break;
+		}
+		if ((int)daw.i == daw.start_at) {
+			eng_midi_put(&E, 0xFA, 0, (uint32_t)daw.arr);
+			daw.start_stamp = daw.arr;
+		}
+		eng_midi_put(&E, 0xF8, 0, (uint32_t)daw.arr);
+		daw.i++;
+		daw.arr = -1.0;
+	}
+	jstep();
+}
+
+/* Our grid against the DAW's beat at its clock i (bar 1 = clock b1), frames: our nearest beat
+ * point - the DAW's beat; *bar = our beat in the bar there.
+ */
+static double daw_phase(uint32_t i, uint32_t b1, int *bar)
+{
+	double b = (double)E.beat_q / 4294967296.0, g = (double)E.g0_q / 4294967296.0;
+	double m = (daw_t(i) + DAW_LAT) * 0.048 - (double)(E.T - (uint64_t)E.M), x = fmod(m - g, b);
+	double want = (double)((i - b1) % 24) / 24.0 * b;
+
+	x = x < 0.0 ? x + b : x;
+	x -= want;
+	x = x > b / 2 ? x - b : x < -b / 2 ? x + b : x;
+	*bar = (int)(((int64_t)floor((m - g + b / 2) / b) + E.g0_k) % E.bpb);
+	return -x;
+}
+
+/* bpm at `bpm`, clock first (pre beats before the Start, 0 = it starts with the Start): the
+ * worst BPM and phase error (frames, against the DAW's beat + DAW_LAT) from beat 1 to beat 16
+ * after bar 1, the beats whose bar position is not the DAW's, and the first beat from which
+ * every beat is within +/-0.1 BPM, +/-1 ms and on its bar position (17: none).
+ */
+static void midi_run(double bpm, int pre, double *ebpm, double *eph, int *ebar, int *conv)
+{
+	bool ok[17] = {false};
+
+	setup(0, 65536);
+	E.cfg.live_hz = 1e6f;
+	faders(1023, 1023, 1023, 1023);
+	run(300);
+	daw_set(bpm, E.blk * 2000.0 + 700.0, true, 24 * pre);
+	*ebpm = *eph = 0.0;
+	*ebar = 0;
+	uint32_t b1 = (uint32_t)(24 * pre), next = b1;
+	bool was = false;
+
+	while (daw.i < b1 + 24 * 16 + 2) {
+		mdstep();
+		if (E.playing && !was) { /* the Start's block: bar 1 at its clock, the songs at bar 1 */
+			double t0 = (double)(E.T - ENG_BLOCK - (uint64_t)(E.M - ENG_BLOCK));
+
+			CHECK(fabs(t0 - daw.start_stamp * 0.048) < 1.0);
+			CHECK(E.g0_q == 0 && E.g0_k == 0 && E.started);
+			const struct eng_song *g = &E.tl[0].song; /* bar 1 = its cue point */
+			int64_t cue = (int64_t)g->downbeat +
+				      (int64_t)(g->cue * g->beats_per_bar * ((uint64_t)2880000u * 65536u / g->bpm));
+
+			CHECK(llabs(E.tl[0].S - cue - (int64_t)((uint64_t)E.M * E.tl[0].inc_q >> 32)) <= 2);
+		}
+		was = E.playing;
+		while (E.playing && daw_t(next) * 0.048 < (double)E.T) { /* a DAW beat in this block */
+			int j = (int)(next - b1) / 24, bar;
+			double ph = fabs(daw_phase(next, b1, &bar)), eb = fabs((double)E.bpm / 65536.0 - bpm);
+
+			if (j >= 1 && j <= 16) {
+				*ebpm = eb > *ebpm ? eb : *ebpm;
+				*eph = ph > *eph ? ph : *eph;
+				*ebar += bar != j % 4;
+				ok[j] = eb <= 0.1 && ph <= 48.0 && bar == j % 4;
+			}
+			next += 24;
+		}
+	}
+	for (*conv = 17; *conv > 1 && ok[*conv - 1]; --*conv) {
+	}
+}
+
+static uint32_t midi_codes(int code)
+{
+	uint32_t n = 0;
+
+	for (uint32_t i = 0; i < jlen;) {
+		while (jlog[i] & 0x80) {
+			i++;
+		}
+		uint8_t c = jlog[i + 1];
+
+		i += 2;
+		if (c < ENG_JE_FDELTA) {
+			while (jlog[i] & 0x80) {
+				i++;
+			}
+			i++;
+		} else {
+			i += c == ENG_JE_TEMPO ? 4 : c == ENG_JE_XPORT ? 5 : c == ENG_JE_CPU || c == ENG_JE_NACK || c == ENG_JE_END ? 0 : c < ENG_JE_FABS || c == ENG_JE_UNDER ? 1 : 2;
+		}
+		n += c == code;
+	}
+	return n;
+}
+
+/* Spec 9b: a DAW clock at 60-200 BPM (USB frames + thread jitter) holds the master within
+ * +/-0.1 BPM and the beat within +/-1 ms after 1 beat; Start lands bar 1 on the next clock.
+ */
+static void test_midi_clock(void)
+{
+	static const double bpms[] = {60.0, 87.5, 120.0, 133.33, 174.0, 200.0};
+	double eb, ep;
+	int bar, conv;
+
+	for (int i = 0; i < 6; i++) {
+		midi_run(bpms[i], 2, &eb, &ep, &bar, &conv); /* the clock runs before the Start */
+		CHECK(eb <= 0.1 && ep <= 48.0 && bar == 0 && conv == 1 && E.underruns == 0);
+		printf("  midi clock %6.2f BPM, clock first: from beat 1 bpm +/-%.3f, phase +/-%.3f ms\n",
+		       bpms[i], eb, ep / 48.0);
+		midi_run(bpms[i], 0, &eb, &ep, &bar, &conv); /* the clock starts with the Start */
+		CHECK(conv <= 4 && E.underruns == 0);
+		printf("  midi clock %6.2f BPM, clock from the Start: within both from beat %d\n", bpms[i],
+		       conv);
+	}
+	/* the clock goes: the master glides back to the lead's 120 over 2 bars; taps take again */
+	midi_run(140.0, 2, &eb, &ep, &bar, &conv);
+	CHECK(E.ck.on && E.tap_bpm == E.bpm && E.cfg.cost[ENG_CY_MIDI] > 0);
+	int room = eng_fx_budget(&E);
+
+	daw.on = false;
+	for (int b = 0; b < 200; b++) {
+		mdstep();
+	}
+	CHECK(!E.ck.on && E.tap_bpm == 0 && E.bpm_steps > 0);
+	CHECK(eng_fx_budget(&E) == room + E.cfg.cost[ENG_CY_MIDI]);
+	run(3000);
+	CHECK(E.bpm == 120u << 16);
+}
+
+/* Stop pauses at once; a Song Position while stopped locates; Continue plays from it on the next
+ * clock, bar and beat on the DAW's; taps nack while a clock holds.
+ */
+static void test_midi_transport(void)
+{
+	double eb, ep;
+	int bar, conv;
+
+	midi_run(120.0, 2, &eb, &ep, &bar, &conv);
+	eng_midi_put(&E, 0xFC, 0, E.blk * 2000u);
+	mdstep();
+	CHECK(!E.playing);
+	uint32_t nacks = E.nacks;
+	static const int8_t seq[][3] = { /* the draw context (Function tap, then held), vol+ taps */
+		{ENG_FN, 1, 1}, {ENG_FN, 0, 10}, {ENG_FN, 1, 20}, {ENG_VUP, 1, 1}, {ENG_VUP, 0, 100},
+		{ENG_VUP, 1, 1}, {ENG_VUP, 0, 100}, {ENG_VUP, 1, 1}, {ENG_VUP, 0, 10}, {ENG_FN, 0, 20}};
+
+	for (int i = 0; i < 10; i++) { /* the clock keeps coming (the DAW stopped, its clock not) */
+		key(seq[i][0], seq[i][1]);
+		for (int b = 0; b < seq[i][2]; b++) {
+			mdstep();
+		}
+	}
+	CHECK(E.nacks >= nacks + 3 && E.ck.on && E.tap_bpm == E.bpm);
+	eng_midi_put(&E, 0xF2, 32, E.blk * 2000u); /* bar 3 */
+	mdstep();
+	mdstep();
+	CHECK(llabs(E.M - (int64_t)(((uint64_t)32 * (E.beat_q >> 2)) >> 32)) <= 2);
+	for (int b = 0; b < 30; b++) {
+		mdstep();
+	}
+	uint32_t c = daw.i;
+
+	eng_midi_put(&E, 0xFB, 0, E.blk * 2000u - 100u);
+	while (!E.playing && daw.i < c + 30) {
+		mdstep();
+	}
+	CHECK(E.playing);
+	/* the clock that started it is bar 3, beat 1: phase and bar from there */
+	uint32_t b1 = daw.i - 1 - 32 * 6, next = daw.i - 1 + 24, end = next + 24 * 8;
+	double worst = 0.0;
+	int bad = 0;
+
+	while (daw.i < end) {
+		mdstep();
+		while (daw_t(next) * 0.048 < (double)E.T) {
+			double ph = daw_phase(next, b1, &bar);
+
+			worst = fabs(ph) > worst ? fabs(ph) : worst;
+			bad += bar != (int)((next - b1) / 24) % 4;
+			next += 24;
+		}
+	}
+	CHECK(worst <= 48.0 && bad == 0 && E.underruns == 0);
+	printf("  midi transport: stop, song position bar 3, continue: phase +/-%.3f ms, bars %s\n",
+	       worst / 48.0, bad ? "off" : "on the DAW's");
+}
+
+/* A jam recorded under a clock (a tempo change, Stop, Song Position, Continue) replays from its
+ * logged outcomes: every checkpoint matches, with no clock (or another one) at the replay.
+ */
+static void test_midi_jam(void)
+{
+	setup(0, 65536);
+	E.cfg.live_hz = 1e6f;
+	E.jam.blk = jst;
+	E.jam.room = true;
+	jlen = 0;
+	faders(1023, 1023, 1023, 1023);
+	run(300);
+	daw_set(122.0, E.blk * 2000.0 + 300.0, true, -1);
+	for (int b = 0; b < 200; b++) {
+		mdstep();
+	}
+	fn_play_tap(); /* stopped: it records from the next block */
+	mdstep();
+	CHECK(E.jam.mode == ENG_JAM_REC);
+	daw.start_at = (int)daw.i + 5;
+	for (int b = 0; b < 1500; b++) {
+		mdstep();
+	}
+	daw_tempo(127.0);
+	for (int b = 0; b < 1500; b++) {
+		mdstep();
+	}
+	eng_midi_put(&E, 0xFC, 0, E.blk * 2000u);
+	for (int b = 0; b < 100; b++) {
+		mdstep();
+	}
+	eng_midi_put(&E, 0xF2, 16, E.blk * 2000u);
+	for (int b = 0; b < 50; b++) {
+		mdstep();
+	}
+	eng_midi_put(&E, 0xFB, 0, E.blk * 2000u);
+	for (int b = 0; b < 1200; b++) {
+		mdstep();
+	}
+	daw.on = false; /* the clock goes: back to the lead's */
+	for (int b = 0; b < 1200; b++) {
+		mdstep();
+	}
+	fn_play_tap();
+	for (int b = 0; b < 10 && E.jam.mode != ENG_JAM_IDLE; b++) {
+		jstep();
+	}
+	uint32_t nt = midi_codes(ENG_JE_TEMPO), nx = midi_codes(ENG_JE_XPORT);
+
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0 && nt >= 20 && nx >= 4);
+	jam_items();
+	daw_set(90.0, 0.0, false, 7); /* another clock during the replay: ignored */
+	daw.on = false;
+	jam_replay(0);
+	CHECK(E.jam.ck >= 8 && E.jam.ck_bad == 0 && E.jam.late == 0 && E.jam.snap_bad == 0);
+	printf("  midi jam: %u tempo + %u transport outcomes, %u checkpoints matched\n", nt, nx,
+	       E.jam.ck);
+}
+
 int main(int argc, char **argv)
 {
 	make_songs();
@@ -6252,6 +6566,9 @@ int main(int argc, char **argv)
 	test_mrec_refuse_gap();
 	test_overdub();
 	test_live();
+	test_midi_clock();
+	test_midi_transport();
+	test_midi_jam();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

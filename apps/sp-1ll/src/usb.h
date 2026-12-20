@@ -32,5 +32,7 @@ extern struct sp1ll_usb_stats sp1ll_usb;
  */
 void sp1ll_usb_audio(const int16_t *pcm, unsigned frames);
 void sp1ll_usb_gain(uint32_t q16);
+/* main.c (the usbd thread): a MIDI clock / transport byte, or 0xF2 with its position (16ths). */
+void sp1ll_usb_midi(uint8_t st, uint16_t pos);
 
 #endif /* SP1LL_USB_H_ */

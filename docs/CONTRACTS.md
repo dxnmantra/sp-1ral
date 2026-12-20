@@ -898,7 +898,7 @@ of everything before it; 4 + 2 × count + 4 bytes. The fields' order, defaults, 
 units are `apps/sp-1ll/engine/tune.h` (`SP1LL_TUNE_FIELDS`), mirrored by `tools/sprl_tune.py`
 and the studio's `tools/web/sp-1ll/tune.mjs`. Fields only append: a shorter record takes the
 defaults for the rest, a longer one's extra fields are ignored; a field outside its range is
-clamped. Appended in sp-1ll 0.16.2 (count 82 → 86) and 0.16.3 (86 → 89):
+clamped. Appended in sp-1ll 0.16.2 (count 82 → 86), 0.16.3 (86 → 89) and 0.18.0 (89 → 90):
 
 | Field | Name | Default | Range | Meaning |
 |---|---|---|---|---|
@@ -909,6 +909,7 @@ clamped. Appended in sp-1ll 0.16.2 (count 82 → 86) and 0.16.3 (86 → 89):
 | 86 | `cy_up` | 16 | 0-1333 | cycles a frame: the 24 to 48 kHz upsampler (a lo-fi mix at 24 kHz) |
 | 87 | `cy_vdec` | 16 | 0-1333 | cycles a frame: a lo-fi voice's decode, the share of its cost a 24 kHz block does not halve |
 | 88 | `lofi_24k` | 1 | 0-1 | 1: a lo-fi song (stored at 24 or 12 kHz) mixes at 24 kHz, upsampled to 48 kHz at the output; 0: always 48 kHz |
+| 89 | `cy_midi` | 12 | 0-1333 | cycles a frame: a USB-MIDI clock (24 a beat, the stock USB driver's thread wake-ups) while it holds the tempo |
 
 A record written before 0.16.2 (82 fields) reads as `brake_style` 0, tape: the brake it had.
 
@@ -1162,7 +1163,8 @@ Data from block 66, jams back to back (a full pool takes no more). A jam:
   origin and i64 beat length (Q32.32 frames); u32 block count at the start; u32 tap tempo; u32
   seed; u32 project tempo; u16 read rate; u16 cued item; u8 master volume; u8 grid origin kind;
   u8 beats per bar; u8 flags (1 playing, 2 started, 4 master record: voices 7-8 and their read
-  and CPU room reserved, the replay admits under the same reserve); u8 chord source; from 388, per slot 28 B:
+  and CPU room reserved, the replay admits under the same reserve; 8 a USB-MIDI clock holds the
+  tempo: its taps nack and its CPU is reserved); u8 chord source; from 388, per slot 28 B:
   i64 song position, u32 its fraction, f32 volume, f32 macro, u16 fader, u16 its pickup
   reference, u16 last touch; 508 u32 crc32 of bytes 0-507.
 - blocks 2.., the log: an 8 B head (u16 jam id, u16 block seq from 0, u16 crc16 of the 504 B
@@ -1191,6 +1193,12 @@ start), a code and its bytes:
 | 0x1F | an underrun, u8 voice (an outcome) |
 | 0x20 | checkpoint, u16 crc16 of the engine state (every 512 blocks) |
 | 0x21 | the end |
+| 0x22 | a USB-MIDI clock's tempo (an outcome, applied on replay), u32 BPM Q16.16; 0 = the clock let go (back to the project tempo or the lead's BPM over 2 bars) |
+| 0x23 | a USB-MIDI transport change (an outcome, applied on replay): u8 kind (0 stop, 1 locate, 2 play from the located position, 3 play on from here), u16 position (16ths from bar 1), u16 frames the clock was ahead of the block |
+
+The clock's own times are not logged: a replay applies its outcomes (0x22, 0x23) and ignores any
+live MIDI, so it plays the same with or without a clock. A jam editor keeps them (they are not
+re-decided) at their blocks.
 
 Recording starts at the first block of a bar where nothing is held, pending or moving (on stop:
 the next block) and re-seeds the engine's random streams from the seed; the replay starts a

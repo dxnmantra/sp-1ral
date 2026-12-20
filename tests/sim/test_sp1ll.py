@@ -730,8 +730,8 @@ class JamTest(unittest.TestCase):
         sprl_song.sim_put_pool(d, 512)
         return d
 
-    def run_sim(self, d, script, exit_at):
-        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + Sp1llTest.stop_and_exit(self, exit_at))
+    def run_sim(self, d, script, exit_at, args=()):
+        s = Sim(SP1LL, d, ["--sprl-audio=wav", *args]).start(script + Sp1llTest.stop_and_exit(self, exit_at))
         self.addCleanup(s.stop)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         with open(os.path.join(d, "sim.log"), errors="replace") as f:
@@ -779,6 +779,40 @@ class JamTest(unittest.TestCase):
             self.assertGreaterEqual(n, 5, m)
             self.assertIn(", 0 bad", m[0])
             self.assertIn("snaps 0, late 0, underruns 0", m[0])
+            outs.append(wav(e))
+        self.assertGreater(sum(1 for x in outs[0] if x), 48000)
+        self.assertEqual(outs[0], outs[1])
+
+    def test_midi_clock_jam(self):
+        """A USB-MIDI host's clock at 128 BPM (from 0.5 s, its Start at 2.5 s; each message at
+        the next 1 ms USB frame + 0-150 us) holds the master; a jam recorded from before the
+        Start replays from its logged tempo and transport outcomes with no clock: every
+        checkpoint matching, twice bit-identical, the clock's BPM held in the replay too."""
+        d = self.card()
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)] + self.tap(1300)
+        script += self.gestures(3200) + self.tap(7000)
+        log = self.run_sim(d, script, 8500, ("--sp1ll-midi=500:0:128:2500",))
+        self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
+        held = [float(x.split()[3]) for x in log.splitlines() if x.startswith("midi clock holds")]
+        self.assertGreaterEqual(len(held), 3, log[-2000:])
+        for b in held[1:]:
+            self.assertAlmostEqual(b, 128.0, delta=0.1)
+        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        outs = []
+        for _ in range(2):
+            e = tempfile.mkdtemp(prefix="sprl-sim-")
+            self.addCleanup(shutil.rmtree, e, True)
+            shutil.copy(os.path.join(d, "emmc.img"), e)
+            log = self.run_sim(e, take, 9000)
+            m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+            self.assertEqual(len(m), 1, log[-2000:])
+            self.assertGreaterEqual(int(m[0].split()[2]), 4, m)
+            self.assertIn(", 0 bad", m[0])
+            self.assertIn("snaps 0, late 0, underruns 0", m[0])
+            held = [float(x.split()[3]) for x in log.splitlines() if x.startswith("midi clock holds")]
+            self.assertTrue(held and abs(held[-1] - 128.0) <= 0.1, log[-2000:])
             outs.append(wav(e))
         self.assertGreater(sum(1 for x in outs[0] if x), 48000)
         self.assertEqual(outs[0], outs[1])

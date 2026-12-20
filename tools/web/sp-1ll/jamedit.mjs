@@ -8,6 +8,8 @@ import { PLAY_VER, POOL_JAMS, poolHead } from "./jam.mjs";
 
 export const KEYS = ["track 1", "track 2", "track 3", "track 4", "play", "rwd", "fwd", "vol-", "vol+", "function"];
 export const E_FDELTA = 0x14, E_FABS = 0x18, E_RATE = 0x1C, E_CPU = 0x1D, E_NACK = 0x1E, E_UNDER = 0x1F, E_CK = 0x20, E_END = 0x21;
+// a MIDI clock's outcomes (applied on replay, kept by an edit): tempo u32 BPM Q16.16, transport u8 kind + u16 + u16
+export const E_TEMPO = 0x22, E_XPORT = 0x23;
 export const H_OVERDUB = 2, H_EDITED = 4;  // jam header flags (byte 9): bit 0 master audio
 export const J_EDITED = 16;                // index entry flags: bit 4 edited in the studio
 const FPB = 96;                            // frames per engine block (2 ms)
@@ -19,7 +21,7 @@ export function crc16(b) { // CRC-16/CCITT-FALSE, the log blocks' (engine.c eng_
   return c;
 }
 
-const npay = (code) => (code < E_FDELTA ? -1 : code === E_CPU || code === E_NACK || code === E_END ? 0 : code < E_FABS || code === E_UNDER ? 1 : 2);
+const npay = (code) => (code < E_FDELTA ? -1 : code === E_TEMPO ? 4 : code === E_XPORT ? 5 : code === E_CPU || code === E_NACK || code === E_END ? 0 : code < E_FABS || code === E_UNDER ? 1 : 2);
 
 /** The log's byte stream from a jam's blocks: the event blocks' payloads in order (audio blocks
  * stepped over); stops at the first head that does not match, like the device. */
@@ -48,11 +50,12 @@ export function parseLog(s) {
     if (d === null || i >= s.length) break;
     const code = s[i++], n = npay(code);
     let v = 0;
-    if (code > E_END) break;
+    if (code > E_XPORT) break;
     if (n < 0) { v = uleb(); if (v === null) { i = i0; break; } }
     else if (i + n > s.length) { i = i0; break; }
     else if (n === 1) v = s[i];
     else if (n === 2) v = s[i] | s[i + 1] << 8;
+    else if (n > 2) v = Array.from(s.subarray(i, i + n)); // the outcome's bytes, kept as they came
     i += Math.max(0, n);
     t += d;
     const e = { t, code, v };
@@ -83,6 +86,7 @@ export function encodeLog(events, abs = false) {
     if (n < 0) ulebBytes(v, out);
     else if (n === 1) out.push(v & 255);
     else if (n === 2) out.push(v & 255, v >> 8 & 255);
+    else if (n > 2) out.push(...v);
   }
   return Uint8Array.from(out);
 }

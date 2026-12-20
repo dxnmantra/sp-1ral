@@ -291,6 +291,11 @@ void sp1ll_usb_gain(uint32_t q16)
 	atomic_store(&eng.lv.l.in.gain, q16);
 }
 
+void sp1ll_usb_midi(uint8_t st, uint16_t pos)
+{
+	(void)eng_midi_put(&eng, st, pos, DWT->CYCCNT);
+}
+
 /* Packets are received (ISO OUT queued, SOF on) only once the live entry is cued or taken:
  * an open stream that is not cued costs nothing (the host's packets go unanswered).
  */
@@ -349,7 +354,6 @@ static void live_host(int64_t ms)
 		live_to = *end == ':' ? strtoll(end + 1, &end, 10) : 0;
 		live_ppm = *end == ':' ? strtod(end + 1, NULL) : 0.0;
 	}
-	live_us = (uint32_t)(ms * 1000);
 	for (;;) { /* packet k at k ms of the host's clock */
 		int64_t at = (int64_t)((double)pkt * 1000.0 / (1.0 + live_ppm * 1e-6));
 
@@ -371,6 +375,68 @@ static void live_host(int64_t ms)
 static uint32_t live_now(void)
 {
 	return live_us;
+}
+
+/* Test hook --sp1ll-midi=from:to:bpm[:start] (ms of sim time; to 0 = for good): a USB-MIDI host
+ * sends its clock (24 a beat) from `from` until `to`, and a Start just before its first clock at
+ * or after `start` (0: none). Each message is stamped at its arrival, the next 1 ms USB frame +
+ * 0-150 us (a fixed xorshift), as the device stamps with its counter; made at each block's
+ * claim: deterministic.
+ */
+static char *midi_opt;
+static double midi_from = -1.0, midi_to, midi_per, midi_start;
+
+static void midi_args(void)
+{
+	static struct args_struct_t opts[] = {
+		{.option = "sp1ll-midi", .name = "from:to:bpm[:start]", .type = 's', .dest = &midi_opt,
+		 .descript = "test hook: a USB-MIDI host's clock from..to ms (to 0 = for good)"},
+		ARG_TABLE_ENDMARKER};
+
+	native_add_command_line_opts(opts);
+}
+NATIVE_TASK(midi_args, PRE_BOOT_1, 32);
+
+static void midi_host(int64_t ms)
+{
+	static uint32_t i, x = 0x9E3779B9u;
+	static double arr = -1.0;
+	static bool started;
+
+	if (!midi_opt) {
+		return;
+	}
+	if (midi_from < 0.0) {
+		char *end;
+
+		midi_from = strtod(midi_opt, &end);
+		midi_to = *end == ':' ? strtod(end + 1, &end) : 0.0;
+		midi_per = 60e6 / (*end == ':' ? strtod(end + 1, &end) : 120.0) / 24.0;
+		midi_start = *end == ':' ? strtod(end + 1, NULL) : 0.0;
+	}
+	for (;;) {
+		double t = midi_from * 1000.0 + midi_per * i;
+
+		if (midi_to > 0.0 && t >= midi_to * 1000.0) {
+			return;
+		}
+		if (arr < 0.0) {
+			x ^= x << 13;
+			x ^= x >> 17;
+			x ^= x << 5;
+			arr = ceil(t / 1000.0) * 1000.0 + (double)(x % 151u);
+		}
+		if (arr > (double)ms * 1000.0) {
+			return;
+		}
+		if (midi_start > 0.0 && !started && t >= midi_start * 1000.0) {
+			(void)eng_midi_put(&eng, 0xFA, 0, (uint32_t)arr);
+			started = true;
+		}
+		(void)eng_midi_put(&eng, 0xF8, 0, (uint32_t)arr);
+		i++;
+		arr = -1.0;
+	}
 }
 #else
 static bool usb_poll(void)
@@ -455,6 +521,17 @@ static void scan(struct k_work *w)
 	if (atomic_get(&eng_up) && o != usb_open) {
 		usb_open = o;
 		post_in((struct eng_ev){.type = ENG_EV_USB, .v = o});
+	}
+	static bool ck_was; /* a USB-MIDI clock: a line when it takes or lets go, then every 2 s */
+	static unsigned ck_n;
+	bool ck = eng.ck.on;
+
+	if (atomic_get(&eng_up) && (ck != ck_was || (ck && ++ck_n % MAX(2000u / tick, 1u) == 0))) {
+		uint32_t b = eng.bpm;
+
+		printk("midi clock %s, %u.%03u BPM\n", ck ? "holds" : "let go", b >> 16,
+		       (unsigned)(((b & 0xFFFFu) * 1000u) >> 16));
+		ck_was = ck;
 	}
 	for (int i = 0; i < 8; i++) { /* the record's LED map: engine LED i -> output led_<i+1> */
 		const struct pwm_dt_spec *led = &leds[tune.v[SP1LL_T_LED_1 + i]];
@@ -1634,7 +1711,9 @@ static int run_audio(void)
 			if (down != stream_down) {
 				set_down(down);
 			}
+			live_us = (uint32_t)(next * 1000); /* this block's claim */
 			live_host(next);
+			midi_host(next);
 			render(out);
 			if (down) {
 				memset(out, 0, sizeof(out));

@@ -124,6 +124,7 @@ FIELDS = (
     ("cy_up", 16, 0, 1333, "cycles/frame: 24 -> 48 kHz upsampler (lo-fi mix)"),
     ("cy_vdec", 16, 0, 1333, "cycles/frame: a lo-fi voice's decode (not halved at 24 kHz)"),
     ("lofi_24k", 1, 0, 1, "1 = a lo-fi mix runs at 24 kHz (0: always 48 kHz)"),
+    ("cy_midi", 12, 0, 1333, "cycles/frame: a USB-MIDI clock while it holds the tempo"),
 )
 N = len(FIELDS)
 I = {f[0]: i for i, f in enumerate(FIELDS)}

@@ -173,6 +173,7 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 		{SP1LL_T_CY_BWASH, ENG_CY_BWASH},
 		{SP1LL_T_CY_UP, ENG_CY_UP},
 		{SP1LL_T_CY_VDEC, ENG_CY_VDEC},
+		{SP1LL_T_CY_MIDI, ENG_CY_MIDI},
 	};
 
 	for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {

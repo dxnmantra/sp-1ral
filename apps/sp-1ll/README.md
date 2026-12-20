@@ -523,7 +523,29 @@ it fits next to 3 other playing stems. If the mix is over the budget all the sam
 sheds in the CPU guard's order (the newest effect or chord, then the brake, then echo out)
 instead of refusing; only no free voice for its buffer is a nack. While a stream is
 open the console prints a `usb ...` line a second beside the `cpu` line (CPU report). Jams do not record the live input (a replay
-releases it); MIDI in is received but not yet used.
+releases it).
+
+**MIDI clock in.** A DAW (or any USB-MIDI host) that sends its clock to `sp-1ll` holds the
+master tempo, over a tap, the project tempo and the lead song's BPM. Each clock is stamped as it
+arrives; a least-squares fit over the last 4 beats of clocks gives the BPM, set at the 3rd,
+6th, 12th and 24th clock, then at most twice a second, with the grid continuous through every
+change (gridded songs follow it as they follow any tempo). While playing, each change also
+trims the BPM by up to 4 % to pull the beat onto the DAW's: on every 24th clock counted from
+the Start (or from the Song Position), and from the first clock heard when the clock came
+while playing. Start: the songs locate to bar 1 (their cue point) and play on the next clock;
+Stop: stop at once; a Song Position while stopped locates the songs there, and Continue plays
+from it on the next clock (with none, from where they stopped). Taps nack while a clock holds.
+No clock for 250 ms: it lets go, and the master glides back to the project tempo (or the
+lead's BPM) over 2 bars. Notes and CCs are ignored. A clock costs `cy_midi` (12 cycles a frame:
+the stock USB driver's wake-ups, 80 messages a second at 200 BPM) while it holds. The console
+prints `midi clock holds, B BPM` when it takes and every 2 s, `midi clock let go` when it goes.
+Host tests: a DAW clock with USB-frame jitter at 60-200 BPM holds the master within 0.07 BPM and
+the beat within 0.25 ms of the clocks' arrival from the first beat (clock running before the
+Start; from the 3rd beat when the clock starts with the Start). A jam logs the clock's tempo and
+transport changes as outcomes and replays them, with or without a clock at the replay. A Start
+or Continue to where the songs are not has to read first: the songs come in up to a read
+later than the bar (an underrun's fade-in). A Song Position sent while stopped (a DAW sends one
+when its playhead moves) locates at once, so the reads are done by the Continue.
 
 **Draw context.** Function tapped (under 250 ms, nothing else touched), then pressed again
 within 300 ms and held. The LEDs sweep up; the faders draw the selected lane's 4 points

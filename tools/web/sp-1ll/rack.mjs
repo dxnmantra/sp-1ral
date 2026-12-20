@@ -84,7 +84,7 @@ async function mountDevice() {
   dev = $("dev");
   const m = await loadManifest();
   const [w, h] = m?.size || [960, 1344];
-  R = { s: 0.6, x0: 110, y0: 170, w, h };
+  R = { s: 0.6, x0: 110, y0: 100, w, h }; // the window (.dev, rack.css): the whole device, x 110..930, y 100..1260 of the render
   HB = m?.home_boxes || null;
   const img = $("devimg");
   Object.assign(img.style, { width: R.w * R.s + "px", height: R.h * R.s + "px", left: -R.x0 * R.s + "px", top: -R.y0 * R.s + "px" });

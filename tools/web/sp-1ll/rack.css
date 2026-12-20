@@ -18,8 +18,10 @@
 .plate dl { margin-top: 4px; }
 
 /* the render, cropped to the face; overlays placed in the render's own pixels (manifest home_boxes) */
-.dev { position: relative; width: 456px; height: 606px; flex: none; overflow: hidden; }
-.dev > img { position: absolute; display: block; pointer-events: none; user-select: none; }
+.dev { position: relative; width: 492px; height: 696px; flex: none; overflow: hidden; }
+/* the render's drop shadow runs past the window: it fades out before the window's right and bottom edges */
+.dev > img { position: absolute; display: block; pointer-events: none; user-select: none;
+  mask-image: linear-gradient(to right, #000 90.6%, rgb(0 0 0 / 0) 96.9%), linear-gradient(to bottom, #000 89.7%, rgb(0 0 0 / 0) 93.75%); mask-composite: intersect; }
 .dev .o { position: absolute; }
 /* the fader: the still's knobs are filled in, a live cap rides in each slot */
 .dev .cap { width: 27px; height: 27px; margin: -13.5px 0 0 -13.5px; border-radius: 50%; background: var(--keycap);
@@ -188,7 +190,7 @@
 
 /* ---- the zone's racks: song (left), device (right), the stems tray under the render ---- */
 .wing { flex: 0 1 300px; min-width: 250px; display: flex; flex-direction: column; gap: 18px; }
-.devcol { flex: none; width: 456px; display: flex; flex-direction: column; gap: 14px; }
+.devcol { flex: none; width: 492px; display: flex; flex-direction: column; gap: 14px; }
 #mac-big { width: 100%; height: auto; display: block; border-radius: 4px; background: #120d0a; box-shadow: var(--recess); }
 #mac-legend { margin-top: 10px; font-size: 11px; }
 .dev .lvl { text-align: center; }

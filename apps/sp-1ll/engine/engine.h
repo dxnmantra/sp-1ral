@@ -398,6 +398,7 @@ struct eng_slot {
 	bool cut, pre, setup;
 	bool rev, half, prev, phalf; /* state, and toggles pending for the drop */
 	uint8_t pgr;          /* granular at the drop: 1 recapture, 2 release */
+	bool stolen;          /* cut, it gave up a chain or macro instance: asked again at the un-cut */
 	uint32_t tdown;
 
 	/* transitions: voice a plays, b comes in; x = crossfade 0 (a) .. 1 (b), equal power */

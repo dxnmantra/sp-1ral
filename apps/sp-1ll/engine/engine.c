@@ -5105,6 +5105,19 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 		}
 		return true;
 	}
+	if (x->tgt >= 0 && x->tgt < ENG_SLOTS && x->tgt != tgt && id >= ENG_FX_FM && id != ENG_FX_BREP &&
+	    e->slot[x->tgt].cut && (x->by == BY_CHAIN || x->by == x->tgt)) {
+		struct eng_slot *o = &e->slot[x->tgt]; /* a cut slot's: it lets go at once (it is silent) */
+
+		for (int i = 0; i < 4; i++) {
+			o->ninst[i] = o->ninst[i] == id ? -1 : o->ninst[i];
+		}
+		o->stolen = true;
+		x->tgt = x->by = -1;
+		x->on = x->guard = false;
+		x->egn = 0;
+		x->kleft = 0;
+	}
 	if (x->tgt >= 0 || (id < ENG_FX_FM && tgt != id)) {
 		return false;
 	}
@@ -5614,6 +5627,32 @@ static void chain_apply(struct eng *e, int n)
 	s->blend = s->blendv = s->rblend;
 	mac_load(e, n);
 	s->mout = false; /* a macro out of its bottom zone engages the new nodes next block */
+}
+
+/* Un-cut after a cut gave an instance away: its chain's on-at-start nodes and its macro's (out
+ * of the bottom zone) ask again; one taken meanwhile is refused (the flash), it stays bypassed.
+ */
+static void mac_engage(struct eng *e, int n);
+
+static void uncut(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+	struct eng_chain c;
+
+	s->stolen = false;
+	(void)eng_chain_parse(s->ch, &c);
+	for (int k = 0; k < 4; k++) {
+		int id = node_inst(e, n, k);
+
+		if (c.on >> k & 1u && id >= 0 && !(e->fx[id].tgt == n && e->fx[id].on) &&
+		    !latch(e, id, n, BY_CHAIN, k)) {
+			refuse(e, n, k);
+		}
+	}
+	if (s->mout) {
+		s->mno = 0;
+		mac_engage(e, n);
+	}
 }
 
 /* A chain for slot n: at once onto a plain slot (its nodes engage with their own 20 ms fades),
@@ -6629,6 +6668,9 @@ static void fx_control(struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		mac_step(e, n);
 		chain_step(e, n);
+		if (e->slot[n].stolen && !e->slot[n].cut) {
+			uncut(e, n);
+		}
 	}
 	lanes_apply(e);
 	if (sp->tgt == ENG_TGT_SEND && sp->on) { /* the send bus spring idles once silent */

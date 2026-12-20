@@ -3063,6 +3063,57 @@ static void test_grain_texture(void)
 	printf("  granular texture: chain byte 45 at the latch, no extra cost\n");
 }
 
+/* A cut slot gives up its chain's (or macro's) single-instance effects to another slot that
+ * asks (it is silent: at once); at the un-cut it asks again: refused while the other holds it,
+ * taken back once that one has let go. Not cut: a busy instance never moves.
+ */
+static void test_cut_release(void)
+{
+	uint8_t a[48];
+	struct eng_inst *x = &E.fx[ENG_FX_GRAIN];
+
+	songs_plain();
+	rec_make(a, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
+	song_chain(0, 0, a); /* drums: granular on at start */
+	setup(1, 65536);
+	play_from_start();
+	run(20);
+	CHECK(x->tgt == 0 && x->on && x->by == -2);
+	uint32_t nk = E.nacks, rf = E.refusals;
+
+	CHECK(!eng_fx_latch(&E, ENG_FX_GRAIN, 3) && x->tgt == 0 && E.nacks == nk + 1);
+	tap(ENG_T1); /* drums cut */
+	run(5);
+	CHECK(E.slot[0].cut && x->tgt == 0); /* nobody asks: it keeps it */
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 3) && x->tgt == 3 && E.slot[0].stolen &&
+	      E.slot[0].ninst[0] == -1);
+	tap(ENG_T1); /* un-cut: asks again, refused */
+	run(5);
+	CHECK(!E.slot[0].cut && !E.slot[0].stolen && x->tgt == 3 && E.refusals == rf + 1);
+	tap(ENG_T1);
+	run(5);
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
+	run(20); /* faded out on slot 3: free */
+	CHECK(x->tgt < 0);
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 3) && x->tgt == 3 && !E.slot[0].stolen); /* free: no steal */
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
+	run(20);
+	tap(ENG_T1); /* un-cut, nothing was given away: nothing asked */
+	run(5);
+	CHECK(!E.slot[0].cut && x->tgt < 0);
+	tap(ENG_T1);
+	run(5);
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 2) && x->tgt == 2); /* a free instance, slot 0 cut */
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
+	run(20);
+	E.slot[0].stolen = true; /* as if given away: the un-cut takes it back, on its node */
+	tap(ENG_T1);
+	run(5);
+	CHECK(x->tgt == 0 && x->by == -2 && E.slot[0].ninst[0] == ENG_FX_GRAIN && E.underruns == 0);
+	songs_plain();
+	printf("  cut release: a cut slot's granular to another slot at once; the un-cut asks again\n");
+}
+
 /* A song with custom chains (split + LR4, color pool of 2, a spring with chance) under a
  * scripted session: the same samples every run and at -O3. The hash is pinned: it changes
  * only when the DSP, the chain engine or the cost table changes on purpose (then update it
@@ -6630,6 +6681,7 @@ int main(int argc, char **argv)
 	test_grain_chance();
 	test_determinism_grain();
 	test_grain_texture();
+	test_cut_release();
 	test_chord_strum();
 	test_chord_sustain();
 	test_chord_arp();

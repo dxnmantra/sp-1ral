@@ -172,7 +172,9 @@ a scoop that cuts a band, or the mids band alone), tape color (wow and flutter, 
 bitcrush, tone; two instances), a spring reverb (on the send bus unless a chain holds it),
 auto-wah, a sidechain duck, the beat repeat, whammy and granular. Each has one instance (the
 filter one per slot, color and whammy two); what runs at once is limited by the CPU cap. An effect that does not fit,
-or is busy on another slot, is refused with the double flash and stays off. If
+or is busy on another slot, is refused with the double flash and stays off; busy on a cut
+slot (by its chain or macro) it moves at once to the slot that asks, and the cut slot asks
+for it again when it comes back (refused while the other still holds it). If
 a block ever runs over 90 % of the CPU the newest effect fades out. The tape stop (Function +
 rwd) takes its time and curve from the same knobs (a beat, curve 1.8, by default).
 

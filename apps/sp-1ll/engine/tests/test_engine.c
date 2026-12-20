@@ -6114,6 +6114,23 @@ static void test_guard_voices(void)
 	printf("  guard on the voices: a crossfade's incoming stem, then a cut, only when sustained\n");
 }
 
+/* Late audio (an I2S write error) sheds only as the 3rd within 1 s, then counts again. */
+static void test_late_step(void)
+{
+	struct eng_late l = {0};
+
+	CHECK(!eng_late_step(&l, 100) && !eng_late_step(&l, 400));
+	CHECK(eng_late_step(&l, 1100)); /* 3 in 1 s */
+	CHECK(!eng_late_step(&l, 1200) && !eng_late_step(&l, 1300));
+	CHECK(!eng_late_step(&l, 2400)); /* 1200 -> 2400: 1.2 s */
+	CHECK(!eng_late_step(&l, 2500)); /* 1300, 2400, 2500: 1.2 s */
+	CHECK(eng_late_step(&l, 2600)); /* 2400, 2500, 2600 */
+	CHECK(!eng_late_step(&l, 10000) && !eng_late_step(&l, 20000) && !eng_late_step(&l, 30000));
+	CHECK(!eng_late_step(&l, 0xFFFFFF00u) && !eng_late_step(&l, 0xFFFFFFF0u));
+	CHECK(eng_late_step(&l, 0x100u)); /* across the ms counter's wrap */
+	printf("  late audio sheds on the 3rd late stream within 1 s, not the 1st\n");
+}
+
 /* ---- phase 7: the set record, the set list, scenes ---- */
 
 static struct eng_item sit[24];
@@ -7294,6 +7311,7 @@ int main(int argc, char **argv)
 	test_pickup();
 	test_cue_wrap();
 	test_guard_voices();
+	test_late_step();
 	test_swap();
 	test_roll();
 	test_eight();

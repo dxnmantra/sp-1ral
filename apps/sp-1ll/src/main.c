@@ -1888,12 +1888,16 @@ static int run_audio(void)
 		sp1ll_diag.write_errors++;
 		if (rc != -EAGAIN) {
 			/* the driver stopped (-EIO: its queue ran dry, a render came late). Not a
-			 * clock fault: restart at the next 2 ms, no backoff, and shed load like the
-			 * CPU guard (the newest effect fades), so one late block does not become a
-			 * run of restarts
+			 * clock fault: restart at the next 2 ms, no backoff; the ENG_LATE_N-th such
+			 * stop within ENG_LATE_MS sheds load like the CPU guard (one late block, an
+			 * eMMC hiccup, takes nothing away)
 			 */
+			static struct eng_late late;
+
 			stream_stop(rc, WHY_WRITE);
-			post_in((struct eng_ev){.type = ENG_EV_CPU});
+			if (eng_late_step(&late, (uint32_t)now)) {
+				post_in((struct eng_ev){.type = ENG_EV_CPU});
+			}
 			since = now;
 			retry = now;
 			wait = 5;

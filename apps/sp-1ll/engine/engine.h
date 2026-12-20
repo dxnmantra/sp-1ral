@@ -1033,6 +1033,16 @@ struct eng_guard {
 	uint32_t win[ENG_GUARD_N], sum, n, quiet;
 };
 bool eng_guard_step(struct eng_guard *g, uint32_t cyc);
+/* The app's audio stream ran dry (an I2S write error: a render came late), at now_ms: true =
+ * post ENG_EV_CPU. Only the ENG_LATE_N-th late stream within ENG_LATE_MS sheds (then the count
+ * starts over); one late block, an eMMC hiccup, sheds nothing.
+ */
+#define ENG_LATE_N  3
+#define ENG_LATE_MS 1000u
+struct eng_late {
+	uint32_t at[ENG_LATE_N], n;
+};
+bool eng_late_step(struct eng_late *l, uint32_t now_ms);
 /* A mix-in Track n tap with the live entry cued (struct eng_live); false = refused (nack).
  * Call between blocks.
  */

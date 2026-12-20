@@ -5175,6 +5175,17 @@ bool eng_guard_step(struct eng_guard *g, uint32_t cyc)
 	return false;
 }
 
+bool eng_late_step(struct eng_late *l, uint32_t now_ms)
+{
+	/* this one is the N-th inside the window when the (N-1)-th last one is */
+	bool shed = l->n >= ENG_LATE_N - 1 &&
+		    now_ms - l->at[(l->n - (ENG_LATE_N - 1)) % ENG_LATE_N] <= ENG_LATE_MS;
+
+	l->at[l->n % ENG_LATE_N] = now_ms;
+	l->n = shed ? 0 : l->n + 1;
+	return shed;
+}
+
 /* The CPU cap holds (after a tentative change). */
 static bool cpu_ok(const struct eng *e)
 {

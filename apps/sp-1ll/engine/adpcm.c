@@ -109,6 +109,34 @@ void adpcm_dec_run(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int up
 	}
 }
 
+void adpcm_dec_run1(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int upto)
+{
+	int p0 = s->p[0];
+	const uint16_t *d0 = d_tab[s->i[0]];
+	const uint8_t *n0 = n_tab[s->i[0]];
+	int k = s->k - 1;
+
+	upto = upto > ADPCM_FRAMES ? ADPCM_FRAMES : upto;
+	if (k + 1 == 1 && upto > 1) {
+		out[1] = out[0]; /* frame 0 (the header's): the left */
+	}
+	for (; k < upto - 1; k++) {
+		unsigned b = blk[8 + k], c0 = b & 7u;
+		int a = d0[c0];
+
+		p0 += b & 8u ? -a : a;
+		p0 = SAT16(p0);
+		d0 = d_tab[n0[c0]];
+		n0 = n_tab[n0[c0]];
+		out[2 * (k + 1)] = out[2 * (k + 1) + 1] = (int16_t)p0;
+	}
+	if (k + 1 > s->k) {
+		s->p[0] = s->p[1] = (int16_t)p0;
+		s->i[0] = s->i[1] = (uint8_t)((n0 - n_tab[0]) / 8);
+		s->k = (uint16_t)(k + 1);
+	}
+}
+
 int adpcm_decode(const uint8_t *blk, int16_t *out)
 {
 	struct adpcm_dec s;

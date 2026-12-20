@@ -308,6 +308,7 @@ struct eng_song {
 	uint32_t lba, frames, bpm, downbeat; /* bpm Q16.16, 0 = no tempo */
 	uint8_t beats_per_bar, tflags, roll;
 	uint8_t sh;                          /* lo-fi: rate 48 / 24 / 12 kHz = 0 / 1 / 2 */
+	uint8_t mono;                        /* stems stored mono: bit n stem n (header byte 197) */
 	uint8_t hiss;                        /* lo-fi: tape bed level on the "other" stem, 0 off */
 	uint8_t key;                         /* tonic 0-11, bit 7 minor */
 	uint8_t chord[16];                   /* chord sound: type, params[15] */
@@ -363,6 +364,7 @@ struct eng_voice {
 	struct adpcm_dec ds; /* dec_id's decode so far (ds.k frames): decoded as it plays */
 	uint8_t dsl;    /* the cache slot dec_id is decoded from */
 	uint8_t sh;     /* lo-fi: a stored frame plays 2^sh song frames (the song's rate) */
+	bool mono;      /* its stem is stored mono: the left channel decoded into both */
 	int8_t tl;      /* song timeline, -1 = free voice */
 	uint8_t stem, slot;
 	int64_t start;  /* master frame a held voice starts on */

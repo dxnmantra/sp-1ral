@@ -87,13 +87,15 @@ export const rc = (c, h) => (c + h) >> h;
 /** A voice's cost at rate shift h (engine.c voice_cost): halved but for its decode share cy_vdec. */
 export const voiceAt = (c, cy, h) => { const d = Math.min(cy.cy_vdec, c); return h ? rc(c - d, h) + d : c; };
 
+/** What mono stems save (engine.c voice_cost): half a decode each, cy_vdec >> lofi; mono = header byte 197. */
+export const monoSave = (mono, n, cy, lofi) => [0, 1, 2, 3].filter((i) => i < n && mono >> i & 1).length * (cy.cy_vdec >> lofi);
 /** A song at its start on the device (engine.c eng_fx_cycles): { model, budget, room, hs } cycles a frame, the
  *  overhead, its stems' voices (resampling when the device plays it off its tempo) and reads (lo-fi:
  *  2^lofi fewer) and the chain nodes on at the start; a lo-fi song runs at 24 kHz (hs 1): each voice and node
  *  halved (a voice but for its decode), + the upsampler. */
-export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0 } = {}) {
+export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0 } = {}) {
   const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, h = rateShift(lofi, cy);
-  let model = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, h) + readCost(n, cy, lofi) + (h ? cy.cy_up : 0);
+  let model = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, h) + readCost(n, cy, lofi) + (h ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
   for (const r of recs) if (r && !isDefault(r)) model += fromRecord(r).nodes.filter((x) => x.on).reduce((a, x) => a + rc(nodeCost(x, cy), h), 0);
   const budget = Math.floor(1333 * cy.budget_pct / 100);
   return { model, budget, room: budget - model, hs: h };
@@ -104,9 +106,9 @@ export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0 } 
  *  { base, model, wanted, budget, room, per (cycles a slot), nodes[slot][k] ({ state: "" empty | "off" |
  *  "on" | "refused", cost, why }), split[slot] (same, state "" = no split) }. model = songCost's when nothing
  *  is refused, no record splits and no slot holds an instance twice. */
-export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, names = [] } = {}) {
+export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0, names = [] } = {}) {
   const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, hs = rateShift(lofi, cy);
-  const base = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, hs) + readCost(n, cy, lofi) + (hs ? cy.cy_up : 0);
+  const base = cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, hs) + readCost(n, cy, lofi) + (hs ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
   const budget = Math.floor(1333 * cy.budget_pct / 100), held = {}, POOL = { color: 2, whammy: 2 };
   let model = base, wanted = base;
   const per = recs.map(() => 0), nodes = recs.map(() => []), split = recs.map(() => ({ state: "", cost: 0, why: "" }));

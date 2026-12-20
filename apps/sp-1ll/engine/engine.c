@@ -696,6 +696,7 @@ static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 			memset(v->dec, 0, sizeof(v->dec));
 			v->ds.k = ENG_FPB;
 		}
+		v->dec[1] = v->mono ? v->dec[0] : v->dec[1]; /* a mono stem: its header's left */
 		v->dec_id = b;
 		v->dsl = (uint8_t)s;
 		PROF_BLK();
@@ -708,7 +709,7 @@ static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 		/* a lo-fi stored frame plays 2^sh frames: as far ahead in time, not 2^sh x (the
 		 * 4 stems cross their blocks together: one block's decode peak)
 		 */
-		adpcm_dec_run(&v->ds, v->blk[v->dsl], v->dec,
+		(v->mono ? adpcm_dec_run1 : adpcm_dec_run)(&v->ds, v->blk[v->dsl], v->dec,
 			      v->dir > 0 ? k + 1 + (DEC_AHEAD >> v->sh) : ENG_FPB);
 		PROF_DEC(v->ds.k - k0);
 	}
@@ -1200,7 +1201,7 @@ static void read_done(struct eng *e, bool ok)
 
 		if (ok && s == v->dsl && v->dec_id >= 0) { /* its source goes: decode the rest first */
 			PROF_DEC(ENG_FPB - v->ds.k);
-			adpcm_dec_run(&v->ds, v->blk[s], v->dec, ENG_FPB);
+			(v->mono ? adpcm_dec_run1 : adpcm_dec_run)(&v->ds, v->blk[s], v->dec, ENG_FPB);
 		}
 		if (ok) {
 			memcpy(v->blk[s], e->rbuf[i], 512);
@@ -1286,6 +1287,7 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 	v->lba = s->stem[k].lba;
 	v->blocks = s->stem[k].blocks;
 	v->sh = s->sh;
+	v->mono = s->mono >> k & 1u;
 	v->trim = s->stem[k].gain;
 	v->dir = e->slot[slot].rev ? -1 : 1;
 	v->ipos = e->tl[j].S;
@@ -4624,7 +4626,10 @@ static int voice_cost(const struct eng *e, int n, int h)
 	/* at 24 kHz the render halves; the decode (a lo-fi stem's stored frames) does not */
 	int d = cy[ENG_CY_VDEC] < c ? cy[ENG_CY_VDEC] : c;
 
-	return h ? rc(c - d, h) + d : c;
+	c = h ? rc(c - d, h) + d : c;
+	/* a mono stem decodes one channel: half its decode (VDEC a 24 kHz stem's; x 2 at 48) */
+	c -= v->mono ? cy[ENG_CY_VDEC] >> v->sh : 0;
+	return c > 0 ? c : 0;
 }
 
 int eng_fx_budget(const struct eng *e)

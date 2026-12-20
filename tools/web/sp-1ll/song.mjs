@@ -161,7 +161,7 @@ export function songHeader(h) {
     b[o + 8] = s.role ?? i; d.setInt8(o + 9, s.trim || 0); putText(b, o + 10, s.name, 6);
   });
   if (h.chord) { b[120] = h.chord.type; b.set([...h.chord.params].slice(0, 15), 121); }
-  putText(b, 152, h.title, 28); putText(b, 180, h.artist, 16); b[196] = h.roll ?? ROLL_DEFAULT;
+  putText(b, 152, h.title, 28); putText(b, 180, h.artist, 16); b[196] = h.roll ?? ROLL_DEFAULT; b[197] = (h.mono || 0) & 15;
   (h.chains || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 48), 200 + 48 * i));
   (h.macros || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 25), 392 + 25 * i));
   const [ns, nl, nb] = h.notes || [0, 0, 0];
@@ -189,7 +189,7 @@ export function parseSongHeader(b, blocks) {
     key: b[29], key_conf: b[30], tflags: b[31], cue: [0, 1, 2, 3].map((i) => d.getUint32(32 + 4 * i, true)), stems,
     beatmap_len: d.getUint32(116, true), slice_len: d.getUint32(140, true),
     chord: { type: b[120], params: b.slice(121, 136) },
-    title: getText(b, 152, 28), artist: getText(b, 180, 16), roll: b[196],
+    title: getText(b, 152, 28), artist: getText(b, 180, 16), roll: b[196], mono: b[197] & 15,
     chains: [0, 1, 2, 3].map((i) => b.slice(200 + 48 * i, 248 + 48 * i)),
     macros: [0, 1, 2, 3].map((i) => b.slice(392 + 25 * i, 417 + 25 * i)),
     notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
@@ -206,7 +206,8 @@ export function parseSongHeader(b, blocks) {
  *      cue, roll, chord, chains (per stem a chain record or null), notes (per stem segment bytes or
  *      null: 1/16 beat with a grid, else 50 ms), notes_cents, orig_bpm,
  *      lofi (0-2: stored at 48 / 24 / 12 kHz, each stored frame held 2^lofi), bits (16 = full; 8-15
- *      baked in), hiss (0-255: the device's tape bed under the "other" stem) }
+ *      baked in), hiss (0-255: the device's tape bed under the "other" stem), mono (bit n: stem n stored
+ *      mono, L = R = the mid; a stem whose channels are equal is mono anyway) }
  */
 /** Lo-fi: every 2^sh frames averaged into one stored frame (the device holds it 2^sh frames), then
  *  rounded to `bits`. sh 0, bits 16: x itself. */
@@ -223,15 +224,29 @@ export function lofi(x, sh, bits) {
   return y;
 }
 
+/** A stem's mid in both channels ((L + R) / 2, rounded): the device decodes one (CONTRACTS §12.2 byte 197). */
+export function toMono(x) {
+  const y = new Int16Array(x.length);
+  for (let k = 0; k < x.length; k += 2) y[k] = y[k + 1] = Math.round((x[k] + x[k + 1]) / 2);
+  return y;
+}
+/** Every frame L = R. */
+export function isMono(x) {
+  for (let k = 0; k < x.length; k += 2) if (x[k] !== x[k + 1]) return false;
+  return true;
+}
+
 export function packSong(pcm, o = {}, progress) {
   if (!(pcm.length >= 1 && pcm.length <= 4)) throw new Error("want 1 to 4 stems");
   const frames = Math.max(...pcm.map((s) => s.length >> 1));
   if (!frames) throw new Error("empty stems");
   const parts = [], stems = [];
-  let at = 1;
+  let at = 1, mono = 0;
   pcm.forEach((s, i) => {
     let x = s;
     if (s.length !== 2 * frames) { x = new Int16Array(2 * frames); x.set(s); }
+    if (o.mono >> i & 1) x = toMono(x);
+    if (isMono(x)) mono |= 1 << i;
     const e = encodeStem(lofi(x, o.lofi || 0, o.bits || 16), progress && ((b, n) => progress(i, b, n)));
     const n = e.length / BLOCK;
     stems.push({ start: at, len: n, role: (o.roles || [0, 1, 2, 3])[i], trim: (o.trims || [])[i] || 0,
@@ -246,7 +261,7 @@ export function packSong(pcm, o = {}, progress) {
     parts.push(nt); at += nt.length / BLOCK;
   }
   const img = new Uint8Array(at * BLOCK);
-  img.set(songHeader({ ...o, frames, stems, notes }), 0);
+  img.set(songHeader({ ...o, frames, stems, notes, mono }), 0);
   let off = BLOCK;
   for (const p of parts) { img.set(p, off); off += p.length; }
   return img;

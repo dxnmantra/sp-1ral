@@ -4839,6 +4839,45 @@ static void test_lofi(void)
  * runs; the brake, echo out and the chord are covered at this rate by their own tests (setup_cap
  * runs the default, 24 kHz). Host time per block against the same mix at 48 kHz.
  */
+/* A mono stem (header byte 197 bit n): its left channel decoded into both sides, sample for
+ * sample; its voice costs half a decode less (VDEC at 48 kHz); bits of other stems untouched.
+ */
+static void test_mono(void)
+{
+	int bad = 0;
+
+	make_song(0, 120, 0);
+	img[197] = 1;
+	le32(img + 508, eng_crc32(img, 508));
+	setup(3, 65536);
+	CHECK(E.tl[0].song.mono == 1);
+	faders(1023, 1023, 1023, 1023);
+	run(100);
+	int c1 = eng_fx_budget(&E);
+
+	faders(1023, 0, 0, 0);
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_PLAY, false);
+	for (int b = 1; b < 800; b++) {
+		step();
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			int f = b * ENG_BLOCK + i, l = expect((float)ref[0][0][2 * f]);
+
+			bad += out[2 * i] != l || out[2 * i + 1] != l;
+		}
+	}
+	CHECK(bad == 0 && E.underruns == 0 && P.bad == 0 && E.voice[E.slot[0].va].mono &&
+	      !E.voice[E.slot[1].va].mono);
+	img[197] = 0;
+	make_song(0, 120, 0);
+	setup(3, 65536);
+	faders(1023, 1023, 1023, 1023);
+	run(100);
+	CHECK(c1 - eng_fx_budget(&E) == E.cfg.cost[ENG_CY_VDEC]);
+	printf("  mono stem: left into both, exact; its voice %d cycles less\n", E.cfg.cost[ENG_CY_VDEC]);
+}
+
 static void test_half(void)
 {
 	const int lat = 2 * ENG_UP_K; /* output frames */
@@ -6011,6 +6050,7 @@ int main(int argc, char **argv)
 	test_triple_taps();
 	test_lofi();
 	test_half();
+	test_mono();
 	test_lofi_echo_brake();
 	test_guard_trigger();
 	test_guard_tape_echo();

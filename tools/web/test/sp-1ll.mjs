@@ -377,6 +377,18 @@ test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, 
   assert.equal(new DataView(img.buffer).getUint32(12, true), 12000);
   assert.deepEqual([h.lofi, h.hiss, h.frames, h.stems[0].len], [2, 200, 1010, 1]);
 });
+test("h: mono stems: byte 197 bit n, L = R = the mid; equal channels are mono anyway; the cost saves half a decode", () => {
+  const st = new Int16Array(2 * 1010).map((_, k) => (k * 37 % 2001) - 1000), eq = G.toMono(st);
+  assert.ok(G.isMono(eq) && !G.isMono(st) && eq[0] === Math.round((st[0] + st[1]) / 2));
+  const img = G.packSong([st, st, eq], { mono: 2 }), h = G.parseSongHeader(img);
+  assert.equal(h.mono, 0b110);
+  const dec = A.decodeStem ? A.decodeStem(img.subarray(512 * h.stems[1].start, 512 * (h.stems[1].start + h.stems[1].len))) : null;
+  if (dec) for (let k = 0; k < 2020; k += 2) assert.equal(dec[k], dec[k + 1]);
+  assert.equal(G.parseSongHeader(G.packSong([st])).mono, 0);
+  const a = C.songCost([null, null, null, null], undefined, { lofi: 1 }), b = C.songCost([null, null, null, null], undefined, { lofi: 1, mono: 0b1011 });
+  assert.equal(b.room - a.room, 3 * (16 >> 1));
+  assert.equal(C.admit([null, null], undefined, { mono: 1 }).room - C.admit([null, null]).room, 16);
+});
 test("h: cost line, summary, single-instance warnings", () => {
   const def = C.apply({ name: "d", chain: C.defaultChain() });
   assert.equal(C.summary(new Uint8Array(48)), "default");

@@ -984,7 +984,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 112 | u32 beat map start (blocks from the song start), u32 beat map count |
 | 120 | chord sound {u8 type, u8 params[15], u32 slice start, u32 slice len, u8 root, i8 cents, u24 loop start, u24 loop end} |
 | 152 | char title[28], char artist[16] |
-| 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals), 3 × 0 |
+| 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals); u8 mono stems (sp-1ll 0.17.0: bit n = stem n stored mono, its blocks carry L = R and the device decodes the left only; bits 4-7 0; older firmware plays the same blocks as stereo); 2 × 0 |
 | 200 | u8 chain[4][48] |
 | 392 | u8 macro[4][25] |
 | 492 | u32 notes start, u16 notes len, u8 notes bits, u8 0 |

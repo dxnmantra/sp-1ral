@@ -32,6 +32,10 @@ struct adpcm_dec {
 };
 int adpcm_dec_start(struct adpcm_dec *s, const uint8_t *blk, int16_t *out);
 void adpcm_dec_run(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int upto);
+/* run for a mono stem (CONTRACTS §12.2 header byte 197: its blocks carry L = R): the left
+ * channel only, written to both; equal to run's output when the channels are equal.
+ */
+void adpcm_dec_run1(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int upto);
 
 /* 505 interleaved stereo frames -> one block. `idx` (2 entries, L then R) is the step
  * index the previous block of this stem ended on (0, 0 for the first block); updated to the

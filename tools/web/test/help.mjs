@@ -5,11 +5,14 @@
 // (b) every effect node type (chains.mjs NODE_TYPES, but empty) has an entry fx-<type>
 // (c) every macro preset (chains.mjs MACRO_PRESETS) has an entry macro-<name, spaces as ->
 // (d) help.html's own #links land on an id
+// (e) every set setting the studio shows (page.mjs showSet) is named in #set-settings; every pad mode it offers and
+//     every key routing (set.mjs) has an entry in #pad-modes / #key-routing
 import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { NODE_TYPES, MACRO_PRESETS } from "../sp-1ll/chains.mjs";
+import { KEY_ROUTINGS } from "../sp-1ll/set.mjs";
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "../sp-1ll");
 const index = fs.readFileSync(path.join(DIR, "index.html"), "utf8");
@@ -33,5 +36,17 @@ for (const p of MACRO_PRESETS) { const id = `macro-${p.name.replace(/ /g, "-")}`
 
 // (d)
 for (const [, id] of help.matchAll(/href="#([^"]+)"/g)) ok(ids.has(id), `help.html links #${id}, which it does not have`);
+
+// (e)
+const section = (id) => help.match(new RegExp(`<section[^>]*id="${id}"[\\s\\S]*?</section>`))?.[0] || "";
+const dts = (id) => [...section(id).matchAll(/<dt>([\s\S]*?)<\/dt>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
+const page = fs.readFileSync(path.join(DIR, "page.mjs"), "utf8"), show = page.slice(page.indexOf("function showSet"), page.indexOf("$(\"set-lanes\")"));
+const labels = [...show.matchAll(/field\("([^"]+)"/g)].map((m) => m[1]);
+ok(labels.length >= 13, `page.mjs showSet: ${labels.length} settings found`);
+for (const l of labels) ok(dts("set-settings").some((d) => d.split(", ").includes(l)), `set setting "${l}" has no entry in help.html#set-settings`);
+const pads = JSON.parse(/field\("function \+ track", sel\(\[\["", "device default"\], \.\.\.(\[[^\]]*\])/.exec(show)?.[1] || "[]");
+ok(pads.length >= 4, `page.mjs: ${pads.length} pad modes found`);
+for (const p of pads) ok(dts("pad-modes").includes(p), `pad mode "${p}" has no entry in help.html#pad-modes`);
+for (const k of KEY_ROUTINGS) ok(section("key-routing").includes(`<code>${k}</code>`), `key routing "${k}" is not named in help.html#key-routing`);
 
 console.log(`help: ${n} checks passed (${links.length} studio links, ${ids.size} anchors)`);

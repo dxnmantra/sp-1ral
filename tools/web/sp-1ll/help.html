@@ -71,7 +71,21 @@
       <h3 class="sub">why</h3>
       <p>the sp-1 has no reset pin. these gestures are built into the launcher's kit and cannot be tuned away,
         so a stuck app is never a stuck device.</p>
-      <p class="note">a setting to move a broken <kbd>vol+</kbd> key to another key is being added.</p>
+      <p>a broken vol key? set <a href="#key-routing">key routing</a>: the restart becomes <kbd>track 2</kbd> + <kbd>track 3</kbd> + the working vol key, held 2 s, and needs no tuning.</p>
+    </section>
+
+    <section class="plate" id="key-routing">
+      <h2>key routing</h2>
+      <p>for an sp-1 with a broken vol key: the working one does both keys' jobs.</p>
+      <h3 class="sub">how to</h3>
+      <p>performance drawer, set settings, key routing: <code>vol+ out</code> or <code>vol- out</code> (default <code>stock</code>), then upload the set.
+        a <strong>tap</strong> of the working key is its own action; a <strong>hold</strong> (from 250 ms) is the broken key's. so master volume: tap steps its way, hold steps the other way.
+        cue, loop length, the chord's quality picks and a track's setup work the same: tap its own, hold the other.</p>
+      <ul><li>restart: <kbd>track 2</kbd> + <kbd>track 3</kbd> + the working vol key, held 2 s.</li>
+        <li>in draw with <code>vol+ out</code>, taps are tap tempo and a hold is the morph.</li>
+        <li>track held + the working key 3 times toggles half speed / full speed for the whole mix.</li></ul>
+      <h3 class="sub">why</h3>
+      <p>taps act when you let go, up to 250 ms later than stock: nothing rhythmic sits on the vol keys. a jam records the routed keys, so it replays the same on any routing.</p>
     </section>
 
     <section class="plate" id="loading">
@@ -112,13 +126,13 @@
           <tr><td><kbd>function</kbd> + fader</td><td colspan="2">the slot's <a href="#macros">flavor macro</a></td></tr>
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> 1 s</td><td></td><td>stop</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap</td><td colspan="2">arm / stop a <a href="#jams">jam</a> recording</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">cue the next / previous song (1.5 s: the track row shows its group of 4, the play row its place in it)</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td><a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td><a href="#echo-out">echo out</a>: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out</td></tr>
-          <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nudge the phase 5 ms back / forward</td></tr>
+          <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nudge the phase 5 ms back / forward, or cue the previous / next set-list item (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7)</td><td>same, snapped to 1/16</td></tr>
-          <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum (fwd up, rwd down); hold: sustain or arpeggiate</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, an fx throw (<a href="#pad-modes">pad modes</a>)</td></tr>
+          <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain or arpeggiate</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">the song's two quality picks (tap latches, hold momentary)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: fader 4 / fader 3</td><td colspan="2">color (triad, 7th, 9th) / bend</td></tr>
           <tr><td><kbd>function</kbd> tap, then press again and hold</td><td colspan="2"><a href="#lanes">draw</a> a lane's shape with the faders</td></tr>
@@ -157,14 +171,13 @@
         <dt><kbd>play</kbd> held</dt><dd>lit count = loop length: 1 up to 1/4 beat, 2 up to a beat, 3 up to a bar, 4 longer.</dd>
         <dt><kbd>track n</kbd> held</dt><dd>play 1 reversed, play 2 half speed, play 3 frozen, play 4 fast blink while a recapture fills.</dd>
         <dt>mix-in</dt><dd>track dim = old song, bright = new, fast blink = filling; play row = roll progress.</dd>
-        <dt>cue</dt><dd>1.5 s: track row = the group, play row = the place in it.</dd>
+        <dt>cue</dt><dd>1.5 s. the set list counts in groups of 4: the track row is the group number in binary (track 1 = group 1, track 2 = 2, tracks 1 + 2 = 3, track 3 = 4, ...), the play row lights the song's place in its group.</dd>
         <dt>stop</dt><dd>the play row fills over 1 s.</dd>
         <dt>all 8 flash twice</dt><dd>a nack: refused (no room, busy, nothing to take). nothing changed.</dd>
         <dt>play row flash</dt><dd>the card was late for a moment.</dd>
         <dt>jams</dt><dd>play row blinks: armed. all 8 on 300 ms: recording starts. all 8 blink 3 times: saved.</dd>
         <dt>at boot, all 8 flash twice</dt><dd>the tuning record was refused or clamped: see <a href="#tuning">device tuning</a>.</dd>
       </dl>
-      <!-- TODO: the README says the cue shows "its group of 4" on the track row; engine.c leds() draws the group number in binary (track 1 = 1, track 2 = 2, ...). confirm what to tell players. -->
     </section>
 
     <section class="plate" id="stems">
@@ -240,6 +253,33 @@
       <h3 class="sub">why</h3>
       <p>a whole change of mood in one move. a scene never moves a volume: your faders stay yours.
         a scene that would not fit is refused whole (nack), never half done.</p>
+    </section>
+
+    <section class="plate" id="pad-modes">
+      <h2>pad modes</h2>
+      <p>what <kbd>function</kbd> + <kbd>track n</kbd> plays: one mode for the whole set, picked in set settings (<code>function + track</code>).</p>
+      <dl class="kv">
+        <dt>chords</dt><dd>the default: strike chord n of the song's key (see <a href="#chords">chords</a>).</dd>
+        <dt>hot cues</dt><dd>the song jumps to cue n on the next beat; pairs 1+2, 3+4, 2+3 are cues 5, 6, 7. a latched loop moves with it.
+          place up to 7 cues in the upload panel (<code>hot cues</code>, as bar or bar.beat; the song needs a beat grid). an empty cue: the nack. there is no key to set a cue on the device.</dd>
+        <dt>loop rolls</dt><dd>held: track 1 / 2 / 3 / 4 roll 1/4, 1/8, 1/16, 1/32 of a beat from the next grid point. another pad while one is held changes the length; let go and the song carries on where it would have been. a latched loop: the pads nack (stop it first).</dd>
+        <dt>fx throws</dt><dd>held: that slot's send to the spring at full; let go and the tail rings out. no room for the spring: the nack.</dd>
+      </dl>
+      <h3 class="sub">why</h3>
+      <p>one gesture, four jobs: pick the one your set needs. a jam keeps the mode it was recorded with.</p>
+    </section>
+
+    <section class="plate" id="rocker-settings">
+      <h2>rocker settings</h2>
+      <p>set settings, two choices for a rocker tap. the rocker hold stays <a href="#mix-in">mix-in</a>.</p>
+      <dl class="kv">
+        <dt>rocker tap</dt><dd>phase nudge (the default: 5 ms back / forward), or cue: <kbd>fwd</kbd> = the next set-list item, <kbd>rwd</kbd> = the previous.</dd>
+        <dt>rocker after a chord</dt><dd>with <kbd>function</kbd> held after a strike: strum (the default), voicing walk (<kbd>fwd</kbd>: the lowest tone an octave up, <kbd>rwd</kbd>: the highest an octave down) or octave (up / down).
+          a walk retunes the sounding chord at once, and later strikes start from it.</dd>
+        <dt>rocker hold</dt><dd>after a strike: sustain the chord, or arpeggiate it.</dd>
+      </dl>
+      <h3 class="sub">why</h3>
+      <p>a player who never nudges can cue with one thumb; a walk plays a chord's voicings without a strum. a jam keeps the settings it was recorded with.</p>
     </section>
   </div>
 
@@ -328,14 +368,14 @@
       <p>a sidechain duck: a stem dips in level every time another slot hits (the kick, say), or pumps with the beat.</p>
       <h3 class="sub">why</h3>
       <p>the breathing, pumping sound of dance music, and room for the kick.</p>
-      <!-- TODO: duck is not a chain node type in the studio (chains.mjs NODE_TYPES) and no default macro engages it; how does a player turn it on today? -->
+      <p class="note">the duck is in the engine, but nothing reaches it yet: it is not a chain effect, no macro preset moves it, and no key turns it on.</p>
     </section>
 
     <section class="plate" id="brake">
       <h2>brake</h2>
       <p>stops the whole mix over 2 beats, like pulling the plug on a turntable or a tape.</p>
       <h3 class="sub">how to</h3>
-      <p><kbd>function</kbd> + <kbd>rwd</kbd> held while playing. let go and it comes back over half a beat, landing on the beat as if the song had run on. three sounds, picked in <a href="#tuning">device tuning</a> (brake style):</p>
+      <p><kbd>function</kbd> + <kbd>rwd</kbd> held while playing. let go and it comes back over half a beat, landing on the beat as if the song had run on. three sounds, picked in <a href="#tuning">device tuning</a> (brake style: 0 tape, 1 crush, 2 wash), so one style for every song:</p>
       <dl class="kv">
         <dt>tape</dt><dd>the default: slows down, the pitch falling with the speed, to silence.</dd>
         <dt>crush</dt><dd>keeps time; its bits and sample rate fall away, then it fades out.</dd>
@@ -343,7 +383,6 @@
       </dl>
       <h3 class="sub">why</h3>
       <p>an ending or a break with drama. each style needs some cpu: no room means a nack, and the mix plays on.</p>
-      <!-- TODO: the brake switch on the studio's device picture is marked "coming in a later firmware"; today the style is set through the tuning record. confirm the wording once the switch is live. -->
     </section>
 
     <section class="plate" id="echo-out">
@@ -379,9 +418,7 @@
       <ul><li>hold <kbd>function</kbd> and push a fader. the bottom 2 % is the dry stem, exactly; leaving it turns the macro on.</li>
         <li>pressing <kbd>function</kbd> never moves a macro: each one waits until its fader moves a little from where it was.</li>
         <li>macros latch: let go of <kbd>function</kbd> and the macro holds its value. to let it go, hold <kbd>function</kbd> and bring that fader back to the bottom.</li>
-        <li>each stem plays its role's default. the studio's macro panel shows it; five presets (below) resolve to the stem's chain.</li></ul>
-      <p class="note">picking a preset in the macro panel is coming in a later firmware.</p>
-      <!-- TODO: index.html's macro note says "other presets: coming in a later firmware" while the README lists the five presets as a studio feature; confirm when a player can pick them. -->
+        <li>each stem plays its role's default. click a stem's macro in the rack to show it in the macro panel, then pick another: one of the five presets (below), which resolve to the stem's chain, or custom: up to 6 targets, each a node's knob, a stem param (blend, send, dj filter, pan) or the beat repeat, with its curve, its stretch of the fader and the values it moves between.</li></ul>
 
       <table class="map">
         <thead><tr><th>role</th><th>the default macro, bottom to top</th></tr></thead>
@@ -514,15 +551,16 @@
   <div class="pages">
     <section class="plate" id="lofi">
       <h2>lo-fi</h2>
-      <p>store a song at a lower rate or fewer bits. set in the upload panel, for the whole song.</p>
+      <p>store a stem at a lower rate or fewer bits. the rate is per stem: the off / 24k / 12k selector on each stem's column in the rack, or the lo-fi menu in the upload panel for every stem at once ("mix" when they differ). bits are for the whole song.</p>
       <dl class="kv">
         <dt>24k</dt><dd>saves: half the card reads and decoding, and the song mixes at 24 kHz, which leaves clearly more room for effects. costs: the very top end (air, cymbal sheen).</dd>
         <dt>12k</dt><dd>saves: a quarter of the reads and decoding. costs: muffled, like an old sampler.</dd>
         <dt>bits 12 / 8</dt><dd>a sound, not a saving: grit and noise.</dd>
         <dt>tape bed</dt><dd>brown noise under the other stem, following its fader and cuts. a sound, not a saving.</dd>
       </dl>
-      <p class="note">per-stem lo-fi (the 24 khz key on each stem in the rack) is coming in a later firmware.</p>
-      <!-- TODO: the brief says lo-fi is "now per stem"; in this code the rack's per-stem 24 khz key is a placeholder and lo-fi is per song (upload panel). update when it lands. -->
+      <h3 class="sub">why per stem</h3>
+      <p>a crunchy 12k drum stem next to clean vocals. the mix runs at 24 kHz only when every stem is lo-fi; with any stem at full rate it runs at 48 kHz, and each lo-fi stem still saves its own reads and decoding.
+        the meter counts each stem at its own rate. a song with stems at two rates needs sp-1ll 0.19.0 or later.</p>
     </section>
 
     <section class="plate" id="mono">
@@ -530,7 +568,17 @@
       <p>a stem whose left and right are the same is stored mono, and the device decodes one side only.</p>
       <h3 class="sub">why</h3>
       <p>saves a little cpu per stem, at no cost in sound when the stem was mono already. forcing a stereo stem to mono loses its width.</p>
-      <p class="note">the per-stem mono key in the rack is coming in a later firmware.</p>
+      <h3 class="sub">how to</h3>
+      <p>the mono key on each stem's column in the rack. a stem whose channels are equal shows it held: it is stored mono anyway.</p>
+    </section>
+
+    <section class="plate" id="pan">
+      <h2>pan</h2>
+      <p>each stem has a pan, stored with the song: the pan knob on its column in the rack (c = center, l / r and a step, 31 a side).</p>
+      <h3 class="sub">how to move it live</h3>
+      <p>there is no pan key: give the stem's <a href="#macros">flavor macro</a> a <code>pan</code> target (custom, the stem's params) and play it with <kbd>function</kbd> + its fader, or bind a <a href="#lanes">lane</a> to <code>pan</code>.</p>
+      <h3 class="sub">why</h3>
+      <p>a mono stem pans as a point (constant power: a hard pan is +3 dB on its side, off on the other); a stereo stem pans as a balance, the far side coming down to off. a stem off center costs a few cycles, counted on the meter.</p>
     </section>
 
     <section class="plate" id="bake">
@@ -539,8 +587,8 @@
         can be rendered into the stem before upload by the device's own effect code.</p>
       <h3 class="sub">why</h3>
       <p>saves: the device spends nothing on them. costs: they can no longer be changed or turned off on the device, and a macro cannot touch them. granular never bakes.</p>
-      <p class="note">the bake key on each effect in the rack is coming in a later firmware.</p>
-      <!-- TODO: the README lists bake as a studio feature; in this code bake.mjs exists but page.mjs does not call it and the rack's bake key is a placeholder. -->
+      <h3 class="sub">how to</h3>
+      <p>the bake key on an effect in the rack: it and every effect before it in the chain bake at upload. a key that cannot bake says why when you point at it.</p>
     </section>
 
     <section class="plate" id="cpu">
@@ -571,9 +619,19 @@
       <p>loops, cuts, cues and chords all land on this grid. a wrong downbeat makes every change land off the bar.</p>
     </section>
 
+    <section class="plate" id="preview">
+      <h2>preview</h2>
+      <p>hear the song as sp-1ll will play it, before the upload: the device's own engine, the upload's own image (stretch, bake, lo-fi, mono).</p>
+      <h3 class="sub">how to</h3>
+      <p>the song plate: play, stop, loop (four bars, or a marked stretch). drag the position strip to move; shift + drag marks the loop.
+        while it plays, the device picture is live: faders, track cuts, <kbd>function</kbd> for the macros, the leds and the cpu meter are the engine's, and a refusal flashes.</p>
+      <h3 class="sub">why</h3>
+      <p>a chain or macro edit goes in without stopping; an edit that changes the audio repacks and starts again where it was. what you hear is what uploads.</p>
+    </section>
+
     <section class="plate" id="upload">
       <h2>upload</h2>
-      <p>title, artist, <a href="#lofi">lo-fi</a>, bits and tape bed, then upload to sp-1ll. the chains in the rack go with the song.</p>
+      <p>title, artist, <a href="#lofi">lo-fi</a>, bits, tape bed and <a href="#pad-modes">hot cues</a>, then upload to sp-1ll. the chains, macros and pans in the rack go with the song.</p>
       <h3 class="sub">why</h3>
       <p>the first upload overwrites the stock album area for good: the studio asks you to confirm.</p>
     </section>
@@ -607,6 +665,9 @@
         <dt>capture</dt><dd>granular listens in stereo or mono.</dd>
         <dt>master record</dt><dd>jams also keep the sound.</dd>
         <dt>scene take</dt><dd>roll, all on the bar, or cut.</dd>
+        <dt>key routing</dt><dd>a broken vol key: see <a href="#key-routing">key routing</a>.</dd>
+        <dt>function + track</dt><dd>chords, hot cues, loop rolls or fx throws: see <a href="#pad-modes">pad modes</a>.</dd>
+        <dt>rocker tap, rocker after a chord</dt><dd>see <a href="#rocker-settings">rocker settings</a>.</dd>
       </dl>
     </section>
   </div>
@@ -635,6 +696,7 @@
         <dt>effect refused</dt><dd>see <a href="#cpu">the cpu meter</a>: no room, busy on another slot, or faded by the guard.</dd>
         <dt>glitch at song end</dt><dd>at its end the song plays to its last moment, then silence (a granular tail rings out for a few seconds), then it stops and rewinds to the start.
           on a lo-fi song, an echo's tail can glitch once where the mix changes rate (a live take switches it).</dd>
+        <dt>it restarted by itself</dt><dd>on a computer, open the usb console: the first line, <code>boot reason=…</code>, says what reset it (watchdog, lockup, soft reset, reset pin, wake from off, usb wake, power on / brownout). it repeats once a minute.</dd>
         <dt>everything flashes twice</dt><dd>a nack: the device refused what you asked. nothing changed.</dd>
         <dt>device stuck</dt><dd>stop (<kbd>function</kbd> + <kbd>play</kbd> 1 s), then <kbd>track 1</kbd> + <kbd>track 4</kbd> held 1.2 s and released. still stuck: hold <kbd>function</kbd> about 35 s for the watchdog.
           from the computer: <code>sprl_install.py to-installer</code>. see <a href="#way-out">the way out</a>.</dd>

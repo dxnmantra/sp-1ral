@@ -1307,6 +1307,27 @@ function queueCancel() {
 hardware();
 tuneFields();
 fillKeys();
+// the view: simple hides the advanced containers (rack.css [data-view=simple]) and unsets nothing; kept in this browser.
+// a warning hidden with its container lights the key by the switch, which opens advanced
+function setView(v) {
+  document.body.dataset.view = v;
+  try { localStorage.setItem("sp1ll-view", v); } catch { /* no storage: not kept */ }
+  for (const b of $("view").children) b.setAttribute("aria-pressed", b.dataset.v === v);
+  viewWarn();
+}
+function viewWarn() {
+  const cpu = $("cpu-warn"), m = $("view-warn");
+  const e = document.body.dataset.view !== "simple" ? null : cpu && !cpu.hidden ? cpu
+    : [...document.querySelectorAll(".adv .status.error")].find((x) => x.textContent.trim() && !x.closest("[hidden]"));
+  const what = !e ? "" : e === cpu ? "cpu budget" : e.id === "chain-warn" ? "chain warning" : `${e.closest("[aria-label]")?.ariaLabel || "advanced"} warning`;
+  m.title = e ? e.textContent.trim() : "";
+  if (m.hidden === !what && m.lastChild.textContent === what) return; // the observer below sees these writes too
+  m.hidden = !what; m.lastChild.textContent = what;
+}
+for (const b of $("view").children) b.onclick = () => setView(b.dataset.v);
+$("view-warn").onclick = () => { setView("advanced"); $("view").lastChild.focus(); };
+setView((() => { try { return localStorage.getItem("sp1ll-view"); } catch { return null; } })() === "advanced" ? "advanced" : "simple");
+new MutationObserver(viewWarn).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["class", "hidden"] });
 $("tune-read").onclick = tuneRead;
 $("tune-write").onclick = tuneWrite;
 $("tune-reset").onclick = () => {

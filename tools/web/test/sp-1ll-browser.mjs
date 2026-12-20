@@ -16,6 +16,9 @@
 // (lit selectors / readout + lit menu / key / knob; no -/+ stepper anywhere), and every control the page had is still
 // reachable. The lit menus: the song key by keyboard, a module's type menu (costs and refusals as admit() has them,
 // take out, position), the split notch, the preset menu, the macro target editor (its record in the upload).
+// The view: simple by default and the advanced containers not displayed, advanced shows them and survives a reload (the
+// checks then run in advanced); a pan set in advanced is in the song uploaded from simple; a warning in a hidden
+// container lights the key by the switch, which opens advanced.
 // The preview: play runs the engine in the AudioWorklet (blocks and position move, the live cycle model and the output
 // level show), the faders and keys go live, a knob's chain reaches the engine as a new header, stop stops it.
 //   node tools/web/test/sp-1ll-browser.mjs
@@ -171,6 +174,26 @@ try {
     assert.equal(await js(`document.querySelector("#chord-type + .hw-sel [aria-pressed=true]").textContent`), "pad");
     assert.match(await js(`document.getElementById("chord-cost").textContent`), new RegExp(`^${TUNE.defaults()[TUNE.I.cy_pad]} cycles`));
     assert.ok(await js(`document.querySelectorAll("#chord-fields .row").length`) > 0);
+  });
+
+  const shown = (sel) => js(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.checkVisibility() && !e.closest("[hidden]")).length`);
+  await check("the view: simple by default, the advanced containers not displayed; advanced shows them; the choice survives a reload", async () => {
+    const ADV = "#mac-edit, .rack-warn, [aria-label='set settings'], [aria-label='lanes'], [aria-label='scenes'], [aria-label='device tuning'], #cpu-stems, .head .sw";
+    const state = () => js(`[document.body.dataset.view, ...[...document.getElementById("view").children].map((b) => b.getAttribute("aria-pressed")), document.getElementById("view-warn").hidden]`);
+    await until(`!!document.getElementById("cpu-stems")`, "the rack drawn");
+    assert.deepEqual(await state(), ["simple", "true", "false", true]);
+    assert.ok(await js(`document.querySelectorAll(".adv").length`) >= 11);
+    assert.equal(await shown(".adv, #set-settings, #tune-fields, " + ADV), 0);
+    assert.deepEqual(await js(`["connect", "dev", "drop", "bpm", "upload", "play", "item-add"].filter((id) => !document.getElementById(id).checkVisibility())`), [], "simple keeps these");
+    assert.ok(await shown(".qk") >= 10, "and the help keys");
+    // the switch by keyboard: focus on advanced, enter
+    await js(`document.querySelector("#view [data-v=advanced]").focus()`);
+    for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined });
+    assert.deepEqual(await state(), ["advanced", "false", "true", true]);
+    assert.equal(await shown("#set-settings, #tune-fields, #mac-edit, #cpu-stems, [aria-label='lanes'], [aria-label='scenes']"), 6);
+    await cdp("Page.reload");
+    await until(`document.readyState === "complete" && document.getElementById("key").options.length === 25 && !!document.getElementById("cpu-stems")`, "page ready again");
+    assert.deepEqual(await state(), ["advanced", "false", "true", true]); // and the checks below run in advanced
   });
 
   const drag = async (i, from, to) => { // fader i from / to a fraction of its slot (0 bottom, 1 top), the readout while held
@@ -615,6 +638,37 @@ try {
     assert.equal(await js(`document.querySelector("#hiss + .knob").getAttribute("aria-valuenow")`), "10");
   });
 
+  await check("simple unsets nothing: a pan set in advanced is in the song uploaded from simple; a hidden warning lights the key by the switch, which opens advanced", async () => {
+    const pan = (key) => js(`document.querySelector("[aria-label='drums pan']").dispatchEvent(new KeyboardEvent("keydown", { key: "${key}" }))`);
+    await pan("ArrowRight");
+    await js(`document.querySelector("#view [data-v=simple]").click()`);
+    assert.equal(await shown("[aria-label='drums pan'], .col4 .path, .presetbar"), 0);
+    assert.equal(await shown(".col4 .macbtn"), 2, "a stem's macro stays, for its preset pick");
+    assert.equal(await shown("[aria-label='drums macro preset']"), 1);
+    await until(`!document.getElementById("upload").disabled`, "upload ready");
+    const n0 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded from simple", 60000);
+    const h = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`)));
+    assert.deepEqual(h.pan.map((p) => Math.round(p * 31)), [1, 0, 0, 0]);
+    await pan("ArrowLeft");
+    // a tuning edit that can't be written, its drawer hidden
+    const led2 = `document.querySelector('#tune-fields [data-i="${TUNE.I.led_2}"]')`, mark = `document.getElementById("view-warn")`;
+    const cpu = await js(`!document.getElementById("cpu-warn").hidden`);
+    await js(`${led2}.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`);
+    await until(`!${mark}.hidden`, "the marker lit");
+    assert.equal(await js(`${mark}.textContent`), cpu ? "cpu budget" : "device tuning warning");
+    assert.ok(await js(`${mark}.checkVisibility() && ${mark}.matches(".k.refused")`));
+    if (!cpu) assert.match(await js(`${mark}.title`), /^can't write: led_1\.\.led_8/);
+    await js(`${mark}.click()`);
+    assert.equal(await js(`document.body.dataset.view`), "advanced");
+    assert.equal(await js(`${mark}.hidden`), true);
+    assert.equal(await js(`document.activeElement.dataset.v`), "advanced");
+    assert.equal(await shown("#tune-status"), 1);
+    await js(`${led2}.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))`);
+    assert.equal(await js(`document.getElementById("tune-status").classList.contains("error")`), false);
+  });
+
   await check("no horizontal overflow at 1440, 1280, 1100", async () => {
     for (const W of [1440, 1280, 1100]) {
       await cdp("Emulation.setDeviceMetricsOverride", { width: W, height: 1000, deviceScaleFactor: 1, mobile: false });
@@ -644,5 +698,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`note: ${e.message}`); }
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (16 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (18 checks)");
 process.exit(fail ? 1 : 0);

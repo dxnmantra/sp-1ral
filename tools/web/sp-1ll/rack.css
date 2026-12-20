@@ -2,6 +2,9 @@
 /* sp-1ll's device zone and rack (rack.mjs): everything derives from theme.css variables (light, shade, led, accent, materials) */
 .top { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 12px 24px 0; }
 .top .engr b { color: #ece4d9; font-weight: 500; }
+/* the view switch on .top: simple hides the advanced containers (whatever is in them), and of the rack all but each
+   stem's name and macro; the values stay as set */
+[data-view=simple] :is(.adv, #cpu-stems, #cpu-warn, .col4 > :not(.head), .head > :not(.name, .macro, p)) { display: none; }
 .soon { font: 500 9.5px/1.3 Inter, sans-serif; letter-spacing: .06em; color: #8d8276; text-shadow: var(--engrave); }
 
 /* ---- device zone: song plate | render | macro plate ---- */

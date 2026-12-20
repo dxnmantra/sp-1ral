@@ -338,6 +338,14 @@ cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 r
 
 Events, one line each:
 
+- `sag key=<t1..t4|play|rwd|fwd|vol-|vol+> before=<f1>,<f2>,<f3>,<f4> during=<f1>,<f2>,<f3>,<f4>`:
+  one key of the two ladders held alone for 300 ms (Function may be down: it is not on the
+  ladders): the four faders' raw ADC readings from the last scan before the press and under the
+  key at the 300 ms mark, for measuring how far each key pulls the fader rail down (the rocker's
+  correction, `sag_*` in the tuning record, was fitted from such numbers). At most one line a
+  second, once per press; it changes nothing about how faders are read. A fader moved under the
+  key, or a press landing inside the scan's own fader read, shows as an outlier.
+
 - `audio down <start|stall|write> rc=<errno>`: the stream stopped (it failed to start, no
   frame clock for 500 ms, or the driver refused a block: an underrun); the engine runs on.
 - `audio up after <ms> ms, <n> tries`: it is back.

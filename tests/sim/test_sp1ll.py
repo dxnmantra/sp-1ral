@@ -313,6 +313,32 @@ class Sp1llTest(unittest.TestCase):
         self.assertGreater(rms(a, 2200 * 48, 2550 * 48), 300)  # still at 1.0
         self.assertEqual(rms(a, 2750 * 48, 3450 * 48), 0.0)  # taken within 150 ms, nothing moved
 
+    def test_sag_log(self):
+        """One ladder key held alone 300 ms prints a `sag` line: the key, the four raw fader
+        readings from before the press and four from under it (the sim's rail does not sag:
+        the same). Not for a tap, a key of each ladder together, or a second press within a
+        second."""
+        script = [{"at": 0, "fader": 1, "v": 1.0}, {"at": 0, "fader": 2, "v": 0.5}] + [
+            {"at": 0, "fader": n, "v": 0.0} for n in (3, 4)]
+        script += [key(1000, "track_2", True), key(1500, "track_2", False),   # a line
+                   key(1600, "track_3", True), key(2000, "track_3", False),   # too soon after it
+                   key(2600, "track_4", True), key(2700, "track_4", False),   # a tap
+                   key(3000, "track_1", True), key(3000, "vol_down", True),   # two keys
+                   key(3500, "track_1", False), key(3500, "vol_down", False),
+                   key(4000, "vol_up", True), key(4400, "vol_up", False)]     # a line
+        s, d = self.sim(script)
+        s.wait(lambda e: e.get("t", 0) >= 5000, timeout_sim_ms=5000)
+        s.stop()
+        with open(os.path.join(d, "sim.log"), errors="replace") as f:
+            lines = [x for x in f.read().splitlines() if x.startswith("sag ")]
+        self.assertEqual([x.split()[1] for x in lines], ["key=t2", "key=vol+"], lines)
+        for x in lines:
+            m = re.fullmatch(r"sag key=\S+ before=(\d+),(\d+),(\d+),(\d+) during=(\d+),(\d+),(\d+),(\d+)", x)
+            self.assertIsNotNone(m, x)
+            v = [int(g) for g in m.groups()]
+            self.assertEqual(v[:4], v[4:], x)
+            self.assertTrue(v[0] > v[1] > v[2] and v[0] > 1000 and v[3] < 50, x)
+
     def test_cut_ride(self):
         """A cut rhythm on Track 3 while fader 1 rides down in steps under the presses: the
         volume is at the fader in every gap (no stall), and never steps up."""

@@ -311,6 +311,20 @@ static float rail_gain(atomic_val_t keys)
 
 static bool relad; /* the record changed the ladders: rebuild them (the scan is stopped) */
 
+/* ---- the sag log: numbers for a rail correction of the other ladder keys ----
+ * One ladder key down alone for SAG_HOLD_MS: the four raw fader readings from the last scan
+ * before it and four taken now, under it, as a console line (README "CPU report": `sag`). At
+ * most one a second; nothing here reaches the engine. sag_say() prints (the report's thread on
+ * the device) and clears sag.busy; until then the scan leaves sag.v alone.
+ */
+#define SAG_HOLD_MS 300
+static struct {
+	int16_t v[8]; /* before x 4, during x 4 */
+	uint8_t key;
+	atomic_t busy;
+} sag;
+static void sag_say(void);
+
 /* ---- USB audio in: the host's stream into the engine's live input (engine/live.h) ---- */
 
 #if defined(CONFIG_SP1LL_USB_AUDIO)
@@ -526,6 +540,12 @@ static void scan(struct k_work *w)
 	int16_t raws[4];
 	bool got[4] = {false};
 
+	static uint32_t sag_t0; /* the uptime one key went down alone, ms | 1 (0: none, or logged) */
+	static uint32_t sag_at; /* the last line's uptime, ms */
+
+	if (keys != was) {
+		sag_t0 = keys && !(keys & (keys - 1)) ? (uint32_t)now | 1u : 0;
+	}
 	settle = keys != was || gain == 0.0f ? 0 : MIN(settle + 1, settled);
 	was = keys;
 	for (int i = 0; setup && settle == settled && i < 4; i++) {
@@ -533,6 +553,26 @@ static void scan(struct k_work *w)
 
 		raws[i] = 0;
 		got[i] = !adc_sequence_init_dt(&faders[i], &seq) && !adc_read_dt(&faders[i], &seq);
+	}
+	if (sag_t0 && (int32_t)((uint32_t)now - sag_t0) >= SAG_HOLD_MS) { /* (| 1: it may be 1 ahead) */
+		bool ok = !atomic_get(&sag.busy) && (uint32_t)now - sag_at >= 1000u;
+
+		sag_t0 = 0; /* once a press */
+		for (int i = 0; ok && i < 4; i++) {
+			struct adc_sequence seq = {.buffer = &sag.v[4 + i], .buffer_size = sizeof(sag.v[0])};
+
+			ok = !adc_sequence_init_dt(&faders[i], &seq) && !adc_read_dt(&faders[i], &seq);
+		}
+		if (ok) {
+			sag_at = (uint32_t)now;
+			sag.key = (uint8_t)__builtin_ctz((unsigned)keys);
+			atomic_set(&sag.busy, 1);
+			sag_say();
+		}
+	}
+	if (!keys && settle == settled && got[0] && got[1] && got[2] && got[3] &&
+	    !atomic_get(&sag.busy)) {
+		memcpy(sag.v, raws, sizeof(raws)); /* the last readings with no key down */
 	}
 	for (int i = 0; settle == settled && atomic_get(&eng_up) && i < 4; i++) {
 		if (!got[i]) {
@@ -1404,6 +1444,26 @@ static void boot_note(void)
 		 reset_why(r), boot_h_ok, boot_h_ok ? boot_h.boot_count : 0u);
 }
 
+static int sag_txt(char *s, size_t n)
+{
+	static const char *const name[] = {"t1", "t2", "t3", "t4", "play", "rwd", "fwd", "vol-", "vol+"};
+
+	return snprintk(s, n, "sag key=%s before=%d,%d,%d,%d during=%d,%d,%d,%d",
+			name[MIN(sag.key, ARRAY_SIZE(name) - 1)], sag.v[0], sag.v[1], sag.v[2],
+			sag.v[3], sag.v[4], sag.v[5], sag.v[6], sag.v[7]);
+}
+
+#ifdef CONFIG_ARCH_POSIX
+static void sag_say(void)
+{
+	char s[80];
+
+	(void)sag_txt(s, sizeof(s));
+	printk("%s\n", s);
+	atomic_set(&sag.busy, 0);
+}
+#endif
+
 #ifndef CONFIG_ARCH_POSIX
 
 /* ---- the CPU report: once a second on the USB console (README "CPU report") ----
@@ -1624,6 +1684,11 @@ static bool con_end(void)
 	return true;
 }
 
+static void sag_say(void)
+{
+	k_sem_give(&rep_go);
+}
+
 static void rep_names(uint32_t m, uint8_t sub)
 {
 	static const char *const fx[ENG_FX_N] = {"f1",	   "f2",   "f3",     "f4",    "fm",
@@ -1673,6 +1738,11 @@ static void rep_main(void *a, void *b, void *c)
 				con_add(" %d", a);
 			}
 			con_end();
+		}
+		if (atomic_get(&sag.busy)) {
+			con_len = sag_txt(con_buf, sizeof(con_buf) - 2);
+			(void)con_end();
+			atomic_set(&sag.busy, 0);
 		}
 		if (atomic_cas(&rep_mark, 1, 0)) {
 			if (reps % 60 == 0) { /* a reader's first line, then once a minute */

@@ -298,6 +298,9 @@ try {
     const entries = `[...document.querySelectorAll(".mod .menu .entry")].map((e) => [e.querySelector("b").textContent, e.querySelector(".mono").textContent, e.querySelector(".led").className])`;
     const ty = await js(entries);
     assert.deepEqual(ty.map((e) => e[0]), ["filter", "tape color", "granular", "spring", "auto-wah", "whammy", "take out"]);
+    // no name breaks inside a word ("whamm y"): each title takes at most a line per word
+    assert.deepEqual(await js(`[...document.querySelectorAll(".mod .menu .entry b")].filter((b) => { const r = document.createRange(); r.selectNodeContents(b);
+      return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > b.textContent.split(/[ -]/).length; }).map((b) => b.textContent)`), []);
     assert.deepEqual(ty[1], ["tape color", `${C.admit([G.chainRecord({ ...(() => { const c = C.fromRecord(new Uint8Array(48)); c.nodes[0].on = c.nodes[1].on = true; return c; })(), tag: 0 })],
       TUNE.defaults(), { lofi: 0, mono: 1 }).nodes[0][1].cost} cy`, "led on"]);
     await js(`[...document.querySelectorAll(".mod .menu .entry")].find((e) => e.textContent.startsWith("whammy")).click()`);

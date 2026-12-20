@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* the device tuning drawer (tunepanel.mjs), on top of theme.css + rack.css */
-.tune #tune-fields { display: block; margin: 0; } /* not rack.css's grid of number rows */
 .tune .hd { display: flex; align-items: center; gap: 18px; }
 /* a segment readout: lit digits over their unlit ghosts, in a recessed window */
 .tune .seg { position: relative; display: inline-flex; align-items: baseline; gap: 8px; padding: 9px 12px 8px; border-radius: 4px; background: #0c0907;

@@ -326,6 +326,8 @@ struct eng_cfg {
 	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
 	bool half;            /* a lo-fi mix runs at 24 kHz (tuning record: lofi_24k; default on) */
 	uint8_t swing;        /* set setting: the 1/16 snap grid's off points, twelfths of a step later (0-4) */
+	uint8_t ghold;        /* set setting: the granular mode's Track 4, 0 hold the song (default), 1 leave it */
+	uint8_t gbars;        /* set setting: the held loop, 0 = 4 bars (default), 1 = 2, 2 = 1 */
 	bool pair;            /* the vol pair decodes (tuning record: pair_mv set): with no key routing,
 			       * the pair held 1 s is the stop and Function + Play held is not */
 };
@@ -935,10 +937,13 @@ struct eng {
 	 * set plays; the macro (fader 2) leaving its bottom latches granular on the master
 	 * (admitted like any latch) over the window as it is, and the song plays on under it.
 	 * Fader 1 is the playhead, 3 the grain size, 4 the pitch. Track 1-3 held are actions
-	 * (stutter, octave, crush), on the snap grid as punch pads. Track 4 toggles the freeze: on,
-	 * the window holds, the stems stop rendering (as cut slots do: the model credits them) and
-	 * the song position is marked; off, the song resumes from the marker on the next bar line,
-	 * grains off.
+	 * (stutter, octave, crush), on the snap grid as punch pads. Track 4 by the set's granular
+	 * hold (cfg.ghold). Hold the song (default): from the next bar line the songs loop
+	 * (cfg.gbars: 4, 2 or 1 bars, the master loop) and the window keeps rolling on the loop;
+	 * again: the loop lets go at its end and the song carries on. Leave the song: the freeze:
+	 * on, the window holds, the stems stop rendering (as cut slots do: the model credits them)
+	 * and the song position is marked; off, the song resumes from the marker on the next bar
+	 * line, grains off.
 	 */
 	struct {
 		uint8_t v[4];   /* the fader values (ENG_GR_*), of 255 */
@@ -946,6 +951,7 @@ struct eng {
 		bool in;        /* granular holds the master */
 		bool frz;       /* the freeze */
 		bool hold;      /* the stems are stopped (the freeze; until the cap has room again) */
+		bool lp, rel;   /* hold the song: its loop is queued or on; it lets go at its end */
 		uint8_t ref;    /* the macro was refused or taken (bit ENG_GR_MACRO): out until at its bottom */
 		int32_t mark;   /* the freeze's marker: the lead's song frame at its bar line, -1 none */
 	} gr;

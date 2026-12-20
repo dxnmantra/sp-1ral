@@ -6468,6 +6468,7 @@ static void gr_setup(void)
 {
 	setup(0, 65536);
 	E.cfg.pads = ENG_PAD_GRAIN;
+	E.cfg.ghold = 1; /* Track 4 = the freeze (leave the song) */
 	play_from_start();
 	run_to(60000); /* 1.25 s: the window has rolled once */
 	key(ENG_FN, true);
@@ -6690,6 +6691,7 @@ static void test_grain_stems(void)
 	c.half = lofi_half;
 	setup_cfg(0, &c); /* the device's cost table */
 	E.cfg.pads = ENG_PAD_GRAIN;
+	E.cfg.ghold = 1;
 	E.cfg.snap_on = ENG_SNAP_OFF;
 	play_from_start();
 	run_to(60000);
@@ -6739,6 +6741,85 @@ static void test_grain_stems(void)
 	key(ENG_T3, false);
 	key(ENG_FN, false);
 	run(2);
+}
+
+/* Hold the song (the default granular hold): Track 4 loops the songs from the next bar line
+ * (4 bars, or the set's 2 / 1), the window keeps rolling; again: the loop lets go at its end
+ * and the song carries on, no jump.
+ */
+static void test_grain_hold(void)
+{
+	const int64_t bar = 4 * 24000;
+	uint32_t n0, w0;
+
+	for (int gb = 0; gb < 3; gb++) {
+		const int64_t len = bar * (4 >> gb);
+
+		gr_setup();
+		E.cfg.ghold = 0;
+		E.cfg.gbars = (uint8_t)gb;
+		int8_t e0 = E.loop_e;
+		int64_t lag = E.M - E.tl[0].S;
+
+		const int64_t lb = (E.M / bar + 1) * bar; /* the next bar line */
+
+		n0 = E.nacks;
+		gr_tap(ENG_T4);
+		CHECK(E.gr.lp && !E.loop_on && E.npend == 1 && !E.gr.frz && !E.gr.hold && E.led[3] == 1023);
+		run_to(lb + ENG_BLOCK);
+		CHECK(E.loop_on && E.tl[0].lp && E.tl[0].la == lb - lag && E.tl[0].lz - E.tl[0].la == len);
+		fader(1, 600); /* the grains over the loop: the window rolls on, nothing is marked */
+		run(12);
+		w0 = E.grain.w;
+		run(10);
+		CHECK(E.gr.in && E.grain.w != w0 && E.gr.mark < 0 && E.slot[0].mute.tgt == 1.0f);
+		run_to(lb + len + 20000); /* its second pass */
+		CHECK(E.tl[0].S < lb - lag + len && E.tl[0].S >= lb - lag);
+		gr_tap(ENG_T4); /* let go: at the loop's end */
+		CHECK(E.gr.rel && E.loop_on);
+		run_to(lb + 2 * len - 4 * ENG_BLOCK);
+		CHECK(E.loop_on && E.gr.lp);
+		run_to(lb + 2 * len + 10 * ENG_BLOCK);
+		/* the song carries on past the loop's end, as if the loop had played once */
+		CHECK(!E.loop_on && !E.gr.lp && !E.gr.rel && E.loop_e == e0 && E.gr.in);
+		CHECK(E.tl[0].S == E.M - lag - len && E.nacks == n0);
+		key(ENG_FN, false);
+		run(2);
+	}
+	/* one loop at a time: over the player's loop a nack; Play releases the held loop */
+	gr_setup();
+	E.cfg.ghold = 0;
+	key(ENG_FN, false);
+	run(2);
+	key(ENG_PLAY, true);
+	run(3);
+	key(ENG_PLAY, false);
+	run(60);
+	CHECK(E.loop_on && E.loop_latch);
+	key(ENG_FN, true);
+	step();
+	n0 = E.nacks;
+	gr_tap(ENG_T4);
+	CHECK(E.nacks == n0 + 1 && !E.gr.lp);
+	key(ENG_FN, false);
+	run(2);
+	key(ENG_PLAY, true);
+	run(3);
+	key(ENG_PLAY, false);
+	run(600); /* past the triple tap's window */
+	CHECK(!E.loop_on);
+	key(ENG_FN, true);
+	step();
+	gr_tap(ENG_T4);
+	run_to((E.M / bar + 1) * bar + ENG_BLOCK);
+	CHECK(E.gr.lp && E.loop_on);
+	key(ENG_FN, false);
+	run(2);
+	key(ENG_PLAY, true);
+	run(3);
+	key(ENG_PLAY, false);
+	run(3);
+	CHECK(!E.loop_on && !E.gr.lp);
 }
 
 static void test_pads(void)
@@ -9146,6 +9227,7 @@ int main(int argc, char **argv)
 	test_grain_mode();
 	test_grain_cue();
 	test_grain_stems();
+	test_grain_hold();
 	test_gloop();
 	test_chord_sustain();
 	test_chord_arp();

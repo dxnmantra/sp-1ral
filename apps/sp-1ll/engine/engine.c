@@ -5636,8 +5636,8 @@ static void leds(struct eng *e)
 			L[i] = e->gr.act >> i & 1u ? 1023 : e->gr.in ? duty(0.15f) : 0;
 		}
 		/* the freeze lit; the interlude without it dim; the cue-back waiting for its bar: a blink */
-		L[3] = pending_on(e, A_GBACK, -1) ? (t % ENG_MS(250) < ENG_MS(125) ? 1023 : 0)
-						  : e->gr.frz ? 1023 : e->gr.in ? duty(0.15f) : 0;
+		L[3] = pending_on(e, A_GBACK, -1) || e->gr.rel ? (t % ENG_MS(250) < ENG_MS(125) ? 1023 : 0)
+						  : e->gr.frz || e->gr.lp ? 1023 : e->gr.in ? duty(0.15f) : 0;
 	} else if (e->ctx == C_FN) {
 		for (int i = 0; i < 4; i++) {
 			L[4 + i] = e->playing && beat % 4 == i ? 1023 : duty(0.15f);
@@ -6703,15 +6703,39 @@ static void gr_out(struct eng *e, bool back)
 	e->gr.mark = -1;
 }
 
-/* Function + Track 4 in the mode: the freeze, a toggle (playing). On: the window holds, the
- * stems stop, and the lead's song frame at the last bar line is the marker. Off: on the next
- * bar line the song resumes from the marker and the grains go (the freeze holds until then;
- * without a tempo, or pressed again before the line: at once).
+/* Function + Track 4 in the mode, a toggle (playing). Hold the song (cfg.ghold 0): the master
+ * loop, latched, from the next bar line (4, 2 or 1 bars: cfg.gbars); again: it lets go at its
+ * end (gr_step; once more takes that back). One loop at a time: over the player's own loop, or
+ * with no tempo, a nack; Play releases it as any latched loop. Leave the song: the freeze. On:
+ * the window holds, the stems stop, and the lead's song frame at the last bar line is the
+ * marker. Off: on the next bar line the song resumes from the marker and the grains go (the
+ * freeze holds until then; without a tempo, or pressed again before the line: at once).
  */
 static void gr_key(struct eng *e)
 {
 	const struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
 
+	if (!e->cfg.ghold && e->gr.lp) {
+		e->gr.rel = !e->gr.rel;
+		return;
+	}
+	if (!e->cfg.ghold) {
+		int ex = loop_emax(e) - e->cfg.gbars;
+
+		if (!e->playing || !e->beat_q || e->loop_on || pending_on(e, A_LOOP, -1) || e->npend == ENG_PEND) {
+			nack(e);
+			return;
+		}
+		int64_t at = next_point(e, e->M, true);
+
+		e->pad.e0 = e->loop_e;
+		e->loop_e = (int8_t)(ex > 0 ? ex : 0);
+		e->loop_latch = true;
+		pend_add(e, A_LOOP, 0, at, at);
+		e->gr.lp = true;
+		e->gr.rel = false;
+		return;
+	}
 	if (e->gr.frz && !pending_on(e, A_GBACK, -1) && e->beat_q && e->npend < ENG_PEND) {
 		int64_t at = next_point(e, e->M, true);
 
@@ -6761,6 +6785,19 @@ static void gr_step(struct eng *e)
 {
 	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
 	static const uint8_t chain[] = {ENG_FX_SPRING, ENG_FX_COLOR, ENG_FX_COLOR2, ENG_FX_FM};
+
+	if (e->gr.lp) { /* the held loop: gone by another hand, or let go in its last block (seamless) */
+		const struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
+		bool q = pending_on(e, A_LOOP, -1);
+		bool end = t && t->lp && t->S + tl_frames(t, ENG_BLOCK) >= t->lz;
+
+		if ((!q && !e->loop_on) || (e->gr.rel && (q || end || !t || !t->lp))) {
+			unqueue(e, A_LOOP, -1);
+			loop_off(e);
+			e->loop_e = e->pad.e0;
+			e->gr.lp = e->gr.rel = false;
+		}
+	}
 
 	if ((e->gr.in && !(x->tgt == ENG_TGT_MASTER && x->on && e->cfg.pads == ENG_PAD_GRAIN)) ||
 	    (e->gr.frz && !e->playing)) { /* (a stop while frozen: the freeze and its marker go) */
@@ -7763,6 +7800,8 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		/* 0 = default; a mode this firmware does not play: the default */
 		c->pads = set[164] >= 1 && set[164] <= 1 + ENG_PAD_GRAIN && set[164] - 1 != ENG_PAD_STAB &&
 				  set[164] - 1 != ENG_PAD_PITCH ? (uint8_t)(set[164] - 1) : ENG_PAD_CHORDS;
+		c->ghold = set[176] == 2;
+		c->gbars = set[177] >= 2 && set[177] <= 3 ? (uint8_t)(set[177] - 1) : 0;
 		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_NUDGE;
 		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
 		c->rocker_hold = set[167] == 2 ? ENG_HOLD_RATCHET : c->rocker_hold;
@@ -9766,7 +9805,7 @@ static void jam_capture(const struct eng *e, uint8_t *b)
 	b[JST_EXT + 47] = (uint8_t)(e->playing | e->started << 1 | (e->jam.ar != 0) << 2 | e->ck.on << 3);
 	b[JST_EXT + 48] = (uint8_t)e->ch.src;
 	b[JST_EXT + 49] = e->cfg.pads; /* the pad and rocker settings: 0 = the defaults (older jams) */
-	b[JST_EXT + 50] = (uint8_t)(e->cfg.rk_tap | e->cfg.rk_atap << 1);
+	b[JST_EXT + 50] = (uint8_t)(e->cfg.rk_tap | e->cfg.rk_atap << 1 | e->cfg.ghold << 3 | e->cfg.gbars << 4);
 	wr32(b + 508, eng_crc32(b, 508));
 }
 
@@ -9777,7 +9816,7 @@ static bool jam_quiet(const struct eng *e)
 {
 	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
-	    e->gmove >= 0 || e->gr.in || e->gr.hold || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
+	    e->gmove >= 0 || e->gr.in || e->gr.hold || e->gr.lp || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
 		return false;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -10073,6 +10112,8 @@ static void jam_recall(struct eng *e)
 	e->ch.src = (int8_t)b[JST_EXT + 48];
 	e->cfg.pads = b[JST_EXT + 49] <= ENG_PAD_GRAIN ? b[JST_EXT + 49] : ENG_PAD_CHORDS;
 	e->cfg.rk_tap = b[JST_EXT + 50] & 1u;
+	e->cfg.ghold = b[JST_EXT + 50] >> 3 & 1u;
+	e->cfg.gbars = (uint8_t)((b[JST_EXT + 50] >> 4 & 3u) % 3u);
 	e->cfg.rk_atap = (uint8_t)((b[JST_EXT + 50] >> 1 & 3u) <= ENG_RA_OCT ? b[JST_EXT + 50] >> 1 & 3u : 0u);
 	uint16_t cue = rd16(b + JST_EXT + 42);
 

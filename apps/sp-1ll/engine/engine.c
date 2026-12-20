@@ -23,7 +23,7 @@
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
 enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE,
-       A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK, A_GDROP };
+       A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK, A_GDROP, A_GBACK };
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
 #define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 enum { ST_EMPTY, ST_PEND, ST_READY };
@@ -1356,6 +1356,12 @@ static int read_cost(const struct eng *e)
 }
 
 static bool cpu_ok(const struct eng *e);
+static void gr_reset(struct eng *e);
+static void gr_apply(struct eng *e);
+static void gr_out(struct eng *e, bool back);
+static void gr_key(struct eng *e);
+static void gr_act(struct eng *e, int n, bool on);
+static void gr_fader(struct eng *e, int n, uint16_t val, int thaw);
 static int cpu_shed(struct eng *e, bool live);
 
 static int voice_alloc(struct eng *e, int slot, int j, int k)
@@ -2225,7 +2231,8 @@ static void tape_on(struct eng *e)
 	}
 	if (was == TAPE_OFF) {
 		st = e->cfg.brake < ENG_BRAKE_N ? e->cfg.brake : ENG_BRAKE_TAPE;
-		if (st == ENG_BRAKE_WASH && (e->fx[ENG_FX_GRAIN].tgt >= 0 || e->gmove >= 0)) {
+		if (st == ENG_BRAKE_WASH && (e->fx[ENG_FX_GRAIN].tgt >= 0 || e->gmove >= 0 ||
+					     e->cfg.pads == ENG_PAD_GRAIN)) {
 			st = ENG_BRAKE_CRUSH; /* granular holds the window */
 		}
 	}
@@ -2367,8 +2374,8 @@ static void echo_on(struct eng *e)
 {
 	uint8_t st = e->echo.st;
 
-	if (!e->playing || e->fx[ENG_FX_GRAIN].tgt >= 0 || e->gmove >= 0) {
-		nack(e);
+	if (!e->playing || e->fx[ENG_FX_GRAIN].tgt >= 0 || e->gmove >= 0 || e->cfg.pads == ENG_PAD_GRAIN) {
+		nack(e); /* (the granular mode's window keeps rolling: no echo out in its set) */
 		return;
 	}
 	e->echo.st = ECHO_FEED;
@@ -2430,6 +2437,16 @@ static float line_at(const struct eng *e, uint32_t i)
  */
 static void line_hist(struct eng *e, const float *L, const float *R)
 {
+	if (e->cfg.pads == ENG_PAD_GRAIN) { /* the granular mode's rolling window, as granular writes it */
+		if (e->fx[ENG_FX_GRAIN].tgt < 0 && e->playing) {
+			if (e->echo.fill) { /* the line's history was here: the window starts clean */
+				fx_grain_reset(&e->grain);
+				e->echo.fill = 0;
+			}
+			fx_grain_write(&e->grain, L, R, ENG_BLOCK >> e->hs);
+		}
+		return;
+	}
 	if (e->fx[ENG_FX_GRAIN].tgt >= 0 || e->brk.wr) {
 		return;
 	}
@@ -2853,7 +2870,9 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 			if (e->tape != TAPE_OFF) {
 				tape_land(e);
 			}
-			if (x->tgt >= 0) { /* granular freezes released (as fwd at the drop) */
+			if (e->gr.in) {
+				gr_out(e, false);
+			} else if (x->tgt >= 0) { /* granular freezes released (as fwd at the drop) */
 				unqueue(e, A_GRAIN, x->tgt);
 				if (x->by == BY_FREEZE) {
 					x->on = false;
@@ -2884,6 +2903,10 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 	}
 	if (a == A_GDROP) {
 		gl_drop(e);
+		return;
+	}
+	if (a == A_GBACK) { /* the granular mode's cue-back, on its bar line */
+		gr_out(e, true);
 		return;
 	}
 	if (a == A_LOOP) {
@@ -2984,7 +3007,7 @@ static void update_mutes(struct eng *e)
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
-		float want = n == solo || !(s->cut || s->setup) ? 1.0f : 0.0f;
+		float want = (n == solo || !(s->cut || s->setup)) && !e->gr.hold ? 1.0f : 0.0f;
 
 		if (want > s->mute.tgt) { /* an un-cut takes its voices' cost back: the cap */
 			s->mute.tgt = want;
@@ -3631,6 +3654,10 @@ static bool fader_route(struct eng *e, int n, uint16_t prev, uint16_t val, int t
 	if (e->ctx == C_FN && e->draw.on) { /* point n of the selected lane, absolute */
 		return follow(e, &e->draw.p[n], &e->draw.pw[n], &e->draw.pg[n], &e->draw.pend[n],
 			      &e->draw.pref[n], val, ENG_BLOCK, DEADBAND, thaw);
+	}
+	if (e->ctx == C_FN && e->cfg.pads == ENG_PAD_GRAIN) {
+		gr_fader(e, n, val, thaw);
+		return false;
 	}
 	if (e->ctx == C_FN && chord_fader(e, n, val)) {
 		return false; /* armed: fader 3 bend, fader 4 color */
@@ -4526,6 +4553,10 @@ static void punch(struct eng *e, int n, bool on)
 	float dep, x;
 
 	gl_put(e, GL_PUNCH + n, on);
+	if (e->cfg.pads == ENG_PAD_GRAIN) { /* the granular mode: the pad is an action */
+		gr_act(e, n, on);
+		return;
+	}
 	if (on && s->mac.tgt > MAC_BOTTOM) {
 		e->pad.dep[n] = (uint8_t)(clampf(s->mac.tgt, 0.0f, 1.0f) * 255.0f + 0.5f);
 	}
@@ -4577,7 +4608,13 @@ static void pad_key(struct eng *e, int k, bool dn)
 {
 	static const int8_t pair[4][4] = {{0, 5, 0, 0}, {5, 0, 7, 0}, {0, 7, 0, 6}, {0, 0, 6, 0}};
 
-	if (e->cfg.pads == ENG_PAD_HCUE && dn) {
+	if (e->cfg.pads == ENG_PAD_GRAIN) { /* Track 4 the freeze, 1-3 the actions (as punch pads) */
+		if (k < 3) {
+			punch_key(e, k, dn);
+		} else if (dn) {
+			gr_key(e);
+		}
+	} else if (e->cfg.pads == ENG_PAD_HCUE && dn) {
 		int f = e->pad.first - 1;
 
 		if (f >= 0 && pair[f][k] && e->blk - e->pad.at <= PAIR_BLOCKS && down(e, f)) {
@@ -5593,6 +5630,14 @@ static void leds(struct eng *e)
 				L[i] = (uint32_t)(i < 4 ? 4 + i : 7 - i) < (up + 1) * 8 / ENG_MS(150) ? 1023 : 0;
 			}
 		}
+	} else if (e->ctx == C_FN && e->cfg.pads == ENG_PAD_GRAIN) {
+		for (int i = 0; i < 4; i++) { /* Track 1-3 the actions held, 4 the freeze */
+			L[4 + i] = e->playing && beat % 4 == i ? 1023 : duty(0.15f);
+			L[i] = e->gr.act >> i & 1u ? 1023 : e->gr.in ? duty(0.15f) : 0;
+		}
+		/* the freeze lit; the interlude without it dim; the cue-back waiting for its bar: a blink */
+		L[3] = pending_on(e, A_GBACK, -1) ? (t % ENG_MS(250) < ENG_MS(125) ? 1023 : 0)
+						  : e->gr.frz ? 1023 : e->gr.in ? duty(0.15f) : 0;
 	} else if (e->ctx == C_FN) {
 		for (int i = 0; i < 4; i++) {
 			L[4 + i] = e->playing && beat % 4 == i ? 1023 : duty(0.15f);
@@ -6300,6 +6345,16 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 		fx_shift_init(&e->shift[id - ENG_FX_SHIFT]);
 		break;
 	case ENG_FX_GRAIN:
+		if (e->cfg.pads == ENG_PAD_GRAIN && tgt == ENG_TGT_MASTER && !e->echo.fill) {
+			struct fx_grain *g = &e->grain; /* the mode: the rolling window as it is */
+
+			memset(g->g, 0, sizeof(g->g));
+			g->next = g->fill = 0;
+			g->nfb = 0;
+			g->xg = 1.0f;
+			g->ic1 = g->ic2 = g->e0 = g->e1 = 0.0f;
+			break;
+		}
 		fx_grain_reset(&e->grain); /* cfg.grain_mono: no longer used, the window is mono */
 		e->echo.fill = 0;          /* the window is granular's: the line's history is gone */
 		break;
@@ -6513,6 +6568,232 @@ static void grain_arrive(struct eng *e)
 		e->grain.frozen = true;
 	}
 	e->grecap = false;
+}
+
+/* ---- the granular mode (engine.h, struct eng gr) ---- */
+
+#define GR_BOTTOM 6 /* the macro's bottom zone, of 255 (2 %) */
+enum { GR_STUTTER, GR_OCTAVE, GR_CRUSH }; /* the actions: Track 1-3 held */
+
+static void gr_reset(struct eng *e)
+{
+	static const uint8_t def[4] = {255, 0, 153, 128};
+
+	memset(&e->gr, 0, sizeof(e->gr));
+	memcpy(e->gr.v, def, sizeof(def)); /* the newest audio, dry, 160 ms grains, no shift */
+	e->gr.mark = -1;
+}
+
+/* The fader values and the actions held to the sound. The macro leaving its bottom, or the
+ * freeze, begins the interlude: the freeze stops the stems first (their cycles are the grains':
+ * update_mutes, the model's CUT), then granular latches on the master like any latch; refused =
+ * the double flash, and the macro stays out until it has been back at its bottom. The macro
+ * back at its bottom with no freeze: granular lets go (20 ms), the song has played on.
+ */
+static void gr_apply(struct eng *e)
+{
+	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
+	const uint8_t *v = e->gr.v;
+	const uint8_t mb = 1u << ENG_GR_MACRO;
+	bool up = v[ENG_GR_MACRO] >= GR_BOTTOM;
+	float m = (float)v[ENG_GR_MACRO] * (1.0f / 255.0f);
+
+	if (!up) {
+		e->gr.ref &= (uint8_t)~mb;
+	}
+	up = up && !(e->gr.ref & mb);
+	if (!e->gr.in && (e->gr.frz || up)) {
+		bool hold = e->gr.hold;
+
+		if (e->gr.frz) {
+			e->gr.hold = true;
+			update_mutes(e);
+		}
+		if (!latch(e, ENG_FX_GRAIN, ENG_TGT_MASTER, -1, -1)) {
+			e->gr.ref |= v[ENG_GR_MACRO] >= GR_BOTTOM ? mb : 0;
+			e->gr.frz = false;
+			e->gr.hold = hold;
+			update_mutes(e);
+			nack(e);
+			return;
+		}
+		e->gr.in = true;
+	}
+	if (e->gr.in && !e->gr.frz && !up) {
+		gr_out(e, false);
+	}
+	if (!e->gr.in) {
+		return;
+	}
+	e->grain.frozen = e->gr.frz;
+	if (e->gr.frz && !e->gr.hold) {
+		e->gr.hold = true;
+		update_mutes(e);
+	}
+	bool st = e->gr.act >> GR_STUTTER & 1u;
+
+	x->k[0] = (float)v[ENG_GR_HEAD] * (1.0f / 255.0f);
+	x->k[1] = (float)v[ENG_GR_PITCH] * (1.0f / 255.0f) + (e->gr.act >> GR_OCTAVE & 1u ? 0.25f : 0.0f);
+	x->k[2] = st ? 0.15f : (float)v[ENG_GR_SIZE] * (1.0f / 255.0f); /* stutter: 20 ms grains */
+	x->k[3] = st ? 0.0f : m;                                      /* the macro spreads the cloud */
+	x->k[4] = st ? 0.85f : 0.0f;                                  /* ... and feeds them back */
+	x->k[5] = 128.0f / 255.0f;
+	x->k[8] = e->gr.frz || st ? 1.0f : m; /* frozen: the grains are all there is */
+	x->k[1] = x->k[1] > 1.0f ? 1.0f : x->k[1];
+	memcpy(x->kt, x->k, sizeof(x->kt));
+	x->kleft = 0;
+}
+
+/* An action on the interlude (from punch(): the press and the release on the snap grid, a
+ * gesture loop's too). Stutter: 20 ms grains, all wet, fed back; octave: the grains 12 semitones
+ * up; crush: tape color on the master after the grains (drive and bit crush), admitted like a
+ * latch. Outside an interlude, or refused: the double flash.
+ */
+static void gr_act(struct eng *e, int n, bool on)
+{
+	struct eng_inst *c = &e->fx[ENG_FX_COLOR];
+	uint8_t bit = (uint8_t)(1u << n);
+
+	if (n > GR_CRUSH || (!on && !(e->gr.act & bit))) {
+		return;
+	}
+	if (on && (!e->gr.in || (n == GR_CRUSH && !latch(e, ENG_FX_COLOR, ENG_TGT_MASTER, -1, -1)))) {
+		nack(e);
+		return;
+	}
+	e->gr.act = (uint8_t)(on ? e->gr.act | bit : e->gr.act & ~bit);
+	if (n == GR_CRUSH && on) {
+		c->k[0] = c->kt[0] = 0.8f;
+		c->k[2] = c->kt[2] = 0.6f;
+	} else if (n == GR_CRUSH && c->tgt == ENG_TGT_MASTER) {
+		c->on = false;
+	}
+	e->flash_fire = e->blk + ENG_MS(40);
+	gr_apply(e);
+}
+
+/* Granular lets go of the master (20 ms): the actions off, the freeze and its marker gone; a
+ * macro still up stays out until it has been back at its bottom. back: the freeze's return, the
+ * lead song jumps to the marker (a loop moves with it), as a hot cue does. The stems the freeze
+ * stopped come back in gr_step.
+ */
+static void gr_out(struct eng *e, bool back)
+{
+	struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
+	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
+
+	if (back && e->gr.mark >= 0 && t && t->used && t->run && e->gr.mark < (int64_t)t->song.frames) {
+		if (t->lp) {
+			t->la += e->gr.mark - t->S;
+			t->lz += e->gr.mark - t->S;
+		}
+		t->S = e->gr.mark;
+		t->sfrac = 0;
+		reprime_aligned(e, e->lead);
+		e->flash_fire = e->blk + ENG_MS(40);
+	}
+	unqueue(e, A_GBACK, -1);
+	if (e->gr.act >> GR_CRUSH & 1u && e->fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER) {
+		e->fx[ENG_FX_COLOR].on = false;
+	}
+	x->on = e->gr.in && x->tgt == ENG_TGT_MASTER ? false : x->on;
+	e->gr.ref |= e->gr.v[ENG_GR_MACRO] >= GR_BOTTOM ? 1u << ENG_GR_MACRO : 0;
+	e->gr.in = e->gr.frz = e->grain.frozen = false;
+	e->gr.act = 0;
+	e->gr.mark = -1;
+}
+
+/* Function + Track 4 in the mode: the freeze, a toggle (playing). On: the window holds, the
+ * stems stop, and the lead's song frame at the last bar line is the marker. Off: on the next
+ * bar line the song resumes from the marker and the grains go (the freeze holds until then;
+ * without a tempo, or pressed again before the line: at once).
+ */
+static void gr_key(struct eng *e)
+{
+	const struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
+
+	if (e->gr.frz && !pending_on(e, A_GBACK, -1) && e->beat_q && e->npend < ENG_PEND) {
+		int64_t at = next_point(e, e->M, true);
+
+		pend_add(e, A_GBACK, 0, at, at);
+	} else if (e->gr.frz) {
+		gr_out(e, true);
+	} else if (!e->playing) {
+		nack(e);
+	} else {
+		e->gr.frz = true;
+		gr_apply(e);
+		if (e->gr.frz && t && t->used && t->run) {
+			int64_t f = t->S - tl_frames(t, e->M - bar_at(e, e->M));
+
+			e->gr.mark = (int32_t)(f > 0 ? f : 0);
+		}
+	}
+}
+
+/* Fader n under Function in the mode: its control, once it has moved the pickup from where
+ * the layer found it.
+ */
+static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
+{
+	struct eng_slot *s = &e->slot[n];
+	int pickup = e->cfg.mac_pickup > DEADBAND ? e->cfg.mac_pickup : DEADBAND;
+	int d = (int)val - (int)s->mref;
+
+	if (thaw != TH_MOVE) {
+		s->mref = val;
+		return;
+	}
+	if (s->mwait && d < pickup && d > -pickup) {
+		return;
+	}
+	s->mwait = false;
+	e->gr.v[n] = (uint8_t)(val >> 2);
+	gr_apply(e);
+}
+
+/* Per block. Granular taken from the master (the CPU guard, another set): the mode lets go, and
+ * the macro stays out until it has been back at its bottom. The stems the freeze stopped come
+ * back once the cap has room for them: what the master chain holds beside the grains lets go
+ * first, then the grains.
+ */
+static void gr_step(struct eng *e)
+{
+	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
+	static const uint8_t chain[] = {ENG_FX_SPRING, ENG_FX_COLOR, ENG_FX_COLOR2, ENG_FX_FM};
+
+	if ((e->gr.in && !(x->tgt == ENG_TGT_MASTER && x->on && e->cfg.pads == ENG_PAD_GRAIN)) ||
+	    (e->gr.frz && !e->playing)) { /* (a stop while frozen: the freeze and its marker go) */
+		gr_out(e, false);
+	}
+	if (e->gr.hold && !e->gr.frz && !pending_on(e, A_GBACK, -1)) {
+		float was[ENG_SLOTS];
+		bool any = false, ok;
+
+		e->gr.hold = false;
+		for (int n = 0; n < ENG_SLOTS; n++) { /* the model with the stems back */
+			was[n] = e->slot[n].mute.tgt;
+			e->slot[n].mute.tgt = e->slot[n].cut || e->slot[n].setup ? was[n] : 1.0f;
+		}
+		ok = cpu_ok(e);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			e->slot[n].mute.tgt = was[n];
+		}
+		if (ok) {
+			update_mutes(e);
+			return;
+		}
+		e->gr.hold = true;
+		for (size_t i = 0; i < sizeof(chain); i++) {
+			if (e->fx[chain[i]].tgt == ENG_TGT_MASTER) {
+				e->fx[chain[i]].on = false;
+				any = true;
+			}
+		}
+		if (!any && x->tgt == ENG_TGT_MASTER) {
+			x->on = false;
+		}
+	}
 }
 
 /* Chance: each action's own RNG rolls once per grid step while its effect is engaged (at 0 %
@@ -7201,6 +7482,13 @@ static void fx_set(struct eng *e, int id)
 		g->mix = k[8];
 		g->vs = x->tgt < ENG_SLOTS && e->slot[x->tgt].half ? 0.5f : 1.0f;
 		fx_grain_set(g, eg);
+		if (e->cfg.pads == ENG_PAD_GRAIN && x->tgt == ENG_TGT_MASTER) {
+			/* the mode: f1 is the playhead (top: at the write head, bottom: a window back) */
+			float c = (float)g->w - (1.0f - k[0]) * (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK);
+
+			g->rate = 0.0f;
+			g->c = c < 0.0f ? c + (float)FX_GRAIN_LEN : c;
+		}
 	} else { /* beat repeat: its low-pass closes an octave per repeat at full */
 		float fc = 20000.0f * fx_exp2(-(float)e->brp.n * k[3]);
 
@@ -7473,7 +7761,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->scene_take = set[91] && set[91] <= 3 ? (uint8_t)(set[91] - 1) : c->scene_take;
 		c->vroute = set[95] <= ENG_VR_NO_DN ? set[95] : ENG_VR_STOCK;
 		/* 0 = default; a mode this firmware does not play: the default */
-		c->pads = set[164] >= 1 && set[164] <= 1 + ENG_PAD_PITCH && set[164] - 1 != ENG_PAD_STAB &&
+		c->pads = set[164] >= 1 && set[164] <= 1 + ENG_PAD_GRAIN && set[164] - 1 != ENG_PAD_STAB &&
 				  set[164] - 1 != ENG_PAD_PITCH ? (uint8_t)(set[164] - 1) : ENG_PAD_CHORDS;
 		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_NUDGE;
 		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
@@ -7880,6 +8168,7 @@ static void fx_control(struct eng *e)
 
 	draw_step(e);
 	lanes_step(e);
+	gr_step(e);
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		mac_step(e, n);
 		chain_step(e, n);
@@ -8085,8 +8374,11 @@ static void fx_post(struct eng *e, float *L, float *R)
 	if (e->gwr && e->gcap == 5) { /* the master sum before the master chain: read from next block */
 		fx_grain_write(&e->grain, L, R, nb);
 	}
+	if (gt == ENG_TGT_MASTER) { /* granular first: the rest of the master chain plays the grains */
+		fx_run(e, ENG_FX_GRAIN, L, R);
+	}
 	for (size_t k = 0; k < sizeof(fixed); k++) {
-		if (e->fx[fixed[k]].tgt == ENG_TGT_MASTER) {
+		if (e->fx[fixed[k]].tgt == ENG_TGT_MASTER && fixed[k] != ENG_FX_GRAIN) {
 			fx_run(e, fixed[k], L, R);
 		}
 	}
@@ -9485,7 +9777,7 @@ static bool jam_quiet(const struct eng *e)
 {
 	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
-	    e->gmove >= 0 || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
+	    e->gmove >= 0 || e->gr.in || e->gr.hold || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
 		return false;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -9535,6 +9827,10 @@ static void jam_start(struct eng *e)
 	J->at = J->last = 0;
 	J->lost = 0;
 	e->echo.w = e->echo.fill = 0; /* the line's history starts here, as in the replay's recall */
+	gr_reset(e);                  /* the granular mode's faders and its window too */
+	if (e->cfg.pads == ENG_PAD_GRAIN) {
+		fx_grain_reset(&e->grain);
+	}
 	memset(J->fv, 0xFF, sizeof(J->fv));
 	atomic_store_explicit(&J->head, 0, memory_order_relaxed);
 	atomic_store_explicit(&J->tail, 0, memory_order_relaxed);
@@ -9775,7 +10071,7 @@ static void jam_recall(struct eng *e)
 	}
 	e->draw.drawn = (uint8_t)st[8];
 	e->ch.src = (int8_t)b[JST_EXT + 48];
-	e->cfg.pads = b[JST_EXT + 49] <= ENG_PAD_PITCH ? b[JST_EXT + 49] : ENG_PAD_CHORDS;
+	e->cfg.pads = b[JST_EXT + 49] <= ENG_PAD_GRAIN ? b[JST_EXT + 49] : ENG_PAD_CHORDS;
 	e->cfg.rk_tap = b[JST_EXT + 50] & 1u;
 	e->cfg.rk_atap = (uint8_t)((b[JST_EXT + 50] >> 1 & 3u) <= ENG_RA_OCT ? b[JST_EXT + 50] >> 1 & 3u : 0u);
 	uint16_t cue = rd16(b + JST_EXT + 42);
@@ -10393,6 +10689,7 @@ static void init_state(struct eng *e)
 	e->brp.slot = e->brp.v = -1;
 	e->dkey = -1;
 	e->gmove = -1;
+	gr_reset(e);
 	e->ctap = -1;
 	e->ch.src = e->ch.csrc = e->ch.rk = e->ch.dfirst = -1;
 	for (int i = 0; i < CH_WINS; i++) {

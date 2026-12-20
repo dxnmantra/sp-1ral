@@ -118,7 +118,10 @@ enum { ENG_SRC_SONG, ENG_SRC_TRACK, ENG_SRC_TOUCH };
  * tap (byte 165): phase nudge, or cue next / previous item. The armed rocker tap (byte 166):
  * strum, voicing walk (inversion up / down), octave up / down.
  */
-enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_PUNCH, ENG_PAD_PITCH };
+enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_PUNCH, ENG_PAD_PITCH,
+       ENG_PAD_GRAIN }; /* granular on the master mix (struct eng gr) */
+/* The granular mode's faders under Function, 1 to 4. */
+enum { ENG_GR_HEAD, ENG_GR_MACRO, ENG_GR_SIZE, ENG_GR_PITCH };
 enum { ENG_RT_NUDGE, ENG_RT_CUE };
 enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
 enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP, ENG_HOLD_RATCHET };
@@ -642,7 +645,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  12u
+#define ENG_PLAY_VER  13u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -927,6 +930,25 @@ struct eng {
 		uint8_t out;     /* punches that took a macro out, to its depth at the release (bits) */
 		uint8_t dep[ENG_SLOTS]; /* a slot's punch depth, of 255: 0 = never set (full) */
 	} pad;
+	/* The granular mode (cfg.pads ENG_PAD_GRAIN): granular on the master mix, played under
+	 * Function. The window keeps rolling (the last 1.02 s of the mix after the cuts) while the
+	 * set plays; the macro (fader 2) leaving its bottom latches granular on the master
+	 * (admitted like any latch) over the window as it is, and the song plays on under it.
+	 * Fader 1 is the playhead, 3 the grain size, 4 the pitch. Track 1-3 held are actions
+	 * (stutter, octave, crush), on the snap grid as punch pads. Track 4 toggles the freeze: on,
+	 * the window holds, the stems stop rendering (as cut slots do: the model credits them) and
+	 * the song position is marked; off, the song resumes from the marker on the next bar line,
+	 * grains off.
+	 */
+	struct {
+		uint8_t v[4];   /* the fader values (ENG_GR_*), of 255 */
+		uint8_t act;    /* the actions held (bits) */
+		bool in;        /* granular holds the master */
+		bool frz;       /* the freeze */
+		bool hold;      /* the stems are stopped (the freeze; until the cap has room again) */
+		uint8_t ref;    /* the macro was refused or taken (bit ENG_GR_MACRO): out until at its bottom */
+		int32_t mark;   /* the freeze's marker: the lead's song frame at its bar line, -1 none */
+	} gr;
 	union ch_buf chb;                  /* the chord buffer: shifter line + note windows, or strings */
 	struct eng_nwin nw[CH_WINS];
 	float csig[ENG_BLOCK];             /* the stem source this block (mono, before gain) */

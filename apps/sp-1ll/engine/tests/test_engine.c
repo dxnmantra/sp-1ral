@@ -6463,6 +6463,284 @@ static void hc_put(int k, int beat)
 }
 
 /* Function + Track pad modes (set byte 164) and the rocker settings (165, 166). */
+/* The granular mode (set byte 164 = 7): granular on the master mix under Function. */
+static void gr_setup(void)
+{
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_GRAIN;
+	play_from_start();
+	run_to(60000); /* 1.25 s: the window has rolled once */
+	key(ENG_FN, true);
+	step();
+}
+
+/* a Track key under Function: tapped, and the rail freeze's thaw over (the next read is a move) */
+static void gr_tap(int k)
+{
+	key(k, true);
+	run(5);
+	key(k, false);
+	no_thaw();
+}
+
+static void test_grain_mode(void)
+{
+	const struct eng_inst *x = &E.fx[ENG_FX_GRAIN];
+	const uint8_t *b = (const uint8_t *)E.grain.buf;
+	uint32_t n0, w0;
+	int nz = 0;
+
+	gr_setup();
+	/* the window rolls while the set plays, at the history's cost; nothing is latched */
+	for (int i = 0; i < FX_GRAIN_LEN; i++) {
+		nz += b[i] != b[0];
+	}
+	CHECK(x->tgt < 0 && nz > FX_GRAIN_LEN / 2 && !E.gr.in && E.gr.mark < 0);
+	w0 = E.grain.w;
+	run(10);
+	CHECK(E.grain.w == (w0 + 10 * 48) % FX_GRAIN_LEN);
+	n0 = E.nacks;
+	gr_tap(ENG_T1); /* an action with no grains to act on: the double flash */
+	CHECK(E.nacks == n0 + 1 && !E.gr.act);
+	/* fader 2 = the macro: off its bottom, granular latches on the master over the window as
+	 * it is; the slot's flavor macro does not move; the song plays on, nothing is marked
+	 */
+	int64_t lag = E.M - E.tl[0].S;
+
+	fader(1, 600);
+	run(30);
+	nz = 0;
+	for (int i = 0; i < FX_GRAIN_LEN; i++) {
+		nz += b[i] != b[0];
+	}
+	CHECK(x->tgt == ENG_TGT_MASTER && x->on && x->egn == 10 && E.gr.in && nz > FX_GRAIN_LEN / 2);
+	CHECK(E.gr.v[ENG_GR_MACRO] == 150 && E.slot[1].mac.tgt == 0.0f && E.grain.wet > 0.5f);
+	CHECK(!E.grain.frozen && E.grain.rate == 0.0f && E.gr.mark < 0 && E.slot[0].mute.tgt == 1.0f);
+	int live = 0;
+
+	for (int k = 0; k < FX_GRAIN_N; k++) {
+		live += E.grain.g[k].left > 0;
+	}
+	CHECK(live >= 1); /* the cloud sounds */
+	/* fader 1 = the playhead: the top reads at the write head, the bottom a window back */
+	w0 = E.grain.w;
+	CHECK(E.grain.c > (float)w0 - 100.0f && E.grain.c <= (float)w0);
+	fader(0, 0);
+	run(2);
+	float back = (float)E.grain.w - E.grain.c;
+
+	back += back < 0.0f ? (float)FX_GRAIN_LEN : 0.0f;
+	CHECK(E.gr.v[ENG_GR_HEAD] == 0 && back > FX_GRAIN_LEN - 300.0f && back < (float)FX_GRAIN_LEN);
+	/* faders 3, 4: size (10 ms at the bottom) and pitch (+24 semitones at the top) */
+	fader(2, 0);
+	fader(3, 900);
+	fader(3, 1023);
+	run(2);
+	CHECK(E.grain.len >= 478 && E.grain.len <= 481 && E.grain.inc > 131000 && E.grain.inc < 131144);
+	fader(2, 600);
+	fader(3, 512);
+	run(2);
+	uint32_t len = E.grain.len, inc = E.grain.inc;
+
+	CHECK(len > 2000 && inc == 32768);
+	/* Track 1 held = stutter, on the snap grid: 20 ms grains, all wet, fed back; let go: back */
+	run_to((E.M / 6000 + 1) * 6000 + 2000);
+	int64_t pt = (E.M / 6000 + 1) * 6000;
+
+	key(ENG_T1, true);
+	step();
+	CHECK(!E.gr.act && E.npend == 1);
+	run_to(pt + 2 * ENG_BLOCK);
+	CHECK(E.gr.act == 1 && E.grain.len < 1500 && E.grain.wet > 0.99f && E.grain.fbg > 0.8f && E.led[0] == 1023);
+	run_to(pt + 3000);
+	key(ENG_T1, false);
+	run_to(pt + 6000 + 2 * ENG_BLOCK);
+	CHECK(!E.gr.act && E.grain.len == len && E.grain.fbg == 0.0f && E.grain.wet < 0.99f);
+	/* Track 2 = the grains an octave up; Track 3 = crush: tape color on the master, admitted */
+	E.cfg.snap_on = ENG_SNAP_OFF;
+	key(ENG_T2, true);
+	run(2);
+	CHECK(E.gr.act == 2 && E.grain.inc == 2 * inc);
+	key(ENG_T2, false);
+	key(ENG_T3, true);
+	run(2);
+	CHECK(E.gr.act == 4 && E.grain.inc == inc && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER && E.color[0].crush > 0.5f);
+	key(ENG_T3, false);
+	run(14);
+	CHECK(!E.gr.act && E.fx[ENG_FX_COLOR].tgt < 0 && E.nacks == n0 + 1);
+	no_thaw();
+	/* the macro back at its bottom: 20 ms out, bypassed, the window rolls on; the song never moved */
+	fader(1, 0);
+	run(12);
+	w0 = E.grain.w;
+	run(2);
+	CHECK(x->tgt < 0 && !E.gr.in && E.gr.mark < 0 && E.grain.w == (w0 + 96) % FX_GRAIN_LEN);
+	CHECK(E.tl[0].S == E.M - lag);
+	/* echo out keeps off the rolling window */
+	n0 = E.nacks;
+	key(ENG_FWD, true);
+	step();
+	key(ENG_FWD, false);
+	step();
+	CHECK(E.nacks == n0 + 1 && E.echo.st == 0);
+	/* no room: the double flash, once; the macro stays out until it has been at its bottom */
+	E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) - 100;
+	n0 = E.nacks;
+	fader(1, 500);
+	run(2);
+	fader(1, 700);
+	run(2);
+	CHECK(E.nacks == n0 + 1 && x->tgt < 0 && !E.gr.in);
+	E.cfg.cost[ENG_CY_OVERHEAD] -= 400;
+	fader(1, 800);
+	run(2);
+	CHECK(x->tgt < 0);
+	fader(1, 0);
+	run(2);
+	fader(1, 800);
+	run(2);
+	CHECK(E.nacks == n0 + 1 && x->tgt == ENG_TGT_MASTER && E.gr.in);
+	/* the CPU guard takes the grains: the mode lets go, the macro waits at its bottom */
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(14);
+	CHECK(x->tgt < 0 && !E.gr.in);
+	fader(1, 900);
+	run(2);
+	CHECK(x->tgt < 0);
+	key(ENG_FN, false);
+	run(2);
+	CHECK(E.ctx == 0 && !E.gr.hold);
+}
+
+/* The freeze (Track 4) marks the song at its bar; off, the song resumes from the marker on the
+ * next bar line, grains off.
+ */
+static void test_grain_cue(void)
+{
+	const struct eng_inst *x = &E.fx[ENG_FX_GRAIN];
+	const int64_t bar = 4 * 24000; /* 120 BPM */
+	uint32_t n0, w0;
+
+	gr_setup();
+	n0 = E.nacks;
+	run_to(bar + 30000); /* bar 2, a beat and a bit in */
+	int64_t lag = E.M - E.tl[0].S; /* the song against the master clock */
+
+	gr_tap(ENG_T4); /* from dry: the grains are all there is (full wet), the window holds */
+	w0 = E.grain.w;
+	run(20);
+	CHECK(E.gr.frz && E.gr.in && E.grain.frozen && E.grain.w == w0 && E.led[3] == 1023);
+	CHECK(E.gr.mark == bar - lag && E.grain.wet > 0.99f && x->tgt == ENG_TGT_MASTER);
+	run_to(3 * bar + 20000);
+	gr_tap(ENG_T4); /* off: on the next bar line; frozen until then */
+	CHECK(E.npend == 1 && E.gr.in && E.gr.frz && E.gr.hold);
+	run_to(4 * bar - ENG_BLOCK);
+	CHECK(E.gr.in && E.grain.frozen && E.tl[0].S > 3 * bar - lag);
+	run_to(4 * bar + ENG_BLOCK);
+	int64_t want = bar - lag + (E.M - 4 * bar);
+
+	/* on the bar line: the song is at the marker, in phase; the grains go */
+	CHECK(E.tl[0].S >= want - ENG_BLOCK && E.tl[0].S <= want + ENG_BLOCK);
+	CHECK(!E.gr.in && !E.gr.frz && E.gr.mark < 0 && !x->on);
+	run(14);
+	CHECK(x->tgt < 0 && !E.gr.hold && E.slot[0].mute.tgt == 1.0f && E.nacks == n0);
+	/* over rolling grains: the macro stays where its fader is, and out until back at its bottom */
+	fader(1, 1000);
+	run(12);
+	gr_tap(ENG_T4);
+	run(4);
+	gr_tap(ENG_T4);
+	gr_tap(ENG_T4); /* again before the line: at once */
+	CHECK(!E.gr.frz && !E.gr.in && E.npend == 0 && E.gr.v[ENG_GR_MACRO] == 250);
+	run(14);
+	fader(1, 900);
+	run(2);
+	CHECK(x->tgt < 0);
+	fader(1, 0);
+	run(2);
+	fader(1, 900);
+	run(2);
+	CHECK(E.gr.in);
+	/* a stop while frozen: the freeze and its marker go; stopped, the key nacks */
+	gr_tap(ENG_T4);
+	CHECK(E.gr.frz && E.gr.mark >= 0);
+	key(ENG_PLAY, true);
+	run(520);
+	key(ENG_PLAY, false);
+	run(60);
+	CHECK(!E.playing && !E.gr.frz && E.gr.mark < 0 && !E.gr.hold);
+	n0 = E.nacks;
+	gr_tap(ENG_T4);
+	CHECK(!E.gr.frz && E.nacks == n0 + 1);
+	key(ENG_FN, false);
+	run(2);
+}
+
+/* Frozen, the stems stop rendering (as cut slots: their positions run on) and the model
+ * credits them: what did not fit beside four stems fits beside the frozen grains.
+ */
+static void test_grain_stems(void)
+{
+	struct eng_cfg c;
+	const struct eng_inst *x = &E.fx[ENG_FX_GRAIN];
+
+	eng_cfg_default(&c);
+	c.rd_req_us = c.rd_blk_us = 0;
+	c.capacity = 1300;
+	c.half = lofi_half;
+	setup_cfg(0, &c); /* the device's cost table */
+	E.cfg.pads = ENG_PAD_GRAIN;
+	E.cfg.snap_on = ENG_SNAP_OFF;
+	play_from_start();
+	run_to(60000);
+	key(ENG_FN, true);
+	step();
+	int b4 = eng_fx_budget(&E), idle = eng_fx_cycles(&E);
+	int stem = c.cost[ENG_CY_VOICE] - c.cost[ENG_CY_CUT];
+
+	fader(1, 1000);
+	run(12);
+	int roll = eng_fx_cycles(&E);
+
+	CHECK(E.gr.in && eng_fx_budget(&E) == b4 && roll == idle - ENG_HIST_CY + c.cost[ENG_CY_GRAIN]);
+	/* rolling beside four stems: no room for the crush action's color */
+	uint32_t n0 = E.nacks;
+
+	CHECK(roll + c.cost[ENG_CY_COLOR] > b4);
+	gr_tap(ENG_T3);
+	CHECK(E.nacks == n0 + 1 && E.fx[ENG_FX_COLOR].tgt < 0);
+	gr_tap(ENG_T4);
+	run(4);
+	CHECK(E.gr.hold && eng_fx_budget(&E) == b4 + 4 * stem && eng_fx_cycles(&E) == roll);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.slot[n].mute.tgt == 0.0f && !E.slot[n].cut && E.voice[E.slot[n].va].stale);
+	}
+	int64_t s0 = E.tl[0].S, m0 = E.M;
+
+	/* frozen: the stems' cycles admit it */
+	key(ENG_T3, true);
+	run(50);
+	CHECK(E.nacks == n0 + 1 && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER);
+	CHECK(E.tl[0].S - s0 == E.M - m0 && eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	/* the freeze off with the action still held: the stems wait for the cap; the color lets go
+	 * first, then they return
+	 */
+	E.beat_q = 0; /* no tempo: at once */
+	key(ENG_T4, true);
+	step();
+	CHECK(E.gr.hold && !E.gr.frz && E.slot[0].mute.tgt == 0.0f);
+	run(14);
+	CHECK(!E.gr.hold && E.fx[ENG_FX_COLOR].tgt < 0 && x->tgt < 0);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.slot[n].mute.tgt == 1.0f && !E.slot[n].cut);
+	}
+	CHECK(E.nacks == n0 + 1 && eng_fx_budget(&E) == b4 && eng_fx_cycles(&E) == idle);
+	key(ENG_T4, false);
+	key(ENG_T3, false);
+	key(ENG_FN, false);
+	run(2);
+}
+
 static void test_pads(void)
 {
 	struct eng_song g;
@@ -6471,7 +6749,7 @@ static void test_pads(void)
 	memset(setrec, 0, sizeof(setrec));
 	for (int v = 0; v <= 7; v++) {
 		static const uint8_t want[8] = {ENG_PAD_CHORDS, ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL,
-						ENG_PAD_CHORDS, ENG_PAD_PUNCH, ENG_PAD_CHORDS, ENG_PAD_CHORDS};
+						ENG_PAD_CHORDS, ENG_PAD_PUNCH, ENG_PAD_CHORDS, ENG_PAD_GRAIN};
 		/* 5 was the fx throws of 0.20.0: a set that chose them plays punch pads */
 
 		setup(0, 65536);
@@ -8865,6 +9143,9 @@ int main(int argc, char **argv)
 	test_chord_strum();
 	test_chord_walk();
 	test_pads();
+	test_grain_mode();
+	test_grain_cue();
+	test_grain_stems();
 	test_gloop();
 	test_chord_sustain();
 	test_chord_arp();

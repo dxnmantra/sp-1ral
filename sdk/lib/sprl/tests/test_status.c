@@ -51,16 +51,17 @@ int main(void)
 	CHECK(is(99, 0, 0, "........", false));
 
 	/* the breath, one LED (progress 0): dark at 0, eased up, held at full, eased down, dark;
-	 * LED k of the bar runs (7 - k) * 350 ms ahead, so bar LED 0 starts at 7 * 350 = 2450 ms
+	 * LED k of the bar runs (7 - k) * 260 ms ahead, so bar LED 0 starts at 7 * 260 = 1820 ms
 	 */
 	const uint32_t t0 = SPRL_ST_BREATH_MS - 7 * SPRL_ST_WAVE_MS; /* bar LED 0 at its phase 0 */
 
+	CHECK(SPRL_ST_BREATH_MS == 2000u); /* 500 up, 750 full, 500 down, 250 dark */
 	CHECK(is(SPRL_ST_PROGRESS, 0, t0, "........", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 350, "?.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 700, "F.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 1699, "F.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 2050, "?.......", true));
-	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 2400, "........", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 250, "?.......", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 500, "F.......", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 1249, "F.......", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 1500, "?.......", true));
+	CHECK(is(SPRL_ST_PROGRESS, 0, t0 + 1850, "........", true));
 	for (uint32_t t = 0, prev = 0; t < SPRL_ST_UP_MS + SPRL_ST_HOLD_MS; t += 5) { /* rises */
 		(void)sprl_status_frame(SPRL_ST_PROGRESS, 0, t0 + t, L);
 		CHECK(L[0] >= prev);
@@ -68,7 +69,7 @@ int main(void)
 	}
 
 	/* bar order Track1..4 then Play4..1; floor(pct * 8 / 100) + 1 LEDs of it animate, every
-	 * one the same breath, each 350 ms behind the one before (a wave along the bar)
+	 * one the same breath, each 260 ms behind the one before (a wave along the bar)
 	 */
 	static const int ord[8] = {0, 1, 2, 3, 7, 6, 5, 4};
 

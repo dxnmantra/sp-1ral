@@ -1233,12 +1233,12 @@ launcher's normal "on" level.
 | State | Pattern | Ends |
 |---|---|---|
 | loading | the progress wave over the four Track LEDs, for as long as it lasts; Play row dark | next call |
-| progress `pct` | a breathing wave along the bar, like a charging light: the bar runs Track1-4 left to right, then the Play column bottom up (Play4 → Play1); `floor(pct × 8 / 100)` LEDs of it plus the next one breathe (below), each 350 ms behind the one before it; the rest dark; 100 = all 8 | next call |
+| progress `pct` | a breathing wave along the bar, like a charging light: the bar runs Track1-4 left to right, then the Play column bottom up (Play4 → Play1); `floor(pct × 8 / 100)` LEDs of it plus the next one breathe (below), each 260 ms behind the one before it; the rest dark; 100 = all 8 | next call |
 | ready | all 8 full at once, fading to off over 400 ms | by itself; LEDs off, the app's again |
 | error `code` | Track row = the code in binary at full, steady (Track1 = 8, Track2 = 4, Track3 = 2, Track4 = 1); the Play row blinks full, all four together, 250 ms on, 250 off | next call |
 
-The breath: an eased fade up to full (700 ms), held at full (1 s), an eased fade down (700 ms),
-dark (300 ms), again. With one LED lit it is a single LED breathing; with more, the hold
+The breath: an eased fade up to full (500 ms), held at full (750 ms), an eased fade down (500 ms),
+dark (250 ms), again: 2 s a breath. With one LED lit it is a single LED breathing; with more, the hold
 overlaps between neighbors, so the wave rolls along the lit part of the bar.
 
 They don't collide with the existing displays: the menu's slot view (steady low LEDs, a full

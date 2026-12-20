@@ -309,8 +309,11 @@ out (its fader is inert until the next mix-in), else the last uncut slot is cut;
 double flash.
 
 **CPU report.** The device measures what the model guesses and prints it on its USB console
-(the CDC ACM serial port, 2fe3:0004; any terminal, any baud; nothing waits for a host, lines
-are dropped when none reads). Once a second:
+(the CDC ACM serial port, 2fe3:0004; any terminal, any baud; nothing waits for a host). A line
+is written whole or not at all: only while a host holds the port open (DTR, which a terminal or
+a serial library sets by opening it), starting 300 ms after the open, so a logger that comes
+late gets the kernel's boot banner and then whole lines (through 0.22.0 the first line it got
+was the first 24 characters of the boot line run into a later line). Once a second:
 
 ```
 cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 restarts=0 nacks=1 reads=812 rerr=0 rate=1510 voices=4 fx=00401 macros=0,0,0,71 down=0 lost=0 sw=12
@@ -344,7 +347,7 @@ Events, one line each:
   64 ms before it, measured only while nothing else changes (else the next engage tries
   again). Once per thing per boot. These are the numbers for the tuning record's `cy_*`.
 - `boot reason=<why> launcher=<hex> own=<hex> (<why>) handoff=<0|1> count=<n>`: the first line
-  (before the first report), then once a minute: the reset before this boot as the launcher saw
+  a reader gets (before its first report, whenever it opens the port), then once a minute: the reset before this boot as the launcher saw
   it, decoded (`fault`: the launcher's bit 31, from a launcher that passes it; then a plain
   `soft reset (exit or fault)` is an exit; `watchdog`, `lockup`; a fault lands in the
   launcher's safe menu, `reset pin`, `wake from off`, `usb wake`, `power on / brownout`), from

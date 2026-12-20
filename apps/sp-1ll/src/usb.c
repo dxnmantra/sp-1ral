@@ -20,6 +20,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
+#include <zephyr/drivers/uart.h>
 #include <zephyr/drivers/usb/udc.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
@@ -363,6 +364,12 @@ static void usb_msg(struct usbd_context *ctx, const struct usbd_msg *m)
 	ARG_UNUSED(ctx);
 	if (m->type == USBD_MSG_VBUS_REMOVED || m->type == USBD_MSG_RESET) {
 		stream(false);
+		sp1ll_usb.con = false; /* the class keeps the last DTR: gone with the host */
+	} else if (m->type == USBD_MSG_CDC_ACM_CONTROL_LINE_STATE) {
+		uint32_t dtr = 0;
+
+		(void)uart_line_ctrl_get(m->dev, UART_LINE_CTRL_DTR, &dtr);
+		sp1ll_usb.con = dtr;
 	}
 }
 

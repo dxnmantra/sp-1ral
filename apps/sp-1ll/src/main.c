@@ -1560,10 +1560,17 @@ static void rep_block(uint32_t cyc, uint32_t sw)
  * pieces with a pause between them. The CDC ACM class fills one 64 B buffer from the console's
  * byte writes and sends it from a work item 1 ms later; without flow control a longer line
  * written at once loses everything past that buffer (the 0.12-0.13 logs: lines cut short, the
- * next one run into them). Only this thread prints the report; with no host the pieces drop
- * as before, nothing waits.
+ * next one run into them). Only this thread prints the report; nothing waits for a host.
+ *
+ * A line is written only to a host that reads: the port open (DTR) for CON_OPEN_MS, otherwise it
+ * is dropped whole. With nobody reading the class sends nothing and keeps the first 64 B it is
+ * given until the port opens: the kernel's boot banner (40 B) and the first 24 B of the first
+ * line, which a logger then got in front of a later line (0.22.0: `boot reason=soft reset (cpu
+ * mean=...`). The wait is the class's own after an open (an empty packet, then
+ * CONFIG_USBD_CDC_ACM_TX_DELAY_MS, then what it kept: the banner alone).
  */
-#define CON_PIECE 60
+#define CON_PIECE   60
+#define CON_OPEN_MS (CONFIG_USBD_CDC_ACM_TX_DELAY_MS + 200)
 static const struct device *const con = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
 static char con_buf[256];
 static int con_len;
@@ -1579,8 +1586,31 @@ static void con_add(const char *fmt, ...)
 	con_len = MIN(con_len + MAX(n, 0), (int)sizeof(con_buf) - 3);
 }
 
-static void con_end(void)
+static bool con_open(void)
 {
+	static uint32_t since; /* the uptime the port was seen open, | 1 (0: it is not) */
+	uint32_t dtr = 0;
+
+#ifdef CONFIG_SP1LL_USB_AUDIO
+	dtr = sp1ll_usb.con;
+#else
+	(void)uart_line_ctrl_get(con, UART_LINE_CTRL_DTR, &dtr);
+#endif
+	if (!dtr) {
+		since = 0;
+	} else if (!since) {
+		since = k_uptime_get_32() | 1u;
+	}
+	return since && k_uptime_get_32() - since >= CON_OPEN_MS;
+}
+
+/* The line out, whole, or not at all (false: nobody reads). */
+static bool con_end(void)
+{
+	if (!con_open()) {
+		con_len = 0;
+		return false;
+	}
 	con_buf[con_len++] = '\r';
 	con_buf[con_len++] = '\n';
 	for (int i = 0; i < con_len; i++) {
@@ -1591,6 +1621,7 @@ static void con_end(void)
 	}
 	con_len = 0;
 	k_msleep(2);
+	return true;
 }
 
 static void rep_names(uint32_t m, uint8_t sub)
@@ -1644,9 +1675,9 @@ static void rep_main(void *a, void *b, void *c)
 			con_end();
 		}
 		if (atomic_cas(&rep_mark, 1, 0)) {
-			if (reps++ % 60 == 0) { /* first, then once a minute (a logger that came late) */
+			if (reps % 60 == 0) { /* a reader's first line, then once a minute */
 				con_add("%s", boot_txt);
-				con_end();
+				(void)con_end();
 			}
 			con_add("cpu mean=%u peak=%u model=%u budget=%u over=%u fades=%u underruns=%u "
 			       "werr=%u restarts=%u nacks=%u reads=%u rerr=%u rate=%u voices=%u fx=%05x "
@@ -1656,7 +1687,7 @@ static void rep_main(void *a, void *b, void *c)
 			       rep_s.under, rep_s.werr, rep_s.restarts, rep_s.nacks, rep_s.reads,
 			       rep_s.rerr, rep_s.rate, rep_s.voices, rep_s.fx, rep_s.mac[0],
 			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost, rep_s.sw);
-			con_end();
+			reps = con_end() ? reps + 1 : 0; /* nobody read it: the next reader's first */
 #ifdef CONFIG_SP1LL_USB_AUDIO
 			/* while a host's audio stream is open: its own line (the cpu line unchanged) */
 			const struct eng_live *L = &eng.lv;

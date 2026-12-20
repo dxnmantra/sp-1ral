@@ -24,6 +24,7 @@ struct sp1ll_usb_stats {
 	bool rx;                  /* receiving */
 	int16_t vol;              /* Feature Unit volume, 1/256 dB */
 	bool mute;
+	bool con;                 /* the host holds the console's port open (DTR), and is plugged */
 };
 extern struct sp1ll_usb_stats sp1ll_usb;
 

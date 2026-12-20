@@ -403,6 +403,26 @@ try {
     assert.equal(await js(`document.querySelectorAll("#set-items > li").length`), 1);
   });
 
+  await check("rocker hold menus: the set's ratchet packs set byte 167 = 2 (77 left 0), arpeggiator 77 = 2 (167 back to 0); a song's ratchet is chord param 12 = 3", async () => {
+    const pickIn = (box, v) => js(`(() => { const l = [...document.querySelectorAll("${box} label")].find((x) => x.textContent === "rocker hold");
+      const s = document.getElementById(l.htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change")); })()`);
+    // what the upload would pack from the set as the page saved it (IndexedDB "settings" / "set")
+    const packed = `(async () => { const d = await new Promise((res, rej) => { const r = indexedDB.open("sp-1ll"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const set = await new Promise((res, rej) => { const r = d.transaction("settings").objectStore("settings").get("set"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      d.close();
+      const rec = (await import(new URL("set.mjs", location.href).href)).setRecord({ settings: set.settings });
+      return rec[77] + "," + rec[167]; })()`;
+    for (const [v, want] of [["ratchet", "0,2"], ["arpeggiator", "2,0"], ["chords", "1,0"], ["ratchet", "0,2"], ["", "0,0"]]) {
+      await pickIn("#set-settings", v);
+      await until(`${packed}.then((x) => x === "${want}")`, `rocker hold "${v}" packed as ${want}`, 5000);
+    }
+    await pickIn("#chord-fields", "3");
+    await js(`document.getElementById("chord-type").dispatchEvent(new Event("change"))`); // drawn again from the params
+    assert.equal(await js(`(() => { const l = [...document.querySelectorAll("#chord-fields label")].find((x) => x.textContent === "rocker hold");
+      const s = document.getElementById(l.htmlFor); return s.value + " " + s.selectedOptions[0].textContent; })()`), "3 ratchet");
+    await pickIn("#chord-fields", "0");
+  });
+
   await check("jams: the panel; making the pool and adding a jam need a link and a pool", async () => {
     assert.equal(await js(`document.getElementById("pool-create").disabled`), true);
     assert.equal(await js(`document.getElementById("jam-add").disabled`), true);

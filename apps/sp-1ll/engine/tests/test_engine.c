@@ -3722,8 +3722,30 @@ static void test_chord_guard(void)
 	key(ENG_T1, false);
 	key(ENG_FN, false);
 	run(600);
+	/* echo out first, then a chord: the guard takes the chord, then (the chord releasing frees
+	 * nothing more) echo out, not the chord again
+	 */
+	key(ENG_FN, true);
+	step();
+	key(ENG_FWD, true);
+	run(20);
+	key(ENG_FWD, false);
+	step();
+	key(ENG_T2, true);
+	run(70);
+	CHECK(E.echo.st && E.ch.gated);
+	f = E.cpu_fades;
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(E.echo.st && !E.ch.gated && E.cpu_fades == f + 1);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(!E.echo.st && E.cpu_fades == f + 2);
+	key(ENG_T2, false);
+	key(ENG_FN, false);
+	run(600);
 	CHECK(!E.ch.on);
-	printf("  guard takes a held chord: nack once\n");
+	printf("  guard takes a held chord: nack once; a releasing chord is passed over\n");
 }
 
 /* Chord source: track select (Track n, then Function) and last touched (home faders and Track

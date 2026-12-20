@@ -5703,11 +5703,11 @@ static int cpu_shed(struct eng *e, bool live)
 			best = id;
 		}
 	}
-	if (e->ch.on && !ch_silent(&e->ch.dsp) && (best < 0 || e->ch.seq > e->fx[best].seq)) {
+	/* a chord already releasing frees nothing more: the next item goes instead */
+	if (e->ch.on && (e->ch.gated || e->ch.arp) && !ch_silent(&e->ch.dsp) &&
+	    (best < 0 || e->ch.seq > e->fx[best].seq)) {
 		c = chord_cost(e);
-		if (e->ch.gated || e->ch.arp) {
-			nack(e); /* a held chord taken: the double flash, as a refused strike */
-		}
+		nack(e); /* a held chord taken: the double flash, as a refused strike */
 		ch_cancel(&e->ch.dsp, 0, 0); /* the chord is the newest: it releases now */
 		chord_release(e, e->T);
 		e->ch.arp = 0;

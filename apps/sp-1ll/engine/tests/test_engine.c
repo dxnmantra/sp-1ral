@@ -4197,6 +4197,103 @@ static void test_chord_layout(void)
 	printf("  chord layout: wide = 1 4 5 6 and pairs 2 3 7; steps and an old set = 1 2 3 4, 5 6 7\n");
 }
 
+/* A rocker tap under Function: the block its strum fires in; the degree it plays and its
+ * direction (the last tone queued: the top one going up).
+ */
+static void phrase_tap(int k, int deg)
+{
+	int n = 0;
+
+	run(150); /* the last strum's tones are out */
+	key(k, true);
+	while (!E.ch.dsp.nev && n++ < 100) {
+		step();
+	}
+	CHECK(E.ch.deg == deg && E.ch.dsp.nev &&
+	      E.ch.dsp.ev[E.ch.dsp.nev - 1].tone == (k == ENG_FWD ? 3 : 0));
+	run(10);
+	key(k, false);
+	step();
+}
+
+static void phrase_strike(int k)
+{
+	key(k, true);
+	run(40);
+	key(k, false);
+	run(10);
+}
+
+/* The chord phrase: the strikes of one Function hold (the first 8), and each rocker tap strums
+ * its next chord (fwd up, rwd down, both step on), from the first after a strike and around at
+ * the end; one strike = that chord every tap, as before; a new Function hold = a fresh phrase.
+ */
+static void test_chord_phrase(void)
+{
+	songs_plain();
+	song_chord(0, (const uint8_t[16]){CH_PLUCK}, 0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	uint32_t n = E.nacks;
+
+	key(ENG_FN, true);
+	step();
+	phrase_strike(ENG_T1);
+	phrase_strike(ENG_T4);
+	phrase_strike(ENG_T2);
+	CHECK(E.ch.phn == 3 && E.ch.deg == 2);
+	phrase_tap(ENG_FWD, 1); /* the first tap after a strike: step 1 */
+	phrase_tap(ENG_RWD, 4);
+	phrase_tap(ENG_FWD, 2);
+	phrase_tap(ENG_RWD, 1); /* around */
+	phrase_tap(ENG_FWD, 4);
+	phrase_strike(ENG_T3); /* a strike joins the phrase, and it starts over */
+	CHECK(E.ch.phn == 4 && E.ch.deg == 3);
+	phrase_tap(ENG_FWD, 1);
+	phrase_tap(ENG_FWD, 4);
+	phrase_tap(ENG_FWD, 2);
+	phrase_tap(ENG_FWD, 3);
+	phrase_tap(ENG_FWD, 1);
+	key(ENG_T1, true); /* a pair is one chord of the phrase */
+	run(3);
+	key(ENG_T2, true);
+	run(40);
+	key(ENG_T1, false);
+	key(ENG_T2, false);
+	run(10);
+	CHECK(E.ch.phn == 5 && E.ch.deg == 5);
+	for (int i = 0; i < 4; i++) {
+		phrase_tap(ENG_FWD, i == 0 ? 1 : i == 1 ? 4 : i == 2 ? 2 : 3);
+	}
+	phrase_tap(ENG_RWD, 5);
+	for (int i = 0; i < 5; i++) { /* past the 8th: struck, not in the phrase, no nack */
+		phrase_strike(ENG_T4);
+	}
+	CHECK(E.ch.phn == (8 | 0x80) && E.ch.deg == 4 && E.nacks == n);
+	for (int i = 0; i < 9; i++) {
+		phrase_tap(ENG_FWD, i % 8 == 0 ? 1 : i % 8 == 1 ? 4 : i % 8 == 2 ? 2 : i % 8 == 3 ? 3 : i % 8 == 4 ? 5 : 4);
+	}
+	key(ENG_FN, false);
+	run(600);
+	CHECK(!E.ch.on);
+	key(ENG_FN, true); /* a new hold: a fresh phrase; one strike = today's taps */
+	step();
+	phrase_strike(ENG_T2);
+	CHECK(E.ch.phn == 1);
+	uint8_t vo[4];
+
+	memcpy(vo, E.ch.vo, 4);
+	phrase_tap(ENG_FWD, 2);
+	phrase_tap(ENG_RWD, 2);
+	phrase_tap(ENG_FWD, 2);
+	CHECK(!memcmp(vo, E.ch.vo, 4));
+	key(ENG_FN, false);
+	run(600);
+	CHECK(!E.ch.on && E.nacks == n);
+	printf("  chord phrase: taps step 1 4 2 around, a strike joins and starts it over, 8 at most, "
+	       "a new hold a fresh one\n");
+}
+
 /* The CPU guard (or a late I2S block) takes a held chord: the double flash, as a refused strike
  * (it used to go silent unannounced, the 4 stems playing); a chord already releasing goes
  * without one.
@@ -9548,6 +9645,7 @@ int main(int argc, char **argv)
 	test_chord_bend();
 	test_chord_keys();
 	test_chord_layout();
+	test_chord_phrase();
 	test_chord_guard();
 	test_guard_chord_tail();
 	test_chord_revoice_release();

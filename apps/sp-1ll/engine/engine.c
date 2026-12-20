@@ -136,7 +136,7 @@ static void pad_key(struct eng *e, int k, bool dn);
 static void chord_walk(struct eng *e, int dir);
 static bool latch(struct eng *e, int id, int tgt, int by, int node);
 static void chord_retune(struct eng *e, const uint8_t *old, const int8_t *oh, uint64_t at);
-static void chord_strum(struct eng *e, int dir, int off);
+static void chord_strum(struct eng *e, int arg, int off);
 static void chord_key(struct eng *e, int k, bool dn);
 static bool chord_rocker(struct eng *e, int k, bool dn);
 static void chord_fn_up(struct eng *e);
@@ -4444,6 +4444,11 @@ static void chord_strike(struct eng *e, int deg, int off)
 	}
 	c->deg = (uint8_t)deg;
 	c->ql[0] = c->ql[1] = false; /* a latched quality lasts until the next degree */
+	for (int i = 0; i < e->npend; i++) { /* a strum still to come plays this strike's chord */
+		if (e->pend[i].act == A_STRUM) {
+			e->pend[i].arg = (int8_t)(e->pend[i].arg < 0 ? -deg : deg);
+		}
+	}
 	if (c->rk >= 0 && (c->arp || c->dsp.t[0].stage)) {
 		chord_revoice(e, at); /* inside a rocker hold: the held chord / the next step */
 		return;
@@ -4467,15 +4472,22 @@ static void chord_strike(struct eng *e, int deg, int off)
 	c->gate_min = at + GATE_MIN;
 }
 
-/* A whole-chord strum from its grid point: up (dir > 0) lowest first, at the song's spacing. */
-static void chord_strum(struct eng *e, int dir, int off)
+/* A whole-chord strum from its grid point, of the phrase's degree |arg|: up (arg > 0) lowest
+ * first, at the song's spacing. Another degree than the sounding one is voiced from it first.
+ */
+static void chord_strum(struct eng *e, int arg, int off)
 {
 	struct eng_chord *c = &e->ch;
 	uint64_t at = out_at(e, off), sp = (uint64_t)(c->prm[6] ? c->prm[6] : 15) * 48u;
-	int n = c->type == CH_HARM ? 3 : 4;
+	int n = c->type == CH_HARM ? 3 : 4, dir = arg > 0 ? 1 : -1, deg = arg > 0 ? arg : -arg;
 
 	if (!c->on || !c->voiced) {
 		return;
+	}
+	if (deg != c->deg) {
+		c->deg = (uint8_t)deg;
+		c->ql[0] = c->ql[1] = false; /* as at a strike */
+		chord_calc(e);
 	}
 	ch_cancel(&c->dsp, 0, at);
 	for (int i = 0; i < n; i++) {
@@ -4497,6 +4509,17 @@ static void chord_strum(struct eng *e, int dir, int off)
 		c->arp = 0;
 	}
 	c->gated = true;
+}
+
+/* Step i of the phrase: a degree 1-7. */
+static void phrase_set(struct eng_chord *c, int i, int deg)
+{
+	c->ph[i >> 1] = (uint8_t)((c->ph[i >> 1] & (i & 1 ? 0x0Fu : 0xF0u)) | (unsigned)deg << (i & 1 ? 4 : 0));
+}
+
+static int phrase_at(const struct eng_chord *c, int i)
+{
+	return c->ph[i >> 1] >> (i & 1 ? 4 : 0) & 15u;
 }
 
 /* Function + Track n (Function first): a degree, a pair re-voices; Track up. The degrees by
@@ -4524,6 +4547,9 @@ static void chord_key(struct eng *e, int k, bool dn)
 
 		c->dkeys |= (uint8_t)(1u << k);
 		c->dfirst = -1;
+		if (!(c->phn & 0x80u)) { /* the phrase's last chord is the pair's */
+			phrase_set(c, c->phn - 1, deg);
+		}
 		for (int i = 0; i < e->npend; i++) { /* the first key's strike not fired yet */
 			if (e->pend[i].act == A_CHORD) {
 				e->pend[i].arg = (int8_t)deg;
@@ -4562,7 +4588,16 @@ static void chord_key(struct eng *e, int k, bool dn)
 		c->voiced = c->voiced && !ch_silent(&c->dsp);
 		ramp_hold(&e->slot[2].mac);
 		ramp_hold(&e->slot[3].mac);
+		c->phn = 0; /* a fresh phrase */
 	}
+	/* the phrase takes the strike (the first 8), and starts over at the next rocker press */
+	c->phn &= 0x7Fu;
+	if (c->phn < 8) {
+		phrase_set(c, c->phn++, one[e->cfg.ch_wide][k]);
+	} else {
+		c->phn |= 0x80u;
+	}
+	c->phi = 0;
 	c->dkeys = (uint8_t)(1u << k);
 	c->dfirst = (int8_t)k;
 	c->dat = e->blk;
@@ -5205,7 +5240,11 @@ static bool chord_rocker(struct eng *e, int k, bool dn)
 	if (mode == ENG_HOLD_ARP || mode == ENG_HOLD_RATCHET) {
 		arp_start(e, 1, dir, e->T + GATE_MIN);
 	}
-	trigger(e, A_STRUM, (int8_t)dir, e->M);
+	/* the phrase's next chord (one strike: that chord every time), around at the end */
+	int n = c->phn & 0x7F, deg = n ? phrase_at(c, c->phi % n) : c->deg;
+
+	c->phi = n ? (uint8_t)((c->phi + 1) % n) : 0;
+	trigger(e, A_STRUM, (int8_t)(dir * deg), e->M);
 	return true;
 }
 

@@ -130,7 +130,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | granular set: function + fader 1 / 2 / 3 / 4 | | the playhead / the macro (dry .. grains) / grain size / pitch |
 | granular set: function + track 1 / 2 / 3 held | | actions on the grains: stutter / an octave up / crush (snapped) |
 | granular set: function + track 4 | | the hold: the songs loop from the next bar line, again lets the loop go at its end (or, by the set: the freeze) |
-| function held, after a strike: rocker | tap: strum (fwd up, rwd down); hold: sustain, arpeggiate or ratchet | same |
+| function held, after a strike: rocker | tap: strum the phrase's next chord (fwd up, rwd down; one strike: that chord); hold: sustain, arpeggiate or ratchet it | same |
 | function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
 | function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / bend | same |
@@ -635,7 +635,13 @@ names (its header's chord field; none = no chords). The strike arms the chord ke
 Function is let go. Which chord a key strikes is the set's `chord layout` (studio: set
 settings; set byte 169): wide (a set packed now) = degrees 1, 4, 5, 6 on Tracks 1-4 and 2 / 3 /
 7 on the pairs 1+2 / 3+4 / 2+3; steps (and a set from before the setting) = degree n on Track
-n, the pairs 5 / 6 / 7. Sounds: pad (2 detuned saws a tone through one filter), pluck (a plucked
+n, the pairs 5 / 6 / 7. The strikes of one Function hold are a phrase: the first 8 degrees
+struck (a pair is one; a 9th strike sounds and is not kept), and each rocker press strums the
+phrase's next chord, fwd up and rwd down alike stepping on, around at the end; the first press
+after a strike plays the phrase from its first chord. With one strike that is the same chord
+at every press, as before the phrase. A rocker hold (sustain, arpeggio, ratchet), the faders
+and the quality picks act on the chord the press stepped to; a new Function hold starts a
+fresh phrase. A jam's log needs nothing new for it (the keys replay). Sounds: pad (2 detuned saws a tone through one filter), pluck (a plucked
 string), and two that play a stem: the harmonizer (the source stem pitch-shifted to the chord
 tones, following the song's note track) and the stem arpeggio (the same shift, one tone at a
 time on the arp grid). The arpeggio runs up, down, up-down or random (from a fixed seed: the

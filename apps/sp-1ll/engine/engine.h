@@ -51,7 +51,9 @@
  * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms; the set's chord
  * layout `wide`: Tracks 1-4 = degrees 1, 4, 5, 6, the pairs 2 / 3 / 7), snapped, and arms
  * the chord keys until Function is released: rocker tap = strum the whole chord (fwd up, rwd
- * down, the first tone on the grid point, then the song's spacing), rocker hold = the chord
+ * down, the first tone on the grid point, then the song's spacing); the strikes of one
+ * Function hold are a phrase (the first 8), and each rocker press strums its next chord, from
+ * the first again after a strike and around at the end; rocker hold = the chord
  * sustains (rocker hold `chords`) or arpeggiates on the arp grid from step 2 (`arpeggiator`),
  * vol- / vol+ = the song's quality picks (tap latches, hold momentary), fader 4 = color
  * (triad / 7th / 9th), fader 3 = bend. The chord sound is the lead song's, admitted at a
@@ -545,6 +547,11 @@ struct eng_chord {
 	uint32_t rk_at;    /* its press block */
 	bool gated;        /* struck tones sound until the keys let go (and gate_min) */
 	int8_t xs;         /* the slot the sounding chord cut (set setting `chord replaces`), -1 */
+	/* the phrase: the degrees struck in this Function hold (the first 8, a nibble each), their
+	 * count (bit 7: the last strike was past the 8th, not in it) and the step the next rocker
+	 * press plays (0 again after every strike)
+	 */
+	uint8_t ph[4], phn, phi;
 	uint64_t gate_min; /* output frame */
 	uint8_t arp;       /* 0 off, 1 rocker hold (arpeggio / ratchet), 2 a stem arpeggio's degree pass */
 	int8_t adir;

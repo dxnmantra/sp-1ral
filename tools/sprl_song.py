@@ -356,7 +356,7 @@ def settings_bytes(s=None) -> bytes:
     """Bytes 74-91 of block 0. Every key optional (absent = the device's own value)."""
     s = s or {}
     b = bytearray(18)
-    b[0] = _tri(s.get("snap"))
+    b[0] = 3 if s.get("snap") == "loose" else _tri(s.get("snap"))
     b[1] = GRIDS.index(s["grid"]) + 1 if s.get("grid") else 0
     b[2] = int(s.get("late_ms", 0))
     b[3] = {None: 0, "chords": 1, "arpeggiator": 2}[s.get("rocker_hold")]
@@ -413,6 +413,8 @@ PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "fx throws", "key
 ROCKER_TAPS = ("nudge", "cue")
 ROCKER_ARMED_TAPS = ("strum", "voicing walk", "octave", "bass walk")
 ROCKER_ARMED_HOLDS = ("sustain", "ratchet")
+# set byte 168: the 1/16 snap grid's off points, as the share of the 1/8 before them
+SWINGS = ("straight", "54%", "58%", "62%", "66%")
 
 
 def _opt(names, v, what):
@@ -438,10 +440,11 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
     struct.pack_into("<HB", b, 92, len(items), len(scenes))
     b[95] = KEY_ROUTINGS.index((settings or {}).get("key_routing") or "stock")
     st = settings or {}
-    b[164:168] = bytes([_opt(PAD_MODES, st.get("pads"), "pads"),
+    b[164:169] = bytes([_opt(PAD_MODES, st.get("pads"), "pads"),
                         _opt(ROCKER_TAPS, st.get("rocker_tap"), "rocker_tap"),
                         _opt(ROCKER_ARMED_TAPS, st.get("rocker_armed_tap"), "rocker_armed_tap"),
-                        _opt(ROCKER_ARMED_HOLDS, st.get("rocker_armed_hold"), "rocker_armed_hold")])
+                        _opt(ROCKER_ARMED_HOLDS, st.get("rocker_armed_hold"), "rocker_armed_hold"),
+                        _opt(SWINGS, st.get("swing"), "swing")])
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))

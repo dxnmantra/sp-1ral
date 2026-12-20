@@ -930,8 +930,9 @@ class JamTest(unittest.TestCase):
                    key(4400, "fn", False)]
         log = self.run_sim(d, script + self.tap(7000), 9500)
         # the jump reads ahead from the press (the cue's first blocks), the rest of the ring
-        # after it: the sim's read model leaves a short gap (README, hot cues)
-        self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns [0-2], rc=0")
+        # after it: the sim's read model leaves a short gap (README, hot cues), a stem or two
+        # more often on a 1/16 than it did on the beat (less time to read ahead)
+        self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns [0-5], rc=0")
         sprl_song.sim_put_set(d, sprl_song.set_record(settings={"pads": "chords"}))
         take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
                 key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
@@ -946,6 +947,41 @@ class JamTest(unittest.TestCase):
             self.assertEqual(len(m), 1, log[-2000:])
             self.assertIn(", 0 bad", m[0])
             outs.append(wav(e))
+        self.assertEqual(outs[0], outs[1])
+
+    def test_snap_dial_replay(self):
+        """A set with loose snap, a 66 % swing and hot-cue pads: a jam with two cue presses (the
+        jumps land on the snap grid or at the press) and a loop replays from the same set with
+        every checkpoint and snap offset matching, twice bit-identical."""
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, sprl_song.pack(stems(12, 0), bpm=120, hot_cues=[16, 8]))
+        sprl_song.sim_put_pool(d, 512)
+        sprl_song.sim_put_set(d, sprl_song.set_record(
+            settings={"pads": "hot cues", "snap": "loose", "swing": "66%"}))
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
+        script += [key(4000, "fn", True), key(4100, "track_1", True), key(4300, "track_1", False),
+                   key(4777, "track_2", True), key(4900, "track_2", False), key(5000, "fn", False),
+                   key(5333, "play", True), key(5400, "play", False),
+                   key(6000, "play", True), key(6100, "play", False)]
+        log = self.run_sim(d, script + self.tap(7000), 9500)
+        self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns ([0-9]|10), rc=0")  # two jumps
+        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        outs = []
+        for _ in range(2):
+            e = tempfile.mkdtemp(prefix="sprl-sim-")
+            self.addCleanup(shutil.rmtree, e, True)
+            shutil.copy(os.path.join(d, "emmc.img"), e)
+            log = self.run_sim(e, take, 11000)
+            m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+            self.assertEqual(len(m), 1, log[-2000:])
+            self.assertIn(", 0 bad", m[0])
+            self.assertIn("snaps 0, late 0", m[0])
+            outs.append(wav(e))
+        self.assertGreater(sum(1 for x in outs[0] if x), 48000)
         self.assertEqual(outs[0], outs[1])
 
     def test_midi_clock_jam(self):

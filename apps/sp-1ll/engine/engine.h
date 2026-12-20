@@ -288,9 +288,15 @@ struct eng_port {
 	void (*jam)(void *ctx);
 };
 
+/* Snap strength (set byte 74): off = an action lands at the press; full = it waits for the
+ * next grid point unless pressed within the late window after one; loose = a press within the
+ * window before a point lands at the press too, so only a press far off is moved.
+ */
+enum { ENG_SNAP_OFF, ENG_SNAP_FULL, ENG_SNAP_LOOSE };
+
 struct eng_cfg {
 	uint32_t pair_blocks; /* vol pair window (CONFIG_SPRL_RESTART_PAIR_MS / 2) */
-	bool snap_on;         /* defaults: on, 1/16, 30 ms */
+	uint8_t snap_on;      /* ENG_SNAP_*; defaults: full, 1/16, 30 ms */
 	uint8_t snap_grid;
 	uint8_t late_ms;
 	bool pickup_hint;     /* default on */
@@ -314,6 +320,7 @@ struct eng_cfg {
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
 	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
 	bool half;            /* a lo-fi mix runs at 24 kHz (tuning record: lofi_24k; default on) */
+	uint8_t swing;        /* set setting: the 1/16 snap grid's off points, twelfths of a step later (0-4) */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems), a scene

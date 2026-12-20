@@ -467,6 +467,73 @@ static void test_snap(void)
 	CHECK(!E.loop_on);
 }
 
+/* Snap strength and swing. A loop pressed `d` frames after the 1/16 point at 288,000 (the next
+ * one: 294,000) with the settings given; returns where the loop starts (la).
+ */
+static int64_t snap_press(int strength, int late_ms, int swing, int d)
+{
+	struct eng_cfg c;
+
+	eng_cfg_default(&c);
+	c.cost[ENG_CY_OVERHEAD] = ENG_CPU_FRAME * c.budget_pct / 100 - 1060; /* setup()'s model */
+	c.cost[ENG_CY_VOICE] = c.cost[ENG_CY_RESAMPLE] = c.cost[ENG_CY_XFADE] = c.cost[ENG_CY_CUT] = 90;
+	if (strength >= 0) { /* -1: the defaults, untouched */
+		c.snap_on = (uint8_t)strength;
+		c.late_ms = (uint8_t)late_ms;
+		c.swing = (uint8_t)swing;
+	}
+	setup_cfg(1, &c);
+	faders(1023, 0, 0, 0);
+	run(50);
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_PLAY, false);
+	run(3000 - 1);
+	CHECK(E.M == 288000);
+	run(d / ENG_BLOCK);
+	key(ENG_PLAY, true);
+	step();
+	bool now = E.loop_on;
+
+	while (!E.loop_on && E.M < 310000) {
+		step();
+	}
+	CHECK(E.loop_on && E.underruns == 0);
+	CHECK(now == (E.npend == 0 && E.tl[0].la <= 288000 + d));
+	return E.tl[0].la;
+}
+
+static void test_snap_dial(void)
+{
+	/* full (the default): late 28 ms at once from the point, 32 ms and 25 ms early wait */
+	CHECK(snap_press(-1, 0, 0, 1344) == 288000);
+	CHECK(snap_press(-1, 0, 0, 1536) == 294000);
+	CHECK(snap_press(-1, 0, 0, 4800) == 294000);
+	CHECK(snap_press(ENG_SNAP_FULL, 30, 0, 4800) == 294000);
+	/* loose: 25 ms before the point stays at the press; 50 ms before (and 32 ms after) waits;
+	 * a 20 ms window: 25 ms early waits
+	 */
+	CHECK(snap_press(ENG_SNAP_LOOSE, 30, 0, 4800) == 292800);
+	CHECK(snap_press(ENG_SNAP_LOOSE, 30, 0, 3552) == 294000);
+	CHECK(snap_press(ENG_SNAP_LOOSE, 30, 0, 1536) == 294000);
+	CHECK(snap_press(ENG_SNAP_LOOSE, 30, 0, 1344) == 288000);
+	CHECK(snap_press(ENG_SNAP_LOOSE, 20, 0, 4800) == 294000);
+	/* off: every press where the hand put it */
+	CHECK(snap_press(ENG_SNAP_OFF, 30, 0, 1344) == 288000 + 1344);
+	CHECK(snap_press(ENG_SNAP_OFF, 30, 0, 3552) == 288000 + 3552);
+	CHECK(snap_press(ENG_SNAP_OFF, 30, 0, 4800) == 292800);
+	/* swing 4/12: the off 1/16 at 294,000 moves to 296,000 (its late window with it), the
+	 * beat's own points stay
+	 */
+	CHECK(snap_press(ENG_SNAP_FULL, 30, 4, 1344) == 288000);
+	CHECK(snap_press(ENG_SNAP_FULL, 30, 4, 4800) == 296000);
+	CHECK(snap_press(ENG_SNAP_FULL, 30, 4, 6240) == 296000);
+	CHECK(snap_press(ENG_SNAP_FULL, 30, 4, 8064 + 960) == 296000);
+	CHECK(snap_press(ENG_SNAP_FULL, 30, 4, 8064 + 1920) == 300000);
+	CHECK(snap_press(ENG_SNAP_LOOSE, 30, 4, 6912) == 288000 + 6912);
+	printf("  snap dial: full = late window only; loose = an early press within the window stays; off = the press; swing moves the off 1/16\n");
+}
+
 /* A Track tap cuts the slot within one block; 3 Tracks held solo the 4th. */
 static void test_cut(void)
 {
@@ -5719,14 +5786,16 @@ static void test_pads(void)
 	setup(0, 65536);
 	E.cfg.pads = ENG_PAD_HCUE;
 	play_from_start();
-	run_to(30000); /* beat 1 + */
+	run_to(32000); /* beat 1 +, 40 ms past a 1/16 point: past the late window */
 	key(ENG_FN, true);
 	step();
-	int64_t beat = (E.M / 24000 + 1) * 24000;
+	int64_t beat = (E.M / 6000 + 1) * 6000; /* the next 1/16 (36,000: not a beat) */
 
 	key(ENG_T1, true);
 	step();
-	CHECK(E.tl[0].S < 24000 * 3); /* not yet: on the next beat */
+	CHECK(E.tl[0].S < 24000 * 3 && E.npend == 1); /* not yet: on the snap grid */
+	run_to(beat - ENG_BLOCK);
+	CHECK(E.tl[0].S < 24000 * 3);
 	run_to(beat + ENG_BLOCK);
 	int64_t want = 20 * 24000 + (E.M - beat);
 
@@ -5735,7 +5804,8 @@ static void test_pads(void)
 	run(20);
 	uint32_t n0 = E.nacks;
 
-	beat = (E.M / 24000 + 1) * 24000;
+	run_to((E.M / 6000 + 1) * 6000 + 2000);
+	beat = (E.M / 6000 + 1) * 6000;
 	key(ENG_T1, true); /* + Track 2 within 30 ms: cue 5 */
 	step();
 	key(ENG_T2, true);
@@ -5749,6 +5819,7 @@ static void test_pads(void)
 	run(300);
 	key(ENG_T3, false);
 	CHECK(E.nacks == n0 + 1);
+	run_to((E.M / 6000 + 1) * 6000 + 2000);
 	key(ENG_T2, true);
 	step();
 	key(ENG_T3, true); /* 2 + 3 = cue 7: past the song's end, none */
@@ -5759,7 +5830,27 @@ static void test_pads(void)
 	key(ENG_FN, false);
 	run(10);
 	CHECK(E.ch.armed == false && !E.ch.on); /* no chord in this mode */
-	printf("  hot cues: Function + Track 1 -> beat 20 on the next beat, 1 + 2 -> cue 5, empty / past the end nack\n");
+	/* in the late window (10 ms after a 1/16): at once, counted from the point; snap off: at the press */
+	for (int off = 0; off < 2; off++) {
+		setup(0, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.snap_on = off ? ENG_SNAP_OFF : ENG_SNAP_FULL;
+		play_from_start();
+		run_to(off ? 32000 : 36000 + 480);
+		key(ENG_FN, true);
+		step();
+		int64_t m = E.M, from = off ? m : 36000;
+
+		key(ENG_T1, true);
+		step();
+		want = 20 * 24000 + (E.M - from);
+		CHECK(E.npend == 0 && E.tl[0].S >= want - ENG_BLOCK && E.tl[0].S <= want + ENG_BLOCK);
+		CHECK(off || m - 36000 > 2 * ENG_BLOCK); /* the lateness is told from a block's rounding */
+		key(ENG_T1, false);
+		key(ENG_FN, false);
+		step();
+	}
+	printf("  hot cues: Function + Track 1 -> beat 20 on the next 1/16 (late window: at once, on the grid; snap off: at the press), 1 + 2 -> cue 5, empty / past the end nack\n");
 
 	/* loop-roll pads: 1/8 (Track 2) while held, Track 4 = 1/32 now; slip at release */
 	setup(0, 65536);
@@ -6388,6 +6479,20 @@ static void test_set_settings(void)
 	      E.cfg.rocker_hold == ENG_HOLD_ARP && E.cfg.grain_mono && E.proj == 110u << 16);
 	CHECK(E.bpm == 110u << 16); /* the master at once */
 	/* a lead change (song 2 at 100 BPM taken) keeps the project tempo */
+	setrec[74] = 3; /* loose snap, the swing (168: 1 = straight .. 5 = 4/12 of a step) */
+	setrec[168] = 5;
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.cfg.snap_on == ENG_SNAP_LOOSE && E.cfg.swing == 4);
+	setrec[168] = 6; /* unknown: kept */
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.cfg.swing == 4);
+	setrec[168] = 1;
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.cfg.swing == 0);
+	setrec[74] = 1;
+	setrec[168] = 0;
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.cfg.snap_on == ENG_SNAP_FULL);
 	setrec[74] = 0;
 	eng_lanes_set(&E, set_seal());
 	play_from_start();
@@ -7437,6 +7542,7 @@ int main(int argc, char **argv)
 	test_underrun();
 	test_glide();
 	test_snap();
+	test_snap_dial();
 	test_cut();
 	test_vol();
 	test_stop_off();

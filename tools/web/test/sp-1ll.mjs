@@ -104,7 +104,11 @@ test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker s
   assert.throws(() => G.packSong(pcm, { hot_cues: [8191] }), /hot cue/);
   const r = SETM.setRecord({ settings: { pads: "loop rolls", rocker_tap: "nudge", rocker_armed_tap: "voicing walk", rocker_armed_hold: "ratchet" } });
   assert.deepEqual([...r.subarray(164, 168)], [3, 1, 2, 2]);
-  assert.deepEqual([...SETM.setRecord({}).subarray(164, 168)], [0, 0, 0, 0]);
+  assert.deepEqual([...SETM.setRecord({}).subarray(164, 169)], [0, 0, 0, 0, 0]);
+  const sw = SETM.setRecord({ settings: { snap: "loose", swing: "66%" } });
+  assert.deepEqual([sw[74], sw[168]], [3, 5]);
+  eqBytes(sw, pySet({ settings: { snap: "loose", swing: "66%" } }), "loose snap, swing");
+  assert.throws(() => SETM.setRecord({ settings: { swing: "70%" } }), /swing/);
   assert.throws(() => SETM.setRecord({ settings: { pads: "drums" } }), /pads/);
   for (const p of SETM.PAD_MODES) eqBytes(SETM.setRecord({ settings: { pads: p } }), pySet({ settings: { pads: p } }), p);
 });

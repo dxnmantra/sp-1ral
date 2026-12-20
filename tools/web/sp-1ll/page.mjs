@@ -600,9 +600,13 @@ function itemRow(it, i) {
 function showSet() {
   const s = st.set, box = $("set-settings");
   box.replaceChildren(
-    field("snap", sel(TRI, triOf(s.settings.snap), (v) => { s.settings.snap = triGet(v); saveSet(); })),
+    field("snap", sel([TRI[0], TRI[1], ["loose", "loose"], TRI[2]], s.settings.snap === "loose" ? "loose" : triOf(s.settings.snap),
+      (v) => { s.settings.snap = v === "loose" ? v : triGet(v); saveSet(); }),
+      "on: an action waits for the next grid point, unless pressed within the late window after one; loose: a press within the window before a point stays where you played it too; off: every press as played"),
     field("grid", sel([["", "device default"], ...SET.GRIDS.map((g) => [g, g])], s.settings.grid || "", (v) => { s.settings.grid = v || undefined; saveSet(); })),
     field("late window", num(s.settings.late_ms || 0, 255, (v) => { s.settings.late_ms = v; saveSet(); }), "ms, 0 = device default"),
+    field("swing", sel([["", "device default"], ...SET.SWINGS.map((t) => [t, t])], s.settings.swing || "", (v) => { s.settings.swing = v || undefined; saveSet(); }),
+      "the 1/16 snap grid's off points, later: 66% = a triplet feel; default straight"),
     field("rocker hold", sel([["", "device default"], ["chords", "chords"], ["arpeggiator", "arpeggiator"]], s.settings.rocker_hold || "", (v) => { s.settings.rocker_hold = v || undefined; saveSet(); })),
     field("chord source", sel([["", "device default"], ["song", "song"], ["track select", "track select"], ["last touched", "last touched"]], s.settings.chord_source || "",
       (v) => { s.settings.chord_source = v || undefined; saveSet(); })),
@@ -618,7 +622,7 @@ function showSet() {
       "a broken vol key: the other one taps its own action and holds the broken one's; restart = track 2 + track 3 + the working vol key, 2 s"),
     field("function + track", sel([["", "device default"], ...["chords", "hot cues", "loop rolls", "fx throws"].map((t) => [t, t])], s.settings.pads || "",
       (v) => { s.settings.pads = v || undefined; saveSet(); }),
-      "one at a time: chords (default); hot cues = the song jumps to cue n on the next beat (pairs 1+2, 3+4, 2+3 = cues 5-7); loop rolls = 1/4 .. 1/32 while held, the song slips on; fx throws = the stem into the spring while held"),
+      "one at a time: chords (default); hot cues = the song jumps to cue n on the snap grid (pairs 1+2, 3+4, 2+3 = cues 5-7); loop rolls = 1/4 .. 1/32 while held, the song slips on; fx throws = the stem into the spring while held"),
     field("rocker tap", sel([["", "device default"], ["nudge", "phase nudge"], ["cue", "cue next / previous"]], s.settings.rocker_tap || "",
       (v) => { s.settings.rocker_tap = v || undefined; saveSet(); })),
     field("rocker after a chord", sel([["", "device default"], ...["strum", "voicing walk", "octave"].map((t) => [t, t])], s.settings.rocker_armed_tap || "",

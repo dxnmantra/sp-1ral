@@ -336,13 +336,16 @@ lo-fi song (its rate check) rather than play it wrong.
 (studio: set settings, `function + track`; set byte 164), exactly one mode at a time:
 
 - **chords** (default): degrees, as above.
-- **hot cues**: Function + Track n = the lead song jumps to hot cue n on the next beat (its
+- **hot cues**: Function + Track n = the lead song jumps to hot cue n on the snap grid, by the
+  same rule as every snapped action (the next grid point, or at once within the late window
+  after one, the song placed as if it had jumped on the point; snap off: at the press; its
   position from then, a latched loop moves with it); pairs within 30 ms as the degrees: 1+2 =
   cue 5, 3+4 = cue 6, 2+3 = cue 7. Up to 7 cues a song, placed in the studio on the song's grid
   (upload: `hot cues`, bar or bar.beat) and stored in the song header. An empty cue (or one past
   the end, or a song without a grid): the double flash. The jump reads the cue's first blocks
   ahead from the press; the rest of the ring after it (the sim's read model leaves a short gap
-  of a few ms at a far jump: listen on the device). There is no device gesture to set a cue:
+  of a few ms at a far jump, on a 1/16 grid or with no wait at all in more stems than a jump
+  on the beat had, as there is less time to read ahead: listen on the device). There is no device gesture to set a cue:
   the device never writes a song header, and every Function + Track combination is the jump.
 - **loop rolls**: Function + Track 1 / 2 / 3 / 4 held = a roll of 1/4 (a beat), 1/8, 1/16, 1/32
   from the next grid point (snap), momentary; another pad while one is held changes the length
@@ -495,7 +498,7 @@ drawable, silent.
 **Set list and scenes.** The set record's list: songs (each with an optional role swap: slot
 n takes the stem of another role), scenes and separators (cueing steps over them). A song
 whose header no longer matches its uid is skipped; a list with no playable song falls back to
-the catalog. Its settings: snap, grid and late window, rocker hold, chord source, pickup hint,
+the catalog. Its settings: snap, grid, late window and swing (below), rocker hold, chord source, pickup hint,
 granular capture, the scene transition, and the project tempo (the master tempo: a tap
 overrides it, the lead follows it). A cued scene is taken with take all: it is admitted whole (the read rate and
 the CPU cap of its end state plus its crossfades; refused: a nack, nothing changes), then
@@ -536,7 +539,19 @@ on the 8-bit line with its history. Version 9 (0.21.0): the cue goes around past
 end, and the CPU guard passes a releasing chord over and, with nothing left, sheds a voice (a
 jam that pressed Function + vol past an end, or met the guard, replays differently). Version
 10: a fader moved under a Track, Play or vol key on the same layer is taken at the release
-(above); before, it held until moved again.
+(above); before, it held until moved again. A hot cue jumps on the snap grid (before: always
+on the next beat).
+
+**Snap.** A snapped action (a loop, a chord or strum, a freeze, a beat repeat, a loop roll, a
+hot cue) waits for the next point of the grid (default 1/16), except within the late window
+(default 30 ms, at most half a step) after a point: then it acts at once and counts as that
+point. The set's snap setting is a dial to turn down with practice: **on** (the default, as
+described); **loose**: a press within the same window before a point also acts at the press
+and stays where it was played, so only a press far from every point is moved (narrow the late
+window to tighten it); **off**: every press acts where the hand put it. **Swing** (straight,
+54, 58, 62, 66 %) moves the 1/16 grid's off points later, 66 % being a triplet feel; the
+windows move with them. It applies to the 1/16 snap grid only: other grids, the fader glide's
+landing, roll and beat-repeat slices stay straight.
 
 **Master record** (the set's `master record` setting, off by default). A jam then also records
 what is heard: the output after the limiter, IMA-ADPCM (the song format's 512 B blocks, a

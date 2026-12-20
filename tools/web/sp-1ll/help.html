@@ -261,7 +261,7 @@
       <p>what <kbd>function</kbd> + <kbd>track n</kbd> plays: one mode for the whole set, picked in set settings (<code>function + track</code>).</p>
       <dl class="kv">
         <dt>chords</dt><dd>the default: strike chord n of the song's key (see <a href="#chords">chords</a>).</dd>
-        <dt>hot cues</dt><dd>the song jumps to cue n on the next beat; pairs 1+2, 3+4, 2+3 are cues 5, 6, 7. a latched loop moves with it.
+        <dt>hot cues</dt><dd>the song jumps to cue n on the snap grid, like every snapped action (snap off: at the press); pairs 1+2, 3+4, 2+3 are cues 5, 6, 7. a latched loop moves with it.
           place up to 7 cues in the upload panel (<code>hot cues</code>, as bar or bar.beat; the song needs a beat grid). an empty cue: the nack. there is no key to set a cue on the device.</dd>
         <dt>loop rolls</dt><dd>held: track 1 / 2 / 3 / 4 roll 1/4, 1/8, 1/16, 1/32 of a beat from the next grid point. another pad while one is held changes the length; let go and the song carries on where it would have been. a latched loop: the pads nack (stop it first).</dd>
         <dt>fx throws</dt><dd>held: that slot's send to the spring at full; let go and the tail rings out. no room for the spring: the nack.</dd>
@@ -659,7 +659,8 @@
     <section class="plate" id="set-settings">
       <h2>set settings</h2>
       <dl class="kv">
-        <dt>snap, grid, late window</dt><dd>actions wait for the next grid point; a press just after one fires at once.</dd>
+        <dt>snap, grid, late window</dt><dd>on: actions wait for the next grid point; a press just after one (within the late window) fires at once. loose: a press just before one stays where you played it too, so only a press far off is moved. off: every press as played. turn it down as your timing improves.</dd>
+        <dt>swing</dt><dd>moves the 1/16 grid's off points later (54% .. 66%, 66% = a triplet feel), so snapped chords, loops and cues sit with a swung song. other grids stay straight.</dd>
         <dt>rocker hold</dt><dd>a held strum sustains the chord, or arpeggiates.</dd>
         <dt>chord source</dt><dd>which stem the harmonizer and arpeggio use.</dd>
         <dt>pickup hint</dt><dd>the soft track blink when a fader is away from its value.</dd>

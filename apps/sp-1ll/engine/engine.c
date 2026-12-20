@@ -116,7 +116,7 @@ static void grain_drop(struct eng *e, int n);
 static void grain_act(struct eng *e, int n);
 static void grain_arrive(struct eng *e);
 static void chord_strike(struct eng *e, int deg, int off);
-static void hcue_jump(struct eng *e, int k);
+static void hcue_jump(struct eng *e, int k, int64_t late);
 static int64_t hcue_frame(const struct eng_song *s, int k);
 static void roll_pad_end(struct eng *e);
 static void pad_key(struct eng *e, int k, bool dn);
@@ -352,10 +352,12 @@ static uint64_t snap_step(const struct eng *e)
 }
 
 /* Fire point (master frame) of an action pressed at master frame raw on a grid of step st
- * from origin org (Q32.32); *anchor = the grid point it counts as. A press within the late
- * window (min(late, half a step)) after a point fires at once.
+ * from origin org (Q32.32), its odd points sw later (swing); *anchor = the grid point it counts
+ * as. A press within the late window (min(late, half a step)) after a point fires at once.
+ * Loose snap: so does a press within the same window before a point (it counts as the press:
+ * a pushed strike stays where the hand put it).
  */
-static int64_t snap_to(const struct eng *e, int64_t raw, int64_t org, uint64_t st,
+static int64_t snap_to(const struct eng *e, int64_t raw, int64_t org, uint64_t st, int64_t sw,
 		       int64_t *anchor)
 {
 	if (!st) {
@@ -363,22 +365,35 @@ static int64_t snap_to(const struct eng *e, int64_t raw, int64_t org, uint64_t s
 		return raw;
 	}
 	int64_t w = e->cfg.snap_on ? (int64_t)e->cfg.late_ms * 48 : 0;
-	int64_t half = (int64_t)(st >> 33);
-	int64_t k = floordiv((int64_t)((uint64_t)raw << 32) - org, (int64_t)st);
-	int64_t gq = org + k * (int64_t)st;
-	int64_t gp = gq >> 32;
+	int64_t half = (int64_t)(st >> 33), lim = w < half ? w : half;
+	int64_t rq = (int64_t)((uint64_t)raw << 32);
+	int64_t k = floordiv(rq - org, (int64_t)st);
 
-	if (raw - gp <= (w < half ? w : half)) {
+	if ((k & 1) && rq < org + k * (int64_t)st + sw) {
+		k--; /* before the swung point: after the point before it */
+	}
+	int64_t gp = (org + k * (int64_t)st + (k & 1 ? sw : 0)) >> 32;
+	int64_t np = (org + (k + 1) * (int64_t)st + (k & 1 ? 0 : sw)) >> 32;
+
+	if (raw - gp <= lim) {
 		*anchor = gp;
 		return raw;
 	}
-	*anchor = (gq + (int64_t)st) >> 32;
-	return *anchor;
+	if (e->cfg.snap_on == ENG_SNAP_LOOSE && np - raw <= lim) {
+		*anchor = raw;
+		return raw;
+	}
+	*anchor = np;
+	return np;
 }
 
+/* The snap grid; a 1/16 grid's off points (from the beat) swing cfg.swing twelfths of a step. */
 static int64_t snap(const struct eng *e, int64_t raw, int64_t *anchor)
 {
-	return snap_to(e, raw, e->g0_q, snap_step(e), anchor);
+	uint64_t st = snap_step(e);
+
+	return snap_to(e, raw, e->g0_q, st,
+		       e->cfg.snap_grid == ENG_G16 ? (int64_t)(st / 12) * e->cfg.swing : 0, anchor);
 }
 
 /* Bar grid: a bar point as origin, and the bar step. */
@@ -923,7 +938,7 @@ static bool ring_ready(const struct eng *e, int n)
 	return true;
 }
 
-/* Jump prefetch: where a voice goes next. A hot cue jump due on the beat; a Track setup held (the timeline when it rejoins,
+/* Jump prefetch: where a voice goes next. A hot cue jump due on its grid point; a Track setup held (the timeline when it rejoins,
  * else the same place in its new direction); a brake about to land (the
  * timeline at the landing).
  */
@@ -934,7 +949,7 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	int64_t base = -1;
 	int dir = 1, cnt = 0;
 
-	for (int i = 0; v->tl == e->lead && i < e->npend; i++) { /* a hot cue jump on the beat */
+	for (int i = 0; v->tl == e->lead && i < e->npend; i++) { /* a hot cue jump on its grid point */
 		if (e->pend[i].act == A_HCUE) {
 			base = hcue_frame(&e->tl[v->tl].song, e->pend[i].arg);
 		}
@@ -1653,7 +1668,7 @@ static void roll_begin(struct eng *e, uint8_t mode)
 	}
 	int64_t anchor;
 
-	roll_step(e, snap_to(e, e->M, bar_org(e), bar_q(e), &anchor));
+	roll_step(e, snap_to(e, e->M, bar_org(e), bar_q(e), 0, &anchor));
 }
 
 /* Mix-in Track n tap: swap slot n at the next beat (crossfade 1 beat); again mid-fade =
@@ -1688,7 +1703,7 @@ static void swap(struct eng *e, int n)
 	if (!target(e, n, e->mixdir, &j, &k)) {
 		return;
 	}
-	int64_t anchor, at = e->beat_q && e->playing ? snap_to(e, e->M, e->g0_q, e->beat_q, &anchor)
+	int64_t anchor, at = e->beat_q && e->playing ? snap_to(e, e->M, e->g0_q, e->beat_q, 0, &anchor)
 						     : e->M;
 
 	(void)sched_switch(e, n, j, k, at, beat_frames(e), X_AUTO, false);
@@ -2026,7 +2041,7 @@ static bool scene_take(struct eng *e)
 		c->fire |= scene_src(e, n, &j, &k) ? (uint8_t)(1u << n) : 0u;
 	}
 	if (e->playing && e->beat_q) {
-		at = snap_to(e, e->M, bar_org(e), bar_q(e), &anchor);
+		at = snap_to(e, e->M, bar_org(e), bar_q(e), 0, &anchor);
 	}
 	roll_begin(e, (uint8_t)(ROLL_TAKE + e->cfg.scene_take));
 	if (at > e->M && e->playing) {
@@ -2793,7 +2808,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		return;
 	}
 	if (a == A_HCUE) {
-		hcue_jump(e, arg);
+		hcue_jump(e, arg, 0);
 		return;
 	}
 	if (a == A_LOOP) {
@@ -4129,8 +4144,10 @@ static int64_t hcue_frame(const struct eng_song *s, int k)
 	return f < (int64_t)s->frames ? f : -1;
 }
 
-/* The lead song jumps to hot cue k (a loop moves with it); none = a nack. */
-static void hcue_jump(struct eng *e, int k)
+/* The lead song jumps to hot cue k (a loop moves with it), as if `late` master frames ago (a
+ * press in the late window: the song stays on the grid); none = a nack.
+ */
+static void hcue_jump(struct eng *e, int k, int64_t late)
 {
 	struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
 	int64_t f = t && t->used && t->run ? hcue_frame(&t->song, k) : -1;
@@ -4139,6 +4156,7 @@ static void hcue_jump(struct eng *e, int k)
 		nack(e);
 		return;
 	}
+	f += f + tl_frames(t, late) < (int64_t)t->song.frames ? tl_frames(t, late) : 0;
 	if (t->lp) {
 		t->la += f - t->S;
 		t->lz += f - t->S;
@@ -4188,16 +4206,16 @@ static void pad_key(struct eng *e, int k, bool dn)
 					return;
 				}
 			}
-			hcue_jump(e, pair[f][k]); /* fired already (stopped, or on the beat): again */
+			hcue_jump(e, pair[f][k], 0); /* fired already (stopped, or at its point): again */
 			return;
 		}
 		e->pad.first = (int8_t)(k + 1);
 		e->pad.at = e->blk;
-		if (!e->playing || !e->beat_q || e->npend == ENG_PEND) {
-			hcue_jump(e, k + 1);
-		} else {
-			int64_t at = next_point(e, e->M, false); /* on the next beat */
+		int64_t anchor = e->M, at = e->playing ? snap(e, e->M, &anchor) : e->M;
 
+		if (at <= e->M || e->npend == ENG_PEND) { /* stopped, snap off, the late window */
+			hcue_jump(e, k + 1, e->M - anchor);
+		} else { /* on the snap grid, as every trigger */
 			pend_add(e, A_HCUE, (int8_t)(k + 1), at, at);
 		}
 	} else if (e->cfg.pads == ENG_PAD_ROLL && dn) {
@@ -6637,7 +6655,9 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		struct eng_cfg *c = &e->cfg;
 		uint32_t proj = rd32(set + 80);
 
-		c->snap_on = set[74] ? set[74] == 1 : c->snap_on;
+		c->snap_on = set[74] == 1 ? ENG_SNAP_FULL : set[74] == 2 ? ENG_SNAP_OFF :
+			     set[74] == 3 ? ENG_SNAP_LOOSE : c->snap_on;
+		c->swing = set[168] && set[168] <= 5 ? (uint8_t)(set[168] - 1) : c->swing;
 		c->snap_grid = set[75] && set[75] <= ENG_GRIDS ? (uint8_t)(set[75] - 1) : c->snap_grid;
 		c->late_ms = set[76] ? set[76] : c->late_ms;
 		c->rocker_hold = set[77] == 1 || set[77] == 2 ? (uint8_t)(set[77] - 1) : c->rocker_hold;

@@ -16,6 +16,8 @@ export const PAD_MODES = ["chords", "hot cues", "loop rolls", "stem stabs", "fx 
 export const ROCKER_TAPS = ["nudge", "cue"];
 export const ROCKER_ARMED_TAPS = ["strum", "voicing walk", "octave", "bass walk"];
 export const ROCKER_ARMED_HOLDS = ["sustain", "ratchet"];
+// byte 168: the 1/16 snap grid's off points, as the share of the 1/8 before them (straight = 50 %)
+export const SWINGS = ["straight", "54%", "58%", "62%", "66%"];
 const opt = (list, v, what) => { if (v === undefined || v === null) return 0; const i = list.indexOf(v); if (i < 0) throw new Error(`${what}: one of ${list.join(", ")}`); return i + 1; };
 const enc = new TextEncoder();
 const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -37,7 +39,7 @@ export const shapeRecord = (s) => Uint8Array.from([...s.points, s.morph, s.rate 
 /** Bytes 74-91 of block 0; every key optional (absent = the device's own). */
 export function settingsBytes(s = {}) {
   const b = new Uint8Array(18);
-  b[0] = tri(s.snap); b[1] = pick(GRIDS, s.grid); b[2] = s.late_ms || 0;
+  b[0] = s.snap === "loose" ? 3 : tri(s.snap); b[1] = pick(GRIDS, s.grid); b[2] = s.late_ms || 0;
   b[3] = pick(["chords", "arpeggiator"], s.rocker_hold);
   b[4] = pick(["song", "track select", "last touched"], s.chord_source);
   b[5] = tri(s.pickup_hint);
@@ -97,7 +99,8 @@ export function setRecord(j) {
   out[95] = Math.max(0, KEY_ROUTINGS.indexOf(j.settings?.key_routing));
   const st = j.settings || {};
   out.set([opt(PAD_MODES, st.pads, "pads"), opt(ROCKER_TAPS, st.rocker_tap, "rocker_tap"),
-    opt(ROCKER_ARMED_TAPS, st.rocker_armed_tap, "rocker_armed_tap"), opt(ROCKER_ARMED_HOLDS, st.rocker_armed_hold, "rocker_armed_hold")], 164);
+    opt(ROCKER_ARMED_TAPS, st.rocker_armed_tap, "rocker_armed_tap"), opt(ROCKER_ARMED_HOLDS, st.rocker_armed_hold, "rocker_armed_hold"),
+    opt(SWINGS, st.swing, "swing")], 164);
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

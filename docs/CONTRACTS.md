@@ -1092,7 +1092,7 @@ Block 0:
 | 8 | 4 lane records, 16 B each (below) |
 | 72 | u8 transient threshold (0.5 dB steps, 0 = +6 dB) |
 | 73 | u8 transient floor (-dBFS, 0 = 40) |
-| 74 | u8 snap: 0 device default, 1 on, 2 off |
+| 74 | u8 snap: 0 device default, 1 on, 2 off, 3 loose (a press within the late window before a grid point acts at the press too; firmware before this value: off) |
 | 75 | u8 snap grid: 0 default, 1 + (1/4, 1/8, 1/16, 1/32, then the same as triplets) |
 | 76 | u8 late window, ms (0 = default) |
 | 77 | u8 rocker hold: 0 default, 1 chords, 2 arpeggiator |
@@ -1112,6 +1112,7 @@ Block 0:
 | 165 | u8 home rocker tap: 0 default (phase nudge), 1 phase nudge, 2 cue next (fwd) / previous (rwd) item |
 | 166 | u8 rocker tap after a chord strike: 0 default (strum), 1 strum, 2 voicing walk (inversion up fwd / down rwd), 3 octave up / down, 4 bass walk (not played yet: strum) |
 | 167 | u8 rocker hold after a chord strike: 0 default (the rocker hold setting, 77), 1 the same, 2 ratchet (not played yet) |
+| 168 | u8 snap swing, the 1/16 grid's off points later: 0 default (straight), 1 straight, 2-5 = 1-4 twelfths of a step (54, 58, 62, 66 % of the 1/8) |
 | 508 | u32 crc32 of bytes 0-507 |
 
 Lane record (16 B): u8 source (0 off, 1 shape, 2 follow, 3 random, 4 envelope); u8 rate (0-7 =

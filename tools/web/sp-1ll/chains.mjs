@@ -223,6 +223,33 @@ export function macroTargets(rec, c) {
   });
 }
 
+// ---- bake: static nodes rendered into the stem before upload (render.wasm sp1ll_bake_*) ----------------
+/** Whether node x runs the same every block (render.c sp1ll_bake_begin): filter without LFO, color, space without
+ *  chances, auto-wah as a follower, whammy. */
+export const staticNode = (x) => x.on && ((x.type === "filter" && !x.params[2]) || x.type === "color" || x.type === "whammy"
+  || (x.type === "space" && !x.params[6] && !x.params[7]) || (x.type === "auto-wah" && x.params[3] < 128));
+/** How many leading nodes of chain c can be baked: on at start, static, before the split, not a target of the
+ *  stem's macro record mac (a v1 / v2 record; the role default when not custom). Lanes are the caller's. */
+export function bakeable(c, mac) {
+  const hit = new Set(macroList(mac).filter((t) => t.kind === 0).map((t) => t.node));
+  let m = 0;
+  while (m < 4 && m < c.split && staticNode(c.nodes[m]) && !hit.has(m)) m++;
+  return m;
+}
+/** Chain c and macro record mac (as the device reads it: pass MAC_DEF[role] for a stem without its own) with their
+ *  first m nodes baked away: nodes shift down, empties at the end, the split m earlier; the macro (made custom) has
+ *  its node targets m lower (bakeable() keeps every target off the baked ones). */
+export function bakeChain(c, mac, m) {
+  if (!m) return { chain: c, mac };
+  const r = Uint8Array.from(mac), v2 = r[0] & 4;
+  r[0] |= 1;
+  for (let i = 0; i < (v2 ? 6 : 4); i++) {
+    const o = 1 + (v2 ? 4 : 6) * i;
+    if (r[o] >> 6 === 0) r[o] = r[o] & ~3 | ((r[o] & 3) - m) & 3;
+  }
+  return { chain: { ...c, nodes: [...c.nodes.slice(m), ...Array.from({ length: m }, () => node())], split: c.split - m }, mac: r };
+}
+
 /** The heavy-song warning (lowercase), or "" when beat repeat (the costliest effect) still fits. */
 export function heavyLine(k, v = T.defaults()) {
   const brep = v[T.I.cy_brep];

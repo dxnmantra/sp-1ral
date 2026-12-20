@@ -47,4 +47,13 @@ void *sp1ll_render_state(uint32_t *size);
 /* checkpoints, bad, first bad block, snap mismatches, late events, underruns, blocks, jam id */
 void sp1ll_render_stats(uint32_t s[8]);
 
+/* The studio's bake (render.c): node types as the chain record's (1 filter .. 6 whammy). */
+enum { SP1LL_BAKE_FILTER = 1, SP1LL_BAKE_COLOR, SP1LL_BAKE_GRAIN, SP1LL_BAKE_SPACE, SP1LL_BAKE_WAH,
+       SP1LL_BAKE_WHAMMY };
+#define SP1LL_BAKE_N 4096 /* frames per sp1ll_bake_run */
+uint8_t *sp1ll_bake_par(void);     /* the node's 9 params (chain record order) */
+int16_t *sp1ll_bake_buf(void);     /* SP1LL_BAKE_N interleaved stereo frames */
+int sp1ll_bake_begin(int type, int hs); /* -1: not bakeable */
+void sp1ll_bake_run(int n);
+
 #endif

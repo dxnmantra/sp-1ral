@@ -7,6 +7,7 @@
  */
 #include <string.h>
 #include "engine.h"
+#include "fx.h"
 #include "render.h"
 #include "tune.h"
 
@@ -207,6 +208,154 @@ void sp1ll_render_stats(uint32_t s[8])
 	s[5] = R.E.underruns;
 	s[6] = R.blocks;
 	s[7] = R.id;
+}
+
+/* ---- bake: a static chain node run over a stem's PCM before upload (the studio's bake) -------
+ * The node as the engine runs it (engine.c fx_set / fx_run, engaged, the same seeds), block by
+ * block at the song's engine rate (hs 1: 24 kHz). Static types only: filter without LFO, color,
+ * space without chances, auto-wah as a follower, whammy; not granular (its window and chances).
+ * ponytail: the knob mapping mirrors fx_set by hand; keep the two in step.
+ */
+static struct {
+	uint8_t type, p[9];
+	union {
+		struct fx_filter f;
+		struct fx_color c;
+		struct fx_spring s;
+		struct fx_wah w;
+		struct fx_shift h;
+	} u;
+	int16_t buf[2 * SP1LL_BAKE_N];
+} B;
+
+uint8_t *sp1ll_bake_par(void)
+{
+	return B.p;
+}
+
+int16_t *sp1ll_bake_buf(void)
+{
+	return B.buf;
+}
+
+int sp1ll_bake_begin(int type, int hs)
+{
+	const uint8_t *p = B.p;
+
+	if ((type == SP1LL_BAKE_FILTER && p[2]) || (type == SP1LL_BAKE_SPACE && (p[6] || p[7])) ||
+	    (type == SP1LL_BAKE_WAH && p[3] >= 128) || type < SP1LL_BAKE_FILTER || type > SP1LL_BAKE_WHAMMY ||
+	    type == SP1LL_BAKE_GRAIN) {
+		return -1;
+	}
+	B.type = (uint8_t)type;
+	fx_hs = (uint8_t)(hs ? 1 : 0);
+	switch (type) {
+	case SP1LL_BAKE_FILTER:
+		fx_filter_init(&B.u.f);
+		break;
+	case SP1LL_BAKE_COLOR:
+		fx_color_init(&B.u.c, 0x9E3779B9u);
+		break;
+	case SP1LL_BAKE_SPACE:
+		fx_spring_init(&B.u.s, 0x85EBCA6Bu, 0xC2B2AE35u);
+		break;
+	case SP1LL_BAKE_WAH:
+		fx_wah_init(&B.u.w);
+		break;
+	default:
+		fx_shift_init(&B.u.h);
+		break;
+	}
+	return 0;
+}
+
+static void bake_block(float *l, float *r, int n)
+{
+	float k[9];
+
+	for (int i = 0; i < 9; i++) {
+		k[i] = (float)B.p[i] / 255.0f;
+	}
+	switch (B.type) {
+	case SP1LL_BAKE_FILTER: {
+		struct fx_filter *f = &B.u.f;
+		int mode = (int)(k[4] * 255.0f + 0.5f);
+
+		f->f1 = k[0];
+		f->f2 = k[1];
+		f->lfo_d = k[2];
+		f->lfo_r = k[3];
+		f->mode = (uint8_t)(mode > FX_MIDS ? FX_LPHP : mode);
+		f->sw = k[5];
+		f->mix = k[8];
+		f->dj = 0.0f;
+		fx_filter_set(f, 0.0f, 1.0f);
+		if (!fx_filter_quiet(f)) {
+			fx_filter_run(f, l, r, n);
+		}
+		break;
+	}
+	case SP1LL_BAKE_COLOR:
+		B.u.c.drive = k[0];
+		B.u.c.wow = k[1];
+		B.u.c.crush = k[2];
+		B.u.c.tone = k[3];
+		B.u.c.mix = k[8];
+		fx_color_set(&B.u.c, 1.0f);
+		fx_color_run(&B.u.c, l, r, n);
+		break;
+	case SP1LL_BAKE_SPACE:
+		B.u.s.decay = k[0];
+		B.u.s.tone = k[1];
+		B.u.s.disp = k[2];
+		B.u.s.drip = k[3];
+		B.u.s.mix = k[8];
+		B.u.s.wet_only = false;
+		fx_spring_set(&B.u.s, 1.0f);
+		fx_spring_run(&B.u.s, l, r, n);
+		break;
+	case SP1LL_BAKE_WAH:
+		B.u.w.sens = k[0];
+		B.u.w.range = k[1];
+		B.u.w.q = k[2];
+		B.u.w.mode = k[3];
+		B.u.w.mix = k[8];
+		fx_wah_set(&B.u.w, 0.0f, 1.0f);
+		fx_wah_run(&B.u.w, l, r, n);
+		break;
+	default:
+		B.u.h.bend = k[0];
+		B.u.h.glide = k[1];
+		B.u.h.iv2 = k[2];
+		B.u.h.mix = k[3];
+		fx_shift_set(&B.u.h, 1.0f);
+		fx_shift_run(&B.u.h, l, r, n);
+		break;
+	}
+}
+
+/* n frames (<= SP1LL_BAKE_N) of sp1ll_bake_buf in place, in engine blocks (96 >> hs frames). */
+void sp1ll_bake_run(int n)
+{
+	float l[ENG_BLOCK], r[ENG_BLOCK];
+	int nb = ENG_BLOCK >> fx_hs;
+
+	for (int o = 0; o < n; o += nb) {
+		int m = n - o < nb ? n - o : nb;
+
+		for (int i = 0; i < m; i++) {
+			l[i] = (float)B.buf[2 * (o + i)];
+			r[i] = (float)B.buf[2 * (o + i) + 1];
+		}
+		bake_block(l, r, m);
+		for (int i = 0; i < m; i++) {
+			float a = l[i] < 0.0f ? l[i] - 0.5f : l[i] + 0.5f, b = r[i] < 0.0f ? r[i] - 0.5f : r[i] + 0.5f;
+
+			B.buf[2 * (o + i)] = (int16_t)(a > 32767.0f ? 32767 : a < -32768.0f ? -32768 : (int)a);
+			B.buf[2 * (o + i) + 1] = (int16_t)(b > 32767.0f ? 32767 : b < -32768.0f ? -32768 : (int)b);
+		}
+	}
+	fx_hs = 0;
 }
 
 #ifdef __wasm__

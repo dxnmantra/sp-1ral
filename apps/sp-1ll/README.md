@@ -316,6 +316,12 @@ leave 516 cycles a frame for effects where 0.16.2 left 376. Existing lo-fi songs
 are (no re-upload); `lofi_24k` 0 in the tuning record turns it off. The output is 0.33 ms later
 than at 48 kHz, and a delay effect's tail glitches once where the mix changes rate.
 
+**Bake (0.17.0, studio).** Static nodes a stem has on at its start (a filter without LFO, color,
+a spring without chances, auto-wah as a follower, whammy; before the split and not moved by
+the stem's macro) can be rendered into the stem's audio before upload, by the engine's own
+effect code (render.wasm), at the song's engine rate. The chain record loses those nodes, so the
+device spends nothing on them. Granular never bakes (its window and chances).
+
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
 default: filter > color > granular > space, all off, so the stem plays dry until a macro
 engages a node). Up to 4 nodes in any order, each with its params and an "on at start" flag,

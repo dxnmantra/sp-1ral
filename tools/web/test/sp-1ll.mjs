@@ -36,6 +36,7 @@ import * as J from "../sp-1ll/jam.mjs";
 import * as X from "../sp-1ll/jamedit.mjs";
 import * as Z from "../sp-1ll/stretch.mjs";
 import * as SETM from "../sp-1ll/set.mjs";
+import * as BK from "../sp-1ll/bake.mjs";
 
 const require = createRequire(import.meta.url);
 const S = require("../sprl.js");
@@ -400,6 +401,35 @@ test("o: macro presets: v2 records (6 x 4 B, zone index, curve), resolved to the
   const x = new Int16Array(2020), r = C.macroPreset("wash", c);
   const h = G.parseSongHeader(G.packSong([x, x], { macros: [r, null] }));
   assert.deepEqual([...h.macros[0]], [...r]); assert.ok(h.macros[1].every((b) => b === 0));
+});
+test("h: bake: static nodes on at start before the split, off the macro, rendered by render.wasm, taken out of the chain", async () => {
+  const nd = (type, on, p) => ({ ...C.node(type, on), ...(p ? { params: p } : {}) });
+  const c = { ...C.defaultChain(), nodes: [nd("filter", true, [40, 0, 0, 128, 0, 133, 0, 0, 255]), nd("color", true), nd("granular", true), nd("space", true)], split: 4 };
+  const none = C.macroRecord([]), onColor = C.macroRecord([{ kind: 0, node: 1, param: 0, curve: 0, zone: 0, from: 0, to: 200 }]);
+  assert.equal(C.bakeable(c, none), 2); // granular stops it
+  assert.equal(C.bakeable(c, onColor), 1); // the macro moves the color
+  assert.equal(C.bakeable({ ...c, split: 1 }, none), 1);
+  assert.equal(C.bakeable({ ...c, nodes: [nd("filter", true, [40, 0, 30, 128, 0, 133, 0, 0, 255]), ...c.nodes.slice(1)] }, none), 0); // an LFO
+  assert.equal(C.bakeable(C.defaultChain(), none), 0); // nothing on
+  const mac = C.macroRecord([{ kind: 0, node: 3, param: 8, curve: 0, zone: 0, from: 0, to: 255 }, { kind: 1, node: 0, param: 1, curve: 0, zone: 0, from: 0, to: 99 }]);
+  const b = C.bakeChain(c, mac, 2), l = C.macroList(b.mac);
+  assert.deepEqual(b.chain.nodes.map((x) => x.type), ["granular", "space", "empty", "empty"]);
+  assert.deepEqual([b.chain.split, l[0].node, l[1].kind, l[1].to, b.mac[0] & 5], [2, 1, 1, 99, 5]);
+  // through render.wasm: the low-pass bakes into the audio (darker), deterministic; the record loses 2 nodes
+  const w = await BK.bakeEngine(fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url)));
+  let x = 1; const st = new Int16Array(2 * 20000).map(() => ((x = x * 1103515245 + 12345 >>> 0) >>> 16) % 16000 - 8000);
+  const hf = (y) => { let a = 0; for (let k = 2; k < y.length; k += 2) a += (y[k] - y[k - 2]) ** 2; return a; };
+  const r = G.chainRecord(c), o = BK.bakeStems(w, [st, st], { chains: [r, null], macros: [none, null], mono: 0b11 });
+  assert.deepEqual(o.baked, [2, 0]);
+  assert.ok(hf(o.pcm[0]) < 0.25 * hf(st), "the low-pass in the audio");
+  assert.equal(o.pcm[1], st); assert.equal(o.mono, 0b11 & ~(G.isMono(o.pcm[0]) ? 0 : 1));
+  assert.deepEqual(C.fromRecord(o.chains[0]).nodes.map((n) => n.type), ["granular", "space", "empty", "empty"]);
+  const again = BK.bakeStems(w, [st], { chains: [r], macros: [none] });
+  assert.deepEqual(again.pcm[0], o.pcm[0]);
+  // a lo-fi song: baked at 24 kHz, handed back held (packSong's lofi() stores the 24 kHz frames)
+  const lo = BK.bakeStems(w, [st], { chains: [r], macros: [none], lofi: 1 }).pcm[0];
+  for (let k = 0; k < lo.length; k += 4) assert.ok(lo[k] === lo[k + 2] && lo[k + 1] === lo[k + 3]);
+  assert.throws(() => BK.bakeNode(w, nd("granular", true), new Int16Array(8)), /not bakeable/);
 });
 test("h: mono stems: byte 197 bit n, L = R = the mid; equal channels are mono anyway; the cost saves half a decode", () => {
   const st = new Int16Array(2 * 1010).map((_, k) => (k * 37 % 2001) - 1000), eq = G.toMono(st);

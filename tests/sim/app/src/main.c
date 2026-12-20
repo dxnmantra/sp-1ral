@@ -135,7 +135,7 @@ static bool song_checks(void)
 		}
 		const struct sprl_song_hdr *sh = (const void *)b;
 
-		if (!sprl_song_hdr_ok(sh, crc32_ieee(b, 508), e.len) || crc32_ieee(b, 512) != e.uid) {
+		if (!sprl_song_hdr_ok(sh, crc32_ieee(b, 508), e.len) || crc32_ieee(b, 508) != e.uid) {
 			return false;
 		}
 		for (uint32_t o = 0; o < e.len; o += 32) {

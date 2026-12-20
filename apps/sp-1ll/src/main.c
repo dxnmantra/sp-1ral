@@ -731,7 +731,7 @@ static uint16_t set_list(void)
 			if (it->kind == ENG_IT_SONG &&
 			    (sprl_emmc_read(it->lba, b, 1) ||
 			     !sprl_song_hdr_ok((const void *)b, eng_crc32(b, 508), it->blocks) ||
-			     eng_crc32(b, 512) != uid[j])) {
+			     !eng_uid_ok(uid[j], b))) {
 				it->kind = ENG_IT_NONE;
 			}
 		}

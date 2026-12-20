@@ -10,7 +10,8 @@
  *   [16384, area - 8192)      song data (songs, set record, jam pool)
  *   [area - 8192, area)       guard below the mod area: nobody writes it
  *
- * All little-endian, 512-byte blocks. Song uid = crc32 of the song's header block (512 B).
+ * All little-endian, 512-byte blocks. Song uid = the song header's crc32 (of bytes 0-507, stored
+ * at 508; before sp-1ll 0.18.0 the crc32 of the whole block, the same for every song).
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -85,7 +86,7 @@ BUILD_ASSERT(sizeof(struct sprl_cat_hdr) == 32, "CONTRACTS §12.1");
 struct sprl_cat_entry {
 	uint32_t start;    /* absolute block */
 	uint32_t len;      /* blocks */
-	uint32_t uid;      /* crc32 of the song header block */
+	uint32_t uid;      /* the song header's crc32 (bytes 0-507, stored at 508) */
 	uint32_t bpm;      /* Q16.16 */
 	uint8_t key;       /* tonic 0-11, bit 7 = minor */
 	uint8_t flags;     /* SPRL_CAT_F_* */

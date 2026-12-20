@@ -42,8 +42,7 @@ export async function walk(entry, out = []) {
 }
 
 const FULL = /^no room|catalog is full/;
-/** Already on the card: its catalog entry but the place. The uid alone can't tell: a header block ends
- *  in the crc32 of the rest, so the crc32 of the whole block (the uid) is the same for every song. */
+/** Already on the card: its catalog entry but the place. */
 const KEYS = ["uid", "len", "bpm", "key", "flags", "duration", "title", "artist"];
 const onCard = (lib, image) => { const e = entryFor(image, 0); return lib.entries.some((x) => KEYS.every((k) => x[k] === e[k])); };
 

@@ -314,7 +314,7 @@ class SimTest(unittest.TestCase):
             log = f.read()
         self.assertIn("catalog 1 seq 2 count 2", log)
         for i, b in enumerate(songs):
-            self.assertIn("song %d %08x %08x" % (i, zlib.crc32(b[:512]), zlib.crc32(b)), log)
+            self.assertIn("song %d %08x %08x" % (i, zlib.crc32(b[:508]), zlib.crc32(b)), log)
         end = sprl_song.data_end(7733248)
         with open(os.path.join(d, "emmc.img"), "rb") as f:
             f.seek((end - 1) * 512)

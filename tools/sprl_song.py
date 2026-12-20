@@ -257,7 +257,7 @@ def parse_song_header(h: bytes, blocks: int = None) -> dict:
                 chain=[h[200 + 48 * i:248 + 48 * i] for i in range(4)],
                 macro=[h[392 + 25 * i:417 + 25 * i] for i in range(4)],
                 notes=(notes_start, notes_len, notes_bits),
-                orig_bpm=struct.unpack_from("<I", h, 500)[0] / 65536, uid=zlib.crc32(h[:BLOCK]))
+                orig_bpm=struct.unpack_from("<I", h, 500)[0] / 65536, uid=uid_of(h))
 
 
 # --- set record (CONTRACTS §12.4; sp-1ll engine.h) ------------------------------------------
@@ -458,6 +458,17 @@ def newer(a: int, b: int) -> bool:
     return 0 < (a - b) & 0xFFFFFFFF < 0x80000000
 
 
+# Before sp-1ll 0.18.0 a uid was the crc32 of the whole header block, which ends in its own crc32:
+# the CRC residue, the same for every song and set. A catalog read gives such an entry its
+# header's crc32 (the uid now), kept at the next catalog write.
+UID_OLD = 0x2144DF1C
+
+
+def uid_of(block: bytes) -> int:
+    """A song's (or set record's) uid: its header's crc32 of bytes 0-507, stored at 508."""
+    return struct.unpack_from("<I", block, 508)[0]
+
+
 def read_catalog(read, cap: int):
     """read(lba, n) -> bytes. Returns (active copy 0/1 or None, seq, entries). A copy counts
     only if its header passes and its entries match the header's crc; the newer wins."""
@@ -474,6 +485,9 @@ def read_catalog(read, cap: int):
         if best[0] is None or newer(h["seq"], best[1]):
             best = (c, h["seq"], [parse_cat_entry(raw[i:i + ENTRY])
                                   for i in range(0, len(raw), ENTRY)])
+    for e in best[2]:
+        if e["uid"] == UID_OLD and not e["flags"] & F_JAM:
+            e["uid"] = uid_of(read(e["start"], 1))
     return best
 
 
@@ -747,7 +761,7 @@ def sim_put_set(sim_dir: str, rec: bytes) -> dict:
         start = allocate(entries, len(rec) // BLOCK, data_end(SIM_BLOCKS))  # the old set kept
         card.write(start, rec)
         entries = [x for x in entries if not x["flags"] & F_SET]
-        e = dict(start=start, len=len(rec) // BLOCK, uid=zlib.crc32(rec[:BLOCK]), flags=F_SET,
+        e = dict(start=start, len=len(rec) // BLOCK, uid=uid_of(rec), flags=F_SET,
                  title="set")
         commit_catalog(card, entries + [e], active, seq)
         return e
@@ -903,7 +917,7 @@ def main(argv=None) -> int:
                         chord=chord_field(a.chord, dict(x.split("=", 1) for x in a.chord_param)))
             with open(a.output, "wb") as f:
                 f.write(song)
-            print(f"wrote {a.output}: {len(song) // BLOCK} blocks, uid {zlib.crc32(song[:BLOCK]):08x}")
+            print(f"wrote {a.output}: {len(song) // BLOCK} blocks, uid {uid_of(song):08x}")
         elif a.cmd == "sim-ls":
             card = ImgCard(a.sim_dir)
             try:

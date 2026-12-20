@@ -313,6 +313,27 @@ class Catalog(unittest.TestCase):
         self.assertEqual(ss.read_catalog(read, CAP)[:2], (0, 5))
         self.assertIsNone(ss.read_catalog(read, CAP + 2048)[0])   # another card's bounds
 
+    def test_read_catalog_old_uids(self):
+        """A catalog written before 0.18.0 (every uid the CRC residue): each song and set gets
+        its header's crc32; a jam pool keeps its uid."""
+        card = {}
+        for k, lba in enumerate((16384, 16400, 16416)):
+            h = bytes([k + 1]) + bytes(507)
+            card[lba] = h + struct.pack("<I", zlib.crc32(h))
+        self.assertEqual(zlib.crc32(card[16384]), ss.UID_OLD)
+
+        def read(lba, n):
+            return b"".join(card.get(lba + i, bytes(512)) for i in range(n))
+
+        es = [dict(start=s, len=3, uid=ss.UID_OLD, flags=f)
+              for s, f in ((16384, 0), (16400, ss.F_SET), (16416, ss.F_JAM))] + \
+            [dict(start=16432, len=3, uid=7)]
+        raw = ss.cat_entries_bytes(es).ljust(512, b"\0")
+        card[ss.CAT] = ss.cat_header(1, es, END).ljust(512, b"\0")
+        card[ss.CAT + 1] = raw
+        got = [e["uid"] for e in ss.read_catalog(read, CAP)[2]]
+        self.assertEqual(got, [ss.uid_of(card[16384]), ss.uid_of(card[16400]), ss.UID_OLD, 7])
+
 
 SET_JSON = {
     "settings": {"snap": False, "grid": "1/8t", "late_ms": 12, "rocker_hold": "arpeggiator",

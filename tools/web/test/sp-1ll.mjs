@@ -100,7 +100,7 @@ test("b: packSong == sprl_song.pack (4 stems, grid, key by hand, trims, utf-8 ti
   py(PYPACK, JSON.stringify(o), out, ...pcm.map(raw));
   eqBytes(js, fs.readFileSync(out), "image bytes");
   const h = JSON.parse(py("import json, sprl_song as s; h = s.check(open(sys.argv[1],'rb').read()); print(json.dumps({k: h[k] for k in ('frames','bpm','key','tflags','title','uid')}))", out));
-  assert.deepEqual(h, { frames: 1300, bpm: G.parseSongHeader(js).bpm, key: 0x86, tflags: 9, title: G.parseSongHeader(js).title, uid: G.crc32(js.subarray(0, 512)) });
+  assert.deepEqual(h, { frames: 1300, bpm: G.parseSongHeader(js).bpm, key: 0x86, tflags: 9, title: G.parseSongHeader(js).title, uid: new DataView(js.buffer, js.byteOffset).getUint32(508, true) });
 });
 
 test("b: one mix, no grid == sprl_song.pack; entry_for and cat_header equal", () => {
@@ -172,6 +172,24 @@ test("c: readCatalog picks the newer valid copy; bad entries crc or header don't
   c = await G.readCatalog(read, END);
   assert.equal(c.active, 0); assert.equal(c.entries[0].title, "a");
   assert.equal((await G.readCatalog(read, END + 16)).active, null); // data_end of another card size
+});
+
+test("c: a catalog written before 0.18.0 (every uid the CRC residue): a read gives each song and set its header's crc32", async () => {
+  const card = new Map(), read = async (lba, n) => {
+    const b = new Uint8Array(n * 512);
+    for (let i = 0; i < n; i++) if (card.has(lba + i)) b.set(card.get(lba + i), i * 512);
+    return b;
+  };
+  const hdr = (x) => { const b = new Uint8Array(512); b[0] = x; new DataView(b.buffer).setUint32(508, G.crc32(b.subarray(0, 508)), true); return b; };
+  card.set(16384, hdr(1)); card.set(16400, hdr(2)); card.set(16416, hdr(3));
+  assert.equal(G.crc32(card.get(16384)), G.UID_OLD); // the residue: the old uid of every block
+  const old = (start, flags) => ({ start, len: 3, uid: G.UID_OLD, bpm: 0, key: 0, flags, duration: 0, title: "t", artist: "" });
+  const ents = [old(16384, 0), old(16400, G.F_SET), old(16416, G.F_JAM), { ...old(16432, 0), uid: 7 }];
+  const raw = G.catEntriesBytes(ents);
+  card.set(8192, G.catHeader(1, ents, END));
+  const b = new Uint8Array(512); b.set(raw); card.set(8193, b);
+  const c = await G.readCatalog(read, END), at = (k) => new DataView(card.get(k).buffer).getUint32(508, true);
+  assert.deepEqual(c.entries.map((e) => e.uid), [at(16384), at(16400), G.UID_OLD, 7]); // a jam pool's uid is not a song's
 });
 
 // ---- (d) detection -----------------------------------------------------------------------------
@@ -817,7 +835,7 @@ test("e: a set uploads as the catalog's set entry; a second replaces it", async 
     const e2 = await G.upload(S, h.link, r2, () => {}, true);
     const lib = await G.library(S, h.link);
     const sets = lib.entries.filter((e) => e.flags & G.F_SET);
-    assert.deepEqual(sets.map((e) => [e.start, e.len, e.uid]), [[e2.start, 25, G.crc32(r2.subarray(0, 512))]]);
+    assert.deepEqual(sets.map((e) => [e.start, e.len, e.uid]), [[e2.start, 25, new DataView(r2.buffer, r2.byteOffset).getUint32(508, true)]]);
     assert.deepEqual(lib.entries.map((e) => e.title), ["a", "set"]);
     eqBytes(await S.regionRead(h.link, e2.start, 25), r2, "read back");
   } finally { await end(h); }
@@ -1068,8 +1086,9 @@ test("n: group: stem folders and prefixes = songs with roles, loose files = mixe
   assert.deepEqual([by.a.files.map((f) => f.role).sort(), by.b.files.map((f) => f.role).sort()], [[0, 1], [0, 3]]);
   for (const m of ["03 mix", "04 jam", "05 drums take", "broken", "06 live", "07 end"]) assert.equal(by[m].kind, "mix", m);
   assert.ok(q.every((s) => s.state === "queued"));
-  // why the queue can't skip by uid alone: every header's crc32 is the same (it ends in its own crc32)
-  assert.equal(G.entryFor(G.packSong([stem(900, 1)], { title: "x" }), 0).uid, G.entryFor(G.packSong([stem(700, 2)], { title: "y" }), 0).uid);
+  // each song its own uid (the header's crc32), not the CRC residue every song had before 0.18.0
+  const u1 = G.entryFor(G.packSong([stem(900, 1)], { title: "x" }), 0).uid, u2 = G.entryFor(G.packSong([stem(700, 2)], { title: "y" }), 0).uid;
+  assert.ok(u1 !== u2 && u1 !== G.UID_OLD && u2 !== G.UID_OLD);
   const d = BT.group([{ path: "x/k_drums.wav", file: new File(["1"], "k_drums.wav") }, { path: "x/k-drum.wav", file: new File(["2"], "k-drum.wav") }]);
   assert.deepEqual([d.length, d[0].state, d[0].why, d[0].bad], [1, "failed", "two drums files", true]);
 });

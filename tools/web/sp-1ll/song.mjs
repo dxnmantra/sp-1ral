@@ -194,7 +194,7 @@ export function parseSongHeader(b, blocks) {
     macros: [0, 1, 2, 3].map((i) => b.slice(392 + 25 * i, 417 + 25 * i)),
     notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
     lofi: Math.log2(RATE / d.getUint32(12, true)), hiss: b[504],
-    uid: crc32(b.subarray(0, BLOCK)),
+    uid: d.getUint32(508, true), // the header's crc32: each song its own
   };
 }
 
@@ -318,6 +318,11 @@ export function parseCatHeader(b, end) {
 /** a is newer than b, with wrap. */
 export const newer = (a, b) => { const x = (a - b) >>> 0; return x > 0 && x < 0x80000000; };
 
+/** The uid every song and set had before sp-1ll 0.18.0: the crc32 of a whole block that ends in its
+ *  own crc32 (the CRC residue). A catalog read gives such an entry its header's crc32 (the uid now),
+ *  kept at the next catalog write. */
+export const UID_OLD = 0x2144DF1C;
+
 /** read(lba, n) -> Promise<Uint8Array>. { active (0/1/null), seq, entries }: a copy counts only if
  *  its header passes and its entries match the header's crc; the newer of two wins. */
 export async function readCatalog(read, end) {
@@ -334,6 +339,7 @@ export async function readCatalog(read, end) {
       best = { active: c, seq: h.seq, entries };
     }
   }
+  for (const e of best.entries) if (e.uid === UID_OLD && !(e.flags & F_JAM)) e.uid = dv(await read(e.start, 1)).getUint32(508, true);
   return best;
 }
 
@@ -396,7 +402,7 @@ export async function upload(S, link, image, progress = () => {}, set = false) {
     const n = image.length / BLOCK, start = allocate(lib.entries, n, lib.info.data_end); // the old set kept until the commit
     if (set) lib.entries = lib.entries.filter((e) => !(e.flags & F_SET)); // one set at a time
     if (lib.entries.length >= CAT_MAX) throw new Error(`the catalog is full (${CAT_MAX} songs)`);
-    const entry = set ? { start, len: n, uid: crc32(image.subarray(0, BLOCK)), flags: F_SET, title: "set" } : entryFor(image, start);
+    const entry = set ? { start, len: n, uid: dv(image).getUint32(508, true), flags: F_SET, title: "set" } : entryFor(image, start);
     for (let b = 0; b < n; b += CHUNK) {
       await S.songWrite(link, start + b, image.subarray(b * BLOCK, Math.min(n, b + CHUNK) * BLOCK));
       progress("write", Math.min(n, b + CHUNK), n);

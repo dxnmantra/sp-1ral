@@ -94,15 +94,7 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 	    le32(h + 508) != eng_crc32(h, 508)) {
 		return -1;
 	}
-	uint32_t c = ~le32(h + 508); /* the uid: the crc32 above, carried over the last 4 bytes */
-
-	for (int i = 508; i < 512; i++) {
-		c ^= h[i];
-		for (int k = 0; k < 8; k++) {
-			c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
-		}
-	}
-	s->uid = ~c;
+	s->uid = le32(h + 508); /* the uid: the header's crc32 */
 	s->lba = lba;
 	s->frames = le32(h + 16); /* 48 kHz frames at every rate: a lo-fi block holds 505 x 2^sh */
 	s->sh = (uint8_t)(le32(h + 12) == ENG_RATE ? 0 : le32(h + 12) == ENG_RATE / 2 ? 1 : 2);

@@ -951,7 +951,7 @@ entries of 64 bytes from its block 1 on. Little-endian.
 |---|---|
 | 0 | u32 start (absolute block) |
 | 4 | u32 len (blocks, ≥ 1; [start, start + len) inside the song data) |
-| 8 | u32 uid = crc32 of the song's header block |
+| 8 | u32 uid = the song header's crc32 (of bytes 0-507, stored at 508). Before sp-1ll 0.18.0 it was the crc32 of the whole block, 0x2144DF1C for every song (the CRC residue): a reader gives such an entry its header's crc32, and sp-1ll takes 0x2144DF1C in a set item, scene slot or jam start state as any song |
 | 12 | u32 bpm, Q16.16 (0 = no grid) |
 | 16 | u8 key: tonic 0-11 (C = 0), bit 7 = minor |
 | 17 | u8 flags: 0x01 beat map, 0x02 slice, 0x04 hidden, 0x08 jam pool, 0x10 set record, 0x20 no grid, 0x40 pre-stretched |
@@ -1073,8 +1073,8 @@ only follow the format. Test vectors: `apps/sp-1ll/engine/tests/vectors`.
 
 ### 12.4 Set record
 
-The catalog entry with flag 0x10 (one at a time; an upload replaces it): uid = crc32 of block
-0, title "set". Writers: `tools/sprl_song.py` (`set_record`, `set_from_json`) and the studio
+The catalog entry with flag 0x10 (one at a time; an upload replaces it): uid = block 0's crc32 (its bytes
+508-511), title "set". Writers: `tools/sprl_song.py` (`set_record`, `set_from_json`) and the studio
 (`tools/web/sp-1ll/set.mjs`), byte-equal. Little endian; unused bytes 0. A record of one block
 (lanes and settings only) is valid. sp-1ll checks block 0's crc (bad: no set, the catalog's
 songs are the set list), then the items' crc (bad: the catalog's songs).
@@ -1113,7 +1113,7 @@ level, 1 tone); u8 p1-p4; u8 morph; 3 source bytes; 0.
 Blocks 1-8, the set list, 32 items a block (16 B): u8 kind (0 separator, 1 song, 2 scene, 3
 jam: uid = its id in the pool (§12.5); a jam not in the pool is skipped), u8 arg (song: role swap, slot n takes the stem of role
 `arg >> 2n & 3`, 0 = none; scene: its index), u16 0, u32 uid, u32 start, u32 len (a song's
-catalog extent; a song whose header crc is not the uid is skipped).
+catalog extent; a song whose header crc is not the uid is skipped; 0x2144DF1C, written before 0.18.0, matches any).
 
 Blocks 9-24, the scenes (one block each, only as many as the count): magic `SP1LSCN1`; at 8,
 4 slots x 16 B: u32 uid, u32 start, u32 len (0 = empty: the slot keeps what plays, as a song

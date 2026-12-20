@@ -437,7 +437,9 @@ renders jams. A jam carries the engine's playback version, raised whenever a cha
 replay differently: a jam of another version still plays, but may sound different (the serial
 line `jam N: playback version V, this sp-1ll plays W`; the studio marks it `other engine
 version`). Jams from before 0.15.0 all count as another version (a backspin recorded on 0.13
-now replays as echo out).
+now replays as echo out). Version 7 (0.18.0): each song has its own uid (the header's crc32;
+before, every song had the same one), which the replay's checkpoints cover: a version 6 jam
+plays the same, but its checkpoints no longer match.
 
 **Master record** (the set's `master record` setting, off by default). A jam then also records
 what is heard: the output after the limiter, IMA-ADPCM (the song format's 512 B blocks, a

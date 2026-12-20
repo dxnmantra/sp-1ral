@@ -5348,7 +5348,9 @@ static struct eng_item sit[24];
 
 static uint32_t song_uid(int i)
 {
-	return eng_crc32(img + (size_t)i * SLEN * 512, 512);
+	const uint8_t *h = img + (size_t)i * SLEN * 512;
+
+	return (uint32_t)h[508] | (uint32_t)h[509] << 8 | (uint32_t)h[510] << 16 | (uint32_t)h[511] << 24;
 }
 
 /* Scene k in the set area: per slot song (-1 keep, -2 a song that is gone), stem, flags, macro. */
@@ -5628,6 +5630,34 @@ static void test_scene_refused(void)
 	for (int n = 0; n < 4; n++) {
 		CHECK(slot_song(n) == 0);
 	}
+}
+
+/* A song's uid is its header's crc32 (each song its own): a scene slot whose uid is another
+ * song's keeps what plays; the uid every song had before 0.18.0 (the CRC residue) matches any.
+ */
+static void test_song_uid(void)
+{
+	int song[4] = {1, 2, 1, 2}, stem[4] = {0, 1, 2, 3};
+	uint8_t *b = img + 512 * (size_t)(SETB - LBA0 + ENG_SET_SCENES);
+	struct eng_song s;
+
+	CHECK(song_uid(0) != song_uid(1) && song_uid(1) != song_uid(2) && song_uid(0) != song_uid(2));
+	CHECK(eng_crc32(img, 512) == ENG_UID_OLD && eng_crc32(img + SLEN * 512, 512) == ENG_UID_OLD);
+	CHECK(eng_song_parse(img + SLEN * 512, LBA(1), SLEN, &s) == 0 && s.uid == song_uid(1));
+	setup(0, 65536);
+	E.capacity = 2000;
+	scene_make(0, song, stem, NULL, NULL, 0, 255, 0, 0, NULL, NULL);
+	le32(b + 8, song_uid(2));       /* slot 0: song 1's extent, song 2's uid */
+	le32(b + 8 + 16, ENG_UID_OLD);  /* slot 1: a set written before 0.18.0 */
+	le32(b + 508, eng_crc32(b, 508));
+	scene_list(1);
+	faders(1023, 1023, 1023, 1023);
+	run(300);
+	cue_scene();
+	take_all(ENG_FWD);
+	run(20);
+	CHECK(slot_song(0) == 0 && slot_song(1) == 2 && slot_song(2) == 1 && slot_song(3) == 2);
+	printf("  song uid: 3 songs, 3 uids; another song's uid refused, the old uid accepted\n");
 }
 
 /* Scene state: a chain override loads when the new stem takes the slot, an empty / missing
@@ -6554,6 +6584,7 @@ int main(int argc, char **argv)
 	test_draw_throws();
 	test_set_settings();
 	test_scenes();
+	test_song_uid();
 	test_scene_refused();
 	test_scene_state();
 	test_scene_take_modes();

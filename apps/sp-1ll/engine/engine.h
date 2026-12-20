@@ -306,7 +306,7 @@ struct eng_item {
 };
 
 struct eng_song {
-	uint32_t uid;                        /* crc32 of the header block */
+	uint32_t uid;                        /* the header's crc32 (of bytes 0-507, at 508) */
 	uint32_t lba, frames, bpm, downbeat; /* bpm Q16.16, 0 = no tempo */
 	uint8_t beats_per_bar, tflags, roll;
 	uint8_t sh;                          /* lo-fi: rate 48 / 24 / 12 kHz = 0 / 1 / 2 */
@@ -590,7 +590,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  6u
+#define ENG_PLAY_VER  7u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -1037,5 +1037,17 @@ int eng_song_parse(const uint8_t *hdr, uint32_t lba, uint32_t blocks, struct eng
 bool eng_chain_parse(const uint8_t *rec, struct eng_chain *c);
 void eng_chain_pack(const struct eng_chain *c, uint8_t *rec);
 uint32_t eng_crc32(const uint8_t *p, uint32_t n);
+
+/* A song's uid is its header's crc32 (bytes 0-507, stored at 508). Before sp-1ll 0.18.0 the uid
+ * was the crc32 of the whole block, the CRC residue 0x2144DF1C for every song: a set item, scene
+ * slot or jam start state written then still carries it, and matches any song (as it did then).
+ */
+#define ENG_UID_OLD 0x2144DF1Cu
+static inline bool eng_uid_ok(uint32_t uid, const uint8_t *hdr)
+{
+	return uid == ENG_UID_OLD ||
+	       uid == ((uint32_t)hdr[508] | (uint32_t)hdr[509] << 8 | (uint32_t)hdr[510] << 16 |
+		       (uint32_t)hdr[511] << 24);
+}
 
 #endif /* SP1LL_ENGINE_H_ */

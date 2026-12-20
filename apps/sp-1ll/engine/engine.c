@@ -1874,7 +1874,7 @@ static void scene_done(struct eng *e, int32_t i, bool ok)
 	c->st = 2;
 }
 
-/* A scene song's header: its uid (crc32 of the block) must match, else the slot is empty. */
+/* A scene song's header: its uid (the header's crc32) must match, else the slot is empty. */
 static void scene_hdr(struct eng *e, int n, bool ok)
 {
 	struct eng_scene *c = &e->scn;
@@ -1884,7 +1884,7 @@ static void scene_hdr(struct eng *e, int n, bool ok)
 	if (c->st != 2 || n >= ENG_SLOTS || c->s[n].tl != -2) {
 		return; /* another scene meanwhile */
 	}
-	if (ok && eng_crc32(e->rbuf[0], 512) == c->s[n].uid &&
+	if (ok && eng_uid_ok(c->s[n].uid, e->rbuf[0]) &&
 	    eng_song_parse(e->rbuf[0], c->s[n].lba, c->s[n].blocks, &s) == 0 &&
 	    s.stem[c->s[n].stem].blocks) {
 		j = tl_find(e, c->s[n].lba); /* playing already: the same timeline */

@@ -4174,6 +4174,35 @@ static void test_chord_guard(void)
 	printf("  guard takes a held chord: nack once; a releasing chord is passed over\n");
 }
 
+/* A re-voice while the chord releases (the keys up, then the quality flip): the tones go on
+ * releasing. Through 0.23.0 the dip took a releasing tone back up at the retune, with nothing
+ * left to let it go: it rang on after Function came up.
+ */
+static void test_chord_revoice_release(void)
+{
+	songs_plain();
+	song_chord(0, NULL, 0x87); /* pad, G minor */
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T4, true);
+	run(150); /* past the 250 ms gate */
+	key(ENG_T4, false);
+	run(10);
+	CHECK(E.ch.on && !E.ch.gated && !ch_silent(&E.ch.dsp)); /* releasing */
+	uint8_t iv1 = E.ch.iv[1];
+
+	key(ENG_VDN, true);
+	run(20);
+	CHECK(E.ch.iv[1] != iv1); /* the flip re-voiced it */
+	key(ENG_VDN, false);
+	key(ENG_FN, false);
+	run(1500);
+	CHECK(!E.ch.on && ch_silent(&E.ch.dsp));
+	printf("  a re-voice leaves a releasing chord releasing: silent after the keys\n");
+}
+
 /* Chord source: track select (Track n, then Function) and last touched (home faders and Track
  * taps only) pick slots, Track n flashes twice; song mode = the role's slot; none = nack.
  */
@@ -8738,6 +8767,7 @@ int main(int argc, char **argv)
 	test_chord_bend();
 	test_chord_keys();
 	test_chord_guard();
+	test_chord_revoice_release();
 	test_chord_source();
 	test_chord_notes();
 	test_chord_notes_modes();

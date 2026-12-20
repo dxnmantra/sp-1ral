@@ -584,7 +584,8 @@ refused with the double flash when it does not fit; a held chord the CPU guard (
 block) takes away flashes the same way. Estimated costs (cycles a frame, a static
 model, to be measured on hardware): pad 216, pluck 155, harmonizer 140, stem arpeggio 78; pad
 and pluck are over their planned 150 / 60, so with stems and effects playing they are refused
-more often until tuned. Slice, sample and streamed-sample sounds are not built: a strike with
+more often until tuned. A re-voice (a quality pick, the color fader, a pair) leaves a tone that is already releasing alone: through
+0.23.0 it came back up at the retune and rang on after every key was let go. Slice, sample and streamed-sample sounds are not built: a strike with
 one of them is refused.
 
 **Note track.** An optional extent after the stems: one pitch class and a confidence a 1/16

@@ -370,7 +370,10 @@ static void ev_apply(struct chord *c, const struct ch_ev *ev)
 			t->rel = -9.965784f / c->rel; /* log2 per frame: -60 dB over the release */
 		}
 	} else if (ev->kind == CH_EV_DIP) {
-		if (t->stage != S_OFF) {
+		/* a releasing tone goes on releasing: a dip would take it back up at the retune,
+		 * with nothing left to let it go (a re-voice after the keys came up: it rang on)
+		 */
+		if (t->stage != S_OFF && t->stage != S_REL) {
 			t->stage = S_DIP;
 			t->dip = (uint32_t)ev->v;
 		}

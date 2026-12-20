@@ -124,6 +124,8 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + fwd held | | echo out: a 3/4-beat dub echo, repeating from the press (the last 3/4 beat already played), the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out |
 | rwd / fwd tap | | nudge the phase 5 ms back / forward |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
+| fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
+| rwd held, then function | | the gesture loop goes, on the snap grid (a take: at once) |
 | function + track n | strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7) | same, snapped to 1/16 |
 | function held, after a strike: rocker | tap: strum (fwd up, rwd down); hold: sustain, arpeggiate or ratchet | same |
 | function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
@@ -152,6 +154,60 @@ or 100 s after Function went down, whichever is first (the kit's dead-man resets
 pressed): the Play row blinks through its last 2 s (a key press then gives it 25 s more, up to
 the 100), and the controls stay home until Function is let go. A stop ends it at once. The tap itself is still the jam
 tap (jams, below): Function let go inside those 250 ms, or another key pressed, makes it one.
+
+**Gesture loops.** Playing: hold the rocker's fwd side, press Function, let both go. A take
+begins on the bar line: at once when the press falls inside the late window after one, else on
+the next (the Play row blinks until then; what the hands do in the last 1/16 before the line
+counts as on it). Play the phrase with every layer as it is. The same key again closes the
+take on the bar line by the same rule (a press in the middle of a bar: the take runs to the
+end of that bar), and the phrase repeats from there, on the bar clock, while the hands play
+something else. A take is 1 to 8 bars; left open it closes by itself at 8. rwd held + Function
+drops the loop on the snap grid (inside the late window, or with snap off: at the press); a
+take not closed yet goes at once. fwd + Function over a running loop drops it and begins a new
+take. A stop ends both.
+
+A take keeps what the controls did, not the keys, so the loop plays whatever layer the hands
+are on: a slot's cut (Track tap or hold on the home layer, and a snap-back hold's return), its
+volume and its macro (a fader ride keeps a point every 1/16 and plays back as lines between
+them, so a slow sweep and a fast slam both come back; faster wiggles than a 1/16 are smoothed),
+a punch pad and its release, a hot cue jump, a roll pad's loop with its length changes and its
+slip. Every event sits at its place in the bar (256 ticks a beat: 2 ms at 120 BPM, under the
+8 ms key scan), so a tempo change, a tap or a MIDI clock keeps the loop on the grid; jumps and
+rolls fire on their snap point to the frame. Not kept: chords, the master loop (Play), reverse
+and half speed, the freeze, mix-in, brake and echo out, the 3-key solo, the master volume.
+
+The hand wins. A control the hand moves while the loop plays (a slot's cut, its volume, its
+macro, its punch; the pads) is the hand's until the loop's next pass: the loop's events for it
+are skipped, the others play on. The next pass was chosen over "until the hand lets go"
+because a fader has no release to see, and one rule for keys and faders at a musical place (the
+loop's top) is one the player can count on; a Track still down at the wrap, or a fader that
+moved in the last 250 ms, keeps its lane one more pass, so nothing comes back under a finger.
+A punch the loop holds lets go before the hand's punch lands (the hand's is never inverted); a
+roll the loop holds goes on as the hand's when the hand presses a pad, and ends when the hand
+presses Play (the master loop is the hand's, and the loop's rolls stay out while it is on).
+The hand's Function coming up ends the hand's punches and roll, not the loop's. A fader whose
+volume or macro the loop moved waits for a move, as after any layer. When the loop goes, what
+it holds lets go (punches, a roll) and the cuts it played return to where they were when the
+take began; volumes and macros stay where the loop left them until their fader moves.
+
+LEDs (home and Function layers): a take waiting for its bar line, and a loop in its last beat
+before the wrap: the Play row blinks (as an armed jam's); taking: only the beat's Play LED,
+flickering; looping: the Play row's dark LEDs glow dim (Function's look). The take's start,
+its close and the drop flash the Play row once.
+
+A take holds 128 events, 9 of them kept free for the releases of what is held (4 cuts, 4
+punches, the roll): a full take nacks once and loops what it has, and nothing held is left
+without its release. A punch, a roll or a momentary cut still down when the take closes ends
+with the loop. One loop at a time, and no overdub yet: a second pass replaces the first. The
+loop is 544 B of the engine's state, paid for by the eMMC driver reading its EXT_CSD into the
+write path's idle block at init (512 B of static RAM back): the sp1 build's static RAM is
+unchanged. Per block it costs two 64-bit divides while a take or a loop is on (the bar clock),
+nothing per sample.
+
+Jams: a recording's log holds the keys and faders, so a replay makes the take and the loop
+again, event for event (host test: a jam with a 2-bar loop, replayed twice, every checkpoint).
+A jam's start state holds no loop: an armed recording waits for the loop to go, as it waits
+for a master loop.
 
 **Key routing** (the set's `key routing` setting, set byte 95; studio: set settings). For a
 unit with a broken vol key: `vol+ out` or `vol- out` (default `stock`). The broken key is
@@ -628,7 +684,8 @@ at the release). The vol pair held 1 s stops (a jam can only hold one from a uni
 decodes; there a Function + Play hold did not stop, which a replay on another unit does).
 Version 11: the snap-back hold lets go by itself 25 s after its last key press or 100 s after
 Function went down (before: after 16 bars or 20 s; a jam with a hold longer than that replays
-its end at the new limits).
+its end at the new limits). A rocker side held, then Function, is the gesture loop's key
+(controls; before: nothing. A jam that pressed it replays with a take or a drop).
 
 **Snap.** A snapped action (a loop, a chord or strum, a freeze, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

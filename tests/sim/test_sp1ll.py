@@ -1115,6 +1115,41 @@ class JamTest(unittest.TestCase):
         self.assertGreater(sum(1 for x in outs[0] if x), 48000)
         self.assertEqual(outs[0], outs[1])
 
+    def test_gesture_loop_replay(self):
+        """A jam with a gesture loop (fwd held + Function: a take over the bar from 5 s with a
+        momentary cut of slot 2 in it, closed on the bar line at 7 s) plays the cut again in
+        each pass with no hand on it, and replays with every checkpoint matching, twice
+        bit-identical."""
+        d = self.card()
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
+        for at in (3300, 6300):  # the take's key, twice
+            script += [key(at, "fwd", True), key(at + 100, "fn", True), key(at + 150, "fn", False),
+                       key(at + 250, "fwd", False)]
+        script += [key(5500, "track_2", True), key(6000, "track_2", False)]
+        log = self.run_sim(d, script + self.tap(11500), 13500)
+        self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns 0, rc=0")
+        a = wav(d)
+        hand, cut1, open1, cut2, open2 = (rms(a, t * 48, (t + 300) * 48) for t in (5650, 7650, 8400, 9650, 10400))
+        for cut in (hand, cut1, cut2):
+            self.assertLess(cut, 0.9 * open1, (hand, cut1, open1, cut2, open2))
+        self.assertLess(abs(open2 - open1), 0.1 * open1, (open1, open2))
+        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        outs = []
+        for _ in range(2):
+            e = tempfile.mkdtemp(prefix="sprl-sim-")
+            self.addCleanup(shutil.rmtree, e, True)
+            shutil.copy(os.path.join(d, "emmc.img"), e)
+            log = self.run_sim(e, take, 15000)
+            m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+            self.assertEqual(len(m), 1, log[-2000:])
+            self.assertIn(", 0 bad", m[0])
+            outs.append(wav(e))
+        self.assertGreater(sum(1 for x in outs[0] if x), 48000)
+        self.assertEqual(outs[0], outs[1])
+
     def test_ratchet_replay(self):
         """A set whose rocker hold after a strike is ratchet (byte 167): a jam that strikes a
         pluck chord, sets fader 1 (the rate) under Function, holds fwd and moves faders 1 and 2

@@ -5292,6 +5292,8 @@ static uint8_t jst[512];           /* the start state, written at the record sta
 static struct eng_item jitems[NSONG + 1];
 static uint32_t jam_t0;            /* the recorded jam's first block (the unrecorded run's too) */
 static bool jam_sb;                /* jam_gestures: with a snap-back hold over blocks 3782-4200 */
+static bool jam_gl;                /* jam_gestures: with a gesture loop (taken 1000-3000, gone at 4350) */
+static uint32_t jam_gln;           /* blocks a gesture loop played in the run */
 
 /* step() with the app's side: the ring drained every block, a stop committed at once. */
 static void jstep(void)
@@ -5364,6 +5366,19 @@ static void jam_gestures(uint32_t b)
 		/* (the loop latched at 3600 is released at 3900, inside the hold: it comes back) */
 		CHECK(E.snb.st == (b != 4290) && E.loop_on == (b == 4290) && E.slot[0].cut == (b == 4100));
 	}
+	if (jam_gl && (b == 600 || b == 606 || b == 2300 || b == 2306 || b == 4350 || b == 4356)) {
+		/* fwd + Function: a take from the next bar line, closed on the one after 2300 (2 bars: the
+		 * cut taps, the fader reads and the macro ride in it loop); rwd + Function: the loop goes */
+		key(b >= 4300 ? ENG_RWD : ENG_FWD, b % 50 == 0);
+	}
+	if (jam_gl && (b == 602 || b == 604 || b == 2302 || b == 2304 || b == 4352 || b == 4354)) {
+		key(ENG_FN, b % 50 == 2);
+	}
+	if (jam_gl && (b == 2400 || b == 3100 || b == 4200 || b == 4400)) {
+		CHECK(E.gl.st == (b == 2400 ? ENG_GL_END : b == 4400 ? ENG_GL_OFF : ENG_GL_PLAY));
+		CHECK(b != 3100 || (E.gl.bars == 2 && E.gl.n > 20));
+	}
+	jam_gln += E.gl.st == ENG_GL_PLAY;
 	if (b == 4500 || b == 4512) {
 		key(ENG_FN, b == 4500); /* Function + Play tap: stop */
 	}
@@ -5444,6 +5459,7 @@ static uint32_t jam_replay(int pre)
 		}
 		m0 = E.M;
 		step();
+		jam_gln += E.gl.st == ENG_GL_PLAY;
 		if (E.jam.want == 2) {
 			bar = E.jam.bar; /* playing: the take waits, the mix plays on */
 			CHECK(E.playing && E.jam.mode == ENG_JAM_IDLE);
@@ -5493,6 +5509,11 @@ static void test_jam_replay(void)
 	jam_roundtrip("jam with a snap-back hold");
 	jam_sb = false;
 	jam_roundtrip("jam");
+	jam_gl = true; /* the loop is made again from the keys and faders that made it */
+	jam_gln = 0;
+	jam_roundtrip("jam with a gesture loop");
+	CHECK(jam_gln > 4 * 1000);
+	jam_gl = false;
 }
 
 /* §6.7 log size: a typical and a busy minute (keys + faders as the table), within 2x. */
@@ -6630,6 +6651,414 @@ static void test_pads(void)
 }
 
 /* The armed rocker tap as a walk: inversion up / down, octave up / down; the chord retunes. */
+/* ---- gesture loops: a rocker side held, then Function ---- */
+
+#define BAR 96000 /* song 1: 120 BPM, 4 beats */
+
+static void gl_tap(int rocker)
+{
+	key(rocker, true);
+	jstep();
+	key(ENG_FN, true);
+	jstep();
+	key(ENG_FN, false);
+	jstep();
+	key(rocker, false);
+	jstep();
+}
+
+/* A take of one bar from bar line 2: armed in bar 1, closed 10 ms after bar line 3. */
+static void gl_take_begin(void)
+{
+	play_from_start();
+	run_to(BAR + 50000);
+	gl_tap(ENG_FWD);
+	CHECK(E.gl.st == ENG_GL_ARM);
+	run_to(2 * BAR - 96);
+	CHECK(E.gl.st == ENG_GL_ARM);
+	run_to(2 * BAR + 192);
+	CHECK(E.gl.st == ENG_GL_REC && E.gl.bar == 0 && E.gl.n == 0);
+}
+
+static void gl_take_end(void)
+{
+	run_to(3 * BAR + 480);
+	gl_tap(ENG_FWD);
+	CHECK(E.gl.st == ENG_GL_PLAY && E.gl.bars == 1 && E.gl.bar == 0);
+}
+
+static void test_gloop(void)
+{
+	int64_t on = 0, off = 0;
+	uint32_t n0;
+
+	/* cuts: a momentary cut of slot 1 over beat 2, looped where it was played */
+	setup(0, 65536);
+	gl_take_begin();
+	run(25);
+	for (int i = 0, lo = 0, hi = 0; i < 40; i++) { /* taking: the beat's LED alone, flickering */
+		step();
+		lo += E.led[4] == 0;
+		hi += E.led[4] == 1023;
+		CHECK(E.led[5] == 0 && E.led[6] == 0 && E.led[7] == 0 && (i < 39 || (lo > 8 && hi > 8)));
+	}
+	run_to(2 * BAR + 24000);
+	key(ENG_T1, true);
+	step();
+	on = E.M - ENG_BLOCK;
+	CHECK(E.slot[0].cut);
+	run_to(2 * BAR + 48000);
+	key(ENG_T1, false);
+	step();
+	off = E.M - ENG_BLOCK;
+	CHECK(!E.slot[0].cut && E.gl.n == 2);
+	gl_take_end();
+	CHECK(E.nudge_left == 0); /* the rocker's tap did not nudge */
+	for (int bar = 3; bar < 6; bar++) {
+		bool was = false;
+		int64_t a = 0, z = 0;
+
+		while (E.M < (bar + 1) * (int64_t)BAR - 9600) {
+			step();
+			int beat = (int)(E.M % BAR / 24000);
+
+			if (E.slot[0].cut != was) {
+				*(was ? &z : &a) = E.M - ENG_BLOCK - (bar - 2) * (int64_t)BAR;
+				was = !was;
+			}
+			/* looping: the Play row's dark LEDs glow; the last beat: the row blinks */
+			CHECK(beat == 3 || E.led[4 + (beat + 1) % 4] == 23 || E.npend || E.M % 24000 < 3200);
+			CHECK(beat != 3 || (E.led[4] == E.led[5] && E.led[5] == E.led[6] && E.led[6] == E.led[7]));
+		}
+		CHECK(a >= on - 2 * ENG_BLOCK && a <= on + 2 * ENG_BLOCK); /* within a tick and a block */
+		CHECK(z >= off - 2 * ENG_BLOCK && z <= off + 2 * ENG_BLOCK && !E.slot[0].cut);
+	}
+	/* the hand wins: its tap latches the cut before the loop's; the lane is out for the pass */
+	run_to(6 * BAR + 12000);
+	tap(ENG_T1);
+	CHECK(E.slot[0].cut && (E.gl.taken & 1u));
+	run_to(6 * BAR + 60000);
+	CHECK(E.slot[0].cut); /* the loop's un-cut did not play */
+	run_to(7 * BAR + 12000);
+	CHECK(E.slot[0].cut && !E.gl.taken); /* the next pass: the lane is back */
+	run_to(7 * BAR + 60000);
+	CHECK(!E.slot[0].cut);
+	/* a Track still down at the wrap keeps its lane one pass more */
+	run_to(8 * BAR - 9600);
+	key(ENG_T1, true);
+	run_to(8 * BAR + 36000);
+	CHECK(E.slot[0].cut && (E.gl.taken & 1u));
+	key(ENG_T1, false);
+	run_to(8 * BAR + 60000);
+	CHECK(!E.slot[0].cut);
+	/* rwd + Function: the loop goes on the snap grid, the cut it holds lets go */
+	run_to(9 * BAR + 38500);
+	CHECK(E.slot[0].cut);
+	gl_tap(ENG_RWD);
+	CHECK(E.gl.st == ENG_GL_PLAY && E.npend == 1 && E.slot[0].cut);
+	run_to(9 * BAR + 42000 + 192);
+	CHECK(E.gl.st == ENG_GL_OFF && !E.slot[0].cut && E.slot[0].mute.tgt == 1.0f && !E.npend);
+	run_to(10 * BAR + 36000);
+	CHECK(!E.slot[0].cut);
+	/* a close in the middle of a bar lands on the next bar line; armed, the key again: nothing */
+	gl_tap(ENG_FWD);
+	CHECK(E.gl.st == ENG_GL_ARM);
+	gl_tap(ENG_FWD);
+	CHECK(E.gl.st == ENG_GL_OFF);
+	gl_tap(ENG_FWD);
+	run_to(11 * BAR + 30000);
+	CHECK(E.gl.st == ENG_GL_REC);
+	gl_tap(ENG_FWD); /* inside the first bar: one bar, not none */
+	CHECK(E.gl.st == ENG_GL_END);
+	run_to(12 * BAR - 96);
+	CHECK(E.gl.st == ENG_GL_END);
+	run_to(12 * BAR + 192);
+	CHECK(E.gl.st == ENG_GL_PLAY && E.gl.bars == 1 && E.gl.n == 0);
+	run_to(12 * BAR + 30000);
+	gl_tap(ENG_FWD); /* over a loop: a new take, the old one gone */
+	CHECK(E.gl.st == ENG_GL_ARM);
+	/* stopped: it goes */
+	key(ENG_FN, true);
+	step();
+	key(ENG_PLAY, true);
+	run(520);
+	key(ENG_PLAY, false);
+	key(ENG_FN, false);
+	run(3);
+	CHECK(!E.playing && E.gl.st == ENG_GL_OFF);
+	gl_tap(ENG_FWD); /* no bar clock: a nack */
+	CHECK(E.gl.st == ENG_GL_OFF);
+	printf("  gesture loop: a cut on %lld..%lld of the bar loops there, the hand's tap wins a pass\n",
+	       (long long)(on - 2 * BAR), (long long)(off - 2 * BAR));
+
+	/* a take left open closes by itself at ENG_GL_BARS bars; a 2-bar close inside the late window */
+	setup(0, 65536);
+	gl_take_begin();
+	run_to(4 * BAR + 480);
+	gl_tap(ENG_FWD);
+	CHECK(E.gl.st == ENG_GL_PLAY && E.gl.bars == 2);
+	gl_tap(ENG_FWD);
+	run_to(5 * BAR + 192);
+	CHECK(E.gl.st == ENG_GL_REC);
+	run_to(12 * BAR - 96);
+	CHECK(E.gl.st == ENG_GL_REC && E.gl.bar == ENG_GL_BARS - 1);
+	run_to(12 * BAR + 192);
+	CHECK(E.gl.st == ENG_GL_PLAY && E.gl.bars == ENG_GL_BARS);
+
+	/* a tempo change (the lead goes to a 100 BPM song, the master glides there over 2 bars): the
+	 * loop's cut stays on beats 2 and 3 of the bar clock
+	 */
+	setup(0, 65536);
+	gl_take_begin();
+	run_to(2 * BAR + 24000);
+	key(ENG_T1, true);
+	run_to(2 * BAR + 48000);
+	key(ENG_T1, false);
+	gl_take_end();
+	cue_next(1);
+	cue_next(1);
+	take_all(ENG_FWD);
+	for (int b = 0; b < 9000 && (E.lead != E.cue || E.bpm_steps); b++) {
+		step();
+	}
+	CHECK(E.beat_q >> 32 == 28800 && E.gl.st == ENG_GL_PLAY);
+	for (int b = 0, edges = 0; b < 2400 && edges < 4; b++) {
+		bool was = E.slot[0].cut;
+
+		step();
+		if (E.slot[0].cut != was) { /* ticks into the bar at the block of the change */
+			int64_t x = (int64_t)((uint64_t)(E.M - ENG_BLOCK) << 32) - E.g0_q;
+			int tick = (int)((((x % (int64_t)E.beat_q) + (int64_t)E.beat_q) % (int64_t)E.beat_q) >> 32) * 256 / 28800;
+			int beat = (int)(((x - (x % (int64_t)E.beat_q + (int64_t)E.beat_q) % (int64_t)E.beat_q) / (int64_t)E.beat_q % 4 + 4 +
+					  E.g0_k) % 4);
+
+			CHECK(beat == (was ? 2 : 1) && tick <= 3);
+			edges++;
+		}
+		CHECK(b < 2399);
+	}
+	printf("  gesture loop: after a tempo change the cut is still on beats 2 and 3\n");
+
+	/* a ride: the volume of slot 1 down over beats 2-3, a point a 1/16, played back as lines */
+	float take[40], d = 0.0f;
+
+	setup(0, 65536);
+	gl_take_begin();
+	run_to(2 * BAR + 24000);
+	for (int i = 0; i < 500; i++) {
+		if (i % 4 == 0 && i < 400) {
+			fader(0, 1023 - i * 2);
+		}
+		step();
+		if (i % 25 == 0) {
+			take[i / 25] = E.slot[0].vol.v;
+		}
+	}
+	CHECK(E.gl.n >= 6 && E.gl.n <= 11 && take[19] < 0.25f && take[0] == 1.0f);
+	n0 = E.gl.n;
+	gl_take_end();
+	for (int bar = 3; bar < 5; bar++) {
+		run_to(bar * (int64_t)BAR + 24000);
+		for (int i = 0; i < 500; i++) {
+			step();
+			if (i % 25 == 0 && i >= 50) {
+				float x = E.slot[0].vol.v - take[i / 25];
+
+				d = x > d ? x : -x > d ? -x : d;
+			}
+		}
+		CHECK(E.slot[0].wait && E.gl.n == n0); /* the fader waits for a move, as after a layer */
+	}
+	CHECK(d < 0.05f); /* (the take's first 1/16 is the hand's pickup glide, the loop's a line) */
+	/* the hand's move takes the volume for the pass; still at the wrap, the lane is back */
+	run_to(5 * BAR + 30000);
+	for (int i = 0; i < 30; i++) {
+		fader(0, 230 + i * 12);
+		step();
+	}
+	CHECK(E.gl.taken == 1u << 4);
+	run_to(5 * BAR + 90000);
+	CHECK(fabsf(E.slot[0].vol.v - 578.0f / 1023.0f) < 0.01f);
+	run_to(6 * BAR + 60000);
+	CHECK(!E.gl.taken && fabsf(E.slot[0].vol.v - take[15]) < 0.05f);
+	printf("  gesture loop: a ride of 100 fader reads kept as %u points, replayed within %.3f\n", n0,
+	       (double)d);
+
+	/* a macro ride and a punch (Function held in the take): the loop plays both with Function up,
+	 * a Function tap of the hand ends neither; the hand's punch on the loop's: its own, not inverted
+	 */
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_PUNCH;
+	gl_take_begin();
+	key(ENG_FN, true);
+	run_to(2 * BAR + 12000);
+	for (int i = 0; i < 100; i++) {
+		fader(0, 1023 - i * 11 < 0 ? 0 : 1023 - i * 11); /* macro 1: from the top to the bottom */
+		step();
+	}
+	CHECK(E.slot[0].mac.v == 0.0f);
+	run_to(2 * BAR + 46000);
+	key(ENG_T2, true); /* punch slot 2 in on beat 3 (the next 1/16), out on beat 4 */
+	run_to(2 * BAR + 70000);
+	CHECK(E.slot[1].mac.v == 1.0f);
+	key(ENG_T2, false);
+	run_to(2 * BAR + 80000);
+	key(ENG_FN, false);
+	CHECK(E.slot[1].mac.v == 0.0f);
+	gl_take_end();
+	n0 = E.gl.n;
+	for (int bar = 3; bar < 5; bar++) {
+		run_to(bar * (int64_t)BAR + 18500);
+		CHECK(E.slot[0].mac.v > 0.2f && E.slot[0].mout && E.slot[1].mac.v == 0.0f);
+		run_to(bar * (int64_t)BAR + 44000);
+		CHECK(E.slot[0].mac.v == 0.0f && !E.slot[0].mout && E.slot[1].mac.v == 0.0f);
+		run_to(bar * (int64_t)BAR + 60000);
+		tap(ENG_FN); /* the hand's Function: the loop's punch holds */
+		CHECK(E.slot[1].mac.v == 1.0f && E.slot[1].mout);
+		run_to(bar * (int64_t)BAR + 76000);
+		CHECK(E.slot[1].mac.v == 0.0f && E.gl.n == n0 && !E.gl.taken);
+	}
+	run_to(5 * BAR + 60000);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T2, true);
+	run(70);
+	CHECK(E.slot[1].mac.v == 1.0f && (E.gl.taken >> 13 & 1u) && !E.gl.held);
+	run_to(5 * BAR + 80000);
+	CHECK(E.slot[1].mac.v == 1.0f); /* the loop's release is out: the hand holds it */
+	key(ENG_T2, false);
+	key(ENG_FN, false);
+	run(70);
+	CHECK(E.slot[1].mac.v == 0.0f);
+	run_to(6 * BAR + 60000);
+	CHECK(E.slot[1].mac.v == 1.0f && E.gl.held == 1u << 13);
+	gl_tap(ENG_RWD); /* dropped inside the punch: it lets go */
+	run(70);
+	CHECK(E.gl.st == ENG_GL_OFF && E.slot[1].mac.v == 0.0f);
+
+	/* a punch still held when the take closes ends with the loop */
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_PUNCH;
+	gl_take_begin();
+	run_to(2 * BAR + 30000);
+	gl_tap(ENG_FWD);
+	CHECK(E.gl.st == ENG_GL_END);
+	run_to(2 * BAR + 60000);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T3, true);
+	run_to(2 * BAR + 80000);
+	CHECK(E.gl.n == 1 && E.gl.held == 1u << 14);
+	run_to(3 * BAR + 192);
+	CHECK(E.gl.st == ENG_GL_PLAY && E.gl.n == 2 && (E.gl.taken >> 14 & 1u));
+	key(ENG_T3, false);
+	key(ENG_FN, false);
+	run_to(4 * BAR + 70000);
+	CHECK(E.slot[2].mac.v == 1.0f);
+	run_to(5 * BAR + 9600);
+	CHECK(E.slot[2].mac.v == 0.0f);
+	printf("  gesture loop: a macro ride and a punch replay with Function up; a held punch ends with the loop\n");
+
+	/* a roll pad: its 1/8 loop over beat 3 of every pass, the song slipping on after it */
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_ROLL;
+	gl_take_begin();
+	int64_t s0 = E.tl[0].S - E.M;
+	int8_t e0 = E.loop_e;
+
+	run_to(2 * BAR + 46000);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T2, true);
+	run_to(2 * BAR + 70000);
+	CHECK(E.loop_on && E.pad.key == 2);
+	key(ENG_T2, false);
+	key(ENG_FN, false);
+	run(3);
+	CHECK(!E.loop_on && E.tl[0].S - E.M == s0 && E.gl.n == 2);
+	gl_take_end();
+	for (int bar = 3; bar < 5; bar++) {
+		run_to(bar * (int64_t)BAR + 44000);
+		CHECK(!E.loop_on && E.tl[0].S - E.M == s0);
+		run_to(bar * (int64_t)BAR + 60000);
+		CHECK(E.loop_on && E.loop_e == -1 && E.tl[0].lz - E.tl[0].la == 12000);
+		CHECK(E.tl[0].la - s0 == bar * (int64_t)BAR + 48000); /* from the grid point, to the frame */
+		tap(ENG_FN); /* the hand's Function does not end the loop's roll */
+		CHECK(E.loop_on);
+		run_to(bar * (int64_t)BAR + 76000);
+		CHECK(!E.loop_on && E.loop_e == e0 && E.tl[0].S - E.M == s0);
+	}
+	run_to(5 * BAR + 60000);
+	key(ENG_PLAY, true); /* the hand's master loop: the loop's roll lets go, and stays out */
+	step();
+	CHECK(!E.pad.key && (E.gl.taken >> 17 & 1u) && !E.gl.held);
+	run(20);
+	key(ENG_PLAY, false);
+	run_to(6 * BAR + 60000);
+	CHECK(E.loop_on && !E.pad.key); /* latched: the pads keep off it */
+	printf("  gesture loop: a roll pad's loop replays from its grid point, the song slips on\n");
+
+	/* a hot cue: the jump replays on its grid point; the songs' place is the loop's too */
+	struct eng_song g;
+
+	make_song(0, 120, 0);
+	memset(img + 36, 0, 12);
+	hc_put(1, 20);
+	CHECK(eng_song_parse(img, 0, SLEN, &g) == 0);
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	gl_take_begin();
+	run_to(2 * BAR + 46000);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(30);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run_to(2 * BAR + 60000);
+	CHECK(E.tl[0].S == 20 * 24000 + 12000 && E.gl.n == 1);
+	gl_take_end();
+	for (int bar = 3; bar < 6; bar++) {
+		run_to(bar * (int64_t)BAR + 46080);
+		CHECK(E.tl[0].S == 20 * 24000 + 12000 + 82080);
+		run_to(bar * (int64_t)BAR + 60000);
+		CHECK(E.tl[0].S == 20 * 24000 + 12000);
+	}
+	make_song(0, 120, 0);
+	printf("  gesture loop: a hot cue jump replays on its grid point\n");
+
+	/* a full take: a nack, once; the release of what is held still fits; it loops what it has */
+	setup(0, 65536);
+	gl_take_begin();
+	n0 = E.nacks;
+	for (int i = 0; i < 62; i++) { /* momentary cuts: 2 events each */
+		key(ENG_T1 + i % 2, true);
+		run(127);
+		key(ENG_T1 + i % 2, false);
+		run(2);
+	}
+	run(40);
+	CHECK(E.gl.n == ENG_GL_EV - 8 && E.gl.full && E.nacks == n0 + 1 && !E.gl.held);
+	CHECK(E.gl.st == ENG_GL_PLAY && E.gl.bars == ENG_GL_BARS); /* (closed by itself meanwhile) */
+	setup(0, 65536);
+	gl_take_begin();
+	n0 = E.nacks;
+	for (int i = 0; i < 130; i++) {
+		key(ENG_T1 + i % 4, true); /* latched cuts: 4 on, 4 off, ... */
+		run(2);
+		key(ENG_T1 + i % 4, false);
+		run(2);
+	}
+	CHECK(E.gl.full && E.nacks == n0 + 1 && E.gl.n >= ENG_GL_EV - 9 && E.gl.n <= ENG_GL_EV);
+	n0 = E.gl.n;
+	run_to(3 * BAR + 480);
+	gl_tap(ENG_FWD);
+	CHECK(E.gl.st == ENG_GL_PLAY);
+	run_to(5 * BAR + 480);
+	CHECK(E.gl.st == ENG_GL_PLAY && E.gl.n == n0 && E.gl.bar == 0);
+	printf("  gesture loop: a full take (%u events) nacks once and loops\n", n0);
+}
+
 static void test_chord_walk(void)
 {
 	static const uint8_t pad[16] = {CH_PAD};
@@ -8301,6 +8730,7 @@ int main(int argc, char **argv)
 	test_chord_strum();
 	test_chord_walk();
 	test_pads();
+	test_gloop();
 	test_chord_sustain();
 	test_chord_arp();
 	test_chord_rate();

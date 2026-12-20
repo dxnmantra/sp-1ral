@@ -694,6 +694,39 @@ struct eng_jam {
 	atomic_uint oh, ot;     /* overdub: its write ring */
 };
 
+/* Gesture loops: a phrase of control moves, repeated on the bar clock while the hands play on.
+ * A rocker side held (the mix-in layer), then Function pressed: fwd = a take (it starts on the
+ * bar line: at once inside the late window after one, else armed until the next; the same press
+ * again closes it on the bar line by the same rule, and it loops; ENG_GL_BARS bars at most: it
+ * closes by itself), rwd = the loop goes on the snap grid (a take: at once). A take keeps what
+ * the controls did, not the keys: a slot's cut, its volume and its macro (a ride keeps a point a
+ * 1/16, played back as lines between them), its punch, a hot cue jump, a roll pad's loop; each
+ * at its place in the bar clock (ENG_GL_TPB ticks a beat), so a tempo change keeps it on the
+ * grid. A control the hand moves while the loop plays is the hand's until the loop's next pass
+ * (a punch the loop holds lets go first; a key still down or a fader still moving at the wrap
+ * keeps it one pass more). A full take (ENG_GL_EV events, 9 of them kept for the releases of
+ * what is held) nacks once and keeps what it has. The loop is the engine's state: a jam's log
+ * holds the keys and faders that made it, a replay makes it again; a recording waits for a
+ * loop to go before it starts (its start state holds none). Stopped: it goes.
+ */
+#define ENG_GL_EV   128
+#define ENG_GL_TPB  256
+#define ENG_GL_BARS 8
+enum { ENG_GL_OFF, ENG_GL_ARM, ENG_GL_REC, ENG_GL_END, ENG_GL_PLAY };
+struct eng_gl {
+	uint32_t ev[ENG_GL_EV]; /* tick << 15 | control << 10 | value, in time order */
+	uint32_t pos;           /* ticks into the take / the pass at this block */
+	uint32_t taken;         /* playing: the controls the hand has this pass (bits) */
+	uint32_t held;          /* a take: the controls on; playing: what the loop holds on (bits) */
+	uint32_t hand;          /* the hand's last fader move (block) */
+	uint16_t cur;           /* ticks into the bar at the last block */
+	uint8_t st;             /* ENG_GL_*: off, armed for the bar, taking, closing on the bar, playing */
+	uint8_t n, i;           /* events; the next one to play */
+	uint8_t bar, bars;      /* the bar of the take / the pass; the loop's length */
+	uint8_t cut0;           /* the cuts when the take began (bits): back when the loop goes */
+	bool full, self;        /* the take is full; the loop is acting (not the hand) */
+};
+
 /* Live input (USB audio in, one stereo pair; live.h). The app's USB class posts ENG_EV_USB
  * when the host opens or closes the stream: the stream is armed when the mix fits the budget,
  * else refused with a nack and tried again each second. Armed, Function + vol- on the first item
@@ -977,6 +1010,7 @@ struct eng {
 		uint16_t vol[ENG_SLOTS]; /* the volumes, of 65535 */
 		int32_t la[ENG_SONGS];   /* the loop's start on each timeline, song frames */
 	} snb;
+	struct eng_gl gl;
 
 	/* reads */
 	uint8_t rbuf[ENG_READ_MAX][512];

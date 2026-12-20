@@ -30,7 +30,7 @@
       <ul><li><a href="#start">getting started</a></li><li><a href="#way-out">the way out</a></li><li><a href="#loading">loading songs</a></li>
         <li><a href="#controls">controls</a></li><li><a href="#layers">layers</a></li><li><a href="#leds">what the leds mean</a></li>
         <li><a href="#stems">stems and roles</a></li></ul>
-      <ul><li><a href="#play-cut">play and cut</a></li><li><a href="#loops">loops and speed</a></li><li><a href="#snap-back">the snap-back hold</a></li><li><a href="#mix-in">moving between songs</a></li>
+      <ul><li><a href="#play-cut">play and cut</a></li><li><a href="#loops">loops and speed</a></li><li><a href="#snap-back">the snap-back hold</a></li><li><a href="#gesture-loops">gesture loops</a></li><li><a href="#mix-in">moving between songs</a></li>
         <li><a href="#set-list">set list</a></li><li><a href="#scenes">scenes</a></li><li><a href="#effects">effects</a></li><li><a href="#chains">chains and the split</a></li></ul>
       <ul><li><a href="#macros">flavor macros</a></li><li><a href="#chords">chords</a></li><li><a href="#lanes">lanes and shapes</a></li>
         <li><a href="#jams">jams</a></li><li><a href="#live">live input</a></li><li><a href="#midi-clock">midi clock</a></li></ul>
@@ -129,6 +129,8 @@
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> 1 s</td><td></td><td>stop (where the vol pair is set: <kbd>vol+</kbd> &amp; <kbd>vol-</kbd> 1 s instead, see <a href="#way-out">the way out</a>)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap</td><td colspan="2">arm / stop a <a href="#jams">jam</a> recording, when <kbd>function</kbd> is let go (within 250 ms)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap, <kbd>function</kbd> kept down</td><td></td><td>the <a href="#snap-back">snap-back hold</a>: change the mix, let go, it all returns</td></tr>
+          <tr><td><kbd>fwd</kbd> held, then <kbd>function</kbd></td><td></td><td>a <a href="#gesture-loops">gesture loop</a>: the take begins on the bar line; again: it closes on the bar line and loops</td></tr>
+          <tr><td><kbd>rwd</kbd> held, then <kbd>function</kbd></td><td></td><td>the <a href="#gesture-loops">gesture loop</a> goes, on the snap grid</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td><a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td><a href="#echo-out">echo out</a>: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out</td></tr>
@@ -179,6 +181,7 @@
         <dt>cue</dt><dd>1.5 s. the set list counts in groups of 4: the track row is the group number in binary (track 1 = group 1, track 2 = 2, tracks 1 + 2 = 3, track 3 = 4, ...), the play row lights the song's place in its group.</dd>
         <dt>stop</dt><dd>the play row fills over 1 s.</dd>
         <dt>snap-back hold</dt><dd>play row dim with the beat lit, as under function; its last 2 s: the play row blinks.</dd>
+        <dt>gesture loop</dt><dd>waiting for its bar line: the play row blinks. taking: only the beat's play led, flickering. looping: the play row's dark leds glow dim; in the loop's last beat before it wraps the play row blinks.</dd>
         <dt>all 8 flash twice</dt><dd>a nack: refused (no room, busy, nothing to take). nothing changed.</dd>
         <dt>play row flash</dt><dd>the card was late for a moment.</dd>
         <dt>jams</dt><dd>play row blinks: armed. all 8 on 300 ms: recording starts. all 8 blink 3 times: saved.</dd>
@@ -238,6 +241,25 @@
       <h3 class="sub">why</h3>
       <p>a breakdown you can always get out of: cut the drums, loop a beat, pull the bass down, and one finger up brings the whole mix back on the grid.
         <kbd>function</kbd> let go within 250 ms of the tap is still the <a href="#jams">jam</a> tap.</p>
+    </section>
+
+    <section class="plate" id="gesture-loops">
+      <h2>gesture loops</h2>
+      <p>play a phrase of cuts, rides and pads once; it repeats on the bar while your hands play something else.</p>
+      <h3 class="sub">how to</h3>
+      <ul><li>while playing: hold <kbd>fwd</kbd>, press <kbd>function</kbd>, let both go. the take begins on the bar line: right away if you pressed on the one (inside the late window), else the play row blinks until the next one.</li>
+        <li>play the phrase, 1 to 8 bars: <kbd>track</kbd> cuts, volume rides, macro rides under <kbd>function</kbd>, punch pads, hot cues, roll pads. the beat's play led flickers while it takes.</li>
+        <li>hold <kbd>fwd</kbd>, press <kbd>function</kbd> again: the take closes on the bar line (pressed in the middle of a bar: at the end of that bar) and loops. left open, it closes by itself at 8 bars.</li>
+        <li>play over it. a control you touch is yours until the loop's next pass: its part of the loop sits out, the rest plays on. a key still down or a fader still moving at the wrap keeps it one pass more.</li>
+        <li>hold <kbd>rwd</kbd>, press <kbd>function</kbd>: the loop goes on the next snap point (on the one if you press on the one). what it holds lets go, the cuts return to where they were before the take; volumes and macros stay until you move their fader.</li>
+        <li><kbd>fwd</kbd> + <kbd>function</kbd> over a running loop drops it and begins a new take. stop ends it.</li></ul>
+      <h3 class="sub">what it keeps</h3>
+      <p>what the controls did, not the keys: a slot's cut, volume, macro and punch, a hot cue jump, a roll pad's loop. a fader ride is kept as a point every 1/16 and played back as lines.
+        not kept: chords, the <kbd>play</kbd> loop, reverse and half speed, the freeze, mix-in, brake and echo out. a take holds 128 events: full, it nacks once and loops what it has.
+        a <a href="#jams">jam</a> recorded while you loop replays the loop too; an armed recording waits for a running loop to go before it starts.</p>
+      <h3 class="sub">why</h3>
+      <p>two hands become three: the drums keep your cut pattern while you play chords, a filter sweep comes round every two bars while you cut the vocal.
+        the loop lives on the bar clock, so a tempo change keeps it in time, and the drop lands on the grid like every other action.</p>
     </section>
 
     <section class="plate" id="mix-in">

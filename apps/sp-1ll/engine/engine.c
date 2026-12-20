@@ -23,7 +23,7 @@
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
 enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE,
-       A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK };
+       A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK, A_GDROP };
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
 #define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 enum { ST_EMPTY, ST_PEND, ST_READY };
@@ -145,6 +145,14 @@ static void chord_pick(struct eng *e, int n, int mode);
 static bool note_sched(struct eng *e);
 static void note_done(struct eng *e, bool ok);
 static bool pending_on(const struct eng *e, uint8_t a, int arg);
+/* a gesture loop's controls: slot n's cut, volume, macro and punch; the hot cues; the roll pads */
+enum { GL_CUT, GL_VOL = 4, GL_MAC = 8, GL_PUNCH = 12, GL_HCUE = 16, GL_ROLL };
+static void gl_put(struct eng *e, int c, unsigned v);
+static void gl_key(struct eng *e, bool fwd);
+static void gl_drop(struct eng *e);
+static void gl_step(struct eng *e);
+static void gl_unroll(struct eng *e);
+static bool gl_drives(const struct eng *e, int c);
 static void ramp_adv(struct eng_ramp *r, uint32_t n);
 static void decimate(float *h, const float *x, float *y, int n);
 static float knob(const struct eng *e, int id, int p);
@@ -2873,8 +2881,13 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		sb_restore(e);
 		return;
 	}
+	if (a == A_GDROP) {
+		gl_drop(e);
+		return;
+	}
 	if (a == A_LOOP) {
 		if (e->pad.key) { /* a roll pad's: slip from here */
+			gl_put(e, GL_ROLL, (unsigned)e->pad.key);
 			e->pad.fired = true;
 			e->pad.m = anchor;
 		}
@@ -3048,6 +3061,7 @@ static void drop(struct eng *e, int n)
 static void track_key(struct eng *e, int n, bool dn)
 {
 	struct eng_slot *s = &e->slot[n];
+	bool was = s->cut;
 
 	if (dn) {
 		chord_pick(e, n, ENG_SRC_TOUCH);
@@ -3061,6 +3075,9 @@ static void track_key(struct eng *e, int n, bool dn)
 		drop(e, n);
 	} else if (e->blk - s->tdown >= TAP_BLOCKS) {
 		s->cut = s->pre; /* hold = momentary */
+	}
+	if (s->cut != was) {
+		gl_put(e, GL_CUT + n, s->cut);
 	}
 	update_mutes(e);
 }
@@ -3150,6 +3167,7 @@ static void vol_key(struct eng *e, int up, bool dn)
 static void play_key(struct eng *e, bool dn)
 {
 	if (dn) {
+		gl_unroll(e); /* the master loop is the hand's: a gesture loop's roll lets go */
 		if (!e->playing) {
 			transport(e, true); /* start: never snapped */
 			e->play_at = 0;
@@ -3221,6 +3239,9 @@ static void fn_enter(struct eng *e)
 static void fn_leave(struct eng *e)
 {
 	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (gl_drives(e, GL_MAC + n)) {
+			continue; /* a gesture loop's ride: not the hand's to stop */
+		}
 		e->slot[n].mglide = false;
 		ramp_hold(&e->slot[n].mac);
 		/* up: where it rests is the depth its punch pad plays (a punch in rests there too) */
@@ -3304,10 +3325,21 @@ static void sb_restore(struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
 
+		bool cut = s->cut;
+		float vol = s->vol.tgt;
+
 		s->cut = s->pre = e->snb.cut >> n & 1u; /* a Track still held lets go to this */
 		s->setup = s->prev = s->phalf = false;
 		slot_play(e, n, e->snb.rev >> n & 1u, e->snb.half >> n & 1u);
 		ramp_to(&s->vol, (float)e->snb.vol[n] * (1.0f / 65535.0f), THAW_GLIDE);
+		if (e->gl.st != ENG_GL_PLAY) { /* a gesture loop's take keeps the return too */
+			if (s->cut != cut) {
+				gl_put(e, GL_CUT + n, s->cut);
+			}
+			if (s->vol.tgt != vol) {
+				gl_put(e, GL_VOL + n, (e->snb.vol[n] * 1023u + 32767u) / 65535u);
+			}
+		}
 	}
 	update_mutes(e);
 	layer_home(e);
@@ -3403,11 +3435,15 @@ static void on_key(struct eng *e, int k, bool dn)
 	} else if (k == ENG_FN) {
 		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
 			chord_pick(e, __builtin_ctz(e->keys & TRACKS), ENG_SRC_TRACK); /* source select */
+		} else if (dn && e->ctx == C_MIX) {
+			gl_key(e, e->mixdir > 0); /* a rocker side held, then Function: the gesture loop */
 		} else if (!dn && e->ch.armed) {
 			chord_fn_up(e);
 		}
-		if (!dn) { /* Function up: a roll pad lets go, the punches end */
-			roll_pad_end(e);
+		if (!dn) { /* Function up: a roll pad lets go, the punches end (the hand's) */
+			if (!(e->gl.held >> GL_ROLL & 1u) || e->gl.st != ENG_GL_PLAY) {
+				roll_pad_end(e);
+			}
 			for (int n = 0; n < ENG_SLOTS; n++) {
 				punch_key(e, n, false);
 			}
@@ -3597,15 +3633,26 @@ static bool fader_route(struct eng *e, int n, uint16_t prev, uint16_t val, int t
 	if (e->ctx == C_FN && chord_fader(e, n, val)) {
 		return false; /* armed: fader 3 bend, fader 4 color */
 	}
+	float was = e->ctx == C_FN ? s->mac.tgt : s->vol.tgt;
+	bool left;
+
 	if (e->ctx == C_FN) { /* the slot's flavor macro, absolute */
-		return follow(e, &s->mac, &s->mwait, &s->mglide, &s->mglide_end, &s->mref, val, ENG_BLOCK,
+		left = follow(e, &s->mac, &s->mwait, &s->mglide, &s->mglide_end, &s->mref, val, ENG_BLOCK,
 			      pickup, thaw);
+		if (s->mac.tgt != was) {
+			gl_put(e, GL_MAC + n, val);
+		}
+		return left;
 	}
 	if (e->ctx == C_MIX) {
 		mix_fader(e, n, prev, val);
 		return false;
 	}
-	return follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, &s->fref, val, ENG_BLOCK, pickup, thaw);
+	left = follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, &s->fref, val, ENG_BLOCK, pickup, thaw);
+	if (s->vol.tgt != was) {
+		gl_put(e, GL_VOL + n, val);
+	}
+	return left;
 }
 
 static void on_fader(struct eng *e, int n, uint16_t val)
@@ -4412,6 +4459,7 @@ static void hcue_jump(struct eng *e, int k, int64_t late)
 		nack(e);
 		return;
 	}
+	gl_put(e, GL_HCUE, (unsigned)k);
 	f += f + tl_frames(t, late) < (int64_t)t->song.frames ? tl_frames(t, late) : 0;
 	if (t->lp) {
 		t->la += f - t->S;
@@ -4429,6 +4477,7 @@ static void roll_pad_end(struct eng *e)
 	if (!e->pad.key) {
 		return;
 	}
+	gl_put(e, GL_ROLL, 0);
 	unqueue(e, A_LOOP, -1);
 	for (int j = 0; e->pad.fired && j < ENG_SONGS; j++) {
 		struct eng_tl *t = &e->tl[j];
@@ -4455,6 +4504,7 @@ static void punch(struct eng *e, int n, bool on)
 	uint8_t bit = (uint8_t)(1u << n);
 	float dep, x;
 
+	gl_put(e, GL_PUNCH + n, on);
 	if (on && s->mac.tgt > MAC_BOTTOM) {
 		e->pad.dep[n] = (uint8_t)(clampf(s->mac.tgt, 0.0f, 1.0f) * 255.0f + 0.5f);
 	}
@@ -4536,6 +4586,7 @@ static void pad_key(struct eng *e, int k, bool dn)
 	} else if (e->cfg.pads == ENG_PAD_ROLL && dn) {
 		if (e->pad.key) { /* another pad while one is held: its length, now */
 			e->pad.key = (int8_t)(k + 1);
+			gl_put(e, GL_ROLL, (unsigned)k + 1);
 			act(e, A_LEN, (int8_t)(-k - e->loop_e), e->M, 0);
 			return;
 		}
@@ -4554,12 +4605,365 @@ static void pad_key(struct eng *e, int k, bool dn)
 			int k2 = __builtin_ctz(held);
 
 			e->pad.key = (int8_t)(k2 + 1);
+			gl_put(e, GL_ROLL, (unsigned)k2 + 1);
 			act(e, A_LEN, (int8_t)(-k2 - e->loop_e), e->M, 0);
 		} else {
 			roll_pad_end(e);
 		}
 	} else if (e->cfg.pads == ENG_PAD_PUNCH) {
 		punch_key(e, k, dn);
+	}
+}
+
+/* ---- gesture loops (engine.h, struct eng_gl) ---- */
+
+#define GL_T(x)  ((x) >> 15)
+#define GL_C(x)  ((int)((x) >> 10 & 31u))
+#define GL_V(x)  ((x) & 1023u)
+#define GL_THIN  (ENG_GL_TPB / 4) /* a ride keeps a point a 1/16 */
+#define GL_RESV  9                /* events kept for what is held: 4 cuts, 4 punches, the roll */
+#define GL_RIDES (0xFFu << GL_VOL)
+#define GL_HOLDS (0xFu << GL_CUT | 0xFu << GL_PUNCH | 1u << GL_ROLL)
+
+/* The bar clock at this block's start: ticks into the bar. */
+static uint32_t gl_clock(const struct eng *e)
+{
+	uint64_t bq = e->beat_q;
+	int64_t x = (int64_t)((uint64_t)e->M << 32) - e->g0_q;
+
+	if (x < 0) {
+		x += (int64_t)bq * 64;
+	}
+	return (uint32_t)(((uint64_t)x / bq + e->g0_k) % e->bpb) * ENG_GL_TPB +
+	       (uint32_t)((uint64_t)x % bq >> 26) * ENG_GL_TPB / (uint32_t)(bq >> 26);
+}
+
+/* The loop's lane for control c sounds: it has events and the hand has not taken it. */
+static bool gl_drives(const struct eng *e, int c)
+{
+	const struct eng_gl *g = &e->gl;
+
+	for (int i = 0; g->st == ENG_GL_PLAY && !(g->taken >> c & 1u) && i < g->n; i++) {
+		if (GL_C(g->ev[i]) == c) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* What the hand is on at a pass's start stays the hand's: a Track held (its slot's cut and
+ * punch, the pads), a fader taken that moved in the last 250 ms.
+ */
+static uint32_t gl_keep(const struct eng *e)
+{
+	uint32_t k = e->blk - e->gl.hand < ENG_MS(250) ? e->gl.taken & GL_RIDES : 0;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (down(e, n)) {
+			k |= (1u << GL_CUT | 1u << GL_PUNCH) << n | 1u << GL_HCUE | 1u << GL_ROLL;
+		}
+	}
+	return k;
+}
+
+/* The hand (or a take's key routing) did v on control c: a take keeps it, a loop gives way. */
+static void gl_put(struct eng *e, int c, unsigned v)
+{
+	struct eng_gl *g = &e->gl;
+	uint32_t bit = 1u << c, t = g->pos;
+
+	if (g->self || !g->st) {
+		return;
+	}
+	if (GL_RIDES & bit) {
+		g->hand = e->blk;
+	}
+	if (g->st == ENG_GL_PLAY) {
+		g->taken |= bit;
+		if ((g->held & bit) && c != GL_ROLL) { /* the loop's punch lets go first */
+			g->held &= ~bit;
+			g->self = true;
+			punch(e, c & 3, false);
+			g->self = false;
+		}
+		g->held &= ~bit; /* a roll goes on as the hand's */
+		return;
+	}
+	if (g->st == ENG_GL_ARM) {
+		if ((uint32_t)g->cur + GL_THIN < (uint32_t)e->bpb * ENG_GL_TPB) {
+			return; /* before the last 1/16 of the count-in: not the phrase */
+		}
+		t = 0;
+	}
+	if (GL_RIDES & bit) { /* a ride: its newest point moves until it is a 1/16 from the one before */
+		int p = -1, q = -1;
+
+		for (int i = g->n - 1; i >= 0 && q < 0; i--) {
+			if (GL_C(g->ev[i]) == c) {
+				q = p < 0 ? q : i;
+				p = p < 0 ? i : p;
+			}
+		}
+		if (q >= 0 && GL_T(g->ev[p]) - GL_T(g->ev[q]) < GL_THIN) {
+			memmove(&g->ev[p], &g->ev[p + 1], (size_t)(g->n - p - 1) * sizeof(g->ev[0]));
+			g->n--;
+		}
+	}
+	if (g->n >= ENG_GL_EV - ((GL_HOLDS & g->held & bit) && !v ? 0 : GL_RESV)) {
+		if (!g->full) {
+			g->full = true;
+			nack(e);
+		}
+		return;
+	}
+	g->ev[g->n++] = t << 15 | (uint32_t)c << 10 | (v & 1023u);
+	if (GL_HOLDS & bit) {
+		g->held = v ? g->held | bit : g->held & ~bit;
+	}
+}
+
+/* The loop's roll pad: v = the pad + 1 (its loop from grid point anchor, or its length while
+ * one runs), 0 = let go (the slip). The hand's master loop or pad keeps it out.
+ */
+static void gl_roll(struct eng *e, unsigned v, int64_t anchor)
+{
+	struct eng_gl *g = &e->gl;
+
+	if (g->held >> GL_ROLL & 1u) {
+		if (v) {
+			e->pad.key = (int8_t)v;
+			act(e, A_LEN, (int8_t)(1 - (int)v - e->loop_e), e->M, 0);
+		} else {
+			g->held &= ~(1u << GL_ROLL);
+			roll_pad_end(e);
+		}
+	} else if (v && !e->loop_on && !e->pad.key && !pending_on(e, A_LOOP, -1)) {
+		e->pad.key = (int8_t)v;
+		e->pad.e0 = e->loop_e;
+		e->loop_e = (int8_t)(1 - (int)v);
+		act(e, A_LOOP, 0, anchor, 0);
+		g->held |= 1u << GL_ROLL;
+	}
+}
+
+/* The hand's Play: a roll the loop holds ends first, and stays out for the pass. */
+static void gl_unroll(struct eng *e)
+{
+	struct eng_gl *g = &e->gl;
+
+	if (g->st == ENG_GL_PLAY && (g->held >> GL_ROLL & 1u)) {
+		g->taken |= 1u << GL_ROLL;
+		g->self = true;
+		gl_roll(e, 0, 0);
+		g->self = false;
+	}
+}
+
+/* Event i, a ride's point: the value is there from the point before (else it goes there over
+ * this block first: false, the point comes again); then on to the next one when that is near (a
+ * line between them). The fader waits for a move, as after any layer.
+ */
+static bool gl_ride(struct eng *e, int i)
+{
+	const struct eng_gl *g = &e->gl;
+	uint32_t t = GL_T(g->ev[i]), v = GL_V(g->ev[i]), len = ENG_BLOCK;
+	int c = GL_C(g->ev[i]);
+	struct eng_slot *s = &e->slot[c & 3];
+	bool there = (c < GL_MAC ? s->vol.tgt : s->mac.tgt) == (float)v / 1023.0f;
+
+	for (int j = i + 1; there && j < g->n && GL_T(g->ev[j]) <= t + 2 * GL_THIN; j++) {
+		if (GL_C(g->ev[j]) == c && GL_T(g->ev[j]) > t) {
+			v = GL_V(g->ev[j]);
+			len = (uint32_t)((uint64_t)(GL_T(g->ev[j]) - t) * (e->beat_q >> 32) / ENG_GL_TPB);
+			break;
+		}
+	}
+	if (c < GL_MAC) {
+		ramp_to(&s->vol, (float)v / 1023.0f, len);
+		s->wait = true;
+		s->glide = false;
+		s->fref = e->fpos[c & 3];
+	} else {
+		ramp_to(&s->mac, (float)v / 1023.0f, len);
+		s->mwait = true;
+		s->mglide = false;
+		s->mref = e->fpos[c & 3];
+	}
+	return there;
+}
+
+/* The loop's events up to tick pos (rest: all that is left of the pass), but the hand's lanes. */
+static void gl_run(struct eng *e, uint32_t pos, bool rest)
+{
+	struct eng_gl *g = &e->gl;
+
+	g->self = true;
+	for (; g->i < g->n && (rest || GL_T(g->ev[g->i]) <= pos); g->i++) {
+		int c = GL_C(g->ev[g->i]);
+		unsigned v = GL_V(g->ev[g->i]);
+
+		if (g->taken >> c & 1u) {
+			continue;
+		}
+		if (c < GL_VOL) {
+			e->slot[c].cut = v;
+			update_mutes(e);
+		} else if (c < GL_PUNCH) {
+			if (!gl_ride(e, g->i) && !rest) {
+				break;
+			}
+		} else if (c < GL_HCUE) {
+			if (!v != !(g->held >> c & 1u)) {
+				punch(e, c & 3, v);
+				g->held ^= 1u << c;
+			}
+		} else {
+			int64_t anchor, at = snap(e, e->M, &anchor);
+
+			if (v && !rest && at > e->M && at - e->M <= 4 * ENG_BLOCK) {
+				break; /* a block or two before its grid point: there */
+			}
+			anchor = at > e->M ? e->M : anchor;
+			if (c == GL_HCUE) {
+				hcue_jump(e, (int)v, e->M - anchor);
+			} else {
+				gl_roll(e, v, anchor);
+			}
+		}
+	}
+	g->self = false;
+}
+
+/* The loop goes: what it holds lets go, the cuts it played are as they were before the take. */
+static void gl_drop(struct eng *e)
+{
+	struct eng_gl *g = &e->gl;
+
+	unqueue(e, A_GDROP, -1);
+	if (g->st == ENG_GL_PLAY) {
+		g->self = true;
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			if (g->held >> (GL_PUNCH + n) & 1u) {
+				punch(e, n, false);
+			}
+			if (gl_drives(e, GL_CUT + n)) {
+				e->slot[n].cut = g->cut0 >> n & 1u;
+			}
+		}
+		gl_roll(e, 0, 0);
+		g->self = false;
+		update_mutes(e);
+	}
+	if (g->st) {
+		e->flash_fire = e->blk + ENG_MS(40);
+	}
+	g->st = ENG_GL_OFF;
+	g->held = 0;
+}
+
+/* The take closes on this bar line: what is still held ends with the loop, then it plays. */
+static void gl_close(struct eng *e)
+{
+	struct eng_gl *g = &e->gl;
+	uint32_t end = ((uint32_t)g->bar * e->bpb * ENG_GL_TPB - 1) << 15;
+
+	for (int c = GL_PUNCH; c <= GL_ROLL; c++) { /* (their events were kept free) */
+		if (g->held >> c & 1u) {
+			g->ev[g->n++] = end | (uint32_t)c << 10;
+		}
+	}
+	for (int n = 0; n < ENG_SLOTS && g->n < ENG_GL_EV; n++) { /* a momentary cut still down */
+		if (down(e, n) && e->ctx == C_TRACK && e->slot[n].cut != e->slot[n].pre) {
+			g->ev[g->n++] = end | (uint32_t)(GL_CUT + n) << 10 | e->slot[n].pre;
+		}
+	}
+	g->bars = g->bar;
+	g->bar = 0;
+	g->i = 0;
+	g->held = 0;
+	g->hand = e->blk - ENG_MS(250);
+	g->taken = gl_keep(e);
+	g->st = ENG_GL_PLAY;
+	e->flash_fire = e->blk + ENG_MS(40);
+}
+
+/* Rocker held + Function. fwd: a take begins, or closes (within the late window after a bar
+ * line: on it, else on the next); rwd: the loop goes on the snap grid, a take at once.
+ */
+static void gl_key(struct eng *e, bool fwd)
+{
+	struct eng_gl *g = &e->gl;
+
+	if (!fwd) {
+		if (g->st == ENG_GL_PLAY) {
+			trigger(e, A_GDROP, 0, e->M);
+		} else {
+			gl_drop(e);
+		}
+		return;
+	}
+	if (!e->playing || !e->beat_q) {
+		nack(e); /* no bar clock */
+		return;
+	}
+	uint32_t cur = gl_clock(e);
+	bool late = (uint64_t)cur * (e->beat_q >> 32) <= (uint64_t)e->cfg.late_ms * 48u * ENG_GL_TPB;
+
+	if (g->st == ENG_GL_REC && late && g->bar) {
+		gl_close(e);
+	} else if (g->st == ENG_GL_REC) {
+		g->st = ENG_GL_END;
+	} else if (g->st == ENG_GL_ARM) {
+		gl_drop(e); /* not begun: nothing */
+	} else if (g->st != ENG_GL_END) { /* a new take (over a loop: that one goes now) */
+		gl_drop(e);
+		g->st = late ? ENG_GL_REC : ENG_GL_ARM;
+		g->n = g->bar = g->cut0 = 0;
+		g->full = false;
+		g->cur = (uint16_t)cur;
+		g->pos = cur;
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			g->cut0 |= (uint8_t)(e->slot[n].cut << n);
+		}
+	}
+}
+
+/* Block start: the bar clock's place in the take or the pass; a bar line begins an armed take,
+ * closes one that waits for it (or is ENG_GL_BARS long) and wraps the loop; then the loop's
+ * events that are due.
+ */
+static void gl_step(struct eng *e)
+{
+	struct eng_gl *g = &e->gl;
+
+	if (!g->st) {
+		return;
+	}
+	if (!e->playing || !e->beat_q) {
+		gl_drop(e);
+		return;
+	}
+	uint32_t bt = (uint32_t)e->bpb * ENG_GL_TPB, cur = gl_clock(e);
+	bool line = cur + bt / 2 < g->cur; /* (a nudge back is not a bar line) */
+
+	g->cur = (uint16_t)cur;
+	if (line && g->st == ENG_GL_ARM) {
+		g->st = ENG_GL_REC;
+		e->flash_fire = e->blk + ENG_MS(40);
+	} else if (line) {
+		g->bar++;
+	}
+	if (line && (g->st == ENG_GL_END || (g->st == ENG_GL_REC && g->bar == ENG_GL_BARS))) {
+		gl_close(e);
+	} else if (line && g->st == ENG_GL_PLAY && g->bar >= g->bars) {
+		gl_run(e, 0, true);
+		g->bar = 0;
+		g->i = 0;
+		g->taken = gl_keep(e);
+	}
+	g->pos = g->bar * bt + cur;
+	if (g->st == ENG_GL_PLAY) {
+		gl_run(e, g->pos, false);
 	}
 }
 
@@ -5236,6 +5640,21 @@ static void leds(struct eng *e)
 			}
 		} else {
 			L[4 + beat % 4] = 1023;
+		}
+	}
+	if (e->gl.st && (e->ctx == C_HOME || (e->ctx == C_FN && !e->draw.on))) {
+		const struct eng_gl *g = &e->gl;
+		bool last = g->st == ENG_GL_PLAY && g->bar + 1 == g->bars && beat == e->bpb - 1;
+
+		for (int i = 0; i < 4; i++) {
+			if (g->st == ENG_GL_ARM || g->st == ENG_GL_END || last) {
+				/* a take waits for its bar line, the loop is in its last beat: the row blinks */
+				L[4 + i] = t % ENG_MS(250) < ENG_MS(125) ? 1023 : 0;
+			} else if (g->st == ENG_GL_REC) { /* taking: the beat alone, flickering */
+				L[4 + i] = beat % 4 == i && t % 32 < 16 ? 1023 : 0;
+			} else if (!L[4 + i]) { /* looping: the row's dark ones glow */
+				L[4 + i] = duty(0.15f);
+			}
 		}
 	}
 	/* global states, lowest first */
@@ -8606,6 +9025,7 @@ void eng_render(struct eng *e, int16_t *out)
 {
 	struct eng_ev ev;
 
+	gl_step(e); /* before the inputs, a replay's too: the hand comes after the loop */
 	jam_pre(e); /* a record start sees the state this block begins with; a replay's events */
 	route_tick(e);
 	while (q_get(&e->qin, &ev)) {
@@ -9029,7 +9449,7 @@ static bool jam_quiet(const struct eng *e)
 {
 	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
-	    e->gmove >= 0 || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir) {
+	    e->gmove >= 0 || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st) {
 		return false;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {

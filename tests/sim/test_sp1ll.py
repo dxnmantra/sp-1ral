@@ -1090,8 +1090,8 @@ class JamTest(unittest.TestCase):
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
         script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
         script += [key(3000, "fn", True), key(3050, "play", True), key(3100, "play", False),
-                   key(3500, "track_2", True), key(3600, "track_2", False),
-                   {"at": 3800, "fader": 1, "v": 0.2},
+                   key(3700, "track_2", True), key(3800, "track_2", False),  # the hold: from 3500
+                   {"at": 3900, "fader": 1, "v": 0.2},
                    key(4000, "play", True), key(4100, "play", False), key(5000, "fn", False)]
         log = self.run_sim(d, script + self.tap(7000), 9500)
         self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns 0, rc=0")

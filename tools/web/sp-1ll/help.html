@@ -127,7 +127,7 @@
           <tr><td><kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">master volume (16 steps, repeats when held)</td></tr>
           <tr><td><kbd>function</kbd> + fader</td><td colspan="2">the slot's <a href="#macros">flavor macro</a></td></tr>
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> 1 s</td><td></td><td>stop (where the vol pair is set: <kbd>vol+</kbd> &amp; <kbd>vol-</kbd> 1 s instead, see <a href="#way-out">the way out</a>)</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap</td><td colspan="2">arm / stop a <a href="#jams">jam</a> recording, when <kbd>function</kbd> is let go (within 250 ms)</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap</td><td colspan="2">arm / stop a <a href="#jams">jam</a> recording, when <kbd>function</kbd> is let go (within 400 ms)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap, <kbd>function</kbd> kept down</td><td></td><td>the <a href="#snap-back">snap-back hold</a>: change the mix, let go, it all returns</td></tr>
           <tr><td><kbd>fwd</kbd> held, then <kbd>function</kbd></td><td></td><td>a <a href="#gesture-loops">gesture loop</a>: the take begins on the bar line; again: it closes on the bar line and loops</td></tr>
           <tr><td><kbd>rwd</kbd> held, then <kbd>function</kbd></td><td></td><td>the <a href="#gesture-loops">gesture loop</a> goes, on the snap grid</td></tr>
@@ -230,7 +230,7 @@
       <h2>the snap-back hold</h2>
       <p>hold, change the mix, let go: everything returns to where it was.</p>
       <h3 class="sub">how to</h3>
-      <ul><li>while playing: <kbd>function</kbd> + <kbd>play</kbd> tap, and keep <kbd>function</kbd> down. 250 ms after <kbd>play</kbd> came up the hold is on: the play row shows function's look (dim, the beat lit).</li>
+      <ul><li>while playing: <kbd>function</kbd> + <kbd>play</kbd> tap, and keep <kbd>function</kbd> down. 400 ms after <kbd>play</kbd> came up the hold is on: the play row shows function's look (dim, the beat lit).</li>
         <li>the controls are the home layer's: faders are volumes, <kbd>track</kbd> cuts (three held: solo), <kbd>track</kbd> held + <kbd>vol</kbd> reverses or halves the speed, <kbd>play</kbd> loops.</li>
         <li>let <kbd>function</kbd> go: volumes, cuts, reverse, half speed and the loop return, on the next snap point (snap off: at once). a loop you made goes; a latched loop that was on before comes back.</li>
         <li>the faders then wait for a move, as after any layer: nothing jumps.</li>
@@ -240,7 +240,7 @@
         the granular freeze, the rocker alone and the triple-tap reset are left out (they cannot be undone): a nack, or nothing. the master volume stays where you put it.</p>
       <h3 class="sub">why</h3>
       <p>a breakdown you can always get out of: cut the drums, loop a beat, pull the bass down, and one finger up brings the whole mix back on the grid.
-        <kbd>function</kbd> let go within 250 ms of the tap is still the <a href="#jams">jam</a> tap.</p>
+        <kbd>function</kbd> let go within 400 ms of the tap is still the <a href="#jams">jam</a> tap.</p>
     </section>
 
     <section class="plate" id="gesture-loops">
@@ -549,7 +549,7 @@
       <p>a jam records what your hands did, not the sound: every key and fader, in time. replayed, the device plays it again exactly.</p>
       <h3 class="sub">how to</h3>
       <ol><li>once, in the studio's jams panel: make the jam pool on the card.</li>
-        <li><kbd>function</kbd> + <kbd>play</kbd> tap (under 250 ms), then let <kbd>function</kbd> go within 250 ms (kept down it is the <a href="#snap-back">snap-back hold</a>): armed, the play row blinks. recording starts at the next bar where nothing is held (all 8 light 300 ms).</li>
+        <li><kbd>function</kbd> + <kbd>play</kbd> tap (a press under half a second), then let <kbd>function</kbd> go within 400 ms (kept down it is the <a href="#snap-back">snap-back hold</a>): armed, the play row blinks. recording starts at the next bar where nothing is held (all 8 light 300 ms).</li>
         <li>the same tap stops; the jam is saved (all 8 blink 3 times). no pool, or a full one: a nack.</li>
         <li>to replay: jams are listed after the set list, newest first. cue one (<kbd>function</kbd> + <kbd>vol</kbd>) and take it with <kbd>fwd</kbd> + <kbd>play</kbd>: it starts on the next bar.</li>
         <li>in the studio: list, download, and render a jam to wav with the device's own engine.</li></ol>

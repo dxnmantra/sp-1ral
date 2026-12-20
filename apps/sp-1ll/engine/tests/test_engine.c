@@ -5551,7 +5551,7 @@ static void sb_enter(void)
 	key(ENG_PLAY, true);
 	run(5);
 	key(ENG_PLAY, false);
-	run(ENG_MS(250) + 2);
+	run(ENG_MS(400) + 2);
 }
 
 /* The snap-back hold: Function + Play tapped, Function still down 250 ms after Play came up.
@@ -5573,7 +5573,7 @@ static void test_snapback(void)
 		run(700);
 		faders(800, 800, 800, 800);
 		run(100);
-		/* the jam tap: Function up inside 250 ms arms, at the Function release */
+		/* the jam tap: Function up inside 400 ms arms, at the Function release */
 		key(ENG_FN, true);
 		step();
 		key(ENG_PLAY, true);
@@ -5594,8 +5594,30 @@ static void test_snapback(void)
 		key(ENG_PLAY, true);
 		step();
 		CHECK(E.jam.mode == ENG_JAM_IDLE);
-		run(ENG_MS(300)); /* held past a tap: no second toggle, no hold */
+		run(ENG_MS(600)); /* held past a tap: no second toggle, no hold */
 		key(ENG_PLAY, false);
+		key(ENG_FN, false);
+		run(60);
+		CHECK(E.jam.mode == ENG_JAM_IDLE && !E.snb.st && E.playing);
+		/* a hand's tap: Play down 400 ms, Function up 350 ms after it. Through 0.23.0 both
+		 * windows were 250 ms, and this was no tap, then the snap-back hold
+		 */
+		key(ENG_FN, true);
+		step();
+		key(ENG_PLAY, true);
+		run(ENG_MS(400));
+		key(ENG_PLAY, false);
+		run(ENG_MS(350));
+		CHECK(E.jam.mode == ENG_JAM_IDLE && !E.snb.st && E.snb.at);
+		key(ENG_FN, false);
+		step();
+		CHECK(E.jam.mode == ENG_JAM_ARMED && !E.snb.st && E.playing);
+		key(ENG_FN, true); /* and off again */
+		step();
+		key(ENG_PLAY, true);
+		run(5);
+		key(ENG_PLAY, false);
+		step();
 		key(ENG_FN, false);
 		run(60);
 		CHECK(E.jam.mode == ENG_JAM_IDLE && !E.snb.st && E.playing);
@@ -5613,7 +5635,7 @@ static void test_snapback(void)
 		key(ENG_PLAY, true);
 		run(5);
 		key(ENG_PLAY, false);
-		run(ENG_MS(250) - 2);
+		run(ENG_MS(400) - 2);
 		CHECK(!E.snb.st && E.keys == 1u << ENG_FN);
 		run(4); /* the mark: the hold, no jam arm */
 		CHECK(E.snb.st == 1 && !E.keys && E.jam.mode == ENG_JAM_IDLE && E.slot[0].wait);
@@ -5823,7 +5845,7 @@ static void test_snapback(void)
 	CHECK(!E.snb.st && E.keys == 1u << ENG_FN);
 	key(ENG_FN, false);
 	run(5);
-	printf("  snap-back hold: Function + Play tap, Function down 250 ms more; volumes, cuts, "
+	printf("  snap-back hold: Function + Play tap, Function down 400 ms more; volumes, cuts, "
 	       "reverse, half speed and loops return on the grid (snap off: at the release), a "
 	       "latched loop comes back in phase, it lets go by itself 25 s after its last key press "
 	       "or 100 s after Function went down\n");

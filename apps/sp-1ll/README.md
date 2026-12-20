@@ -135,7 +135,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
 | function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / the chord filter or bend (set setting `chord fader 3`) | same |
 
-**Snap-back hold.** Playing: Function + Play tapped, Function kept down. 250 ms after Play
+**Snap-back hold.** Playing: Function + Play tapped, Function kept down. 400 ms after Play
 came up with Function still down (and nothing else held), the hold begins: the engine treats
 Function as let go (macros keep their values, the faders wait for a move) and the controls are
 the home layer's: faders = slot volumes, Track tap / hold = cuts and the 3-key solo, Track held
@@ -156,7 +156,7 @@ or 100 s after Function went down, whichever is first (the kit's dead-man resets
 30 s of Function with no other key pressed, and at 120 s of one Function hold whatever is
 pressed): the Play row blinks through its last 2 s (a key press then gives it 25 s more, up to
 the 100), and the controls stay home until Function is let go. A stop ends it at once. The tap itself is still the jam
-tap (jams, below): Function let go inside those 250 ms, or another key pressed, makes it one.
+tap (jams, below): Function let go inside those 400 ms, or another key pressed, makes it one.
 
 **Gesture loops.** Playing: hold the rocker's fwd side, press Function, let both go. A take
 begins on the bar line: at once when the press falls inside the late window after one, else on
@@ -748,8 +748,10 @@ only. One scene is in
 RAM at a time (read from the card when cued). A new set drops the device draws made on the
 old one.
 
-**Jams.** Function + Play tapped (under 250 ms), Function let go within 250 ms of Play (held
-longer it is the snap-back hold, controls), arms a recording at the Function release (stopped:
+**Jams.** Function + Play tapped (a Play press under 500 ms, `JAM_TAP_BLOCKS`; from there to
+the 1 s stop hold it does nothing), Function let go within 400 ms of Play (`SB_BLOCKS`; held
+longer it is the snap-back hold, controls; both windows were 250 ms through 0.23.0, shorter
+than a hand's press), arms a recording at the Function release (stopped:
 at the Play release): the Play row blinks until
 the next bar where nothing is held, pending or moving, then all 8 LEDs light 300 ms and it
 records (bar 1 of each bar: a double flash). The same tap stops it; it is saved to the jam pool
@@ -780,7 +782,7 @@ on the next beat), and a hot-cue pair whose first key acted at once is placed fr
 grid point. Punch pads replace the fx throws (a jam that threw replays as punches). Faders 1
 and 2 set a rocker hold's rate and gate after a strike (a jam that moved them in a Function
 hold with a strike, then arpeggiated, replays at their rate and gate). The Function + Play
-tap acts at the Function release, and with Function kept down 250 ms it is the snap-back hold
+tap acts at the Function release, and with Function kept down 400 ms it is the snap-back hold
 (a jam that tapped and kept Function down replays the hold: its keys on the home layer, undone
 at the release). The vol pair held 1 s stops (a jam can only hold one from a unit whose pair
 decodes; there a Function + Play hold did not stop, which a replay on another unit does).

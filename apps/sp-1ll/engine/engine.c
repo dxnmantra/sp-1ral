@@ -52,7 +52,9 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 
 #define TAP_BLOCKS     ENG_MS(250)   /* tap / hold split */
 #define STOP_BLOCKS    ENG_MS(1000)  /* Function + Play hold (or the vol pair's): transport stop */
-#define SB_BLOCKS      ENG_MS(250)   /* a Function + Play tap, Function still down this long after
+#define JAM_TAP_BLOCKS ENG_MS(500)   /* Function + Play: a Play press under this is the tap (a hand's
+				      * are 300 ms and more; from here to the 1 s stop hold: nothing) */
+#define SB_BLOCKS      ENG_MS(400)   /* a Function + Play tap, Function still down this long after
 				      * Play came up: the snap-back hold (up sooner: the jam tap) */
 /* The hold's own limits, each inside one of the kit's dead-man's (which resets the device):
  * SB_IDLE under CONFIG_SPRL_DEADMAN_MS (30 s of Function with no other key pressed: a press
@@ -3498,7 +3500,7 @@ static void on_key(struct eng *e, int k, bool dn)
 			if (!pair_stop(e)) {
 				e->stop_at = dn && e->playing ? e->blk + STOP_BLOCKS : 0;
 			}
-			if (!dn && e->blk - e->kdown[ENG_PLAY] < TAP_BLOCKS) {
+			if (!dn && e->blk - e->kdown[ENG_PLAY] < JAM_TAP_BLOCKS) {
 				if (e->playing && !e->draw.on && !e->snb.st) {
 					e->snb.at = e->blk + SB_BLOCKS; /* the tap, or the snap-back hold */
 				} else {

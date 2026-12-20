@@ -23,7 +23,7 @@
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
 enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE,
-       A_SPEED, A_RESET, A_HCUE, A_PUNCH };
+       A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK };
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
 #define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 enum { ST_EMPTY, ST_PEND, ST_READY };
@@ -51,7 +51,12 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 #endif
 
 #define TAP_BLOCKS     ENG_MS(250)   /* tap / hold split */
-#define STOP_BLOCKS    ENG_MS(1000)  /* Function + Play hold: transport stop */
+#define STOP_BLOCKS    ENG_MS(1000)  /* Function + Play hold (or the vol pair's): transport stop */
+#define SB_BLOCKS      ENG_MS(250)   /* a Function + Play tap, Function still down this long after
+				      * Play came up: the snap-back hold (up sooner: the jam tap) */
+#define SB_MAX         ENG_MS(20000) /* the hold lets go by itself this long after Function went
+				      * down (the kit's dead-man resets at 30 s of Function) ... */
+#define SB_BARS        16            /* ... or after this many bars of hold, whichever is first */
 #define OFF_ARM_BLOCKS ENG_MS(3000)  /* Function alone, stopped: power-off arms */
 #define OFF_BLOCKS     ENG_MS(4000)  /* ... then 1 s animation, release cancels */
 #define AUTO_OFF       ENG_MS(600000) /* stopped and untouched 10 min */
@@ -164,6 +169,7 @@ static int loop_emax(const struct eng *e);
 static uint32_t rd32(const uint8_t *p);
 static void jam_out(struct eng *e, uint8_t code, const uint8_t *pay, int np);
 static void jam_toggle(struct eng *e);
+static void sb_restore(struct eng *e);
 static bool jam_take(struct eng *e, bool now);
 static void mrec_block(struct eng *e, const int16_t *out);
 static void mrec_end(struct eng *e);
@@ -279,6 +285,14 @@ static int popcount4(unsigned m)
 static bool down(const struct eng *e, int k)
 {
 	return e->keys & (1u << k);
+}
+
+/* The vol pair is the stop (it decodes, and no key routing drops a vol key): Function + Play
+ * held is not. Else Function + Play held is.
+ */
+static bool pair_stop(const struct eng *e)
+{
+	return e->cfg.pair && !e->cfg.vroute;
 }
 
 static int64_t floordiv(int64_t x, int64_t d)
@@ -940,15 +954,35 @@ static bool ring_ready(const struct eng *e, int n)
 	return true;
 }
 
+/* A snap-back hold's end is a jump for this voice (a slot back at full speed forward rejoins
+ * its timeline; a loop that was on takes its songs back in, *la / *len): read ahead around
+ * where it would land now, every block of the hold.
+ */
+static bool snb_hint(const struct eng *e, const struct eng_voice *v, const struct eng_slot *s,
+		     int64_t *la, int64_t *len)
+{
+	const struct eng_tl *t = &e->tl[v->tl];
+	bool jump = (s->rev || s->half) && !((e->snb.rev | e->snb.half) >> v->slot & 1u);
+
+	*len = 0;
+	if (e->snb.loop && (e->snb.lp >> v->tl & 1u)) {
+		*la = e->snb.la[v->tl];
+		*len = loop_len(e, t, e->snb.loop_e);
+		jump |= !t->lp || t->la != *la || t->lz != *la + *len;
+	}
+	return jump;
+}
+
 /* Jump prefetch: where a voice goes next. A hot cue jump due on its grid point; a Track setup held (the timeline when it rejoins,
  * else the same place in its new direction); a brake about to land (the
- * timeline at the landing).
+ * timeline at the landing); a slot the snap-back hold will put back at full speed
+ * forward (the timeline).
  */
 static int hint(const struct eng *e, int n, int32_t *pb)
 {
 	const struct eng_voice *v = &e->voice[n];
 	const struct eng_slot *s = &e->slot[v->slot];
-	int64_t base = -1;
+	int64_t base = -1, wa = 0, wl = 0;
 	int dir = 1, cnt = 0;
 
 	for (int i = 0; v->tl == e->lead && i < e->npend; i++) { /* a hot cue jump on its grid point */
@@ -960,6 +994,13 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 		/* the cue: read ahead of the jump */
 	} else if (v->br) {
 		base = e->tl[v->tl].S; /* a beat repeat rejoins its timeline */
+	} else if (e->snb.st && !s->setup && snb_hint(e, v, s, &wa, &wl)) {
+		const struct eng_tl *t = &e->tl[v->tl];
+
+		base = t->S; /* a snap-back hold's way back: it may be the next block */
+		if (t->lp && t->lz - base <= 2 * (ENG_FPB << v->sh)) {
+			base = t->la; /* a loop made in the hold wraps first: from its start */
+		}
 	} else if (e->rejoin && (s->rev || s->half) && !s->setup) {
 		const struct eng_tl *t = &e->tl[v->tl];
 
@@ -988,6 +1029,12 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	for (int k = 0; k < ENG_CACHE - 24; k++) {
 		int64_t f = base + (int64_t)ord[k] * dir * (ENG_FPB << v->sh);
 
+		if (wl > 0) { /* the loop that comes back: its next blocks in play order, around its end */
+			int64_t bs = ENG_FPB << v->sh, lo = wa / bs, nb = (wa + wl - 1) / bs - lo + 1;
+			int64_t b = (wa + (base - wa) - floordiv(base - wa, wl) * wl) / bs + k - lo;
+
+			f = (lo + b - floordiv(b, nb) * nb) * bs;
+		}
 		if (f >= 0 && f < (int64_t)e->tl[v->tl].song.frames) {
 			pb[cnt++] = (int32_t)(f / (ENG_FPB << v->sh));
 		}
@@ -2817,6 +2864,10 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		punch(e, arg & 3, !(arg & 4));
 		return;
 	}
+	if (a == A_BACK) {
+		sb_restore(e);
+		return;
+	}
 	if (a == A_LOOP) {
 		if (e->pad.key) { /* a roll pad's: slip from here */
 			e->pad.fired = true;
@@ -3105,6 +3156,11 @@ static void play_key(struct eng *e, bool dn)
 
 		e->ptap = n;
 		e->ptap_at = e->blk;
+		if (n == 3 && e->snb.st) {
+			e->ptap = 0;
+			nack(e); /* the reset is not undone: left out of the snap-back hold */
+			return;
+		}
 		if (n == 3) {
 			e->ptap = 0;
 			e->play_at = 0;
@@ -3199,12 +3255,92 @@ static void mix_leave(struct eng *e)
 	}
 }
 
+/* ---- the snap-back hold: Function + Play tapped, Function kept down ----
+ * The engine sees Function come up SB_BLOCKS after Play did (the home layer: volumes, cuts,
+ * loops, reverse / half speed) and keeps what those controls can change; the real release (or
+ * the limit) puts it all back on the snap grid. Left out, never half-undone: the granular
+ * freeze, the rocker alone (mix-in, nudge, cue) and the triple-tap reset. The master volume,
+ * the macros and the punch depths are not part of it.
+ */
+
+/* The hold's state back: now. Volumes glide 20 ms and wait for a fader move, like any layer. */
+static void sb_restore(struct eng *e)
+{
+	e->snb.st = 0;
+	unqueue(e, A_BACK, -1);
+	unqueue(e, A_LOOP, -1);
+	unqueue(e, A_LEN, -1);
+	unqueue(e, A_LROLL, -1);
+	unqueue(e, A_SPEED, -1);
+	e->rejoin = 0;
+	e->play_at = 0; /* a Play still held: its release does nothing */
+	e->ptap = 0;
+	if (e->loop_on || e->snb.loop) {
+		loop_off(e);
+	}
+	e->loop_e = e->snb.loop_e;
+	for (int j = 0; e->snb.loop && j < ENG_SONGS; j++) { /* the loop that was on: where it was */
+		struct eng_tl *t = &e->tl[j];
+
+		if (!t->used || !(e->snb.lp >> j & 1u)) {
+			continue;
+		}
+		int64_t len = loop_len(e, t, e->loop_e);
+
+		t->la = e->snb.la[j];
+		t->lz = t->la + len;
+		t->lp = true;
+		if (len > 0 && (t->S < t->la || t->S >= t->lz)) { /* played on: back in, in phase */
+			t->S = t->la + (t->S - t->la) - floordiv(t->S - t->la, len) * len;
+			reprime_aligned(e, j);
+		}
+	}
+	e->loop_on = e->loop_latch = e->snb.loop;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		s->cut = s->pre = e->snb.cut >> n & 1u; /* a Track still held lets go to this */
+		s->setup = s->prev = s->phalf = false;
+		slot_play(e, n, e->snb.rev >> n & 1u, e->snb.half >> n & 1u);
+		ramp_to(&s->vol, (float)e->snb.vol[n] * (1.0f / 65535.0f), THAW_GLIDE);
+	}
+	update_mutes(e);
+	layer_home(e);
+	e->flash_fire = e->blk + ENG_MS(40);
+}
+
+/* Function up (or the limit): everything back at the snap point (late window, snap off,
+ * stopped: at once). The snap is not a key's: a recording's log keeps its own.
+ */
+static void sb_release(struct eng *e)
+{
+	int64_t sn = e->jam.snap;
+
+	e->snb.st = 2;
+	if (e->playing) {
+		trigger(e, A_BACK, 0, e->M);
+	} else {
+		sb_restore(e);
+	}
+	e->jam.snap = sn;
+}
+
 static void on_key(struct eng *e, int k, bool dn)
 {
 	unsigned bit = 1u << k;
 
+	if (k == ENG_FN && e->snb.st == 1) { /* held: the engine's Function is up already */
+		if (!dn) {
+			sb_release(e);
+		}
+		return;
+	}
 	if (dn == !!(e->keys & bit)) {
 		return;
+	}
+	if (e->snb.at && (dn || k == ENG_FN)) { /* Function up before the mark, or a key: the jam tap */
+		e->snb.at = 0;
+		jam_toggle(e);
 	}
 	bool frozen = e->keys & FREEZE_KEYS;
 
@@ -3223,7 +3359,10 @@ static void on_key(struct eng *e, int k, bool dn)
 			e->mix_touched = true;
 		}
 	}
-	if (dn && e->ctx == C_HOME && (bit & CTX_KEYS)) {
+	if (dn && (bit & VOLS) && (e->keys & VOLS) == VOLS && e->playing) {
+		e->stop_at = e->blk + STOP_BLOCKS; /* the vol pair held 1 s: stop */
+	}
+	if (dn && e->ctx == C_HOME && (bit & CTX_KEYS) && !(e->snb.st && (bit & ROCKER))) {
 		e->ctx = k == ENG_FN     ? C_FN
 			 : k == ENG_PLAY ? C_PLAY
 			 : k <= ENG_T4   ? C_TRACK
@@ -3276,9 +3415,15 @@ static void on_key(struct eng *e, int k, bool dn)
 		if (e->ctx == C_PLAY) {
 			play_key(e, dn);
 		} else if (e->ctx == C_FN) {
-			e->stop_at = dn && e->playing ? e->blk + STOP_BLOCKS : 0;
+			if (!pair_stop(e)) {
+				e->stop_at = dn && e->playing ? e->blk + STOP_BLOCKS : 0;
+			}
 			if (!dn && e->blk - e->kdown[ENG_PLAY] < TAP_BLOCKS) {
-				jam_toggle(e); /* Function + Play tap: record arm / stop */
+				if (e->playing && !e->draw.on && !e->snb.st) {
+					e->snb.at = e->blk + SB_BLOCKS; /* the tap, or the snap-back hold */
+				} else {
+					jam_toggle(e); /* Function + Play tap: record arm / stop */
+				}
 			}
 		} else if (e->ctx == C_MIX && dn && e->mixdir > 0 && e->nitems &&
 			   e->items[e->cue_idx].kind == ENG_IT_JAM) {
@@ -3296,7 +3441,9 @@ static void on_key(struct eng *e, int k, bool dn)
 			roll_begin(e, ROLL_TAKE); /* take all */
 		}
 	} else if (k == ENG_RWD || k == ENG_FWD) {
-		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
+		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1 && e->snb.st) {
+			nack(e); /* a freeze is not undone: left out of the snap-back hold */
+		} else if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
 			grain_key(e, __builtin_ctz(e->keys & TRACKS), k == ENG_FWD); /* freeze / release */
 			update_mutes(e);
 		} else if (dn && e->ctx == C_PLAY) {
@@ -3336,12 +3483,45 @@ static void on_key(struct eng *e, int k, bool dn)
 			layer_home(e); /* faders meant something else there */
 		}
 		e->ctx = C_HOME;
-		e->stop_at = 0;
+		if ((e->keys & VOLS) != VOLS) {
+			e->stop_at = 0;
+		}
 		update_mutes(e);
 	}
 	if (frozen && !(e->keys & FREEZE_KEYS)) {
 		e->thaw_at = e->blk + 1; /* faders read again: each one's first read is where it was left */
 		e->thawn = 0xF;
+	}
+}
+
+/* The mark with Function still down, alone, playing: the hold begins. The engine's Function
+ * comes up as at any release (macros keep, punches end, the faders wait for a move).
+ */
+static void sb_begin(struct eng *e)
+{
+	uint32_t left = e->fn_at + SB_MAX - e->blk;
+	uint64_t bars = e->beat_q ? (bar_q(e) >> 32) * SB_BARS / ENG_BLOCK : left;
+
+	on_key(e, ENG_FN, false);
+	e->snb.st = 1;
+	e->snb.end = e->blk + (uint32_t)(bars < left ? bars : left);
+	e->snb.cut = e->snb.rev = e->snb.half = 0;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+
+		e->snb.cut |= (uint8_t)(s->cut << n);
+		e->snb.rev |= (uint8_t)(s->rev << n);
+		e->snb.half |= (uint8_t)(s->half << n);
+		e->snb.vol[n] = (uint16_t)(clampf(s->vol.tgt, 0.0f, 1.0f) * 65535.0f + 0.5f);
+	}
+	e->snb.loop = e->loop_on;
+	e->snb.loop_e = e->loop_e;
+	e->snb.lp = 0;
+	for (int j = 0; j < ENG_SONGS; j++) {
+		if (e->tl[j].used && e->tl[j].lp) {
+			e->snb.lp |= (uint16_t)(1u << j);
+			e->snb.la[j] = (int32_t)e->tl[j].la;
+		}
 	}
 }
 
@@ -3764,12 +3944,28 @@ static void tick(struct eng *e)
 		master_step(e, down(e, ENG_VUP) ? 1 : -1);
 		e->vrep_at += VREP_EVERY;
 	}
-	if (e->stop_at && (!down(e, ENG_FN) || !down(e, ENG_PLAY))) {
+	if (e->stop_at && (e->keys & VOLS) != VOLS &&
+	    (pair_stop(e) || !down(e, ENG_FN) || !down(e, ENG_PLAY))) {
 		e->stop_at = 0; /* released before 1 s: nothing */
 	}
 	if (e->stop_at && e->blk >= e->stop_at) {
 		e->stop_at = 0;
 		transport(e, false);
+	}
+	if (e->snb.at && (int32_t)(e->blk - e->snb.at) >= 0) {
+		e->snb.at = 0;
+		if (e->keys == (1u << ENG_FN) && e->ctx == C_FN && e->playing && !e->draw.on && !e->snb.st &&
+		    e->blk - e->fn_at < SB_MAX) {
+			sb_begin(e);
+		} else {
+			jam_toggle(e); /* not the hold's place: the tap, now */
+		}
+	}
+	if (e->snb.st == 1 && (int32_t)(e->blk - e->snb.end) >= 0) {
+		sb_release(e); /* the limit: as Function up */
+	}
+	if (e->snb.st && !e->playing) {
+		sb_restore(e); /* stopped: nothing waits for a grid */
 	}
 	if (e->ctx == C_MIX && e->roll == ROLL_OFF && !e->mix_touched && e->playing && e->beat_q &&
 	    (uint64_t)(e->blk - e->roll_idle) * ENG_BLOCK >= bar_q(e) >> 32) {
@@ -5012,6 +5208,10 @@ static void leds(struct eng *e)
 		for (int i = 0; i < done; i++) { /* roll progress */
 			L[4 + i] = 1023;
 		}
+	} else if (e->snb.st == 1 && !e->loop_on) { /* the snap-back hold: Function's Play row */
+		for (int i = 0; i < 4; i++) {
+			L[4 + i] = beat % 4 == i ? 1023 : duty(0.15f);
+		}
 	} else if (e->playing) {
 		if (e->loop_on) {
 			for (int i = 0; i < 4; i++) {
@@ -5062,6 +5262,12 @@ static void leds(struct eng *e)
 		for (int i = 0; i < 4; i++) {
 			L[i] = g >> i & 1u ? 1023 : 0;
 			L[4 + i] = (unsigned)i == e->cue_idx % 4u ? 1023 : 0;
+		}
+	}
+	if (e->snb.st == 1 && e->snb.end - t <= (e->beat_q ? (uint32_t)((bar_q(e) >> 32) / ENG_BLOCK)
+							 : ENG_MS(2000))) {
+		for (int i = 0; i < 4; i++) { /* its last bar: the Play row blinks (as an armed jam's) */
+			L[4 + i] = t % ENG_MS(250) < ENG_MS(125) ? 1023 : 0;
 		}
 	}
 	if (e->stop_at) { /* Play row fills over 1 s */
@@ -8809,7 +9015,7 @@ static void jam_capture(const struct eng *e, uint8_t *b)
  */
 static bool jam_quiet(const struct eng *e)
 {
-	if (e->keys || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
+	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
 	    e->gmove >= 0 || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir) {
 		return false;
@@ -9157,6 +9363,7 @@ static void jam_end(struct eng *e)
 		J->mode = ENG_JAM_RECEND;
 		jam_wake(e);
 	}
+	e->snb.at = 0; /* a tap the log ended on: not a tap of the hand */
 	for (int k = 0; k < ENG_KEYS; k++) {
 		if (e->keys >> k & 1u) {
 			on_key(e, k, false);
@@ -9459,7 +9666,7 @@ static void jam_od_in(struct eng *e, const struct eng_ev *ev)
 	struct eng_jam *J = &e->jam;
 
 	if (ev->type == ENG_EV_KEY && ev->a < ENG_KEYS) {
-		bool held = e->keys >> ev->a & 1u;
+		bool held = (e->keys >> ev->a & 1u) || (ev->a == ENG_FN && e->snb.st == 1);
 
 		if (!!ev->v == held) {
 			J->taken |= (uint16_t)(held ? 1u << ev->a : 0u);

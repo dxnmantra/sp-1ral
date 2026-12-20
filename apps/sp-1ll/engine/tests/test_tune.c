@@ -126,6 +126,11 @@ static void test_record(void)
 	c1 = c0;
 	sp1ll_tune_cfg(&d, &c1);
 	CHECK(!memcmp(&c0, &c1, sizeof(c0)));
+	CHECK(!c1.pair); /* the pair's level not set: Function + Play is the stop */
+	d.v[SP1LL_T_PAIR] = 2200;
+	sp1ll_tune_cfg(&d, &c1);
+	CHECK(c1.pair); /* set: the pair held is */
+	d.v[SP1LL_T_PAIR] = 0;
 	printf("  record: %d fields, %d bytes\n", SP1LL_TUNE_N, SP1LL_TUNE_BYTES);
 }
 

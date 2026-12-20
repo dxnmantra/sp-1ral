@@ -323,6 +323,8 @@ struct eng_cfg {
 	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
 	bool half;            /* a lo-fi mix runs at 24 kHz (tuning record: lofi_24k; default on) */
 	uint8_t swing;        /* set setting: the 1/16 snap grid's off points, twelfths of a step later (0-4) */
+	bool pair;            /* the vol pair decodes (tuning record: pair_mv set): with no key routing,
+			       * the pair held 1 s is the stop and Function + Play held is not */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems), a scene
@@ -963,6 +965,18 @@ struct eng {
 	uint32_t thaw_at;       /* block + 1 the rail freeze ended */
 	struct eng_pend pend[ENG_PEND];
 	uint8_t npend;
+	struct {                /* the snap-back hold: a Function + Play tap, Function kept down */
+		uint32_t at;    /* the tap waits for Function until this block (0: no tap waiting) */
+		uint32_t end;   /* held: it lets go by itself at this block */
+		uint8_t st;     /* 0 off, 1 held (Function is down, the engine sees it up), 2 let go:
+				 * back at the snap point */
+		uint8_t cut, rev, half; /* the state at its start, a bit per slot */
+		bool loop;      /* the master loop was on (latched) */
+		int8_t loop_e;
+		uint16_t lp;    /* ... on these timelines */
+		uint16_t vol[ENG_SLOTS]; /* the volumes, of 65535 */
+		int32_t la[ENG_SONGS];   /* the loop's start on each timeline, song frames */
+	} snb;
 
 	/* reads */
 	uint8_t rbuf[ENG_READ_MAX][512];

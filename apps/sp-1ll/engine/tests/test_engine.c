@@ -4943,6 +4943,338 @@ static void test_draw_throws(void)
 	printf("  draw: 1,000 random throw traces, never armed\n");
 }
 
+/* The vol pair held 1 s stops, wherever it decodes (the engine sees both keys only then); with
+ * cfg.pair and no key routing, Function + Play held does not stop any more.
+ */
+static void test_pair_stop(void)
+{
+	for (int c = 0; c < 3; c++) { /* the pair off (the default); on; on with a key routing */
+		setup(1, 65536);
+		E.cfg.pair = c > 0;
+		E.cfg.vroute = c == 2 ? ENG_VR_NO_UP : ENG_VR_STOCK;
+		run(10);
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		run(100);
+		key(ENG_FN, true);
+		key(ENG_PLAY, true);
+		run(ENG_MS(900));
+		CHECK(E.playing && (E.stop_at != 0) == (c != 1));
+		run(ENG_MS(600));
+		CHECK(E.playing == (c == 1)); /* Function + Play held: the stop unless the pair is */
+		key(ENG_PLAY, false);
+		key(ENG_FN, false);
+		run(200);
+		CHECK(E.jam.mode == ENG_JAM_IDLE && !E.snb.st && E.nacks == 0); /* a hold, not a tap */
+		if (c != 1) {
+			continue;
+		}
+		uint8_t mv = E.mvol;
+
+		key(ENG_VDN, true);
+		run(5);
+		key(ENG_VUP, true); /* the pair */
+		run(ENG_MS(500));
+		CHECK(E.playing && E.led[4] == 1023 && E.led[5] == 1023 && E.led[7] == 0); /* fills */
+		key(ENG_VUP, false); /* let go before 1 s: nothing */
+		run(ENG_MS(700));
+		CHECK(E.playing && !E.stop_at);
+		key(ENG_VDN, false);
+		run(5);
+		key(ENG_VUP, true);
+		key(ENG_VDN, true);
+		run(ENG_MS(990));
+		CHECK(E.playing);
+		run(ENG_MS(20));
+		CHECK(!E.playing && !P.playing && E.mvol == mv); /* 1 s: stop (the kit restarts at 2 s) */
+		run(ENG_MS(1500));
+		key(ENG_VUP, false);
+		key(ENG_VDN, false);
+		run(5);
+		CHECK(!E.playing && E.mvol == mv);
+	}
+	printf("  stop: the vol pair held 1 s where it decodes (Function + Play held does nothing "
+	       "there); Function + Play held 1 s with the pair off or a key routing\n");
+}
+
+/* Function + Play tapped under Function, Function kept down. */
+static void sb_enter(void)
+{
+	key(ENG_FN, true);
+	step();
+	key(ENG_PLAY, true);
+	run(5);
+	key(ENG_PLAY, false);
+	run(ENG_MS(250) + 2);
+}
+
+/* The snap-back hold: Function + Play tapped, Function still down 250 ms after Play came up.
+ * The controls are the home layer's; at the Function release everything they changed returns
+ * on the snap grid (snap off: at the release), volumes over 20 ms, the faders wait for a move.
+ * The tap with Function let go inside 250 ms is the jam arm, at that release.
+ */
+static void test_snapback(void)
+{
+	static uint8_t st[512];
+	const float v8 = 800.0f / 1023.0f;
+
+	for (int off = 0; off < 2; off++) {
+		setup(0, 65536);
+		E.cfg.snap_on = off ? ENG_SNAP_OFF : ENG_SNAP_FULL;
+		E.jam.blk = st;
+		E.jam.room = true;
+		play_from_start();
+		run(700);
+		faders(800, 800, 800, 800);
+		run(100);
+		/* the jam tap: Function up inside 250 ms arms, at the Function release */
+		key(ENG_FN, true);
+		step();
+		key(ENG_PLAY, true);
+		run(5);
+		key(ENG_PLAY, false);
+		run(40);
+		CHECK(E.jam.mode == ENG_JAM_IDLE && !E.snb.st);
+		key(ENG_FN, false);
+		step();
+		CHECK(E.jam.mode == ENG_JAM_ARMED && !E.snb.st);
+		/* ... or at another key before the mark (here: a second tap, which disarms) */
+		key(ENG_FN, true);
+		step();
+		key(ENG_PLAY, true);
+		run(5);
+		key(ENG_PLAY, false);
+		run(5);
+		key(ENG_PLAY, true);
+		step();
+		CHECK(E.jam.mode == ENG_JAM_IDLE);
+		run(ENG_MS(300)); /* held past a tap: no second toggle, no hold */
+		key(ENG_PLAY, false);
+		key(ENG_FN, false);
+		run(60);
+		CHECK(E.jam.mode == ENG_JAM_IDLE && !E.snb.st && E.playing);
+		/* before the hold: slot 3 cut, slot 2's macro up */
+		tap(ENG_T3);
+		run(60);
+		key(ENG_FN, true);
+		step();
+		fader(1, 500);
+		run(100);
+		float mac = E.slot[1].mac.v;
+		uint8_t dep, mv = E.mvol;
+
+		CHECK(mac > 0.4f && E.slot[2].cut);
+		key(ENG_PLAY, true);
+		run(5);
+		key(ENG_PLAY, false);
+		run(ENG_MS(250) - 2);
+		CHECK(!E.snb.st && E.keys == 1u << ENG_FN);
+		run(4); /* the mark: the hold, no jam arm */
+		CHECK(E.snb.st == 1 && !E.keys && E.jam.mode == ENG_JAM_IDLE && E.slot[0].wait);
+		CHECK(E.slot[1].mac.v == mac);
+		dep = E.pad.dep[1];
+		/* the home layer: a volume, cuts, half speed, reverse, a loop */
+		fader(0, 300);
+		run(150);
+		CHECK(fabsf(E.slot[0].vol.v - 300.0f / 1023.0f) < 0.01f && E.slot[1].mac.v == mac);
+		uint32_t n0 = E.nacks;
+
+		key(ENG_T2, true); /* (a tap: slot 2 cut) with rwd: the freeze is left out, a nack */
+		step();
+		key(ENG_RWD, true);
+		step();
+		CHECK(E.nacks == n0 + 1 && E.fx[ENG_FX_GRAIN].tgt < 0);
+		key(ENG_RWD, false);
+		key(ENG_T2, false);
+		run(60);
+		tap(ENG_T3); /* slot 3 back in */
+		run(60);
+		key(ENG_T4, true);
+		step();
+		key(ENG_VDN, true);
+		run(30);
+		key(ENG_VDN, false);
+		step();
+		key(ENG_T4, false);
+		run(60);
+		key(ENG_T1, true);
+		step();
+		key(ENG_VUP, true);
+		run(30);
+		key(ENG_VUP, false);
+		step();
+		key(ENG_T1, false);
+		run(60);
+		tap(ENG_FWD); /* the rocker alone: left out (no nudge, no mix-in) */
+		CHECK(!E.nudge_left && !E.mixdir);
+		tap(ENG_PLAY); /* a loop, latched */
+		run(300);
+		CHECK(E.snb.st == 1 && E.loop_on && E.loop_latch && E.slot[1].cut && !E.slot[2].cut);
+		CHECK(E.slot[3].half && E.slot[0].rev && !E.slot[0].cut && !E.slot[3].cut);
+		/* Function up between two 1/16 points: back on the next one (snap off: now) */
+		run_to((E.M / 6000 + 1) * 6000 + 2000);
+		int64_t pt = (E.M / 6000 + 1) * 6000;
+
+		key(ENG_FN, false);
+		step();
+		if (!off) {
+			CHECK(E.snb.st == 2 && E.loop_on && E.slot[1].cut && E.slot[3].half);
+			run_to(pt - ENG_BLOCK);
+			CHECK(E.snb.st == 2 && E.loop_on && E.slot[1].cut && E.slot[3].half);
+			run_to(pt + ENG_BLOCK);
+		}
+		CHECK(!E.snb.st && !E.loop_on && !E.slot[1].cut && E.slot[2].cut && !E.npend);
+		CHECK(!E.slot[3].half && !E.slot[0].rev && E.slot[0].wait);
+		CHECK(E.slot[0].vol.v < 0.5f); /* the volume glides back (20 ms), no step */
+		run(12);
+		CHECK(fabsf(E.slot[0].vol.v - v8) < 1e-4f && E.slot[2].mute.v == 0.0f);
+		/* not part of it: the macro, the punch depth, the master volume */
+		CHECK(E.slot[1].mac.v == mac && E.pad.dep[1] == dep && E.mvol == mv);
+		/* the faders wait for a move: fader 1 is at 300, its volume at 800 */
+		run(50);
+		fader(0, 305);
+		run(100);
+		CHECK(E.slot[0].wait && fabsf(E.slot[0].vol.v - v8) < 1e-4f);
+		fader(0, 340);
+		run(100);
+		CHECK(!E.slot[0].wait && E.slot[0].vol.v < 0.4f);
+		CHECK(E.playing && E.underruns == 0 && P.bad == 0 && E.jam.mode == ENG_JAM_IDLE);
+	}
+	/* a loop latched before the hold returns: released inside it, the songs play on; at the
+	 * end they are back in the same window, in phase */
+	setup(0, 65536);
+	play_from_start();
+	run(700);
+	tap(ENG_PLAY);
+	run(300);
+	int64_t la = E.tl[0].la, lz = E.tl[0].lz;
+	int8_t le = E.loop_e;
+
+	CHECK(E.loop_on && E.loop_latch && lz > la);
+	sb_enter();
+	CHECK(E.snb.st == 1 && E.loop_on && E.tl[0].la == la);
+	run(100);
+	tap(ENG_PLAY); /* a tap releases it */
+	run(700);
+	CHECK(!E.loop_on && E.tl[0].S >= lz);
+	int64_t ph = (E.tl[0].S - la) % (lz - la);
+
+	key(ENG_FN, false);
+	step(); /* (inside the late window or not: by the next 1/16) */
+	int64_t adv = 0;
+
+	while (E.snb.st && adv < 70 * ENG_BLOCK) {
+		step();
+		adv += ENG_BLOCK;
+	}
+	CHECK(!E.snb.st && E.loop_on && E.loop_latch && E.loop_e == le);
+	CHECK(E.tl[0].la == la && E.tl[0].lz == lz && E.tl[0].S >= la && E.tl[0].S < lz);
+	CHECK((E.tl[0].S - la) % (lz - la) == (ph + adv + ENG_BLOCK) % (lz - la));
+	run(300);
+	CHECK(E.loop_on && E.tl[0].S >= la && E.tl[0].S < lz && E.underruns == 0 && P.bad == 0);
+	/* again: released, then another loop latched further on, half as long: the first is back */
+	sb_enter();
+	tap(ENG_PLAY);
+	run(700);
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_VDN, true); /* Play held + vol-: half the length */
+	step();
+	key(ENG_VDN, false);
+	step();
+	key(ENG_PLAY, false);
+	run(200);
+	CHECK(E.snb.st == 1 && E.loop_on && E.loop_latch && E.tl[0].la >= lz && E.loop_e == le - 1);
+	key(ENG_FN, false);
+	run(70);
+	CHECK(!E.snb.st && E.loop_on && E.loop_latch && E.loop_e == le);
+	CHECK(E.tl[0].la == la && E.tl[0].lz == lz && E.tl[0].S >= la && E.tl[0].S < lz);
+	run(300);
+	CHECK(E.loop_on && E.tl[0].S >= la && E.tl[0].S < lz && E.underruns == 0 && P.bad == 0);
+	tap(ENG_PLAY); /* its own release, as before the hold */
+	run(100);
+	CHECK(!E.loop_on);
+
+	/* it lets go by itself: 20 s after Function went down (16 bars at 120 are 32 s), the Play
+	 * row blinking over its last bar; Function still down does nothing more */
+	for (int fast = 0; fast < 2; fast++) {
+		setup(0, fast ? 131072 : 65536);
+		play_from_start();
+		run(700);
+		uint32_t b0 = E.blk, b1;
+
+		sb_enter();
+		b1 = E.blk;
+		CHECK(E.snb.st == 1);
+		if (fast) {
+			tap(ENG_PLAY); /* a loop: the 15 s song does not end under the hold */
+		}
+		if (fast) { /* 240 BPM: 16 bars of hold are 16 s */
+			CHECK(E.snb.end - b1 > 8000 - 6 && E.snb.end - b1 <= 8000);
+		} else {
+			CHECK(E.snb.end == b0 + ENG_MS(20000));
+		}
+		tap(ENG_T2);
+		run(1000);
+		int lit = 0, dim = 0;
+
+		for (int i = 4; i < 8; i++) { /* held: Function's Play row (dim, the beat lit) */
+			lit += E.led[i] == 1023;
+			dim += E.led[i] > 0 && E.led[i] < 1023;
+		}
+		CHECK(E.snb.st == 1 && E.slot[1].cut && (fast ? E.loop_on : lit == 1 && dim == 3));
+		while (E.blk < E.snb.end - 300) {
+			step();
+		}
+		for (int i = 0; i < 250; i++) { /* the last bar: all four blink together */
+			step();
+			CHECK(E.led[4] == ((E.blk - 1) % ENG_MS(250) < ENG_MS(125) ? 1023 : 0));
+			CHECK(E.led[5] == E.led[4] && E.led[6] == E.led[4] && E.led[7] == E.led[4]);
+		}
+		CHECK(E.snb.st == 1 && E.slot[1].cut);
+		while (E.blk < E.snb.end) {
+			step();
+		}
+		run(70);
+		CHECK(!E.snb.st && !E.slot[1].cut && E.playing && !E.keys && !E.loop_on);
+		run(500);
+		key(ENG_FN, false); /* the hand lets go at last: nothing */
+		run(50);
+		CHECK(!E.snb.st && !E.slot[1].cut && E.playing && E.jam.mode == ENG_JAM_IDLE && !E.nacks);
+	}
+	/* a stop inside the hold ends it at once (here: Function + Play is not reachable, the
+	 * vol pair is) */
+	setup(0, 65536);
+	play_from_start();
+	run(700);
+	sb_enter();
+	tap(ENG_T2);
+	key(ENG_VDN, true);
+	key(ENG_VUP, true);
+	run(ENG_MS(1000) + 5);
+	CHECK(!E.playing && !E.snb.st && !E.slot[1].cut);
+	key(ENG_VDN, false);
+	key(ENG_VUP, false);
+	key(ENG_FN, false);
+	run(5);
+	/* stopped: the tap is the jam tap at once, no hold */
+	key(ENG_FN, true);
+	step();
+	key(ENG_PLAY, true);
+	run(5);
+	key(ENG_PLAY, false);
+	step();
+	CHECK(E.nacks == 1 && !E.snb.at); /* (no pool here: the arm's nack, at the Play release) */
+	run(ENG_MS(400));
+	CHECK(!E.snb.st && E.keys == 1u << ENG_FN);
+	key(ENG_FN, false);
+	run(5);
+	printf("  snap-back hold: Function + Play tap, Function down 250 ms more; volumes, cuts, "
+	       "reverse, half speed and loops return on the grid (snap off: at the release), a "
+	       "latched loop comes back in phase, it lets go by itself at 20 s / 16 bars\n");
+}
+
 /* ---- jams ---- */
 
 static uint8_t jlog[1 << 20];      /* the log as the app writes it (payload bytes) */
@@ -4950,6 +5282,7 @@ static uint32_t jlen;
 static uint8_t jst[512];           /* the start state, written at the record start */
 static struct eng_item jitems[NSONG + 1];
 static uint32_t jam_t0;            /* the recorded jam's first block (the unrecorded run's too) */
+static bool jam_sb;                /* jam_gestures: with a snap-back hold over blocks 3782-4200 */
 
 /* step() with the app's side: the ring drained every block, a stop committed at once. */
 static void jstep(void)
@@ -4984,7 +5317,7 @@ static void jam_gestures(uint32_t b)
 	if (b % 700 == 100 || b % 700 == 105 || b % 700 == 400 || b % 700 == 405) {
 		key(ENG_PLAY, b % 700 == 100 || b % 700 == 400); /* loop latch, then release */
 	}
-	if (b % 53 == 0 && (b < 1490 || b > 1620)) {
+	if (b % 53 == 0 && (b < 1490 || b > 1620) && !(jam_sb && b >= 3650 && b <= 3790)) {
 		fader((int)(b / 53) % 4, (int)(b * 37) % 1024);
 	}
 	if (b == 1500 || b == 1610) {
@@ -5010,6 +5343,17 @@ static void jam_gestures(uint32_t b)
 	}
 	if (b == 3302 || b == 3306) {
 		key(ENG_T3, b == 3302);
+	}
+	if (jam_sb && (b == 3650 || b == 4200)) {
+		key(ENG_FN, b == 3650); /* a snap-back hold: the Play latch at 3900 and the Track 1
+					 * tap at 4030 fall inside it, and are undone at its end */
+	}
+	if (jam_sb && (b == 3652 || b == 3656)) {
+		key(ENG_PLAY, b == 3652);
+	}
+	if (jam_sb && (b == 4000 || b == 4100 || b == 4290)) {
+		/* (the loop latched at 3600 is released at 3900, inside the hold: it comes back) */
+		CHECK(E.snb.st == (b != 4290) && E.loop_on == (b == 4290) && E.slot[0].cut == (b == 4100));
 	}
 	if (b == 4500 || b == 4512) {
 		key(ENG_FN, b == 4500); /* Function + Play tap: stop */
@@ -5112,7 +5456,7 @@ static uint32_t jam_replay(int pre)
 /* The pass criterion's mechanism on the host: a jam replayed twice (after different
  * histories) is bit-identical, every checkpoint and snap offset of the live run matches.
  */
-static void test_jam_replay(void)
+static void jam_roundtrip(const char *what)
 {
 	uint32_t live = jam_record(true), lost = E.jam.lost, n = jlen, dry, a, b;
 
@@ -5130,8 +5474,16 @@ static void test_jam_replay(void)
 
 	b = jam_replay(900);
 	CHECK(a == b && E.jam.ck == ck && E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
-	printf("  jam: %u B log, %u checkpoints matched twice, replay %08x %s\n", jlen, ck, a,
+	printf("  %s: %u B log, %u checkpoints matched twice, replay %08x %s\n", what, jlen, ck, a,
 	       a == b ? "=" : "!=");
+}
+
+static void test_jam_replay(void)
+{
+	jam_sb = true; /* the hold's keys replay as they played: its state back at the same block */
+	jam_roundtrip("jam with a snap-back hold");
+	jam_sb = false;
+	jam_roundtrip("jam");
 }
 
 /* §6.7 log size: a typical and a busy minute (keys + faders as the table), within 2x. */
@@ -5363,6 +5715,7 @@ static void test_mrec_refuse_gap(void)
 	}
 	CHECK(marked == drop && E.jam.adrop == drop);
 	fn_play_tap();
+	jstep(); /* (the tap acts at the Function release: saved a block later) */
 	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.ar == 0);
 }
 
@@ -7298,7 +7651,7 @@ static void test_overdub(void)
 	od_stop = 3000;
 	b = od_take(true, false);
 	od_stop = 0;
-	CHECK(olen < n && olog[olen - 1] == ENG_JE_END && E.jam.at < 3010);
+	CHECK(olen < n && olog[olen - 1] == ENG_JE_END && E.jam.at < 3013); /* at the Function release */
 	memcpy(jlog, olog, olen);
 	jlen = olen;
 	memcpy(jst, ost, 512);
@@ -7874,6 +8227,7 @@ int main(int argc, char **argv)
 	test_cut();
 	test_vol();
 	test_stop_off();
+	test_pair_stop();
 	test_admission();
 	test_setup_speed();
 	test_determinism();
@@ -7965,6 +8319,7 @@ int main(int argc, char **argv)
 	test_scene_take_modes();
 	test_role_swap();
 	test_lane_bind_more();
+	test_snapback();
 	test_jam_replay();
 	test_jam_size();
 	test_jam_overflow();

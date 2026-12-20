@@ -30,7 +30,7 @@
       <ul><li><a href="#start">getting started</a></li><li><a href="#way-out">the way out</a></li><li><a href="#loading">loading songs</a></li>
         <li><a href="#controls">controls</a></li><li><a href="#layers">layers</a></li><li><a href="#leds">what the leds mean</a></li>
         <li><a href="#stems">stems and roles</a></li></ul>
-      <ul><li><a href="#play-cut">play and cut</a></li><li><a href="#loops">loops and speed</a></li><li><a href="#mix-in">moving between songs</a></li>
+      <ul><li><a href="#play-cut">play and cut</a></li><li><a href="#loops">loops and speed</a></li><li><a href="#snap-back">the snap-back hold</a></li><li><a href="#mix-in">moving between songs</a></li>
         <li><a href="#set-list">set list</a></li><li><a href="#scenes">scenes</a></li><li><a href="#effects">effects</a></li><li><a href="#chains">chains and the split</a></li></ul>
       <ul><li><a href="#macros">flavor macros</a></li><li><a href="#chords">chords</a></li><li><a href="#lanes">lanes and shapes</a></li>
         <li><a href="#jams">jams</a></li><li><a href="#live">live input</a></li><li><a href="#midi-clock">midi clock</a></li></ul>
@@ -62,9 +62,10 @@
       <p>learn these before anything else. each one works without the computer.</p>
       <dl class="kv">
         <dt><kbd>track 1</kbd> + <kbd>track 4</kbd></dt><dd>held 1.2 s, then released, while stopped: back to the launcher menu. while playing it does nothing (it would cut slots 1 and 4): stop first.</dd>
-        <dt><kbd>function</kbd> + <kbd>play</kbd> 1 s</dt><dd>stop.</dd>
+        <dt><kbd>function</kbd> + <kbd>play</kbd> 1 s</dt><dd>stop. this is the stop on a unit as it ships (the vol pair's level not set), and always with a <a href="#key-routing">key routing</a>.</dd>
+        <dt><kbd>vol+</kbd> &amp; <kbd>vol-</kbd> 1 s</dt><dd>stop, on a unit whose pair level is set in <a href="#tuning">device tuning</a> and that has no key routing. there <kbd>function</kbd> + <kbd>play</kbd> held does nothing, so a <a href="#snap-back">snap-back hold</a> cannot stop the music.</dd>
         <dt><kbd>function</kbd> alone</dt><dd>held 3 s while stopped, then 1 s more (the leds sweep down; let go to cancel): power off.</dd>
-        <dt><kbd>vol+</kbd> &amp; <kbd>vol-</kbd> 2 s</dt><dd>restart the app. off by default: it works once the pair's level is set in <a href="#tuning">device tuning</a>.</dd>
+        <dt><kbd>vol+</kbd> &amp; <kbd>vol-</kbd> 2 s</dt><dd>restart the app (the music stops at 1 s on the way). off by default: it works once the pair's level is set in <a href="#tuning">device tuning</a>.</dd>
         <dt><kbd>function</kbd> about 35 s</dt><dd>if the app hangs: the watchdog resets into the launcher's menu.</dd>
         <dt>from the computer</dt><dd><code>sprl_install.py to-installer</code> leaves sp-1ll for the installer in any state, playing or recording (a jam being recorded is saved).</dd>
       </dl>
@@ -82,6 +83,7 @@
         a <strong>tap</strong> of the working key is its own action; a <strong>hold</strong> (from 250 ms) is the broken key's. so master volume: tap steps its way, hold steps the other way.
         cue, loop length, the chord's quality picks and a track's setup work the same: tap its own, hold the other.</p>
       <ul><li>restart: <kbd>track 2</kbd> + <kbd>track 3</kbd> + the working vol key, held 2 s.</li>
+        <li>stop stays <kbd>function</kbd> + <kbd>play</kbd> 1 s (the restart keys cut slots 2 and 3 while held, so they are no stop).</li>
         <li>in draw with <code>vol+ out</code>, taps are tap tempo and a hold is the morph.</li>
         <li>track held + the working key 3 times toggles half speed / full speed for the whole mix.</li></ul>
       <h3 class="sub">why</h3>
@@ -124,8 +126,9 @@
           <tr><td><kbd>play</kbd> held + rocker</td><td></td><td>move the loop back / forward by its length</td></tr>
           <tr><td><kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">master volume (16 steps, repeats when held)</td></tr>
           <tr><td><kbd>function</kbd> + fader</td><td colspan="2">the slot's <a href="#macros">flavor macro</a></td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>play</kbd> 1 s</td><td></td><td>stop</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap</td><td colspan="2">arm / stop a <a href="#jams">jam</a> recording</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>play</kbd> 1 s</td><td></td><td>stop (where the vol pair is set: <kbd>vol+</kbd> &amp; <kbd>vol-</kbd> 1 s instead, see <a href="#way-out">the way out</a>)</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap</td><td colspan="2">arm / stop a <a href="#jams">jam</a> recording, when <kbd>function</kbd> is let go (within 250 ms)</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap, <kbd>function</kbd> kept down</td><td></td><td>the <a href="#snap-back">snap-back hold</a>: change the mix, let go, it all returns</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td><a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td><a href="#echo-out">echo out</a>: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out</td></tr>
@@ -175,6 +178,7 @@
         <dt>mix-in</dt><dd>track dim = old song, bright = new, fast blink = filling; play row = roll progress.</dd>
         <dt>cue</dt><dd>1.5 s. the set list counts in groups of 4: the track row is the group number in binary (track 1 = group 1, track 2 = 2, tracks 1 + 2 = 3, track 3 = 4, ...), the play row lights the song's place in its group.</dd>
         <dt>stop</dt><dd>the play row fills over 1 s.</dd>
+        <dt>snap-back hold</dt><dd>play row dim with the beat lit, as under function; its last bar: the play row blinks.</dd>
         <dt>all 8 flash twice</dt><dd>a nack: refused (no room, busy, nothing to take). nothing changed.</dd>
         <dt>play row flash</dt><dd>the card was late for a moment.</dd>
         <dt>jams</dt><dd>play row blinks: armed. all 8 on 300 ms: recording starts. all 8 blink 3 times: saved.</dd>
@@ -217,6 +221,23 @@
         <li><kbd>play</kbd> triple tap: reset on the next beat (loop off, full speed, forward, freezes released). cuts, effects and macros stay.</li></ul>
       <h3 class="sub">why</h3>
       <p>the loop is on the master: all slots loop together, on the beat. half speed drops the pitch an octave, like a slowed tape.</p>
+    </section>
+
+    <section class="plate" id="snap-back">
+      <h2>the snap-back hold</h2>
+      <p>hold, change the mix, let go: everything returns to where it was.</p>
+      <h3 class="sub">how to</h3>
+      <ul><li>while playing: <kbd>function</kbd> + <kbd>play</kbd> tap, and keep <kbd>function</kbd> down. 250 ms after <kbd>play</kbd> came up the hold is on: the play row shows function's look (dim, the beat lit).</li>
+        <li>the controls are the home layer's: faders are volumes, <kbd>track</kbd> cuts (three held: solo), <kbd>track</kbd> held + <kbd>vol</kbd> reverses or halves the speed, <kbd>play</kbd> loops.</li>
+        <li>let <kbd>function</kbd> go: volumes, cuts, reverse, half speed and the loop return, on the next snap point (snap off: at once). a loop you made goes; a latched loop that was on before comes back.</li>
+        <li>the faders then wait for a move, as after any layer: nothing jumps.</li>
+        <li>it lets go by itself after 16 bars, or 20 s after <kbd>function</kbd> went down: the play row blinks through the last bar. let <kbd>function</kbd> go then.</li></ul>
+      <h3 class="sub">what it leaves alone</h3>
+      <p>macros, chords, pads, cue, brake and echo out are function's: not reachable inside the hold, and a macro or punch depth set before it stays as it was.
+        the granular freeze, the rocker alone and the triple-tap reset are left out (they cannot be undone): a nack, or nothing. the master volume stays where you put it.</p>
+      <h3 class="sub">why</h3>
+      <p>a breakdown you can always get out of: cut the drums, loop a beat, pull the bass down, and one finger up brings the whole mix back on the grid.
+        <kbd>function</kbd> let go within 250 ms of the tap is still the <a href="#jams">jam</a> tap.</p>
     </section>
 
     <section class="plate" id="mix-in">
@@ -499,7 +520,7 @@
       <p>a jam records what your hands did, not the sound: every key and fader, in time. replayed, the device plays it again exactly.</p>
       <h3 class="sub">how to</h3>
       <ol><li>once, in the studio's jams panel: make the jam pool on the card.</li>
-        <li><kbd>function</kbd> + <kbd>play</kbd> tap (under 250 ms): armed, the play row blinks. recording starts at the next bar where nothing is held (all 8 light 300 ms).</li>
+        <li><kbd>function</kbd> + <kbd>play</kbd> tap (under 250 ms), then let <kbd>function</kbd> go within 250 ms (kept down it is the <a href="#snap-back">snap-back hold</a>): armed, the play row blinks. recording starts at the next bar where nothing is held (all 8 light 300 ms).</li>
         <li>the same tap stops; the jam is saved (all 8 blink 3 times). no pool, or a full one: a nack.</li>
         <li>to replay: jams are listed after the set list, newest first. cue one (<kbd>function</kbd> + <kbd>vol</kbd>) and take it with <kbd>fwd</kbd> + <kbd>play</kbd>: it starts on the next bar.</li>
         <li>in the studio: list, download, and render a jam to wav with the device's own engine.</li></ol>

@@ -106,13 +106,33 @@ class Sp1llTest(unittest.TestCase):
         self.addCleanup(s.stop)
         return s, d
 
-    def stop_and_exit(self, at):
-        """Function, then Play (+0.1 s) held 1.2 s (stop at 1 s), then Track1+4 1.5 s: the
-        gate is open."""
-        return [key(at - 100, "fn", True), key(at, "play", True), key(at + 1200, "play", False),
-                key(at + 1200, "fn", False), key(at + 1500, "track_1", True),
-                key(at + 1500, "track_4", True), key(at + 3000, "track_1", False),
-                key(at + 3000, "track_4", False)]
+    def stop_and_exit(self, at, pair=True):
+        """The stop, then Track1+4 1.5 s: the gate is open. The sim's vol pair decodes (the
+        volpair snippet), so the stop is vol+ & vol- held 1.2 s (stop at 1 s; let go before the
+        restart's 2 s). With a key routing, or a tuning record on the card (its pair level is
+        0: off), pair=False: Function, then Play (+0.1 s) held 1.2 s, as on a unit as it
+        ships."""
+        stop = [key(at, "vol_up", True), key(at + 20, "vol_down", True),
+                key(at + 1200, "vol_up", False), key(at + 1200, "vol_down", False)]
+        if not pair:
+            stop = [key(at - 100, "fn", True), key(at, "play", True),
+                    key(at + 1200, "play", False), key(at + 1200, "fn", False)]
+        return stop + [key(at + 1500, "track_1", True),
+                       key(at + 1500, "track_4", True), key(at + 3000, "track_1", False),
+                       key(at + 3000, "track_4", False)]
+
+    def test_stop_pair(self):
+        """Where the vol pair decodes (here) Function + Play held 1.5 s does not stop: the mix
+        plays on; vol+ & vol- held 1.2 s stops it (silence), and the exit gate opens."""
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False),
+                   key(2000, "fn", True), key(2100, "play", True), key(3600, "play", False),
+                   key(3600, "fn", False)]
+        s, d = self.sim(script + self.stop_and_exit(5000))
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        a = wav(d)
+        self.assertGreater(rms(a, 3200 * 48, 4900 * 48), 100.0)  # Function + Play 1 s: plays on
+        self.assertEqual(rms(a, 6200 * 48, len(a) // 2 - 10), 0.0)  # the pair at 1 s: stopped
 
     def test_render_and_exit_gate(self):
         """Play at 1 s renders the 4 stems' mix sample-exact (the frames after the start
@@ -184,7 +204,7 @@ class Sp1llTest(unittest.TestCase):
 
     def test_stream_down(self):
         """The audio stream down while playing (--sp1ll-stall, as after an underrun or a lost
-        frame clock): the engine runs on. Function + Play stops it during the stall (silence
+        frame clock): the engine runs on. The stop (the vol pair) stops it during the stall (silence
         once the stream is back), Track1+4 exits; down for good, Track1+4 exits while the
         engine still plays (nothing is heard, so the gate is open)."""
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
@@ -208,7 +228,8 @@ class Sp1llTest(unittest.TestCase):
         and again (as the device's I2S), yet the audio thread gives the other threads time:
         the watchdog stays fed (a feed every ~500 ms) and the keys work. At 4x real time (8 ms a
         2 ms block) nothing resets for 15 s (before the fix: a watchdog reset at 7 s); at 1.25x
-        Function + Play (held 2.5 s: fewer blocks a second) stops and Track1+4 exits."""
+        Function + Play (held 2.5 s: fewer blocks a second; the stop with the pair off, which
+        a 2.5 s pair hold could not be: the restart is at 2 s) stops and Track1+4 exits."""
         def feeds_ok(s, until):
             feeds = [1500] + [e["t"] for e in s.events if "wdt" in e and 1500 <= e["t"] <= until]
             self.assertLess(max(b - a for a, b in zip(feeds, feeds[1:] + [until])), 1200, feeds)
@@ -223,7 +244,12 @@ class Sp1llTest(unittest.TestCase):
         script += [key(5900, "fn", True), key(6000, "play", True), key(8500, "play", False),
                    key(8500, "fn", False), key(9000, "track_1", True), key(9000, "track_4", True),
                    key(11000, "track_1", False), key(11000, "track_4", False)]
-        s, _ = self.sim(script, args=("--sp1ll-slow=1500:60000:2500",))
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        sprl_tune.sim_put(d, {})  # a tuning record: its pair level is 0, the stop is Function + Play
+        s = Sim(SP1LL, d, ["--sp1ll-slow=1500:60000:2500"]).start(script)
+        self.addCleanup(s.stop)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         feeds_ok(s, s.now() - 100)
 
@@ -506,7 +532,7 @@ class Sp1llTest(unittest.TestCase):
                     key(6000, "track_3", False), key(6000, "fn", False),
                     key(6500, "track_2", True), key(6500, "track_3", True), key(6550, live, True),
                     key(8000, live, False), key(8000, "track_2", False), key(8000, "track_3", False)]
-                s, d = self.routed(routing, start + held + self.stop_and_exit(9000))
+                s, d = self.routed(routing, start + held + self.stop_and_exit(9000, pair=False))
                 self.assertEqual(s.exit_code(), EXIT_EXIT)
                 self.assertTrue(s.now() >= 10500, s.now())
 
@@ -790,7 +816,7 @@ class Sp1llSetTest(unittest.TestCase):
                    key(1700, "fn", False),
                    key(2000, "fwd", True), key(2100, "play", True), key(2150, "play", False),
                    key(2400, "fwd", False)]
-        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + Sp1llTest.stop_and_exit(self, 11000))
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + Sp1llTest.stop_and_exit(self, 11000, pair=False))
         self.addCleanup(s.stop)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         a = wav(d)
@@ -862,8 +888,8 @@ class JamTest(unittest.TestCase):
         sprl_song.sim_put_pool(d, 512)
         return d
 
-    def run_sim(self, d, script, exit_at, args=()):
-        s = Sim(SP1LL, d, ["--sprl-audio=wav", *args]).start(script + Sp1llTest.stop_and_exit(self, exit_at))
+    def run_sim(self, d, script, exit_at, args=(), pair=True):
+        s = Sim(SP1LL, d, ["--sprl-audio=wav", *args]).start(script + Sp1llTest.stop_and_exit(self, exit_at, pair))
         self.addCleanup(s.stop)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         with open(os.path.join(d, "sim.log"), errors="replace") as f:
@@ -1019,6 +1045,39 @@ class JamTest(unittest.TestCase):
         self.assertGreater(sum(1 for x in outs[0] if x), 48000)
         self.assertEqual(outs[0], outs[1])
 
+    def test_snap_back_replay(self):
+        """A jam with a snap-back hold (Function + Play tapped, Function kept down 2 s: a cut,
+        a volume and a loop inside it, all back at the release) replays with every checkpoint
+        matching, twice bit-identical; the mix after the hold is the mix before it."""
+        d = self.card()
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
+        script += [key(3000, "fn", True), key(3050, "play", True), key(3100, "play", False),
+                   key(3500, "track_2", True), key(3600, "track_2", False),
+                   {"at": 3800, "fader": 1, "v": 0.2},
+                   key(4000, "play", True), key(4100, "play", False), key(5000, "fn", False)]
+        log = self.run_sim(d, script + self.tap(7000), 9500)
+        self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns 0, rc=0")
+        a = wav(d)
+        before, inside, after = (rms(a, t * 48, (t + 500) * 48) for t in (2400, 4300, 5300))
+        self.assertLess(inside, 0.8 * before, (before, inside, after))  # a slot cut, one down
+        self.assertLess(abs(after - before), 0.1 * before, (before, inside, after))  # all back
+        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        outs = []
+        for _ in range(2):
+            e = tempfile.mkdtemp(prefix="sprl-sim-")
+            self.addCleanup(shutil.rmtree, e, True)
+            shutil.copy(os.path.join(d, "emmc.img"), e)
+            log = self.run_sim(e, take, 11000)
+            m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+            self.assertEqual(len(m), 1, log[-2000:])
+            self.assertIn(", 0 bad", m[0])
+            outs.append(wav(e))
+        self.assertGreater(sum(1 for x in outs[0] if x), 48000)
+        self.assertEqual(outs[0], outs[1])
+
     def test_ratchet_replay(self):
         """A set whose rocker hold after a strike is ratchet (byte 167): a jam that strikes a
         pluck chord, sets fader 1 (the rate) under Function, holds fwd and moves faders 1 and 2
@@ -1099,13 +1158,13 @@ class JamTest(unittest.TestCase):
         script += [key(4200, "fn", True), key(4300, "vol_up", True), key(4400, "vol_up", False),
                    key(4500, "fn", False), key(4800, "fwd", True), key(4900, "play", True),
                    key(4950, "play", False), key(5100, "fwd", False)] + self.tap(14000)
-        log = self.run_sim(d, script, 15500)
+        log = self.run_sim(d, script, 15500, pair=False)
         self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
         cue2 = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
                 key(1300, "vol_up", True), key(1400, "vol_up", False), key(1500, "fn", False),
                 key(1800, "fwd", True), key(1900, "play", True), key(1950, "play", False),
                 key(2100, "fwd", False)]
-        log = self.run_sim(d, cue2, 17000)
+        log = self.run_sim(d, cue2, 17000, pair=False)
         m = [x for x in log.splitlines() if x.startswith("jam replay:")]
         self.assertEqual(len(m), 1, log[-2000:])
         self.assertGreaterEqual(int(m[0].split()[2]), 10, m)

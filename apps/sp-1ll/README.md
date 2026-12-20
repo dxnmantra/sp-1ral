@@ -37,15 +37,23 @@ sh sp-1ral/apps/sp-1ll/render/build.sh <out>   # <out>/sp1ll-render, <out>/rende
 
 - **Track 1 + Track 4** held 1.2 s, then released, while stopped: back to the launcher menu.
   While playing it does nothing (it would cut slots 1 and 4): stop first.
-- **Function + Play** held 1 s: stop.
+- **Stop**, one of two, by the unit:
+  - **Function + Play** held 1 s: stop. This is the stop while the vol pair does not decode
+    (the default: `pair_mv` 0, below) and whenever a key routing is set.
+  - **vol+ & vol-** held 1 s: stop, on a unit whose pair level is set (`pair_mv`) and that has
+    no key routing. There Function + Play held does nothing, so a snap-back hold (controls)
+    cannot stop the music by a slow Play. Held on, the pair reaches the restart at 2 s.
 - **Function** alone held 3 s while stopped, then 1 s more (the LEDs sweep down; let go to
   cancel): power off.
-- **vol+ & vol-** held 2 s: restart the app. Off until the tuning record's `pair_mv` is set:
+- **vol+ & vol-** held 2 s (the music stops at 1 s, above), then released: restart the app.
+  Off until the tuning record's `pair_mv` is set:
   the pair's ladder level is not measured yet (and U1's vol+ does not work), so by default
   the pair never decodes. The sim and the emulator use a stand-in level.
 - With a **key routing** set for a broken vol key (below): **Track 2 + Track 3, then the
   working vol key**, all held 2 s (Function up): the same restart (countdown, release, the
   app again). It needs no measured pair level, so it works on a unit whose pair is off.
+  It is not a stop: Tracks 2 and 3 cut their slots while held, so a stop on its way would be
+  a second of half a mix first. With a routing the stop is Function + Play.
 - **Function** held about 35 s (the app hung): the watchdog resets into the launcher's menu.
   The dead-man is 30 s here (`CONFIG_SPRL_DEADMAN_MS`), not 8 s, because Function is a shift.
 - **From the host** (0.14.1+), any state, playing or recording: `tools/sprl_install.py
@@ -105,7 +113,8 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | play held + rocker | | move the loop back / forward by its length |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
 | function + fader | the slot's flavor macro (absolute) | same |
-| function + play 1 s | | stop |
+| function + play 1 s | | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |
+| function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
 | function + vol+ / vol- | cue the next / previous song, around past either end (the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
 | function + rwd held | | brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock |
 | function + fwd held | | echo out: a 3/4-beat dub echo, repeating from the press (the last 3/4 beat already played), the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out |
@@ -116,6 +125,27 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
 | function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / bend | same |
+
+**Snap-back hold.** Playing: Function + Play tapped, Function kept down. 250 ms after Play
+came up with Function still down (and nothing else held), the hold begins: the engine treats
+Function as let go (macros keep their values, the faders wait for a move) and the controls are
+the home layer's: faders = slot volumes, Track tap / hold = cuts and the 3-key solo, Track held
++ vol = reverse / half speed (the triple tap: the whole mix), Play = loops (tap, hold, Play
+held + vol / rocker). When Function comes up, everything those controls changed returns to
+where it was when the hold began: volumes (a 20 ms glide; the faders then wait for a move, as
+after any layer), cuts, reverse and half speed, the loop (a loop made inside goes; a latched
+loop that was on comes back with its length and place, the songs back inside it in phase). The
+return lands on the snap grid like any action (inside the late window, with snap off, or
+stopped: at the release). The Play row shows Function's look (dim, the beat lit) while it
+holds. Not reachable inside it: macros, chords, pads, cue, brake and echo out (they are
+Function's). Left out, because they are not undone: the granular freeze (Track held + rocker
+nacks), the rocker alone (nudge, cue, mix-in: nothing), the triple-tap reset (a nack). Not
+part of it: the master volume (it stays where you put it), macros and punch depths (as they
+were), a chord source picked by touch. It lets go by itself, as if Function came up, 16 bars
+after it began or 20 s after Function went down, whichever is first (the kit's dead-man resets
+the device at 30 s of Function): the Play row blinks through its last bar, and the controls
+stay home until Function is let go. A stop ends it at once. The tap itself is still the jam
+tap (jams, below): Function let go inside those 250 ms, or another key pressed, makes it one.
 
 **Key routing** (the set's `key routing` setting, set byte 95; studio: set settings). For a
 unit with a broken vol key: `vol+ out` or `vol- out` (default `stock`). The broken key is
@@ -543,7 +573,9 @@ only. One scene is in
 RAM at a time (read from the card when cued). A new set drops the device draws made on the
 old one.
 
-**Jams.** Function + Play tapped (under 250 ms) arms a recording: the Play row blinks until
+**Jams.** Function + Play tapped (under 250 ms), Function let go within 250 ms of Play (held
+longer it is the snap-back hold, controls), arms a recording at the Function release (stopped:
+at the Play release): the Play row blinks until
 the next bar where nothing is held, pending or moving, then all 8 LEDs light 300 ms and it
 records (bar 1 of each bar: a double flash). The same tap stops it; it is saved to the jam pool
 (all 8 blink 3 times; no pool, or a full one: a nack). The log holds the inputs (keys with their
@@ -572,10 +604,14 @@ jam that pressed Function + vol past an end, or met the guard, replays different
 on the next beat), and a hot-cue pair whose first key acted at once is placed from that key's
 grid point. Punch pads replace the fx throws (a jam that threw replays as punches). Faders 1
 and 2 set a rocker hold's rate and gate after a strike (a jam that moved them in a Function
-hold with a strike, then arpeggiated, replays at their rate and gate).
+hold with a strike, then arpeggiated, replays at their rate and gate). The Function + Play
+tap acts at the Function release, and with Function kept down 250 ms it is the snap-back hold
+(a jam that tapped and kept Function down replays the hold: its keys on the home layer, undone
+at the release). The vol pair held 1 s stops (a jam can only hold one from a unit whose pair
+decodes; there a Function + Play hold did not stop, which a replay on another unit does).
 
 **Snap.** A snapped action (a loop, a chord or strum, a freeze, a beat repeat, a loop roll, a
-hot cue, a punch and its release) waits for the next point of the grid (default 1/16), except within the late window
+hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window
 (default 30 ms, at most half a step) after a point: then it acts at once and counts as that
 point. The set's snap setting is a dial to turn down with practice: **on** (the default, as
 described); **loose**: a press within the same window before a point also acts at the press

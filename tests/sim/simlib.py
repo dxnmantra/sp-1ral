@@ -102,6 +102,10 @@ class Sim:
         except subprocess.TimeoutExpired:
             self.stop()
             raise
+        # the process is gone, but its last events may still be in the socket: the reader
+        # takes them all before now() / events are read (else a busy host sees an early end)
+        with self._cv:
+            self._cv.wait_for(lambda: self.closed, timeout=timeout_s)
         return EXIT_FAULT if rc < 0 else rc
 
     def stop(self):

@@ -8,6 +8,8 @@
 import * as C from "./chains.mjs";
 import * as T from "./tune.mjs";
 import { chainRecord, CROSSOVERS } from "./song.mjs";
+import * as ME from "./macedit.mjs";
+import { readout as pickOf, closeMenu, focusPick, keepOpen } from "./panel.mjs";
 import { loadManifest } from "../assets/device.mjs";
 
 const SOON = "coming in a later firmware";
@@ -213,9 +215,10 @@ function macroOf(i) {
   const x = ctx.slots()[i];
   return x ? C.macroTargets(ctx.played(x).mac.rec, C.fromRecord(x.s.chain)) : [];
 }
-/** Stem x's macro choice; "custom" keeps the record it shows now (the role default made the stem's own). */
+/** Stem x's macro choice; "custom" copies the record it shows now (a preset or the role default) into the stem's
+ *  own, as v2 targets the editor holds (a v1 default's ends move to the nearest zone). */
 function setMacro(x, name) {
-  if (name === "custom") { const r = Uint8Array.from(ctx.played(x).mac.rec); r[0] |= 1; x.s.macRec = r; }
+  if (name === "custom") x.s.macRec = ME.recordOf(ME.targetsOf(ctx.played(x).mac.rec));
   x.s.macro = name;
   draw(); ctx.edited();
 }
@@ -241,6 +244,39 @@ function drawBigMacro() {
   });
   if (x && !t.length) el("dd", "", lg, "no target on this chain: the preset's nodes are not in it");
   for (const b of document.querySelectorAll(".macbtn")) b.setAttribute("aria-pressed", +b.dataset.i === selMacro);
+  drawMacEdit(x);
+}
+
+/** The custom macro's targets, edited on the macro plate: node, param, curve, zone (lit menus), from / to (knobs). */
+function drawMacEdit(x) {
+  const box = $("mac-edit");
+  if (!box) return;
+  box.replaceChildren();
+  if (!x || x.s.macro !== "custom" || !x.s.macRec) return;
+  const c = C.fromRecord(x.s.chain), ts = ME.targetsOf(x.s.macRec);
+  const put = (redraw = true) => { x.s.macRec = ME.recordOf(ts); if (redraw) draw(); ctx.edited(); };
+  const menu = (lab, text, entries, cols = 0) => pickOf({ label: lab, text, spec: () => ({ cols, entries }) });
+  ts.forEach((t, j) => {
+    const n = j + 1, row = el("div", "mt", box), r1 = el("div", "r", row), r2 = el("div", "r", row), r3 = el("span", "knobs", r2);
+    el("span", "mono", r1, String(n));
+    const where = (q) => (q.kind === 2 ? "beat repeat" : q.kind === 1 ? "the stem" : `slot ${q.node + 1} · ${label(c.nodes[q.node].type)}`);
+    r1.append(menu(`macro target ${n} node`, where(t), [
+      ...c.nodes.map((nd, k) => ({ text: `slot ${k + 1}`, note: nd.type === "empty" ? "empty" : label(nd.type), disabled: nd.type === "empty",
+        on: t.kind === 0 && t.node === k, act: () => { ts[j] = ME.retarget(t, 0, k, c); put(); } })),
+      { text: "the stem", note: "blend, send, dj filter", on: t.kind === 1, act: () => { ts[j] = ME.retarget(t, 1, 0, c); put(); } },
+      { text: "beat repeat", note: "", on: t.kind === 2, act: () => { ts[j] = ME.retarget(t, 2, 0, c); put(); } }]));
+    const ps = ME.paramsOf(t, c);
+    if (t.kind !== 2) r1.append(menu(`macro target ${n} param`, ps.find(([p]) => p === t.param)?.[1] || `param ${t.param + 1}`,
+      ps.map(([p, nm]) => ({ text: nm, on: p === t.param, act: () => { t.param = p; put(); } })), ps.length > 4 ? 2 : 0));
+    const rm = el("button", "clr", r1, "take out"); rm.type = "button"; rm.ariaLabel = `macro target ${n} take out`;
+    rm.onclick = () => { ts.splice(j, 1); put(); };
+    r2.prepend(menu(`macro target ${n} curve`, ME.CURVES[t.curve], ME.CURVES.map((cv, k) => ({ text: cv, note: cv === "exp" ? "plays as lin" : "", on: k === t.curve, act: () => { t.curve = k; put(); } })), 3),
+      menu(`macro target ${n} zone`, ME.zoneLabel(t.zone), ME.ZONES.map((_, z) => ({ text: ME.zoneLabel(z), on: z === t.zone, act: () => { t.zone = z; put(); } })), 2));
+    r3.append(knob("from", t.from, (v) => { t.from = v; put(false); }), knob("to", t.to, (v) => { t.to = v; put(false); }));
+  });
+  const add = el("button", "ck", box, "add target"); add.type = "button"; add.ariaLabel = "macro add target";
+  add.disabled = ts.length >= ME.MAX;
+  add.onclick = () => { ts.push(ME.fresh(c)); put(); };
 }
 
 // ---- the rack ----
@@ -257,8 +293,7 @@ function moduleOf(i, x, c, k) {
   const mh = el("div", "mh", m);
   const on = key("", n.on, (v) => editChain(s, (cc) => { cc.nodes[k].on = v; }), `flat${st === "refused" ? " refused" : ""}`);
   on.setAttribute("aria-label", `${x.name} ${label(n.type)} on at start`);
-  mh.append(on);
-  el("h3", "", mh, label(n.type));
+  mh.append(on, typePick(i, x, c, k, m));
   el("span", "mono", mh, a.baked ? "baked" : `${a.cost} cy`).dataset.cost = `${i} ${k}`;
   const ks = el("div", "knobs", m);
   for (const j of [0, 1, 2, 3, 8]) if (C.PARAMS[n.type][j]) ks.append(knob(C.PARAMS[n.type][j], n.params[j], write(s, k, j), FMT[n.type]?.[j] || pct));
@@ -278,6 +313,77 @@ function moduleOf(i, x, c, k) {
   return m;
 }
 
+// ---- the type menu, the preset menu (panel.mjs readout): every choice with its cost as the device would admit it ----
+// one line each, from the engine's own headers (apps/sp-1ll/engine/fx.h); the instance limits are admit()'s
+const DESC = {
+  filter: "state-variable filter: lp/hp sweep, scoop or mids, an lfo",
+  color: "wow and flutter, soft clip, bitcrush, tone",
+  granular: "up to 8 grains over a 1 s window, with feedback",
+  space: "two dispersive springs, knocks and crashes",
+  "auto-wah": "a follower wah, 300 hz to 3 khz",
+  whammy: "pitch shifter, a 2nd interval as harmony",
+};
+const POOL = { filter: "one a stem", color: "two on the device", whammy: "two on the device" };
+const pool = (t) => POOL[t] || "one on the device";
+/** The song's start with stem i's chain edited by f (a copy): { a (admit), m (its baked nodes) }. */
+function tryAdm(i, x, f) {
+  const cc = C.fromRecord(x.s.chain); f(cc);
+  const rec = record(cc), slots = ctx.slots(), p = slots.map((y, j) => ctx.played(j === i ? { ...y, s: { ...y.s, chain: rec } } : y));
+  return { a: C.admit(p.map((q) => q.chain), ctx.cost(), { ...ctx.opts(), names: slots.map((y) => y.name) }), m: p[i].m };
+}
+const nodeAt = (r, i, k) => (k < r.m ? { state: "on", cost: 0, why: "", baked: true } : r.a.nodes[i][k - r.m]);
+
+/** Slot k's type as a readout; its menu: every effect, take out, the position row. host: what the menu spans. */
+function typePick(i, x, c, k, host) {
+  const n = c.nodes[k], name = `${x.name} node ${k + 1} type`;
+  const spec = () => ({
+    title: `slot ${k + 1} · pick an effect`, aside: `${tryAdm(i, x, (cc) => { cc.nodes[k] = C.node(); }).a.room} cy left for it`, cols: 2,
+    entries: [...C.NODE_TYPES.filter((t) => t !== "empty").map((t) => {
+      const q = nodeAt(tryAdm(i, x, (cc) => { cc.nodes[k] = C.node(t, true); }), i, k), bad = q.state === "refused";
+      return { text: label(t), note: q.baked ? "baked" : `${q.cost} cy`, sub: DESC[t], why: bad ? `${q.why} · ${pool(t)}` : pool(t), on: n.type === t, refused: bad,
+        act: () => { if (t !== n.type) editChain(x.s, (cc) => { cc.nodes[k] = C.node(t, n.on && !bad); }); } };
+    }), { text: "take out", note: "0 cy", on: n.type === "empty", span: true, act: () => { if (n.type !== "empty") editChain(x.s, (cc) => { cc.nodes[k] = C.node(); }); } }],
+    foot: () => [el("span", "engr", null, "position"), choice(["1", "2", "3", "4"], k, (j) => {
+      if (j === k) return;
+      closeMenu();
+      editChain(x.s, (cc) => { const [y] = cc.nodes.splice(k, 1); cc.nodes.splice(j, 0, y); });
+      focusPick(`${x.name} node ${j + 1} type`, true); // the menu follows the module
+    }, `${x.name} node ${k + 1} position`)],
+  });
+  return pickOf({ label: name, text: n.type === "empty" ? "add an effect" : label(n.type), spec, host, fill: true });
+}
+
+/** The column's preset bar: the preset its chain is (or default / custom); its menu lists every preset, applies one,
+ *  saves the chain as one, resets it. */
+let applyAll = false;
+function presetBar(i, x) {
+  const s = x.s, tag = !C.isDefault(s.chain) && (s.chain[46] | s.chain[47] << 8), cur = tag && ctx.presets().find((q) => C.crc16(q.name) === tag);
+  const pb = el("div", "presetbar");
+  el("span", "engr", pb, "preset");
+  const spec = () => ({
+    title: `presets · press one to load it into ${applyAll ? "every stem" : x.name}`, aside: String(ctx.presets().length),
+    entries: ctx.presets().map((q) => {
+      const r = tryAdm(i, x, (cc) => Object.assign(cc, C.fromRecord(C.apply(q)))), why = [...r.a.nodes[i], r.a.split[i]].find((y) => y?.state === "refused")?.why;
+      return { text: q.name, note: `${r.a.per[i]} cy`, sub: C.summary(C.apply(q)), why: why ? `not all of it on at start: ${why}` : "", on: q === cur, refused: !!why,
+        act: () => ctx.applyPreset(q, applyAll ? ctx.slots().map((y) => y.s) : [s]) };
+    }),
+    foot: () => {
+      const tape = el("label", "tape"), nm = el("input", "", tape);
+      Object.assign(nm, { type: "text", maxLength: 40, placeholder: "name this chain" }); nm.ariaLabel = `${x.name} preset name`;
+      const save = button("save as preset", async () => { closeMenu(); const q = await ctx.savePreset(nm.value, s.chain); if (q) ctx.applyPreset(q, [s]); }, `${x.name} save as preset`);
+      const row = el("div", "keyrow");
+      const to = el("span", "choice"); to.append(el("span", "engr", null, "load into"), choice(["this stem", "all stems"], +applyAll, (v) => {
+        applyAll = !!v; closeMenu(); focusPick(`${x.name} preset`, true); }, `${x.name} apply to`));
+      row.append(to, button("reset to default", () => { closeMenu(); ctx.resetChain(s); }, `${x.name} reset to default`));
+      save.className = "ck"; row.lastChild.className = "ck";
+      return [tape, save, row];
+    },
+  });
+  pb.append(pickOf({ label: `${x.name} preset`, text: cur ? cur.name : C.isDefault(s.chain) ? "default" : "custom", tag: C.summary(s.chain), wide: true, up: true, fill: true, host: pb, spec }));
+  pb.querySelector(".pick .ro").dataset.case = "";
+  return pb;
+}
+
 function sheet(i, x, c) { // the chain sheet: everything the modules don't show
   const s = x.s, d = el("details", "more"); d.open = open.has(i);
   d.ontoggle = () => (d.open ? open.add(i) : open.delete(i));
@@ -285,20 +391,15 @@ function sheet(i, x, c) { // the chain sheet: everything the modules don't show
   const sum = el("summary", "", d, `chain · ${C.summary(s.chain)}${p ? ` (${p.name})` : ""}`); sum.dataset.case = "";
   el("p", "muted mono", d, C.costLine(s.chain, ctx.cost()));
   c.nodes.forEach((n, k) => {
+    if (!C.hasChance(n.type) && !page2(n).length) return;
     const row = el("div", "row", d);
-    el("span", "mono", row, String(k + 1));
-    row.append(select(C.NODE_TYPES.map((t) => [t, t]), n.type, (t) => editChain(s, (cc) => { cc.nodes[k] = C.node(t, n.on && t !== "empty"); }), `${x.name} node ${k + 1} type`));
-    const mv = (dd) => { const b = button(dd < 0 ? "<" : ">", () => editChain(s, (cc) => { [cc.nodes[k], cc.nodes[k + dd]] = [cc.nodes[k + dd], cc.nodes[k]]; }), `${x.name} move node ${k + 1} ${dd < 0 ? "earlier" : "later"}`); b.disabled = k + dd < 0 || k + dd > 3; return b; };
-    row.append(mv(-1), mv(1));
+    el("span", "mono", row, `${k + 1} ${label(n.type)}`);
     if (C.hasChance(n.type)) row.append(select(C.GRIDS.map((t, g) => [g, t]), n.grid, (v) => editChain(s, (cc) => { cc.nodes[k].grid = v; }), `${x.name} node ${k + 1} chance grid`));
     if (page2(n).length) {
       const ks = el("div", "row knobs", d); ks.setAttribute("aria-label", `${x.name} node ${k + 1} page 2`);
       for (const j of page2(n)) ks.append(knob(C.PARAMS[n.type][j], n.params[j], write(s, k, j)));
     }
   });
-  const sp = el("div", "row", d);
-  el("span", "", sp, "split");
-  sp.append(select([0, 1, 2, 3, 4].map((k) => [k, k < 4 ? `before node ${k + 1}` : "none (after node 4)"]), c.split, (v) => editChain(s, (cc) => { cc.split = v; }), `${x.name} split`));
   if (c.nodes.some((n) => n.type === "granular")) {
     const cap = el("div", "row", d);
     el("span", "", cap, "capture");
@@ -309,14 +410,6 @@ function sheet(i, x, c) { // the chain sheet: everything the modules don't show
       r.append(select(steps.map((t, m) => [m, t]), C.texField(c.texture, sh), (v) => editChain(s, (cc) => { cc.texture = C.texSet(cc.texture, sh, v); }), `${x.name} ${name}`));
     }
   }
-  const pr = el("div", "row", d);
-  const name = el("input"); Object.assign(name, { type: "text", maxLength: 40, placeholder: "preset name" }); name.ariaLabel = `${x.name} preset name`;
-  pr.append(button("reset to default", () => ctx.resetChain(s), `${x.name} reset to default`), name,
-    button("save as preset", async () => { const q = await ctx.savePreset(name.value, s.chain); if (q) ctx.applyPreset(q, [s]); }, `${x.name} save as preset`));
-  const pa = el("div", "row", d);
-  const pick = select([["", "preset…"], ...ctx.presets().map((q) => [q.name, q.name])], "", () => {}, `${x.name} preset to apply`);
-  const applyTo = (all) => { const q = ctx.presets().find((y) => y.name === pick.value); if (q) ctx.applyPreset(q, all ? ctx.slots().map((y) => y.s) : [s]); };
-  pa.append(pick, button("apply to this stem", () => applyTo(false), `${x.name} apply to this stem`), button("apply to all stems", () => applyTo(true), `${x.name} apply to all stems`));
   return d;
 }
 
@@ -381,9 +474,13 @@ function column(i) {
       const j = el("div", "joint", r); el("span", "engr", j, "split · clean path runs beside");
       j.append(choice(CROSSOVERS, CROSSOVERS.indexOf(c.crossover), (v) => editChain(x.s, (cc) => { cc.crossover = CROSSOVERS[v]; }), `${x.name} crossover`));
     }
-    if (c.nodes[k].type === "empty") continue;
     const r = el("div", "row4", path); rows.push(r);
-    r.append(moduleOf(i, x, c, k));
+    if (c.nodes[k].type !== "empty") r.append(moduleOf(i, x, c, k));
+    else { const v = el("div", "vacant", r); el("span", "engr", v, `slot ${k + 1} · empty`); v.append(typePick(i, x, c, k, v)); }
+    // the split: a notch on the groove before the slot
+    const sp = el("button", "notch", r); sp.type = "button"; sp.ariaLabel = `${x.name} split before slot ${k + 1}`; sp.title = `split before slot ${k + 1}`;
+    sp.setAttribute("aria-pressed", split && c.split === k);
+    sp.onclick = () => editChain(x.s, (cc) => { cc.split = split && c.split === k ? 4 : k; });
   }
   if (split) {
     const r = el("div", "row4", path); rows.push(r); r.dataset.split = "end"; el("i", "fork", r);
@@ -401,7 +498,7 @@ function column(i) {
     if (r.dataset.split === "end") { r.classList.add("two", "split-end"); inSplit = false; continue; }
     if (inSplit) r.classList.add("two");
   }
-  col.append(sheet(i, x, c));
+  col.append(presetBar(i, x), sheet(i, x, c));
   return col;
 }
 
@@ -432,6 +529,7 @@ export function draw() {
   const w = C.conflicts(slots.map((x) => x.s.chain));
   const cw = $("chain-warn");
   cw.textContent = w.join(" "); cw.classList.toggle("error", !!w.length);
+  keepOpen(); // a menu open in the rack stays open across a redraw
 }
 /** The meter alone (an edit that changes no structure). */
 export const meter = () => ctx && R && drawCpu();

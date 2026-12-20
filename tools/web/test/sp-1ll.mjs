@@ -37,6 +37,7 @@ import * as X from "../sp-1ll/jamedit.mjs";
 import * as Z from "../sp-1ll/stretch.mjs";
 import * as SETM from "../sp-1ll/set.mjs";
 import * as BK from "../sp-1ll/bake.mjs";
+import * as ME from "../sp-1ll/macedit.mjs";
 
 const require = createRequire(import.meta.url);
 const S = require("../sprl.js");
@@ -483,6 +484,32 @@ test("o: macro presets: v2 records (6 x 4 B, zone index, curve), resolved to the
   const x = new Int16Array(2020), r = C.macroPreset("wash", c);
   const h = G.parseSongHeader(G.packSong([x, x], { macros: [r, null] }));
   assert.deepEqual([...h.macros[0]], [...r]); assert.ok(h.macros[1].every((b) => b === 0));
+});
+test("h: the macro target editor (macedit.mjs): a preset copied, edited, byte for byte through the song header and back", () => {
+  const c = { ...C.defaultChain(), nodes: ["filter", "color", "granular", "space"].map((t) => C.node(t, true)) };
+  const wash = C.macroPreset("wash", c), ts = ME.targetsOf(wash);
+  assert.deepEqual([...ME.recordOf(ts)].slice(1), [...wash].slice(1), "a v2 preset copies exactly (the flags: custom, id dropped)");
+  // edit: a curve, a zone, a node moved, a param, from / to; one out, a stem param and beat repeat in
+  ts[0].curve = 4; ts[1].zone = 9; ts[2] = ME.retarget(ts[2], 0, 1, c); ts[3].param = 2; ts[3].from = 17; ts[3].to = 230;
+  ts.splice(4, 1);
+  ts.push(ME.retarget(ME.fresh(c), 1, 0, c));
+  assert.equal(ts.length, 6);
+  assert.deepEqual([ts[2].node, ts[2].param], [1, 0], "moved to color: the param index kept (drive)");
+  const r = ME.recordOf(ts);
+  assert.equal(r[0] & 5, 5);
+  const x = new Int16Array(2020), h = G.parseSongHeader(G.packSong([x, x], { macros: [r, null] }));
+  assert.deepEqual([...h.macros[0]], [...r]);
+  assert.deepEqual(ME.targetsOf(h.macros[0]), ts, "the targets read back as edited");
+  assert.deepEqual(C.macroList(h.macros[0]).map((t) => [t.kind, t.node, t.param, t.curve, t.t0, t.t1, t.from, t.to]),
+    ts.map((t) => [t.kind, t.kind ? 0 : t.node, t.param, t.curve, ...C.ZONES[t.zone].map((k) => Math.floor((k * 255 + 4) / 8)), t.from, t.to]));
+  assert.deepEqual(C.macroTargets(h.macros[0], c).map((t) => t.label),
+    ["spring mix", "spring decay", "tape color drive", "spring dispersion", "granular feedback", "blend"]);
+  assert.equal(C.macroTargets(h.macros[0], c)[0].pts[16][1], 2 / 3, "step4 at half travel");
+  // a v1 role default copies to the nearest zones; 6 targets at most
+  assert.equal(ME.targetsOf(Uint8Array.from(C.MAC_DEF[0])).length, 4);
+  assert.equal(ME.recordOf([...ts, ME.fresh(c)])[0] & 5, 5);
+  assert.equal(C.macroList(ME.recordOf([...ts, ME.fresh(c)])).length, 6);
+  assert.equal(ME.zoneLabel(0), "whole travel"); assert.equal(ME.zoneLabel(1), "0 – 1/2"); assert.equal(ME.zoneLabel(15), "3/8 – 1");
 });
 test("h: bake: static nodes on at start before the split, off the macro, rendered by render.wasm, taken out of the chain", async () => {
   const nd = (type, on, p) => ({ ...C.node(type, on), ...(p ? { params: p } : {}) });

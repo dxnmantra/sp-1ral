@@ -13,7 +13,9 @@
 // the record, its cycles free on the meter); lo-fi per stem, the upload's row sets all; a busy refusal shows on the module and the meter, no horizontal
 // overflow at 1440 / 1280 / 1100. The faders move under the pointer with no stem (nothing written) and set a
 // stem's trim with one. The panels: no native select or file input shows, each is drawn as the rack's controls
-// (lit selectors / encoder / key / knob), and every control the page had is still reachable.
+// (lit selectors / readout + lit menu / key / knob; no -/+ stepper anywhere), and every control the page had is still
+// reachable. The lit menus: the song key by keyboard, a module's type menu (costs and refusals as admit() has them,
+// take out, position), the split notch, the preset menu, the macro target editor (its record in the upload).
 //   node tools/web/test/sp-1ll-browser.mjs
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -25,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import * as TUNE from "../sp-1ll/tune.mjs";
 import * as C from "../sp-1ll/chains.mjs";
 import * as G from "../sp-1ll/song.mjs";
+import * as ME from "../sp-1ll/macedit.mjs";
 
 // per-stem lo-fi (songCost / admit / packSong take lofi as an array of 4) is the firmware side's format: until it is
 // in, songCost of an array is NaN and the mixed-lo-fi checks skip
@@ -161,6 +164,12 @@ try {
     assert.equal(await js(`document.querySelector('nav.tabs [aria-current=page]').textContent`), "[sp-1ll]");
     assert.equal(await js(`document.getElementById("upload").disabled`), true);
     assert.equal(await js(`document.getElementById("connect").disabled`), false);
+    // the chord sound: only what the header can carry (no "none"), pad for a new song, its fields and cost shown
+    assert.deepEqual(await js(`[...document.getElementById("chord-type").options].map((o) => o.value)`), ["0", "1", "3", "4"]);
+    assert.equal(await js(`document.getElementById("chord-type").value`), "0");
+    assert.equal(await js(`document.querySelector("#chord-type + .hw-sel [aria-pressed=true]").textContent`), "pad");
+    assert.match(await js(`document.getElementById("chord-cost").textContent`), new RegExp(`^${TUNE.defaults()[TUNE.I.cy_pad]} cycles`));
+    assert.ok(await js(`document.querySelectorAll("#chord-fields .row").length`) > 0);
   });
 
   const drag = async (i, from, to) => { // fader i from / to a fraction of its slot (0 bottom, 1 top), the readout while held
@@ -207,10 +216,21 @@ try {
     assert.ok(Math.abs(await js(`parseFloat(document.getElementById("downbeat").textContent)`) - d0 - 0.01) < 0.0015);
     await js(`(() => { const s = document.getElementById("key"); s.value = String(9 | 0x80); s.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`document.getElementById("key").selectedOptions[0].textContent`), "a minor");
-    assert.equal(await js(`document.querySelector("#key + .hw-sel .ro").textContent`), "a minor"); // the encoder shows it
-    await js(`document.querySelector("#key + .hw-sel [aria-label='key next']").click()`);
-    assert.equal(await js(`document.getElementById("key").value`), String(10)); // and turns it: a# major
+    assert.equal(await js(`document.querySelector("#key + .hw-sel .ro").textContent`), "a minor"); // the readout shows it
+    // its lit menu: auto, then 12 majors and 12 minors; the keyboard moves and picks, the focus comes back
+    await js(`document.querySelector("#key + .hw-sel button.pick").click()`);
+    assert.equal(await js(`document.querySelectorAll("#key + .hw-sel .menu .entry").length`), 25);
+    assert.equal(await js(`document.activeElement.querySelector("b").textContent`), "am");
+    const keyDown = (k) => js(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "${k}", bubbles: true }))`);
+    await keyDown("ArrowUp"); await keyDown("ArrowUp"); await keyDown("ArrowRight");
+    assert.equal(await js(`document.activeElement.querySelector("b").textContent`), "a#");
+    await js(`document.activeElement.click()`);
+    assert.equal(await js(`document.getElementById("key").value`), String(10)); // a# major
     assert.equal(await js(`document.querySelector("#key + .hw-sel .ro").textContent`), "a# major");
+    assert.equal(await js(`document.activeElement.ariaLabel`), "key");
+    assert.equal(await js(`document.querySelector(".menu")`), null);
+    await js(`document.activeElement.click()`); await keyDown("Escape");
+    assert.equal(await js(`document.querySelector(".menu") === null && document.activeElement.ariaLabel`), "key");
     await js(`document.getElementById("match").click()`);
     assert.equal(await js(`document.getElementById("db-beat+").disabled`), true);
     assert.match(await js(`document.getElementById("up-status").textContent`), /connect the installer first/);
@@ -239,18 +259,47 @@ try {
     assert.equal(await js(`document.querySelector("#rack .col4 h2").textContent`), "drums");
     const sum = `document.querySelector('#rack .col4[data-i="0"] summary').textContent`;
     assert.equal(await js(sum), "chain · default");
-    assert.equal(await js(`document.querySelectorAll("#rack select[aria-label^='drums node'][aria-label$=type]").length`), 4);
+    assert.equal(await js(`document.querySelectorAll("#rack button.pick[aria-label^='drums node'][aria-label$=type]").length`), 4);
     await js(`document.querySelector("[aria-label='drums filter on at start']").click()`);
     assert.equal(await js(sum), "chain · filter > color > granular > space");
     assert.equal(await js(`document.querySelector("[aria-label='drums filter on at start']").getAttribute("aria-pressed")`), "true");
+    // the type menu: every effect with its cost as admit() has it, take out, the position row
+    await js(`document.querySelector("[aria-label='drums node 2 type']").click()`);
+    const entries = `[...document.querySelectorAll(".mod .menu .entry")].map((e) => [e.querySelector("b").textContent, e.querySelector(".mono").textContent, e.querySelector(".led").className])`;
+    const ty = await js(entries);
+    assert.deepEqual(ty.map((e) => e[0]), ["filter", "tape color", "granular", "spring", "auto-wah", "whammy", "take out"]);
+    assert.deepEqual(ty[1], ["tape color", `${C.admit([G.chainRecord({ ...(() => { const c = C.fromRecord(new Uint8Array(48)); c.nodes[0].on = c.nodes[1].on = true; return c; })(), tag: 0 })],
+      TUNE.defaults(), { lofi: 0, mono: 1 }).nodes[0][1].cost} cy`, "led on"]);
+    await js(`[...document.querySelectorAll(".mod .menu .entry")].find((e) => e.textContent.startsWith("whammy")).click()`);
+    assert.equal(await js(sum), "chain · filter > whammy > granular > space");
+    assert.equal(await js(`document.activeElement.ariaLabel`), "drums node 2 type"); // the focus back on the readout
+    await js(`document.activeElement.click()`);
+    await js(`[...document.querySelectorAll(".mod .menu [aria-label='drums node 2 position'] button")][3].click()`); // to slot 4: the menu follows
+    assert.equal(await js(sum), "chain · filter > granular > space > whammy");
+    assert.equal(await js(`document.querySelector(".menu").ariaLabel`), "drums node 4 type");
+    await js(`[...document.querySelectorAll(".mod .menu .entry")].find((e) => e.textContent.startsWith("take out")).click()`);
+    assert.equal(await js(sum), "chain · filter > granular > space");
+    assert.equal(await js(`document.querySelector("[aria-label='drums node 4 type'] .ro").textContent`), "add an effect");
+    await js(`document.querySelector("[aria-label='drums node 4 type']").click()`);
+    await js(`[...document.querySelectorAll(".vacant .menu .entry")].find((e) => e.textContent.startsWith("spring")).click()`);
+    assert.equal(await js(sum), "chain · filter > granular > space > space");
+    // the split: a notch on the groove
+    await js(`document.querySelector("[aria-label='drums split before slot 3']").click()`);
+    assert.equal(await js(sum), "chain · filter > granular | space > space");
+    await js(`document.querySelector("[aria-label='drums split before slot 3']").click()`);
+    assert.equal(await js(sum), "chain · filter > granular > space > space");
+    // the preset menu: save the chain as one
+    await js(`document.querySelector("[aria-label='drums preset']").click()`);
     await js(`(() => { document.querySelector("[aria-label='drums preset name']").value = "dark"; document.querySelector("[aria-label='drums save as preset']").click(); })()`);
     await until(`/saved "dark"/.test(document.getElementById("preset-status").textContent)`, "preset saved");
     await until(`document.querySelector("#presets li span")?.textContent === "dark"`, "the preset listed"); // listed after the status
     await until(`/\\(dark\\)$/.test(${sum})`, "tagged: it is the preset's record");
     // a built-in granular preset: its texture shows in the 4 per-grain selects, and they edit it
-    await js(`(() => { const p = document.querySelector("[aria-label='drums preset to apply']"); p.value = "drone wall"; p.dispatchEvent(new Event("change"));
-      document.querySelector("[aria-label='drums apply to this stem']").click(); })()`);
+    await js(`document.querySelector("[aria-label='drums preset']").click()`);
+    assert.ok(await js(`[...document.querySelectorAll(".presetbar .menu .entry")].every((e) => / cy$/.test(e.querySelector(".mono").textContent))`), "each preset's cost");
+    await js(`[...document.querySelectorAll(".presetbar .menu .entry")].find((e) => e.querySelector("b").textContent === "drone wall").click()`);
     assert.equal(await js(sum), "chain · granular > space (drone wall)");
+    assert.equal(await js(`document.querySelector("[aria-label='drums preset'] .ro").textContent`), "drone wall");
     const tex = `(n) => document.querySelector("[aria-label='drums " + n + "']")`;
     assert.deepEqual(await js(`["grain timing", "grain spread", "grain pitch", "reversed grains"].map((n) => (${tex})(n).value)`), ["3", "2", "0", "1"]);
     await js(`(() => { const s = (${tex})("reversed grains"); s.value = "3"; s.dispatchEvent(new Event("change")); })()`);
@@ -367,6 +416,7 @@ try {
     assert.deepEqual([...h.chains[0]], [...rec]);
     assert.deepEqual([...h.chains[1]], [...zero]);
     assert.equal(h.mono, 3);
+    assert.equal(h.chord.type, +(await js(`document.getElementById("chord-type").value`)), "the packed chord sound is the one shown");
     assert.ok(h.macros.every((r) => r.every((b) => !b)), "default macros: none packed");
     // a macro preset and a bake: full rip leaves the filter free to bake; the meter counts it free; the upload carries both
     await js(`document.querySelector('.col4[data-i="0"] .macbtn').click()`);
@@ -400,15 +450,54 @@ try {
       assert.equal(await model(), want([bk.chain, zero]).model);
     } else console.log("     skip: per-stem lo-fi (needs the array lofi in songCost / packSong)");
     // a refusal: granular on both stems, the one instance goes to drums (slot 1 first); vocals' stays off, shown as refused
-    await js(`(() => { const p = document.querySelector("[aria-label='drums preset to apply']"); p.value = "grain cloud"; p.dispatchEvent(new Event("change"));
-      document.querySelector("[aria-label='drums apply to all stems']").click(); })()`);
+    await js(`document.querySelector("[aria-label='drums preset']").click()`);
+    await js(`[...document.querySelectorAll("[aria-label='drums apply to'] button")].find((b) => b.textContent === "all stems").click()`); // the menu stays open
+    await js(`[...document.querySelectorAll(".presetbar .menu .entry")].find((e) => e.querySelector("b").textContent === "grain cloud").click()`);
     const g = C.apply(C.BUILTIN[0]);
     assert.equal(await model(), want([g, g]).model);
     assert.ok(await js(`document.querySelector('.col4[data-i="1"] .k.refused') !== null`), "a refused led");
     assert.match(await js(`document.querySelector('.col4[data-i="1"] .mod .note').textContent`), /^granular is busy on drums: stays off$/);
     assert.match(await js(`document.getElementById("cpu-warn-t").textContent`), /vocals: granular is busy on drums/);
     assert.equal(await js(`document.getElementById("cpu-warn").hidden`), false);
+    // the type menu says why: granular refused on vocals with admit()'s reason, the other effects fit
+    await js(`document.querySelector("[aria-label='vocals node 1 type']").click()`);
+    const why = await js(`Object.fromEntries([...document.querySelectorAll(".menu .entry")].map((e) => [e.querySelector("b").textContent, [e.querySelector(".led").className, e.querySelector(".why")?.textContent]]))`);
+    assert.equal(why.granular[1], "granular is busy on drums: stays off · one on the device");
+    for (const [t, [led, w]] of Object.entries(why)) if (t !== "take out" && t !== "granular") { // the rest: free, or the room admit() says is short
+      assert.equal(led === "led refused", /^(no room: \d+ wanted, \d+ left|\S+ is busy on drums: stays off) · /.test(w), `${t}: ${led} ${w}`);
+    }    await js(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    assert.equal(await js(`document.activeElement.ariaLabel`), "vocals node 1 type");
   });
+  await check("the macro target editor: custom copies the preset, targets edit through lit menus, the upload carries the record", async () => {
+    await js(`document.querySelector('.col4[data-i="0"] .macbtn').click()`);
+    const shown = await js(`document.querySelectorAll("#mac-legend dt").length`);
+    await js(`[...document.querySelectorAll("[aria-label='drums macro preset'] button")].find((b) => b.textContent === "custom").click()`);
+    assert.equal(await js(`document.querySelectorAll("#mac-edit .mt").length`), shown, "the preset's targets copied");
+    assert.equal(await js(`document.querySelector("[aria-label='macro add target']").disabled`), shown >= 6);
+    await js(`document.querySelector("[aria-label='macro target ${shown} take out']").click()`);
+    assert.equal(await js(`document.querySelectorAll("#mac-edit .mt").length`), shown - 1);
+    assert.equal(await js(`document.querySelectorAll("#mac-legend dt").length`), shown - 1, "the drawing follows");
+    await js(`document.querySelector("[aria-label='macro add target']").click()`);
+    await js(`document.querySelector("[aria-label='macro target 1 curve']").click()`);
+    await js(`[...document.querySelectorAll("#mac-edit .menu .entry")].find((e) => e.querySelector("b").textContent === "step4").click()`);
+    assert.equal(await js(`document.querySelector("[aria-label='macro target 1 curve'] .ro").textContent`), "step4");
+    assert.equal(await js(`document.activeElement.ariaLabel`), "macro target 1 curve");
+    await js(`document.querySelector("[aria-label='macro target 1 node']").click()`);
+    await js(`[...document.querySelectorAll("#mac-edit .menu .entry")].find((e) => e.querySelector("b").textContent === "the stem").click()`);
+    await js(`document.querySelector("[aria-label='macro target 1 param']").click()`);
+    await js(`[...document.querySelectorAll("#mac-edit .menu .entry")].find((e) => e.querySelector("b").textContent === "spring send").click()`);
+    assert.equal(await js(`document.querySelector("#mac-legend dd").textContent`), "spring send");
+    await until(`!document.getElementById("upload").disabled`, "upload ready");
+    const n0 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded custom", 60000);
+    const m = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))).macros[0], ts = C.macroList(m);
+    assert.equal(m[0] & 5, 5, "custom, v2");
+    assert.equal(ts.length, shown);
+    assert.deepEqual([ts[0].kind, ts[0].param, ts[0].curve], [1, 1, 4]);
+    assert.deepEqual([...ME.recordOf(ME.targetsOf(m))], [...m], "the editor reads back what it wrote");
+  });
+
   await check("a fader with a stem sets its trim", async () => {
     await drag(0, 0.5, 0.95);
     const t = +(await js(`document.querySelector("#stems li input[type=number]").value`));
@@ -422,6 +511,11 @@ try {
     assert.deepEqual(bad, []);
     assert.deepEqual(await js(`[...document.querySelectorAll("select")].filter((s) => !s.nextElementSibling?.classList.contains("hw-sel")).map((s) => s.id || s.ariaLabel)`), []);
     assert.deepEqual(await js(`[...document.querySelectorAll("input[type=file]")].filter((f) => !f.nextElementSibling?.matches("button.hw-file")).map((f) => f.id)`), []);
+    // no -/+ stepper anywhere: every long list is a readout that opens a lit menu
+    assert.deepEqual(await js(`[...document.querySelectorAll(".enc, button")].filter((b) => b.matches(".enc") || /^[−+-]$/.test(b.textContent.trim())
+      || / (previous|next)$/.test(b.ariaLabel || "")).map((b) => b.ariaLabel || b.className)`), []);
+    assert.ok(await js(`[...document.querySelectorAll("select")].filter((s) => s.nextElementSibling.matches(".menu-sel")).every((s) => s.nextElementSibling.querySelector("button.pick"))`));
+    assert.ok(await js(`document.querySelectorAll(".hw-sel.menu-sel").length`) >= 5);
     // every control of the old form, by id: shown itself, or through its key / selector / knob (state-hidden ones excepted)
     const IDS = ["play", "files", "mix", "bpm", "tap", "x2", "half", "match", "db-beat-", "db-beat+", "db-ms-", "db-ms+", "bpb", "key", "stretch",
       "chord-type", "nt-mode", "nt-thr", "nt-run", "title", "artist", "lofi", "bits", "hiss", "upload", "folder", "batch-run", "batch-cancel",

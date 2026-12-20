@@ -61,7 +61,7 @@ const st = {
   link: null, transport: null, lib: null, busy: false, taps: [],
   tune: false,          // the installer reaches the tuning record (proto 5)
   project: 0, stretch: "original", // the project tempo (studio setting), this song stored original / pre-stretched
-  chord: null, cp: new Uint8Array(15), // chord sound type (null = none), its params
+  chord: 0, cp: new Uint8Array(15), // chord sound type (the header has no "none": 0 = pad), its params
   ntMode: "pitched", presets: [],
   queue: [],             // the folder queue (batch.mjs songs)
 };
@@ -178,8 +178,11 @@ async function runDetect() {
 const keyLabel = (k) => G.keyName(k).replace(/m$/, " minor").replace(/^([a-g]#?)$/, "$1 major");
 function fillKeys() {
   const sel = $("key");
-  sel.add(new Option("auto", "auto"));
-  for (let t = 0; t < 12; t++) for (const m of [0, 0x80]) sel.add(new Option(keyLabel(t | m), t | m));
+  // the menu (panel.mjs): auto across the top, then a row of majors and of minors, 6 a row
+  const auto = new Option("auto", "auto");
+  Object.assign(auto.dataset, { span: "", short: "auto: as detected" });
+  sel.add(auto);
+  for (const m of [0, 0x80]) for (let t = 0; t < 12; t++) { const o = new Option(keyLabel(t | m), t | m); o.dataset.short = G.keyName(t | m); sel.add(o); }
 }
 
 function show() {
@@ -387,9 +390,8 @@ const sel = (opts, v, on) => {
 function chordFields() {
   const box = $("chord-fields");
   box.replaceChildren();
-  $("chord-type").value = st.chord === null ? "none" : String(st.chord);
+  $("chord-type").value = String(st.chord); // what the header carries: there is no "none"
   const p = st.cp, set = (i) => (v) => { p[i] = v; chordShow(); };
-  if (st.chord === null) return chordShow();
   for (const [i, label, max, hint] of CH_NUM) box.append(field(label, num(p[i], max, set(i)), hint));
   for (const [i, label, opts] of CH_SEL) if (i !== 11 || ch_stem()) box.append(field(label, sel(opts, i === 11 ? p[11] || 4 : p[i], set(i))));
   const tri = Object.assign(document.createElement("input"), { type: "checkbox", checked: !!(p[7] & 16), onchange: (e) => { p[7] = (p[7] & 15) | (e.target.checked ? 16 : 0); } });
@@ -526,6 +528,14 @@ function shapeRow(s, k) {
   return li;
 }
 
+/** A song menu's entries print each song's tempo and length (panel.mjs data-note). */
+function songNotes(s) {
+  for (const o of s.options) {
+    const e = songs().find((x) => String(x.uid) === o.value);
+    if (e) o.dataset.note = `${e.bpm ? `${e.bpm.toFixed(1)} bpm · ` : ""}${fmtTime(e.duration)}`;
+  }
+}
+
 function sceneRow(sc, k) {
   const li = Object.assign(document.createElement("li"), { className: "stack" }), redo = setChanged;
   const head = Object.assign(document.createElement("div"), { className: "row" });
@@ -545,13 +555,15 @@ function sceneRow(sc, k) {
     };
     const song = sel([[0, "empty (keeps what plays)"], ...songs().map((e) => [e.uid, e.title || "untitled"])], x.uid, (v) => { x.uid = v; redo(); });
     song.ariaLabel = `scene ${k + 1} slot ${n + 1} song`;
-    song.setAttribute("data-enc", ""); // songs come and go: an encoder, not a row of lights
+    song.setAttribute("data-menu", ""); // songs come and go: a menu, not a row of lights
+    songNotes(song);
     const stem = sel(G.ROLES.map((t, j) => [j, t]), x.stem, (v) => { x.stem = v; redo(); });
     stem.ariaLabel = `scene ${k + 1} slot ${n + 1} stem`;
     const mac = num(x.macro, 255, (v) => { x.macro = v; saveSet(); }, "macro");
     mac.ariaLabel = `scene ${k + 1} slot ${n + 1} macro`;
     const ch = sel([["", "its own chain"], ...allPresets().map((p) => [p.name, p.name])], x.chain, (v) => { x.chain = v; redo(); });
     ch.ariaLabel = `scene ${k + 1} slot ${n + 1} chain`;
+    for (const o of ch.options) { const p = allPresets().find((q) => q.name === o.value); if (p) o.dataset.sub = C.summary(C.apply(p)); }
     row.append(Object.assign(document.createElement("span"), { className: "mono", textContent: String(n + 1) }), ...cb("keep", "keep"));
     if (!x.keep) row.append(song, stem, ...cb("reverse", "reverse"), ...cb("half", "half speed"), mac, ch);
     li.append(row);
@@ -615,6 +627,7 @@ function showSet() {
   $("set-items").replaceChildren(...s.items.map(itemRow));
   $("scene-add").disabled = s.scenes.length >= SET.SCENES;
   $("item-pick").replaceChildren(...[["", "add a song…"], ...songs().map((e) => [e.uid, e.title || "untitled"])].map(([v, t]) => new Option(t, v)));
+  songNotes($("item-pick"));
   RK.draw(); // the lanes bound to each fader
   update();
 }
@@ -1038,6 +1051,7 @@ async function showJams() {
     return li;
   }));
   $("jam-pick").replaceChildren(...[["", "add a jam…"], ...[...jams].reverse().map((j) => [j.id, j.name])].map(([v, t]) => new Option(t, v)));
+  for (const o of $("jam-pick").options) { const j = jams.find((x) => String(x.id) === o.value); if (j && !(j.flags & 1)) o.dataset.note = fmtTime(j.dur * 0.002); }
   update();
 }
 
@@ -1373,7 +1387,7 @@ $("project").onchange = () => {
   setting("projectTempo", st.project).catch(() => {});
   showStale(); show();
 };
-$("chord-type").onchange = () => { st.chord = $("chord-type").value === "none" ? null : +$("chord-type").value; chordFields(); };
+$("chord-type").onchange = () => { st.chord = +$("chord-type").value; chordFields(); };
 $("nt-mode").onchange = () => { st.ntMode = $("nt-mode").value; chordShow(); runNotes(); };
 $("nt-thr").onchange = () => { $("nt-thr").value = Math.max(1, Math.min(7, Math.round(+$("nt-thr").value) || 4)); drawLanes(); };
 $("nt-run").onclick = () => { for (const s of st.stems) s.an = null; runNotes(); };

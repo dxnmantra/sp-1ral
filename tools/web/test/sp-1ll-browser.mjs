@@ -182,7 +182,6 @@ try {
     const { root } = await cdp("DOM.getDocument");
     const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
     await cdp("DOM.setFileInputFiles", { nodeId, files: [wav] });
-    await js(`document.getElementById("files").dispatchEvent(new Event("change"))`);
     await until(`/^detected/.test(document.getElementById("detect-status").textContent)`, "detection");
     const bpm = +(await js(`document.getElementById("bpm").value`));
     assert.ok(Math.abs(bpm / BPM - 1) < 0.01, `bpm ${bpm}`);
@@ -302,7 +301,6 @@ try {
       const { root } = await cdp("DOM.getDocument");
       const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#folder" });
       await cdp("DOM.setFileInputFiles", { nodeId, files: [FOLDER] });
-      await js(`document.getElementById("folder").dispatchEvent(new Event("change"))`);
       await until(`document.querySelectorAll("#batch > li").length === 10`, "10 songs in the queue");
     };
     await pick();
@@ -332,7 +330,6 @@ try {
     const { root } = await cdp("DOM.getDocument");
     const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
     await cdp("DOM.setFileInputFiles", { nodeId, files: [wav, vox] });
-    await js(`document.getElementById("files").dispatchEvent(new Event("change"))`);
     await until(`/^2 stems/.test(document.getElementById("stem-status").textContent) && document.querySelectorAll("[aria-label='vocals filter on at start']").length`, "2 stems in the rack");
     const model = async () => +(await js(`document.getElementById("cpu-num").dataset.model`));
     const want = (recs) => C.admit(recs, TUNE.defaults(), { lofi: 0, resample: false });

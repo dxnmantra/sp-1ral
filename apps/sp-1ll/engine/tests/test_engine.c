@@ -3782,6 +3782,228 @@ static void test_chord_arp(void)
 	       "from a seed\n", n);
 }
 
+/* A rocker hold's rate and gate (faders 1 / 2) and the ratchet. 120 bpm: a beat is 24,000 frames. */
+static void rate_setup(uint8_t hold)
+{
+	songs_plain();
+	song_chord(0, (const uint8_t[16]){CH_PLUCK}, 0);
+	setup_chords(ENG_SRC_SONG, hold, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(10);
+	key(ENG_T1, false);
+	run(200);
+}
+
+/* The queued release of tone k: frames after the step at master frame m (-1 = none). */
+static int64_t gate_len(int k, int64_t m)
+{
+	for (int i = 0; i < E.ch.dsp.nev; i++) {
+		const struct ch_ev *v = &E.ch.dsp.ev[i];
+
+		if (v->kind == CH_EV_OFF && v->tone == k) {
+			return (int64_t)(v->at - E.T) - (m - E.M);
+		}
+	}
+	return -1;
+}
+
+static int64_t rate_gate; /* the last step's tone length (its tone's queued release) */
+
+/* Run n blocks of a rocker hold: the steps' master frames into pt (up to max); returns how many. */
+static int rate_steps(int n, int64_t *pt, int max)
+{
+	int got = 0;
+
+	for (int b = 0; b < n; b++) {
+		int64_t next = E.ch.anext;
+		uint32_t s0 = E.ch.astep;
+
+		step();
+		if (E.ch.astep == s0 + 1 && E.ch.arp && got < max) {
+			rate_gate = gate_len((int)(s0 % 4u), next);
+			pt[got++] = next;
+		}
+	}
+	return got;
+}
+
+/* The rocker down, between two 1/16 points (its block is not a step). */
+static void rate_hold(int k)
+{
+	between_points();
+	key(k, true);
+	step();
+}
+
+static void test_chord_rate(void)
+{
+	static const int pos[6] = {85, 256, 426, 597, 767, 938};       /* the zones' centers */
+	static const int stp[6] = {24000, 12000, 8000, 6000, 4000, 3000}; /* 1/4 .. 1/32 */
+	int64_t pt[64];
+	int n, ok = 1;
+
+	/* each position's division, from where the fader rests at the press: no read under the hold
+	 * (a rail that freezes under the rocker) */
+	for (int z = 0; z < 6; z++) {
+		rate_setup(ENG_HOLD_ARP);
+		fader(0, 10);
+		run(2);
+		CHECK(E.ch.rate == 0); /* inside the pickup: the song's rate */
+		fader(0, pos[z]);
+		run(100);
+		rate_hold(ENG_FWD);
+		n = rate_steps(1400, pt, 64);
+		CHECK(n >= 4);
+		for (int i = 0; i < n; i++) {
+			ok &= pt[i] % stp[z] == 0 && (!i || pt[i] - pt[i - 1] == stp[z]);
+		}
+		key(ENG_FWD, false);
+		key(ENG_FN, false);
+		run(4);
+	}
+	CHECK(ok);
+	/* an unmoved fader: the song's rate (1/16) and half a step, wherever the fader rests */
+	rate_setup(ENG_HOLD_ARP);
+	rate_hold(ENG_FWD);
+	n = rate_steps(400, pt, 64);
+	CHECK(n >= 4 && pt[1] - pt[0] == 6000 && E.ch.rate == 0 && E.ch.gate == 0 && rate_gate == 3000);
+	/* live (the rail corrected under the rocker): a new rate from the step after the next one,
+	 * on its own grid; macro 1 holds */
+	float m0 = E.slot[0].mac.v, m1 = E.slot[1].mac.v;
+
+	fader(0, pos[1]);
+	n = rate_steps(700, pt, 64);
+	CHECK(n >= 3 && pt[0] % 6000 == 0 && pt[1] - pt[0] == 12000 - pt[0] % 12000 && pt[2] - pt[1] == 12000);
+	int64_t last = pt[n - 1];
+
+	fader(0, pos[5]);
+	step();
+	n = rate_steps(400, pt, 64);
+	CHECK(n >= 3 && pt[0] == last + 12000 && pt[1] - pt[0] == 3000 && pt[2] % 3000 == 0);
+	/* the gate: fader 2's share of the step, 1/8 .. 255/256 */
+	fader(0, pos[3]);
+	fader(1, 1023);
+	run(130);
+	n = rate_steps(70, pt, 64);
+	CHECK(n >= 1 && rate_gate == 6000 * 255 / 256);
+	fader(1, 512);
+	n = rate_steps(70, pt, 64);
+	CHECK(n >= 1 && rate_gate == 6000 * 143 / 256);
+	fader(1, 0);
+	n = rate_steps(70, pt, 64);
+	CHECK(n >= 1 && E.ch.gate == 32 && rate_gate == 750);
+	CHECK(E.slot[0].mac.v == m0 && E.slot[1].mac.v == m1);
+	/* the hold ends: the macros wait where the faders are, no jump; a move picks them up */
+	key(ENG_FWD, false);
+	run(40);
+	fader(0, pos[3] + 10);
+	fader(1, 10);
+	run(40);
+	CHECK(E.slot[0].mac.v == m0 && E.slot[1].mac.v == m1 && E.slot[0].mwait && E.slot[1].mwait);
+	fader(0, 900);
+	run(100);
+	CHECK(!E.slot[0].mwait && fabsf(E.slot[0].mac.v - 900.0f / 1023.0f) < 1e-5f);
+	CHECK(E.ch.rate == 8); /* under Function alone the fader is both: the next hold's rate too */
+	key(ENG_FN, false);
+	run(4);
+	/* a frozen rail: a fader moved under the hold reads only after the release. The read is the
+	 * next hold's rate, and the macro's new reference (no jump) */
+	rate_setup(ENG_HOLD_ARP);
+	fader(0, 600);
+	run(100);
+	m0 = E.slot[0].mac.v;
+	CHECK(fabsf(m0 - 600.0f / 1023.0f) < 1e-5f && E.ch.rate == 7);
+	key(ENG_RWD, true);
+	run(300);
+	key(ENG_RWD, false);
+	run(14); /* the settle */
+	fader(0, pos[0]);
+	run(40);
+	CHECK(E.slot[0].mac.v == m0 && E.slot[0].mwait && E.ch.rate == 5);
+	rate_hold(ENG_RWD);
+	n = rate_steps(1400, pt, 64);
+	CHECK(n >= 2 && pt[0] % 24000 == 0 && pt[1] - pt[0] == 24000);
+	/* Function up first, the rocker still down: macro 1 does not take the fader either */
+	fader(0, 300);
+	run(4);
+	key(ENG_FN, false);
+	fader(0, 310);
+	run(40);
+	CHECK(E.slot[0].mac.v == m0);
+	key(ENG_RWD, false);
+	run(4);
+	/* a tap (a strum) leaves a macro ride alone */
+	rate_setup(ENG_HOLD_ARP);
+	fader(0, 600);
+	run(100);
+	tap(ENG_FWD);
+	fader(0, 610);
+	run(4);
+	CHECK(!E.slot[0].mwait && fabsf(E.slot[0].mac.v - 610.0f / 1023.0f) < 1e-5f);
+	key(ENG_FN, false);
+	run(4);
+	printf("  rocker hold: fader 1 = 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32 on the bar grid from the next "
+	       "step, fader 2 = the gate; resting positions count, the macros do not jump after\n");
+}
+
+/* Ratchet: every step strikes the whole chord again on its own 4 tones, at fader 1's rate and
+ * fader 2's gate; the chord costs what it cost held.
+ */
+static void test_chord_ratchet(void)
+{
+	int64_t pt[64];
+	uint32_t nz[4];
+	int n, ok = 1, steps = 0;
+
+	rate_setup(ENG_HOLD_RATCHET);
+	fader(0, 938); /* 1/32 */
+	run(100);
+	int cy = eng_fx_cycles(&E); /* the held chord (and macro 1's effect) */
+
+	rate_hold(ENG_FWD);
+	run(100); /* the strum, before the first step */
+	for (int b = 0; b < 1200; b++) {
+		for (int k = 0; k < 4; k++) {
+			nz[k] = E.ch.dsp.t[k].nz;
+		}
+		n = rate_steps(1, pt, 1);
+		ok &= eng_fx_cycles(&E) == cy && E.ch.dsp.nev <= 12;
+		if (n) {
+			steps++;
+			ok &= pt[0] % 3000 == 0;
+			for (int k = 0; k < 4; k++) { /* every string plucked again, its release queued */
+				ok &= E.ch.dsp.t[k].nz != nz[k] && gate_len(k, pt[0]) == 1500;
+			}
+		}
+	}
+	CHECK(ok && steps >= 36);
+	key(ENG_T2, true); /* a degree inside the hold: the next strike plays it */
+	run(4);
+	uint8_t lo = E.ch.vo[0];
+
+	n = rate_steps(40, pt, 1);
+	CHECK(n == 1 && E.ch.deg == 2 && E.ch.dsp.t[0].note == (float)lo);
+	key(ENG_T2, false);
+	key(ENG_FWD, false);
+	key(ENG_FN, false);
+	run(600);
+	CHECK(!E.ch.on);
+	/* the set record: byte 167 = 2 is ratchet, over byte 77 */
+	static uint8_t rec[512];
+
+	memcpy(rec, ENG_SET_MAGIC, 8);
+	rec[77] = 1 + ENG_HOLD_ARP;
+	rec[167] = 2;
+	le32(rec + 508, eng_crc32(rec, 508));
+	eng_lanes_set(&E, rec);
+	CHECK(E.cfg.rocker_hold == ENG_HOLD_RATCHET);
+	printf("  ratchet: %d strikes of the 4 tones on 1/32 points, the gate half a step, the cost "
+	       "the held chord's\n", steps);
+}
+
 /* Bend: 0 at the arm until fader 3 moves; then a glide landing on a 1/16 point >= 30 ms on;
  * 45-55 % exactly 0; stays at the Function release, 0 again at the next arm.
  */
@@ -7718,6 +7940,8 @@ int main(int argc, char **argv)
 	test_pads();
 	test_chord_sustain();
 	test_chord_arp();
+	test_chord_rate();
+	test_chord_ratchet();
 	test_chord_bend();
 	test_chord_keys();
 	test_chord_guard();

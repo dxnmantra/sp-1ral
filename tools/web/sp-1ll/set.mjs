@@ -11,7 +11,7 @@ export const ITEM_KINDS = ["none", "song", "scene", "jam"];
 export const GRIDS = ["1/4", "1/8", "1/16", "1/32", "1/4t", "1/8t", "1/16t", "1/32t"];
 export const SCENE_TRANSITIONS = ["roll", "all on the bar", "cut"]; // a scene's take all (byte 91)
 export const KEY_ROUTINGS = ["stock", "vol+ out", "vol- out"]; // a broken vol key (byte 95)
-// bytes 164-167, 0 = the default (sprl_song PAD_MODES ...): stem stabs, key pads, bass walk, ratchet play the default for now
+// bytes 164-167, 0 = the default (sprl_song PAD_MODES ...): stem stabs, key pads, bass walk play the default for now
 export const PAD_MODES = ["chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "key pads"];
 /** The pad mode of a saved set: the fx throws of 0.20.0 are punch pads. */
 export const padMode = (v) => (v === "fx throws" ? "punch pads" : v);

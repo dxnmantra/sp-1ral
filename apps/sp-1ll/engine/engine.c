@@ -3962,15 +3962,47 @@ static bool chord_admit(struct eng *e)
 	return true;
 }
 
-/* Arp rate (chord params byte 7): the step, Q32.32 frames of a beat bq. */
+/* Arp rate (chord params byte 7; a rocker hold: fader 1's, once it moved): the step, Q32.32
+ * frames of a beat bq.
+ */
 static uint64_t arp_step(const struct eng *e, uint64_t bq)
 {
 	static const uint8_t num[9] = {1, 16, 8, 4, 2, 1, 1, 1, 1};
 	static const uint8_t den[9] = {4, 1, 1, 1, 1, 1, 2, 4, 8};
-	int r = e->ch.prm[7] & 15u;
+	unsigned p = e->ch.arp == 1 && e->ch.rate ? e->ch.rate : e->ch.prm[7];
+	int r = p & 15u;
 
 	r = r > 8 ? 0 : r;
-	return e->ch.prm[7] & 0x10u ? bq / (3u * den[r]) * (2u * num[r]) : bq / den[r] * num[r];
+	return p & 0x10u ? bq / (3u * den[r]) * (2u * num[r]) : bq / den[r] * num[r];
+}
+
+/* What a rocker hold after a strike does (ENG_HOLD_*): the song's, else the set's. */
+static int hold_mode(const struct eng *e)
+{
+	return e->ch.prm[12] ? e->ch.prm[12] - 1 : e->cfg.rocker_hold;
+}
+
+/* A rocker hold that steps (arpeggio / ratchet), past a tap: faders 1 / 2 are its rate / gate. */
+static bool chord_stepping(const struct eng *e)
+{
+	return e->ch.arp == 1 && e->blk - e->ch.rk_at >= TAP_BLOCKS;
+}
+
+/* The stepping hold ends: macros 1 / 2 wait for a move from where their faders are (a fader
+ * moved under a frozen rail: from its first read, like after any freeze).
+ */
+static void chord_hand_back(struct eng *e)
+{
+	if (!chord_stepping(e)) {
+		return;
+	}
+	for (int n = 0; n < 2; n++) {
+		e->slot[n].mwait = true;
+		e->slot[n].mglide = false;
+		e->slot[n].mref = e->fpos[n];
+	}
+	e->thaw_at = e->blk + 1;
+	e->thawn |= 3u;
 }
 
 /* The first arp point at or after master frame m (bar grid origin). */
@@ -4124,6 +4156,9 @@ static void chord_key(struct eng *e, int k, bool dn)
 		c->bglide = false;
 		c->cref = e->fpos[3];
 		c->bref = e->fpos[2];
+		c->rate = c->gate = 0; /* the song's rate, half a step: until fader 1 / 2 moves */
+		c->fref[0] = e->fpos[0];
+		c->fref[1] = e->fpos[1];
 		c->bend = (struct eng_ramp){.v = 0.5f, .tgt = 0.5f};
 		c->voiced = c->voiced && !ch_silent(&c->dsp);
 		ramp_hold(&e->slot[2].mac);
@@ -4371,6 +4406,7 @@ static bool chord_rocker(struct eng *e, int k, bool dn)
 		if (c->rk != k) {
 			return c->rk >= 0;
 		}
+		chord_hand_back(e);
 		c->rk = -1;
 		if (c->arp == 1) {
 			if (c->type == CH_ARP) {
@@ -4395,12 +4431,12 @@ static bool chord_rocker(struct eng *e, int k, bool dn)
 		c->rk_at = e->blk;
 		return true;
 	}
-	int mode = c->prm[12] ? c->prm[12] - 1 : e->cfg.rocker_hold;
+	int mode = hold_mode(e);
 
 	c->rk = (int8_t)k;
 	c->rk_at = e->blk;
 	c->gate_min = e->T + GATE_MIN;
-	if (mode == ENG_HOLD_ARP) {
+	if (mode == ENG_HOLD_ARP || mode == ENG_HOLD_RATCHET) {
 		arp_start(e, 1, dir, e->T + GATE_MIN);
 	}
 	trigger(e, A_STRUM, (int8_t)dir, e->M);
@@ -4412,6 +4448,7 @@ static void chord_fn_up(struct eng *e)
 {
 	struct eng_chord *c = &e->ch;
 
+	chord_hand_back(e);
 	c->armed = false;
 	c->dkeys = 0;
 	c->dfirst = -1;
@@ -4444,14 +4481,35 @@ static int zone_of(float x)
 	return x < 1.0f / 3.0f ? 0 : x < 2.0f / 3.0f ? 1 : 2;
 }
 
-/* Faders 3 (bend) and 4 (color) while armed; false = the fader's macro as before. */
+static int zone6(float x)
+{
+	return x < 0.0f ? 0 : x * 6.0f >= 5.0f ? 5 : (int)(x * 6.0f);
+}
+
+/* Faders 3 (bend) and 4 (color) while armed; false = the fader's macro as before. Faders 1 / 2,
+ * once moved the macro pickup from where they were at the arm, are a stepping rocker hold's
+ * rate (6 zones: 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32; the next step takes it) and gate (1/8 of
+ * the step .. all of it), absolute: under the hold they are only that, else their macros too.
+ */
 static bool chord_fader(struct eng *e, int n, uint16_t val)
 {
+	static const uint8_t rates[6] = {5, 6, 0x16, 7, 0x17, 8};
 	struct eng_chord *c = &e->ch;
 	float x = (float)val / 1023.0f;
 
-	if (!c->armed || n < 2) {
+	if (!c->armed) {
 		return false;
+	}
+	if (n < 2) {
+		int pk = e->cfg.mac_pickup > DEADBAND ? e->cfg.mac_pickup : DEADBAND;
+		int d = (int)val - (int)c->fref[n];
+
+		if (n == 1 && (c->gate || d >= pk || d <= -pk)) {
+			c->gate = (uint8_t)(32u + val * 223u / 1023u);
+		} else if (n == 0 && (c->rate ? zone6(x - 0.02f) == zone6(x + 0.02f) : d >= pk || d <= -pk)) {
+			c->rate = rates[zone6(x)];
+		}
+		return chord_stepping(e);
 	}
 	if (n == 2) {
 		follow(e, &c->bend, &c->bwait, &c->bglide, &c->bend_end, &c->bref, val, ENG_BLOCK, DEADBAND, false);
@@ -4711,15 +4769,26 @@ static void chord_tick(struct eng *e)
 			chord_release(e, t); /* the strum's tones end where the arpeggio takes over */
 			c->gated = false;
 		}
-		idx = ch_arp_idx(c->prm[8] & 3u, c->adir, c->astep, c->arp == 2 ? 4 : n, &c->arng);
-		if (c->type == CH_ARP) {
+		/* a rocker hold's tone length: fader 2's share of the step (half until it moves) */
+		uint64_t len = (st >> 32) * (c->arp == 1 && c->gate ? c->gate : 128u) >> 8;
+
+		if (c->arp == 1 && hold_mode(e) == ENG_HOLD_RATCHET) {
+			/* ratchet: the whole chord again on its own tones (no tone more than held) */
+			for (int k = 0; k < (c->type == CH_ARP ? 1 : c->type == CH_HARM ? 3 : 4); k++) {
+				ch_post(&c->dsp, t, CH_EV_ON, k,
+					c->type == CH_ARP ? c->iv[0] : c->type == CH_HARM ? c->hv[k] : c->vo[k], 0);
+				ch_post(&c->dsp, t + len, CH_EV_OFF, k, 0.0f, 0);
+			}
+		} else if (c->type == CH_ARP) {
+			idx = ch_arp_idx(c->prm[8] & 3u, c->adir, c->astep, c->arp == 2 ? 4 : n, &c->arng);
 			ch_post(&c->dsp, t, CH_EV_DIP, 0, STEP_DIP, 0);
 			ch_post(&c->dsp, t + STEP_DIP, CH_EV_TUNE, 0, c->iv[idx % 4], idx / 4);
 		} else {
 			int k = (int)(c->astep % 4u);
 
+			idx = ch_arp_idx(c->prm[8] & 3u, c->adir, c->astep, c->arp == 2 ? 4 : n, &c->arng);
 			ch_post(&c->dsp, t, CH_EV_ON, k, c->type == CH_HARM ? c->hv[idx % 3] : c->vo[idx % 4] + 12 * (idx / 4), 0);
-			ch_post(&c->dsp, t + (st >> 33), CH_EV_OFF, k, 0.0f, 0);
+			ch_post(&c->dsp, t + len, CH_EV_OFF, k, 0.0f, 0);
 		}
 		c->astep++;
 		if (c->amaster) {
@@ -6735,6 +6804,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 				  set[164] - 1 != ENG_PAD_PITCH ? (uint8_t)(set[164] - 1) : ENG_PAD_CHORDS;
 		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_NUDGE;
 		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
+		c->rocker_hold = set[167] == 2 ? ENG_HOLD_RATCHET : c->rocker_hold;
 		if (proj != e->proj) {
 			e->proj = proj; /* the master: every gridded song plays at it */
 			if (e->lead >= 0) {

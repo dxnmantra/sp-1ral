@@ -1017,7 +1017,7 @@ arpeggio, 5 sample (RAM), 6 sample (streamed). Params, each 0 = the default:
 | 9 | vol+ pick: 0 sus4, 1 sus2, 2 add9, 3 6th, 4 power |
 | 10 | vol- pick: 0 flip major / minor, 1 dim, 2 power |
 | 11 | stem source role + 1 (0 = vocals) |
-| 12 | rocker hold: 0 the set's default, 1 chords, 2 arpeggiator |
+| 12 | rocker hold: 0 the set's default, 1 chords, 2 arpeggiator, 3 ratchet |
 | 13 | bend range, semitones (0 = 2) |
 | 14 | note use: bits 0-2 confidence threshold (0 = 4), bit 3 off (parallel intervals) |
 
@@ -1111,7 +1111,7 @@ Block 0:
 | 164 | u8 Function + Track pad mode (sp-1ll 0.20.0), 0 default (chords): 1 chords, 2 hot cues, 3 loop-roll pads, 4 stem stabs, 5 punch pads (the fx throws of 0.20.0), 6 key pads. sp-1ll 0.20.0 plays 1, 2, 3, 5; 4, 6 and others: chords |
 | 165 | u8 home rocker tap: 0 default (phase nudge), 1 phase nudge, 2 cue next (fwd) / previous (rwd) item |
 | 166 | u8 rocker tap after a chord strike: 0 default (strum), 1 strum, 2 voicing walk (inversion up fwd / down rwd), 3 octave up / down, 4 bass walk (not played yet: strum) |
-| 167 | u8 rocker hold after a chord strike: 0 default (the rocker hold setting, 77), 1 the same, 2 ratchet (not played yet) |
+| 167 | u8 rocker hold after a chord strike: 0 default (the rocker hold setting, 77), 1 the same, 2 ratchet (the chord struck again every step; over 77) |
 | 168 | u8 snap swing, the 1/16 grid's off points later: 0 default (straight), 1 straight, 2-5 = 1-4 twelfths of a step (54, 58, 62, 66 % of the 1/8) |
 | 508 | u32 crc32 of bytes 0-507 |
 

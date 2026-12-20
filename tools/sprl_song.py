@@ -408,7 +408,7 @@ def scene_record(slots, bpm=0.0, lead=None, loop=0, lanes=(None,) * 4) -> bytes:
 KEY_ROUTINGS = ("stock", "vol+ out", "vol- out")
 # set bytes 164-167 (0 = the default): Function + Track pad mode, the home rocker tap, the
 # rocker tap and hold after a chord strike (README "pad modes"); sp-1ll 0.20.0 plays the
-# modes not marked later (stem stabs, key pads, bass walk, ratchet: the default for now)
+# modes not marked later (stem stabs, key pads, bass walk: the default for now)
 PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "key pads")
 ROCKER_TAPS = ("nudge", "cue")
 ROCKER_ARMED_TAPS = ("strum", "voicing walk", "octave", "bass walk")

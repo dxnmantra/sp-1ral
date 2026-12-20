@@ -112,7 +112,8 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | rwd / fwd tap | | nudge the phase 5 ms back / forward |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
 | function + track n | strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7) | same, snapped to 1/16 |
-| function held, after a strike: rocker | tap: strum (fwd up, rwd down); hold: sustain or arpeggiate | same |
+| function held, after a strike: rocker | tap: strum (fwd up, rwd down); hold: sustain, arpeggiate or ratchet | same |
+| function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
 | function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / bend | same |
 
@@ -375,7 +376,22 @@ rwd = previous (the rocker hold stays mix-in). The rocker tap after a chord stri
 **strum** (default), **voicing walk** (fwd = the lowest tone an octave up, rwd = the highest an
 octave down) or **octave** (up / down); in the two walks the press moves the voicing at once (the
 sounding chord retunes, later strikes lead from it) and the rocker does not strum or arpeggiate.
-Bass walk and ratchet are not played yet. A jam's start state keeps the pad mode and rocker
+Bass walk is not played yet. The rocker hold after a strike (the rocker hold setting, byte 77,
+and byte 167; a song's chord sound may name its own): **sustain** (default), **arpeggiate**, or
+**ratchet**: the whole chord struck again every step, on the tones it already holds, so it costs
+what the held chord costs. While an arpeggio or a ratchet runs (the rocker held past a tap),
+fader 1 is its rate and fader 2 its gate. The rate has six positions, bottom to top: 1/4, 1/8,
+1/8T, 1/16, 1/16T, 1/32, on the bar grid; a new one takes over at the next step,
+so the pattern stays in time. The gate is the tone's length, 1/8 of the step at the bottom (a
+stab) to all of it at the top (the stem arpeggio's own steps stay tied; its ratchet takes the
+gate). Both are absolute and start from the song: the arp rate of its chord sound and half a
+step, until the fader has moved the macro pickup (20 of 1023) from where it was at the strike,
+under the rocker or before it. So a device whose tuning freezes the faders under the rocker
+(`rocker_faders` off; the default reads them, corrected) plays the positions the faders rest
+at: set them under Function before the rocker, or under it for the next hold (the read after
+the release counts). Under Function alone faders 1 and 2 still move their macros; under the
+stepping hold they do not, and when it ends each macro waits for a move from where its fader
+is, like after a layer change. The swing setting does not move these steps. A jam's start state keeps the pad mode and rocker
 settings, so a replay plays what was recorded whatever the set says now. No cycles of their own
 (hot cues and rolls move the timeline, a throw is the send bus); RAM 128 bytes (hot cues 12 B per
 song held, the pad state).
@@ -554,7 +570,9 @@ jam that pressed Function + vol past an end, or met the guard, replays different
 10: a fader moved under a Track, Play or vol key on the same layer is taken at the release
 (above); before, it held until moved again. A hot cue jumps on the snap grid (before: always
 on the next beat), and a hot-cue pair whose first key acted at once is placed from that key's
-grid point. Punch pads replace the fx throws (a jam that threw replays as punches).
+grid point. Punch pads replace the fx throws (a jam that threw replays as punches). Faders 1
+and 2 set a rocker hold's rate and gate after a strike (a jam that moved them in a Function
+hold with a strike, then arpeggiated, replays at their rate and gate).
 
 **Snap.** A snapped action (a loop, a chord or strum, a freeze, a beat repeat, a loop roll, a
 hot cue, a punch and its release) waits for the next point of the grid (default 1/16), except within the late window

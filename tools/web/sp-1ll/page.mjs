@@ -360,7 +360,7 @@ const CH_NUM = [[0, "tone", 255, "0 = 128"], [1, "attack", 255, "x 4 ms, 0 = def
   [6, "strum spacing", 40, "ms, 0 = 15"], [13, "bend range", 12, "semitones, 0 = 2"]];
 const CH_SEL = [[11, "source", [[4, "vocals"], [3, "other"], [2, "bass"], [1, "drums"]]],
   [9, "vol+", ["sus4", "sus2", "add9", "6th", "power"].map((t, i) => [i, t])], [10, "vol-", ["flip major / minor", "dim", "power"].map((t, i) => [i, t])],
-  [12, "rocker hold", [[0, "the set's default"], [1, "chords"], [2, "arpeggiator"]]]];
+  [12, "rocker hold", [[0, "the set's default"], [1, "chords"], [2, "arpeggiator"], [3, "ratchet"]]]];
 const ARP_RATES = ["1/16", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "1/32"];
 const CHORD_COST = { 0: "cy_pad", 1: "cy_pluck", 3: "cy_harm", 4: "cy_sarp" };
 
@@ -607,7 +607,10 @@ function showSet() {
     field("late window", num(s.settings.late_ms || 0, 255, (v) => { s.settings.late_ms = v; saveSet(); }), "ms, 0 = device default"),
     field("swing", sel([["", "device default"], ...SET.SWINGS.map((t) => [t, t])], s.settings.swing || "", (v) => { s.settings.swing = v || undefined; saveSet(); }),
       "the 1/16 snap grid's off points, later: 66% = a triplet feel; default straight"),
-    field("rocker hold", sel([["", "device default"], ["chords", "chords"], ["arpeggiator", "arpeggiator"]], s.settings.rocker_hold || "", (v) => { s.settings.rocker_hold = v || undefined; saveSet(); })),
+    field("rocker hold", sel([["", "device default"], ["chords", "chords"], ["arpeggiator", "arpeggiator"], ["ratchet", "ratchet"]],
+      s.settings.rocker_armed_hold === "ratchet" ? "ratchet" : s.settings.rocker_hold || "",
+      (v) => { s.settings.rocker_armed_hold = v === "ratchet" ? v : undefined; s.settings.rocker_hold = v === "ratchet" ? undefined : v || undefined; saveSet(); }),
+      "after a strike: chords = sustain (default); arpeggiator = one tone a step; ratchet = the whole chord again every step. while it steps, fader 1 = the rate (1/4 .. 1/32), fader 2 = the gate"),
     field("chord source", sel([["", "device default"], ["song", "song"], ["track select", "track select"], ["last touched", "last touched"]], s.settings.chord_source || "",
       (v) => { s.settings.chord_source = v || undefined; saveSet(); })),
     field("pickup hint", sel(TRI, triOf(s.settings.pickup_hint), (v) => { s.settings.pickup_hint = triGet(v); saveSet(); })),

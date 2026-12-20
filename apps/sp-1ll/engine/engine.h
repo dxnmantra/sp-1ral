@@ -121,7 +121,7 @@ enum { ENG_SRC_SONG, ENG_SRC_TRACK, ENG_SRC_TOUCH };
 enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_PUNCH, ENG_PAD_PITCH };
 enum { ENG_RT_NUDGE, ENG_RT_CUE };
 enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
-enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP };
+enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP, ENG_HOLD_RATCHET };
 
 /* Effect instances: the filter one per slot (that slot's chain filter node, which its DJ
  * value drives) + one for the master, tape color and the whammy shifter pools of 2, the rest
@@ -311,7 +311,8 @@ struct eng_cfg {
 	uint16_t rd_blk_us;   /* ... + us per 512 B block (120): SPIM, measured */
 	bool grain_mono;      /* unused since 0.17.0 (the granular window is mono) */
 	uint8_t chord_src;    /* set setting: ENG_SRC_* (default song) */
-	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
+	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords; ratchet: set byte 167); a song
+			       * may override */
 	bool mrec;            /* set setting: a jam records the master audio too (default off) */
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
@@ -521,6 +522,10 @@ struct eng_chord {
 	uint16_t cref;
 	struct eng_ramp bend; /* fader 3 position 0..1 (0.45-0.55 = 0) */
 	bool bwait, bglide;
+	uint8_t rate;      /* a rocker hold's step from fader 1 (arp rate code), 0 = the song's: the
+			    * fader has not moved since the arm */
+	uint8_t gate;      /* its tone length from fader 2, / 256 of the step, 0 = half */
+	uint16_t fref[2];  /* faders 1 / 2 at the arm */
 	uint64_t bend_end;
 	uint16_t bref;
 	int8_t rk;         /* the rocker key of a strum (armed), -1 */
@@ -528,7 +533,7 @@ struct eng_chord {
 	uint32_t rk_at;    /* its press block */
 	bool gated;        /* struck tones sound until the keys let go (and gate_min) */
 	uint64_t gate_min; /* output frame */
-	uint8_t arp;       /* 0 off, 1 rocker hold, 2 a stem arpeggio's degree pass */
+	uint8_t arp;       /* 0 off, 1 rocker hold (arpeggio / ratchet), 2 a stem arpeggio's degree pass */
 	int8_t adir;
 	bool amaster;      /* steps on the master grid (else output frames, Q32.32) */
 	uint32_t astep;    /* the next step (the strum was step 0) */

@@ -132,7 +132,8 @@
           <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nudge the phase 5 ms back / forward, or cue the previous / next set-list item (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike chord n of the song's key (pairs 1+2 / 3+4 / 2+3: 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, a punch (<a href="#pad-modes">pad modes</a>)</td></tr>
-          <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain or arpeggiate</td></tr>
+          <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain, arpeggiate or ratchet</td></tr>
+          <tr><td><kbd>function</kbd> held, after a strike, rocker held: fader 1 / fader 2</td><td colspan="2">an arpeggio's or ratchet's rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / gate (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">the song's two quality picks (tap latches, hold momentary)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: fader 4 / fader 3</td><td colspan="2">color (triad, 7th, 9th) / bend</td></tr>
           <tr><td><kbd>function</kbd> tap, then press again and hold</td><td colspan="2"><a href="#lanes">draw</a> a lane's shape with the faders</td></tr>
@@ -279,7 +280,10 @@
         <dt>rocker tap</dt><dd>phase nudge (the default: 5 ms back / forward), or cue: <kbd>fwd</kbd> = the next set-list item, <kbd>rwd</kbd> = the previous.</dd>
         <dt>rocker after a chord</dt><dd>with <kbd>function</kbd> held after a strike: strum (the default), voicing walk (<kbd>fwd</kbd>: the lowest tone an octave up, <kbd>rwd</kbd>: the highest an octave down) or octave (up / down).
           a walk retunes the sounding chord at once, and later strikes start from it.</dd>
-        <dt>rocker hold</dt><dd>after a strike: sustain the chord, or arpeggiate it.</dd>
+        <dt>rocker hold</dt><dd>after a strike: sustain the chord (the default), arpeggiate it, or ratchet: the whole chord struck again every step.
+          while an arpeggio or a ratchet runs, fader 1 is the rate, six positions from the bottom: 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32 (a new one takes over at the next step, so it stays in time),
+          and fader 2 the gate: a stab at the bottom, the whole step at the top. both start from the song's arp rate and half a step, and follow a fader once it has moved since the strike, where it rests counts.
+          the two faders' macros hold meanwhile and wait for a move afterwards.</dd>
       </dl>
       <h3 class="sub">why</h3>
       <p>a player who never nudges can cue with one thumb; a walk plays a chord's voicings without a strum. a jam keeps the settings it was recorded with.</p>
@@ -465,7 +469,7 @@
       <p>play chords in the key of the song, in a sound the song names: pad, pluck, stem harmonizer (a stem shifted onto the chord notes) or stem arpeggio (the same, one note at a time).</p>
       <h3 class="sub">how to</h3>
       <ul><li><kbd>function</kbd> + <kbd>track n</kbd>: chord n of the key. pairs 1+2 / 3+4 / 2+3 give chords 5 / 6 / 7. while playing it lands on the next 1/16.</li>
-        <li>keep <kbd>function</kbd> held after a strike: rocker tap strums (<kbd>fwd</kbd> up, <kbd>rwd</kbd> down), hold sustains or arpeggiates;
+        <li>keep <kbd>function</kbd> held after a strike: rocker tap strums (<kbd>fwd</kbd> up, <kbd>rwd</kbd> down), hold sustains, arpeggiates or ratchets (then fader 1 is the rate, fader 2 the gate);
           <kbd>vol+</kbd> / <kbd>vol-</kbd> pick the song's two chord qualities; fader 4 adds color (triad, 7th, 9th), fader 3 bends.</li>
         <li>in the studio's chords panel: pick the sound and its settings. the note track (found from the pitched stems) lets the harmonizer follow the melody.</li></ul>
       <h3 class="sub">why</h3>
@@ -676,7 +680,7 @@
       <dl class="kv">
         <dt>snap, grid, late window</dt><dd>on: actions wait for the next grid point; a press just after one (within the late window) fires at once. loose: a press just before one stays where you played it too, so only a press far off is moved. off: every press as played. turn it down as your timing improves.</dd>
         <dt>swing</dt><dd>moves the 1/16 grid's off points later (54% .. 66%, 66% = a triplet feel), so snapped chords, loops and cues sit with a swung song. other grids stay straight.</dd>
-        <dt>rocker hold</dt><dd>a held strum sustains the chord, or arpeggiates.</dd>
+        <dt>rocker hold</dt><dd>a held strum sustains the chord, arpeggiates, or ratchets (<a href="#rocker-settings">rocker settings</a>).</dd>
         <dt>chord source</dt><dd>which stem the harmonizer and arpeggio use.</dd>
         <dt>pickup hint</dt><dd>the soft track blink when a fader is away from its value.</dd>
         <dt>capture</dt><dd>granular listens in stereo or mono.</dd>

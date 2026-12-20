@@ -1019,6 +1019,41 @@ class JamTest(unittest.TestCase):
         self.assertGreater(sum(1 for x in outs[0] if x), 48000)
         self.assertEqual(outs[0], outs[1])
 
+    def test_ratchet_replay(self):
+        """A set whose rocker hold after a strike is ratchet (byte 167): a jam that strikes a
+        pluck chord, sets fader 1 (the rate) under Function, holds fwd and moves faders 1 and 2
+        (rate, gate) under the hold replays with every checkpoint matching, twice bit-identical."""
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, sprl_song.pack(stems(12, 0), bpm=120, chord=sprl_song.chord_field("pluck")))
+        sprl_song.sim_put_pool(d, 512)
+        rec = sprl_song.set_record(settings={"rocker_hold": "arpeggiator", "rocker_armed_hold": "ratchet"})
+        self.assertEqual((rec[77], rec[167]), (2, 2))
+        sprl_song.sim_put_set(d, rec)
+        script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
+        script += [key(3000, "fn", True), key(3100, "track_1", True), key(3300, "track_1", False),
+                   {"at": 3500, "fader": 1, "v": 0.4}, key(3800, "fwd", True),
+                   {"at": 4500, "fader": 1, "v": 0.95}, {"at": 5000, "fader": 2, "v": 0.1},
+                   key(5600, "fwd", False), {"at": 5800, "fader": 1, "v": 0.5}, key(6000, "fn", False)]
+        log = self.run_sim(d, script + self.tap(7000), 9500)
+        self.assertRegex(log, r"jam 1 saved: .*lost 0 .*rc=0")
+        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
+                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        outs = []
+        for _ in range(2):
+            e = tempfile.mkdtemp(prefix="sprl-sim-")
+            self.addCleanup(shutil.rmtree, e, True)
+            shutil.copy(os.path.join(d, "emmc.img"), e)
+            log = self.run_sim(e, take, 11000)
+            m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+            self.assertEqual(len(m), 1, log[-2000:])
+            self.assertIn(", 0 bad", m[0])
+            outs.append(wav(e))
+        self.assertGreater(sum(1 for x in outs[0] if x), 48000)
+        self.assertEqual(outs[0], outs[1])
+
     def test_midi_clock_jam(self):
         """A USB-MIDI host's clock at 128 BPM (from 0.5 s, its Start at 2.5 s; each message at
         the next 1 ms USB frame + 0-150 us) holds the master; a jam recorded from before the

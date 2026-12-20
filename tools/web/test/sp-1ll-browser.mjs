@@ -423,7 +423,7 @@ try {
   });
 } finally {
   chrome.kill(); server.close(); dev.kill();
-  fs.rmSync(tmp, { recursive: true, force: true });
+  try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`note: ${e.message}`); }
 }
 console.log(fail ? `FAIL (${fail})` : "PASS (15 checks)");
 process.exit(fail ? 1 : 0);

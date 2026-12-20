@@ -3518,8 +3518,10 @@ static void on_key(struct eng *e, int k, bool dn)
 			roll_begin(e, ROLL_TAKE); /* take all */
 		}
 	} else if (k == ENG_RWD || k == ENG_FWD) {
-		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1 && e->snb.st) {
-			nack(e); /* a freeze is not undone: left out of the snap-back hold */
+		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1 &&
+		    (e->snb.st || e->cfg.pads == ENG_PAD_GRAIN)) {
+			nack(e); /* a freeze is not undone: left out of the snap-back hold (and the
+				  * granular mode holds the window: its own hold is Function + Track 4) */
 		} else if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
 			grain_key(e, __builtin_ctz(e->keys & TRACKS), k == ENG_FWD); /* freeze / release */
 			update_mutes(e);

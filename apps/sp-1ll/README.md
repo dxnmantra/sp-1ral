@@ -530,7 +530,8 @@ stems the model says 1,076 of 1,133 (820 - the history's 14 + 270): nothing else
 the crush action's color (165) fits. When the freeze ends the stems come back as soon as the
 cap has room: what the master chain holds beside the grains lets go first, then the grains.
 The CPU guard taking the grains ends the mode's hold on the master the same way. Echo out is
-refused in a granular set (the window is its line), and the wash brake plays as crush.
+refused in a granular set (the window is its line), the wash brake plays as crush, and the
+chain granular's freeze gesture (Track held + rocker) is the double flash.
 
 The home rocker tap (byte 165): **phase nudge** (default) or **cue**: fwd = next set-list item,
 rwd = previous (the rocker hold stays mix-in). The rocker tap after a chord strike (byte 166):

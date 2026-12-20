@@ -6822,6 +6822,75 @@ static void test_grain_hold(void)
 	CHECK(!E.loop_on && !E.gr.lp);
 }
 
+/* A random key and fader soup in the mode, both holds: whatever the hands did, with every key
+ * up, the macro at its bottom and the hold let go, nothing stays held: the stems play, granular
+ * is off the master, no loop is left on.
+ */
+static void test_grain_soup(void)
+{
+	static const uint8_t keys[] = {ENG_T1, ENG_T2, ENG_T3, ENG_T4, ENG_FN, ENG_PLAY, ENG_RWD, ENG_FWD};
+	int bad = 0;
+
+	for (uint32_t seed = 1; seed <= 60; seed++) {
+		uint32_t r = seed * 2654435761u;
+		uint16_t dn = 0;
+
+		setup(0, 65536);
+		E.cfg.pads = ENG_PAD_GRAIN;
+		E.cfg.ghold = seed & 1u;
+		E.cfg.gbars = 2;
+		play_from_start();
+		run_to(30000);
+		for (int i = 0; i < 1500; i++) {
+			r = r * 1664525u + 1013904223u;
+			if ((r >> 8) % 7u == 0) {
+				int k = keys[(r >> 16) % sizeof(keys)];
+
+				/* (never Function + Play held: the stop; Play only as a tap away from Function) */
+				if (k == ENG_PLAY && (dn >> ENG_FN & 1u)) {
+					k = ENG_T4;
+				}
+				dn ^= (uint16_t)(1u << k);
+				key(k, dn >> k & 1u);
+			} else if ((r >> 8) % 7u == 1) {
+				fader((int)((r >> 16) % 4u), (int)((r >> 20) % 1024u));
+			}
+			step();
+		}
+		for (size_t i = 0; i < sizeof(keys); i++) {
+			key(keys[i], false);
+		}
+		run(5);
+		E.thawn = 0;
+		if (!E.playing) {
+			continue; /* a stop is a stop */
+		}
+		key(ENG_FN, true);
+		step();
+		fader(1, 500);
+		step();
+		fader(1, 0);
+		step();
+		for (int i = 0; i < 2 && E.gr.frz; i++) { /* off; still waiting for its line: at once */
+			gr_tap(ENG_T4);
+		}
+		if (E.gr.lp && !E.gr.rel) {
+			gr_tap(ENG_T4);
+		}
+		key(ENG_FN, false);
+		run(4500); /* past a 1-bar loop's end and every fade */
+		for (int n = 0; n < 4; n++) {
+			bad += !E.slot[n].cut && E.slot[n].mute.tgt != 1.0f;
+		}
+		bad += E.gr.in || E.gr.frz || E.gr.hold || E.gr.lp || E.gr.act || E.fx[ENG_FX_GRAIN].tgt >= 0;
+		bad += E.gr.lp || (E.cfg.ghold == 0 && E.loop_on && !E.loop_latch);
+	}
+	CHECK(bad == 0);
+	if (bad) {
+		printf("  grain soup: %d left held\n", bad);
+	}
+}
+
 static void test_pads(void)
 {
 	struct eng_song g;
@@ -9228,6 +9297,7 @@ int main(int argc, char **argv)
 	test_grain_cue();
 	test_grain_stems();
 	test_grain_hold();
+	test_grain_soup();
 	test_gloop();
 	test_chord_sustain();
 	test_chord_arp();

@@ -1367,6 +1367,39 @@ void sprl_on_poweroff(void)
 	sprl_on_exit();
 }
 
+/* ---- the boot line: why the device reset before this boot (crashes for the logger) ----
+ * The reset the launcher saw (the RAM handoff, best effort) is the one that counts: this app
+ * itself always starts from the launcher's soft reset. A crash is DOG (the watchdog: a hang,
+ * a starved thread, the Function dead-man) or LOCKUP; SREQ is a soft reset: an exit, or the
+ * fatal handler's (a fault: the launcher shows its safe menu). No bit = power on / brownout.
+ */
+static struct sprl_handoff boot_h;
+static bool boot_h_ok;
+static char boot_txt[160];
+
+static const char *reset_why(uint32_t r)
+{
+	return r & BIT(1)    ? "watchdog"
+	       : r & BIT(3)  ? "lockup"
+	       : r & BIT(2)  ? "soft reset (exit or fault)"
+	       : r & BIT(0)  ? "reset pin"
+	       : r & BIT(16) ? "wake from off"
+	       : r & BIT(20) ? "usb wake"
+	       : r & ~BIT(18) ? "other"
+			      : "power on / brownout";
+}
+
+static void boot_note(void)
+{
+	uint32_t r = sprl_reset_reason();
+
+	boot_h_ok = sprl_handoff_read(&boot_h);
+	snprintk(boot_txt, sizeof(boot_txt),
+		 "boot reason=%s launcher=0x%08x own=0x%08x (%s) handoff=%u count=%u",
+		 reset_why(boot_h_ok ? boot_h.boot_reason : r), boot_h_ok ? boot_h.boot_reason : 0u, r,
+		 reset_why(r), boot_h_ok, boot_h_ok ? boot_h.boot_count : 0u);
+}
+
 #ifndef CONFIG_ARCH_POSIX
 
 /* ---- the CPU report: once a second on the USB console (README "CPU report") ----
@@ -1580,12 +1613,6 @@ static void rep_names(uint32_t m, uint8_t sub)
 	}
 }
 
-/* The reset before this boot as the launcher saw it (the RAM handoff, best effort): DOG = the
- * watchdog, SREQ = a soft reset (an exit, or the fatal handler's: the launcher's safe menu).
- */
-static struct sprl_handoff boot_h;
-static bool boot_h_ok;
-
 static void rep_main(void *a, void *b, void *c)
 {
 	static const char *const why[] = {"start", "stall", "write"};
@@ -1593,8 +1620,7 @@ static void rep_main(void *a, void *b, void *c)
 	ARG_UNUSED(a);
 	ARG_UNUSED(b);
 	ARG_UNUSED(c);
-	boot_h_ok = sprl_handoff_read(&boot_h);
-	for (bool told = false;;) {
+	for (uint32_t reps = 0;;) {
 		(void)k_sem_take(&rep_go, K_FOREVER);
 		for (atomic_val_t t = atomic_get(&rep_tail); t != atomic_get(&rep_head); t++) {
 			const uint8_t type = rep_ev[t % REP_EVS].type, sub = rep_ev[t % REP_EVS].sub;
@@ -1614,6 +1640,10 @@ static void rep_main(void *a, void *b, void *c)
 			con_end();
 		}
 		if (atomic_cas(&rep_mark, 1, 0)) {
+			if (reps++ % 60 == 0) { /* first, then once a minute (a logger that came late) */
+				con_add("%s", boot_txt);
+				con_end();
+			}
 			con_add("cpu mean=%u peak=%u model=%u budget=%u over=%u fades=%u underruns=%u "
 			       "werr=%u restarts=%u nacks=%u reads=%u rerr=%u rate=%u voices=%u fx=%05x "
 			       "macros=%u,%u,%u,%u down=%u lost=%u sw=%u",
@@ -1623,12 +1653,6 @@ static void rep_main(void *a, void *b, void *c)
 			       rep_s.rerr, rep_s.rate, rep_s.voices, rep_s.fx, rep_s.mac[0],
 			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost, rep_s.sw);
 			con_end();
-			if (!told) { /* once, after the first report */
-				told = true;
-				con_add("boot handoff=%u reason=0x%08x count=%u", boot_h_ok,
-					boot_h_ok ? boot_h.boot_reason : 0u, boot_h_ok ? boot_h.boot_count : 0u);
-				con_end();
-			}
 #ifdef CONFIG_SP1LL_USB_AUDIO
 			/* while a host's audio stream is open: its own line (the cpu line unchanged) */
 			const struct eng_live *L = &eng.lv;
@@ -2020,7 +2044,10 @@ int main(void)
 	struct eng_song song;
 
 	ch_ctrl = sprl_wdt_channel_add("control", 1000);
-#ifndef CONFIG_ARCH_POSIX
+	boot_note(); /* before anything writes the handoff block */
+#ifdef CONFIG_ARCH_POSIX
+	printk("%s\n", boot_txt);
+#else
 	DCB->DEMCR |= DCB_DEMCR_TRCENA_Msk;
 	DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 #endif

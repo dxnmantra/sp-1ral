@@ -306,9 +306,12 @@ Events, one line each:
   `brake`, `echo`, `live`): the mean cycles a frame of 128 ms after its fade in, less the mean of the
   64 ms before it, measured only while nothing else changes (else the next engage tries
   again). Once per thing per boot. These are the numbers for the tuning record's `cy_*`.
-- `boot handoff=<0|1> reason=<hex> count=<n>`: once, after the first report: the reset before
-  this boot as the launcher saw it (RESETREAS: 0x2 = the watchdog, 0x4 = a soft reset: an exit,
-  or the fatal handler's), from the RAM handoff (best effort: 0 when the bootloader cleared it).
+- `boot reason=<why> launcher=<hex> own=<hex> (<why>) handoff=<0|1> count=<n>`: the first line
+  (before the first report), then once a minute: the reset before this boot as the launcher saw
+  it, decoded (`watchdog`, `lockup`, `soft reset (exit or fault)`: a fault lands in the
+  launcher's safe menu, `reset pin`, `wake from off`, `usb wake`, `power on / brownout`), from
+  the RAM handoff (best effort: handoff=0 when the bootloader cleared it; then `own`, this
+  app's RESETREAS, decides).
 
 While a host's audio stream is open, a second line: `usb <state> armed=... over=<n> ...
 idle=<n>`. The state says why the stream is (not) heard: `refused` (no CPU: tried again each

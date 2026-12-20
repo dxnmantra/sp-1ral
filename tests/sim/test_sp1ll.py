@@ -227,6 +227,20 @@ class Sp1llTest(unittest.TestCase):
         self.assertEqual(s.exit_code(), EXIT_EXIT)
         feeds_ok(s, s.now() - 100)
 
+    def test_boot_reason(self):
+        """The first sp-1ll line after boot names the reset before it, decoded (here the sim's
+        RESETREAS: no launcher handoff), so a logger catches a crash's reboot."""
+        for hexv, want in (("2", "watchdog"), ("6", "watchdog"), ("8", "lockup"),
+                           ("4", "soft reset (exit or fault)"), ("1", "reset pin"),
+                           ("0", "power on / brownout")):
+            s, d = self.sim([], args=("--sprl-resetreas=" + hexv,))
+            s.wait(lambda e: e.get("t", 0) >= 300, timeout_sim_ms=300)
+            s.stop()
+            with open(os.path.join(d, "sim.log"), errors="replace") as f:
+                lines = [x for x in f.read().splitlines() if x.startswith("boot reason=")]
+            self.assertEqual(len(lines), 1, hexv)
+            self.assertTrue(lines[0].startswith("boot reason=%s launcher=" % want), lines[0])
+
     def test_live_input(self):
         """USB audio in (--sp1ll-live: a host 120 ppm fast opens the stream at 0.5 s): Function
         + vol- cues the live entry, rocker fwd + Track 2 takes it into slot 2 next to the 3

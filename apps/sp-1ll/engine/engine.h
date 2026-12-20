@@ -85,6 +85,14 @@
 #define ENG_UP_K     8             /* half-band taps a side (24 <-> 48 kHz) */
 #define ENG_MS(ms)   ((uint32_t)(ms) / 2u) /* ms -> blocks */
 
+/* Key routing (set byte 95) for a unit whose vol+ or vol- key is broken: the dead key is ignored
+ * and the live one does both (engine.c route_key): a tap (< 250 ms) is its own action at the
+ * release, a hold is the dead key's from 250 ms (in draw with vol+ out, the other way round:
+ * taps are tap tempo, timed by their releases, a hold the morph). The restart is Track 2 + Track 3 + the live key held
+ * 2 s (main.c tells the kit). Stock: both keys as they are.
+ */
+enum { ENG_VR_STOCK, ENG_VR_NO_UP, ENG_VR_NO_DN };
+
 enum eng_key { ENG_T1, ENG_T2, ENG_T3, ENG_T4, ENG_PLAY, ENG_RWD, ENG_FWD, ENG_VDN, ENG_VUP,
 	       ENG_FN, ENG_KEYS };
 
@@ -289,6 +297,7 @@ struct eng_cfg {
 	uint8_t rocker_hold;  /* set default: ENG_HOLD_* (default chords); a song may override */
 	bool mrec;            /* set setting: a jam records the master audio too (default off) */
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
+	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
 	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
 	bool half;            /* a lo-fi mix runs at 24 kHz (tuning record: lofi_24k; default on) */
@@ -781,6 +790,11 @@ struct eng {
 		struct eng_ramp dry;
 	} echo;
 	uint8_t ptap, vtap[2];   /* triple taps: Play, Track + vol- / vol+ (taps so far) */
+	struct {                 /* key routing (cfg.vroute): the live vol key's press in flight */
+		uint8_t st;          /* 0 up, 1 down (tap or hold not known yet), 2 held: k sent down */
+		uint8_t t, k;        /* the key a tap sends, the key a hold sends (ENG_VDN / ENG_VUP) */
+		uint32_t at;         /* the press block */
+	} vr;
 	uint32_t ptap_at, vtap_at[2];
 	float hbn;               /* the lo-fi tape bed's brown noise state */
 	int64_t rejoin;          /* a speed return / reset due at this master frame (prefetch), 0 */

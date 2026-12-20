@@ -342,6 +342,10 @@ def scene_record(slots, bpm=0.0, lead=None, loop=0, lanes=(None,) * 4) -> bytes:
     return bytes(b)
 
 
+# set byte 95: which vol key is broken (its actions move to the other one; README "key routing")
+KEY_ROUTINGS = ("stock", "vol+ out", "vol- out")
+
+
 def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=(),
                scenes=()) -> bytes:
     """The set record: block 0 (magic, 4 lane records (missing = off), the transient threshold
@@ -355,6 +359,7 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
     b = bytearray((SET_MAGIC + b"".join(lanes[:4]) + bytes([threshold, floor])).ljust(508, b"\0"))
     b[74:92] = settings_bytes(settings)
     struct.pack_into("<HB", b, 92, len(items), len(scenes))
+    b[95] = KEY_ROUTINGS.index((settings or {}).get("key_routing") or "stock")
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))

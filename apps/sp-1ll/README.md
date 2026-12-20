@@ -43,6 +43,9 @@ sh sp-1ral/apps/sp-1ll/render/build.sh <out>   # <out>/sp1ll-render, <out>/rende
 - **vol+ & vol-** held 2 s: restart the app. Off until the tuning record's `pair_mv` is set:
   the pair's ladder level is not measured yet (and U1's vol+ does not work), so by default
   the pair never decodes. The sim and the emulator use a stand-in level.
+- With a **key routing** set for a broken vol key (below): **Track 2 + Track 3, then the
+  working vol key**, all held 2 s (Function up): the same restart (countdown, release, the
+  app again). It needs no measured pair level, so it works on a unit whose pair is off.
 - **Function** held about 35 s (the app hung): the watchdog resets into the launcher's menu.
   The dead-man is 30 s here (`CONFIG_SPRL_DEADMAN_MS`), not 8 s, because Function is a shift.
 - **From the host** (0.14.1+), any state, playing or recording: `tools/sprl_install.py
@@ -112,6 +115,21 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function held, after a strike: rocker | tap: strum (fwd up, rwd down); hold: sustain or arpeggiate | same |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
 | function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / bend | same |
+
+**Key routing** (the set's `key routing` setting, set byte 95; studio: set settings). For a
+unit with a broken vol key: `vol+ out` or `vol- out` (default `stock`). The broken key is
+ignored, and the working one does both keys' jobs in every row above: a **tap** (released
+within 250 ms) is its own action, at the release; a **hold** is the broken key's action from
+250 ms, held until the release (so master volume: tap = a step its way, hold = steps the other
+way, repeating; cue: tap = its direction, hold = the other; the quality picks: tap latches its
+own pick, a hold is the other pick, momentary past 500 ms, latched when let go sooner; loop
+length: tap its own, hold the other; track setup: tap its own toggle, hold the other's, both
+at the drop as before). Exceptions: in draw with `vol+ out` the taps are tap tempo (timed by
+their releases) and a hold is the morph; the whole-mix triple tap (track held + the working key
+x3) toggles: half speed, or back to full when every slot is at half (play triple tap's reset
+also brings full speed back). Restart: track 2 + track 3 + the working key held 2 s (way out,
+above). Taps act at their release, up to 250 ms later than stock; nothing rhythmic sits on the
+vol keys. What a recording logs is the routed keys, so a jam replays the same on any routing.
 
 **Triple taps** delay nothing: the 1st and 2nd tap act at once as always (play: the loop,
 then its release; track + vol: half / reverse, then back), and a 3rd tap inside the window

@@ -148,11 +148,15 @@ static void port_poweroff(void *ctx)
 
 /* ---- keys ---- */
 
+static atomic_t fn_down; /* Function is held (the key routing's restart is without it) */
+static atomic_t vroute;  /* the set's key routing (ENG_VR_*), for the kit's restart */
+
 /* Function (gpio-keys). The ladder keys are decoded in the control scan. */
 static void on_key(struct input_event *evt, void *user)
 {
 	ARG_UNUSED(user);
 	if (evt->type == INPUT_EV_KEY && evt->code == INPUT_KEY_MENU) {
+		atomic_set(&fn_down, evt->value != 0);
 		post_in((struct eng_ev){.type = ENG_EV_KEY, .a = ENG_FN, .v = evt->value != 0});
 	}
 }
@@ -217,6 +221,11 @@ static void ladder_defaults(struct sp1ll_tune *t)
 	}
 }
 
+static int route_dead(void)
+{
+	return atomic_get(&vroute) == ENG_VR_NO_DN ? ENG_VDN : ENG_VUP;
+}
+
 static const uint16_t vol_code[ENG_KEYS] = {
 	[ENG_RWD] = INPUT_KEY_BACK, [ENG_FWD] = INPUT_KEY_FASTFORWARD,
 	[ENG_VDN] = INPUT_KEY_VOLUMEDOWN, [ENG_VUP] = INPUT_KEY_VOLUMEUP,
@@ -245,9 +254,30 @@ static void ladder_scan(int c, struct sp1ll_ladder *l)
 			continue;
 		}
 		post_in((struct eng_ev){.type = ENG_EV_KEY, .a = (uint8_t)k, .v = dn});
-		if (vol_code[k]) {
+		if (vol_code[k] && !(atomic_get(&vroute) && k == route_dead())) {
 			(void)input_report_key(NULL, vol_code[k], dn, true, K_FOREVER);
 		}
+	}
+}
+
+/* The restart with a dead vol key (the set's key routing): Track 2 + Track 3 (exactly) + the
+ * live vol key, Function up, stand in for the pair: while they are held the kit sees the dead
+ * key down too, so its own gesture (countdown, 2 s, release, sprl_restart()) runs unchanged.
+ * Here on the workqueue with the ladders, like the stock pair: the engine thread may hang. No
+ * row of the map uses it: with 2+ Track keys held the vol keys do nothing (setup is one Track),
+ * and under Function the Track keys are chords. With Function held it never arms.
+ */
+static void route_restart(const struct sp1ll_ladder *lad)
+{
+	static bool sent;
+	int dead = route_dead();
+	unsigned tracks = lad[0].state & (BIT(ENG_T1) | BIT(ENG_T2) | BIT(ENG_T3) | BIT(ENG_T4));
+	bool want = atomic_get(&vroute) && tracks == (BIT(ENG_T2) | BIT(ENG_T3)) &&
+		    (lad[1].state & BIT(ENG_VUP + ENG_VDN - dead)) && !atomic_get(&fn_down);
+
+	if (want != sent) {
+		sent = want;
+		(void)input_report_key(NULL, vol_code[dead], want, true, K_FOREVER);
 	}
 }
 
@@ -486,6 +516,7 @@ static void scan(struct k_work *w)
 	for (int c = 0; setup && c < 2; c++) {
 		ladder_scan(c, &lad[c]);
 	}
+	route_restart(lad);
 	static atomic_val_t was;
 	atomic_val_t keys = (lad[0].state | lad[0].last | lad[1].state | lad[1].last) & LADDER_KEYS;
 	float gain = rail_gain(keys);
@@ -1983,6 +2014,7 @@ int main(void)
 		if (set_lba && sprl_song_inside(song_lo, song_hi, set_lba, 1) &&
 		    sprl_emmc_read(set_lba, boot_b, 1) == 0) {
 			eng_lanes_set(&eng, boot_b); /* admitted against the first song's voices */
+			atomic_set(&vroute, eng.cfg.vroute);
 		}
 	} else {
 		sprl_emmc_off(); /* no song: the clock and controls still run, silent */

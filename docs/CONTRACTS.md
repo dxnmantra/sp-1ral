@@ -1100,6 +1100,7 @@ Block 0:
 | 91 | u8 scene transition, a scene's take all: 0 default (roll), 1 roll (one slot a bar from the next bar, in the lead's roll order, 1-beat crossfades), 2 all on the bar (every slot's 1-beat crossfade from the next bar), 3 cut (every slot on its new source at the next bar, no crossfade). Stopped: every slot at once |
 | 92 | u16 set-list item count (0-256) |
 | 94 | u8 scene count (0-16) |
+| 95 | u8 key routing, for a broken vol key: 0 stock (default), 1 vol+ out, 2 vol- out (the other key taps its own action and holds the broken one's; restart = Track 2 + Track 3 + the working key 2 s; sp-1ll README "key routing"). Other values: stock |
 | 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
 | 160 | u32 crc32 of the items (count x 16 B, from block 1) |
 | 508 | u32 crc32 of bytes 0-507 |

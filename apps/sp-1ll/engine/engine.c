@@ -2976,8 +2976,16 @@ static void vol_fire(struct eng *e, int up, uint32_t raw)
 		e->vtap[up] = n;
 		e->vtap_at[up] = raw;
 		if (n == 3) { /* a triple tap: the whole mix, on the beat (taps 1-2 toggled twice) */
+			bool half = !up; /* vol-: half speed, vol+: full speed */
+
+			if (e->cfg.vroute) { /* one vol key: it toggles (half unless all are at half) */
+				half = false;
+				for (int k = 0; k < ENG_SLOTS; k++) {
+					half |= !e->slot[k].half;
+				}
+			}
 			e->vtap[up] = 0;
-			on_beat(e, A_SPEED, !up); /* vol-: half speed, vol+: full speed */
+			on_beat(e, A_SPEED, half);
 			return;
 		}
 		if (up) {
@@ -6283,6 +6291,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->grain_mono = set[84] ? set[84] == 2 : c->grain_mono;
 		c->mrec = set[89] ? set[89] == 1 : c->mrec;
 		c->scene_take = set[91] && set[91] <= 3 ? (uint8_t)(set[91] - 1) : c->scene_take;
+		c->vroute = set[95] <= ENG_VR_NO_DN ? set[95] : ENG_VR_STOCK;
 		if (proj != e->proj) {
 			e->proj = proj; /* the master: every gridded song plays at it */
 			if (e->lead >= 0) {
@@ -7776,13 +7785,60 @@ static void rate_step(struct eng *e)
 	fx_hs = hs;
 }
 
+/* Key routing (cfg.vroute, engine.h ENG_VR_*): the live vol key's presses become the keys the
+ * engine, a recording's log and a replay see (so a replay needs no setting); the dead key's
+ * events are dropped. A tap goes down and up at its release as the live key; a hold sends the
+ * dead key down at 250 ms and up at the release. Draw with vol+ out swaps them: taps are tap
+ * tempo (vol+, timed by their releases), a hold the morph (vol-).
+ */
+static void route_send(struct eng *e, int k, bool dn)
+{
+	struct eng_ev ev = {.type = ENG_EV_KEY, .a = (uint8_t)k, .v = dn};
+
+	jam_in(e, &ev);
+}
+
+static void route_tick(struct eng *e)
+{
+	if (e->vr.st == 1 && (int32_t)(e->blk - e->vr.at) >= (int32_t)TAP_BLOCKS) {
+		e->vr.st = 2;
+		route_send(e, e->vr.k, true);
+	}
+}
+
+static void route_in(struct eng *e, const struct eng_ev *ev)
+{
+	int dead = e->cfg.vroute == ENG_VR_NO_UP ? ENG_VUP : ENG_VDN, live = ENG_VUP + ENG_VDN - dead;
+
+	if (!e->cfg.vroute || ev->type != ENG_EV_KEY || (ev->a != ENG_VUP && ev->a != ENG_VDN)) {
+		jam_in(e, ev);
+	} else if (ev->a == dead) {
+		/* the broken key: ignored */
+	} else if (ev->v && !e->vr.st) {
+		bool swap = dead == ENG_VUP && e->ctx == C_FN && e->draw.on;
+
+		e->vr.st = 1;
+		e->vr.at = e->blk;
+		e->vr.t = (uint8_t)(swap ? dead : live); /* a tap */
+		e->vr.k = (uint8_t)(swap ? live : dead); /* a hold */
+	} else if (!ev->v && e->vr.st == 1) {
+		e->vr.st = 0;
+		route_send(e, e->vr.t, true);
+		route_send(e, e->vr.t, false);
+	} else if (!ev->v && e->vr.st == 2) {
+		e->vr.st = 0;
+		route_send(e, e->vr.k, false);
+	}
+}
+
 void eng_render(struct eng *e, int16_t *out)
 {
 	struct eng_ev ev;
 
 	jam_pre(e); /* a record start sees the state this block begins with; a replay's events */
+	route_tick(e);
 	while (q_get(&e->qin, &ev)) {
-		jam_in(e, &ev);
+		route_in(e, &ev);
 	}
 	while (q_get(&e->qio, &ev)) {
 		jam_in(e, &ev);

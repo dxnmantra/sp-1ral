@@ -1198,6 +1198,98 @@ static void test_echo_nogap(void)
 	       (long long)hit, ENG_BLOCK * 2);
 }
 
+/* Key routing for a dead vol key (set byte 95): the dead key does nothing; the live key's tap
+ * is its own action (at the release), its hold the dead key's (from 250 ms), in every layer:
+ * home volume, Track setup (half speed / reverse at the drop), the whole-mix triple tap (a
+ * toggle), draw (vol+ out: taps are tap tempo, a hold the morph); stock is untouched.
+ */
+static void vr_press(int k, int ms)
+{
+	key(k, true);
+	run(ms / 2);
+	key(k, false);
+	run(2);
+}
+
+static void test_vroute(void)
+{
+	for (int r = ENG_VR_NO_UP; r <= ENG_VR_NO_DN; r++) {
+		int live = r == ENG_VR_NO_UP ? ENG_VDN : ENG_VUP, dead = ENG_VUP + ENG_VDN - live;
+		int own = live == ENG_VUP ? 1 : -1; /* the live key's own volume step */
+
+		setup(1, 65536);
+		E.cfg.vroute = (uint8_t)r;
+		play_from_start();
+		run(100);
+		E.mvol = 8;
+		vr_press(dead, 600); /* the broken key: nothing */
+		CHECK(E.mvol == 8 && !(E.keys & (1u << dead)));
+		vr_press(live, 100); /* tap: its own step, at the release */
+		CHECK(E.mvol == 8 + own);
+		key(live, true);
+		run(100); /* 200 ms: not decided yet, nothing sent */
+		CHECK(E.mvol == 8 + own && !(E.keys & (1u << ENG_VUP | 1u << ENG_VDN)));
+		run(300); /* held: the dead key's step from 250 ms (it repeats as that key does) */
+		CHECK(E.keys == 1u << dead && (own > 0 ? E.mvol < 9 : E.mvol > 7));
+		key(live, false);
+		run(2);
+		CHECK(!E.keys);
+		/* Track 1 held: tap = the live key's toggle, hold = the dead key's; both at the drop */
+		key(ENG_T1, true);
+		run(2);
+		vr_press(live, 100);
+		vr_press(live, 400);
+		key(ENG_T1, false);
+		run(300);
+		CHECK(E.slot[0].half && E.slot[0].rev);
+		/* the triple tap toggles the whole mix: half, then full again */
+		for (int t = 0; t < 2; t++) {
+			key(ENG_T1, true);
+			run(2);
+			for (int i = 0; i < 3; i++) {
+				vr_press(live, 40);
+			}
+			key(ENG_T1, false);
+			run(600);
+			for (int n = 0; n < ENG_SLOTS; n++) {
+				CHECK(E.slot[n].half == !t);
+			}
+		}
+		/* draw: tap tempo (vol+) on taps, the morph (vol-) on a hold, whichever key lives */
+		uint8_t m0 = E.lane[0].rec[11];
+
+		key(ENG_FN, true);
+		run(20);
+		key(ENG_FN, false);
+		run(20);
+		key(ENG_FN, true);
+		run(10);
+		CHECK(E.draw.on);
+		vr_press(live, 400);
+		CHECK((E.lane[0].rec[11] >= 128) != (m0 >= 128));
+		E.tap_bpm = 0;
+		for (int i = 0; i < 4; i++) { /* 4 taps at 120 bpm: tap tempo takes them */
+			vr_press(live, 60);
+			run(250 - 32);
+		}
+		CHECK(E.lane[0].rec[11] == (m0 >= 128 ? 0 : 255)); /* the taps did not morph */
+		CHECK(E.tap_bpm > 119u << 16 && E.tap_bpm < 121u << 16);
+		key(ENG_FN, false);
+		run(50);
+	}
+	/* stock: the vol keys as they are */
+	setup(1, 65536);
+	play_from_start();
+	run(100);
+	E.mvol = 8;
+	vr_press(ENG_VUP, 60);
+	vr_press(ENG_VDN, 60);
+	vr_press(ENG_VDN, 60);
+	CHECK(E.mvol == 7 && E.cfg.vroute == ENG_VR_STOCK);
+	CHECK(E.underruns == 0 && P.bad == 0);
+	printf("  key routing: vol+ out / vol- out, tap = the live key, hold = the dead key's; draw taps tap tempo\n");
+}
+
 /* Brake / echo out over the budget (the brake's bus cost does not fit): refused with a
  * nack, nothing detaches; the release changes nothing; the voices stay on their timeline.
  */
@@ -6688,6 +6780,7 @@ int main(int argc, char **argv)
 	test_nudge();
 	test_brake();
 	test_echo_nogap();
+	test_vroute();
 	test_brake_refused();
 	test_late_window();
 	test_random_loops();

@@ -10,6 +10,7 @@ export const LANE_BIND = ["none", "vol", "dj", "send", "blend", "macro", "node",
 export const ITEM_KINDS = ["none", "song", "scene", "jam"];
 export const GRIDS = ["1/4", "1/8", "1/16", "1/32", "1/4t", "1/8t", "1/16t", "1/32t"];
 export const SCENE_TRANSITIONS = ["roll", "all on the bar", "cut"]; // a scene's take all (byte 91)
+export const KEY_ROUTINGS = ["stock", "vol+ out", "vol- out"]; // a broken vol key (byte 95)
 const enc = new TextEncoder();
 const dv = (b) => new DataView(b.buffer, b.byteOffset, b.byteLength);
 const tri = (v) => (v === undefined || v === null ? 0 : v ? 1 : 2);
@@ -87,6 +88,7 @@ export function setRecord(j) {
   out[72] = j.threshold ?? 12; out[73] = j.floor || 0;
   out.set(settingsBytes(j.settings), 74);
   d.setUint16(92, items.length, true); out[94] = scenes.length;
+  out[95] = Math.max(0, KEY_ROUTINGS.indexOf(j.settings?.key_routing));
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

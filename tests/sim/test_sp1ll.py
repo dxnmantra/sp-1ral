@@ -378,6 +378,42 @@ class Sp1llTest(unittest.TestCase):
         with open(os.path.join(d, "handoff.bin"), "rb") as f:
             self.assertEqual(f.read()[:64], bytes(64))
 
+    def routed(self, routing, script):
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, self.song)
+        sprl_song.sim_put_set(d, sprl_song.set_record(settings={"key_routing": routing}))
+        s = Sim(SP1LL, d, []).start(script)
+        self.addCleanup(s.stop)
+        return s, d
+
+    def test_restart_routed(self):
+        """Key routing (a dead vol key): Track 2 + Track 3 + the live vol key held 2 s while
+        playing restarts (handoff cleared); the vol pair no longer does (the dead key is
+        ignored), nor the combination under Function, nor one let go before 2 s: those runs
+        end only at the stop and exit after them."""
+        start = [{"at": 0, "fader": 1, "v": 1.0}, key(500, "play", True), key(600, "play", False)]
+        for routing, live, dead in (("vol+ out", "vol_down", "vol_up"), ("vol- out", "vol_up", "vol_down")):
+            with self.subTest(routing=routing):
+                s, d = self.routed(routing, start + [
+                    key(1000, "track_2", True), key(1000, "track_3", True), key(1050, live, True),
+                    key(3300, live, False), key(3300, "track_2", False), key(3300, "track_3", False)])
+                self.assertEqual(s.exit_code(), EXIT_EXIT)
+                self.assertTrue(3300 <= s.now() <= 3500, s.now())
+                with open(os.path.join(d, "handoff.bin"), "rb") as f:
+                    self.assertEqual(f.read()[:64], bytes(64))
+                held = [  # the pair (dead key ignored); under Function; let go at 1.5 s
+                    key(1000, dead, True), key(1020, live, True), key(3200, dead, False),
+                    key(3200, live, False),
+                    key(3500, "fn", True), key(3600, "track_2", True), key(3600, "track_3", True),
+                    key(3650, live, True), key(6000, live, False), key(6000, "track_2", False),
+                    key(6000, "track_3", False), key(6000, "fn", False),
+                    key(6500, "track_2", True), key(6500, "track_3", True), key(6550, live, True),
+                    key(8000, live, False), key(8000, "track_2", False), key(8000, "track_3", False)]
+                s, d = self.routed(routing, start + held + self.stop_and_exit(9000))
+                self.assertEqual(s.exit_code(), EXIT_EXIT)
+                self.assertTrue(s.now() >= 10500, s.now())
+
     def solo(self, n, script, end):
         """Slot n alone at full, playing from 1 s, stopped and exited at end; returns the
         render and the frame of song frame 0."""

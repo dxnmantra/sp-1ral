@@ -568,7 +568,10 @@ function showSet() {
       "a jam records what is heard too: max 6 voices, ~175 MB an hour; default off"),
     field("scene take", sel([["", "device default"], ...SET.SCENE_TRANSITIONS.map((t) => [t, t])], s.settings.scene_transition || "",
       (v) => { s.settings.scene_transition = v || undefined; saveSet(); }),
-      "from the next bar: roll = one slot a bar (default); all on the bar = every slot's 1-beat crossfade; cut = every slot at once, no crossfade"));
+      "from the next bar: roll = one slot a bar (default); all on the bar = every slot's 1-beat crossfade; cut = every slot at once, no crossfade"),
+    field("key routing", sel(SET.KEY_ROUTINGS.map((t) => [t, t]), s.settings.key_routing || "stock",
+      (v) => { s.settings.key_routing = v === "stock" ? undefined : v; saveSet(); }),
+      "a broken vol key: the other one taps its own action and holds the broken one's; restart = track 2 + track 3 + the working vol key, 2 s"));
   $("set-lanes").replaceChildren(...s.lanes.map(laneRow));
   $("set-shapes").replaceChildren(...s.shapes.map(shapeRow));
   $("set-scenes").replaceChildren(...s.scenes.map(sceneRow));

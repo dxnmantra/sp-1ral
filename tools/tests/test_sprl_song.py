@@ -387,6 +387,12 @@ class SetRecord(unittest.TestCase):
             ss.parse_set_record(bytes(bad))
         self.assertEqual(len(ss.set_record()), 512)       # lanes only: one block, as before
 
+    def test_key_routing(self):
+        for v, b in (("stock", 0), ("vol+ out", 1), ("vol- out", 2), (None, 0)):
+            self.assertEqual(ss.set_record(settings={"key_routing": v})[95], b)
+        with self.assertRaises(ValueError):
+            ss.set_record(settings={"key_routing": "rwd out"})
+
     def test_sim_put_set_replaces(self):
         with tempfile.TemporaryDirectory() as d:
             ss.sim_put(d, song(title="one"))

@@ -3672,6 +3672,36 @@ static void test_chord_keys(void)
 	printf("  pairs 5 / 6 / 7, color zones with hysteresis, vol- flip held / latched\n");
 }
 
+/* The CPU guard (or a late I2S block) takes a held chord: the double flash, as a refused strike
+ * (it used to go silent unannounced, the 4 stems playing); a chord already releasing goes
+ * without one.
+ */
+static void test_chord_guard(void)
+{
+	songs_plain();
+	song_chord(0, NULL, 0x87); /* pad, G minor */
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	chord_start();
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run(70);
+	CHECK(E.ch.on && E.ch.gated && !ch_silent(&E.ch.dsp));
+	uint32_t n = E.nacks, f = E.cpu_fades;
+
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(E.cpu_fades == f + 1 && E.nacks == n + 1 && !E.ch.gated);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU}); /* releasing: no second flash */
+	run(2);
+	CHECK(E.nacks == n + 1);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(600);
+	CHECK(!E.ch.on);
+	printf("  guard takes a held chord: nack once\n");
+}
+
 /* Chord source: track select (Track n, then Function) and last touched (home faders and Track
  * taps only) pick slots, Track n flashes twice; song mode = the role's slot; none = nack.
  */
@@ -7231,6 +7261,7 @@ int main(int argc, char **argv)
 	test_chord_arp();
 	test_chord_bend();
 	test_chord_keys();
+	test_chord_guard();
 	test_chord_source();
 	test_chord_notes();
 	test_chord_notes_modes();

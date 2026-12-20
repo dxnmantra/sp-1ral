@@ -431,7 +431,8 @@ time on the arp grid). The arpeggio runs up, down, up-down or random (from a fix
 same session plays the same notes) over 1 .. 4 octaves. The stem source is the song's choice,
 the slot of a held Track (Function pressed while one Track is held), or the last-touched slot;
 its Track flashes when it changes. A chord is admitted like a latch against the CPU cap and
-refused with the double flash when it does not fit. Estimated costs (cycles a frame, a static
+refused with the double flash when it does not fit; a held chord the CPU guard (or a late audio
+block) takes away flashes the same way. Estimated costs (cycles a frame, a static
 model, to be measured on hardware): pad 216, pluck 155, harmonizer 140, stem arpeggio 78; pad
 and pluck are over their planned 150 / 60, so with stems and effects playing they are refused
 more often until tuned. Slice, sample and streamed-sample sounds are not built: a strike with

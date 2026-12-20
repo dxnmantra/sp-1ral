@@ -853,6 +853,8 @@ struct eng {
 	uint8_t fxs;      /* slots rendered into sl[] this block (effects or a send) */
 	int8_t dkey;      /* the duck's key slot this block, -1 = none */
 	uint32_t fx_seq, cpu_fades;
+	uint32_t gdry_at;  /* the CPU guard: its last event with nothing left to fade (block) */
+	uint8_t gdry;      /* such events in a row (each within GDRY_BLOCKS of the last) */
 	uint8_t bus_quiet; /* blocks the send bus has been silent (its spring then idles) */
 	uint8_t tape_k[3]; /* tape stop knobs: stop time, start time, curve */
 	uint32_t rng[ENG_ACTS]; /* chance rolls, one stream per action */

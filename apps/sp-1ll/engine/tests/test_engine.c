@@ -6071,6 +6071,49 @@ static void test_guard_tape_echo(void)
 	tape_normal("after the guard");
 }
 
+/* Sustained overload with nothing left to fade (two guard events with nothing, 250 ms apart
+ * at most): the least-done crossfade's incoming stem fades out (its fader inert), then a slot
+ * is cut; each with the double flash. One such event alone takes nothing.
+ */
+static void test_guard_voices(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	cue_next(1);
+	key(ENG_FWD, true);
+	step();
+	fader(0, 0);
+	run(3);
+	fader(0, 500);
+	run(20);
+	struct eng_slot *s = &E.slot[0];
+	uint32_t n = E.nacks, f = E.cpu_fades;
+
+	CHECK(s->vb >= 0 && !E.voice[s->vb].hold && s->x.v > 0.4f);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(s->vb >= 0 && E.nacks == n && E.cpu_fades == f); /* one: not yet */
+	run(200);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU}); /* 400 ms later: a new count */
+	run(2);
+	CHECK(s->vb >= 0 && E.nacks == n);
+	run(20);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU}); /* sustained: the crossfade goes */
+	run(30);
+	CHECK(s->vb < 0 && s->xdead && E.nacks == n + 1 && E.cpu_fades == f + 1 && voices_used() == 4);
+	fader(0, 1000); /* inert until the next mix-in */
+	run(10);
+	CHECK(s->vb < 0);
+	key(ENG_FWD, false);
+	step();
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(20);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU}); /* no crossfade: slot 4 is cut */
+	run(20);
+	CHECK(E.slot[3].cut && !E.slot[2].cut && E.nacks == n + 2 && E.cpu_fades == f + 2);
+	printf("  guard on the voices: a crossfade's incoming stem, then a cut, only when sustained\n");
+}
+
 /* ---- phase 7: the set record, the set list, scenes ---- */
 
 static struct eng_item sit[24];
@@ -7250,6 +7293,7 @@ int main(int argc, char **argv)
 	test_take_all();
 	test_pickup();
 	test_cue_wrap();
+	test_guard_voices();
 	test_swap();
 	test_roll();
 	test_eight();

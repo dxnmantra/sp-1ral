@@ -5748,9 +5748,65 @@ static int cpu_shed(struct eng *e, bool live)
 	return c > 0 ? c : 1;
 }
 
+/* The guard found nothing to fade twice in a row (GDRY_BLOCKS apart at most): the overload
+ * is the voices themselves. The roll stops (no new switch), the least-done crossfade's
+ * incoming stem fades out (20 ms; its fader is inert until the next mix-in), else the last
+ * uncut slot is cut; the double flash.
+ */
+#define GDRY_BLOCKS ENG_MS(250)
+
+static void shed_voice(struct eng *e)
+{
+	int best = -1;
+
+	if (e->roll != ROLL_OFF) {
+		roll_pause(e);
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+
+		if (s->vb >= 0 && !e->voice[s->vb].hold && (s->x.tgt > 0.0f || s->x.v > 0.0f) &&
+		    (best < 0 || s->x.v < e->slot[best].x.v)) {
+			best = n;
+		}
+	}
+	if (best >= 0) {
+		struct eng_slot *s = &e->slot[best];
+
+		s->xown = X_FADER; /* xdone frees the voice at 0 */
+		s->xroll = false;
+		s->xdead = true;
+		ramp_to(&s->x, 0.0f, (uint32_t)ENG_MS(20) * ENG_BLOCK);
+	} else {
+		for (best = ENG_SLOTS - 1; best >= 0; best--) {
+			struct eng_slot *s = &e->slot[best];
+
+			if (s->va >= 0 && !s->cut && s->mute.tgt > 0.0f) {
+				s->cut = true;
+				update_mutes(e);
+				break;
+			}
+		}
+		if (best < 0) {
+			return; /* everything is cut already */
+		}
+	}
+	e->cpu_fades++;
+	nack(e);
+}
+
 static void cpu_guard(struct eng *e)
 {
-	(void)cpu_shed(e, true);
+	if (cpu_shed(e, true)) {
+		e->gdry = 0;
+		return;
+	}
+	e->gdry = e->gdry && e->blk - e->gdry_at <= GDRY_BLOCKS ? (uint8_t)(e->gdry + 1) : 1;
+	e->gdry_at = e->blk;
+	if (e->gdry >= 2) {
+		shed_voice(e);
+		e->gdry = 0;
+	}
 }
 
 /* A chain load left node v (4: the split) of slot n bypassed: nack + an outcome event. */

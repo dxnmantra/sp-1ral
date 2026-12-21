@@ -138,8 +138,8 @@ def key_name(k: int) -> str:
 def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_conf=0,
                 tflags=0, cue=(0, 0, 0, 0), title="", artist="", roll=ROLL_DEFAULT,
                 chord=None, chain=None, macro=None, orig_bpm=0, notes=(0, 0, 0), lofi=0,
-                pan=None, hot_cues=None) -> bytes:
-    """512-byte header. bpm/orig_bpm in BPM (float, stored Q16.16); stems = up to 4 dicts
+                pan=None, hot_cues=None, bakes=0) -> bytes:
+    """512-byte header. bakes: the baked wash's track count (byte 499; bake_table). bpm/orig_bpm in BPM (float, stored Q16.16); stems = up to 4 dicts
     (start, len, role, trim, name), blocks from the song start; notes = the note track
     (start, len, bits); lofi: a number (every stem) or 4 (per stem): 0-2 = 48 / 24 / 12 kHz.
     Stems at one rate: version 1, rate = theirs; else version 2, rate = the fastest stem's,
@@ -168,6 +168,7 @@ def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_co
     for i, rec in enumerate((macro or [])[:4]):
         h[392 + 25 * i:417 + 25 * i] = bytes(rec).ljust(25, b"\0")[:25]
     struct.pack_into("<IHB", h, 492, *notes)
+    h[499] = bakes
     struct.pack_into("<I", h, 500, round(orig_bpm * 65536))
     h[504] = 1 if any(sh) else 0  # the tape bed: on the master of every lo-fi song
     h[505:508] = pan_bytes(pan)
@@ -822,11 +823,41 @@ def _round_half_up(v):  # JS Math.round
     return math.floor(v + 0.5)
 
 
+BAKES, BAKE_MAGIC = 8, b"SP1LBAK1"
+
+
+def bake_table(group, shift, bakes) -> bytes:
+    """The baked wash's table (CONTRACTS 12.2), the song image's last block."""
+    b = bytearray(BLOCK)
+    b[0:8] = BAKE_MAGIC
+    b[8:11] = bytes([len(bakes), group & 15, shift])
+    for i, x in enumerate(bakes):
+        struct.pack_into("<IIB", b, 16 + 16 * i, x["start"], x["len"], 1 if x.get("mono") else 0)
+    struct.pack_into("<I", b, 508, zlib.crc32(b[:508]))
+    return bytes(b)
+
+
+def parse_bake_table(song: bytes):
+    """A song image's bake table, or None."""
+    n = len(song) // BLOCK
+    b = song[(n - 1) * BLOCK:n * BLOCK]
+    if not song[499] or b[0:8] != BAKE_MAGIC or b[8] != song[499] or b[8] > BAKES or \
+            struct.unpack_from("<I", b, 508)[0] != zlib.crc32(b[:508]):
+        return None
+    bakes = [dict(zip(("start", "len", "mono"), struct.unpack_from("<IIB", b, 16 + 16 * i)))
+             for i in range(b[8])]
+    if not all(x["len"] and x["start"] >= 1 and x["start"] + x["len"] <= n - 1 for x in bakes):
+        return None
+    return dict(group=b[9], shift=b[10], bakes=bakes)
+
+
 def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0, key_hand=False,
          roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None,
          chord=None, notes=None, notes_cents=0, orig_bpm=0.0, lofi=0, pan=None,
-         hot_cues=None) -> bytes:
-    """stems: interleaved stereo int16 arrays (1-4). bpm 0 = no grid. cue: the bar a cue
+         hot_cues=None, bakes=None, bake_group=0, bake_shift=0) -> bytes:
+    """stems: interleaved stereo int16 arrays (1-4). bakes: the baked wash's tracks (interleaved
+    stereo int16 at the song's engine rate, 48 kHz >> bake_shift), bake_group: bit n = stem n is
+    in the wash's group. bpm 0 = no grid. cue: the bar a cue
     starts the song at (0 = bar 1). roll: the roll order byte. chains: per stem a chain dict
     (chain_record), a 48-byte record or None (the default chain). chord: chord_field().
     notes: per stem the note-track bytes (note_entry per segment: 1/16 beat, or 50 ms without
@@ -853,15 +884,29 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
         nt = note_track(notes, notes_cents)
         bits = sum(1 << i for i, t in enumerate(notes[:4]) if t is not None)
         notes_hdr = (at, len(nt) // BLOCK, bits | (0 if bpm else NOTES_SEG50))
+    bk = b""
+    if bakes:
+        if len(bakes) > BAKES:
+            raise SongError(f"{len(bakes)} bakes (max {BAKES})")
+        at += len(nt) // BLOCK
+        bext = []
+        for t in bakes:
+            enc = encode_stem(list(t))
+            bext.append(dict(start=at, len=len(enc) // BLOCK,
+                             mono=all(t[k] == t[k + 1] for k in range(0, len(t), 2))))
+            bk += enc
+            at += len(enc) // BLOCK
+        bk += bake_table(bake_group, bake_shift, bext)
     tflags = (T_GRID if bpm else 0) | (T_KEYHAND if key_hand else 0) | \
         (T_STRETCH if bpm and orig_bpm else 0)
     hdr = song_header(frames, ext, bpm=bpm, downbeat=downbeat, beats_per_bar=beats_per_bar,
                       key=key, key_conf=255 if key_hand else 0, tflags=tflags, title=title,
                       artist=artist, cue=(cue, 0, 0, 0), roll=roll, chord=chord, notes=notes_hdr,
                       orig_bpm=orig_bpm if bpm else 0, lofi=lofi, pan=pan, hot_cues=hot_cues,
+                      bakes=len(bakes or []),
                       chain=[chain_record(c) if isinstance(c, dict) else bytes(c or bytes(48))
                              for c in (chains or [])])
-    return hdr + bytes(data) + nt
+    return hdr + bytes(data) + nt + bk
 
 
 def check(song: bytes) -> dict:
@@ -872,6 +917,15 @@ def check(song: bytes) -> dict:
         for b in range(s["start"], s["start"] + s["len"]):
             if song[b * BLOCK + 2] > 88 or song[b * BLOCK + 6] > 88:
                 raise SongError(f"stem {i + 1} block {b}: bad ADPCM step index")
+    if song[499]:
+        t = parse_bake_table(song)
+        if t is None:
+            raise SongError("the bake table does not check out")
+        for i, s in enumerate(t["bakes"]):
+            for b in range(s["start"], s["start"] + s["len"]):
+                if song[b * BLOCK + 2] > 88 or song[b * BLOCK + 6] > 88:
+                    raise SongError(f"bake {i + 1} block {b}: bad ADPCM step index")
+        h["bakes"] = t
     return h
 
 

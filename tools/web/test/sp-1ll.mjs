@@ -92,6 +92,28 @@ img = s.pack(st, title=o["title"], artist=o["artist"], bpm=o["bpm"], downbeat=o[
              key=o["key"], key_hand=o["key_hand"], roles=o.get("roles"), names=o.get("names"), trims=o.get("trims"), lofi=o.get("lofi", 0), pan=o.get("pan"), hot_cues=o.get("hot_cues"))
 open(sys.argv[2], "wb").write(img)`;
 
+test("w: the baked wash's tracks and table (header byte 499, the image's last block) == sprl_song.pack", () => {
+  const pcm = [stem(1300, 1), stem(1300, 2)], b4 = stem(650, 4), bakes = [stem(650, 3), b4.map((v, i) => b4[i & ~1])];
+  const js = G.packSong(pcm, { title: "bk", bpm: 120, tflags: G.T_GRID, lofi: 1, wash: { group: 3, shift: 1, tracks: bakes } }), out = path.join(TMP, "bk.sp1l");
+  py(`import array, sprl_song as s
+st = []
+for f in sys.argv[2:]:
+    a = array.array("h"); a.frombytes(open(f, "rb").read()); st.append(a)
+img = s.pack(st[:2], title="bk", bpm=120, lofi=1, bakes=st[2:], bake_group=3, bake_shift=1)
+s.check(img)
+open(sys.argv[1], "wb").write(img)`, out, ...pcm.map(raw), ...bakes.map(raw));
+  eqBytes(js, fs.readFileSync(out), "image bytes (bakes)");
+  const t = G.parseBakeTable(js), h = G.parseSongHeader(js, js.length / 512);
+  assert.equal(h.bakes, 2);
+  assert.deepEqual([t.group, t.shift, t.bakes.map((x) => x.mono)], [3, 1, [false, true]]);
+  assert.equal(t.bakes[1].start + t.bakes[1].len, js.length / 512 - 1);
+  eqBytes(new Uint8Array(A.decodeStem(js.subarray(t.bakes[0].start * 512, (t.bakes[0].start + t.bakes[0].len) * 512)).buffer).subarray(0, 4 * 600),
+    new Uint8Array(A.decodeStem(A.encodeStem(bakes[0])).buffer).subarray(0, 4 * 600), "bake 1's blocks");
+  assert.equal(G.parseBakeTable(G.packSong(pcm, {})), null);
+  const bad = js.slice(); bad[bad.length - 500] ^= 1;
+  assert.equal(G.parseBakeTable(bad), null);
+});
+
 test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker settings -> set 164-167", () => {
   const pcm = [stem(600, 1)];
   const o = { title: "hc", artist: "", bpm: 120, downbeat: 0, bpb: 4, key: 0, key_hand: false, hot_cues: [0, null, 16, null, 40, 8190, 3] };
@@ -1410,7 +1432,7 @@ int main(int argc, char **argv) {
 	return 0;
 }
 `);
-  const srcs = ["engine.c", "chord.c", "fx.c", "song.c", "adpcm.c", "tune.c", "live.c"].map((f) => path.join(eng, f));
+  const srcs = ["engine.c", "chord.c", "fx.c", "song.c", "adpcm.c", "tune.c", "live.c", "wash.c"].map((f) => path.join(eng, f));
   execFileSync("cc", ["-std=c11", "-DSP1LL_TAPS", "-D_DEFAULT_SOURCE", "-O1", "-ffp-contract=off", "-include", "string.h", "-I" + eng, "-I" + rd, ...srcs, path.join(rd, "render.c"), src, "-o", exe]);
   fs.writeFileSync(path.join(TMP, "live.img"), img); fs.writeFileSync(path.join(TMP, "live.h0"), hdr);
   const mod = WASM();

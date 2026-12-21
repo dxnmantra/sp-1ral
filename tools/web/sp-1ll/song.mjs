@@ -201,7 +201,7 @@ export function songHeader(h) {
   (h.chains || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 48), 200 + 48 * i));
   (h.macros || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 25), 392 + 25 * i));
   const [ns, nl, nb] = h.notes || [0, 0, 0];
-  d.setUint32(492, ns, true); d.setUint16(496, nl, true); b[498] = nb;
+  d.setUint32(492, ns, true); d.setUint16(496, nl, true); b[498] = nb; b[499] = h.bakes || 0;
   d.setUint32(500, q16(h.orig_bpm || 0), true); b[504] = sh.some(Boolean) ? 1 : 0; /* the tape bed: on the master of every lo-fi song */ b.set(panBytes(h.pan), 505);
   if (h.hot_cues) b.set(hotCueBytes(h.hot_cues), 36);
   d.setUint32(508, crc32(b.subarray(0, 508)), true);
@@ -232,7 +232,7 @@ export function parseSongHeader(b, blocks) {
     title: getText(b, 152, 28), artist: getText(b, 180, 16), roll: b[196], mono: b[197] & 15,
     chains: [0, 1, 2, 3].map((i) => b.slice(200 + 48 * i, 248 + 48 * i)),
     macros: [0, 1, 2, 3].map((i) => b.slice(392 + 25 * i, 417 + 25 * i)),
-    notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
+    bakes: b[499], notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
     lofi, lofis, hiss: b[504], pan: panList(b), hot_cues: hotCueList(b), // pan: per stem -1..1; hot cues: beats or null // lofi: the fastest stem's (version 1: every stem's); lofis: per stem
     uid: d.getUint32(508, true), // the header's crc32: each song its own
   };
@@ -276,6 +276,25 @@ export function isMono(x) {
   return true;
 }
 
+/** The bake table (CONTRACTS 12.2, the baked wash): { group (bit n: stem n is in the wash's group), shift (the
+ *  tracks' rate: 0 = 48 kHz, 1 = 24), bakes: [{ start, len (blocks from the song start), mono }] }. */
+export const BAKES = 8, BAKE_MAGIC = "SP1LBAK1";
+export function bakeTable(t) {
+  const b = new Uint8Array(BLOCK), d = dv(b);
+  b.set(enc.encode(BAKE_MAGIC), 0);
+  b[8] = t.bakes.length; b[9] = (t.group || 0) & 15; b[10] = t.shift || 0;
+  t.bakes.forEach((x, i) => { d.setUint32(16 + 16 * i, x.start, true); d.setUint32(20 + 16 * i, x.len, true); b[24 + 16 * i] = x.mono ? 1 : 0; });
+  d.setUint32(508, crc32(b.subarray(0, 508)), true);
+  return b;
+}
+/** A song image's bake table (its last block), or null: no bakes, or the table does not check out. */
+export function parseBakeTable(song) {
+  const n = song.length / BLOCK, b = song.subarray((n - 1) * BLOCK, n * BLOCK), d = dv(b);
+  if (!song[499] || ascii(b, 0, 8) !== BAKE_MAGIC || b[8] !== song[499] || b[8] > BAKES || d.getUint32(508, true) !== crc32(b.subarray(0, 508))) return null;
+  const bakes = [...Array(b[8]).keys()].map((i) => ({ start: d.getUint32(16 + 16 * i, true), len: d.getUint32(20 + 16 * i, true), mono: !!(b[24 + 16 * i] & 1) }));
+  return bakes.every((x) => x.len && x.start >= 1 && x.start + x.len <= n - 1) ? { group: b[9], shift: b[10], bakes } : null;
+}
+
 export function packSong(pcm, o = {}, progress) {
   if (!(pcm.length >= 1 && pcm.length <= 4)) throw new Error("want 1 to 4 stems");
   const frames = Math.max(...pcm.map((s) => s.length >> 1));
@@ -301,8 +320,18 @@ export function packSong(pcm, o = {}, progress) {
     notes = [at, nt.length / BLOCK, bits | (o.bpm && (o.tflags & T_GRID) ? 0 : NOTES_SEG50)];
     parts.push(nt); at += nt.length / BLOCK;
   }
+  const bakes = o.wash?.tracks || [];
+  if (bakes.length) { // the baked wash: its tracks, then their table in the image's last block
+    if (bakes.length > BAKES) throw new Error(`${bakes.length} bakes (max ${BAKES})`);
+    const ext = bakes.map((t) => {
+      const e = encodeStem(t), x = { start: at, len: e.length / BLOCK, mono: isMono(t) };
+      parts.push(e); at += x.len;
+      return x;
+    });
+    parts.push(bakeTable({ group: o.wash.group, shift: o.wash.shift, bakes: ext })); at += 1;
+  }
   const img = new Uint8Array(at * BLOCK);
-  img.set(songHeader({ ...o, frames, stems, notes, mono }), 0);
+  img.set(songHeader({ ...o, frames, stems, notes, mono, bakes: bakes.length }), 0);
   let off = BLOCK;
   for (const p of parts) { img.set(p, off); off += p.length; }
   return img;

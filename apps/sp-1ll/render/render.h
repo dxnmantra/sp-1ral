@@ -68,4 +68,24 @@ int16_t *sp1ll_bake_buf(void);     /* SP1LL_BAKE_N interleaved stereo frames */
 int sp1ll_bake_begin(int type, int hs); /* -1: not bakeable */
 void sp1ll_bake_run(int n);
 
+/* The studio's wash (render.c; engine/wash.h): a group's stems through the wash levels, as the
+ * bakes and as the player hears them. Par (SP1LL_WASH_PAR bytes): 0 levels (1 .. WASH_LEVELS),
+ * 1 fader 2 (of 255: the bake it picks, wash_xf), 2 the song's key (tonic, 0x80 minor, 0x40
+ * none), 8 + 16 k level k's record (wash.h), then three device records of 8 B: space at 136
+ * (amount, decay, tone, smear, time, wet), color at 144 (amount, drive, wow, crush, tone), ring
+ * at 152 (amount, pitch, decay, tone, wet, waves, noise, rate). A device at amount 0 is not run.
+ * Each run: the group's sum (in) and the other stems' (rest) in, n frames at the engine's rate;
+ * out: the mix the player hears (the dry group or the bakes by fader 2, the ring on them, the
+ * rest, then color and space on all of it); bake k: level k alone, what its track holds.
+ */
+#define SP1LL_WASH_N   960
+#define SP1LL_WASH_PAR 160
+uint8_t *sp1ll_wash_par(void);
+int16_t *sp1ll_wash_in(void);
+int16_t *sp1ll_wash_rest(void);
+int16_t *sp1ll_wash_out(void);
+int16_t *sp1ll_wash_bake(int k);
+void sp1ll_wash_begin(int hs);
+void sp1ll_wash_run(int n);
+
 #endif

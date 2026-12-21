@@ -9,6 +9,7 @@
 #include "engine.h"
 #include "fx.h"
 #include "render.h"
+#include "wash.h"
 #include "tune.h"
 
 /* All of the render's state in one place: a snapshot is a copy of it (the studio's scrub) */
@@ -354,6 +355,154 @@ void sp1ll_bake_run(int n)
 			B.buf[2 * (o + i)] = (int16_t)(a > 32767.0f ? 32767 : a < -32768.0f ? -32768 : (int)a);
 			B.buf[2 * (o + i) + 1] = (int16_t)(b > 32767.0f ? 32767 : b < -32768.0f ? -32768 : (int)b);
 		}
+	}
+	fx_hs = 0;
+}
+
+/* ---- the wash (render.h) ---- */
+static struct {
+	uint8_t par[SP1LL_WASH_PAR], hs, key;
+	struct wash_lv lv[WASH_LEVELS];
+	struct fx_verb s;
+	struct fx_color c;
+	struct fx_bank b;
+	int16_t in[2 * SP1LL_WASH_N], rest[2 * SP1LL_WASH_N], out[2 * SP1LL_WASH_N];
+	int16_t bake[WASH_LEVELS][2 * SP1LL_WASH_N];
+} W;
+
+uint8_t *sp1ll_wash_par(void)
+{
+	return W.par;
+}
+
+int16_t *sp1ll_wash_in(void)
+{
+	return W.in;
+}
+
+int16_t *sp1ll_wash_rest(void)
+{
+	return W.rest;
+}
+
+int16_t *sp1ll_wash_out(void)
+{
+	return W.out;
+}
+
+int16_t *sp1ll_wash_bake(int k)
+{
+	return W.bake[k < 0 || k >= WASH_LEVELS ? 0 : k];
+}
+
+void sp1ll_wash_begin(int hs)
+{
+	W.hs = (uint8_t)(hs ? 1 : 0);
+	W.key = 0xFF;
+	fx_hs = W.hs;
+	for (uint32_t k = 0; k < WASH_LEVELS; k++) {
+		wash_lv_init(&W.lv[k], k);
+	}
+	fx_verb_init(&W.s);
+	fx_color_init(&W.c, 0x9E3779B9u);
+	fx_bank_init(&W.b);
+	fx_hs = 0;
+}
+
+static int16_t wash_i16(float v)
+{
+	float a = v < 0.0f ? v - 0.5f : v + 0.5f;
+
+	return (int16_t)(a > 32767.0f ? 32767 : a < -32768.0f ? -32768 : (int)a);
+}
+
+static void wash_block(int o, int nb)
+{
+	const uint8_t *p = W.par, *sp = p + 136, *co = p + 144, *ri = p + 152;
+	const float u = 1.0f / 255.0f;
+	int n = p[0] < 1 ? 1 : p[0] > WASH_LEVELS ? WASH_LEVELS : p[0];
+	float il[96], ir[96], l[96], r[96], bl[WASH_LEVELS + 1][96], br[WASH_LEVELS + 1][96], ga, gb;
+	int lo = wash_xf((float)p[1] * u, n, &ga, &gb), hi = lo < n ? lo + 1 : lo;
+
+	for (int i = 0; i < nb; i++) { /* [0]: the dry group */
+		il[i] = bl[0][i] = (float)W.in[2 * (o + i)];
+		ir[i] = br[0][i] = (float)W.in[2 * (o + i) + 1];
+	}
+	for (int k = 0; k < n; k++) { /* every level runs: a bake is its track from the song's start */
+		wash_lv_run(&W.lv[k], p + 8 + WASH_REC * k, il, ir, l, r, nb);
+		for (int i = 0; i < nb; i++) { /* as its track holds it */
+			W.bake[k][2 * (o + i)] = wash_i16(l[i]);
+			W.bake[k][2 * (o + i) + 1] = wash_i16(r[i]);
+			bl[k + 1][i] = (float)W.bake[k][2 * (o + i)];
+			br[k + 1][i] = (float)W.bake[k][2 * (o + i) + 1];
+		}
+	}
+	for (int i = 0; i < nb; i++) {
+		l[i] = ga * bl[lo][i] + gb * bl[hi][i];
+		r[i] = ga * br[lo][i] + gb * br[hi][i];
+	}
+	if (ri[0]) { /* the ring: the band bank on the wash (not on the dry group) */
+		float wg = lo ? 1.0f : gb, a = (float)ri[0] * u;
+
+		if (p[2] != W.key) {
+			W.key = p[2];
+			fx_bank_key(&W.b, W.key & 15u, W.key >> 7, W.key >> 6 & 1u);
+		}
+		for (int i = 0; i < nb; i++) {
+			W.b.in[i] = lo ? 0.5f * (l[i] + r[i]) : 0.5f * gb * (bl[1][i] + br[1][i]);
+		}
+		W.b.base = 0.0f;
+		W.b.pitch = (float)ri[1] * u;
+		W.b.decay = (float)ri[2] * u;
+		W.b.tone = (float)ri[3] * u;
+		W.b.wet = a * (float)ri[4] * u * (wg > 0.0f ? 1.0f : 0.0f);
+		W.b.waves = (float)ri[5] * u;
+		W.b.noise = (float)ri[6] * u;
+		W.b.nrate = (float)ri[7] * u;
+		W.b.ph += 0.002f * 0.05f * fx_exp2(7.64f * 0.5f);
+		W.b.ph -= W.b.ph >= 1.0f ? 1.0f : 0.0f;
+		fx_bank_set(&W.b, 1.0f);
+		fx_bank_run(&W.b, l, r, nb);
+	}
+	for (int i = 0; i < nb; i++) {
+		l[i] += (float)W.rest[2 * (o + i)];
+		r[i] += (float)W.rest[2 * (o + i) + 1];
+	}
+	if (co[0]) {
+		float a = (float)co[0] * u;
+
+		W.c.drive = a * (float)co[1] * u;
+		W.c.wow = a * (float)co[2] * u;
+		W.c.crush = a * (float)co[3] * u;
+		W.c.tone = 1.0f + a * ((float)co[4] * u - 1.0f);
+		W.c.mix = 1.0f;
+		fx_color_set(&W.c, 1.0f);
+		fx_color_run(&W.c, l, r, nb);
+	}
+	if (sp[0]) {
+		W.s.decay = (float)sp[1] * u;
+		W.s.tone = (float)sp[2] * u;
+		W.s.smear = (float)sp[3] * u;
+		W.s.time = (float)sp[4] * u;
+		W.s.mix = (float)sp[0] * u * (float)sp[5] * u;
+		W.s.wet_only = false;
+		fx_verb_set(&W.s, 1.0f);
+		fx_verb_run(&W.s, l, r, nb);
+	}
+	for (int i = 0; i < nb; i++) {
+		W.out[2 * (o + i)] = wash_i16(l[i]);
+		W.out[2 * (o + i) + 1] = wash_i16(r[i]);
+	}
+}
+
+/* n frames (<= SP1LL_WASH_N), in engine blocks (96 >> hs frames; the last may be short). */
+void sp1ll_wash_run(int n)
+{
+	int nb = ENG_BLOCK >> W.hs;
+
+	fx_hs = W.hs;
+	for (int o = 0; o < n; o += nb) {
+		wash_block(o, n - o < nb ? n - o : nb);
 	}
 	fx_hs = 0;
 }

@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include <string.h>
+#include "wash.h"
+
+void wash_lv_init(struct wash_lv *w, uint32_t idx)
+{
+	memset(w, 0, sizeof(*w));
+	for (uint32_t j = 0; j < WASH_LAYERS; j++) {
+		fx_grain_init(&w->g[j], 0x9E3779B9u * (idx * WASH_LAYERS + j + 1u));
+	}
+}
+
+void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const float *ir, float *ol,
+		 float *orr, int nb)
+{
+	/* layers' powers add: 1 / sqrt(layers) */
+	static const float norm[WASH_LAYERS + 1] = {1.0f, 1.0f, 0.70710678f, 0.57735027f, 0.5f};
+	const float u = 1.0f / 255.0f;
+	int nl = rec[WASH_NLAYER] < 1 ? 1 : rec[WASH_NLAYER] > WASH_LAYERS ? WASH_LAYERS : rec[WASH_NLAYER];
+	float gain = norm[nl] * (rec[WASH_GAIN] ? (float)rec[WASH_GAIN] * (1.0f / 128.0f) : 1.0f);
+	float max = (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK), base = (1.0f - (float)rec[WASH_HEAD] * u) * max;
+
+	memset(ol, 0, sizeof(float) * (size_t)nb);
+	memset(orr, 0, sizeof(float) * (size_t)nb);
+	/* the drift: a new place to head for every 256 ms, approached over ~200 ms */
+	if (!(w->blk & 127u)) {
+		w->drt = (float)(int32_t)fx_rng(&w->g[0].rng) * (1.0f / 2147483648.0f);
+	}
+	w->dr += 0.01f * (w->drt - w->dr);
+	for (int j = 0; j < nl; j++) {
+		struct fx_grain *g = &w->g[j];
+		float l[96] = {0}, r[96] = {0}, d = (float)(255 - rec[WASH_SCAN]) * (FX_GRAIN_BLK * u);
+
+		g->speed = 0.5f;
+		g->pitch = (float)rec[WASH_PITCH] * u;
+		g->size = (float)rec[WASH_SIZE] * u;
+		g->spread = (float)rec[WASH_SPREAD] * u;
+		g->fb = (float)rec[WASH_FB] * u * 0.96f; /* (never the freeze hold) */
+		g->tone = (float)rec[WASH_TONE] * u;
+		g->mix = 1.0f;
+		g->vs = 1.0f;
+		g->tex = rec[WASH_TEX];
+		g->ov = (uint8_t)(1 + rec[WASH_DENS] * 7 / 255);
+		g->keep = (float)rec[WASH_KEEP] * u;
+		g->prev = (float)rec[WASH_REV] * u;
+		g->poct = (float)rec[WASH_OCT] * u;
+		fx_grain_set(g, 1.0f);
+		/* the scan, as the granular mode's: below the song's speed the read point falls
+		 * behind the playhead, turns at the window's oldest audio and comes back
+		 */
+		w->lag[j] += w->back[j] ? -d : d;
+		if (w->lag[j] >= max - base) {
+			w->lag[j] = max - base;
+			w->back[j] = true;
+		} else if (w->lag[j] <= 0.0f) {
+			w->lag[j] = 0.0f;
+			w->back[j] = false;
+		}
+		float c = (float)g->w - base - w->lag[j] - w->dr * (float)rec[WASH_DRIFT] * (0.25f * u) * max;
+		float top = (float)g->w, low = (float)g->w - max;
+
+		c = c > top ? top : c < low ? low : c;
+		g->rate = 24000.0f / FX_FS;
+		g->c = c < 0.0f ? c + (float)FX_GRAIN_LEN : c;
+		if (!w->on) { /* the layers' grains staggered over one interval */
+			g->next = (uint32_t)j * g->iv / (uint32_t)nl;
+		}
+		fx_grain_write(g, il, ir, nb);
+		fx_grain_run(g, l, r, nb);
+		for (int i = 0; i < nb; i++) {
+			ol[i] += gain * l[i];
+			orr[i] += gain * r[i];
+		}
+	}
+	w->on = true;
+	w->blk++;
+}

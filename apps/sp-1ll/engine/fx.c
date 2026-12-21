@@ -531,10 +531,19 @@ void fx_verb_set(struct fx_verb *s, float engage)
  * would hold the last steps forever (-66 dBFS); with it every loop ends in zeros (the send bus
  * idles on that). The allpasses (gain <= 0.7) need 2, the echo's feedback (<= 0.92) 3.5. The
  * price: a tail fades out below about -60 dBFS instead of ringing on.
+ * In integers, c2 = 2 c: twice the value (exact) cut to an integer, less c2, halved is the value
+ * less c, cut: the code of fx_mu_enc(v - c toward zero), without the float compares.
  */
-static inline uint8_t verb_enc(float v, float c)
+static inline uint8_t verb_enc2(float v, uint32_t c2)
 {
-	return fx_mu_enc(v - (v > c ? c : v < -c ? -c : v));
+	int32_t s = (int32_t)(v + v);
+	uint32_t a = (uint32_t)(s < 0 ? -s : s);
+
+	a = a > c2 ? (a - c2) >> 1 : 0u;
+	a = (a > 32635u ? 32635u : a) + 0x84u;
+	uint32_t e = 24u - (uint32_t)__builtin_clz(a);
+
+	return (uint8_t)((s < 0 && a > 0x84u ? 0x80u : 0u) | e << 4 | (a >> (e + 3u) & 15u));
 }
 
 /* One line sample. The line is one shift register (cell i is line[(w + i) % LEN]; a step moves
@@ -566,11 +575,11 @@ static inline float verb_step(struct fx_verb *s, float in, float *side)
 		z = fx_mu_dec[b[rd]];
 		float v = x - a * z;
 
-		b[at] = verb_enc(v, 2.0f);
+		b[at] = verb_enc2(v, 4u);
 		x = a * v + z;
 		at = rd;
 	}
-	b[at] = verb_enc(x, 3.5f);
+	b[at] = verb_enc2(x, 7u);
 	s->w = (uint16_t)w;
 	if (s->d != s->dt && !(w & 3u)) {
 		s->d = (uint16_t)(s->d < s->dt ? s->d + 1 : s->d - 1);

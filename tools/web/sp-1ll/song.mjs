@@ -123,7 +123,7 @@ export function chainRecord(c) {
   r[0] = 1 | CROSSOVERS.indexOf(c.crossover || "off") << 1 | ((c.split || 0) & 7) << 3;
   r[1] = c.freq || 0;
   nodes.forEach((n, i) => {
-    r[2 + (i >> 1)] |= NODE_TYPES.indexOf(n.type || "empty") << (4 * (i & 1));
+    r[2 + (i >> 1)] |= (n.type === "granular" ? 0 : NODE_TYPES.indexOf(n.type || "empty")) << (4 * (i & 1)); // granular left the chains
     if (n.on) r[4] |= 1 << i;
     r[6 + (i >> 1)] |= ((n.grid ?? 1) & 15) << (4 * (i & 1));
     r.set([...(n.params || []), 0, 0, 0, 0, 0, 0, 0, 0, 0].slice(0, KNOBS), 8 + KNOBS * i);
@@ -138,7 +138,7 @@ export function parseChainRecord(r) {
   if (!(r[0] & 1)) return null;
   const nodes = [0, 1, 2, 3].map((i) => {
     const t = r[2 + (i >> 1)] >> (4 * (i & 1)) & 15, g = r[6 + (i >> 1)] >> (4 * (i & 1)) & 15;
-    return { type: NODE_TYPES[t] || "empty", on: !!(r[4] >> i & 1), params: [...r.subarray(8 + KNOBS * i, 8 + KNOBS * (i + 1))], grid: g <= 5 ? g : 1 };
+    return { type: t === 3 ? "empty" : NODE_TYPES[t] || "empty", on: t !== 3 && !!(r[4] >> i & 1), params: [...r.subarray(8 + KNOBS * i, 8 + KNOBS * (i + 1))], grid: g <= 5 ? g : 1 };
   });
   const xo = r[0] >> 1 & 3;
   return { nodes, split: Math.min(r[0] >> 3 & 7, 4), crossover: CROSSOVERS[xo < 3 ? xo : 0], freq: r[1], blend: r[5], capture: r[44], texture: r[45], tag: dv(r).getUint16(46, true) };

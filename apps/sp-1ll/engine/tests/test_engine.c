@@ -1717,7 +1717,7 @@ static void test_fx_roles(void)
 		macro_to(n, 512);
 		const struct eng_slot *s = &E.slot[n];
 
-		CHECK(s->mac.v == mv && s->nmt == (n == 3 ? 3 : 4));
+		CHECK(s->mac.v == mv && s->nmt == (n >= 2 ? 3 : 4));
 		switch (n) {
 		case 0: /* drums: DJ low-pass, resonance, drive (sq), beat repeat at the top */
 			CHECK(near(s->dj, ((128.0f + (41.0f - 128.0f) * (mv / (179.0f / 255.0f))) - 128.0f) / 128.0f));
@@ -1855,9 +1855,7 @@ static void test_fx_audit(void)
 		 {0x05, 0x00, 0x00, 128, 30, 0x04, 0x00, 0, 120, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
 		{"color", 2, {0, 0, 0, 255, 0, 0, 0, 0, 255},
 		 {0x05, 0x00, 0x00, 0, 255, 0x08, 0x00, 0, 150, 0x04, 0x00, 0, 200, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
-		{"granular", 3, {192, 128, 138, 89, 64, 128, 0, 0, 153},
-		 {0x05, 0x20, 0x03, 0, 255, 0x08, 0x00, 138, 243, 0x10, 0x00, 64, 200, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
-		{"space", 4, {170, 149, 128, 64, 0, 0, 0, 0, 255},
+		{"space", 4, {170, 149, 128, 160, 0, 0, 0, 0, 255},
 		 {0x05, 0x20, 0x03, 0, 255, 0x00, 0x00, 170, 230, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
 		{"auto-wah", 5, {128, 128, 128, 0, 0, 0, 0, 0, 255},
 		 {0x05, 0x00, 0x00, 128, 255, 0x04, 0x00, 128, 255, 0x08, 0x00, 128, 230, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
@@ -1865,18 +1863,18 @@ static void test_fx_audit(void)
 		 {0x05, 0x20, 0x00, 255, 255, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0}},
 	};
 	/* chains.mjs: apply(defaultChain()) and macroPreset(name, defaultChain()) */
-	static const uint8_t defc[48] = {33, 0, 33, 67, 0, 255, 17, 17, 128, 0, 0, 128, 0, 133, 0, 0, 255, 0,
-					 0, 0, 255, 0, 0, 0, 0, 255, 192, 128, 138, 89, 64, 128, 0, 0, 153,
-					 170, 149, 128, 64, 0, 0, 0, 0, 255, 0, 0, 210, 205};
+	static const uint8_t defc[48] = {33, 0, 33, 64, 0, 255, 17, 17, 128, 0, 0, 128, 0, 133, 0, 0, 255, 0,
+					 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+					 170, 149, 128, 160, 0, 0, 0, 0, 255, 0, 0, 210, 205};
 	static const struct {
 		const char *name;
 		uint8_t mac[25];
 	} pre[] = {
-		{"wash", {13, 35, 3, 0, 255, 3, 128, 120, 240, 0, 34, 128, 70, 15, 240, 64, 200, 34, 194, 0, 140, 18, 96, 64, 200}},
+		{"wash", {13, 35, 3, 0, 255, 3, 128, 120, 240, 0, 34, 128, 70, 11, 240, 128, 230, 192, 0, 0, 0, 192, 0, 0, 0}},
 		{"dub", {21, 35, 0, 0, 200, 3, 34, 150, 250, 0, 16, 128, 185, 4, 0, 0, 150, 5, 128, 0, 140, 68, 242, 0, 180}},
 		{"close", {29, 0, 2, 128, 25, 4, 0, 0, 170, 1, 32, 0, 110, 13, 0, 255, 120, 9, 228, 0, 80, 192, 0, 0, 0}},
-		{"lift", {37, 0, 3, 128, 235, 4, 0, 0, 140, 35, 32, 0, 170, 3, 32, 120, 220, 6, 228, 128, 160, 192, 0, 0, 0}},
-		{"full rip", {45, 34, 3, 0, 255, 10, 0, 138, 243, 14, 128, 89, 255, 18, 0, 64, 235, 22, 32, 128, 100, 35, 32, 0, 200}},
+		{"lift", {37, 0, 3, 128, 235, 4, 0, 0, 140, 35, 32, 0, 170, 3, 32, 120, 220, 192, 0, 0, 0, 192, 0, 0, 0}},
+		{"throw", {45, 68, 0, 0, 255, 192, 0, 0, 0, 192, 0, 0, 0, 192, 0, 0, 0, 192, 0, 0, 0, 192, 0, 0, 0}},
 	};
 
 	static const uint8_t none[25] = {0x05, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0, 0xC0, 0, 0, 0,
@@ -1896,7 +1894,8 @@ static void test_fx_audit(void)
 	for (size_t q = 0; q < sizeof(pre) / sizeof(pre[0]); q++) {
 		double db = audit(defc, pre[q].mac);
 
-		CHECK(db > AUDIT_DB);
+		/* (throw is the send alone: the test song's right is -left / 2, a mono sum 12 dB down) */
+		CHECK(db > (q == 4 ? AUDIT_DB - 12.0 : AUDIT_DB));
 		printf("  audit preset %s at the top: %.1f dB from dry\n", pre[q].name, db);
 	}
 }
@@ -2612,7 +2611,7 @@ static void test_determinism_fx(void)
 
 /* ---- chains (phase 4b) ---- */
 
-enum { T_EMPTY, T_FILTER, T_COLOR, T_GRAIN, T_SPACE, T_WAH, T_WHAMMY };
+enum { T_EMPTY, T_FILTER, T_COLOR, T_SPACE = 4, T_WAH, T_WHAMMY }; /* (3 was granular: reads empty) */
 
 static int nref, ref_ev[32][2];
 
@@ -2962,15 +2961,15 @@ static void test_chain_table(void)
 	uint8_t heavy[48], heavy_lr4[48], filt[48], filt_col[48], fsplit[48], flr4[48], flr2[48],
 		fcs_lr2[48], g_lr4[48];
 
-	rec_make(heavy, T_FILTER, T_COLOR, T_GRAIN, T_SPACE, 0xF, 0, 0, 255);
-	rec_make(heavy_lr4, T_FILTER, T_COLOR, T_GRAIN, T_SPACE, 0xF, 1, 2, 255);
+	rec_make(heavy, T_FILTER, T_COLOR, T_WAH, T_SPACE, 0xF, 0, 0, 255);
+	rec_make(heavy_lr4, T_FILTER, T_COLOR, T_WAH, T_SPACE, 0xF, 1, 2, 255);
 	rec_make(filt, T_FILTER, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 0, 0, 255);
 	rec_make(filt_col, T_FILTER, T_COLOR, T_EMPTY, T_EMPTY, 0x3, 0, 0, 255);
 	rec_make(fsplit, T_FILTER, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 1, 0, 128);
 	rec_make(flr4, T_FILTER, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 1, 2, 255);
 	rec_make(flr2, T_FILTER, T_COLOR, T_EMPTY, T_SPACE, 0x1, 1, 1, 255);
 	rec_make(fcs_lr2, T_FILTER, T_COLOR, T_SPACE, T_EMPTY, 0x7, 1, 1, 255);
-	rec_make(g_lr4, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 0, 2, 255);
+	rec_make(g_lr4, T_WAH, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 0, 2, 255);
 	chain_row("4v: 4 x full heavy chain", false,
 		  (const uint8_t *[]){heavy, heavy, heavy, heavy});
 	chain_row("4v: heavy + lr4 on 1, filters on 2-4, color", false,
@@ -2979,9 +2978,9 @@ static void test_chain_table(void)
 		  (const uint8_t *[]){fsplit, fsplit, fsplit, fsplit});
 	chain_row("4v: filter + lr4 split on all 4", false,
 		  (const uint8_t *[]){flr4, flr4, flr4, flr4});
-	chain_row("8v: filter > color > spring + lr2, + a filter", true,
+	chain_row("8v: filter > color > echo-verb + lr2, + a filter", true,
 		  (const uint8_t *[]){fcs_lr2, filt, NULL, NULL});
-	chain_row("8v: granular + lr4, + a filter", true,
+	chain_row("8v: auto-wah + lr4, + a filter", true,
 		  (const uint8_t *[]){g_lr4, filt, NULL, NULL});
 	chain_row("8v: filter + blend split on all 4 + lr4", true,
 		  (const uint8_t *[]){fsplit, fsplit, flr2, flr4});
@@ -3040,17 +3039,6 @@ static void test_chance(void)
 
 #define WIN_BLOCKS (FX_GRAIN_LEN / FX_GRAIN_BLK) /* the window: 24,576 samples, 512 blocks */
 
-static void setup_snap(bool snap)
-{
-	struct eng_cfg c;
-
-	eng_cfg_default(&c);
-	c.cost[ENG_CY_OVERHEAD] = ENG_CPU_FRAME * c.budget_pct / 100 - 1060; /* setup()'s model */
-	c.cost[ENG_CY_VOICE] = c.cost[ENG_CY_RESAMPLE] = c.cost[ENG_CY_XFADE] = c.cost[ENG_CY_CUT] = 90;
-	c.snap_on = snap;
-	setup_cfg(0, &c);
-}
-
 /* With Track n held: a rocker tap (rwd / fwd). */
 static void setup_tap(int k)
 {
@@ -3060,198 +3048,60 @@ static void setup_tap(int k)
 	step();
 }
 
-/* Freeze keeps the window that ended at the Track press (no write from the press on), the
- * grains sound through the cut, Play 3 shows it; fwd releases at the drop (latched from
- * outside: back to live). Then from bypassed: the gesture latches it (frozen, empty), the drop
- * recaptures from the first 1/16 point after it, the fill lands a window length later; fwd
- * releases at the drop and, engaged only by the freeze, it bypasses.
+/* Granular left the chains and the freeze gesture is gone (the granular mode has both): a chain
+ * record's type 3 reads as an empty node and latches nothing, the default chain has no granular
+ * node, Track held + rwd / fwd is a nack that latches and cuts nothing, and the wash macro
+ * (role other) is the send to the echo-verb with no grains under it.
  */
-static void test_freeze(void)
+static void test_grain_gone(void)
 {
-	static int16_t win[FX_GRAIN_WIN + 2];
-
-	songs_plain();
-	setup(0, 65536);
-	play_from_start();
-	run(100);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.slot[0].ninst[2] == ENG_FX_GRAIN);
-	run(200);
-	uint32_t w0 = E.grain.w;
-
-	step();
-	CHECK(E.grain.w == (w0 + FX_GRAIN_BLK) % FX_GRAIN_LEN); /* live up to the press */
-	memcpy(win, E.grain.buf, sizeof(win));
-	w0 = E.grain.w;
-	key(ENG_T1, true);
-	step();
-	CHECK(E.grain.w == w0 && !E.grain.frozen); /* the cut: the writer paused at the press */
-	setup_tap(ENG_RWD);
-	CHECK(E.grain.frozen && E.led[6] == 1023 && E.led[0] == 0);
-	double cloud = 0.0;
-
-	for (int b = 0; b < 200; b++) {
-		step();
-		for (int i = 0; i < ENG_BLOCK; i++) {
-			cloud += fabsf(E.sl[0][0][i]);
-		}
-	}
-	CHECK(cloud > 1000.0 * 200 && E.slot[0].mute.v == 0.0f); /* the cloud through the cut */
-	key(ENG_T1, false);
-	run(50);
-	CHECK(E.grain.frozen && E.grain.w == w0 && memcmp(win, E.grain.buf, sizeof(win)) == 0);
-	uint16_t lo = 1023, hi = 0;
-
-	for (int b = 0; b < 500; b++) { /* home: Track 1 breathes */
-		step();
-		lo = E.led[0] < lo ? E.led[0] : lo;
-		hi = E.led[0] > hi ? E.led[0] : hi;
-	}
-	CHECK(lo < hi / 4);
-	key(ENG_T1, true);
-	step();
-	setup_tap(ENG_FWD);
-	CHECK(E.grain.frozen); /* applied at the drop */
-	key(ENG_T1, false);
-	step();
-	CHECK(!E.grain.frozen && E.fx[ENG_FX_GRAIN].tgt == 0);
-	run(2);
-	CHECK(E.grain.w != w0);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
-	run(12);
-	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0);
-	printf("  freeze: the window of the Track press kept through a 1 s cut, cloud sounding, "
-	       "release at the drop\n");
-
-	/* from bypassed */
-	key(ENG_T1, true);
-	step();
-	setup_tap(ENG_RWD);
-	CHECK(E.fx[ENG_FX_GRAIN].tgt == 0 && E.fx[ENG_FX_GRAIN].by == -3 && E.grain.frozen);
-	run(20);
-	key(ENG_T1, false);
-	step();
-	int64_t drop = E.M - ENG_BLOCK, org = E.g0_q >> 32;
-	int start = -1, land = -1; /* blocks after the drop's (0) */
-	/* the snap grid: 1/16 note, 6,000 frames at 120 BPM; the late window min(30 ms, half) */
-	int64_t gp = drop - ((drop - org) % 6000 + 6000) % 6000;
-	bool late = drop - gp <= 30 * 48;
-	int64_t point = late ? drop : gp + 6000;
-
-	CHECK(late == (E.grain.fill && E.grain.fill < FX_GRAIN_LEN)); /* late: fires at once */
-	start = late ? 0 : -1;
-	for (int b = 1; b < WIN_BLOCKS + 100 && land < 0; b++) {
-		int64_t m = E.M;
-
-		step();
-		if (start < 0 && E.grain.fill && E.grain.fill < FX_GRAIN_LEN) {
-			start = b;
-			CHECK(m <= point && point < m + ENG_BLOCK); /* the block of the grid point */
-		}
-		if (start >= 0 && !E.grain.fill) {
-			land = b;
-		}
-	}
-	CHECK(start >= 0 && land - start == WIN_BLOCKS - 1 && E.grain.frozen);
-	key(ENG_T1, true);
-	step();
-	setup_tap(ENG_FWD);
-	key(ENG_T1, false);
-	run(12);
-	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && E.underruns == 0);
-	printf("  freeze from bypassed: latched, recaptured from the grid point after the drop, "
-	       "lands 512 blocks on, released = bypassed\n");
-}
-
-/* A master capture (chain byte 44 = 5), snap off: the recapture of the mix lands one window
- * length after the press (+-1 block), the new cloud fades in over 5 ms: no step beyond the
- * held states' own (sines).
- */
-static void test_recapture_master(void)
-{
-	uint8_t r[48];
+	uint8_t a[48];
 	struct eng_chain ch;
-	int prev, held, move, after, land = -1;
 
-	sine_mode = true;
-	make_songs();
 	songs_plain();
-	rec_make(r, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x0, 4, 0, 255);
-	eng_chain_parse(r, &ch);
-	ch.capture = 5;
-	eng_chain_pack(&ch, r);
-	song_chain(0, 0, r);
-	setup_snap(false);
-	faders(1023, 0, 700, 0);
-	run(300);
-	key(ENG_PLAY, true);
-	step();
-	key(ENG_PLAY, false);
-	run(200);
-	key(ENG_T1, true);
-	step();
-	prev = out[2 * (ENG_BLOCK - 1)];
-	held = dmax_run(20, &prev); /* the cut slot, the rest of the mix */
-	key(ENG_RWD, true);
-	step(); /* the press: the fill starts with this block's master */
-	prev = out[2 * (ENG_BLOCK - 1)];
-	key(ENG_RWD, false);
-	move = 0;
-	for (int b = 1; b < WIN_BLOCKS + 16; b++) {
-		int d = dmax_run(1, &prev);
-
-		move = d > move ? d : move;
-		if (land < 0 && !E.grain.fill) {
-			land = b;
-		}
-		CHECK(b < WIN_BLOCKS - 1 || E.led[7] == 0);
-	}
-	after = dmax_run(100, &prev);
-	int lim = held > after ? held : after;
-
-	CHECK(land + 1 >= WIN_BLOCKS - 1 && land + 1 <= WIN_BLOCKS + 1 && E.grain.frozen);
-	CHECK(move <= lim + lim / 4 + 20);
-	key(ENG_T1, false);
-	run(20);
-	CHECK(E.grain.frozen && E.underruns == 0);
-	printf("  recapture of the mix: lands %d frames after the press (a 1.02 s window), step %d moving "
-	       "/ %d held\n", (land + 1) * ENG_BLOCK, move, lim);
-	sine_mode = false;
-	make_songs();
-	songs_plain();
-}
-
-/* The gesture moves granular from another slot (20 ms out / in), and refuses over the budget
- * (nack, nothing moved). Whammy: the pool of 2 (a chain node takes a free one), a 2nd interval
- * admitted like a latch. The other role's wash macro engages granular on its slot.
- */
-static void test_grain_admission(void)
-{
-	setup(0, 65536);
+	rec_make(a, T_FILTER, 3, T_EMPTY, T_SPACE, 0x2, 4, 0, 255);
+	CHECK(eng_chain_parse(a, &ch) && ch.type[1] == T_EMPTY && ch.type[0] == T_FILTER && ch.type[3] == T_SPACE);
+	memset(a, 0, sizeof(a));
+	CHECK(!eng_chain_parse(a, &ch) && ch.type[2] == T_EMPTY && ch.type[3] == T_SPACE);
+	rec_make(a, T_FILTER, 3, T_EMPTY, T_SPACE, 0x2, 4, 0, 255);
+	song_chain(0, 0, a);
+	setup(1, 65536);
 	play_from_start();
-	run(50);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 1));
 	run(20);
-	key(ENG_T1, true);
-	step();
-	setup_tap(ENG_RWD);
-	CHECK(E.gmove == 0 && !E.fx[ENG_FX_GRAIN].on);
-	run(12);
-	CHECK(E.fx[ENG_FX_GRAIN].tgt == 0 && E.fx[ENG_FX_GRAIN].by == -3 && E.gmove < 0);
-	key(ENG_T1, false);
-	run(2 * WIN_BLOCKS);
-	CHECK(E.grain.frozen && !E.grain.fill);
-	/* over the budget: 8 voices (340), the send spring (213) leaves too little */
-	eight_voices();
-	CHECK(eng_fx_latch(&E, ENG_FX_VERB, ENG_TGT_SEND));
+	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && E.slot[0].ninst[1] < 0);
 	uint32_t nk = E.nacks;
 
-	CHECK(eng_fx_cycles(&E) + eng_cycles[ENG_CY_GRAIN] > eng_fx_budget(&E));
-	key(ENG_T2, true);
+	key(ENG_T1, true);
 	step();
 	setup_tap(ENG_RWD);
-	key(ENG_T2, false);
+	setup_tap(ENG_FWD);
+	key(ENG_T1, false);
 	run(20);
-	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && E.nacks == nk + 1);
+	CHECK(E.nacks == nk + 2 && E.fx[ENG_FX_GRAIN].tgt < 0 && !E.grain.frozen);
+	songs_plain();
+	setup(0, 65536);
+	play_from_start();
+	run(20);
+	key(ENG_FN, true);
+	step();
+	fader(2, 900);
+	step();
+	macro_to(2, 1023);
+	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && E.fx[ENG_FX_VERB].tgt == ENG_TGT_SEND && E.slot[2].send > 0.0f);
+	macro_to(2, 0);
+	key(ENG_FN, false);
+	run(20);
+	int c0 = eng_fx_cycles(&E);
+
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.grain.tex == 0);
+	CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN] - ENG_HIST_CY); /* the history stops */
+	printf("  granular out of the chains: type 3 reads empty, no freeze gesture, the wash is the echo send\n");
+}
+
+/* Whammy: the pool of 2 (a chain node takes a free one), a 2nd interval admitted like a latch. */
+static void test_grain_admission(void)
+{
+	uint32_t nk;
 	/* whammy */
 	uint8_t r[48];
 
@@ -3273,22 +3123,7 @@ static void test_grain_admission(void)
 	CHECK(E.fx[ENG_FX_SHIFT2].k[2] == 0.0f);
 	run(50);
 	CHECK(E.underruns == 0);
-	/* the wash macro (role other, slot 3) engages granular there */
-	setup(0, 65536);
-	play_from_start();
-	run(20);
-	key(ENG_FN, true);
-	step();
-	fader(2, 900);
-	step();
-	macro_to(2, 1023);
-	CHECK(E.fx[ENG_FX_GRAIN].tgt == 2 && E.fx[ENG_FX_GRAIN].by == 2);
-	macro_to(2, 0);
-	key(ENG_FN, false);
-	run(20);
-	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0);
-	printf("  granular / whammy admission: the gesture moves it, refused over the budget; the "
-	       "shifter pool, a 2nd interval admitted; the wash macro engages granular\n");
+	printf("  whammy admission: the shifter pool, a 2nd interval admitted\n");
 }
 
 /* Granular chances: freeze at 100 % toggles on every 1/16 step, recapture at 100 % starts a
@@ -3296,18 +3131,12 @@ static void test_grain_admission(void)
  */
 static void test_grain_chance(void)
 {
-	uint8_t r[48];
-	struct eng_chain ch;
 	uint32_t f0;
 
 	songs_plain();
 	setup(0, 65536);
 	play_from_start();
-	rec_make(r, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
-	eng_chain_parse(r, &ch);
-	ch.param[0][7] = 255; /* freeze chance */
-	eng_chain_pack(&ch, r);
-	eng_chain_set(&E, 0, r);
+	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && eng_fx_knob(&E, ENG_FX_GRAIN, 7, 255)); /* freeze chance */
 	run(2);
 	CHECK(E.fx[ENG_FX_GRAIN].tgt == 0);
 	f0 = E.fires;
@@ -3330,51 +3159,36 @@ static void test_grain_chance(void)
 /* Freeze, recapture (master), whammy with a 2nd interval and a bend glide, granular feedback,
  * under a scripted session: the same samples every run and at -O3; pinned like CHAIN_HASH.
  */
-#define GRAIN_HASH 0xe0efacb4u
+#define GRAIN_HASH 0xed55cc7cu
 /* The same session with every texture field at its top on both granular chains. */
-#define GTEX_HASH 0x256ab3f5u
+#define GTEX_HASH 0xa4a481d7u
 
 static uint32_t script_grain(uint8_t tex)
 {
-	uint8_t a[48], b[48];
+	uint8_t a[48];
 	struct eng_chain ch;
 	uint32_t h = 2166136261u;
 
 	songs_plain();
-	rec_make(a, T_FILTER, T_GRAIN, T_EMPTY, T_WHAMMY, 0x0, 4, 0, 255);
+	rec_make(a, T_FILTER, T_EMPTY, T_EMPTY, T_WHAMMY, 0x0, 4, 0, 255);
 	eng_chain_parse(a, &ch);
-	ch.param[1][4] = 60; /* feedback 0.24 */
 	ch.param[3][2] = 200; /* whammy 2nd interval +12 */
 	ch.param[3][3] = 128; /* harmonizer mix */
-	ch.gtex = tex;
 	eng_chain_pack(&ch, a);
-	rec_make(b, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x0, 4, 0, 255);
-	eng_chain_parse(b, &ch);
-	ch.capture = 5;
-	ch.gtex = tex;
-	eng_chain_pack(&ch, b);
 	song_chain(0, 0, a);
-	song_chain(0, 2, b);
 	setup(1, 65536);
 	play_from_start();
 	for (int i = 0; i < 3000; i++) {
-		if (i == 200) {
-			key(ENG_T1, true);
+		if (i == 100) { /* granular on drums (latched from outside: it left the chains) */
+			eng_fx_latch(&E, ENG_FX_GRAIN, 0);
+			eng_fx_knob(&E, ENG_FX_GRAIN, 4, 60); /* feedback 0.24 */
+			E.grain.tex = tex;
 		}
-		if (i == 210 || i == 900 || i == 1700) {
-			key(ENG_RWD, true);
+		if (i == 210 || i == 260 || i == 1700) {
+			eng_fx_fire(&E, ENG_ACT_FREEZE, 0);
 		}
-		if (i == 211 || i == 901 || i == 1701) {
-			key(ENG_RWD, false);
-		}
-		if (i == 260 || i == 950 || i == 1750) {
-			key(i == 1750 ? ENG_T3 : ENG_T1, false);
-		}
-		if (i == 880) {
-			key(ENG_T1, true);
-		}
-		if (i == 1690) {
-			key(ENG_T3, true);
+		if (i == 900 || i == 1750) {
+			eng_fx_fire(&E, ENG_ACT_RECAP, 0);
 		}
 		if (i == 1200) {
 			eng_fx_latch(&E, ENG_FX_SHIFT, 0);
@@ -3400,41 +3214,6 @@ static void test_determinism_grain(void)
 	printf("  determinism (granular texture): %08x\n", c);
 }
 
-/* Texture: chain byte 45 reaches granular at its latch (0 when the freeze gesture brings it to a
- * slot without a granular node); it costs nothing extra (the window is always mono).
- */
-static void test_grain_texture(void)
-{
-	uint8_t a[48];
-	struct eng_chain ch;
-	struct eng_cfg c;
-
-	for (int mono = 0; mono < 2; mono++) {
-		songs_plain();
-		rec_make(a, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x0, 4, 0, 255);
-		eng_chain_parse(a, &ch);
-		ch.gtex = 0x0D; /* timing 1, spread 3 */
-		eng_chain_pack(&ch, a);
-		CHECK(a[45] == 0x0D && eng_chain_parse(a, &ch) && ch.gtex == 0x0D);
-		song_chain(0, 0, a);
-		eng_cfg_default(&c);
-		c.grain_mono = mono;
-		setup_cfg(1, &c);
-		play_from_start();
-		run(2);
-		int c0 = eng_fx_cycles(&E);
-
-		CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.grain.tex == 0x0D);
-		CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN] - ENG_HIST_CY); /* the history stops */
-	}
-	setup(1, 65536); /* slot 1 keeps the texture chain, slot 2 the default chain: texture 0 */
-	play_from_start();
-	run(2);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 1) && E.grain.tex == 0);
-	songs_plain();
-	printf("  granular texture: chain byte 45 at the latch, no extra cost\n");
-}
-
 /* A cut slot gives up its chain's (or macro's) single-instance effects to another slot that
  * asks (it is silent: at once); at the un-cut it asks again: refused while the other holds it,
  * taken back once that one has let go. Not cut: a busy instance never moves.
@@ -3442,48 +3221,48 @@ static void test_grain_texture(void)
 static void test_cut_release(void)
 {
 	uint8_t a[48];
-	struct eng_inst *x = &E.fx[ENG_FX_GRAIN];
+	struct eng_inst *x = &E.fx[ENG_FX_WAH];
 
 	songs_plain();
-	rec_make(a, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
-	song_chain(0, 0, a); /* drums: granular on at start */
+	rec_make(a, T_WAH, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
+	song_chain(0, 0, a); /* drums: auto-wah on at start */
 	setup(1, 65536);
 	play_from_start();
 	run(20);
 	CHECK(x->tgt == 0 && x->on && x->by == -2);
 	uint32_t nk = E.nacks, rf = E.refusals;
 
-	CHECK(!eng_fx_latch(&E, ENG_FX_GRAIN, 3) && x->tgt == 0 && E.nacks == nk + 1);
+	CHECK(!eng_fx_latch(&E, ENG_FX_WAH, 3) && x->tgt == 0 && E.nacks == nk + 1);
 	tap(ENG_T1); /* drums cut */
 	run(5);
 	CHECK(E.slot[0].cut && x->tgt == 0); /* nobody asks: it keeps it */
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 3) && x->tgt == 3 && E.slot[0].stolen &&
+	CHECK(eng_fx_latch(&E, ENG_FX_WAH, 3) && x->tgt == 3 && E.slot[0].stolen &&
 	      E.slot[0].ninst[0] == -1);
 	tap(ENG_T1); /* un-cut: asks again, refused */
 	run(5);
 	CHECK(!E.slot[0].cut && !E.slot[0].stolen && x->tgt == 3 && E.refusals == rf + 1);
 	tap(ENG_T1);
 	run(5);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
+	CHECK(eng_fx_latch(&E, ENG_FX_WAH, -1));
 	run(20); /* faded out on slot 3: free */
 	CHECK(x->tgt < 0);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 3) && x->tgt == 3 && !E.slot[0].stolen); /* free: no steal */
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
+	CHECK(eng_fx_latch(&E, ENG_FX_WAH, 3) && x->tgt == 3 && !E.slot[0].stolen); /* free: no steal */
+	CHECK(eng_fx_latch(&E, ENG_FX_WAH, -1));
 	run(20);
 	tap(ENG_T1); /* un-cut, nothing was given away: nothing asked */
 	run(5);
 	CHECK(!E.slot[0].cut && x->tgt < 0);
 	tap(ENG_T1);
 	run(5);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 2) && x->tgt == 2); /* a free instance, slot 0 cut */
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
+	CHECK(eng_fx_latch(&E, ENG_FX_WAH, 2) && x->tgt == 2); /* a free instance, slot 0 cut */
+	CHECK(eng_fx_latch(&E, ENG_FX_WAH, -1));
 	run(20);
 	E.slot[0].stolen = true; /* as if given away: the un-cut takes it back, on its node */
 	tap(ENG_T1);
 	run(5);
-	CHECK(x->tgt == 0 && x->by == -2 && E.slot[0].ninst[0] == ENG_FX_GRAIN && E.underruns == 0);
+	CHECK(x->tgt == 0 && x->by == -2 && E.slot[0].ninst[0] == ENG_FX_WAH && E.underruns == 0);
 	songs_plain();
-	printf("  cut release: a cut slot's granular to another slot at once; the un-cut asks again\n");
+	printf("  cut release: a cut slot's auto-wah to another slot at once; the un-cut asks again\n");
 }
 
 /* A song with custom chains (split + LR4, color pool of 2, a spring with chance) under a
@@ -4923,7 +4702,7 @@ static void test_chord_notes_modes(void)
  */
 static void test_studio_song(const char *dir)
 {
-	static const uint8_t c0[] = {T_FILTER, T_COLOR, T_GRAIN, T_SPACE};
+	static const uint8_t c0[] = {T_FILTER, T_COLOR, T_WAH, T_SPACE};
 	char path[512];
 	struct eng_song s;
 	struct eng_chain c;
@@ -5327,10 +5106,10 @@ static void test_lane_sources(void)
 		est = E.lane[0].est;
 	}
 	CHECK(attacks == 10);
-	/* bindings: macro, granular size (node 3 of the default chain), DJ, send, blend */
+	/* bindings: macro, color wow (node 2 of the default chain), DJ, send, blend */
 	memset(setrec, 0, sizeof(setrec));
 	set_lane(0, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_MACRO, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0));
-	set_lane(1, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_NODE, 1, 2, 2, 255, 255, 255, 255, 0, 0, 0, 0));
+	set_lane(1, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_NODE, 1, 1, 1, 255, 255, 255, 255, 0, 0, 0, 0));
 	set_lane(2, LANE(ENG_LS_SHAPE, 2, -8, ENG_LB_DJ, 2, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0));
 	set_lane(3, LANE(ENG_LS_SHAPE, 2, 8, ENG_LB_SEND, 3, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0));
 	setup(0, 65536);
@@ -5341,10 +5120,10 @@ static void test_lane_sources(void)
 	eng_lanes_set(&E, set_seal());
 	CHECK(E.lane[0].on && E.lane[1].on && E.lane[2].on && E.lane[3].on);
 	CHECK(E.fx[ENG_FX_F3].tgt == 2 && E.fx[ENG_FX_VERB].tgt == ENG_TGT_SEND);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 1));
+	CHECK(eng_fx_latch(&E, ENG_FX_COLOR, 1));
 	run(20);
-	CHECK(E.slot[0].mout && E.nlk == 1 && E.lk[0].id == ENG_FX_GRAIN && E.lk[0].p == 2);
-	CHECK(E.grain.size == (E.fx[ENG_FX_GRAIN].k[2] + 0.5f > 1.0f ? 1.0f : E.fx[ENG_FX_GRAIN].k[2] + 0.5f));
+	CHECK(E.slot[0].mout && E.nlk == 1 && E.lk[0].id == ENG_FX_COLOR && E.lk[0].p == 1);
+	CHECK(E.color[0].wow == (E.fx[ENG_FX_COLOR].k[1] + 0.5f > 1.0f ? 1.0f : E.fx[ENG_FX_COLOR].k[1] + 0.5f));
 	CHECK(E.slot[2].dj == -1.0f && E.slot[3].send == 0.5f);
 	CHECK(eng_fx_cycles(&E) > c0);
 	/* blend on a slot without a split: the lane charges the split */
@@ -6599,28 +6378,23 @@ static void test_triple_taps(void)
  * 1.0x is the held stored frames, sample for sample; the reads and the decode drop by 2^sh;
  * the tape bed sounds under the "other" stem (and only there) at its gain.
  */
-/* The end of the songs: at 48, 24 and 12 kHz, a lo-fi mix at 24 kHz, and granular on drums and
- * vocals: the output follows the songs to their last frame, then silence (granular: its tail,
+/* The end of the songs: at 48, 24 and 12 kHz, a lo-fi mix at 24 kHz, and granular on drums: the output follows the songs to their last frame, then silence (granular: its tail,
  * gone in 4 s); the transport stops, the songs rewind to frame 0 (not a block on: the stop's fade
  * block no longer plays their first frames), and play again from there, frame exact.
  */
 static void test_song_end(void)
 {
-	uint8_t gr[48];
-
-	rec_make(gr, T_GRAIN, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
 	for (int k = 0; k < 5; k++) {
 		int sh = k >= 3 ? 1 : k, stop = -1, after = 0, tail = 0, rbad = 0;
 
 		lofi_sh = sh;
 		lofi_half = k >= 3;
 		make_songs();
-		if (k == 4) {
-			song_chain(0, 0, gr);
-			song_chain(0, 3, gr);
-		}
 		setup(0, 65536);
 		play_from_start();
+		if (k == 4) {
+			CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0)); /* (from outside: it left the chains) */
+		}
 		for (int b = 1; b < FRAMES / ENG_BLOCK + 2500; b++) {
 			step();
 			stop = stop < 0 && !E.playing ? b : stop;
@@ -6658,8 +6432,6 @@ static void test_song_end(void)
 	}
 	lofi_sh = 0;
 	lofi_half = false;
-	song_chain(0, 0, NULL);
-	song_chain(0, 3, NULL);
 	make_songs();
 }
 
@@ -9847,12 +9619,10 @@ int main(int argc, char **argv)
 	test_chain_table();
 	test_chance();
 	test_determinism_chain();
-	test_freeze();
-	test_recapture_master();
+	test_grain_gone();
 	test_grain_admission();
 	test_grain_chance();
 	test_determinism_grain();
-	test_grain_texture();
 	test_cut_release();
 	test_chord_strum();
 	test_chord_walk();

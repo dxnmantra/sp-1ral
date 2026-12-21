@@ -453,7 +453,6 @@ struct eng_slot {
 	uint16_t ftouch;      /* last position that counted as a touch */
 	bool cut, pre, setup;
 	bool rev, half, prev, phalf; /* state, and toggles pending for the drop */
-	uint8_t pgr;          /* granular at the drop: 1 recapture, 2 release */
 	bool stolen;          /* cut, it gave up a chain or macro instance: asked again at the un-cut */
 	uint32_t tdown;
 
@@ -912,8 +911,6 @@ struct eng {
 	struct fx_shift shift[2];
 	struct fx_grain grain;
 	uint8_t gcap;      /* granular capture source: 0 its input, 1-4 slot, 5 master */
-	int8_t gmove;      /* the freeze gesture moving granular: the slot it goes to, -1 none */
-	bool grecap;       /* ... and its recapture, due once it is there */
 	bool gwr;          /* the granular window is written this block */
 	struct {
 		int8_t slot, v;  /* the repeating slot and voice, -1 = none */

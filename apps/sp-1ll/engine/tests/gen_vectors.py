@@ -60,7 +60,7 @@ def song_vector():
         stems.append([v if c == 0 else -v // 2 for v in x for c in (0, 1)])
     node = lambda t, on, g, k: dict(type=t, on=on, grid=g, params=[k + j for j in range(9)])
     chains = [dict(nodes=[node("filter", True, 1, 10), node("color", False, 2, 30),
-                          node("granular", False, 3, 50), node("space", False, 4, 70)],
+                          node("auto-wah", False, 3, 50), node("space", False, 4, 70)],
                    split=2, crossover="lr2", freq=128, blend=180, capture=5, tag=0x1D0F),
               dict(nodes=[node("whammy", False, 0, 90), node("auto-wah", False, 5, 110),
                           node("empty", False, 1, 0), node("empty", False, 1, 0)],

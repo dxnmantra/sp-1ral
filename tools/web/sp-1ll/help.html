@@ -118,10 +118,10 @@
           <tr><td><kbd>track</kbd> hold</td><td>momentary cut</td><td>momentary cut; 3 tracks held: solo the 4th</td></tr>
           <tr><td><kbd>track</kbd> held + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">reverse / half speed, applied when the track is let go</td></tr>
           <tr><td><kbd>track</kbd> held + <kbd>vol-</kbd> / <kbd>vol+</kbd> triple tap</td><td></td><td>the whole mix to half speed / back to full speed, on the next beat</td></tr>
-          <tr><td><kbd>track</kbd> held + <kbd>rwd</kbd> tap</td><td></td><td>granular: freeze the window that ended at the press; frozen: recapture</td></tr>
+          <tr><td><kbd>track</kbd> held + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nothing: the double flash (the granular freeze moved to the granular mode: <kbd>function</kbd> + <kbd>track 4</kbd>)</td></tr>
           <tr><td><kbd>track</kbd> held + <kbd>fwd</kbd> tap</td><td></td><td>granular: release the freeze when the track is let go</td></tr>
           <tr><td><kbd>play</kbd></td><td>start</td><td>loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases</td></tr>
-          <tr><td><kbd>play</kbd> triple tap</td><td></td><td>reset on the next beat: loop off, full speed, forward, freezes released; cuts, effects and macros stay</td></tr>
+          <tr><td><kbd>play</kbd> triple tap</td><td></td><td>reset on the next beat: loop off, full speed, forward; cuts, effects and macros stay</td></tr>
           <tr><td><kbd>play</kbd> held + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td></td><td>loop length x2 / /2 (1/32 beat .. 4 bars)</td></tr>
           <tr><td><kbd>play</kbd> held + rocker</td><td></td><td>move the loop back / forward by its length</td></tr>
           <tr><td><kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">master volume (16 steps, repeats when held)</td></tr>
@@ -158,7 +158,7 @@
         <dt><kbd>function</kbd> tap + hold</dt><dd>draw: the faders draw a lane's 4 points.</dd>
         <dt>rocker held</dt><dd>mix-in: the faders become crossfaders to the cued song.</dd>
         <dt><kbd>play</kbd> held</dt><dd>loop length and loop position.</dd>
-        <dt><kbd>track n</kbd> held</dt><dd>that slot's setup: reverse, half speed, freeze. the slot is cut while held and drops back in when you let go.</dd>
+        <dt><kbd>track n</kbd> held</dt><dd>that slot's setup: reverse, half speed. the slot is cut while held and drops back in when you let go.</dd>
       </dl>
       <h3 class="sub">faders after a layer change</h3>
       <p>a fader keeps its old value until you move it a little, then glides to where your hand is, landing on the next 1/16 of the beat.
@@ -176,7 +176,7 @@
         <dt>vol keys</dt><dd>the play row shows the master volume for 1 s.</dd>
         <dt><kbd>function</kbd> held</dt><dd>track row = macro amounts; play row dim with the beat.</dd>
         <dt><kbd>play</kbd> held</dt><dd>lit count = loop length: 1 up to 1/4 beat, 2 up to a beat, 3 up to a bar, 4 longer.</dd>
-        <dt><kbd>track n</kbd> held</dt><dd>play 1 reversed, play 2 half speed, play 3 frozen, play 4 fast blink while a recapture fills.</dd>
+        <dt><kbd>track n</kbd> held</dt><dd>play 1 reversed, play 2 half speed.</dd>
         <dt>mix-in</dt><dd>track dim = old song, bright = new, fast blink = filling; play row = roll progress.</dd>
         <dt>cue</dt><dd>1.5 s. the set list counts in groups of 4: the track row is the group number in binary (track 1 = group 1, track 2 = 2, tracks 1 + 2 = 3, track 3 = 4, ...), the play row lights the song's place in its group.</dd>
         <dt>stop</dt><dd>the play row fills over 1 s.</dd>
@@ -221,7 +221,7 @@
         <li><kbd>play</kbd> held + rocker: move the loop back or forward by its own length.</li>
         <li><kbd>track n</kbd> held + <kbd>vol+</kbd>: reverse that slot; + <kbd>vol-</kbd>: half speed. both apply when you let go of the track.</li>
         <li><kbd>track</kbd> held + <kbd>vol-</kbd> triple tap: the whole mix to half speed; <kbd>vol+</kbd> triple tap: back to full speed.</li>
-        <li><kbd>play</kbd> triple tap: reset on the next beat (loop off, full speed, forward, freezes released). cuts, effects and macros stay.</li></ul>
+        <li><kbd>play</kbd> triple tap: reset on the next beat (loop off, full speed, forward). cuts, effects and macros stay.</li></ul>
       <h3 class="sub">why</h3>
       <p>the loop is on the master: all slots loop together, on the beat. half speed drops the pitch an octave, like a slowed tape.</p>
     </section>
@@ -237,7 +237,7 @@
         <li>it lets go by itself 25 s after the last key you pressed inside it (a fader move does not count), or 100 s after <kbd>function</kbd> went down: the play row blinks through the last 2 s. let <kbd>function</kbd> go then.</li></ul>
       <h3 class="sub">what it leaves alone</h3>
       <p>macros, chords, pads, cue, brake and echo out are function's: not reachable inside the hold, and a macro or punch depth set before it stays as it was.
-        the granular freeze, the rocker alone and the triple-tap reset are left out (they cannot be undone): a nack, or nothing. the master volume stays where you put it.</p>
+        <kbd>track</kbd> held + rocker, the rocker alone and the triple-tap reset are left out (they cannot be undone): a nack, or nothing. the master volume stays where you put it.</p>
       <h3 class="sub">why</h3>
       <p>a breakdown you can always get out of: cut the drums, loop a beat, pull the bass down, and one finger up brings the whole mix back on the grid.
         <kbd>function</kbd> let go within 400 ms of the tap is still the <a href="#jams">jam</a> tap.</p>
@@ -255,7 +255,7 @@
         <li><kbd>fwd</kbd> + <kbd>function</kbd> over a running loop drops it and begins a new take. stop ends it.</li></ul>
       <h3 class="sub">what it keeps</h3>
       <p>what the controls did, not the keys: a slot's cut, volume, macro and punch, a hot cue jump, a roll pad's loop. a fader ride is kept as a point every 1/16 and played back as lines.
-        not kept: chords, the <kbd>play</kbd> loop, reverse and half speed, the freeze, mix-in, brake and echo out. a take holds 128 events: full, it nacks once and loops what it has.
+        not kept: chords, the <kbd>play</kbd> loop, reverse and half speed, mix-in, brake and echo out. a take holds 128 events: full, it nacks once and loops what it has.
         a <a href="#jams">jam</a> recorded while you loop replays the loop too; an armed recording waits for a running loop to go before it starts.</p>
       <h3 class="sub">why</h3>
       <p>two hands become three: the drums keep your cut pattern while you play chords, a filter sweep comes round every two bars while you cut the vocal.
@@ -380,16 +380,14 @@
 
     <section class="plate" id="fx-granular">
       <h2>granular</h2>
-      <p>keeps the last second of sound and replays it as many small overlapping grains. made for long, evolving pads: turn any stem into a cloud, a drone or a shimmer.</p>
+      <p>keeps the last second of the mix and replays it as many small overlapping grains. it plays in the granular mode only (a set's <a href="#pad-modes">pad mode</a>): it is no longer a chain effect or a macro target, and the old freeze gesture is gone.</p>
       <h3 class="sub">how to</h3>
-      <ul><li>page 1: speed through the second (backward to forward), pitch (±24 semitones), grain size (10 ms .. 1 s), spread (pan and timing scatter; high up, grains jump an octave: shimmer), mix.</li>
-        <li>page 2: feedback (the grains feed back into the second; at the very top it holds: freeze), tone (darker or brighter in the loop), and the chance of a recapture or a freeze on a grid.</li>
-        <li>texture: grain timing, spread, pitch and reversed grains, chosen per grain.</li>
-        <li>on the device: <kbd>track n</kbd> held + <kbd>rwd</kbd> tap freezes slot n's second (again: grab a new one); <kbd>track n</kbd> held + <kbd>fwd</kbd> tap lets it run again when you let go.</li>
-        <li>presets in the chain editor: grain cloud, drone wall (freeze a sustained moment first), percussive grains, grain stretch and full rip, a full wet pad from anything.</li></ul>
+      <ul><li>the grains: up to 8 at once, 10 ms .. 1 s long, pitched ±24 semitones, spread in pan and time (high up, grains jump an octave: shimmer), fed back into the second through a tone filter.</li>
+        <li>its controls are the granular mode's faders and track keys under <kbd>function</kbd>.</li>
+        <li>a song packed with a granular chain node still loads: the node reads as empty.</li></ul>
       <h3 class="sub">why</h3>
-      <p>a pad that keeps going after the stem stops. it listens to its own stem, another slot or the whole mix. one granular on the device:
-        the freeze gesture moves it to the slot you hold. its memory is a little lo-fi (a 12 kHz band), which suits a pad.</p>
+      <p>one granular on the device, on the whole mix: a pad that keeps going while the song loops or waits.
+        its memory is a little lo-fi (a 12 kHz band), which suits a pad.</p>
     </section>
 
     <section class="plate" id="fx-whammy">
@@ -455,7 +453,7 @@
       <p>a chain is a stem's row of up to 4 effects, in any order, saved in the song.</p>
       <h3 class="sub">how to</h3>
       <ul><li>in the rack under the device picture: pick each effect, set its knobs, and whether it is on at start.</li>
-        <li>the default chain is filter, color, granular, echo-verb, all off: the stem plays dry until a macro turns something on.</li>
+        <li>the default chain is filter, color, an empty slot, echo-verb, all off: the stem plays dry until a macro turns something on.</li>
         <li>the split sits between two effects: everything after it is the dirty side. blend mixes clean and dirty. with a crossover only the highs go dirty and the lows stay clean.</li>
         <li>chain presets are kept in this browser; export and import them as json.</li></ul>
       <h3 class="sub">why</h3>
@@ -490,7 +488,7 @@
     </section>
     <section class="plate" id="macro-wash">
       <h2>wash</h2>
-      <p>echo-verb in, darker, longer; grains under it. for sending a stem into the distance.</p>
+      <p>echo-verb in, darker, longer, smeared at the top. for sending a stem into the distance.</p>
     </section>
     <section class="plate" id="macro-dub">
       <h2>dub</h2>
@@ -502,11 +500,11 @@
     </section>
     <section class="plate" id="macro-lift">
       <h2>lift</h2>
-      <p>the high-pass rises, the echo-verb opens, grains an octave up at the top. a build-up.</p>
+      <p>the high-pass rises, the echo-verb opens. a build-up.</p>
     </section>
-    <section class="plate" id="macro-full-rip">
-      <h2>full rip</h2>
-      <p>granular to a full wet pad: 1 s grains, shimmer, heavy feedback, darker loop, into the echo-verb. a pad from anything.</p>
+    <section class="plate" id="macro-throw">
+      <h2>throw</h2>
+      <p>the echo send alone, from nothing to full over the fader's travel: throw a stem into the echo-verb and pull it back.</p>
     </section>
   </div>
 
@@ -643,7 +641,7 @@
       <p>effects that never move (a filter without lfo, color, the echo-verb, auto-wah following loudness, whammy), on from the start and before the split,
         can be rendered into the stem before upload by the device's own effect code.</p>
       <h3 class="sub">why</h3>
-      <p>saves: the device spends nothing on them. costs: they can no longer be changed or turned off on the device, and a macro cannot touch them. granular never bakes.</p>
+      <p>saves: the device spends nothing on them. costs: they can no longer be changed or turned off on the device, and a macro cannot touch them.</p>
       <h3 class="sub">how to</h3>
       <p>the bake key on an effect in the rack: it and every effect before it in the chain bake at upload. a key that cannot bake says why when you point at it.</p>
     </section>
@@ -733,7 +731,7 @@
         <dt>rocker hold</dt><dd>a held strum sustains the chord, arpeggiates, or ratchets (<a href="#rocker-settings">rocker settings</a>).</dd>
         <dt>chord source</dt><dd>which stem the harmonizer and arpeggio use.</dd>
         <dt>pickup hint</dt><dd>the soft track blink when a fader is away from its value.</dd>
-        <dt>capture</dt><dd>granular listens in stereo or mono.</dd>
+        <dt>capture</dt><dd>no longer used (granular's window is mono).</dd>
         <dt>master record</dt><dd>jams also keep the sound.</dd>
         <dt>scene take</dt><dd>roll, all on the bar, or cut.</dd>
         <dt>key routing</dt><dd>a broken vol key: see <a href="#key-routing">key routing</a>.</dd>

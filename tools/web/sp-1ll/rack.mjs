@@ -18,11 +18,7 @@ const LABEL = { space: "echo-verb", color: "tape color" };
 const label = (t) => LABEL[t] || t;
 const RATE_BARS = [4, 2, 1, 1 / 2, 1 / 4, 1 / 8, 1 / 16, 1 / 32]; // set lane / shape rates
 const pct = (k) => `${Math.round(k / 2.55)}%`;
-// shown values where the engine's scale is documented (chains.mjs BUILTIN, fx.c fx_split_hz); else % of the knob
-const FMT = {
-  granular: [(k) => ((k - 128) / 64).toFixed(1), (k) => `${Math.round((k - 128) * 12 / 64)} st`, (k) => `${Math.round(5 * 2 ** (4 * k / 255))} ms`,
-    (k) => `${Math.round(48 * k / 255)} ms`, , , , , (k) => `${1 + Math.round(3 * k / 255)}`],
-};
+const FMT = {};
 const hz = (k) => { const f = 40 * 50 ** (k / 255); return f >= 1000 ? `${(f / 1000).toFixed(1)} khz` : `${Math.round(f)} hz`; };
 
 let ctx = null, R = null, HB = null, dev = null, selMacro = 0, readout = -1;
@@ -338,7 +334,6 @@ function moduleOf(i, x, c, k) {
 const DESC = {
   filter: "state-variable filter: lp/hp sweep, scoop or mids, an lfo",
   color: "wow and flutter, soft clip, bitcrush, tone",
-  granular: "up to 8 grains over a 1 s window, with feedback",
   space: "an echo whose repeats smear into a long tail",
   "auto-wah": "a follower wah, 300 hz to 3 khz",
   whammy: "pitch shifter, a 2nd interval as harmony",
@@ -358,7 +353,7 @@ function typePick(i, x, c, k, host) {
   const n = c.nodes[k], name = `${x.name} node ${k + 1} type`;
   const spec = () => ({
     title: `slot ${k + 1} · pick an effect`, aside: `${tryAdm(i, x, (cc) => { cc.nodes[k] = C.node(); }).a.room} cy left for it`, cols: 2,
-    entries: [...C.NODE_TYPES.filter((t) => t !== "empty").map((t) => {
+    entries: [...C.NODE_MENU.map((t) => {
       const q = nodeAt(tryAdm(i, x, (cc) => { cc.nodes[k] = C.node(t, true); }), i, k), bad = q.state === "refused";
       return { text: label(t), note: q.baked ? "baked" : `${q.cost} cy`, sub: DESC[t], why: bad ? `${q.why} · ${pool(t)}` : pool(t), on: n.type === t, refused: bad,
         act: () => { if (t !== n.type) editChain(x.s, (cc) => { cc.nodes[k] = C.node(t, n.on && !bad); }); } };
@@ -411,25 +406,14 @@ function sheet(i, x, c) { // the chain sheet: everything the modules don't show
   const sum = el("summary", "", d, `chain · ${C.summary(s.chain)}${p ? ` (${p.name})` : ""}`); sum.dataset.case = "";
   el("p", "muted mono", d, C.costLine(s.chain, ctx.cost()));
   c.nodes.forEach((n, k) => {
-    if (!C.hasChance(n.type) && !page2(n).length) return;
+    if (!page2(n).length) return;
     const row = el("div", "row", d);
     el("span", "mono", row, `${k + 1} ${label(n.type)}`);
-    if (C.hasChance(n.type)) row.append(select(C.GRIDS.map((t, g) => [g, t]), n.grid, (v) => editChain(s, (cc) => { cc.nodes[k].grid = v; }), `${x.name} node ${k + 1} chance grid`));
-    if (page2(n).length) {
+    {
       const ks = el("div", "row knobs", d); ks.setAttribute("aria-label", `${x.name} node ${k + 1} page 2`);
       for (const j of page2(n)) ks.append(knob(C.PARAMS[n.type][j], n.params[j], write(s, k, j)));
     }
   });
-  if (c.nodes.some((n) => n.type === "granular")) {
-    const cap = el("div", "row", d);
-    el("span", "", cap, "capture");
-    cap.append(select(C.CAPTURES.map((t, m) => [m, t]), c.capture, (v) => editChain(s, (cc) => { cc.capture = v; }), `${x.name} capture source`));
-    for (const [name, sh, steps] of C.TEXTURE) {
-      const r = el("div", "row", d);
-      el("span", "", r, name);
-      r.append(select(steps.map((t, m) => [m, t]), C.texField(c.texture, sh), (v) => editChain(s, (cc) => { cc.texture = C.texSet(cc.texture, sh, v); }), `${x.name} ${name}`));
-    }
-  }
   return d;
 }
 

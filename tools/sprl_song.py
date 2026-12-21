@@ -256,7 +256,8 @@ def chain_record(c: dict) -> bytes:
     r[0] = 1 | CROSSOVERS.index(c.get("crossover", "off")) << 1 | (c.get("split", 0) & 7) << 3
     r[1] = c.get("freq", 0)
     for i, n in enumerate(nodes):
-        r[2 + i // 2] |= NODE_TYPES.index(n.get("type", "empty")) << (4 * (i & 1))
+        ty = n.get("type", "empty")
+        r[2 + i // 2] |= (0 if ty == "granular" else NODE_TYPES.index(ty)) << (4 * (i & 1))
         r[4] |= (1 << i) if n.get("on") else 0
         r[6 + i // 2] |= (n.get("grid", 1) & 15) << (4 * (i & 1))
         r[8 + KNOBS * i:8 + KNOBS * (i + 1)] = bytes((list(n.get("params", [])) + [0] * KNOBS)[:KNOBS])
@@ -269,15 +270,17 @@ def chain_record(c: dict) -> bytes:
 
 def parse_chain_record(r: bytes):
     """The record as a chain dict (chain_record's form); None = not custom: the default
-    chain (filter > color > granular > space, the effects' default params, all off)."""
+    chain (filter > color > (empty) > space, the effects' default params, all off). Type 3 was
+    granular: it left the chains and reads as an empty node, off."""
     if not r[0] & 1:
         return None
     nodes = []
     for i in range(4):
         t = r[2 + i // 2] >> (4 * (i & 1)) & 15
         g = r[6 + i // 2] >> (4 * (i & 1)) & 15
-        nodes.append(dict(type=NODE_TYPES[t] if t < len(NODE_TYPES) else "empty",
-                          on=bool(r[4] >> i & 1), params=list(r[8 + KNOBS * i:8 + KNOBS * (i + 1)]),
+        gone = t == 3 or t >= len(NODE_TYPES)
+        nodes.append(dict(type="empty" if gone else NODE_TYPES[t],
+                          on=bool(r[4] >> i & 1) and t != 3, params=list(r[8 + KNOBS * i:8 + KNOBS * (i + 1)]),
                           grid=g if g <= 5 else 1))
     xo = r[0] >> 1 & 3
     return dict(nodes=nodes, split=min(r[0] >> 3 & 7, 4), crossover=CROSSOVERS[xo if xo < 3 else 0],

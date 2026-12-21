@@ -109,10 +109,9 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | track hold | momentary cut | momentary cut; 3 tracks held: solo the 4th |
 | track held + vol+ / vol- | reverse / half speed, applied when the track is let go | same |
 | track held + vol- / vol+ triple tap | | the whole mix to half speed / back to full speed, on the next beat |
-| track held + rwd tap | | granular: freeze the window that ended at the press; frozen: recapture (snapped) |
-| track held + fwd tap | | granular: release the freeze when the track is let go |
+| track held + rwd / fwd tap | | nothing: the double flash (the granular freeze of earlier versions is the granular mode's function + track 4) |
 | play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases |
-| play triple tap | | reset on the next beat: loop off, full speed, forward, freezes released; cuts, effects and macros stay |
+| play triple tap | | reset on the next beat: loop off, full speed, forward; cuts, effects and macros stay |
 | play held + vol+ / vol- | | loop length x2 / /2 (1/32 beat .. 4 bars) |
 | play held + rocker | | move the loop back / forward by its length |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
@@ -147,8 +146,8 @@ loop that was on comes back with its length and place, the songs back inside it 
 return lands on the snap grid like any action (inside the late window, with snap off, or
 stopped: at the release). The Play row shows Function's look (dim, the beat lit) while it
 holds. Not reachable inside it: macros, chords, pads, cue, brake and echo out (they are
-Function's). Left out, because they are not undone: the granular freeze (Track held + rocker
-nacks), the rocker alone (nudge, cue, mix-in: nothing), the triple-tap reset (a nack). Not
+Function's). Left out, because they are not undone: Track held + rocker
+(a nack, as anywhere), the rocker alone (nudge, cue, mix-in: nothing), the triple-tap reset (a nack). Not
 part of it: the master volume (it stays where you put it), macros and punch depths (as they
 were), a chord source picked by touch. It lets go by itself, as if Function came up, 25 s
 after the last key press inside it (the Play tap that began it counts; a fader move does not)
@@ -177,7 +176,7 @@ a punch pad and its release, a hot cue jump, a roll pad's loop with its length c
 slip. Every event sits at its place in the bar (256 ticks a beat: 2 ms at 120 BPM, under the
 8 ms key scan), so a tempo change, a tap or a MIDI clock keeps the loop on the grid; jumps and
 rolls fire on their snap point to the frame. Not kept: chords, the master loop (Play), reverse
-and half speed, the freeze, mix-in, brake and echo out, the 3-key solo, the master volume.
+and half speed, mix-in, brake and echo out, the 3-key solo, the master volume.
 
 The hand wins. A control the hand moves while the loop plays (a slot's cut, its volume, its
 macro, its punch; the pads) is the hand's until the loop's next pass: the loop's events for it
@@ -269,10 +268,10 @@ go only when its fader is back at the bottom under Function (the vocals' glide b
 A stored macro has up to 6 targets (each a node param, the blend, the echo send or the DJ
 filter), each with its own zone of the travel, curve (lin, sq, sqrt, 4 or 8 steps) and from / to
 values. The studio has five presets (performance macros) that resolve to the stem's
-chain: wash (echo-verb in, darker, longer; grains under it), dub (echo-verb with a high-pass sweep,
+chain: wash (echo-verb in, darker, longer, smeared at the top), dub (echo-verb with a high-pass sweep,
 resonance, wow, the send at the top), close (the low-pass shuts with resonance, drive, crush in
-the last eighth), lift (high-pass rises, echo-verb opens, grains an octave up at the top) and full
-rip (granular to a full wet pad: 1 s grains, shimmer, feedback 0.92, darker loop, into the echo-verb).
+the last eighth), lift (high-pass rises, echo-verb opens) and throw
+(the echo send alone, 0 to full over the travel).
 
 | role | the macro, bottom to top | after Function |
 |---|---|---|
@@ -284,7 +283,8 @@ rip (granular to a full wet pad: 1 s grains, shimmer, feedback 0.92, darker loop
 The effects: a filter per slot and one for the master (low-pass / high-pass around a center,
 a scoop that cuts a band, or the mids band alone), tape color (wow and flutter, drive,
 bitcrush, tone; two instances), the echo-verb (on the send bus unless a chain holds it; below),
-auto-wah, a sidechain duck, the beat repeat, whammy and granular. Each has one instance (the
+auto-wah, a sidechain duck, the beat repeat, whammy and granular (in the granular mode only).
+Each has one instance (the
 filter one per slot, color and whammy two); what runs at once is limited by the CPU cap. An effect that does not fit,
 or is busy on another slot, is refused with the double flash and stays off; busy on a cut
 slot (by its chain or macro) it moves at once to the slot that asks, and the cut slot asks
@@ -313,49 +313,20 @@ gliding there over f2 (0 .. 1 s). f3 adds a 2nd copy at a fixed interval (off, +
 the dry at full and the copies at half. A 2nd interval costs more CPU; turning it on is
 admitted like a latch.
 
-**Granular** (0.17.0) is built for long, evolving pads. Its window is the last 1.02 s of the
-node's input as a 24 kHz mono line, stored 8-bit (mu-law): about 38 dB of signal to noise and a
-12 kHz band, which fits a pad and keeps the window in the 24 KiB it had (it shares that buffer
-with the brake's wash, as before). Up to 8 overlapping Hann grains (a new one every quarter
-grain). Page 1: f1 speed through the window (-2 .. +2), f2 pitch (+-24 semitones), f3 grain
-size (10 ms .. 1 s), f4 spread (spray, timing jitter and pan; above 0.4 each grain's pitch
-scatters, above 0.8 up to 40 % of grains play an octave up: shimmer); the node's vol is the
-mix (dry .. wet, equal power). Page 2: f1 feedback (the wet back into the window, 0 .. 0.95;
-at the very top, 248+, the window holds: freeze), f2 tone (a resonant filter in the feedback
-loop: 128 open, down a low-pass to 250 Hz, up a high-pass to 4 kHz), f3 / f4 the chance of a
-recapture / a freeze on the node's grid. The window takes the node's own input, or (the chain's
-capture source) another slot or the master mix. The tuning record's `grain_mono` and
-`cy_warp` are no longer read; `cy_grain` is 270.
-
-**Texture** (the chain's, set in the studio; a scene's chain carries its own): four per-grain
-choices, each drawn when a grain starts and kept for its life, so every grain has its own
-place, level and pitch rather than a glide.
-- grain timing: regular, or each interval ±25 / 50 / 100 % at random (same density). Regular
-  grains are an amplitude modulation at the grain rate, heard as a tone; jitter breaks it.
-- grain spread: each grain panned at random (±0.25 / 0.5 / 1) with a little level variation
-  (down to -1.2 / -2.5 / -6 dB), on top of the spread knob's.
-- grain pitch: each grain ±0.3 st (a shimmer), ±3 st (a cloud of tones), or an octave down,
-  none or up, around the pitch knob.
-- reversed grains: 1 in 4, 1 in 2 or all grains play their span backward. The speed knob moves
-  the read point; this turns the grains around: speed -1 with forward grains is not the same.
-
-The studio's preset picker has five granular chains: grain cloud, drone wall (freeze a
-sustained moment first), percussive grains, grain stretch and full rip (1 s grains, full
-spread with shimmer, feedback 0.92, all wet, into the echo-verb: a pad from anything). For
-movement, bind a lane to size, spread or speed at depth 1/8 and raise it.
-
-- **Freeze** (Track n held + rwd): the window stops being written. Holding a Track cuts its
-  slot, and a cut slot's window is not written either, so the freeze keeps exactly the window
-  that ended at the Track press; the grains keep sounding through the cut. Frozen, the same
-  gesture recaptures: from the first 1/16 point after the Track is let go (or, from the master,
-  the one after the press), one window length is written, then it freezes again. The old grains
-  play until the new window is complete, then the new ones fade in over 5 ms.
-- **Release** (Track n held + fwd): the window goes live again when the Track is let go.
-- Granular on another slot, or off: the gesture moves it to slot n (20 ms out, 20 ms in,
-  admitted like a latch) and recaptures; engaged only by the freeze, it turns off at release.
-
-In Track n's setup (Track n held), Play 3 lights while frozen and Play 4 blinks fast while a
-recapture fills; at home, Track n breathes while its slot's window is frozen.
+**Granular** plays in the granular mode only (a set's Function + Track mode, below): it left
+the stem chains, the flavor macros and the studio's chain editor, and the freeze gesture (Track
+held + rwd / fwd) is gone, the mode's Function + Track 4 in its place; Track held + a rocker tap
+is the double flash. A chain record's node type 3 (granular, in songs packed before) reads as an
+empty node, off; the default chain is filter > color > (empty) > space; the other role's wash
+macro is the blend, the send to the echo-verb and wow, with no grains under it; the studio's
+macro preset full rip is replaced by throw (the echo send alone, bottom to top).
+The grains themselves are as before: the window is the last 1.02 s as a 24 kHz mono line,
+stored 8-bit (mu-law): about 38 dB of signal to noise and a 12 kHz band, in 24 KiB (shared with
+echo out's line and the brake's wash). Up to 8 overlapping Hann grains (a new one every quarter
+grain), each read at the pitch (+-24 semitones) with a size of 10 ms .. 1 s, spread (spray,
+timing jitter and pan; above 0.4 each grain's pitch scatters, above 0.8 up to 40 % of grains
+play an octave up: shimmer), feedback (the wet back into the window, 0 .. 0.95) through a
+resonant tone filter, and the mix (dry .. wet, equal power). `cy_grain` is 270.
 
 **The CPU cap** (user decision: refuse, never stutter). One model, from the tuning record's
 cost table: the overhead, each voice by state (1.0x, resampling, crossfading; a cut slot's
@@ -546,7 +517,7 @@ the crush action's color (165) fits. When the freeze ends the stems come back as
 cap has room: what the master chain holds beside the grains lets go first, then the grains.
 The CPU guard taking the grains ends the mode's hold on the master the same way. Echo out is
 refused in a granular set (the window is its line), the wash brake plays as crush, and the
-chain granular's freeze gesture (Track held + rocker) is the double flash.
+Track held + rocker is the double flash (as in any set).
 
 The home rocker tap (byte 165): **phase nudge** (default) or **cue**: fwd = next set-list item,
 rwd = previous (the rocker hold stays mix-in). The rocker tap after a chord strike (byte 166):
@@ -614,10 +585,10 @@ than at 48 kHz, and a delay effect's tail glitches once where the mix changes ra
 the echo-verb, auto-wah as a follower, whammy; before the split and not moved by
 the stem's macro) can be rendered into the stem's audio before upload, by the engine's own
 effect code (render.wasm), at the song's engine rate. The chain record loses those nodes, so the
-device spends nothing on them. Granular never bakes (its window and chances).
+device spends nothing on them.
 
 **Chains.** Each stem carries a chain in its song header (the studio writes it; none = the
-default: filter > color > granular > space, all off, so the stem plays dry until a macro
+default: filter > color > (empty) > space, all off, so the stem plays dry until a macro
 engages a node). Up to 4 nodes in any order, each with its params and an "on at start" flag,
 and one split between any two nodes: the nodes before it feed both paths, the ones after it
 only the dirty path, and the blend sums `(1 - blend) clean + blend dirty`. With a crossover
@@ -811,7 +782,7 @@ cut comes back by itself (a jam whose guard cut stems replays with them back a s
 the pad is admitted at 320 (a jam that struck it over four playing stems replays the refusal);
 a re-voice leaves a releasing tone alone (a jam where one rang on replays it ending).
 
-**Snap.** A snapped action (a loop, a chord or strum, a freeze, a beat repeat, a loop roll, a
+**Snap.** A snapped action (a loop, a chord or strum, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window
 (default 30 ms, at most half a step) after a point: then it acts at once and counts as that
 point. The set's snap setting is a dial to turn down with practice: **on** (the default, as

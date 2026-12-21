@@ -513,7 +513,7 @@ function laneRow(l, i) {
     field("slot", sel([[0, "1"], [1, "2"], [2, "3"], [3, "4"], [4, "all"]], l.slot, (v) => { l.slot = v; redo(); }),
       l.bind === "node" && l.slot === 4 ? "all + node: that effect on the master" : ""),
     field(l.bind === "node" && l.slot === 4 ? "effect" : "node", l.bind === "node" && l.slot === 4
-      ? sel(C.NODE_TYPES.slice(1).map((t, k) => [k + 1, t]), l.node || 1, (v) => { l.node = v; redo(); })
+      ? sel(C.NODE_TYPES.map((t, k) => [k, t]).filter(([, t]) => C.NODE_MENU.includes(t)), l.node || 1, (v) => { l.node = v; redo(); })
       : num(l.node, 3, (v) => { l.node = v; redo(); })),
     field("param", l.bind === "chord" ? sel([[0, "level"], [1, "tone"]], l.param & 1, (v) => { l.param = v; redo(); }) : num(l.param, 8, (v) => { l.param = v; redo(); })));
   if (l.src === "shape") li.append(field("shape", sel([["", "shape…"], ...st.set.shapes.map((_, k) => [k, `shape ${k + 1}`])], "", (k) => {

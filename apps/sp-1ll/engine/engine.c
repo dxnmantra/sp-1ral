@@ -25,7 +25,6 @@ enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
 enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE,
        A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK, A_GDROP, A_GBACK };
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
-#define BY_FREEZE -3                     /* ... by the freeze gesture: bypasses at release */
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
 /* roll while the rocker is held / take all; a scene's take all by the set's transition (one
@@ -124,10 +123,6 @@ uint32_t eng_prof_dec, eng_prof_blk; /* host cycle model: frames decoded, blocks
 static void br_wrap(struct eng *e, struct eng_voice *v);
 static void br_clear(struct eng *e);
 static void cpu_guard(struct eng *e);
-static void grain_key(struct eng *e, int n, bool fwd);
-static void grain_drop(struct eng *e, int n);
-static void grain_act(struct eng *e, int n);
-static void grain_arrive(struct eng *e);
 static void chord_strike(struct eng *e, int deg, int off);
 static void hcue_jump(struct eng *e, int k, int64_t late);
 static int64_t hcue_frame(const struct eng_song *s, int k);
@@ -2233,7 +2228,7 @@ static void tape_on(struct eng *e)
 	}
 	if (was == TAPE_OFF) {
 		st = e->cfg.brake < ENG_BRAKE_N ? e->cfg.brake : ENG_BRAKE_TAPE;
-		if (st == ENG_BRAKE_WASH && (e->fx[ENG_FX_GRAIN].tgt >= 0 || e->gmove >= 0 ||
+		if (st == ENG_BRAKE_WASH && (e->fx[ENG_FX_GRAIN].tgt >= 0 ||
 					     e->cfg.pads == ENG_PAD_GRAIN)) {
 			st = ENG_BRAKE_CRUSH; /* granular holds the window */
 		}
@@ -2376,7 +2371,7 @@ static void echo_on(struct eng *e)
 {
 	uint8_t st = e->echo.st;
 
-	if (!e->playing || e->fx[ENG_FX_GRAIN].tgt >= 0 || e->gmove >= 0 || e->cfg.pads == ENG_PAD_GRAIN) {
+	if (!e->playing || e->fx[ENG_FX_GRAIN].tgt >= 0 || e->cfg.pads == ENG_PAD_GRAIN) {
 		nack(e); /* (the granular mode's window keeps rolling: no echo out in its set) */
 		return;
 	}
@@ -2825,10 +2820,6 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		chord_strum(e, arg, off);
 		return;
 	}
-	if (a == A_GRAIN) { /* the freeze gesture's recapture, on its grid point */
-		grain_act(e, arg);
-		return;
-	}
 	if (a == A_ROLL) { /* a refused roll step's retry, on its bar */
 		if (e->roll != ROLL_OFF) {
 			roll_step(e, m);
@@ -2874,16 +2865,10 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 			}
 			if (e->gr.in) {
 				gr_out(e, false);
-			} else if (x->tgt >= 0) { /* granular freezes released (as fwd at the drop) */
-				unqueue(e, A_GRAIN, x->tgt);
-				if (x->by == BY_FREEZE) {
-					x->on = false;
-				} else {
-					e->grain.frozen = false;
-					e->grain.fill = 0;
-				}
+			} else if (x->tgt >= 0) { /* a granular frozen from outside: live again */
+				e->grain.frozen = false;
+				e->grain.fill = 0;
 			}
-			e->gmove = -1;
 		}
 		for (int n = 0; n < ENG_SLOTS; n++) {
 			slot_play(e, n, a == A_RESET ? false : e->slot[n].rev, a == A_SPEED && arg);
@@ -3079,7 +3064,6 @@ static void drop(struct eng *e, int n)
 	struct eng_slot *s = &e->slot[n];
 	bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
 
-	grain_drop(e, n);
 	s->prev = s->phalf = false;
 	slot_play(e, n, rev, half);
 }
@@ -3523,13 +3507,8 @@ static void on_key(struct eng *e, int k, bool dn)
 			roll_begin(e, ROLL_TAKE); /* take all */
 		}
 	} else if (k == ENG_RWD || k == ENG_FWD) {
-		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1 &&
-		    (e->snb.st || e->cfg.pads == ENG_PAD_GRAIN)) {
-			nack(e); /* a freeze is not undone: left out of the snap-back hold (and the
-				  * granular mode holds the window: its own hold is Function + Track 4) */
-		} else if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
-			grain_key(e, __builtin_ctz(e->keys & TRACKS), k == ENG_FWD); /* freeze / release */
-			update_mutes(e);
+		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
+			nack(e); /* (the freeze gesture is gone: the granular mode's Function + Track 4) */
 		} else if (dn && e->ctx == C_PLAY) {
 			trigger(e, A_LROLL, k == ENG_FWD ? 1 : -1, e->M); /* loop roll */
 		} else if (e->ctx == C_FN && e->draw.on) {
@@ -6029,15 +6008,15 @@ static const uint8_t fx_def[ENG_FX_N][ENG_KNOBS] = {
 };
 
 /* Role default macros, in the song header's macro record format: drums dark -> broken,
- * bass warm, other (instrument) wash -> lift, vocals wash -> throw. Vocals had a 3rd target on the
- * default chain's granular (0.17.0: its cost kept the spring out): gone since 0.17.0.
+ * bass warm, other (instrument) wash -> lift, vocals wash -> throw: the wash is the send to the
+ * echo-verb. No target is on granular (it left the chains: the granular mode has it).
  */
 static const uint8_t mac_def[4][25] = {
 	{0x00, 0x48, 1, 0, 179, 128, 41, 0x04, 0, 102, 204, 38, 115,
 	 0x01, 2, 64, 255, 0, 165, 0x80, 4, 217, 255, 191, 64},
 	{0x00, 0x48, 1, 0, 204, 128, 31, 0x01, 0, 0, 255, 0, 128,
 	 0x05, 0, 128, 255, 0, 77, 0x44, 2, 179, 255, 0, 51},
-	{0x00, 0x40, 2, 0, 179, 0, 230, 0x16, 0, 77, 255, 170, 85,
+	{0x00, 0x40, 2, 0, 179, 0, 230, 0xC0, 0, 0, 0, 0, 0,
 	 0x44, 2, 77, 255, 0, 153, 0x05, 0, 153, 255, 0, 102},
 	{0x00, 0x40, 2, 0, 179, 0, 217, 0xC0, 0, 0, 0, 0, 0,
 	 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201},
@@ -6622,118 +6601,6 @@ bool eng_fx_fire(struct eng *e, int act, int n)
 	}
 	return br_start(e, n, br_ex(br->k[0]), act == ENG_ACT_STUTTER ? 2 : br_max(br->k[8]),
 			act == ENG_ACT_STUTTER);
-}
-
-/* ---- freeze / recapture: Track n held + rwd / fwd ---- */
-
-enum { PG_RECAP = 1, PG_REL };
-
-/* The capture source granular would take on slot n: its node's (chain byte 44), else 0. */
-static uint8_t grain_cap(const struct eng *e, int n)
-{
-	if (e->fx[ENG_FX_GRAIN].tgt == n) {
-		return e->gcap;
-	}
-	for (int k = 0; k < 4; k++) {
-		if (e->slot[n].ntype[k] == NT_GRAIN) {
-			return e->slot[n].ch[44] <= 5 ? e->slot[n].ch[44] : 0;
-		}
-	}
-	return 0;
-}
-
-/* rwd: live on slot n = freeze now (the writer paused at the Track press, so the window is the
- * one that ended there); frozen = recapture at the drop; elsewhere or bypassed = move here
- * (20 ms out, then a latch: admission) and recapture at the drop. A master capture starts at the
- * grid point after the press (the master is not cut). fwd: release at the drop.
- */
-static void grain_key(struct eng *e, int n, bool fwd)
-{
-	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
-	struct eng_slot *s = &e->slot[n];
-
-	s->setup = true;
-	s->pgr = fwd ? PG_REL : PG_RECAP;
-	if (fwd) {
-		return;
-	}
-	if (x->tgt == n && x->on) {
-		if (!e->grain.frozen && !e->grain.fill) {
-			e->grain.frozen = true;
-			s->pgr = 0;
-		}
-	} else if (x->tgt >= 0) {
-		x->on = false;
-		e->gmove = (int8_t)n;
-		e->grecap = false;
-	} else if (latch(e, ENG_FX_GRAIN, n, BY_FREEZE, -1)) {
-		e->grain.frozen = true; /* empty until the recapture */
-	} else {
-		nack(e);
-		s->pgr = 0;
-	}
-	if (s->pgr == PG_RECAP && grain_cap(e, n) == 5) { /* the master: from the press */
-		s->pgr = 0;
-		if (e->playing) {
-			trigger(e, A_GRAIN, (int8_t)n, e->M);
-		} else {
-			grain_act(e, n);
-		}
-	}
-}
-
-/* At the drop: a recapture from the first grid point after it, or the release (a granular the
- * freeze engaged bypasses).
- */
-static void grain_drop(struct eng *e, int n)
-{
-	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
-	uint8_t p = e->slot[n].pgr;
-
-	e->slot[n].pgr = 0;
-	if (p == PG_RECAP) {
-		if (e->playing) {
-			trigger(e, A_GRAIN, (int8_t)n, e->M);
-		} else {
-			grain_act(e, n);
-		}
-	} else if (p == PG_REL) {
-		unqueue(e, A_GRAIN, n);
-		if (e->gmove == n) {
-			e->gmove = -1; /* the move had not landed: it stays out */
-		} else if (x->tgt == n && x->by == BY_FREEZE) {
-			x->on = false;
-		} else if (x->tgt == n) {
-			e->grain.frozen = false;
-			e->grain.fill = 0;
-		}
-	}
-}
-
-static void grain_act(struct eng *e, int n)
-{
-	const struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
-
-	if (x->tgt == n && x->on) {
-		fx_grain_recap(&e->grain);
-	} else if (e->gmove == n) {
-		e->grecap = true; /* once it is there */
-	}
-}
-
-static void grain_arrive(struct eng *e)
-{
-	int n = e->gmove;
-
-	e->gmove = -1;
-	if (!latch(e, ENG_FX_GRAIN, n, BY_FREEZE, -1)) {
-		nack(e);
-	} else if (e->grecap) {
-		fx_grain_recap(&e->grain);
-	} else {
-		e->grain.frozen = true;
-	}
-	e->grecap = false;
 }
 
 /* ---- the granular mode (engine.h, struct eng gr) ---- */
@@ -8410,9 +8277,6 @@ static void fx_control(struct eng *e)
 			x->tgt = x->by = -1;
 			x->kleft = 0;
 			x->guard = false;
-			if (id == ENG_FX_GRAIN && e->gmove >= 0) {
-				grain_arrive(e); /* the freeze gesture's move: in on its new slot */
-			}
 			continue;
 		}
 		x->egn = x->on ? (uint8_t)(x->egn < 10 ? x->egn + 1 : 10) : (uint8_t)(x->egn - 1);
@@ -9986,7 +9850,7 @@ static bool jam_quiet(const struct eng *e)
 {
 	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
-	    e->gmove >= 0 || e->gr.in || e->gr.hold || e->gr.lp || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
+	    e->gr.in || e->gr.hold || e->gr.lp || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
 		return false;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -10900,7 +10764,6 @@ static void init_state(struct eng *e)
 	}
 	e->brp.slot = e->brp.v = -1;
 	e->dkey = -1;
-	e->gmove = -1;
 	gr_reset(e);
 	e->ctap = -1;
 	e->ch.src = e->ch.csrc = e->ch.rk = e->ch.dfirst = e->ch.xs = -1;

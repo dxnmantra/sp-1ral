@@ -329,7 +329,7 @@ function vectorSong() { // gen_vectors.py song_vector()
   });
   const node = (type, on, grid, k) => ({ type, on, grid, params: Array.from({ length: 9 }, (_, j) => k + j) });
   const chains = [
-    { nodes: [node("filter", true, 1, 10), node("color", false, 2, 30), node("granular", false, 3, 50), node("space", false, 4, 70)], split: 2, crossover: "lr2", freq: 128, blend: 180, capture: 5, tag: 0x1D0F },
+    { nodes: [node("filter", true, 1, 10), node("color", false, 2, 30), node("auto-wah", false, 3, 50), node("space", false, 4, 70)], split: 2, crossover: "lr2", freq: 128, blend: 180, capture: 5, tag: 0x1D0F },
     { nodes: [node("whammy", false, 0, 90), node("auto-wah", false, 5, 110), node("empty", false, 1, 0), node("empty", false, 1, 0)], split: 4, crossover: "off", freq: 0, blend: 255, capture: 0, tag: 0 }];
   return G.packSong(pcm, { title: "vector", artist: "sp-1ll", bpm: 120, downbeat: 1234, key: G.keyByte("f#m"), key_conf: 255,
     tflags: G.T_GRID | G.T_KEYHAND | G.T_STRETCH, orig_bpm: 113.5, roles: [1, 3], names: ["bass", "vocals"], cue: [1, 0, 0, 0],
@@ -433,27 +433,25 @@ test("h: preset save -> export -> import -> apply is byte-identical; tag = crc16
   assert.throws(() => C.importJson(JSON.stringify({ format: 1, presets: [{ name: "a", chain: { ...saved[0].chain, blend: 256 } }] })), /0\.\.255/);
   assert.throws(() => C.preset(" ", recs[0]), /name/);
 });
-test("h: granular texture: fields in byte 45, built-in presets valid and importable, old files read as 0", () => {
-  let t = 0;
-  for (const [, sh] of C.TEXTURE) t = C.texSet(t, sh, (sh >> 1) ^ 1);
-  assert.equal(t, 0b10_11_00_01);
-  assert.deepEqual(C.TEXTURE.map(([, sh]) => C.texField(t, sh)), [1, 0, 3, 2]);
-  assert.equal(C.apply({ name: "t", chain: { ...C.defaultChain(), texture: t } })[45], t);
-  assert.deepEqual(C.BUILTIN.map((p) => p.name), ["grain cloud", "drone wall", "percussive grains", "grain stretch", "full rip"]);
+test("h: granular left the chains: record type 3 reads as an empty node, off; nothing writes it; no menu, preset or macro names it", () => {
+  const r = G.chainRecord({ ...C.defaultChain(), nodes: [C.node("filter", true), C.node("color", true), C.node(), C.node("space")] });
+  r[3] = r[3] & 0xF0 | 3; r[4] |= 4; // node 3: granular, on, as an older studio wrote it
+  const c = G.parseChainRecord(r);
+  assert.deepEqual(c.nodes.map((n) => [n.type, n.on]), [["filter", true], ["color", true], ["empty", false], ["space", false]]);
+  assert.equal(G.chainRecord({ ...c, nodes: [{ type: "granular", on: false, params: [], grid: 1 }] })[2] & 15, 0);
+  assert.deepEqual(C.NODE_MENU, ["filter", "color", "space", "auto-wah", "whammy"]);
+  assert.deepEqual(C.defaultChain().nodes.map((n) => n.type), ["filter", "color", "empty", "space"]);
+  assert.ok(C.MACRO_PRESETS.every((p) => p.t.every(([ty]) => ty !== "granular")));
+  assert.equal(C.macroList(Uint8Array.from(C.MAC_DEF[2])).length, 3, "the other role's wash: blend, the echo send, wow");
+  // the built-in presets: the echo-verb, valid, importable, and they fit a lo-fi song's start with 4 stems
+  assert.deepEqual(C.BUILTIN.map((p) => p.name), ["dub echo", "echo wash"]);
   const back = C.importJson(C.exportJson(C.BUILTIN));
   C.BUILTIN.forEach((p, i) => {
-    const r = C.apply(p), c = C.fromRecord(r);
-    eqBytes(C.apply(back[i]), r, p.name);
-    assert.equal(c.nodes[0].type, "granular");
-    assert.ok(c.nodes[0].on && r[45] === p.chain.texture && r[45] !== 0, p.name);
-    // fits at the start of a lo-fi song (U1's measured table, 0.16.2): the light two with 4
-    // stems, the granular-heavy two (spread, a 2nd source) with 2
-    assert.ok(C.songCost(i < 2 || i === 4 ? [r, null] : [r, null, null, null], undefined, { lofi: 1 }).room >= 0, p.name);
+    const rec = C.apply(p);
+    eqBytes(C.apply(back[i]), rec, p.name);
+    assert.ok(C.fromRecord(rec).nodes[0].type === "space" && C.fromRecord(rec).nodes[0].on, p.name);
+    assert.ok(C.songCost([rec, null, null, null], undefined, { lofi: 1 }).room >= 0, p.name);
   });
-  const old = JSON.parse(C.exportJson([C.BUILTIN[0]]));
-  delete old.presets[0].chain.texture;
-  assert.equal(C.importJson(JSON.stringify(old))[0].chain.texture, 0);
-  assert.throws(() => C.importJson(JSON.stringify({ format: 1, presets: [{ name: "a", chain: { ...C.BUILTIN[0].chain, texture: 256 } }] })), /0\.\.255/);
 });
 test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, bits, tape bed byte", () => {
   const plain = C.songCost([null, null, null, null]);
@@ -496,9 +494,9 @@ test("o: macro presets: v2 records (6 x 4 B, zone index, curve), resolved to the
     });
     assert.equal(C.macroTargets(r, c).length, l.length);
   }
-  // a chain without granular: those targets drop
-  const nog = { ...c, nodes: c.nodes.map((n) => (n.type === "granular" ? { ...n, type: "empty" } : n)) };
-  assert.equal(C.macroList(C.macroPreset("full rip", nog)).length, 1);
+  // a chain without a space node: those targets drop
+  const nos = { ...c, nodes: c.nodes.map((n) => (n.type === "space" ? { ...n, type: "empty" } : n)) };
+  assert.equal(C.macroList(C.macroPreset("wash", nos)).length, 1);
   assert.equal(C.macroPreset("nope", c), null);
   // v1 records still read; through the song header byte for byte
   assert.equal(C.macroList(Uint8Array.from(C.MAC_DEF[0])).length, 4);
@@ -507,14 +505,13 @@ test("o: macro presets: v2 records (6 x 4 B, zone index, curve), resolved to the
   assert.deepEqual([...h.macros[0]], [...r]); assert.ok(h.macros[1].every((b) => b === 0));
 });
 test("h: the macro target editor (macedit.mjs): a preset copied, edited, byte for byte through the song header and back", () => {
-  const c = { ...C.defaultChain(), nodes: ["filter", "color", "granular", "space"].map((t) => C.node(t, true)) };
+  const c = { ...C.defaultChain(), nodes: ["filter", "color", "auto-wah", "space"].map((t) => C.node(t, true)) };
   const wash = C.macroPreset("wash", c), ts = ME.targetsOf(wash);
   assert.deepEqual([...ME.recordOf(ts)].slice(1), [...wash].slice(1), "a v2 preset copies exactly (the flags: custom, id dropped)");
   // edit: a curve, a zone, a node moved, a param, from / to; one out, a stem param and beat repeat in
   ts[0].curve = 4; ts[1].zone = 9; ts[2] = ME.retarget(ts[2], 0, 1, c); ts[3].param = 2; ts[3].from = 17; ts[3].to = 230;
-  ts.splice(4, 1);
   ts.push(ME.retarget(ME.fresh(c), 1, 0, c));
-  assert.equal(ts.length, 6);
+  assert.equal(ts.length, 5);
   assert.deepEqual([ts[2].node, ts[2].param], [1, 0], "moved to color: the param index kept (drive)");
   const r = ME.recordOf(ts);
   assert.equal(r[0] & 5, 5);
@@ -524,7 +521,7 @@ test("h: the macro target editor (macedit.mjs): a preset copied, edited, byte fo
   assert.deepEqual(C.macroList(h.macros[0]).map((t) => [t.kind, t.node, t.param, t.curve, t.t0, t.t1, t.from, t.to]),
     ts.map((t) => [t.kind, t.kind ? 0 : t.node, t.param, t.curve, ...C.ZONES[t.zone].map((k) => Math.floor((k * 255 + 4) / 8)), t.from, t.to]));
   assert.deepEqual(C.macroTargets(h.macros[0], c).map((t) => t.label),
-    ["echo-verb mix", "echo-verb decay", "tape color drive", "echo-verb smear", "granular feedback", "blend"]);
+    ["echo-verb mix", "echo-verb decay", "tape color drive", "echo-verb smear", "blend"]);
   assert.equal(C.macroTargets(h.macros[0], c)[0].pts[16][1], 2 / 3, "step4 at half travel");
   // a v1 role default copies to the nearest zones; 6 targets at most
   assert.equal(ME.targetsOf(Uint8Array.from(C.MAC_DEF[0])).length, 4);
@@ -533,17 +530,17 @@ test("h: the macro target editor (macedit.mjs): a preset copied, edited, byte fo
   assert.equal(ME.zoneLabel(0), "whole travel"); assert.equal(ME.zoneLabel(1), "0 – 1/2"); assert.equal(ME.zoneLabel(15), "3/8 – 1");
 });
 test("h: bake: static nodes on at start before the split, off the macro, rendered by render.wasm, taken out of the chain", async () => {
-  const nd = (type, on, p) => ({ ...C.node(type, on), ...(p ? { params: p } : {}) });
-  const c = { ...C.defaultChain(), nodes: [nd("filter", true, [40, 0, 0, 128, 0, 133, 0, 0, 255]), nd("color", true), nd("granular", true), nd("space", true)], split: 4 };
+  const nd = (type, on, p) => ({ ...C.node(type, on), ...(p ? { params: p } : {}) }), lfo = [128, 128, 128, 200, 0, 0, 0, 0, 255]; // a wah on its LFO moves
+  const c = { ...C.defaultChain(), nodes: [nd("filter", true, [40, 0, 0, 128, 0, 133, 0, 0, 255]), nd("color", true), nd("auto-wah", true, lfo), nd("space", true)], split: 4 };
   const none = C.macroRecord([]), onColor = C.macroRecord([{ kind: 0, node: 1, param: 0, curve: 0, zone: 0, from: 0, to: 200 }]);
-  assert.equal(C.bakeable(c, none), 2); // granular stops it
+  assert.equal(C.bakeable(c, none), 2); // the moving wah stops it
   assert.equal(C.bakeable(c, onColor), 1); // the macro moves the color
   assert.equal(C.bakeable({ ...c, split: 1 }, none), 1);
   assert.equal(C.bakeable({ ...c, nodes: [nd("filter", true, [40, 0, 30, 128, 0, 133, 0, 0, 255]), ...c.nodes.slice(1)] }, none), 0); // an LFO
   assert.equal(C.bakeable(C.defaultChain(), none), 0); // nothing on
   const mac = C.macroRecord([{ kind: 0, node: 3, param: 8, curve: 0, zone: 0, from: 0, to: 255 }, { kind: 1, node: 0, param: 1, curve: 0, zone: 0, from: 0, to: 99 }]);
   const b = C.bakeChain(c, mac, 2), l = C.macroList(b.mac);
-  assert.deepEqual(b.chain.nodes.map((x) => x.type), ["granular", "space", "empty", "empty"]);
+  assert.deepEqual(b.chain.nodes.map((x) => x.type), ["auto-wah", "space", "empty", "empty"]);
   assert.deepEqual([b.chain.split, l[0].node, l[1].kind, l[1].to, b.mac[0] & 5], [2, 1, 1, 99, 5]);
   // through render.wasm: the low-pass bakes into the audio (darker), deterministic; the record loses 2 nodes
   const w = await BK.bakeEngine(fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url)));
@@ -553,32 +550,32 @@ test("h: bake: static nodes on at start before the split, off the macro, rendere
   assert.deepEqual(o.baked, [2, 0]);
   assert.ok(hf(o.pcm[0]) < 0.25 * hf(st), "the low-pass in the audio");
   assert.equal(o.pcm[1], st); assert.equal(o.mono, 0b11 & ~(G.isMono(o.pcm[0]) ? 0 : 1));
-  assert.deepEqual(C.fromRecord(o.chains[0]).nodes.map((n) => n.type), ["granular", "space", "empty", "empty"]);
+  assert.deepEqual(C.fromRecord(o.chains[0]).nodes.map((n) => n.type), ["auto-wah", "space", "empty", "empty"]);
   const again = BK.bakeStems(w, [st], { chains: [r], macros: [none] });
   assert.deepEqual(again.pcm[0], o.pcm[0]);
   // a lo-fi song: baked at 24 kHz, handed back held (packSong's lofi() stores the 24 kHz frames)
   const lo = BK.bakeStems(w, [st], { chains: [r], macros: [none], lofi: 1 }).pcm[0];
   for (let k = 0; k < lo.length; k += 4) assert.ok(lo[k] === lo[k + 2] && lo[k + 1] === lo[k + 3]);
-  assert.throws(() => BK.bakeNode(w, nd("granular", true), new Int16Array(8)), /not bakeable/);
+  assert.throws(() => BK.bakeNode(w, nd("auto-wah", true, lfo), new Int16Array(8)), /not bakeable/);
 });
 test("h: the studio's stem choices: macro preset in the header, bake up to a node, the meter's cost of what the device plays", async () => {
   const nd = (type, on) => C.node(type, on), x = new Int16Array(2 * 3000).map((_, k) => (k * 911 % 3001) - 1500);
   const dark = { ...nd("filter", true), params: [40, 0, 0, 128, 0, 133, 0, 0, 255] };
-  const c = { ...C.defaultChain(), nodes: [dark, nd("color", true), nd("granular", true), nd("space")], split: 4 }, r = G.chainRecord(c);
+  const c = { ...C.defaultChain(), nodes: [dark, nd("color", true), { ...nd("auto-wah", true), params: [128, 128, 128, 200, 0, 0, 0, 0, 255] }, nd("space")], split: 4 }, r = G.chainRecord(c);
   // default: the role's record plays, nothing packed; a preset resolves on the chain; custom is the stem's own record
   assert.deepEqual([...C.stemMacro("default", r, 1).rec], C.MAC_DEF[1]); assert.equal(C.stemMacro("default", r, 1).packed, null);
-  const rip = C.stemMacro("full rip", r, 0);
-  assert.deepEqual([...rip.packed], [...C.macroPreset("full rip", c)]);
+  const rip = C.stemMacro("throw", r, 0);
+  assert.deepEqual([...rip.packed], [...C.macroPreset("throw", c)]);
   const own = Uint8Array.from(C.MAC_DEF[0]); own[0] |= 1;
   assert.equal(C.stemMacro("custom", r, 0, own).packed, own);
   assert.equal(C.MACRO_CHOICES.length, 7);
   const h = G.parseSongHeader(G.packSong([x, x], { chains: [r, null], macros: [rip.packed, null], mono: 0b10 }));
   assert.deepEqual([...h.macros[0]], [...rip.packed]); assert.equal(h.mono, 0b10);
-  // full rip moves granular + space only: filter and color can bake; the role default moves the filter: nothing can
+  // throw moves the echo send only: filter and color can bake (the wah on its LFO cannot); the role default moves the filter: nothing can
   assert.equal(C.stemBake(r, C.stemMacro("default", r, 0).rec, 4).max, 0);
   const b1 = C.stemBake(r, rip.rec, 1), b2 = C.stemBake(r, rip.rec, 9);
   assert.deepEqual([b1.max, b1.m, b2.m], [2, 1, 2]);
-  assert.deepEqual(C.fromRecord(b1.chain).nodes.map((n) => n.type), ["color", "granular", "space", "empty"]);
+  assert.deepEqual(C.fromRecord(b1.chain).nodes.map((n) => n.type), ["color", "auto-wah", "space", "empty"]);
   assert.equal(C.stemBake(r, rip.rec, 0).chain, r);
   // the meter: baked nodes cost nothing; mono saves; songCost = admit with nothing refused
   for (const o of [{}, { mono: 1 }, { lofi: 1, mono: 1 }]) {
@@ -617,15 +614,15 @@ test("h: mono stems: byte 197 bit n, L = R = the mid; equal channels are mono an
 test("h: cost line, summary, single-instance warnings", () => {
   const def = C.apply({ name: "d", chain: C.defaultChain() });
   assert.equal(C.summary(new Uint8Array(48)), "default");
-  assert.equal(C.summary(def), "filter > color > granular > space");
-  assert.equal(C.costLine(def), "710 / 337 at 4 voices; does not fit at 8");
+  assert.equal(C.summary(def), "filter > color > space");
+  assert.equal(C.costLine(def), "440 / 337 at 4 voices; does not fit at 8");
   const split = C.defaultChain(); split.split = 2; split.crossover = "lr4"; split.nodes[2] = C.node(); split.nodes[3] = C.node();
   assert.equal(C.summary(C.apply({ name: "s", chain: split })), "filter > color |");
   assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 165 + 120, room4: 337, room8: -120 });
-  const g = C.defaultChain(); g.nodes[2].on = true;
+  const g = C.defaultChain(); g.nodes[3].on = true;
   const rec = C.apply({ name: "g", chain: g });
   assert.equal(C.conflicts([rec, new Uint8Array(48), rec, new Uint8Array(48)]).length, 1);
-  assert.match(C.conflicts([rec, new Uint8Array(48), rec, rec])[0], /granular on at start on stems 1 and 3 and 4/);
+  assert.match(C.conflicts([rec, new Uint8Array(48), rec, rec])[0], /space on at start on stems 1 and 3 and 4/);
   assert.deepEqual(C.conflicts([rec, def, def, def]), []);
 });
 
@@ -1153,17 +1150,17 @@ test("o: admit (the rack's meter): songCost when nothing is refused; busy and no
   assert.equal(k.model, C.songCost([a, b, zero, zero]).model);
   assert.deepEqual(k.per, [cy("cy_filter") + cy("cy_color"), cy("cy_filter"), 0, 0]);
   assert.equal(k.room, k.budget - k.model);
-  // granular on two slots: the first takes the one instance
-  const g = on(["granular"]), r = C.admit([g, g], T.defaults(), { names: ["drums", "vocals"] });
+  // auto-wah on two slots: the first takes the one instance
+  const g = on(["auto-wah"]), r = C.admit([g, g], T.defaults(), { names: ["drums", "vocals"] });
   assert.deepEqual([r.nodes[0][0].state, r.nodes[1][0].state], ["on", "refused"]);
-  assert.equal(r.nodes[1][0].why, "granular is busy on drums: stays off");
-  assert.equal(r.wanted, r.model + cy("cy_grain"));
+  assert.equal(r.nodes[1][0].why, "auto-wah is busy on drums: stays off");
+  assert.equal(r.wanted, r.model + cy("cy_wah"));
   // color has two instances; a 3rd is busy
   const c3 = C.admit([on(["color"]), on(["color"]), on(["color"])]);
   assert.deepEqual(c3.nodes.map((n) => n[0].state), ["on", "on", "refused"]);
   // no room: the budget never passes
   const v = T.defaults(); v[T.I.budget_pct] = 50;
-  const full = C.admit([on(["granular", "space", "color", "filter"]), on(["whammy", "auto-wah"])], v);
+  const full = C.admit([on(["auto-wah", "space", "color", "filter"]), on(["whammy", "auto-wah"])], v);
   assert.ok(full.model <= full.budget && full.nodes.flat().some((n) => n.state === "refused" && /^no room: /.test(n.why)));
   // a split (blend < 255) costs cy_blend, admitted before the node at the split
   const s = C.admit([on(["filter", "color"], { split: 1, blend: 128 })]);

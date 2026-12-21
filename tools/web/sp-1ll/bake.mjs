@@ -6,7 +6,7 @@ import * as C from "./chains.mjs";
 import { lofi as down, isMono, chainRecord, lofiList } from "./song.mjs";
 
 const N = 4096; // render.h SP1LL_BAKE_N
-const TYPE = { filter: 1, color: 2, granular: 3, space: 4, "auto-wah": 5, whammy: 6 };
+const TYPE = { filter: 1, color: 2, space: 4, "auto-wah": 5, whammy: 6 };
 
 /** Instantiate render.wasm (its bytes) for baking. */
 export async function bakeEngine(wasm) {

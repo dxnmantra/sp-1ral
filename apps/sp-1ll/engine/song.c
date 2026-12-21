@@ -41,13 +41,15 @@ bool eng_chain_parse(const uint8_t *r, struct eng_chain *c)
 {
 	memset(c, 0, sizeof(*c));
 	if (!(r[0] & 1u)) {
-		static const uint8_t def[4] = {1, 2, 3, 4}; /* filter > color > granular > space */
+		static const uint8_t def[4] = {1, 2, 0, 4}; /* filter > color > (empty) > space */
 
 		memcpy(c->type, def, 4);
 		memset(c->grid, 1, 4);
 		c->blend = 255;
 		return false;
 	}
+	unsigned gone = 0;
+
 	c->xo = r[0] >> 1 & 3u;
 	c->xo = c->xo > 2 ? 0 : c->xo;
 	c->split = r[0] >> 3 & 7u;
@@ -55,12 +57,13 @@ bool eng_chain_parse(const uint8_t *r, struct eng_chain *c)
 	c->xf = r[1];
 	for (int i = 0; i < 4; i++) {
 		c->type[i] = r[2 + i / 2] >> (4 * (i & 1)) & 15u;
-		c->type[i] = c->type[i] > 6 ? 0 : c->type[i];
+		gone |= c->type[i] == 3 ? 1u << i : 0u; /* 3 was granular: an empty node, off */
+		c->type[i] = c->type[i] > 6 || c->type[i] == 3 ? 0 : c->type[i];
 		c->grid[i] = r[6 + i / 2] >> (4 * (i & 1)) & 15u;
 		c->grid[i] = c->grid[i] > 5 ? 1 : c->grid[i];
 		memcpy(c->param[i], r + 8 + ENG_KNOBS * i, ENG_KNOBS);
 	}
-	c->on = r[4] & 15u;
+	c->on = r[4] & 15u & ~gone;
 	c->blend = r[5];
 	c->capture = r[44];
 	c->gtex = r[45];

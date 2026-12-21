@@ -1031,25 +1031,25 @@ gridded song covers song frames from downbeat + (k - ceil(downbeat / L)) × L, L
 of a song without a grid, k × 2400. Readers ignore a track whose header does not check out.
 
 **Chain record** (`chain[i]`, stem i's effect chain, 48 B; all zero = the default chain:
-filter, color, granular, space with their default params):
+filter, color, an empty node, space with their default params):
 
 | Off | Field |
 |---|---|
 | 0 | flags: bit0 custom (0 = default chain, the rest ignored), bits 1-2 crossover (0 off, 1 LR2, 2 LR4), bits 3-5 split position (0 = before node 1 .. 4 = after node 4) |
 | 1 | crossover frequency (log 40 Hz - 2 kHz) |
-| 2 | node types, 4 × 4 bits, node 1 in the low nibble of byte 2: 0 empty, 1 filter, 2 color, 3 granular, 4 space, 5 auto-wah, 6 whammy |
+| 2 | node types, 4 × 4 bits, node 1 in the low nibble of byte 2: 0 empty, 1 filter, 2 color, 3 was granular (read as empty and off: granular plays in the granular pad mode only), 4 space (the echo-verb), 5 auto-wah, 6 whammy |
 | 4 | bits 0-3: node on at start |
 | 5 | blend (0 clean, 255 effected) |
 | 6 | chance grid, 4 × 4 bits: 0 1/32, 1 1/16, 2 1/8, 3 1/4 beat, 4 1 beat, 5 1 bar |
 | 8 | node params, 4 × 9 u8: page 1 f1-f4, page 2 f1-f4, vol |
-| 44 | granular capture source (0 target, 1-4 slot, 5 master), u8 granular texture, u16 preset tag (display only) |
+| 44 | u8 + u8, no longer read (were granular's capture source and texture), u16 preset tag (display only) |
 
 Granular texture (byte 45; 0 = none, the grains as before it), 2 bits each, drawn per grain at its start: bits 0-1 timing jitter of the grain interval (off, ±25, ±50, ±100 %), bits 2-3 spread (per-grain pan ±0.25, ±0.5, ±1 with a level down to -1.2, -2.5, -6 dB), bits 4-5 pitch scatter (±0.3 st, ±3 st, octaves -12 / 0 / +12), bits 6-7 reversed grains (1 in 4, 1 in 2, all). Records written before it hold 0.
 
 **Macro record** (`macro[i]`, stem i's flavor macro, 25 B): byte 0 flags (bit0 custom, 0 =
 the stem role's default, the rest ignored; bit1 springs back to 0 when Function is released,
 ignored from sp-1ll 0.17.0: every macro latches; bit2 v2 layout below; bits 3-7 in v2: the
-preset id, display only: 0 none, 1 wash, 2 dub, 3 close, 4 lift, 5 full rip).
+preset id, display only: 0 none, 1 wash, 2 dub, 3 close, 4 lift, 5 throw; 5 was full rip).
 
 v1 (bit2 0): 4 targets of 6 B: byte 0 kind (bits 6-7: 0 node param, 1 slot param, 2 beat
 repeat length, 3 empty) + node 1-4 (bits 0-1) + param (bits 2-5: p1-p8, vol; slot params 0

@@ -740,11 +740,31 @@ static int loop_emax(const struct eng *e)
 
 /* ---- voices: block cache, fetch, resampler ---- */
 
+/* The baked wash (engine.h struct eng bk): the lead's bakes, in a granular set; 0 = none. */
+static int bk_n(const struct eng *e)
+{
+	return e->cfg.pads == ENG_PAD_GRAIN && e->lead >= 0 && e->tl[e->lead].used ? e->tl[e->lead].song.nbake : 0;
+}
+
+/* Voice v plays a stem of the wash's group (its dry signal: what a bake replaces). */
+static bool bk_vg(const struct eng *e, const struct eng_voice *v)
+{
+	return v->tl >= 0 && v->tl == e->bk.tl && v->stem < ENG_SLOTS && e->tl[v->tl].song.bgrp >> v->stem & 1u;
+}
+
+/* The slot a voice plays in: a bake's voice is in none (never reversed, at half speed or cut). */
+static const struct eng_slot *vslot(const struct eng *e, const struct eng_voice *v)
+{
+	static const struct eng_slot none = {.va = -1, .vb = -1, .mute = {.v = 1.0f, .tgt = 1.0f}};
+
+	return v->stem >= ENG_SLOTS ? &none : &e->slot[v->slot];
+}
+
 static bool aligned(const struct eng *e, int n)
 {
 	const struct eng_voice *v = &e->voice[n];
 
-	return !e->slot[v->slot].rev && !e->slot[v->slot].half && !v->det && !v->br;
+	return !vslot(e, v)->rev && !vslot(e, v)->half && !v->det && !v->br;
 }
 
 /* Song frames per output frame of a timeline in this block. */
@@ -761,11 +781,11 @@ static uint64_t voice_inc0(const struct eng *e, int n)
 
 	if (v->det) {
 		float a = e->tape_v < 0.0f ? -e->tape_v : e->tape_v;
-		uint64_t inc = e->slot[v->slot].half ? t->inc_q >> 1 : t->inc_q;
+		uint64_t inc = vslot(e, v)->half ? t->inc_q >> 1 : t->inc_q;
 
 		return (inc >> 16) * (uint64_t)(a * 65536.0f);
 	}
-	if (e->slot[v->slot].half) {
+	if (vslot(e, v)->half) {
 		return t->inc_q >> 1;
 	}
 	return tl_inc(e, t);
@@ -1053,7 +1073,7 @@ static bool snb_hint(const struct eng *e, const struct eng_voice *v, const struc
 static int hint(const struct eng *e, int n, int32_t *pb)
 {
 	const struct eng_voice *v = &e->voice[n];
-	const struct eng_slot *s = &e->slot[v->slot];
+	const struct eng_slot *s = vslot(e, v);
 	int64_t base = -1, wa = 0, wl = 0;
 	int dir = 1, cnt = 0;
 
@@ -1197,8 +1217,8 @@ static void schedule(struct eng *e)
 		struct eng_voice *v = &e->voice[n];
 
 		cnt[n] = 0;
-		if (v->tl < 0 || !v->blocks) {
-			continue;
+		if (v->tl < 0 || !v->blocks || (e->bk.park && bk_vg(e, v))) {
+			continue; /* (a bake plays alone: its group's stems are not read) */
 		}
 		npath[n] = cnt[n] = path(e, n, pb[n], v->npath);
 		int h = hint(e, n, pb[n] + cnt[n]);
@@ -1385,10 +1405,10 @@ static uint64_t read_rate(const struct eng *e, int n, bool half, bool held)
 	for (int i = 0; i < ENG_VOICES; i++) {
 		const struct eng_voice *v = &e->voice[i];
 
-		if (v->tl < 0 || !v->blocks || (v->hold && !held)) {
+		if (v->tl < 0 || !v->blocks || (v->hold && !held) || (e->bk.park && bk_vg(e, v))) {
 			continue;
 		}
-		bool h = v->slot == n ? half : e->slot[v->slot].half;
+		bool h = v->slot == n && v->stem < ENG_SLOTS ? half : vslot(e, v)->half;
 
 		sum += vrate(e->tl[v->tl].inc_q, h) >> v->sh; /* lo-fi: 2^sh fewer blocks */
 	}
@@ -1421,6 +1441,12 @@ static void gr_key(struct eng *e);
 static void gr_act(struct eng *e, int n, bool on);
 static void gr_fader(struct eng *e, int n, uint16_t val, int thaw);
 static void gr_latch(struct eng *e, bool on);
+static void bk_reset(struct eng *e);
+static void bk_apply(struct eng *e);
+static void bk_key(struct eng *e, int k, bool dn);
+static void bk_fn_up(struct eng *e);
+static void bk_lift(struct eng *e, bool fast);
+static void bk_tick(struct eng *e);
 static void punch_key(struct eng *e, int k, bool dn);
 static int cpu_shed(struct eng *e, bool live);
 
@@ -2350,7 +2376,7 @@ static void tape_land(struct eng *e)
 			continue;
 		}
 		v->det = false;
-		int8_t dir = e->slot[v->slot].rev ? -1 : 1;
+		int8_t dir = vslot(e, v)->rev ? -1 : 1;
 
 		if (aligned(e, n)) {
 			v->dir = dir;
@@ -2410,7 +2436,7 @@ static void tape_step(struct eng *e)
 /* The granular mode's rolling window while granular is off: the mix, as granular writes it. */
 static void gr_roll(struct eng *e, const float *L, const float *R)
 {
-	if (e->cfg.pads == ENG_PAD_GRAIN && e->fx[ENG_FX_GRAIN].tgt < 0 && e->playing) {
+	if (e->cfg.pads == ENG_PAD_GRAIN && e->fx[ENG_FX_GRAIN].tgt < 0 && e->playing && !bk_n(e)) {
 		if (e->line.fill) { /* a wash's line was here: the window starts clean */
 			fx_grain_reset(&e->grain);
 			e->line.fill = 0;
@@ -2507,7 +2533,7 @@ static bool br_start(struct eng *e, int n, int ex, uint8_t max, bool half)
 {
 	const struct eng_slot *s = &e->slot[n];
 
-	if (!e->playing || s->va < 0 || s->vb >= 0 || e->brp.slot >= 0) {
+	if (!e->playing || s->va < 0 || s->vb >= 0 || e->brp.v >= 0) {
 		return false;
 	}
 	struct eng_voice *v = &e->voice[s->va];
@@ -2582,6 +2608,10 @@ static void br_wrap(struct eng *e, struct eng_voice *v)
 	const float *k = e->fx[ENG_FX_BREP].k;
 	int64_t over = v->ipos - e->brp.lz;
 
+	if (e->brp.slot < 0) { /* a bake's freeze: the window again, as it is */
+		(void)reprime(e, v, e->brp.la + (over < e->brp.lz - e->brp.la ? over : 0), v->frac);
+		return;
+	}
 	if (e->brp.retrig) {
 		e->brp.la = seg_S(e, v->tl);
 		e->brp.n = 0;
@@ -2625,7 +2655,9 @@ static void br_step(struct eng *e)
 static float br_gain(const struct eng *e, const struct eng_voice *v)
 {
 	float p = (float)(v->ipos - e->brp.la) + (float)v->frac * (1.0f / 4294967296.0f);
-	float a = ((float)(e->brp.lz - e->brp.la) - p) / BR_EDGE, b = e->brp.fin ? p / BR_EDGE : 1.0f;
+	/* a bake's freeze: two voices half a window apart, each fading over half of it (their sum holds) */
+	float edge = e->brp.slot < 0 ? 0.5f * (float)(e->brp.lz - e->brp.la) : BR_EDGE;
+	float a = ((float)(e->brp.lz - e->brp.la) - p) / edge, b = e->brp.fin ? p / edge : 1.0f;
 
 	return e->brp.g * clampf(a < b ? a : b, 0.0f, 1.0f);
 }
@@ -3409,6 +3441,7 @@ static void on_key(struct eng *e, int k, bool dn)
 				}
 			}
 			e->pad.first = 0;
+			bk_fn_up(e);
 		}
 	} else if (k <= ENG_T4) {
 		if (e->ctx == C_FN && e->draw.on) {
@@ -3490,6 +3523,7 @@ static void on_key(struct eng *e, int k, bool dn)
 			 */
 			e->brk_arm = k == ENG_RWD && (e->cfg.fn_brake || e->cfg.pads == ENG_PAD_GRAIN)
 					     ? e->blk + TAP_BLOCKS : 0;
+			e->bk.fwd = k == ENG_FWD && bk_n(e) ? 1 : 0; /* fwd held: the wash's entry, its freeze */
 		} else if (!dn && e->ctx == C_FN) {
 			if (e->blk - e->kdown[k] < TAP_BLOCKS && e->tape == TAPE_OFF) {
 				speed_step(e, k == ENG_FWD ? 1 : -1); /* a tap: the song speed */
@@ -4038,8 +4072,12 @@ static void tick(struct eng *e)
 				loop_off(e);
 			}
 			gr_out(e, false);
+			if (bk_n(e)) {
+				bk_lift(e, true);
+			}
 		}
 	}
+	bk_tick(e);
 	/* The guard's cuts come back by themselves, a slot each GBACK the guard stayed quiet, when
 	 * the cap has room for it (an un-cut's admission, without the flash); a slot the hand cut
 	 * or un-cut meanwhile is the hand's.
@@ -4727,7 +4765,9 @@ static void pad_key(struct eng *e, int k, bool dn)
 {
 	static const int8_t pair[4][4] = {{0, 5, 0, 0}, {5, 0, 7, 0}, {0, 7, 0, 6}, {0, 0, 6, 0}};
 
-	if (e->cfg.pads == ENG_PAD_GRAIN) { /* Track 4 the freeze, 1-3 the actions (as punch pads) */
+	if (e->cfg.pads == ENG_PAD_GRAIN && bk_n(e)) {
+		bk_key(e, k, dn); /* a baked wash: the devices' scenes, Track 2 the loop and the lift */
+	} else if (e->cfg.pads == ENG_PAD_GRAIN) { /* Track 4 the freeze, 1-3 the actions (as punch pads) */
 		if (k < 3) {
 			punch_key(e, k, dn);
 		} else if (dn) {
@@ -5713,6 +5753,8 @@ static void leds(struct eng *e)
 	const struct fx_grain *gr = &e->grain;
 	int gn = e->fx[ENG_FX_GRAIN].tgt; /* the slot granular is on (frozen / filling there) */
 
+	bool bgl = false;
+
 	/* Track row: slot levels (default for every context) */
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		const struct eng_slot *s = &e->slot[n];
@@ -5730,6 +5772,11 @@ static void leds(struct eng *e)
 			if ((d > 31 || d < -31) && t % 250 < 125) {
 				b *= 0.7f;
 			}
+		}
+		/* a bake sounds: its group is one lit Track LED (the first of its slots), the others dark */
+		if (e->bk.tl >= 0 && (e->bk.cur > 0 || e->bk.to > 0) && s->va >= 0 && bk_vg(e, &e->voice[s->va])) {
+			b = bgl ? 0.0f : b;
+			bgl = true;
 		}
 		L[n] = duty(b);
 	}
@@ -5774,6 +5821,21 @@ static void leds(struct eng *e)
 				L[i] = (uint32_t)(i < 4 ? 4 + i : 7 - i) < (up + 1) * 8 / ENG_MS(150) ? 1023 : 0;
 			}
 		}
+	} else if ((e->ctx == C_FN || gr_lay(e)) && bk_n(e)) {
+		/* a baked wash's layer. Track 1, 3, 4: the device on that fader, dim at its bottom, lit in
+		 * its first scene, in its second a blink on the beat. Track 2 the wash: lit while a bake
+		 * sounds or comes in; the lift armed: a flicker; the freeze: lit with a dark blip twice a
+		 * second; the held loop letting go: a blink
+		 */
+		for (int i = 0; i < 4; i++) {
+			L[4 + i] = e->ctx != C_FN ? (e->playing && beat % 4 == i ? 0 : duty(0.5f))
+						  : e->playing && beat % 4 == i ? 1023 : duty(0.15f);
+			L[i] = !e->bk.v[i] ? duty(0.15f) : e->bk.sc >> i & 1u && beat_phase >= 0.5f ? 0 : 1023;
+		}
+		L[1] = e->bk.lift ? (t % ENG_MS(60) < ENG_MS(30) ? 1023 : 0)
+		       : e->bk.frz ? (t % ENG_MS(500) < ENG_MS(80) ? 0 : 1023)
+		       : e->gr.rel ? (t % ENG_MS(250) < ENG_MS(125) ? 1023 : 0)
+		       : e->bk.cur > 0 || e->bk.to > 0 ? 1023 : duty(0.15f);
 	} else if ((e->ctx == C_FN || gr_lay(e)) && e->cfg.pads == ENG_PAD_GRAIN) {
 		for (int i = 0; i < 4; i++) { /* Track 1-3 the actions held, 4 the freeze */
 			/* the layer latched: the Play row lit, the beat a dark step across it */
@@ -6170,7 +6232,7 @@ int eng_fx_cycles(const struct eng *e)
 static int voice_cost(const struct eng *e, int n, int h)
 {
 	const struct eng_voice *v = &e->voice[n];
-	const struct eng_slot *s = &e->slot[v->slot];
+	const struct eng_slot *s = vslot(e, v);
 	const uint16_t *cy = e->cfg.cost;
 
 	if (v->tl < 0 || v->hold) {
@@ -6179,7 +6241,8 @@ static int voice_cost(const struct eng *e, int n, int h)
 	/* the slot an admitted chord replaces counts as cut from the admission: the strike that
 	 * cuts it waits on its grid point, and until then the chord sounds nothing
 	 */
-	bool cut = s->mute.tgt == 0.0f || (e->ch.xs == v->slot && !s->cut && pending_on(e, A_CHORD, -1));
+	bool cut = s->mute.tgt == 0.0f || (e->ch.xs == v->slot && !s->cut && pending_on(e, A_CHORD, -1)) ||
+		   (e->bk.park && bk_vg(e, v)); /* (a bake plays alone: its group's stems skip as a cut slot's) */
 
 	if (cut && !v->br && !(e->ch.on && ch_stem(e->ch.type) && e->ch.csrc == v->slot)) {
 		return rc(cy[ENG_CY_CUT], h); /* (a stem chord's source renders: its tap is before the cut) */
@@ -6187,7 +6250,8 @@ static int voice_cost(const struct eng *e, int n, int h)
 	uint64_t inc = s->half ? e->tl[v->tl].inc_q >> 1 : e->tl[v->tl].inc_q;
 	int c = inc == (uint64_t)1 << 32 ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE]; /* a braking voice too */
 
-	c = s->vb >= 0 && !e->voice[s->vb].hold ? c + cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE] : c;
+	c = (s->vb >= 0 && !e->voice[s->vb].hold) || (v->stem >= ENG_SLOTS && (e->bk.st == 2 || v->br))
+		    ? c + cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE] : c; /* (a bake's move, its freeze: a crossfade's) */
 	/* at 24 kHz the render halves; the decode (a lo-fi stem's stored frames) does not */
 	int d = cy[ENG_CY_VDEC] < c ? cy[ENG_CY_VDEC] : c;
 
@@ -6617,6 +6681,7 @@ static void gr_reset(struct eng *e)
 	e->gr.bkey = 0xFF;
 	e->gr.mark = -1;
 	fx_bank_init(&e->bank);
+	bk_reset(e);
 }
 
 /* The default map (engine.h ENG_GM_*; the studio's GRAIN_MAP_DEF). Faders: the playhead; the
@@ -6757,12 +6822,18 @@ static bool gm_fx(struct eng *e, int id, bool want, bool *on, bool *ref)
  * the double flash, and the mix stays out until it has been back at its bottom. The mix
  * back at its bottom with no freeze: granular lets go (20 ms), the song has played on.
  */
+static void gr_devs(struct eng *e);
+
 static void gr_apply(struct eng *e)
 {
 	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
 	const uint8_t *p = e->gr.p;
 	const uint8_t mb = 1u << ENG_GR_MACRO;
 
+	if (bk_n(e)) { /* a song with a baked wash: its layer */
+		bk_apply(e);
+		return;
+	}
 	gm_values(e);
 	bool up = p[ENG_GP_MIX] >= GR_BOTTOM;
 	float m = (float)p[ENG_GP_MIX] * (1.0f / 255.0f);
@@ -6800,6 +6871,28 @@ static void gr_apply(struct eng *e)
 	if (!e->gr.in) {
 		return;
 	}
+	gr_devs(e);
+	e->grain.frozen = e->gr.frz;
+	if (e->gr.frz && !e->gr.hold) {
+		e->gr.hold = true;
+		update_mutes(e);
+	}
+	x->k[0] = (float)p[ENG_GP_HEAD] * (1.0f / 255.0f);
+	x->k[1] = (float)p[ENG_GP_PITCH] * (1.0f / 255.0f);
+	x->k[2] = (float)p[ENG_GP_SIZE] * (1.0f / 255.0f);
+	x->k[3] = (float)p[ENG_GP_SPREAD] * (1.0f / 255.0f);
+	x->k[4] = (float)(p[ENG_GP_FEEDBACK] > 242 ? 242 : p[ENG_GP_FEEDBACK]) * (1.0f / 255.0f); /* (above: its hold) */
+	x->k[5] = (float)p[ENG_GP_TONE] * (1.0f / 255.0f);
+	x->k[8] = e->gr.frz ? 1.0f : m; /* frozen: the grains are all there is */
+	memcpy(x->kt, x->k, sizeof(x->kt));
+	x->kleft = 0;
+}
+
+/* The mode's devices from its values (gr.p): the band bank, tape color and the echo-verb on the master. */
+static void gr_devs(struct eng *e)
+{
+	const uint8_t *p = e->gr.p;
+
 	/* the band bank: on with its wet, while the grains are; admitted on its own */
 	e->gr.bref = e->gr.bref && p[ENG_GP_BANK + ENG_BK_WET];
 	if (!e->gr.bon && p[ENG_GP_BANK + ENG_BK_WET] && !e->gr.bref) {
@@ -6834,20 +6927,6 @@ static void gr_apply(struct eng *e)
 		y->k[8] = y->kt[8] = (float)w[0] * (1.0f / 255.0f);
 		y->kleft = 0;
 	}
-	e->grain.frozen = e->gr.frz;
-	if (e->gr.frz && !e->gr.hold) {
-		e->gr.hold = true;
-		update_mutes(e);
-	}
-	x->k[0] = (float)p[ENG_GP_HEAD] * (1.0f / 255.0f);
-	x->k[1] = (float)p[ENG_GP_PITCH] * (1.0f / 255.0f);
-	x->k[2] = (float)p[ENG_GP_SIZE] * (1.0f / 255.0f);
-	x->k[3] = (float)p[ENG_GP_SPREAD] * (1.0f / 255.0f);
-	x->k[4] = (float)(p[ENG_GP_FEEDBACK] > 242 ? 242 : p[ENG_GP_FEEDBACK]) * (1.0f / 255.0f); /* (above: its hold) */
-	x->k[5] = (float)p[ENG_GP_TONE] * (1.0f / 255.0f);
-	x->k[8] = e->gr.frz ? 1.0f : m; /* frozen: the grains are all there is */
-	memcpy(x->kt, x->k, sizeof(x->kt));
-	x->kleft = 0;
 }
 
 /* The mode's layer latched or let go (two clean Function taps). On: the faders wait for a
@@ -6939,11 +7018,13 @@ static void gr_key(struct eng *e)
 {
 	const struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
 
-	if (!e->cfg.ghold && e->gr.lp) {
+	bool song = !e->cfg.ghold || bk_n(e); /* (a baked wash's Track 2: always the loop) */
+
+	if (song && e->gr.lp) {
 		e->gr.rel = !e->gr.rel;
 		return;
 	}
-	if (!e->cfg.ghold) {
+	if (song) {
 		int ex = loop_emax(e) - e->cfg.gbars;
 
 		if (!e->playing || !e->beat_q || e->loop_on || pending_on(e, A_LOOP, -1) || e->npend == ENG_PEND) {
@@ -6996,9 +7077,489 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 		return;
 	}
 	s->mwait = false;
-	e->gr.v[n] = (uint8_t)(val >> 2);
+	(bk_n(e) ? e->bk.v : e->gr.v)[n] = (uint8_t)(val >> 2);
 	gl_put(e, GL_MAC + n, val); /* a gesture loop takes the ride as it takes a flavor macro's */
 	gr_apply(e);
+}
+
+/* ---- the baked wash (engine.h struct eng bk) ---- */
+
+#define BK_GLIDE ENG_MS(60)   /* the fader rests this long on a level before it is opened */
+#define BK_XF    ENG_MS(250)  /* a move's crossfade */
+#define BK_MOM   ENG_MS(300)  /* a scene key held this long swaps back when let go */
+#define BK_ARM   ENG_MS(2000) /* Track 2 held this long arms the lift */
+#define BK_FZ    12           /* the freeze's loop, stored blocks (252 ms at 24 kHz) */
+
+/* The default scenes (the studio's): ring (pitch, decay, tone, wet, waves, noise, rate), color
+ * (drive, wow, crush, tone), space (decay, tone, smear, time, wet); the second: the ring swell,
+ * the crush, a longer and darker space.
+ */
+static const uint8_t wsc_def[2][16] = {
+	{128, 150, 128, 180, 80, 0, 128, 120, 60, 0, 200, 150, 128, 128, 128, 160},
+	{128, 230, 160, 255, 200, 60, 100, 200, 0, 140, 128, 230, 90, 200, 180, 200},
+};
+
+static void bk_reset(struct eng *e)
+{
+	memset(&e->bk, 0, sizeof(e->bk));
+	e->bk.tl = e->bk.to = e->bk.va = e->bk.vb = e->bk.vf = -1;
+	e->bk.d0 = e->bk.d1 = e->bk.gl = 1.0f;
+}
+
+/* The group's stems are read again: silent until their rings are full. */
+static void bk_unpark(struct eng *e)
+{
+	for (int n = 0; e->bk.park && n < ENG_VOICES; n++) {
+		if (bk_vg(e, &e->voice[n])) {
+			e->voice[n].under = e->voice[n].fill = true;
+		}
+	}
+	e->bk.park = false;
+}
+
+/* The freeze ends at once: its partner goes, the bake is back on the song (fading in). */
+static void bk_unfreeze(struct eng *e)
+{
+	struct eng_voice *v = e->bk.va >= 0 ? &e->voice[e->bk.va] : NULL;
+
+	e->bk.frz = false;
+	if (e->bk.vf >= 0) {
+		e->voice[e->bk.vf].br = false;
+		voice_free(e, e->bk.vf);
+		e->bk.vf = -1;
+	}
+	if (v && v->br && e->brp.v == e->bk.va && e->brp.slot < 0) {
+		br_rejoin(e);
+	}
+}
+
+/* The wash lets go of everything it holds: the dry group as it is (its stems once they are read). */
+static void bk_drop(struct eng *e)
+{
+	bk_unfreeze(e);
+	voice_free(e, e->bk.va);
+	voice_free(e, e->bk.vb);
+	bk_unpark(e);
+	(void)gm_fx(e, ENG_FX_COLOR, false, &e->gr.con, &e->gr.cref);
+	(void)gm_fx(e, ENG_FX_VERB, false, &e->gr.von, &e->gr.vref);
+	e->gr.bon = false;
+	bk_reset(e);
+}
+
+/* A voice on the lead's bake k (0 ..): a stem's voice in every way, in no slot; -1 = none free. */
+static int bk_alloc(struct eng *e, int k)
+{
+	const struct eng_song *s = &e->tl[e->lead].song;
+	int n = voice_alloc(e, 0, e->lead, 0), sh = 1;
+
+	if (n < 0) {
+		return -1;
+	}
+	struct eng_voice *v = &e->voice[n];
+
+	for (int i = 0; i < ENG_SLOTS; i++) { /* the bakes' rate: 24 kHz when every stem is lo-fi */
+		sh = s->stem[i].blocks && !s->stem[i].sh ? 0 : sh;
+	}
+	v->stem = (uint8_t)(ENG_SLOTS + k);
+	v->lba = s->bake + (uint32_t)k * s->blen;
+	v->blocks = s->blen;
+	v->sh = (uint8_t)sh;
+	v->mono = false;
+	v->trim = 1.0f;
+	v->dir = 1;
+	return n;
+}
+
+/* The move to level `to` over len blocks begins: a bake's track is opened (admitted: the cap, the
+ * read rate), or the group's stems are read again; the crossfade starts when the rings are full.
+ */
+static bool bk_go(struct eng *e, int to, int len, bool loud)
+{
+	if (to > 0) {
+		int n = bk_alloc(e, to - 1);
+
+		if (n < 0 || !cpu_ok(e) || !admit(e, -1, false, 0)) {
+			voice_free(e, n);
+			if (loud) {
+				e->bk.ref = true;
+				e->refusals++;
+				nack(e);
+			}
+			return false;
+		}
+		e->bk.vb = (int8_t)n;
+	} else {
+		bk_unpark(e);
+	}
+	e->bk.to = (int8_t)to;
+	e->bk.st = 1;
+	e->bk.x = e->bk.x0 = 0.0f;
+	e->bk.len = (uint16_t)(len > 0 ? len : 1);
+	return true;
+}
+
+/* The level under the wash fader: its bottom the dry group, then the nearest of the n bakes (a
+ * level holds until the fader is 0.6 of a step away).
+ */
+static int bk_level(const struct eng *e, int n)
+{
+	int v = e->bk.v[1], d = v * n * 10 - e->bk.want * 2550;
+
+	if (v < 8) {
+		return 0;
+	}
+	return d > -1530 && d < 1530 ? e->bk.want : (2 * v * n + 255) / 510;
+}
+
+/* The layer's faders to the sound: the devices (an amount on the scene that is on), the level. */
+static void bk_apply(struct eng *e)
+{
+	const uint8_t *q[2] = {e->cfg.wsc_on ? e->cfg.wsc[0] : wsc_def[0], e->cfg.wsc_on ? e->cfg.wsc[1] : wsc_def[1]};
+	const uint8_t *ri = q[e->bk.sc >> 3 & 1u], *co = q[e->bk.sc >> 2 & 1u] + 7, *sp = q[e->bk.sc & 1u] + 11;
+	uint8_t *p = e->gr.p, *b = p + ENG_GP_BANK, *c = p + ENG_GP_COLOR, *w = p + ENG_GP_VERB;
+	int a = e->bk.v[3];
+
+	b[ENG_BK_PITCH] = ri[0];
+	b[ENG_BK_DECAY] = ri[1];
+	b[ENG_BK_TONE] = ri[2];
+	b[ENG_BK_WET] = (uint8_t)((a * ri[3] + 127) / 255);
+	b[ENG_BK_WAVES] = ri[4];
+	b[ENG_BK_WRATE] = 64;
+	b[ENG_BK_NOISE] = ri[5];
+	b[ENG_BK_NRATE] = ri[6];
+	a = e->bk.v[2];
+	for (int i = 0; i < 3; i++) {
+		c[i] = (uint8_t)((a * co[i] + 127) / 255);
+	}
+	c[3] = (uint8_t)(255 - (a * (255 - co[3]) + 127) / 255);
+	a = e->bk.v[0];
+	w[0] = (uint8_t)((a * sp[4] + 127) / 255);
+	memcpy(w + 1, sp, 4);
+	gr_devs(e);
+	int n = bk_n(e), lv = bk_level(e, n);
+
+	e->bk.ref = e->bk.ref && lv;
+	if (e->bk.pick && lv != e->bk.want) {
+		return; /* an entry holds the level until the fader reaches it */
+	}
+	e->bk.pick = false;
+	if (!e->bk.ref && lv != e->bk.want) {
+		e->bk.want = (uint8_t)lv;
+		e->bk.at = e->blk;
+	}
+}
+
+/* A scene swap's declick: the device's wet dips for this block (the color's and the space's fade
+ * in again as a latch does, the ring's wet is 0), and its tail is cut after it (bk_step).
+ */
+static void bk_swap(struct eng *e, int k)
+{
+	e->bk.sc ^= (uint8_t)(1u << k);
+	e->bk.swc |= (uint8_t)(1u << k);
+	if (k == 0 && e->gr.von) {
+		e->fx[ENG_FX_VERB].egn = 0;
+	} else if (k == 2 && e->gr.con) {
+		e->fx[ENG_FX_COLOR].egn = 0;
+	}
+	e->flash_fire = e->blk + ENG_MS(40);
+	bk_apply(e);
+}
+
+/* The lift: every device at its bottom and in its first scene, the wash back to the dry group,
+ * the held loop let go. The faders take their controls again at a move (the pickup). fast: the
+ * brake's (the dry group is what brakes).
+ */
+static void bk_lift(struct eng *e, bool fast)
+{
+	bk_unfreeze(e);
+	memset(e->bk.v, 0, sizeof(e->bk.v));
+	e->bk.swc |= e->bk.sc;
+	e->bk.sc = e->bk.lift = 0;
+	e->bk.pick = e->bk.ref = e->bk.t2 = false;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		e->slot[n].mwait = true;
+		e->slot[n].mref = e->fpos[n];
+	}
+	e->bk.want = 1; /* (bk_apply: a change) */
+	bk_apply(e);
+	e->bk.at = e->blk - BK_GLIDE;
+	e->bk.len = fast ? ENG_MS(30) : 0;
+	if (e->gr.lp) {
+		unqueue(e, A_LOOP, -1);
+		loop_off(e);
+		e->loop_e = e->pad.e0;
+		e->gr.lp = e->gr.rel = false;
+	}
+	e->flash_fire = e->blk + ENG_MS(40);
+}
+
+/* A Track key in the layer. 1, 3, 4: the scene of the device on that fader, swapped at the
+ * press; let go after BK_MOM: back (a tap stays). 2: a tap the bar-loop hold (gr_key), held
+ * BK_ARM: the lift is armed (bk_tick).
+ */
+static void bk_key(struct eng *e, int k, bool dn)
+{
+	uint8_t bit = (uint8_t)(1u << k);
+
+	if (k == ENG_T2) {
+		if (!dn && e->bk.t2) {
+			gr_key(e);
+		}
+		e->bk.t2 = dn;
+	} else if (dn) {
+		e->bk.mom |= bit;
+		bk_swap(e, k);
+	} else if (e->bk.mom & bit) {
+		e->bk.mom &= (uint8_t)~bit;
+		if (e->blk - e->kdown[k] >= BK_MOM) {
+			bk_swap(e, k);
+		}
+	}
+}
+
+/* Function up (the layer not latched: its keys end with it), or a tap of it with the layer
+ * latched: an armed lift fires.
+ */
+static void bk_fn_up(struct eng *e)
+{
+	if (!bk_n(e)) {
+		return;
+	}
+	for (int k = 0; !e->gr.layer && k < ENG_SLOTS; k++) {
+		if (e->bk.mom >> k & 1u) {
+			bk_key(e, k, false);
+		}
+	}
+	e->bk.t2 = e->gr.layer && e->bk.t2;
+	if (e->bk.lift) {
+		bk_lift(e, false);
+	}
+}
+
+/* Function + fwd held past a tap. The wash off: it comes in over the set's ramp (a beat), at the
+ * fader's level, or with the fader at its bottom at the set's entry level (the deepest), which
+ * the fader takes over when it reaches it. The wash on: the freeze, while held: the bake loops
+ * where it is (two voices half the loop apart, crossfading), the other stems play on.
+ */
+static void bk_fwd(struct eng *e)
+{
+	struct eng_voice *v = e->bk.va >= 0 ? &e->voice[e->bk.va] : NULL;
+	int n = bk_n(e);
+
+	if (!e->bk.cur && e->bk.to <= 0) {
+		int lv = bk_level(e, n), q = e->cfg.w_ramp ? e->cfg.w_ramp : 4;
+		uint64_t len = (beat_or_nominal(e) >> 32) * (uint64_t)q / (4u * ENG_BLOCK);
+
+		if (!lv) {
+			lv = e->cfg.w_entry && e->cfg.w_entry <= n ? e->cfg.w_entry : n;
+			e->bk.pick = true;
+		}
+		e->bk.ref = false;
+		e->bk.want = (uint8_t)lv;
+		e->bk.at = e->blk - BK_GLIDE;
+		e->bk.len = (uint16_t)(len < 5 ? 5 : len > 4000 ? 4000 : len);
+		return;
+	}
+	if (e->bk.st || !v || v->under || e->brp.v >= 0 || !e->playing || e->bk.frz) {
+		nack(e);
+		return;
+	}
+	int64_t len = (int64_t)BK_FZ * (ENG_FPB << v->sh), la = v->ipos - len / 2;
+	int m = la >= 0 && la + len <= (int64_t)e->tl[v->tl].song.frames ? bk_alloc(e, e->bk.cur - 1) : -1;
+
+	if (m < 0 || !cpu_ok(e) || !admit(e, -1, false, 0)) {
+		voice_free(e, m);
+		nack(e);
+		return;
+	}
+	e->brp.slot = -1;
+	e->brp.v = e->bk.va;
+	e->brp.la = la;
+	e->brp.lz = la + len;
+	e->brp.n = e->brp.max = 0;
+	e->brp.half = e->brp.stop = e->brp.retrig = false;
+	e->brp.fin = true;
+	e->brp.g = e->brp.sp = 1.0f;
+	v->br = true;
+	e->voice[m].br = true;
+	e->voice[m].ipos = la; /* half the loop behind */
+	e->voice[m].frac = v->frac;
+	e->bk.vf = (int8_t)m;
+	e->bk.frz = true;
+	e->flash_fire = e->blk + ENG_MS(40);
+}
+
+/* Per block (tick): Track 2 held arms the lift, which fires 2 bars on by itself; Function + fwd held. */
+static void bk_tick(struct eng *e)
+{
+	int n = bk_n(e);
+
+	if (!n) {
+		e->bk.fwd = e->bk.lift = 0;
+		e->bk.t2 = false;
+		return;
+	}
+	if (e->bk.t2 && e->blk - e->kdown[ENG_T2] >= BK_ARM) {
+		e->bk.t2 = false;
+		e->bk.lift = 1;
+		e->bk.lift_at = (uint32_t)(e->M + (int64_t)((beat_or_nominal(e) >> 32) * 2u * e->bpb));
+		e->flash_fire = e->blk + ENG_MS(40);
+	}
+	if (e->bk.lift && e->playing && (int32_t)((uint32_t)e->M - e->bk.lift_at) >= 0) {
+		bk_lift(e, false);
+	}
+	if (e->bk.fwd && (e->ctx != C_FN || !down(e, ENG_FWD))) {
+		if (e->bk.frz && bk_go(e, e->bk.cur, ENG_MS(100), false)) {
+			e->bk.frz = false; /* the bake from where the song is now: the loop fades into it */
+		} else {
+			bk_unfreeze(e);
+		}
+		e->bk.fwd = 0;
+	} else if (e->bk.fwd == 1 && e->blk - e->kdown[ENG_FWD] >= TAP_BLOCKS) {
+		e->bk.fwd = 2;
+		bk_fwd(e);
+	}
+}
+
+/* Per block, before the mix: the lead's bakes or none; a move that is due begins, one whose
+ * rings are full fades, one that is over lets its outgoing voice go; the dry group's gain.
+ */
+static void bk_step(struct eng *e)
+{
+	int n = bk_n(e);
+
+	if (e->bk.tl != (n ? e->lead : -1)) {
+		if (e->bk.tl >= 0) {
+			bk_drop(e);
+		}
+		e->bk.tl = (int8_t)(n ? e->lead : -1);
+	}
+	if (!n) {
+		return;
+	}
+	if (e->bk.st == 2 && e->bk.x >= 1.0f) { /* the move is over */
+		if (e->bk.vf >= 0) {
+			e->voice[e->bk.vf].br = false;
+			voice_free(e, e->bk.vf);
+			e->bk.vf = -1;
+		}
+		voice_free(e, e->bk.va);
+		e->bk.va = e->bk.vb;
+		e->bk.vb = -1;
+		e->bk.cur = e->bk.to;
+		e->bk.to = -1;
+		e->bk.st = 0;
+		e->bk.x = 0.0f;
+		e->bk.len = 0;
+		e->bk.park = e->bk.cur > 0;
+	}
+	e->bk.x0 = e->bk.x;
+	e->bk.d0 = e->bk.d1;
+	if (e->bk.swc) { /* a scene swapped a block ago: the old scene's tail is cut */
+		if (e->bk.swc & 1u) {
+			memset(e->verb.line, fx_mu_enc(0.0f), sizeof(e->verb.line));
+			e->verb.lp = e->verb.yl = e->verb.yr = 0.0f;
+		}
+		if (e->bk.swc & 8u) {
+			memset(e->bank.y, 0, sizeof(e->bank.y));
+		}
+		e->bk.swc = 0;
+	}
+	if (e->bk.frz && !e->playing) {
+		bk_unfreeze(e);
+	}
+	if (!e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && e->blk - e->bk.at >= BK_GLIDE &&
+	    !bk_go(e, e->bk.want, e->bk.len ? e->bk.len : BK_XF, true)) {
+		e->bk.want = (uint8_t)e->bk.cur;
+		e->bk.len = 0;
+	}
+	if (e->bk.st == 1 && e->playing) {
+		bool rdy = e->bk.vb < 0 || !e->voice[e->bk.vb].under;
+
+		for (int i = 0; e->bk.vb < 0 && i < ENG_VOICES; i++) {
+			rdy = rdy && !(bk_vg(e, &e->voice[i]) && e->voice[i].under && !e->voice[i].hold);
+		}
+		e->bk.st = rdy ? 2 : 1;
+	}
+	if (e->bk.st == 2 && e->playing) {
+		e->bk.x = clampf(e->bk.x + 1.0f / (float)e->bk.len, 0.0f, 1.0f);
+	}
+	e->bk.d1 = e->bk.cur == 0 ? (e->bk.st == 2 ? eqp(1.0f - e->bk.x) : 1.0f)
+				  : e->bk.to == 0 && e->bk.st == 2 ? eqp(e->bk.x) : 0.0f;
+}
+
+/* The bakes' voices over a segment, into the wash's own buffer (rs[3], rs[4]: the slots' scratch,
+ * free after them): the one sounding (and its freeze partner), the one coming in.
+ */
+static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, const float *x,
+		      int xs, float *l, float *r, bool run, uint64_t inc, bool flat);
+
+static void bk_seg(struct eng *e, int s0, int s1, const float *tgm, bool run, const uint64_t *vinc)
+{
+	float *g = e->rs[0], *x = e->rs[1], *l = e->rs[3], *r = e->rs[4];
+	float dx = (e->bk.x - e->bk.x0) / (float)(ENG_BLOCK >> e->hs);
+	bool xf = e->bk.st == 2;
+
+	memset(&l[s0], 0, sizeof(float) * (size_t)(s1 - s0));
+	memset(&r[s0], 0, sizeof(float) * (size_t)(s1 - s0));
+	/* its level and its cut are those of the group's first slot (the one lit Track LED) */
+	float gv = 1.0f, dg;
+
+	for (int n = ENG_SLOTS - 1; n >= 0; n--) {
+		const struct eng_slot *s = &e->slot[n];
+
+		if (s->va >= 0 && bk_vg(e, &e->voice[s->va])) {
+			float vv = clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f);
+
+			gv = vv * vv * s->mute.v;
+		}
+	}
+	dg = (gv - e->bk.gl) / (float)(s1 - s0);
+	for (int i = s0; i < s1; i++) {
+		e->bk.gl += dg;
+		g[i] = tgm[i] * e->bk.gl;
+		x[i] = xf ? e->bk.x0 + dx * (float)(i + 1) : 0.0f;
+	}
+	e->bk.gl = gv;
+	if (e->bk.va >= 0) {
+		voice_seg(e, e->bk.va, s0, s1, g, x, xf ? 1 : 0, l, r, run, vinc[e->bk.va], false);
+	}
+	if (e->bk.vf >= 0) {
+		voice_seg(e, e->bk.vf, s0, s1, g, x, xf ? 1 : 0, l, r, run, vinc[e->bk.vf], false);
+	}
+	if (e->bk.vb >= 0) {
+		voice_seg(e, e->bk.vb, s0, s1, g, x, 2, l, r, run, vinc[e->bk.vb], false);
+	}
+}
+
+/* The wash into the mix: the ring (the band bank) on it, and only on it, first. */
+static void gr_bank(struct eng *e, float *l, float *r, int nb);
+
+static void bk_mix(struct eng *e, float *L, float *R)
+{
+	float *l = e->rs[3], *r = e->rs[4];
+	int nb = ENG_BLOCK >> e->hs;
+	bool any = e->bk.va >= 0 || e->bk.vb >= 0, bank = e->gr.bon || e->bank.w1 > 0.0f;
+
+	if (e->bk.tl < 0 || !(any || bank)) {
+		return;
+	}
+	if (!any) { /* the ring's tail */
+		memset(l, 0, sizeof(float) * (size_t)nb);
+		memset(r, 0, sizeof(float) * (size_t)nb);
+	}
+	if (bank) {
+		for (int i = 0; i < nb; i++) {
+			e->bank.in[i] = 0.5f * (l[i] + r[i]);
+		}
+		ST_IN();
+		gr_bank(e, l, r, nb);
+		ST_OUT(ENG_ST_BANK);
+	}
+	for (int i = 0; i < nb; i++) {
+		L[i] += l[i];
+		R[i] += r[i];
+	}
 }
 
 /* Per block. Granular taken from the master (the CPU guard, another set): the mode lets go, and
@@ -7008,6 +7569,7 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
  */
 static void gr_step(struct eng *e)
 {
+	bk_step(e);
 	if (e->gr.wait && e->cfg.pads == ENG_PAD_GRAIN) { /* a request that waits for a fade: again */
 		e->gr.wait = false;
 		gr_apply(e);
@@ -7889,7 +8451,7 @@ static void gr_bank(struct eng *e, float *l, float *r, int nb)
 	b->waves = (float)v[ENG_BK_WAVES] * (1.0f / 255.0f);
 	b->noise = (float)v[ENG_BK_NOISE] * (1.0f / 255.0f);
 	b->nrate = (float)v[ENG_BK_NRATE] * (1.0f / 255.0f);
-	b->wet = e->gr.bon && e->fx[ENG_FX_GRAIN].on ? (float)v[ENG_BK_WET] * (1.0f / 255.0f) : 0.0f;
+	b->wet = e->gr.bon && (bk_n(e) ? !(e->bk.swc >> 3 & 1u) : e->fx[ENG_FX_GRAIN].on) ? (float)v[ENG_BK_WET] * (1.0f / 255.0f) : 0.0f;
 	if (v[ENG_BK_WRATE] >= 128) {
 		b->ph = clock_phase(e, e->M, beat_or_nominal(e) * 16u >> ((v[ENG_BK_WRATE] - 128) >> 4));
 	} else {
@@ -8189,6 +8751,14 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 				  set[164] - 1 != ENG_PAD_PITCH ? (uint8_t)(set[164] - 1) : ENG_PAD_CHORDS;
 		c->ghold = set[176] == 2;
 		c->gbars = set[177] >= 2 && set[177] <= 3 ? (uint8_t)(set[177] - 1) : 0;
+		c->wsc_on = set[173] == 1;
+		c->w_ramp = set[174] <= 64 ? set[174] : 0;
+		c->w_entry = set[175] <= 8 ? set[175] : 0;
+		c->w_xstems = set[498] == 2;
+		for (int i = 0; i < 2; i++) { /* ring at 178 (7 + 7), then color and space at 479 (9 + 9) */
+			memcpy(c->wsc[i], set + 178 + 7 * i, 7);
+			memcpy(c->wsc[i] + 7, set + 479 + 9 * i, 9);
+		}
 		memcpy(c->gmac, set + 192, sizeof(c->gmac));
 		c->rk_tap = set[165] == 1 ? ENG_RT_LEN : ENG_RT_CUE;
 		c->fn_brake = set[172] == 2; /* 0 and 1: off */
@@ -9363,6 +9933,19 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 				}
 			}
 		}
+		if (e->bk.tl >= 0 && (e->bk.d0 < 1.0f || e->bk.d1 < 1.0f) && s->va >= 0 && bk_vg(e, &e->voice[s->va])) {
+			/* in the wash's group: under the dry group's gain (0: as a cut slot) */
+			float d = e->bk.d0, dd = (e->bk.d1 - d) / (float)(ENG_BLOCK >> hs);
+
+			for (int i = s0; i < s1; i++) {
+				float w = d + dd * (float)(i + 1);
+
+				g[i] = gz ? 0.0f : g[i] * w;
+				fv[i] *= w;
+			}
+			flat = gz = false;
+			skip = skip || (e->bk.d0 == 0.0f && e->bk.d1 == 0.0f && !tap);
+		}
 		key |= tap; /* both render pre-fader into kl / kr */
 		int64_t pa = s->va >= 0 ? e->voice[s->va].ipos : 0, pb = s->vb >= 0 ? e->voice[s->vb].ipos : 0;
 		if (key) {
@@ -9412,6 +9995,9 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 			fol_scan(e, n, s->va, pa);
 			fol_scan(e, n, xf ? s->vb : -1, pb);
 		}
+	}
+	if (e->bk.va >= 0 || e->bk.vb >= 0) {
+		bk_seg(e, s0, s1, tgm, run, vinc);
 	}
 	TAP(ENG_TAP_CHORD, L, R, s0, s1);
 	if (run && !e->brk.src) { /* a brake's source block: the timelines keep real time */
@@ -9704,6 +10290,7 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 #ifdef SP1LL_TAPS
 	mflat = false; /* (the gain's tap reads every frame) */
 #endif
+	bk_mix(e, L, R);
 	ST(ENG_ST_VOICE);
 	chord_mix(e, L, R);
 	ST(ENG_ST_CHORD);
@@ -10270,6 +10857,9 @@ static uint32_t song_extent(const struct eng_song *s)
 	if (s->notes && s->lba + s->notes + s->notes_len > end) {
 		end = s->lba + s->notes + s->notes_len;
 	}
+	if (s->nbake) { /* the bakes and their table */
+		end = s->bake + s->nbake * s->blen + 1;
+	}
 	return end - s->lba;
 }
 
@@ -10344,6 +10934,7 @@ static bool jam_quiet(const struct eng *e)
 {
 	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->draw.on ||
+	    e->bk.cur || e->bk.to >= 0 || e->bk.want || e->bk.sc || e->bk.v[0] || e->bk.v[2] || e->bk.v[3] ||
 	    e->gr.in || e->gr.hold || e->gr.lp || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
 		return false;
 	}

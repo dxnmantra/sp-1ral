@@ -632,6 +632,11 @@ try {
 
   await check("the preview: play runs the device's engine in the worklet, frames flow, the faders and keys go live, a knob reaches the engine, stop", async () => {
     await js(`import("/sp-1ll/preview.mjs").then((m) => { window.__pv = m.state; })`);
+    // the transport's keys share one line: the four caps' tops, the four labels' tops (stop has no LED)
+    const tops = await js(`["play", "stop", "loop", "rec"].map((id) => [...document.getElementById(id).querySelectorAll("b, span")].map((x) => Math.round(x.getBoundingClientRect().top * 10)))`);
+    assert.ok(tops.every((t) => t.length === 2 && t[0] === tops[0][0] && t[1] === tops[0][1]), `key caps and labels in line: ${JSON.stringify(tops)}`);
+    assert.equal(new Set(await js(`[...document.querySelectorAll("#wash-pages button, #wash-play")].map((x) => x.querySelectorAll("i").length)`)).size, 1, "the wash plate's keys are built alike");
+    assert.equal(new Set(await js(`[...document.querySelectorAll("#wash-pages button")].map((x) => Math.round(x.getBoundingClientRect().top * 10))`)).size, 1);
     await js(`document.getElementById("play").click()`);
     await until(`window.__pv().on && window.__pv().stat?.blocks > 200`, "engine blocks flowing", 60000);
     const a = await js(`({ blocks: window.__pv().stat.blocks, pos: window.__pv().pos, since: window.__pv().since })`);

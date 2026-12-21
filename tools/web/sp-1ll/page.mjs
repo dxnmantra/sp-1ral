@@ -782,7 +782,7 @@ function pcmOf(buf, frames) {
 
 /** The wash's inputs: the stems as the device plays them, at the engine's rate (wash.mjs atRate). */
 function washStems(pcm, po) {
-  const hs = C.songCost(po.chains, costTable(), { lofi: po.lofi }).hs; // the engine's rate for this song
+  const hs = G.lofiList(po.lofi).slice(0, pcm.length).every((s) => s) ? 1 : 0; // the bakes' rate: 24 kHz when every stem is lo-fi
   return { hs, pcm: pcm.map((x, i) => WA.atRate(G.lofi(po.mono >> i & 1 ? G.toMono(x) : x, G.lofiList(po.lofi)[i], po.bits), G.lofiList(po.lofi)[i], hs)) };
 }
 const washMask = () => (1 << slots().length) - 1;

@@ -363,6 +363,14 @@ struct eng_cfg {
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
 	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
+	uint8_t wsc[2][16];   /* set: the wash layer's device scenes (bytes 173 = 1, 178-191, 479-496): two of
+			       * ring (pitch, decay, tone, wet, waves, noise, rate), color (drive, wow,
+			       * crush, tone), space (decay, tone, smear, time, wet), each of 255
+			       */
+	bool wsc_on;          /* set byte 173 = 1: the set's scenes, else the defaults */
+	uint8_t w_entry;      /* set byte 175: the level Function + fwd held enters at, 0 = the deepest */
+	uint8_t w_ramp;       /* set byte 174: that entry's ramp in quarter beats, 0 = 4 (a beat) */
+	bool w_xstems;        /* set byte 498 = 2: a song change in the wash takes the old stems out with it */
 	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap with no Play loop on (default the cue) */
 	bool fn_brake;        /* set setting: Function + rwd held is the brake (default off) */
 	uint8_t rk_atap;      /* set setting: ENG_RA_* the rocker tap after a chord strike (strum) */
@@ -410,6 +418,8 @@ struct eng_song {
 	uint16_t notes_len;
 	uint8_t notes_bits;                  /* stems analyzed (bits 0-3), bit 4 = 50 ms segments */
 	uint32_t cue;                        /* cue bar (0 = bar 1) */
+	uint32_t bake;                       /* the baked wash: its first track's block (absolute) */
+	uint32_t blen : 24, nbake : 4, bgrp : 4; /* a track's blocks, the tracks (0 none), the group (bit n stem n) */
 	struct {
 		uint32_t lba, blocks; /* absolute; 0 blocks = no stem */
 		float gain;           /* header trim */
@@ -1045,6 +1055,42 @@ struct eng {
 		uint8_t bkey;   /* the key its bands are on: the lead's key byte, + 0x40 none; 0xFF unset */
 		int32_t mark;   /* the freeze's marker: the lead's song frame at its bar line, -1 none */
 	} gr;
+	/* The baked wash (a granular set, a lead song with bakes: song.nbake): the wash is one of the
+	 * song's bake tracks, picked by the layer's fader 2 (its bottom: the dry group; then bake 1 ..
+	 * N, the one nearest the fader). A move is an equal-power crossfade to the level the fader
+	 * has rested on for BK_GLIDE: the incoming track is opened (a voice like a stem's, on the
+	 * lead's timeline), and the fade starts when its ring is full. A bake playing alone, the
+	 * group's stems are not read and not rendered (their positions run on); back at the bottom
+	 * they are read again and the fade waits for them. The layer's other faders are devices on
+	 * the mix after the wash: 1 space (the echo-verb), 3 color (tape color), 4 ring (the band bank,
+	 * on the wash only), each an amount on its scene (cfg.wsc: two a device, the Track key under
+	 * the fader swaps them at the press).
+	 */
+	struct {
+		int8_t tl;       /* the lead the state is of */
+		int8_t cur, to;  /* the level sounding (0: the dry group), the one coming in (-1: none) */
+		int8_t va, vb;   /* their voices, -1 = none (the dry group's are the slots') */
+		int8_t vf;       /* the freeze: va's partner on the loop */
+		uint8_t want;    /* the level under the fader */
+		uint8_t st;      /* a move: 0 none, 1 waits for the incoming ring, 2 the crossfade */
+		bool park;       /* a bake plays alone: the group's stems are not read */
+		bool ref;        /* refused: out until the fader has been back at its bottom */
+		bool pick;       /* an entry took the level: the fader takes over when it reaches it */
+		bool frz;        /* the freeze: the bake loops where it was */
+		uint8_t v[4];    /* the layer's fader values, of 255 (1: the wash) */
+		uint8_t sc;      /* devices in their second scene (bit n: fader n's) */
+		uint8_t swc;     /* a scene swapped: the device's tail is cut after this block (bits) */
+		uint8_t lift;    /* the lift: 1 armed */
+		uint8_t fwd;     /* Function + fwd: 1 down, 2 held past a tap (the entry or the freeze fired) */
+		uint8_t mom;     /* scene keys down in the layer (bits) */
+		bool t2;         /* Track 2 is down in the layer, not yet a hold */
+		uint32_t at;     /* the block the fader came to want */
+		uint32_t lift_at; /* the master frame the armed lift fires by itself (2 bars) */
+		uint16_t len;    /* the move's crossfade, blocks */
+		float x, x0;     /* the crossfade 0 .. 1 at this block's end and start */
+		float d0, d1;    /* the dry group's gain at this block's start and end */
+		float gl;        /* the bakes' level (the group's first slot's fader and cut) at the last sample */
+	} bk;
 	union ch_buf chb;                  /* the chord buffer: shifter line + note windows, or strings */
 	struct eng_nwin nw[CH_WINS];
 	float csig[ENG_BLOCK];             /* the stem source this block (mono, before gain) */

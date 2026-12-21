@@ -123,6 +123,8 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 		s->notes_len = (uint16_t)nlen;
 		s->notes_bits = h[498] & 0x1Fu;
 	}
+	uint32_t end = 1, bsh = 1; /* the end of the stems; the bakes' rate: 24 kHz when every stem is lo-fi */
+
 	for (int i = 0; i < ENG_SLOTS; i++) {
 		const uint8_t *st = h + 48 + 16 * i;
 		uint32_t start = le32(st), len = le32(st + 4);
@@ -145,9 +147,25 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 		if (start < 1 || start >= blocks || len > blocks - start || len < need) {
 			return -1;
 		}
+		bsh = sh ? bsh : 0;
 		s->stem[i].lba = lba + start;
 		s->stem[i].blocks = len;
 		s->stem[i].gain = trim_gain((int8_t)st[9]);
+		end = start + len > end ? start + len : end;
+	}
+	/* the baked wash (byte 499: the count, the group): N tracks of one length, the last one
+	 * ending at the extent's last block (their table, not read here)
+	 */
+	uint32_t nb = h[499] & 15u, room = blocks - 1 > end ? blocks - 1 - end : 0;
+
+	end = s->notes && s->notes + s->notes_len > end ? s->notes + s->notes_len : end;
+	room = blocks - 1 > end ? blocks - 1 - end : 0;
+	if (nb && nb <= 8 && h[499] >> 4 && room && room % nb == 0 &&
+	    room / nb >= (((s->frames + bsh) >> bsh) + ENG_FPB - 1) / ENG_FPB) {
+		s->nbake = nb;
+		s->bgrp = h[499] >> 4;
+		s->blen = room / nb;
+		s->bake = lba + end;
 	}
 	return 0;
 }

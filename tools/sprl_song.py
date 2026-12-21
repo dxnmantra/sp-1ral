@@ -138,7 +138,7 @@ def key_name(k: int) -> str:
 def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_conf=0,
                 tflags=0, cue=(0, 0, 0, 0), title="", artist="", roll=ROLL_DEFAULT,
                 chord=None, chain=None, macro=None, orig_bpm=0, notes=(0, 0, 0), lofi=0,
-                pan=None, hot_cues=None, bakes=0) -> bytes:
+                pan=None, hot_cues=None, bakes=0, bake_group=0) -> bytes:
     """512-byte header. bakes: the baked wash's track count (byte 499; bake_table). bpm/orig_bpm in BPM (float, stored Q16.16); stems = up to 4 dicts
     (start, len, role, trim, name), blocks from the song start; notes = the note track
     (start, len, bits); lofi: a number (every stem) or 4 (per stem): 0-2 = 48 / 24 / 12 kHz.
@@ -168,7 +168,7 @@ def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_co
     for i, rec in enumerate((macro or [])[:4]):
         h[392 + 25 * i:417 + 25 * i] = bytes(rec).ljust(25, b"\0")[:25]
     struct.pack_into("<IHB", h, 492, *notes)
-    h[499] = bakes
+    h[499] = bakes | (bake_group & 15) << 4 if bakes else 0
     struct.pack_into("<I", h, 500, round(orig_bpm * 65536))
     h[504] = 1 if any(sh) else 0  # the tape bed: on the master of every lo-fi song
     h[505:508] = pan_bytes(pan)
@@ -841,7 +841,7 @@ def parse_bake_table(song: bytes):
     """A song image's bake table, or None."""
     n = len(song) // BLOCK
     b = song[(n - 1) * BLOCK:n * BLOCK]
-    if not song[499] or b[0:8] != BAKE_MAGIC or b[8] != song[499] or b[8] > BAKES or \
+    if not song[499] & 15 or b[0:8] != BAKE_MAGIC or b[8] != song[499] & 15 or b[9] != song[499] >> 4 or b[8] > BAKES or \
             struct.unpack_from("<I", b, 508)[0] != zlib.crc32(b[:508]):
         return None
     bakes = [dict(zip(("start", "len", "mono"), struct.unpack_from("<IIB", b, 16 + 16 * i)))
@@ -903,7 +903,7 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
                       key=key, key_conf=255 if key_hand else 0, tflags=tflags, title=title,
                       artist=artist, cue=(cue, 0, 0, 0), roll=roll, chord=chord, notes=notes_hdr,
                       orig_bpm=orig_bpm if bpm else 0, lofi=lofi, pan=pan, hot_cues=hot_cues,
-                      bakes=len(bakes or []),
+                      bakes=len(bakes or []), bake_group=bake_group,
                       chain=[chain_record(c) if isinstance(c, dict) else bytes(c or bytes(48))
                              for c in (chains or [])])
     return hdr + bytes(data) + nt + bk
@@ -917,7 +917,7 @@ def check(song: bytes) -> dict:
         for b in range(s["start"], s["start"] + s["len"]):
             if song[b * BLOCK + 2] > 88 or song[b * BLOCK + 6] > 88:
                 raise SongError(f"stem {i + 1} block {b}: bad ADPCM step index")
-    if song[499]:
+    if song[499] & 15:
         t = parse_bake_table(song)
         if t is None:
             raise SongError("the bake table does not check out")

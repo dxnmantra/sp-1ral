@@ -994,7 +994,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals); u8 mono stems (sp-1ll 0.17.0: bit n = stem n stored mono, its blocks carry L = R and the device decodes the left only; bits 4-7 0; older firmware plays the same blocks as stereo); u8 stem rates (version 2 only, else 0: 2 bits per stem, stem n in bits 2n..2n+1: 0 / 1 / 2 = 48 / 24 / 12 kHz, 3 refused; `rate` at 12 is then the fastest stem's, and stem n's blocks hold 505 frames at its own rate); 1 × 0 |
 | 200 | u8 chain[4][48] |
 | 392 | u8 macro[4][25] |
-| 492 | u32 notes start, u16 notes len, u8 notes bits, u8 bakes (the baked wash's track count, 0 = none: the bake table below) |
+| 492 | u32 notes start, u16 notes len, u8 notes bits, u8 bakes (the baked wash: bits 0-3 the track count, 0 = none; bits 4-7 the group, bit 4 + n = stem n: the bake table below) |
 | 500 | u32 orig_bpm, Q16.16 (pre-stretched songs) |
 | 504 | u8 tape bed (0 none; not 0: brown noise on the master while this song leads and plays, at the tuning record's `bed_lvl` (§11.1; by default about -46 dBFS rms before the master volume), added after the effects, the grains and the echoes. The packers set 1 on a song with a lo-fi stem. Before sp-1ll 0.24.0: a level 1-255 under the "other" stem); u24 stem pans (sp-1ll 0.19.0; 0 = all centered, older firmware plays them centered): 6 bits per stem, stem n in bits 6n..6n+5, two's complement -31 (left) .. 31 (right), -32 reads as -31; a mono stem (byte 197) pans as a point (constant power, +3 dB at either end), a stereo one as a balance (the far side down to off, the near side at 1) |
 | 508 | u32 crc32 of bytes [0, 508) |
@@ -1002,16 +1002,20 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 A reader accepts a header when magic, version (1 or 2; version 2 with no stem rate of 3), codec, rate (one of the three) and crc pass and every stem with
 len > 0 lies inside the entry's len (`sprl_song_hdr_ok`). Fields a host does not set are 0.
 
-**Bake table** (a song with header byte 499 = N > 0: the song extent's last block). The baked
-wash: N tracks ("bakes", 1-8), each the wash of the group's stems at one level, rendered before
-the upload; the player's wash fader picks among them (bottom: the dry group, bake k at k / N of
-the travel, neighbors crossfaded at equal power). A bake is a run of ADPCM blocks like a stem,
-stereo, at the table's rate, padded to the song's length at that rate.
+**Bake table** (a song whose header byte 499 has a count N > 0: the song extent's last block).
+The baked wash: N tracks ("bakes", 1-8), each the wash of the group's stems at one level,
+rendered before the upload; the player's wash fader picks among them (bottom: the dry group,
+bake k around k / N of the travel; a move from one to the next is an equal-power crossfade). A
+bake is a run of ADPCM blocks like a stem, stereo, at the table's rate (24 kHz when every stem
+is lo-fi, else 48 kHz), padded to the song's length at that rate. The bakes are the same length
+and lie one after the other, the last one ending at the table: the player finds them from the
+header alone (bake k starts at the table's block - (N - k + 1) × len, len = (the table's block -
+the end of the stems and the note track) / N; a division with a remainder: no bakes).
 
 | Off | Field |
 |---|---|
 | 0 | char magic[8] = `SP1LBAK1` |
-| 8 | u8 count (= header byte 499), u8 group (bit n: stem n is in the wash's group: its dry signal is what the bakes replace), u8 rate shift (0 = 48 kHz, 1 = 24 kHz: the song's engine rate), 5 × 0 |
+| 8 | u8 count, u8 group (both as in header byte 499) (bit n: stem n is in the wash's group: its dry signal is what the bakes replace), u8 rate shift (0 = 48 kHz, 1 = 24 kHz: the song's engine rate), 5 × 0 |
 | 16 + 16 k | bake k + 1: u32 start, u32 len (blocks from the song start, inside the extent, before the table), u8 flags (bit 0: stored mono, L = R), 7 × 0 |
 | 508 | u32 crc32 of bytes [0, 508) |
 

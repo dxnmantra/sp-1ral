@@ -7614,7 +7614,7 @@ static void bake_songs(int nb)
 	lofi_sh = 1;
 	make_songs();
 	lofi_sh = 0;
-	for (int i = 0; i < 2; i++) { /* songs 0 and 1 */
+	for (int i = 0; i < 2 && i < NSONG; i++) { /* songs 0 and 1 */
 		uint8_t *h = img + 512 * (size_t)i * SLEN;
 
 		for (int n = 1; n < 4; n++) {

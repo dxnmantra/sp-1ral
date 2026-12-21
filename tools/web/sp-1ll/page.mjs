@@ -482,7 +482,7 @@ const setChanged = () => { saveSet(); showSet(); };
 function washSet(w) {
   if (!w) return undefined;
   const { plate, ...o } = w;
-  if (plate) o.scenes = Object.fromEntries(Object.entries(SET.WASH_KEYS).map(([d, ks]) => [d, st.wash.devices[d].scenes.map((sc) => ks.map((k) => sc[k]))]));
+  if (plate) o.scenes = Object.fromEntries(Object.entries(SET.WASH_KEYS).map(([d, ks]) => [d, st.wash.devices[d].scenes.map((sc) => ks.map((k) => sc[k] ?? 0))]));
   return o;
 }
 function setJson() {

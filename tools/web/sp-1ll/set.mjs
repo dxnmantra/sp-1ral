@@ -61,18 +61,20 @@ export function grainMapBytes(map = []) {
   return out;
 }
 export const GRAIN_BARS = ["4 bars", "2 bars", "1 bar"];
-// the baked wash's layer (settings.wash, bytes 173-175, 178-191, 479-496, 498): entry (0 the deepest bake, 1-8 that level), ramp (the
+// the baked wash's layer (settings.wash, bytes 173-175, 178-191, 479-499): entry (0 the deepest bake, 1-8 that level), ramp (the
 // entry's length in quarter beats, 1-64; none: a beat), stems (a song change in the wash), scenes ({ ring, color, space }: two scenes
 // each, the values in WASH_KEYS' order; none: the device's own)
 export const WASH_STEMS = ["stay", "fade"];
-export const WASH_KEYS = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone"], space: ["decay", "tone", "smear", "time", "wet"] };
+export const WASH_KEYS = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone", "noise"], space: ["decay", "tone", "smear", "time", "wet"] };
 const u8of = (v, what, hi = 255) => { if (!Number.isInteger(v) || v < 0 || v > hi) throw new Error(`${what}: 0-${hi}`); return v; };
 const washBytes = (w) => [w?.scenes ? 1 : 0, w?.ramp == null ? 0 : u8of(w.ramp, "wash.ramp", 64), w?.entry == null ? 0 : u8of(w.entry, "wash.entry", 8)];
-/** part 0: the ring's two scenes (7 + 7 B, at 178); part 1: the color's and the space's, scene by scene (9 + 9 B, at 479). */
+/** part 0: the ring's two scenes (7 + 7 B, at 178); part 1: the color's and the space's, scene by scene (9 + 9 B, at 479);
+ *  part 2: the color's noise in each scene (bytes 497 and 499). */
 function washScenes(w, part) {
-  if (!w?.scenes) return new Uint8Array(part ? 18 : 14);
+  if (!w?.scenes) return new Uint8Array(part === 2 ? 2 : part ? 18 : 14);
   const row = (d, i) => { const r = w.scenes[d]?.[i]; if (!Array.isArray(r) || r.length !== WASH_KEYS[d].length) throw new Error(`wash.scenes.${d}: two scenes of ${WASH_KEYS[d].length} values`); return r.map((v) => u8of(v, `wash.scenes.${d}`)); };
-  return Uint8Array.from(part ? [0, 1].flatMap((i) => [...row("color", i), ...row("space", i)]) : [0, 1].flatMap((i) => row("ring", i)));
+  if (part === 2) return Uint8Array.from([0, 1].map((i) => row("color", i)[4]));
+  return Uint8Array.from(part ? [0, 1].flatMap((i) => [...row("color", i).slice(0, 4), ...row("space", i)]) : [0, 1].flatMap((i) => row("ring", i)));
 }
 /** The pad mode of a saved set: the fx throws of 0.20.0 are punch pads. */
 export const padMode = (v) => (v === "fx throws" ? "punch pads" : v);
@@ -178,6 +180,7 @@ export function setRecord(j) {
   out[171] = optNew(CHORD_FADERS, st.chord_fader3, "chord_fader3");
   out.set(grainMapBytes(st.grain_map), 192);
   out.set(washBytes(st.wash), 173); out.set(washScenes(st.wash, 0), 178); out.set(washScenes(st.wash, 1), 479); out[498] = opt(WASH_STEMS, st.wash?.stems, "wash.stems");
+  { const nz = washScenes(st.wash, 2); out[497] = nz[0]; out[499] = nz[1]; }
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

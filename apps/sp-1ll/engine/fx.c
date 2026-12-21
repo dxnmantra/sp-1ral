@@ -496,6 +496,28 @@ void fx_color_run(struct fx_color *c, float *l, float *r, int n)
 		flush(&c->dc[ch]);
 		flush(&c->ts[ch]);
 	}
+	if (c->noise > 0.0f || c->ng1 > 0.0f) {
+		/* the noise: white, as loud as the sound is (its mean level over the block before,
+		 * up fast and down over ~30 ms), so it breathes with the sound and ends with it; at
+		 * the knob's top about 8 dB under the sound
+		 */
+		float s = 0.0f, g = c->ng0 = c->ng1, dg;
+
+		for (int i = 0; i < n; i++) {
+			s += absf(l[i]) + absf(r[i]);
+		}
+		s *= c->noise * c->e1 * 0.35f / (float)n;
+		c->ng1 += (s > c->ng1 ? 0.5f : 0.06f) * (s - c->ng1);
+		flush(&c->ng1);
+		dg = (c->ng1 - g) / (float)n;
+		for (int i = 0; i < n; i++) {
+			uint32_t z = fx_rng(&c->rng);
+
+			g += dg;
+			l[i] += g * (float)(int16_t)(z >> 16) * (1.0f / 32768.0f);
+			r[i] += g * (float)(int16_t)z * (1.0f / 32768.0f);
+		}
+	}
 }
 
 /* ---- echo-verb ---- */

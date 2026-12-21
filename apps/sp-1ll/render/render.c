@@ -475,6 +475,7 @@ static void wash_block(int o, int nb)
 		W.c.wow = a * (float)co[2] * u;
 		W.c.crush = a * (float)co[3] * u;
 		W.c.tone = 1.0f + a * ((float)co[4] * u - 1.0f);
+		W.c.noise = a * (float)co[5] * u;
 		W.c.mix = 1.0f;
 		fx_color_set(&W.c, 1.0f);
 		fx_color_run(&W.c, l, r, nb);

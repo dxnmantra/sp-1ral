@@ -7752,6 +7752,7 @@ static void test_bake_layer(void)
 	bk_fader(2, 255);
 	bk_fader(3, 255);
 	CHECK(E.gr.von && E.fx[ENG_FX_VERB].tgt == ENG_TGT_MASTER && E.gr.con && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER && E.gr.bon);
+	CHECK(E.fx[ENG_FX_COLOR].k[4] == 0.0f); /* the first scene: no noise */
 	CHECK(E.fx[ENG_FX_VERB].k[0] == 150.0f * (1.0f / 255.0f) && E.fx[ENG_FX_VERB].k[8] == 160.0f * (1.0f / 255.0f) && !E.bk.sc);
 	bk_fader(1, 255);
 	run(400);
@@ -7784,6 +7785,7 @@ static void test_bake_layer(void)
 	key(ENG_T3, false);
 	run(5);
 	CHECK(E.bk.sc == 5 && E.fx[ENG_FX_COLOR].k[2] == 140.0f * (1.0f / 255.0f));
+	CHECK(E.fx[ENG_FX_COLOR].k[4] == 90.0f * (1.0f / 255.0f) && E.color[0].noise == E.fx[ENG_FX_COLOR].k[4]); /* its noise */
 	/* Track 2: a tap holds the song's loop; held 2 s: the lift, armed, fires at the Function release */
 	key(ENG_T2, true);
 	run(5);

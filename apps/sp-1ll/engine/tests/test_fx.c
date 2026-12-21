@@ -479,6 +479,43 @@ static int extreme(int e, int blocks, float knob, float lim)
 	return bad;
 }
 
+/* The color's noise: as loud as the sound (10 dB up for 10 dB), silent after it. */
+static void test_color_noise(void)
+{
+	static struct fx_color A, B;
+	static float l[N], r[N], l2[N], r2[N];
+	double e[2] = {0.0, 0.0};
+	int tail = 0;
+
+	for (int pass = 0; pass < 2; pass++) {
+		float amp = pass ? 9486.8f : 3000.0f; /* +10 dB */
+
+		fx_color_init(&A, 7u);
+		fx_color_init(&B, 7u);
+		A.noise = 1.0f;
+		for (int b = 0; b < 400; b++) {
+			for (int i = 0; i < N; i++) {
+				l[i] = r[i] = l2[i] = r2[i] = b < 200 ? amp * (float)sin(PI2 * 220.0 * (b * N + i) / 48000.0) : 0.0f;
+			}
+			fx_color_set(&A, 1.0f);
+			fx_color_run(&A, l, r, N);
+			fx_color_set(&B, 1.0f);
+			fx_color_run(&B, l2, r2, N);
+			for (int i = 0; i < N; i++) {
+				double d = (double)l[i] - l2[i];
+
+				e[pass] += b >= 50 && b < 200 ? d * d : 0.0;
+				tail += b >= 380 && fabs(d) > 0.1; /* (-60 dB after 200 ms, -100 by 360) */
+			}
+		}
+	}
+	double rms0 = sqrt(e[0] / (150.0 * N)), up = db(sqrt(e[1] / e[0]));
+
+	CHECK(rms0 > 3000.0 * 0.15 && rms0 < 3000.0 * 0.6); /* about 8 dB under the sine */
+	CHECK(fabs(up - 10.0) < 1.0);
+	CHECK(tail == 0);
+}
+
 static void test_extremes(void)
 {
 	static const char *name[] = {"filter lp/hp", "filter scoop", "filter mids", "color",
@@ -1641,6 +1678,7 @@ int main(void)
 	test_duck();
 	test_pow();
 	test_extremes();
+	test_color_noise();
 	test_split();
 	test_shift();
 	test_grain();

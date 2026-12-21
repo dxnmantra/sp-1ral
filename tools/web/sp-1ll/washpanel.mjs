@@ -123,7 +123,7 @@ function fields() {
   key.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { sceneKey(d, false); e.preventDefault(); } });
   box.append(el("div", { className: "keys" }, key), knob("amount", x.amount, (v) => { x.amount = v; changed(); }, "wash-amount"));
   // (a knob writes the scene that sounds: a scene key in the middle of a drag moves the knobs to the other scene's values)
-  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k], (v) => { x.scenes[x.scene ? 1 : 0][k] = v; changed(); }); box.append(f); return [f.querySelector("input"), d, k]; });
+  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { x.scenes[x.scene ? 1 : 0][k] = v; changed(); }); box.append(f); return [f.querySelector("input"), d, k]; });
 }
 
 /** Draw the plate from the state. */

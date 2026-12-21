@@ -10,7 +10,7 @@ export const LEVELS = 8, LAYERS = 4, N = 960, PAR = 160; // render.h
 export const LEVEL_KEYS = ["size", "density", "spread", "scan", "feedback", "keep", "reverse", "octaves", "drift", "tone", "pitch", "texture", "layers", "head", "gain"];
 /** The devices after the wash, in the engine's order (the ring on the grains, then color and space on the whole mix),
  *  and each one's scene params in its record's order after the amount. */
-export const DEVICES = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone"], space: ["decay", "tone", "smear", "time", "wet"] };
+export const DEVICES = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone", "noise"], space: ["decay", "tone", "smear", "time", "wet"] };
 export const ORDER = ["wash", "ring", "color", "space"];
 const DEV_OFF = { space: 136, color: 144, ring: 152 };
 
@@ -22,7 +22,7 @@ export const levelDef = (t) => ({ size: lerp(110, 215, t), density: lerp(110, 25
 export const levelsDef = (n) => [...Array(n)].map((_, k) => levelDef(n > 1 ? k / (n - 1) : 1));
 const SCENES = {
   ring: [{ pitch: 128, decay: 150, tone: 128, wet: 180, waves: 80, noise: 0, rate: 128 }, { pitch: 128, decay: 230, tone: 160, wet: 255, waves: 200, noise: 60, rate: 100 }],
-  color: [{ drive: 120, wow: 60, crush: 0, tone: 200 }, { drive: 200, wow: 0, crush: 140, tone: 128 }],
+  color: [{ drive: 120, wow: 60, crush: 0, tone: 200, noise: 0 }, { drive: 200, wow: 0, crush: 140, tone: 128, noise: 90 }],
   space: [{ decay: 150, tone: 128, smear: 128, time: 128, wet: 160 }, { decay: 230, tone: 90, smear: 200, time: 180, wet: 200 }],
 };
 /** A wash: on (bake it into the upload), group (bit n: stem n of the upload's order), its levels, the fader, and the
@@ -147,13 +147,13 @@ export function sandOf(w, fader = w.fader) {
   const n = w.levels.length, x = fader / 255 * n, l = w.levels[Math.min(n - 1, Math.max(0, Math.ceil(x) - 1))], dev = (d) => { const v = w.devices[d]; return { a: v.amount / 255, s: v.scenes[v.scene ? 1 : 0] }; };
   const r = dev("ring"), c = dev("color"), s = dev("space");
   return { wash: { a: Math.min(1, x), size: l.size / 255, dens: (1 + Math.floor(l.density * 7 / 255)) * l.layers / 32, spread: l.spread / 255, scan: l.scan / 255 },
-    ring: { a: r.a * r.s.wet / 255, decay: r.s.decay / 255, waves: r.s.waves / 255 }, color: { a: c.a, drive: c.s.drive / 255, crush: c.s.crush / 255 },
+    ring: { a: r.a * r.s.wet / 255, decay: r.s.decay / 255, waves: r.s.waves / 255 }, color: { a: c.a, drive: c.s.drive / 255, crush: c.s.crush / 255, noise: (c.s.noise || 0) / 255 },
     space: { a: s.a * s.s.wet / 255, decay: s.s.decay / 255 } };
 }
-const F_CLOUD = 1, F_HOT = 2, F_TRAIL = 4;
+const F_CLOUD = 1, F_HOT = 2, F_TRAIL = 4, F_NOISE = 8, F_FINE = 16;
 /** The view's state at W x H cells: step(v) moves it a frame on under the settings v (sandOf), frame(sel) is its
  *  picture. The particles are typed arrays (n of them): x, y, vx, vy, nx / nv (the ring's push and its swing back),
- *  g (the grain), j (the piece), sz, blk (the color's block), trail, lit (frames), fl (F_CLOUD, F_HOT, F_TRAIL). */
+ *  g (the grain), j (the piece), sz, blk (the color's block), trail, lit (frames), fl (F_CLOUD, F_HOT, F_TRAIL; F_NOISE: it has shed its noise, F_FINE: it is a speck of it). */
 export class Sand {
   constructor(W = 256, H = 448) {
     const M = SAND.MAX, f = () => new Float32Array(M), b = () => new Uint8Array(M);
@@ -195,9 +195,15 @@ export class Sand {
           // a grain leaves echoes of itself, carried on by the wave
           if (!j) for (let q = 1; q <= 6; q++) this.add(g, 1000 + 8 * (t & 4095) + q, x, this.y[i], W / (480 - 300 * v.ring.waves) * q / 9, this.vy[i], 1, F_CLOUD); }
       }
-      if (k === 2 && co) { // chunkier: a block of 2 or 3 cells on a coarser grid, more of them full
+      if (k === 2 && co && !(this.fl[i] & F_FINE)) { // chunkier: a block of 2 or 3 cells on a coarser grid, more of them full
         const b = cc > 0.5 ? 3 : 2; if (b > this.blk[i]) this.blk[i] = b;
         if (hash(g, 197 + j) < 0.3 + 0.7 * cc) this.fl[i] |= F_HOT;
+        if (!(this.fl[i] & F_NOISE)) { // the noise: a second, finer cloud around it, of single dim cells (a lone grain sheds the most)
+          const nz = v.color.a * v.color.noise, m = j ? Math.floor(2 * nz + hash(g, 419 + j)) : Math.round(10 * nz), jj = (j * 13 + 40000) & 65535;
+          this.fl[i] |= F_NOISE;
+          for (let q = 1; q <= m; q++) this.add(g, (jj + q) & 65535 || 1, this.x[i] + (2 * hash(g, jj + 5 * q) - 1) * W / 24, this.y[i] + hash(g, jj + 5 * q + 1) * WIN / 4,
+            (2 * hash(g, jj + 5 * q + 2) - 1) * W / 9000, this.vy[i], 1, F_CLOUD | F_FINE);
+        }
       }
       if (k === 3 && sp) { // it floats, and some leave a thin trail
         const tr = Math.round(4 + 28 * v.space.a * v.space.decay);

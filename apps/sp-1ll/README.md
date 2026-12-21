@@ -485,7 +485,7 @@ lifts too. Function + fwd held with the wash off brings it in over a beat, at th
 with the fader at its bottom at the deepest bake (the fader takes over when it reaches it); with
 the wash on it freezes the bake while held. When the next song becomes the lead under a bake, its
 bake at the same level comes in over 2 bars. Set settings: the entry's level and length, the
-devices' scenes (CONTRACTS, set bytes 173-175, 178-191, 479-498). A song without bakes in the same
+devices' scenes (CONTRACTS, set bytes 173-175, 178-191, 479-499). A song without bakes in the same
 set has the live granular layer below.
 
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,

@@ -363,9 +363,10 @@ struct eng_cfg {
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
 	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
-	uint8_t wsc[2][16];   /* set: the wash layer's device scenes (bytes 173 = 1, 178-191, 479-496): two of
-			       * ring (pitch, decay, tone, wet, waves, noise, rate), color (drive, wow,
-			       * crush, tone), space (decay, tone, smear, time, wet), each of 255
+	uint8_t wsc[2][17];   /* set: the wash layer's device scenes (bytes 173 = 1, 178-191, 479-496, 497
+			       * and 499): two of ring (pitch, decay, tone, wet, waves, noise, rate),
+			       * color (drive, wow, crush, tone), space (decay, tone, smear, time, wet),
+			       * then the color's noise, each of 255
 			       */
 	bool wsc_on;          /* set byte 173 = 1: the set's scenes, else the defaults */
 	uint8_t w_entry;      /* set byte 175: the level Function + fwd held enters at, 0 = the deepest */
@@ -1081,6 +1082,7 @@ struct eng {
 		uint8_t v[4];    /* the layer's fader values, of 255 (1: the wash) */
 		uint8_t sc;      /* devices in their second scene (bit n: fader n's) */
 		uint8_t swc;     /* a scene swapped: the device's tail is cut after this block (bits) */
+		uint8_t cn;      /* the color's noise, of 255 (its scene's, by the amount) */
 		uint8_t lift;    /* the lift: 1 armed */
 		uint8_t fwd;     /* Function + fwd: 1 down, 2 held past a tap (the entry or the freeze fired) */
 		uint8_t mom;     /* scene keys down in the layer (bits) */

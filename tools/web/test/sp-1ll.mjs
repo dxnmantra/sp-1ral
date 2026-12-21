@@ -250,6 +250,12 @@ test("w: the sand view: three values; everything at its minimum one cell falls s
     if (d === "color") { let blk = 0; for (let i = 0; i < c.n; i++) blk = Math.max(blk, c.blk[i]); assert.ok(blk >= 2 && blk <= 3 && c.n === m.n, `the color: small blocks (${blk} cells), no more pieces`); }
     if (d === "space") { let tr = 0; for (let i = 0; i < c.n; i++) tr = Math.max(tr, c.trail[i]); assert.ok(tr >= 10, `the space: trails (${tr} cells)`); }
   }
+  // the color's noise: a finer second cloud of single cells from its window down, none with the noise at 0
+  { const nz = set((w) => { w.fader = 0; w.devices.color.amount = 255; w.devices.color.scenes[0].noise = 255; }), s = mk(), q = mk(), one = set((w) => { w.fader = 0; w.devices.color.amount = 255; });
+    for (let t = 0; t < T; t++) { s.step(nz); q.step(one); }
+    let fine = 0; for (let i = 0; i < s.n; i++) if (s.fl[i] & 16) { fine++; assert.ok(s.sz[i] === 1 && !s.blk[i] && !(s.fl[i] & 2) && s.y[i] >= s.top(2), "a speck: one dim cell, in or under the color's window"); }
+    for (let i = 0; i < q.n; i++) assert.ok(!(q.fl[i] & 16));
+    assert.ok(fine >= 10 && s.n === q.n + fine, `the color's noise: specks around a lone grain (${fine})`); }
   // a still shows which device is up: each alone lights many cells in its own window that the minimum does not
   if (process.env.SAND_LOOK) console.log("sand: cells a device alone lights in its own window", JSON.stringify(lit));
   for (const d of WA.ORDER) assert.ok(lit[d] > 0, `${d} alone shows in its window: ${lit[d]} cells more (${JSON.stringify(lit)})`);
@@ -1178,11 +1184,11 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   assert.equal(setRecord({}).length, 512);
   eqBytes(setRecord({}), pySet({}), "empty");
   // the baked wash's layer: entry, ramp, a song change's stems, the devices' two scenes
-  const ws = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, stems: "fade", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24], [25, 26, 27, 28]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
+  const ws = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, stems: "fade", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24, 51], [25, 26, 27, 28, 52]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
   const wr = setRecord(ws);
   eqBytes(wr, pySet(ws), "wash settings");
-  assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498]],
-    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 2]);
+  assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498], wr[497], wr[499]],
+    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 2, 51, 52]);
   assert.deepEqual([...setRecord({ settings: { wash: { entry: 0 } } }).subarray(173, 176)], [0, 0, 0]);
   assert.throws(() => setRecord({ settings: { wash: { scenes: { ring: [[1], [2]] } } } }), /two scenes of 7/);
   assert.throws(() => setRecord({ scenes: [...Array(17)].map(() => SET.scenes[0]) }), /16 scenes/);

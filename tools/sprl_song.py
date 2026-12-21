@@ -418,10 +418,10 @@ PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "ke
 # set bytes 176, 177: the granular mode's Track 4 and its held loop (README "granular mode")
 GRAIN_HOLDS = ("hold the song", "leave the song")
 GRAIN_BARS = ("4 bars", "2 bars", "1 bar")
-# the baked wash's layer (settings["wash"], bytes 173-175, 178-191, 479-496, 498)
+# the baked wash's layer (settings["wash"], bytes 173-175, 178-191, 479-499)
 WASH_STEMS = ("stay", "fade")
 WASH_KEYS = {"ring": ("pitch", "decay", "tone", "wet", "waves", "noise", "rate"),
-             "color": ("drive", "wow", "crush", "tone"), "space": ("decay", "tone", "smear", "time", "wet")}
+             "color": ("drive", "wow", "crush", "tone", "noise"), "space": ("decay", "tone", "smear", "time", "wet")}
 
 
 def _u8(v, what, hi=255):
@@ -534,7 +534,8 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
                 raise ValueError(f"wash.scenes.{d}: two scenes of {len(WASH_KEYS[d])} values")
             return [_u8(v, f"wash.scenes.{d}") for v in r]
         b[178:192] = bytes(row("ring", 0) + row("ring", 1))
-        b[479:497] = bytes(row("color", 0) + row("space", 0) + row("color", 1) + row("space", 1))
+        b[479:497] = bytes(row("color", 0)[:4] + row("space", 0) + row("color", 1)[:4] + row("space", 1))
+        b[497], b[499] = row("color", 0)[4], row("color", 1)[4]  # the color's noise
     b[498] = _opt(WASH_STEMS, w.get("stems"), "wash.stems")
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s

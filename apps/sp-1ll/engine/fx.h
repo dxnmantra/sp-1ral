@@ -57,6 +57,8 @@ void fx_filter_run(struct fx_filter *f, float *l, float *r, int n);
 
 struct fx_color {
 	float drive, wow, crush, tone, mix; /* knobs */
+	float noise;        /* knob: hiss that follows the sound's level (0: none) */
+	float ng0, ng1;     /* its gain at block start / end */
 	float line[FX_COLOR_LINE][2]; /* L / R interleaved: one address per frame */
 	uint32_t w, rng;
 	float pw, pf;       /* wow / flutter phase 0..1 */

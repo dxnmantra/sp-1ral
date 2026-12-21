@@ -6152,6 +6152,9 @@ static int fx_cost(const struct eng *e, int id, const float *k)
 	if (id == ENG_FX_GRAIN) {
 		return e->cfg.cost[ENG_CY_GRAIN] + (e->gcap ? e->cfg.cost[ENG_CY_GSRC] : 0);
 	}
+	if (id <= ENG_FX_COLOR2 && k[4] > 0.0f) {
+		return e->cfg.cost[ENG_CY_COLOR] + 15; /* its noise: a level and a draw a frame */
+	}
 	return e->cfg.cost[id <= ENG_FX_COLOR2 ? ENG_CY_COLOR
 			  : id == ENG_FX_VERB ? ENG_CY_VERB
 			  : id == ENG_FX_WAH	? ENG_CY_WAH
@@ -6911,12 +6914,13 @@ static void gr_devs(struct eng *e)
 	/* tape color and the echo-verb on the master, after the grains */
 	const uint8_t *c = p + ENG_GP_COLOR, *w = p + ENG_GP_VERB;
 
-	if (gm_fx(e, ENG_FX_COLOR, c[0] || c[1] || c[2], &e->gr.con, &e->gr.cref)) {
+	if (gm_fx(e, ENG_FX_COLOR, c[0] || c[1] || c[2] || e->bk.cn, &e->gr.con, &e->gr.cref)) {
 		struct eng_inst *y = &e->fx[ENG_FX_COLOR];
 
 		for (int i = 0; i < 4; i++) {
 			y->k[i] = y->kt[i] = (float)c[i] * (1.0f / 255.0f);
 		}
+		y->k[4] = y->kt[4] = (float)e->bk.cn * (1.0f / 255.0f); /* the baked wash's: its noise */
 		y->kleft = 0;
 	}
 	if (gm_fx(e, ENG_FX_VERB, w[0], &e->gr.von, &e->gr.vref)) {
@@ -7092,12 +7096,12 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 #define BK_FZ    12           /* the freeze's loop, stored blocks (252 ms at 24 kHz) */
 
 /* The default scenes (the studio's): ring (pitch, decay, tone, wet, waves, noise, rate), color
- * (drive, wow, crush, tone), space (decay, tone, smear, time, wet); the second: the ring swell,
- * the crush, a longer and darker space.
+ * (drive, wow, crush, tone), space (decay, tone, smear, time, wet), the color's noise; the
+ * second: the ring swell, the crush with its hiss, a longer and darker space.
  */
-static const uint8_t wsc_def[2][16] = {
-	{128, 150, 128, 180, 80, 0, 128, 120, 60, 0, 200, 150, 128, 128, 128, 160},
-	{128, 230, 160, 255, 200, 60, 100, 200, 0, 140, 128, 230, 90, 200, 180, 200},
+static const uint8_t wsc_def[2][17] = {
+	{128, 150, 128, 180, 80, 0, 128, 120, 60, 0, 200, 150, 128, 128, 128, 160, 0},
+	{128, 230, 160, 255, 200, 60, 100, 200, 0, 140, 128, 230, 90, 200, 180, 200, 90},
 };
 
 static void bk_reset(struct eng *e)
@@ -7233,6 +7237,7 @@ static void bk_apply(struct eng *e)
 		c[i] = (uint8_t)((a * co[i] + 127) / 255);
 	}
 	c[3] = (uint8_t)(255 - (a * (255 - co[3]) + 127) / 255);
+	e->bk.cn = (uint8_t)((a * q[e->bk.sc >> 2 & 1u][16] + 127) / 255);
 	a = e->bk.v[0];
 	w[0] = (uint8_t)((a * sp[4] + 127) / 255);
 	memcpy(w + 1, sp, 4);
@@ -8353,6 +8358,7 @@ static void fx_set(struct eng *e, int id)
 		c->wow = k[1];
 		c->crush = k[2];
 		c->tone = k[3];
+		c->noise = k[4];
 		c->mix = k[8];
 		fx_color_set(c, eg);
 	} else if (id == ENG_FX_VERB) {
@@ -8780,6 +8786,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		for (int i = 0; i < 2; i++) { /* ring at 178 (7 + 7), then color and space at 479 (9 + 9) */
 			memcpy(c->wsc[i], set + 178 + 7 * i, 7);
 			memcpy(c->wsc[i] + 7, set + 479 + 9 * i, 9);
+			c->wsc[i][16] = set[497 + 2 * i]; /* the color's noise */
 		}
 		memcpy(c->gmac, set + 192, sizeof(c->gmac));
 		c->rk_tap = set[165] == 1 ? ENG_RT_LEN : ENG_RT_CUE;

@@ -1,6 +1,6 @@
 /*
  * Host test for the sp-1ll effect DSP (fx.c), each block alone: the filter modes' responses
- * (lp / hp corners, scoop depth and its notch, the mids band's level and width), the spring's
+ * (lp / hp corners, scoop depth and its notch, the mids band's level and width), the echo-verb's
  * decay time and tail, the duck's envelope timing and pump, the tape stop curve's math, then
  * every effect at extreme settings (finite, bounded, no denormals) and its host cycles per
  * frame; the split: LR2 / LR4 lows + highs flat, with a color on the highs and the clean path
@@ -236,46 +236,100 @@ static void test_clicks(void)
 	}
 }
 
-/* Spring: an impulse, the wet energy in 50 ms windows; T60 from the decay slope. */
-static void test_spring(void)
+/* Echo-verb: a noise burst (ms long, amp of full scale), the wet in 10 ms windows, at both engine rates. Smear 0: the
+ * repeats stand alone (the first at the time knob's delay, each down by about the feedback,
+ * next to nothing between them); smear at its top: the same energy spread between the repeats
+ * (a tail); and after the input stops the tail ends in exact zeros (the send bus idles on it).
+ */
+static void verb_burst(struct fx_verb *s, float smear, float decay, int ms, float amp, double *win,
+		       int nwin, float *peak)
 {
-	static struct fx_spring s;
 	static float l[N], r[N];
-	double win[80] = {0};
-	float k[3] = {0.0f, 170.0f / 255.0f, 1.0f};
-	float t60s[3] = {0.5f, 2.0f, 4.0f};
 	uint32_t rng = 99u;
+	int nb = N >> fx_hs, per = 5; /* blocks a 10 ms window */
 
-	for (int t = 0; t < 3; t++) {
-		fx_spring_init(&s, 1u, 2u);
-		s.decay = k[t];
-		s.drip = 0.0f;
-		s.wet_only = true;
-		memset(win, 0, sizeof(win));
-		for (int b = 0; b < 80 * 25; b++) {
-			for (int i = 0; i < N; i++) { /* 20 ms of noise at -6 dBFS */
-				l[i] = r[i] = b < 10 ? (float)(fx_rng(&rng) >> 8) * (1.0f / 512.0f) - 16384.0f
-						     : 0.0f;
-			}
-			fx_spring_set(&s, 1.0f);
-			fx_spring_run(&s, l, r, N);
-			for (int i = 0; i < N; i++) {
-				win[b / 25] += (double)l[i] * l[i] + (double)r[i] * r[i];
-			}
+	fx_verb_init(s);
+	s->smear = smear;
+	s->decay = decay;
+	s->tone = 1.0f;
+	s->time = 0.5f; /* 60 ms x 2^1.535 = 174 ms */
+	s->wet_only = true;
+	for (int b = 0; b < nwin * per; b++) {
+		for (int i = 0; i < nb; i++) {
+			l[i] = r[i] = b < ms / 2 ? amp * ((float)(fx_rng(&rng) >> 8) * (1.0f / 256.0f) - 32768.0f) : 0.0f;
 		}
-		/* the slope between windows 4 (0.2 s) and the one 40 dB down or the last */
-		int w1 = 4;
-
-		while (w1 < 79 && 10.0 * log10(win[4] / (win[w1 + 1] + 1e-9)) < 40.0) {
-			w1++;
+		fx_verb_set(s, 1.0f);
+		fx_verb_run(s, l, r, nb);
+		for (int i = 0; i < nb; i++) {
+			win[b / per] += ((double)l[i] * l[i] + (double)r[i] * r[i]) * (double)(1 << fx_hs);
 		}
-		double slope = 10.0 * log10(win[4] / win[w1]) / ((w1 - 4) * 0.05);
-		double t60 = 60.0 / slope;
-
-		printf("  spring: decay knob %.2f -> T60 %.2f s (%.1f)\n", k[t], t60, t60s[t]);
-		CHECK(fabs(t60 - t60s[t]) <= 0.3 * t60s[t]);
-		CHECK(win[1] > 0.0 && win[2] > 0.0); /* a tail, not just the echo */
 	}
+	*peak = s->peak;
+}
+
+static void test_verb(void)
+{
+	static struct fx_verb s;
+	enum { NW = 1200 }; /* 12 s */
+	static double dry[NW], wet[NW];
+	float pk;
+
+	for (int hs = 0; hs < 2; hs++) {
+		fx_hs = (uint8_t)hs;
+		memset(dry, 0, sizeof(dry));
+		memset(wet, 0, sizeof(wet));
+		verb_burst(&s, 0.0f, 0.6f, 2, 0.5f, dry, NW, &pk);
+		CHECK(pk == 0.0f); /* the tail ended: zeros, not a limit cycle */
+		/* the repeats: windows 17 and 34-35 (174, 348 ms), silence between (windows 3-15, 20-32) */
+		double e1 = dry[16] + dry[17] + dry[18], e2 = dry[33] + dry[34] + dry[35] + dry[36], gap = 0.0;
+
+		for (int w = 3; w < 33; w++) {
+			gap += w < 16 || w > 19 ? dry[w] : 0.0;
+		}
+		double fb = sqrt(e2 / e1);
+
+		printf("  echo-verb %d kHz: plain repeats, 2nd / 1st %.2f (feedback 0.63), between %.1f dB\n",
+		       hs ? 24 : 48, fb, 10.0 * log10((gap + 1e-9) / e1));
+		CHECK(e1 > 1e6 && dry[2] + dry[10] < 1e-6 * e1); /* nothing before the first repeat */
+		CHECK(fb > 0.35 && fb < 0.7);                    /* the feedback, less the loop's low-pass */
+		CHECK(gap < 1e-3 * e1);
+		verb_burst(&s, 1.0f, 0.6f, 2, 0.5f, wet, NW, &pk);
+		CHECK(pk == 0.0f);
+		gap = 0.0;
+		for (int w = 20; w < 33; w++) {
+			gap += wet[w];
+		}
+		double all = 0.0, late = 0.0, dall = 0.0, dlate = 0.0;
+
+		for (int w = 0; w < NW; w++) {
+			all += wet[w];
+			dall += dry[w];
+			late += w >= 100 ? wet[w] : 0.0;
+			dlate += w >= 100 ? dry[w] : 0.0;
+		}
+		printf("  echo-verb %d kHz: smeared, between the repeats %.1f dB of the wet, after 1 s %.1f dB "
+		       "(plain %.1f)\n", hs ? 24 : 48, 10.0 * log10(gap / all), 10.0 * log10((late + 1e-9) / all),
+		       10.0 * log10((dlate + 1e-9) / dall));
+		CHECK(gap > 0.02 * all); /* the repeats smear into a tail */
+		CHECK(all > 0.25 * dall && all < 4.0 * dall); /* allpasses: the energy stays */
+		memset(wet, 0, sizeof(wet));
+		verb_burst(&s, 1.0f, 1.0f, 20, 0.5f, wet, NW, &pk); /* the top: a long tail, bounded, fading */
+		late = all = 0.0;
+		for (int w = 0; w < NW; w++) {
+			all += wet[w];
+			late += w >= 200 ? wet[w] : 0.0;
+		}
+		printf("  echo-verb %d kHz: decay and smear at the top, after 2 s %.1f dB of the wet\n",
+		       hs ? 24 : 48, 10.0 * log10((late + 1e-9) / all));
+		CHECK(late > 1e-3 * all && wet[NW - 1] < 0.1 * wet[200] && wet[NW - 1] < 1e-3 * wet[20]);
+		memset(wet, 0, sizeof(wet));
+		verb_burst(&s, 1.0f, 1.0f, 20, 0.01f, wet, NW, &pk); /* a quiet one: it ends in zeros too */
+		CHECK(wet[40] > 0.0 && pk == 0.0f);
+		memset(wet, 0, sizeof(wet));
+		verb_burst(&s, 0.6f, 1.0f, 20, 0.01f, wet, NW, &pk);
+		CHECK(wet[40] > 0.0 && pk == 0.0f);
+	}
+	fx_hs = 0;
 }
 
 /* Duck: key on at 0, off at 200 ms; the gain's attack and release. */
@@ -346,7 +400,7 @@ static void test_pow(void)
 /* ---- extremes, denormals, cycles ---- */
 
 static struct fx_color C;
-static struct fx_spring S;
+static struct fx_verb S;
 static struct fx_wah W;
 static struct fx_duck D;
 
@@ -370,7 +424,7 @@ static int extreme(int e, int blocks, float knob, float lim)
 
 	fx_filter_init(&F);
 	fx_color_init(&C, 7u);
-	fx_spring_init(&S, 1u, 2u);
+	fx_verb_init(&S);
 	fx_wah_init(&W);
 	fx_duck_init(&D);
 	F.f1 = F.f2 = F.lfo_d = F.lfo_r = F.sw = knob;
@@ -379,7 +433,7 @@ static int extreme(int e, int blocks, float knob, float lim)
 	F.dj = knob > 0.5f ? 1.0f : -1.0f;
 	C.drive = C.wow = C.crush = knob;
 	C.tone = 1.0f - knob;
-	S.decay = S.disp = S.drip = S.tone = knob;
+	S.decay = S.smear = S.time = S.tone = knob;
 	W.sens = W.range = W.q = knob;
 	W.mode = knob;
 	D.depth = D.rel = knob;
@@ -405,11 +459,9 @@ static int extreme(int e, int blocks, float knob, float lim)
 			fx_color_run(&C, l, r, N);
 			break;
 		case 4:
-			if (b == blocks / 4) {
-				fx_spring_crash(&S);
-			}
-			fx_spring_set(&S, 1.0f);
-			fx_spring_run(&S, l, r, N);
+			S.time = b & 64 ? knob : 1.0f - knob; /* the delay gliding */
+			fx_verb_set(&S, 1.0f);
+			fx_verb_run(&S, l, r, N);
 			break;
 		case 5:
 			fx_wah_set(&W, lfo, 1.0f);
@@ -428,7 +480,7 @@ static int extreme(int e, int blocks, float knob, float lim)
 static void test_extremes(void)
 {
 	static const char *name[] = {"filter lp/hp", "filter scoop", "filter mids", "color",
-				     "spring", "auto-wah", "duck"};
+				     "echo-verb", "auto-wah", "duck"};
 	static const float lim[] = {16 * 32768.0f, 4 * 32768.0f, 4 * 32768.0f, 2 * 32768.0f,
 				    2 * 32768.0f, 16 * 32768.0f, 32768.0f};
 	int all = 0;
@@ -1131,7 +1183,7 @@ static void test_grain_texture(void)
 static void test_cycles(void)
 {
 	static const char *name[] = {"filter lp/hp", "filter scoop", "filter mids", "color",
-				     "spring", "auto-wah", "duck", "split blend", "split lr2",
+				     "echo-verb", "auto-wah", "duck", "split blend", "split lr2",
 				     "split lr4"};
 	static float l[N], r[N], key[N], cbuf[2][FX_ALIGN + N];
 	const int blocks = 20000;
@@ -1157,8 +1209,8 @@ static void test_cycles(void)
 				fx_color_run(&C, l, r, N);
 				break;
 			case 4:
-				fx_spring_set(&S, 1.0f);
-				fx_spring_run(&S, l, r, N);
+				fx_verb_set(&S, 1.0f);
+				fx_verb_run(&S, l, r, N);
 				break;
 			case 5:
 				fx_wah_set(&W, 0.3f, 1.0f);
@@ -1179,6 +1231,18 @@ static void test_cycles(void)
 		/* the admission costs (M4 estimates) are the engine's one table, eng_cycles */
 		printf("  cpu %-13s %6.1f %s per frame\n", name[e], per, TICK_UNIT);
 	}
+	fx_hs = 1; /* the echo-verb's line is 12 kHz at either rate: per engine frame at 24 kHz */
+	{
+		unsigned long long t0 = TICKS();
+
+		for (int b = 0; b < blocks; b++) {
+			fx_verb_set(&S, 1.0f);
+			fx_verb_run(&S, l, r, N / 2);
+		}
+		printf("  cpu %-13s %6.1f %s per frame\n", "echo-verb 24k",
+		       (double)(TICKS() - t0) / ((double)blocks * (N / 2)), TICK_UNIT);
+	}
+	fx_hs = 0;
 	for (int e = 0; e < 2; e++) { /* whammy 1 / 2 intervals */
 		fx_shift_init(&H);
 		H.bend = st_knob(7);
@@ -1271,7 +1335,7 @@ int main(void)
 	test_scoop();
 	test_mids();
 	test_clicks();
-	test_spring();
+	test_verb();
 	test_duck();
 	test_pow();
 	test_extremes();

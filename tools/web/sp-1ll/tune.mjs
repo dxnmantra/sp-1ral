@@ -27,7 +27,7 @@ export const FIELDS = [
   ["cy_voice", 95, 0, 1333, "cycles/frame: a voice at 1.0x"], ["cy_resample", 225, 0, 1333, "cycles/frame: a resampling voice"],
   ["cy_xfade", 152, 0, 1333, "cycles/frame: a crossfading voice at 1.0x"], ["cy_cut", 10, 0, 1333, "cycles/frame: a voice cut to silence"],
   ["cy_filter", 55, 0, 1333, "cycles/frame"], ["cy_scoop", 55, 0, 1333, "cycles/frame"], ["cy_mids", 60, 0, 1333, "cycles/frame"],
-  ["cy_color", 165, 0, 1333, "cycles/frame"], ["cy_spring", 260, 0, 1333, "cycles/frame"], ["cy_wah", 90, 0, 1333, "cycles/frame"],
+  ["cy_color", 165, 0, 1333, "cycles/frame"], ["cy_verb", 220, 0, 1333, "cycles/frame"], ["cy_wah", 90, 0, 1333, "cycles/frame"],
   ["cy_duck", 45, 0, 1333, "cycles/frame"], ["cy_brep", 390, 0, 1333, "cycles/frame: beat repeat"], ["cy_send", 8, 0, 1333, "cycles/frame"],
   ["cy_blend", 50, 0, 1333, "cycles/frame"], ["cy_lr2", 100, 0, 1333, "cycles/frame"], ["cy_lr4", 120, 0, 1333, "cycles/frame"],
   ["emmc_bus", 2, 0, 2, "0 bit-bang, 1 SPIM 16 MHz, 2 SPIM 32 MHz"], ["read_seed", 900, 100, 4000, "blocks/s until a rate is measured"],

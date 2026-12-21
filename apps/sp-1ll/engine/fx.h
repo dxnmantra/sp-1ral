@@ -74,34 +74,35 @@ void fx_color_init(struct fx_color *c, uint32_t seed);
 void fx_color_set(struct fx_color *c, float engage);
 void fx_color_run(struct fx_color *c, float *l, float *r, int n);
 
-/* ---- spring reverb: 2 dispersive springs, mono in, L / R = spring A / B, + kick ---- */
-#define FX_SPRING_AP 6
+/* ---- echo-verb: a diffused echo, mono in, on its own line ----
+ * A feedback echo whose repeats pass three allpasses that live inside the echo's own line (one
+ * shift register, no memory beside it): with smear at 0 the repeats are plain, toward its top
+ * each repeat is smeared further, into a long tail. The line is 12 kHz mono mu-law at any
+ * engine rate (the frames of a line sample are averaged in, the output is linear between line
+ * samples): 512 ms in 6 KiB, a 6 kHz band, ~38 dB SNR; the loop's low-pass darkens every repeat.
+ * n is a multiple of 4 (48 kHz) or 2 (24 kHz).
+ */
+#define FX_VERB_RATE 12000.0f
+#define FX_VERB_LEN  6144
+#define FX_VERB_AP   3
 
-struct fx_spring {
-	float decay, tone, disp, drip, mix; /* knobs */
-	int16_t la[1856], lb[2144];          /* 37 / 43 ms + modulation room */
-	uint32_t wa, wb;
-	float apa[FX_SPRING_AP][3], apb[FX_SPRING_AP][4]; /* stretched allpasses, K = 3 / 4 */
-	uint32_t ka, kb;
-	float a;                 /* allpass coefficient */
-	float ga, gb, g_boost;   /* feedback */
-	float lpa, lpb, lpc;     /* loop low-pass */
-	float hp, hpx, hpc;      /* input pre-emphasis */
-	float ph, dr, drt;       /* delay LFO phase, drip offset + target */
-	uint32_t drng, krng, drip_left;
-	uint32_t crash_left, burst_left;
-	float burst_amp;
-	bool burst_clip;
-	float peak;              /* |L| + |R| of the block's last frame (the bus idles on it) */
+struct fx_verb {
+	/* knobs: f1 decay (feedback 0.2 .. 0.92), f2 tone (the loop's low-pass 0.5 .. 5.3 kHz), f3
+	 * smear (the allpasses' gain 0 .. 0.7), f4 time (60 .. 504 ms, log), vol mix
+	 */
+	float decay, tone, smear, time, mix;
+	uint8_t line[FX_VERB_LEN];
+	uint16_t w, d, dt;       /* the line's head; the echo's delay (cells) and its target */
+	float fb, a, lpc, lp;    /* feedback, allpass gain, the loop's low-pass */
+	float yl, yr;            /* the last line sample's output */
+	float peak;              /* the tail's level after the block (the bus idles on it) */
 	float e0, e1;            /* engage gain */
 	bool wet_only;           /* on the send bus: the return, wet only */
 };
 
-void fx_spring_init(struct fx_spring *s, uint32_t seed_drip, uint32_t seed_kick);
-void fx_spring_set(struct fx_spring *s, float engage);
-void fx_spring_run(struct fx_spring *s, float *l, float *r, int n);
-void fx_spring_knock(struct fx_spring *s); /* 5 ms HP noise burst, +12 dB */
-void fx_spring_crash(struct fx_spring *s); /* 20 ms burst, +20 dB, clipped; feedback 0.98 300 ms */
+void fx_verb_init(struct fx_verb *s);
+void fx_verb_set(struct fx_verb *s, float engage);
+void fx_verb_run(struct fx_verb *s, float *l, float *r, int n);
 
 /* ---- auto-wah: follower (or synced LFO) -> exp cutoff 300 Hz - 3 kHz -> SVF lp + bp ---- */
 struct fx_wah {

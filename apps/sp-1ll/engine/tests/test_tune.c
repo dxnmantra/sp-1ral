@@ -70,7 +70,7 @@ static void test_record(void)
 	t = d;
 	t.v[SP1LL_T_PAIR] = 2600;
 	t.v[SP1LL_T_SCAN_MS] = 10;
-	t.v[SP1LL_T_CY_SPRING] = 222;
+	t.v[SP1LL_T_CY_VERB] = 222;
 	for (int i = 0; i < 8; i++) {
 		t.v[SP1LL_T_LED_1 + i] = (uint16_t)(7 - i);
 	}

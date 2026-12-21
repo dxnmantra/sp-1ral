@@ -1736,12 +1736,12 @@ static void test_fx_roles(void)
 			CHECK(near(s->blend, 230.0f * (mv / (179.0f / 255.0f)) * (mv / (179.0f / 255.0f)) / 255.0f));
 			t = (mv - 77.0f / 255.0f) / (178.0f / 255.0f);
 			CHECK(near(s->send, 153.0f * t * t / 255.0f));
-			CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
+			CHECK(E.fx[ENG_FX_VERB].tgt == ENG_TGT_SEND);
 			break;
 		default: /* vocals: blend, send, high-pass not yet */
 			t = (mv - 51.0f / 255.0f) / (204.0f / 255.0f);
 			CHECK(near(s->send, 204.0f * t * t / 255.0f) && s->dj == 0.0f);
-			CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
+			CHECK(E.fx[ENG_FX_VERB].tgt == ENG_TGT_SEND);
 			break;
 		}
 		{ /* every role latches: keeps its value after Function (0.17.0: no spring back) */
@@ -2127,13 +2127,13 @@ static void test_fx_admission(void)
 	adm_rows = 0;
 	eight_voices();
 	CHECK(voices_used() == 8 && eng_fx_budget(&E) == 340);
-	adm(ENG_FX_SPRING, ENG_TGT_SEND, cy[ENG_CY_SPRING] + cy[ENG_CY_SEND]);
+	adm(ENG_FX_VERB, ENG_TGT_SEND, cy[ENG_CY_VERB] + cy[ENG_CY_SEND]);
 	adm(ENG_FX_COLOR, ENG_TGT_MASTER, cy[ENG_CY_COLOR]);
 	adm(ENG_FX_DUCK, ENG_TGT_MASTER, cy[ENG_CY_DUCK]);
 	adm(ENG_FX_F1, 0, cy[ENG_CY_FILTER]);
-	CHECK(eng_fx_latch(&E, ENG_FX_SPRING, -1));
+	CHECK(eng_fx_latch(&E, ENG_FX_VERB, -1));
 	run(12); /* faded out: bypassed */
-	CHECK(E.fx[ENG_FX_SPRING].tgt < 0);
+	CHECK(E.fx[ENG_FX_VERB].tgt < 0);
 	adm(ENG_FX_COLOR, ENG_TGT_MASTER, cy[ENG_CY_COLOR]);
 	adm(ENG_FX_DUCK, ENG_TGT_MASTER, cy[ENG_CY_DUCK]);
 	adm(ENG_FX_F1, 0, cy[ENG_CY_FILTER]);
@@ -2164,10 +2164,10 @@ static void test_fx_admission(void)
 	run(50);
 	CHECK(eng_fx_budget(&E) == 700);
 	for (int id = 0; id < ENG_FX_N; id++) {
-		int tgt = id < ENG_FX_FM ? id : id == ENG_FX_SPRING ? ENG_TGT_SEND
+		int tgt = id < ENG_FX_FM ? id : id == ENG_FX_VERB ? ENG_TGT_SEND
 					     : id == ENG_FX_BREP ? 0 : ENG_TGT_MASTER;
 		int c = id <= ENG_FX_FM ? cy[ENG_CY_FILTER] : id <= ENG_FX_COLOR2 ? cy[ENG_CY_COLOR]
-			: id == ENG_FX_SPRING ? cy[ENG_CY_SPRING] + cy[ENG_CY_SEND]
+			: id == ENG_FX_VERB ? cy[ENG_CY_VERB] + cy[ENG_CY_SEND]
 			: id == ENG_FX_WAH ? cy[ENG_CY_WAH] : id == ENG_FX_DUCK ? cy[ENG_CY_DUCK]
 			: id == ENG_FX_GRAIN ? cy[ENG_CY_GRAIN] : id >= ENG_FX_SHIFT ? cy[ENG_CY_SHIFT]
 							      : cy[ENG_CY_BREP];
@@ -2249,8 +2249,9 @@ static void test_fx_brep(void)
 	run(400);
 	CHECK(E.brp.slot < 0 && E.voice[E.slot[1].va].ipos == E.tl[0].S);
 	CHECK(!eng_fx_fire(&E, ENG_ACT_STUTTER, 2)); /* not latched there */
-	CHECK(!eng_fx_fire(&E, ENG_ACT_KNOCK, 0));   /* no spring */
-	CHECK(eng_fx_latch(&E, ENG_FX_SPRING, ENG_TGT_MASTER) && eng_fx_fire(&E, ENG_ACT_KNOCK, 0));
+	/* the spring's knock and crash went with it: the echo-verb has no actions */
+	CHECK(eng_fx_latch(&E, ENG_FX_VERB, ENG_TGT_MASTER) && !eng_fx_fire(&E, ENG_ACT_0, 0) &&
+	      !eng_fx_fire(&E, ENG_ACT_1, 0));
 	run(50);
 	CHECK(E.underruns == 0 && P.bad == 0);
 	printf("  fx: beat repeat on the grid, decays, releases, stutter rejoins\n");
@@ -2498,13 +2499,13 @@ static void test_fx_guard(void)
 	fader(3, 900);
 	step();
 	macro_to(3, 1023);
-	CHECK(E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND && E.fx[ENG_FX_SPRING].on);
-	for (int i = 0; i < 8 && E.fx[ENG_FX_SPRING].tgt >= 0; i++) {
+	CHECK(E.fx[ENG_FX_VERB].tgt == ENG_TGT_SEND && E.fx[ENG_FX_VERB].on);
+	for (int i = 0; i < 8 && E.fx[ENG_FX_VERB].tgt >= 0; i++) {
 		eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
 		run(12);
 	}
 	run(300);
-	CHECK(E.fx[ENG_FX_SPRING].tgt < 0);
+	CHECK(E.fx[ENG_FX_VERB].tgt < 0);
 	key(ENG_FN, false);
 	run(20);
 	CHECK(E.underruns == 0 && P.bad == 0);
@@ -2593,9 +2594,6 @@ static uint32_t script_fx(void)
 			eng_fx_latch(&E, ENG_FX_WAH, ENG_TGT_MASTER);
 			eng_fx_latch(&E, ENG_FX_DUCK, ENG_TGT_MASTER);
 			eng_fx_knob(&E, ENG_FX_DUCK, 2, 0);
-		}
-		if (b == 2000) {
-			eng_fx_fire(&E, ENG_ACT_CRASH, 0);
 		}
 		step();
 		h = hash_out(h);
@@ -2843,9 +2841,9 @@ static void test_chain_load(void)
 	rec_make(sp, T_SPACE, T_FILTER, T_EMPTY, T_EMPTY, 0x3, 4, 0, 255); /* space, filter */
 	rec_make(col, T_COLOR, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
 	for (int order = 0; order < 2; order++) { /* space, wah / wah, space on slot 2 */
-		const int ids[2] = {order ? ENG_FX_WAH : ENG_FX_SPRING, order ? ENG_FX_SPRING : ENG_FX_WAH};
-		const int cost[2] = {eng_cycles[order ? ENG_CY_WAH : ENG_CY_SPRING],
-				     eng_cycles[order ? ENG_CY_SPRING : ENG_CY_WAH]};
+		const int ids[2] = {order ? ENG_FX_WAH : ENG_FX_VERB, order ? ENG_FX_VERB : ENG_FX_WAH};
+		const int cost[2] = {eng_cycles[order ? ENG_CY_WAH : ENG_CY_VERB],
+				     eng_cycles[order ? ENG_CY_VERB : ENG_CY_WAH]};
 		int sum = eng_cycles[ENG_CY_LIMIT] + eng_cycles[ENG_CY_COLOR], want = 0, wnode = -1;
 		bool on[2];
 
@@ -2887,17 +2885,17 @@ static void test_chain_load(void)
 	E.port.trace = p_trace;
 	play_from_start();
 	run(20);
-	CHECK(E.fx[ENG_FX_SPRING].tgt == 0 && nref == 0);
+	CHECK(E.fx[ENG_FX_VERB].tgt == 0 && nref == 0);
 	uint32_t nk = E.nacks;
 
 	cue_next(1);
 	take_all(ENG_FWD);
 	for (int b = 0; b < 6000 && E.tl[E.voice[E.slot[1].va].tl].song.lba != LBA(1); b++) {
 		step();
-		CHECK(E.fx[ENG_FX_SPRING].tgt == 0); /* never moves */
+		CHECK(E.fx[ENG_FX_VERB].tgt == 0); /* never moves */
 	}
 	run(20);
-	CHECK(E.fx[ENG_FX_SPRING].tgt == 0 && E.slot[1].ninst[0] < 0);
+	CHECK(E.fx[ENG_FX_VERB].tgt == 0 && E.slot[1].ninst[0] < 0);
 	CHECK(E.fx[ENG_FX_F2].tgt == 1 && E.slot[1].ninst[1] == ENG_FX_F2);
 	CHECK(nref == 1 && ref_ev[0][0] == 1 && ref_ev[0][1] == 0 && E.nacks == nk + 1);
 	CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
@@ -2989,29 +2987,23 @@ static void test_chain_table(void)
 		  (const uint8_t *[]){fsplit, fsplit, flr2, flr4});
 }
 
-/* Chance: a spring node on slot 1 with knock chance 100 % fires on every 1/16 beat; at 50 %
- * the same seed gives the same fires and samples, another seed others; at 0 % the RNG still
- * rolls.
+/* Chance: a beat repeat on slot 1 with stutter chance 100 % rolls on every 1/16 beat and fires
+ * whenever it is free to; at 50 % the same seed gives the same fires and samples, another seed
+ * others; at 0 % the RNG still rolls.
  */
 static uint32_t chance_run(uint8_t knock, uint32_t seed, uint32_t *fires, uint32_t *rng)
 {
 	struct eng_cfg c;
-	uint8_t r[48];
 	uint32_t h = 2166136261u;
-	struct eng_chain ch;
 
 	eng_cfg_default(&c);
 	c.seed = seed;
+	c.cost[ENG_CY_BREP] = 50; /* (the model is not the subject) */
 	setup_cfg(0, &c);
-	rec_make(r, T_SPACE, T_EMPTY, T_EMPTY, T_EMPTY, 0x1, 4, 0, 255);
-	eng_chain_parse(r, &ch);
-	ch.param[0][6] = knock;
-	ch.grid[0] = 1; /* 1/16 beat: 1,500 frames at 120 BPM */
-	eng_chain_pack(&ch, r);
 	play_from_start();
-	eng_chain_set(&E, 0, r);
+	CHECK(eng_fx_latch(&E, ENG_FX_BREP, 0) && eng_fx_knob(&E, ENG_FX_BREP, 7, knock));
 	run(2);
-	CHECK(E.fx[ENG_FX_SPRING].tgt == 0);
+	CHECK(E.fx[ENG_FX_BREP].tgt == 0);
 	uint32_t f0 = E.fires;
 	int64_t m0 = E.M;
 
@@ -3020,7 +3012,7 @@ static uint32_t chance_run(uint8_t knock, uint32_t seed, uint32_t *fires, uint32
 		h = hash_out(h);
 	}
 	*fires = E.fires - f0;
-	*rng = E.rng[ENG_ACT_KNOCK];
+	*rng = E.rng[ENG_ACT_STUTTER];
 	CHECK(E.M - m0 == 1000 * ENG_BLOCK);
 	return h;
 }
@@ -3033,8 +3025,8 @@ static void test_chance(void)
 	uint32_t hy = chance_run(128, 7, &fc, &rc);
 	uint32_t hz;
 
-	CHECK(fa == 1000 * ENG_BLOCK / 1500); /* every grid step */
-	CHECK(hx == hy && fb == fc && rb == rc && fb > fa / 4 && fb < 3 * fa / 4);
+	CHECK(fa > 8 && fa <= 1000 * ENG_BLOCK / 1500); /* (a stutter running takes no other) */
+	CHECK(hx == hy && fb == fc && rb == rc && fb > 4 && fb <= fa);
 	hz = chance_run(128, 8, &fc, &rc);
 	CHECK(hz != hx && rc != rb);
 	(void)chance_run(0, 7, &f0, &rz);
@@ -3250,7 +3242,7 @@ static void test_grain_admission(void)
 	CHECK(E.grain.frozen && !E.grain.fill);
 	/* over the budget: 8 voices (340), the send spring (213) leaves too little */
 	eight_voices();
-	CHECK(eng_fx_latch(&E, ENG_FX_SPRING, ENG_TGT_SEND));
+	CHECK(eng_fx_latch(&E, ENG_FX_VERB, ENG_TGT_SEND));
 	uint32_t nk = E.nacks;
 
 	CHECK(eng_fx_cycles(&E) + eng_cycles[ENG_CY_GRAIN] > eng_fx_budget(&E));
@@ -3499,7 +3491,7 @@ static void test_cut_release(void)
  * only when the DSP, the chain engine or the cost table changes on purpose (then update it
  * here and say why in the commit).
  */
-#define CHAIN_HASH 0xceff1263u /* 0.16.2: color 165, spring 260, voice 95 (U1) */
+#define CHAIN_HASH 0x4895baedu /* 0.24.0: the echo-verb in the spring's place */
 
 static uint32_t script_chain(void)
 {
@@ -3511,8 +3503,6 @@ static uint32_t script_chain(void)
 	make_songs();
 	rec_make(a, T_FILTER, T_COLOR, T_EMPTY, T_SPACE, 0xB, 2, 2, 160);
 	eng_chain_parse(a, &ch);
-	ch.param[3][6] = 90;  /* knock chance */
-	ch.param[3][7] = 40;  /* crash chance */
 	ch.grid[3] = 3;       /* 1/4 beat */
 	ch.param[1][1] = 60;  /* some wow: the alignment follows it */
 	eng_chain_pack(&ch, a);
@@ -4995,7 +4985,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0x7fc6a048u /* a macro that followed its fader takes it after a Track inside Function */
+#define CHORD_HASH 0xb141600du /* 0.24.0: the echo-verb in the spring's place (the script's send) */
 
 static uint32_t script_chords(void)
 {
@@ -5350,7 +5340,7 @@ static void test_lane_sources(void)
 
 	eng_lanes_set(&E, set_seal());
 	CHECK(E.lane[0].on && E.lane[1].on && E.lane[2].on && E.lane[3].on);
-	CHECK(E.fx[ENG_FX_F3].tgt == 2 && E.fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND);
+	CHECK(E.fx[ENG_FX_F3].tgt == 2 && E.fx[ENG_FX_VERB].tgt == ENG_TGT_SEND);
 	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 1));
 	run(20);
 	CHECK(E.slot[0].mout && E.nlk == 1 && E.lk[0].id == ENG_FX_GRAIN && E.lk[0].p == 2);
@@ -8272,7 +8262,7 @@ static void test_half(void)
 		int id;
 		uint8_t k[4];
 	} fxs[] = {{ENG_FX_F1, {40, 180, 0, 128}}, {ENG_FX_COLOR, {200, 160, 60, 120}},
-		   {ENG_FX_SPRING, {200, 149, 128, 64}}, {ENG_FX_WAH, {200, 200, 160, 0}},
+		   {ENG_FX_VERB, {200, 149, 128, 64}}, {ENG_FX_WAH, {200, 200, 160, 0}},
 		   {ENG_FX_SHIFT, {230, 64, 0, 0}}, {ENG_FX_GRAIN, {192, 160, 128, 32}}};
 	int worst = 0;
 

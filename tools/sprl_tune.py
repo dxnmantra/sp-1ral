@@ -84,7 +84,7 @@ FIELDS = (
     ("cy_scoop", 55, 0, 1333, "cycles/frame"),
     ("cy_mids", 60, 0, 1333, "cycles/frame"),
     ("cy_color", 165, 0, 1333, "cycles/frame"),
-    ("cy_spring", 260, 0, 1333, "cycles/frame"),
+    ("cy_verb", 220, 0, 1333, "cycles/frame"),
     ("cy_wah", 90, 0, 1333, "cycles/frame"),
     ("cy_duck", 45, 0, 1333, "cycles/frame"),
     ("cy_brep", 390, 0, 1333, "cycles/frame: beat repeat"),

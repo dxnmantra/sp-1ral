@@ -1692,7 +1692,7 @@ static void sag_say(void)
 static void rep_names(uint32_t m, uint8_t sub)
 {
 	static const char *const fx[ENG_FX_N] = {"f1",	   "f2",   "f3",     "f4",    "fm",
-						 "color",  "color2", "spring", "wah",   "duck",
+						 "color",  "color2", "verb",   "wah",   "duck",
 						 "brep",   "shift",  "shift2", "grain"};
 	static const char *const ch[CH_TYPES] = {"pad", "pluck", "slice", "harm", "arp", "sample",
 						 "stream"};

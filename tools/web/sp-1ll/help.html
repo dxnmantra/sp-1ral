@@ -369,13 +369,13 @@
     </section>
 
     <section class="plate" id="fx-space">
-      <h2>spring</h2>
-      <p>a spring reverb, called space in the chain editor: the boingy, dripping room of a guitar amp or a dub mixer.</p>
+      <h2>echo-verb</h2>
+      <p>a diffused echo, called space in the chain editor: plain repeats at the bottom of smear, each repeat blurred further toward its top, until they run together into a long dark tail.</p>
       <h3 class="sub">how to</h3>
-      <p>knobs: decay, tone, dispersion, drip, mix; on page 2 the chance of a knock or a crash (as if someone kicked the tank), rolled on a grid you pick.
-        without a chain holding it, the spring sits on the send: each slot's send amount feeds it.</p>
+      <p>knobs: decay (how long the repeats go on), tone (how fast they darken), smear, time (60 to 500 ms; turning it bends the pitch like a tape echo), mix.
+        without a chain holding it, the echo-verb sits on the send: each slot's send amount feeds it. it is lo-fi on purpose: a dark 6 khz band, and a loud loop saturates.</p>
       <h3 class="sub">why</h3>
-      <p>space and dub throws. the chances fire from a fixed seed, so the same session plays the same knocks.</p>
+      <p>space and dub throws. it takes the place of the spring reverb of earlier versions, at well under half its processor time.</p>
     </section>
 
     <section class="plate" id="fx-granular">
@@ -455,7 +455,7 @@
       <p>a chain is a stem's row of up to 4 effects, in any order, saved in the song.</p>
       <h3 class="sub">how to</h3>
       <ul><li>in the rack under the device picture: pick each effect, set its knobs, and whether it is on at start.</li>
-        <li>the default chain is filter, color, granular, spring, all off: the stem plays dry until a macro turns something on.</li>
+        <li>the default chain is filter, color, granular, echo-verb, all off: the stem plays dry until a macro turns something on.</li>
         <li>the split sits between two effects: everything after it is the dirty side. blend mixes clean and dirty. with a crossover only the highs go dirty and the lows stay clean.</li>
         <li>chain presets are kept in this browser; export and import them as json.</li></ul>
       <h3 class="sub">why</h3>
@@ -480,9 +480,9 @@
         <thead><tr><th>role</th><th>the default macro, bottom to top</th></tr></thead>
         <tbody>
           <tr><td>drums</td><td>low-pass closing to 300 Hz, resonance, drive, then a beat repeat 1/4 → 1/16 beat at the top</td></tr>
-          <tr><td>bass</td><td>low-pass to 180 Hz, drive, tape wow, a little spring</td></tr>
-          <tr><td>other</td><td>blend toward the dirty path, send to the spring, wow</td></tr>
-          <tr><td>vocals</td><td>blend toward the dirty path, send to the spring, high-pass to 700 Hz at the top</td></tr>
+          <tr><td>bass</td><td>low-pass to 180 Hz, drive, tape wow, a little echo-verb</td></tr>
+          <tr><td>other</td><td>blend toward the dirty path, send to the echo-verb, wow</td></tr>
+          <tr><td>vocals</td><td>blend toward the dirty path, send to the echo-verb, high-pass to 700 Hz at the top</td></tr>
         </tbody>
       </table>
       <h3 class="sub">why</h3>
@@ -490,11 +490,11 @@
     </section>
     <section class="plate" id="macro-wash">
       <h2>wash</h2>
-      <p>spring in, darker, longer; grains under it. for sending a stem into the distance.</p>
+      <p>echo-verb in, darker, longer; grains under it. for sending a stem into the distance.</p>
     </section>
     <section class="plate" id="macro-dub">
       <h2>dub</h2>
-      <p>spring with a high-pass sweep, resonance, tape wow, and the spring send at the top. the classic dub throw.</p>
+      <p>echo-verb with a high-pass sweep, resonance, tape wow, and the echo send at the top. the classic dub throw.</p>
     </section>
     <section class="plate" id="macro-close">
       <h2>close</h2>
@@ -502,11 +502,11 @@
     </section>
     <section class="plate" id="macro-lift">
       <h2>lift</h2>
-      <p>the high-pass rises, the spring opens, grains an octave up at the top. a build-up.</p>
+      <p>the high-pass rises, the echo-verb opens, grains an octave up at the top. a build-up.</p>
     </section>
     <section class="plate" id="macro-full-rip">
       <h2>full rip</h2>
-      <p>granular to a full wet pad: 1 s grains, shimmer, heavy feedback, darker loop, into the spring. a pad from anything.</p>
+      <p>granular to a full wet pad: 1 s grains, shimmer, heavy feedback, darker loop, into the echo-verb. a pad from anything.</p>
     </section>
   </div>
 
@@ -532,7 +532,7 @@
       <p>four lanes move knobs for you, locked to the bar: a filter that breathes every 2 bars, a send that swells.</p>
       <h3 class="sub">how to</h3>
       <ul><li>in the performance drawer, each lane has a source (a drawn shape of 4 points, a follower of a slot's loudness, random, or an envelope on the beat or on a slot's hits),
-          a rate (4 bars .. 1/32, triplets too), a depth, and a target (a slot's volume, filter, spring send or blend, a macro, a chain knob, a chord setting).</li>
+          a rate (4 bars .. 1/32, triplets too), a depth, and a target (a slot's volume, filter, echo send or blend, a macro, a chain knob, a chord setting).</li>
         <li>shapes: 8 shared 4-point shapes, stepped to smooth. a scene can swap a lane to another shape.</li>
         <li>draw on the device: tap <kbd>function</kbd>, then press it again within 300 ms and hold. the leds sweep up; the faders set the 4 points; a <kbd>track</kbd> tap picks the lane;
           rocker tap: slower / faster; <kbd>vol-</kbd>: stepped or smooth; <kbd>vol+</kbd>: tap tempo (3+ taps). let go of <kbd>function</kbd> to leave.</li></ul>
@@ -640,7 +640,7 @@
 
     <section class="plate" id="bake">
       <h2>bake</h2>
-      <p>effects that never move (a filter without lfo, color, a spring without chances, auto-wah following loudness, whammy), on from the start and before the split,
+      <p>effects that never move (a filter without lfo, color, the echo-verb, auto-wah following loudness, whammy), on from the start and before the split,
         can be rendered into the stem before upload by the device's own effect code.</p>
       <h3 class="sub">why</h3>
       <p>saves: the device spends nothing on them. costs: they can no longer be changed or turned off on the device, and a macro cannot touch them. granular never bakes.</p>

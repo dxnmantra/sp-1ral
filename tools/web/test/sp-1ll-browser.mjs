@@ -320,7 +320,7 @@ try {
     await js(`document.querySelector("[aria-label='drums node 2 type']").click()`);
     const entries = `[...document.querySelectorAll(".mod .menu .entry")].map((e) => [e.querySelector("b").textContent, e.querySelector(".mono").textContent, e.querySelector(".led").className])`;
     const ty = await js(entries);
-    assert.deepEqual(ty.map((e) => e[0]), ["filter", "tape color", "granular", "spring", "auto-wah", "whammy", "take out"]);
+    assert.deepEqual(ty.map((e) => e[0]), ["filter", "tape color", "granular", "echo-verb", "auto-wah", "whammy", "take out"]);
     // no name breaks inside a word ("whamm y"): each title takes at most a line per word
     assert.deepEqual(await js(`[...document.querySelectorAll(".mod .menu .entry b")].filter((b) => { const r = document.createRange(); r.selectNodeContents(b);
       return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > b.textContent.split(/[ -]/).length; }).map((b) => b.textContent)`), []);
@@ -337,7 +337,7 @@ try {
     assert.equal(await js(sum), "chain · filter > granular > space");
     assert.equal(await js(`document.querySelector("[aria-label='drums node 4 type'] .ro").textContent`), "add an effect");
     await js(`document.querySelector("[aria-label='drums node 4 type']").click()`);
-    await js(`[...document.querySelectorAll(".vacant .menu .entry")].find((e) => e.textContent.startsWith("spring")).click()`);
+    await js(`[...document.querySelectorAll(".vacant .menu .entry")].find((e) => e.textContent.startsWith("echo-verb")).click()`);
     assert.equal(await js(sum), "chain · filter > granular > space > space");
     // the split: a notch on the groove
     await js(`document.querySelector("[aria-label='drums split before slot 3']").click()`);
@@ -586,8 +586,8 @@ try {
     await js(`document.querySelector("[aria-label='macro target 1 node']").click()`);
     await js(`[...document.querySelectorAll("#mac-edit .menu .entry")].find((e) => e.querySelector("b").textContent === "the stem").click()`);
     await js(`document.querySelector("[aria-label='macro target 1 param']").click()`);
-    await js(`[...document.querySelectorAll("#mac-edit .menu .entry")].find((e) => e.querySelector("b").textContent === "spring send").click()`);
-    assert.equal(await js(`document.querySelector("#mac-legend dd").textContent`), "spring send");
+    await js(`[...document.querySelectorAll("#mac-edit .menu .entry")].find((e) => e.querySelector("b").textContent === "echo send").click()`);
+    assert.equal(await js(`document.querySelector("#mac-legend dd").textContent`), "echo send");
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);

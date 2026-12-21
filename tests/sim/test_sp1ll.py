@@ -6,7 +6,7 @@ ladder key, Function power-off and the vol pair restart (stand-in pair level). A
 (the set list): cue + take all lands each stem's switch on its bar, in the roll order, and
 ends sample-exact on the cued song; loop presses at uneven times land on the 1/16 grid. Flavor
 macros (Function + fader): the drums default darkens and returns to the dry mix sample-exact;
-the vocals default's spring tail outlives the release, then the slot is dry again. A custom
+the vocals default's echo-verb tail outlives the release, then the slot is dry again. A custom
 chain (split, crossover, chance) is heard and renders bit-identically twice. A granular freeze
 (Track 1 held + rwd) keeps the window that ended at the Track press, sample-exact. With the
 audio stream down the engine runs on: stop and the exit still work."""
@@ -39,7 +39,7 @@ SECS = 8
 
 def stems(secs=SECS, song=0):
     """4 stems: distinct saws, quiet enough that the mix never reaches the limiter; right =
-    -left / 2 (a mono sum that is not 0: the spring's input)."""
+    -left / 2 (a mono sum that is not 0: the echo-verb's input)."""
     out = []
     for n in range(4):
         per = 400 + 170 * n + 61 * song
@@ -605,11 +605,11 @@ class Sp1llTest(unittest.TestCase):
         self.assertEqual(bad, [])
 
     def test_flavor_macro_vocals(self):
-        """Function + fader 4 up (vocals: send to the spring on the bus): it latches (0.17.0: no
-        spring back), so the spring keeps going after Function is let go; Function again and the
+        """Function + fader 4 up (vocals: send to the echo-verb on the bus): it latches (0.17.0: no
+        spring back), so the echo-verb keeps going after Function is let go; Function again and the
         fader to the bottom lets it go: a tail that outlives it; once it dies the bus idles and
         the slot is the dry mix again, sample-exact. Slots 1-3 (faders down) are cut first: with
-        four stems rendering and reading, the CPU cap has no room for the spring."""
+        four stems rendering and reading, the CPU cap has no room for the echo-verb."""
         cuts = [key(1200 + 60 * i + d, "track_%d" % (i + 1), not d)
                 for i in range(3) for d in (0, 30)]
         a, s0, fd = self.solo(4, cuts + [key(1500, "fn", True), {"at": 1600, "fader": 4, "v": 0.85},
@@ -621,7 +621,7 @@ class Sp1llTest(unittest.TestCase):
             return sum(1 for f in range(f0, f1) if list(a[2 * f:2 * f + 2]) !=
                        mix(self.dec, f - s0, fd))
         self.assertEqual(diff(1200 * 48, 1500 * 48), 0)  # dry before
-        self.assertGreater(diff(2000 * 48, 2400 * 48), 15000)  # the spring while up
+        self.assertGreater(diff(2000 * 48, 2400 * 48), 15000)  # the echo-verb while up
         self.assertGreater(diff(2700 * 48, 3400 * 48), 15000)  # latched after Function
         self.assertGreater(diff(3700 * 48, 4000 * 48), 5000)  # its tail after the let-go
         self.assertEqual(diff(7000 * 48, 8500 * 48), 0)  # tail gone: dry, bit for bit
@@ -629,7 +629,7 @@ class Sp1llTest(unittest.TestCase):
 
 class Sp1llChainTest(unittest.TestCase):
     """A song whose drums stem carries a custom chain: filter (resting low-pass) > color, an
-    LR4 split after the filter at blend 160, a spring at the end of the dirty path whose
+    LR4 split after the filter at blend 160, an echo-verb at the end of the dirty path whose
     knocks fire by chance every 1/4 beat; every node on at start, so it plays from the first
     block. Its stems 2-4 keep the default chain (dry)."""
     CHAIN = dict(nodes=[dict(type="filter", on=True, params=[40, 0, 0, 128, 0, 133, 0, 0, 255]),

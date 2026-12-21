@@ -9,7 +9,7 @@
  * Function + Play hold stop, Function-alone power-off), absolute faders with the layer-switch
  * glide, master volume, soft limiter and the LEDs; the effects' instances, admission and
  * routing, the flavor macros (role defaults, engage / bypass at the bottom zone, stays /
- * springs) and the beat repeat (a slot's voice looping a window from a grid point).
+ * the echo-verb) and the beat repeat (a slot's voice looping a window from a grid point).
  *
  * Determinism: inputs are events applied at a block start; time is the block index and the
  * frame counters derived from it; no clock, the effects' RNGs seeded per instance, no libm. Positions and the grid are
@@ -5985,10 +5985,15 @@ enum { SP_BLEND, SP_SEND, SP_DJ, SP_PAN }; /* slot params */
  * cost lines 284 and 319 while the table said 216, so a strike was admitted at 1,036 of 1,133,
  * ran at 1,122-1,157 with single blocks past 1,333, and the guard took the chord and then the
  * stems: PAD 216 -> 320 (the larger line: what does not fit is refused).
+ * 0.24.0 estimate, to re-measure on U1: VERB, the echo-verb that replaces the spring (284 on
+ * that run). Its line is 12 kHz at either engine rate, so its work a second is the same at both;
+ * the host's 18-20 cycles an output frame against color's and granular's host / U1 ratios
+ * (4.75, 6.5) give 90-130. The model halves every effect at 24 kHz, so the table holds twice
+ * the 24 kHz cost (110): right for a lo-fi song, ~100 over at 48 kHz.
  */
 const uint16_t eng_cycles[ENG_CY_N] = {
 	[ENG_CY_FILTER] = 55, [ENG_CY_SCOOP] = 55, [ENG_CY_MIDS] = 60, [ENG_CY_COLOR] = 165,
-	[ENG_CY_SPRING] = 260, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 390,
+	[ENG_CY_VERB] = 220, [ENG_CY_WAH] = 90, [ENG_CY_DUCK] = 45, [ENG_CY_BREP] = 390,
 	[ENG_CY_LIMIT] = 10, [ENG_CY_SEND] = 8, [ENG_CY_BLEND] = 50, [ENG_CY_LR2] = 100,
 	[ENG_CY_LR4] = 120, [ENG_CY_OVERHEAD] = 339, [ENG_CY_VOICE] = 95, [ENG_CY_RESAMPLE] = 225,
 	[ENG_CY_XFADE] = 152, [ENG_CY_CUT] = 10, [ENG_CY_SHIFT] = 245, [ENG_CY_SHIFT2] = 165,
@@ -6014,7 +6019,7 @@ const uint16_t eng_cycles[ENG_CY_N] = {
 /* Each instance's default knobs (u8): what a node without a chain record starts with. */
 static const uint8_t fx_def[ENG_FX_N][ENG_KNOBS] = {
 	FILT_DEF, FILT_DEF, FILT_DEF, FILT_DEF, FILT_DEF, COLOR_DEF, COLOR_DEF,
-	{170, 149, 128, 64, 0, 0, 0, 0, 255},  /* spring: 2 s, loop low-pass 4.5 kHz */
+	{170, 149, 128, 160, 0, 0, 0, 0, 255}, /* echo-verb: feedback 0.68, 3.7 kHz, half smeared, 230 ms */
 	{128, 128, 128, 0, 0, 0, 0, 0, 255},   /* auto-wah: follower, 50 ms release */
 	{128, 77, 0, 0, 0, 0, 0, 0, 255},      /* duck: depth 1/2, ~130 ms, key slot 1 */
 	{191, 0, 0, 0, 0, 0, 0, 0, 255},       /* beat repeat: 1/4 beat, until released */
@@ -6042,7 +6047,7 @@ static int inst_type(int id)
 {
 	return id <= ENG_FX_FM ? NT_FILTER
 	       : id <= ENG_FX_COLOR2 ? NT_COLOR
-	       : id == ENG_FX_SPRING ? NT_SPACE
+	       : id == ENG_FX_VERB ? NT_SPACE
 	       : id == ENG_FX_WAH ? NT_WAH
 	       : id == ENG_FX_GRAIN ? NT_GRAIN
 	       : id >= ENG_FX_SHIFT ? NT_WHAMMY
@@ -6082,7 +6087,7 @@ static int node_inst(const struct eng *e, int n, int k)
 		return e->fx[a].tgt < 0 || e->fx[a + 1].tgt >= 0 ? a : a + 1;
 	}
 	return t == NT_FILTER ? ENG_FX_F1 + n
-	       : t == NT_SPACE ? ENG_FX_SPRING
+	       : t == NT_SPACE ? ENG_FX_VERB
 	       : t == NT_WAH   ? ENG_FX_WAH
 	       : t == NT_GRAIN ? ENG_FX_GRAIN
 				  : -1;
@@ -6103,7 +6108,7 @@ static int fx_cost(const struct eng *e, int id, const float *k)
 		return e->cfg.cost[ENG_CY_GRAIN] + (e->gcap ? e->cfg.cost[ENG_CY_GSRC] : 0);
 	}
 	return e->cfg.cost[id <= ENG_FX_COLOR2 ? ENG_CY_COLOR
-			  : id == ENG_FX_SPRING ? ENG_CY_SPRING
+			  : id == ENG_FX_VERB ? ENG_CY_VERB
 			  : id == ENG_FX_WAH	? ENG_CY_WAH
 			  : id == ENG_FX_DUCK   ? ENG_CY_DUCK
 						: ENG_CY_BREP];
@@ -6111,7 +6116,7 @@ static int fx_cost(const struct eng *e, int id, const float *k)
 
 static bool bus_on(const struct eng *e)
 {
-	bool on = e->fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND;
+	bool on = e->fx[ENG_FX_VERB].tgt == ENG_TGT_SEND;
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		on |= e->slot[n].send > 0.0f || e->slot[n].sendv > 0.0f;
@@ -6496,8 +6501,8 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 		fx_color_init(&e->color[id - ENG_FX_COLOR], id == ENG_FX_COLOR ? 0x9E3779B9u
 										 : 0x7F4A7C15u);
 		break;
-	case ENG_FX_SPRING:
-		fx_spring_init(&e->spring, 0x85EBCA6Bu, 0xC2B2AE35u);
+	case ENG_FX_VERB:
+		fx_verb_init(&e->verb);
 		e->bus_quiet = 0;
 		break;
 	case ENG_FX_WAH:
@@ -6543,7 +6548,7 @@ bool eng_fx_latch(struct eng *e, int id, int tgt)
 		e->fx[id].on = false;
 		return true;
 	}
-	if (tgt > ENG_TGT_SEND || (tgt == ENG_TGT_SEND && id != ENG_FX_SPRING) ||
+	if (tgt > ENG_TGT_SEND || (tgt == ENG_TGT_SEND && id != ENG_FX_VERB) ||
 	    !latch(e, id, tgt, -1, -1)) {
 		nack(e);
 		return false;
@@ -6588,7 +6593,7 @@ bool eng_fx_knob(struct eng *e, int id, int p, uint8_t v)
 
 bool eng_fx_fire(struct eng *e, int act, int n)
 {
-	const struct eng_inst *sp = &e->fx[ENG_FX_SPRING], *br = &e->fx[ENG_FX_BREP];
+	const struct eng_inst *br = &e->fx[ENG_FX_BREP];
 	const struct eng_inst *gr = &e->fx[ENG_FX_GRAIN];
 
 	if (act == ENG_ACT_RECAP || act == ENG_ACT_FREEZE) {
@@ -6605,16 +6610,8 @@ bool eng_fx_fire(struct eng *e, int act, int n)
 		}
 		return true;
 	}
-	if (act == ENG_ACT_KNOCK || act == ENG_ACT_CRASH) {
-		if (sp->tgt < 0 || !sp->on) {
-			return false;
-		}
-		if (act == ENG_ACT_KNOCK) {
-			fx_spring_knock(&e->spring);
-		} else {
-			fx_spring_crash(&e->spring);
-		}
-		return true;
+	if (act < ENG_ACT_RETRIG) {
+		return false; /* the spring's knock and crash: retired with it */
 	}
 	if (br->tgt != n || !br->on) {
 		return false;
@@ -6953,7 +6950,7 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 static void gr_step(struct eng *e)
 {
 	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
-	static const uint8_t chain[] = {ENG_FX_SPRING, ENG_FX_COLOR, ENG_FX_COLOR2, ENG_FX_FM};
+	static const uint8_t chain[] = {ENG_FX_VERB, ENG_FX_COLOR, ENG_FX_COLOR2, ENG_FX_FM};
 
 	if (e->gr.lp) { /* the held loop: gone by another hand, or let go in its last block (seamless) */
 		const struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
@@ -7008,7 +7005,7 @@ static void gr_step(struct eng *e)
  */
 static void chance(struct eng *e)
 {
-	static const uint8_t inst[ENG_ACTS] = {ENG_FX_SPRING, ENG_FX_SPRING, ENG_FX_BREP,
+	static const uint8_t inst[ENG_ACTS] = {ENG_FX_VERB, ENG_FX_VERB, ENG_FX_BREP,
 					       ENG_FX_BREP, ENG_FX_GRAIN, ENG_FX_GRAIN};
 	uint64_t beat = beat_or_nominal(e);
 	int64_t org = e->beat_q ? bar_org(e) : 0;
@@ -7017,7 +7014,7 @@ static void chance(struct eng *e)
 	if (!e->playing) {
 		return;
 	}
-	for (int a = 0; a < ENG_ACTS; a++) {
+	for (int a = ENG_ACT_RETRIG; a < ENG_ACTS; a++) {
 		const struct eng_inst *x = &e->fx[inst[a]];
 		int g = 1, k = inst_node(e, x->tgt, inst[a]);
 
@@ -7393,8 +7390,8 @@ static int mt_inst(const struct eng *e, int n, const struct eng_mt *m, int *tgt)
 		return node_inst(e, n, m->node);
 	}
 	if (m->kind == MT_SLOT && m->param == SP_SEND) {
-		*tgt = ENG_TGT_SEND; /* the spring on the send bus: shared by every slot */
-		return ENG_FX_SPRING;
+		*tgt = ENG_TGT_SEND; /* the echo-verb on the send bus: shared by every slot */
+		return ENG_FX_VERB;
 	}
 	return m->kind == MT_SLOT && m->param == SP_DJ ? ENG_FX_F1 + n : -1;
 }
@@ -7534,10 +7531,10 @@ static void mac_step(struct eng *e, int n)
 		} else if (m->kind == MT_SLOT && m->param == SP_BLEND) {
 			s->blend = s->mblend ? v : s->blend;
 		} else if (m->kind == MT_SLOT && m->param == SP_SEND) {
-			const struct eng_inst *x = &e->fx[ENG_FX_SPRING];
+			const struct eng_inst *x = &e->fx[ENG_FX_VERB];
 
 			if (v > 0.0f && !(x->tgt == ENG_TGT_SEND && x->on) &&
-			    !latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1)) { /* the bus idled meanwhile */
+			    !latch(e, ENG_FX_VERB, ENG_TGT_SEND, -1, -1)) { /* the bus idled meanwhile */
 				s->mno |= (uint8_t)(1u << i);
 				nack(e);
 				continue;
@@ -7643,14 +7640,14 @@ static void fx_set(struct eng *e, int id)
 		c->tone = k[3];
 		c->mix = k[8];
 		fx_color_set(c, eg);
-	} else if (id == ENG_FX_SPRING) {
-		e->spring.decay = k[0];
-		e->spring.tone = k[1];
-		e->spring.disp = k[2];
-		e->spring.drip = k[3];
-		e->spring.mix = k[8];
-		e->spring.wet_only = x->tgt == ENG_TGT_SEND;
-		fx_spring_set(&e->spring, eg);
+	} else if (id == ENG_FX_VERB) {
+		e->verb.decay = k[0];
+		e->verb.tone = k[1];
+		e->verb.smear = k[2];
+		e->verb.time = k[3];
+		e->verb.mix = k[8];
+		e->verb.wet_only = x->tgt == ENG_TGT_SEND;
+		fx_verb_set(&e->verb, eg);
 	} else if (id == ENG_FX_WAH) {
 		static const uint8_t num[4] = {1, 1, 2, 0}; /* 1/2 beat, 1, 2 beats, 1 bar */
 		int z = (int)clampf((k[3] - 0.5f) * 8.0f, 0.0f, 3.0f);
@@ -7716,8 +7713,8 @@ static void fx_run(struct eng *e, int id, float *l, float *r)
 		fx_filter_run(&e->filt[id], l, r, nb);
 	} else if (id <= ENG_FX_COLOR2) {
 		fx_color_run(&e->color[id - ENG_FX_COLOR], l, r, nb);
-	} else if (id == ENG_FX_SPRING) {
-		fx_spring_run(&e->spring, l, r, nb);
+	} else if (id == ENG_FX_VERB) {
+		fx_verb_run(&e->verb, l, r, nb);
 	} else if (id == ENG_FX_WAH) {
 		fx_wah_run(&e->wah, l, r, nb);
 	} else if (id == ENG_FX_DUCK) {
@@ -7866,7 +7863,7 @@ static bool lane_valid(const uint8_t *r)
 /* A master node binding's instance: the effect of node type t (1-6) on the master. */
 static int lane_master(uint8_t t)
 {
-	static const int8_t id[7] = {-1, ENG_FX_FM, ENG_FX_COLOR, ENG_FX_GRAIN, ENG_FX_SPRING,
+	static const int8_t id[7] = {-1, ENG_FX_FM, ENG_FX_COLOR, ENG_FX_GRAIN, ENG_FX_VERB,
 				     ENG_FX_WAH, ENG_FX_SHIFT};
 
 	return t <= 6 ? id[t] : -1;
@@ -7918,14 +7915,14 @@ static void lane_reset(struct eng *e, int i)
 	L->k = INT64_MIN;
 }
 
-/* What a binding needs latched: the slots' DJ filters, the spring on the send bus. */
+/* What a binding needs latched: the slots' DJ filters, the echo-verb on the send bus. */
 static bool lane_latch(struct eng *e, const uint8_t *r)
 {
 	int a = r[4] < ENG_SLOTS ? r[4] : 0, b = r[4] < ENG_SLOTS ? r[4] : ENG_SLOTS - 1;
 	unsigned got = 0;
 
 	if (r[3] == ENG_LB_SEND) {
-		return latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1);
+		return latch(e, ENG_FX_VERB, ENG_TGT_SEND, -1, -1);
 	}
 	if (r[3] == ENG_LB_NODE && r[4] == ENG_SLOTS) { /* "all": that effect on the master */
 		return lane_master(r[5]) >= 0 && latch(e, lane_master(r[5]), ENG_TGT_MASTER, -1, -1);
@@ -8217,11 +8214,11 @@ static void lanes_apply(struct eng *e)
 			} else if (r[3] == ENG_LB_BLEND) {
 				s->blend = clampf(s->blend + off, 0.0f, 1.0f);
 			} else if (r[3] == ENG_LB_SEND) {
-				const struct eng_inst *x = &e->fx[ENG_FX_SPRING];
+				const struct eng_inst *x = &e->fx[ENG_FX_VERB];
 				float v = clampf(s->send + off, 0.0f, 1.0f);
 
 				if (v > 0.0f && !(x->tgt == ENG_TGT_SEND && x->on) &&
-				    !latch(e, ENG_FX_SPRING, ENG_TGT_SEND, -1, -1)) {
+				    !latch(e, ENG_FX_VERB, ENG_TGT_SEND, -1, -1)) {
 					L->idle = true; /* the bus idled meanwhile, now refused */
 					nack(e);
 					break;
@@ -8375,7 +8372,7 @@ static void draw_step(struct eng *e)
  */
 static void fx_control(struct eng *e)
 {
-	struct eng_inst *sp = &e->fx[ENG_FX_SPRING], *br = &e->fx[ENG_FX_BREP];
+	struct eng_inst *sp = &e->fx[ENG_FX_VERB], *br = &e->fx[ENG_FX_BREP];
 
 	draw_step(e);
 	lanes_step(e);
@@ -8388,13 +8385,13 @@ static void fx_control(struct eng *e)
 		}
 	}
 	lanes_apply(e);
-	if (sp->tgt == ENG_TGT_SEND && sp->on) { /* the send bus spring idles once silent */
+	if (sp->tgt == ENG_TGT_SEND && sp->on) { /* the send bus echo-verb idles once silent */
 		bool feed = false;
 
 		for (int n = 0; n < ENG_SLOTS; n++) {
 			feed |= e->slot[n].send > 0.0f || e->slot[n].sendv > 0.0f;
 		}
-		e->bus_quiet = feed || e->spring.peak >= 1.0f ? 0 : (uint8_t)(e->bus_quiet + 1);
+		e->bus_quiet = feed || e->verb.peak >= 1.0f ? 0 : (uint8_t)(e->bus_quiet + 1);
 		sp->on = e->bus_quiet < 50;
 	}
 	chance(e);
@@ -8491,7 +8488,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 {
 	static const uint8_t fixed[] = {ENG_FX_DUCK, ENG_FX_FM, ENG_FX_WAH, ENG_FX_COLOR,
 					ENG_FX_COLOR2, ENG_FX_SHIFT, ENG_FX_SHIFT2, ENG_FX_GRAIN,
-					ENG_FX_SPRING};
+					ENG_FX_VERB};
 	int gt = e->fx[ENG_FX_GRAIN].tgt, nb = ENG_BLOCK >> e->hs;
 	int src = e->gcap == 5 ? -1 : e->gcap ? e->gcap - 1 : gt < ENG_SLOTS ? gt : -1;
 
@@ -8574,8 +8571,8 @@ static void fx_post(struct eng *e, float *L, float *R)
 		}
 	}
 	TAP(ENG_TAP_SEND, L, R, 0, nb);
-	if (e->fx[ENG_FX_SPRING].tgt == ENG_TGT_SEND) { /* the return, wet only */
-		fx_run(e, ENG_FX_SPRING, e->sb[0], e->sb[1]);
+	if (e->fx[ENG_FX_VERB].tgt == ENG_TGT_SEND) { /* the return, wet only */
+		fx_run(e, ENG_FX_VERB, e->sb[0], e->sb[1]);
 		for (int i = 0; i < nb; i++) {
 			L[i] += e->sb[0][i];
 			R[i] += e->sb[1][i];
@@ -10014,8 +10011,6 @@ static void jam_reseed(struct eng *e, uint32_t seed)
 	}
 	e->color[0].rng = 0x9E3779B9u; /* as a latch seeds them */
 	e->color[1].rng = 0x7F4A7C15u;
-	e->spring.drng = 0x85EBCA6Bu;
-	e->spring.krng = 0xC2B2AE35u;
 	for (int i = 0; i < ENG_LANES; i++) {
 		struct eng_lane *L = &e->lane[i];
 

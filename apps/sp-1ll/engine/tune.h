@@ -97,7 +97,7 @@
 	X(CY_SCOOP, "cy_scoop", 55, 0, 1333, "cycles/frame")                               \
 	X(CY_MIDS, "cy_mids", 60, 0, 1333, "cycles/frame")                                 \
 	X(CY_COLOR, "cy_color", 165, 0, 1333, "cycles/frame")                              \
-	X(CY_SPRING, "cy_spring", 260, 0, 1333, "cycles/frame")                            \
+	X(CY_VERB, "cy_verb", 220, 0, 1333, "cycles/frame")                            \
 	X(CY_WAH, "cy_wah", 90, 0, 1333, "cycles/frame")                                   \
 	X(CY_DUCK, "cy_duck", 45, 0, 1333, "cycles/frame")                                 \
 	X(CY_BREP, "cy_brep", 390, 0, 1333, "cycles/frame: beat repeat")                   \

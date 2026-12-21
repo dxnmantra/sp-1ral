@@ -14,7 +14,7 @@ import { loadManifest } from "../assets/device.mjs";
 import * as PV from "./preview.mjs";
 import { K } from "./live.mjs";
 
-const LABEL = { space: "spring", color: "tape color" };
+const LABEL = { space: "echo-verb", color: "tape color" };
 const label = (t) => LABEL[t] || t;
 const RATE_BARS = [4, 2, 1, 1 / 2, 1 / 4, 1 / 8, 1 / 16, 1 / 32]; // set lane / shape rates
 const pct = (k) => `${Math.round(k / 2.55)}%`;
@@ -339,7 +339,7 @@ const DESC = {
   filter: "state-variable filter: lp/hp sweep, scoop or mids, an lfo",
   color: "wow and flutter, soft clip, bitcrush, tone",
   granular: "up to 8 grains over a 1 s window, with feedback",
-  space: "two dispersive springs, knocks and crashes",
+  space: "an echo whose repeats smear into a long tail",
   "auto-wah": "a follower wah, 300 hz to 3 khz",
   whammy: "pitch shifter, a 2nd interval as harmony",
 };

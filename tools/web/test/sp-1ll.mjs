@@ -524,7 +524,7 @@ test("h: the macro target editor (macedit.mjs): a preset copied, edited, byte fo
   assert.deepEqual(C.macroList(h.macros[0]).map((t) => [t.kind, t.node, t.param, t.curve, t.t0, t.t1, t.from, t.to]),
     ts.map((t) => [t.kind, t.kind ? 0 : t.node, t.param, t.curve, ...C.ZONES[t.zone].map((k) => Math.floor((k * 255 + 4) / 8)), t.from, t.to]));
   assert.deepEqual(C.macroTargets(h.macros[0], c).map((t) => t.label),
-    ["spring mix", "spring decay", "tape color drive", "spring dispersion", "granular feedback", "blend"]);
+    ["echo-verb mix", "echo-verb decay", "tape color drive", "echo-verb smear", "granular feedback", "blend"]);
   assert.equal(C.macroTargets(h.macros[0], c)[0].pts[16][1], 2 / 3, "step4 at half travel");
   // a v1 role default copies to the nearest zones; 6 targets at most
   assert.equal(ME.targetsOf(Uint8Array.from(C.MAC_DEF[0])).length, 4);
@@ -618,7 +618,7 @@ test("h: cost line, summary, single-instance warnings", () => {
   const def = C.apply({ name: "d", chain: C.defaultChain() });
   assert.equal(C.summary(new Uint8Array(48)), "default");
   assert.equal(C.summary(def), "filter > color > granular > space");
-  assert.equal(C.costLine(def), "750 / 337 at 4 voices; does not fit at 8");
+  assert.equal(C.costLine(def), "710 / 337 at 4 voices; does not fit at 8");
   const split = C.defaultChain(); split.split = 2; split.crossover = "lr4"; split.nodes[2] = C.node(); split.nodes[3] = C.node();
   assert.equal(C.summary(C.apply({ name: "s", chain: split })), "filter > color |");
   assert.deepEqual(C.cost(C.apply({ name: "s", chain: split })), { cycles: 55 + 165 + 120, room4: 337, room8: -120 });

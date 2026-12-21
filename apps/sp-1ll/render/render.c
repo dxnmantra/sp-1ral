@@ -213,7 +213,7 @@ void sp1ll_render_stats(uint32_t s[8])
 /* ---- bake: a static chain node run over a stem's PCM before upload (the studio's bake) -------
  * The node as the engine runs it (engine.c fx_set / fx_run, engaged, the same seeds), block by
  * block at the song's engine rate (hs 1: 24 kHz). Static types only: filter without LFO, color,
- * space without chances, auto-wah as a follower, whammy; not granular (its window and chances).
+ * space, auto-wah as a follower, whammy; not granular (its window and chances).
  * ponytail: the knob mapping mirrors fx_set by hand; keep the two in step.
  */
 static struct {
@@ -221,7 +221,7 @@ static struct {
 	union {
 		struct fx_filter f;
 		struct fx_color c;
-		struct fx_spring s;
+		struct fx_verb s;
 		struct fx_wah w;
 		struct fx_shift h;
 	} u;
@@ -242,7 +242,7 @@ int sp1ll_bake_begin(int type, int hs)
 {
 	const uint8_t *p = B.p;
 
-	if ((type == SP1LL_BAKE_FILTER && p[2]) || (type == SP1LL_BAKE_SPACE && (p[6] || p[7])) ||
+	if ((type == SP1LL_BAKE_FILTER && p[2]) ||
 	    (type == SP1LL_BAKE_WAH && p[3] >= 128) || type < SP1LL_BAKE_FILTER || type > SP1LL_BAKE_WHAMMY ||
 	    type == SP1LL_BAKE_GRAIN) {
 		return -1;
@@ -257,7 +257,7 @@ int sp1ll_bake_begin(int type, int hs)
 		fx_color_init(&B.u.c, 0x9E3779B9u);
 		break;
 	case SP1LL_BAKE_SPACE:
-		fx_spring_init(&B.u.s, 0x85EBCA6Bu, 0xC2B2AE35u);
+		fx_verb_init(&B.u.s);
 		break;
 	case SP1LL_BAKE_WAH:
 		fx_wah_init(&B.u.w);
@@ -307,12 +307,12 @@ static void bake_block(float *l, float *r, int n)
 	case SP1LL_BAKE_SPACE:
 		B.u.s.decay = k[0];
 		B.u.s.tone = k[1];
-		B.u.s.disp = k[2];
-		B.u.s.drip = k[3];
+		B.u.s.smear = k[2];
+		B.u.s.time = k[3];
 		B.u.s.mix = k[8];
 		B.u.s.wet_only = false;
-		fx_spring_set(&B.u.s, 1.0f);
-		fx_spring_run(&B.u.s, l, r, n);
+		fx_verb_set(&B.u.s, 1.0f);
+		fx_verb_run(&B.u.s, l, r, n);
 		break;
 	case SP1LL_BAKE_WAH:
 		B.u.w.sens = k[0];

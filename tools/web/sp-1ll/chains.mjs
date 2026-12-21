@@ -12,7 +12,7 @@ export const PARAMS = {
   filter: ["cutoff", "resonance", "lfo depth", "lfo rate", "mode", "scoop width", "", "", "mix"],
   color: ["drive", "wow", "crush", "tone", "", "", "", "", "mix"],
   granular: ["speed", "pitch", "size", "spread", "feedback", "tone", "recapture chance", "freeze chance", "mix"],
-  space: ["decay", "tone", "dispersion", "drip", "", "", "knock chance", "crash chance", "mix"],
+  space: ["decay", "tone", "smear", "time", "", "", "", "", "mix"],
   "auto-wah": ["sensitivity", "range", "q", "mode", "", "", "", "", "mix"],
   whammy: ["interval", "glide", "2nd interval", "harmonizer mix", "", "", "", "", "vol"],
 };
@@ -21,14 +21,14 @@ export const DEFAULTS = {
   filter: [128, 0, 0, 128, 0, 133, 0, 0, 255],
   color: [0, 0, 0, 255, 0, 0, 0, 0, 255],
   granular: [192, 128, 138, 89, 64, 128, 0, 0, 153],
-  space: [170, 149, 128, 64, 0, 0, 0, 0, 255],
+  space: [170, 149, 128, 160, 0, 0, 0, 0, 255],
   "auto-wah": [128, 128, 128, 0, 0, 0, 0, 0, 255],
   whammy: [191, 64, 0, 0, 0, 0, 0, 0, 255],
 };
 export const FILTER_MODES = ["lp/hp", "scoop", "mids"]; // filter page 2 f1 = 0, 1, 2
 export const GRIDS = ["1/32", "1/16", "1/8", "1/4", "1 beat", "1 bar"];
 export const CAPTURES = ["own input", "slot 1", "slot 2", "slot 3", "slot 4", "master"];
-export const hasChance = (type) => type === "granular" || type === "space";
+export const hasChance = (type) => type === "granular";
 /** Granular texture (record byte 45): 4 fields of 2 bits, [name, shift, the 4 steps]. */
 export const TEXTURE = [
   ["grain timing", 0, ["regular", "±25 %", "±50 %", "±100 %"]],
@@ -56,7 +56,7 @@ export function summary(r) {
 
 // ---- cost against the CPU cap (the tuning record's table, eng_cycles) -------------------------------
 const nodeCost = (n, cy) => ({
-  empty: 0, color: cy.cy_color, granular: cy.cy_grain, space: cy.cy_spring, "auto-wah": cy.cy_wah,
+  empty: 0, color: cy.cy_color, granular: cy.cy_grain, space: cy.cy_verb, "auto-wah": cy.cy_wah,
   filter: [cy.cy_filter, cy.cy_scoop, cy.cy_mids][n.params[4]] ?? cy.cy_filter,
   whammy: cy.cy_shift + (n.params[2] >= 37 ? cy.cy_shift2 : 0), // f3 below 1/7 = no 2nd interval
 }[n.type]);
@@ -154,7 +154,7 @@ export const MAC_DEF = [
   [0x00, 0x40, 2, 0, 179, 0, 230, 0x16, 0, 77, 255, 170, 85, 0x44, 2, 77, 255, 0, 153, 0x05, 0, 153, 255, 0, 102],
   [0x00, 0x40, 2, 0, 179, 0, 217, 0xC0, 0, 0, 0, 0, 0, 0x44, 2, 51, 255, 0, 204, 0x48, 1, 191, 255, 128, 201],
 ];
-const SLOT_PARAMS = ["blend", "spring send", "dj filter", "pan"]; // pan: an offset, 128 none, 0 / 255 = -2 / +2
+const SLOT_PARAMS = ["blend", "echo send", "dj filter", "pan"]; // pan: an offset, 128 none, 0 / 255 = -2 / +2
 export const CURVES = ["lin", "exp", "sq", "sqrt", "step4", "step8"]; // exp plays as lin (engine.c mcurve)
 /** v2 zones (engine.c mac_load Z8): [start, end] in 1/8 of the fader travel, by index 0-15. */
 export const ZONES = [[0, 8], [0, 4], [4, 8], [0, 2], [2, 4], [4, 6], [6, 8], [0, 6], [2, 8], [2, 6], [0, 1], [1, 8], [4, 7], [6, 7], [7, 8], [3, 8]];
@@ -189,11 +189,11 @@ export function macroRecord(targets, id = 0) {
   return r;
 }
 
-/** Built-in performance macros (S-4 style): a target names a node type (resolved to the first such node of the
+/** Built-in performance macros: a target names a node type (resolved to the first such node of the
  *  stem's chain; none = the target is dropped) or a slot param. [type | "slot", param, curve, zone, from, to]. */
 export const MACRO_PRESETS = [
   { name: "wash", id: 1, t: [["space", 8, 3, 0, 0, 255], ["space", 0, 0, 8, 120, 240], ["filter", 0, 2, 2, 128, 70],
-    ["space", 3, 0, 15, 64, 200], ["granular", 8, 2, 12, 0, 140], ["granular", 4, 0, 6, 64, 200]] },
+    ["space", 2, 0, 15, 128, 230], ["granular", 8, 2, 12, 0, 140], ["granular", 4, 0, 6, 64, 200]] },
   { name: "dub", id: 2, t: [["space", 8, 0, 0, 0, 200], ["space", 0, 2, 2, 150, 250], ["filter", 0, 0, 1, 128, 185],
     ["filter", 1, 0, 0, 0, 150], ["color", 1, 0, 8, 0, 140], ["slot", 1, 2, 15, 0, 180]] },
   { name: "close", id: 3, t: [["filter", 0, 2, 0, 128, 25], ["filter", 1, 0, 0, 0, 170], ["color", 0, 0, 2, 0, 110],
@@ -222,7 +222,7 @@ export function macroPreset(name, c) {
 export function macroTargets(rec, c) {
   return macroList(rec).map(({ kind, node: nd, param: par, curve, t0, t1 }) => {
     const node = c.nodes[nd], label = kind === 2 ? "beat repeat" : kind === 1 ? SLOT_PARAMS[par]
-      : `${node.type === "space" ? "spring" : node.type === "color" ? "tape color" : node.type} ${PARAMS[node.type][par] || `param ${par + 1}`}`;
+      : `${node.type === "space" ? "echo-verb" : node.type === "color" ? "tape color" : node.type} ${PARAMS[node.type][par] || `param ${par + 1}`}`;
     const a = t0 / 255, b = t1 / 255;
     const pts = Array.from({ length: 33 }, (_, j) => { const x = j / 32; return [x, mcurve(curve, Math.min(1, Math.max(0, (x - a) / (b - a))))]; });
     return { label, pts };
@@ -230,10 +230,10 @@ export function macroTargets(rec, c) {
 }
 
 // ---- bake: static nodes rendered into the stem before upload (render.wasm sp1ll_bake_*) ----------------
-/** Whether node x runs the same every block (render.c sp1ll_bake_begin): filter without LFO, color, space without
- *  chances, auto-wah as a follower, whammy. */
+/** Whether node x runs the same every block (render.c sp1ll_bake_begin): filter without LFO, color, space,
+ *  auto-wah as a follower, whammy. */
 export const staticNode = (x) => x.on && ((x.type === "filter" && !x.params[2]) || x.type === "color" || x.type === "whammy"
-  || (x.type === "space" && !x.params[6] && !x.params[7]) || (x.type === "auto-wah" && x.params[3] < 128));
+  || x.type === "space" || (x.type === "auto-wah" && x.params[3] < 128));
 /** How many leading nodes of chain c can be baked: on at start, static, before the split, not a target of the
  *  stem's macro record mac (a v1 / v2 record; the role default when not custom). Lanes are the caller's. */
 export function bakeable(c, mac) {

@@ -498,227 +498,125 @@ void fx_color_run(struct fx_color *c, float *l, float *r, int n)
 	}
 }
 
-/* ---- spring ---- */
+/* ---- echo-verb ---- */
 
-#define SPRING_LA 1856
-#define SPRING_LB 2144
-#define SPRING_DA 1776.0f /* 37 ms */
-#define SPRING_DB 2064.0f /* 43 ms */
+static const uint16_t verb_ap[FX_VERB_AP] = {73, 167, 277}; /* 6, 14, 23 ms at 12 kHz */
+#define VERB_S (73 + 167 + 277) /* the allpasses' share of the line */
 
-void fx_spring_init(struct fx_spring *s, uint32_t seed_drip, uint32_t seed_kick)
+void fx_verb_init(struct fx_verb *s)
 {
-	memset(s, 0, sizeof(*s));
-	s->decay = 170.0f / 255.0f; /* 2 s */
-	s->tone = 149.0f / 255.0f;  /* loop low-pass 4.5 kHz */
-	s->disp = 0.5f;
-	s->drip = 0.25f;
+	memset(s, 0, sizeof(*s)); /* mu-law 0 is silence */
+	s->decay = 170.0f / 255.0f;
+	s->tone = 149.0f / 255.0f;
+	s->smear = 0.5f;
+	s->time = 160.0f / 255.0f;
 	s->mix = 1.0f;
-	s->drng = seed_drip;
-	s->krng = seed_kick;
 }
 
-void fx_spring_set(struct fx_spring *s, float engage)
+void fx_verb_set(struct fx_verb *s, float engage)
 {
-	float t60 = 0.5f * fx_exp2(3.0f * s->decay); /* 0.5 .. 4 s */
+	float t = 0.06f * fx_exp2(3.07f * s->time) * FX_VERB_RATE - (float)VERB_S; /* 60 .. 504 ms */
 
-	s->ga = fx_exp2(-9.9657843f * 0.037f / t60);
-	s->gb = fx_exp2(-9.9657843f * 0.043f / t60);
-	if (s->crash_left) {
-		s->ga = s->gb = 0.98f;
-	}
-	s->a = 0.35f + 0.4f * s->disp;
-	s->lpc = pole_hz(2000.0f * fx_exp2(2.0f * s->tone)); /* 2 .. 8 kHz */
-	s->hpc = fx_exp2(-2.0f * PI * LN2_1 * 150.0f / FX_FS);
-	s->ph += 0.7f * 96.0f / FX_RATE;
-	s->ph -= (float)(int)s->ph;
-	if (!s->drip_left) { /* drip: a random delay offset every ~50 ms */
-		s->drt = ((float)(fx_rng(&s->drng) >> 8) * (1.0f / 8388608.0f) - 1.0f) * 48.0f * s->drip;
-		s->drip_left = 25;
-	}
-	s->drip_left--;
-	s->dr += 0.08f * (s->drt - s->dr);
+	s->dt = (uint16_t)clampf(t, 48.0f, (float)(FX_VERB_LEN - VERB_S));
+	s->d = s->d ? s->d : s->dt;
+	s->fb = 0.2f + 0.72f * s->decay;
+	s->a = 0.7f * s->smear;
+	s->lpc = 1.0f - fx_exp2(-9.0647202f * 500.0f * fx_exp2(3.4f * s->tone) / FX_VERB_RATE); /* 0.5 .. 5.3 kHz */
 	s->e0 = s->e1;
 	s->e1 = engage;
 }
 
-static inline int16_t to16(float x)
+/* A value on its way into the line, pulled toward zero by c (under half the smallest mu-law
+ * step, 8): the code rounds to the middle of its step, so without this a loop gain over 0.5
+ * would hold the last steps forever (-66 dBFS); with it every loop ends in zeros (the send bus
+ * idles on that). The allpasses (gain <= 0.7) need 2, the echo's feedback (<= 0.92) 3.5. The
+ * price: a tail fades out below about -60 dBFS instead of ringing on.
+ */
+static inline uint8_t verb_enc(float v, float c)
 {
-	/* toward zero, not rounded: rounding would let the loop hold a +-1 LSB limit cycle; the
-	 * loop's level stays far inside int32, so the clamp is on integers (cheaper on the M4)
-	 */
-	int32_t v = (int32_t)x;
-
-#if defined(__ARM_FEATURE_SAT)
-	v = __ssat(v, 16);
-	return (int16_t)(v == -32768 ? -32767 : v);
-#else
-	return (int16_t)(v > 32767 ? 32767 : v < -32767 ? -32767 : v);
-#endif
+	return fx_mu_enc(v - (v > c ? c : v < -c ? -c : v));
 }
 
-/* A spring line's read position for this block: the delay is fixed over a block, so the
- * fraction is too and the integer tap steps with the write index. p = w + len - d, one wrap.
+/* One line sample. The line is one shift register (cell i is line[(w + i) % LEN]; a step moves
+ * w back by one): the three allpasses' delays are its first cells, each allpass reading the cell
+ * the next one writes, then the echo's delay of d cells. A longer d reads older audio that is
+ * still there, so the time glides (a cell every 4 samples, +-25 % of pitch) instead of jumping.
  */
-static void rd_pos(uint32_t len, uint32_t w, float d, uint32_t *i, float *t)
+static inline float verb_step(struct fx_verb *s, float in, float *side)
 {
-	float p = (float)w + (float)len - d;
-	uint32_t k = (uint32_t)p;
+	uint8_t *b = s->line;
+	uint32_t w = s->w, p = w + VERB_S + s->d - 1u;
+	float a = s->a, z = 0.0f;
 
-	*t = p - (float)k;
-	*i = k >= len ? k - len : k;
+	p -= p >= FX_VERB_LEN ? FX_VERB_LEN : 0u;
+	float out = fx_mu_dec[b[p]]; /* the line clips at full scale: a loud loop saturates */
+
+	s->lp += s->lpc * (out - s->lp);
+	float x = in + s->fb * s->lp;
+
+	w = w ? w - 1u : FX_VERB_LEN - 1u;
+	uint32_t at = w;
+
+#pragma GCC unroll 3
+	for (int j = 0; j < FX_VERB_AP; j++) {
+		uint32_t rd = at + verb_ap[j];
+
+		rd -= rd >= FX_VERB_LEN ? FX_VERB_LEN : 0u;
+		z = fx_mu_dec[b[rd]];
+		float v = x - a * z;
+
+		b[at] = verb_enc(v, 2.0f);
+		x = a * v + z;
+		at = rd;
+	}
+	b[at] = verb_enc(x, 3.5f);
+	s->w = (uint16_t)w;
+	if (s->d != s->dt && !(w & 3u)) {
+		s->d = (uint16_t)(s->d < s->dt ? s->d + 1 : s->d - 1);
+	}
+	*side = a * z; /* the last allpass's memory: the smear, out of phase left and right */
+	return out;
 }
 
-/* The block: kick (burst) and wet-only are fixed over it, so each combination is its own
- * copy. Each line tap's second sample is the next frame's first (the write never reaches the
- * taps: the delay is over 1,700 frames), so a frame reads one int16 per spring.
- */
-static inline __attribute__((always_inline)) void spring_loop(struct fx_spring *s, float *l,
-							      float *r, int n, bool burst, bool wet)
+void fx_verb_run(struct fx_verb *s, float *l, float *r, int n)
 {
-	float inv = 1.0f / (float)n, de = (s->e1 - s->e0) * inv, e = s->e0;
-	float mod = 6.0f * fx_sin1(s->ph) + s->dr, sc = fx_hs ? 0.5f : 1.0f; /* the delays in samples */
-	float a = s->a, ga = s->ga, gb = s->gb, lpc = s->lpc, hpc = s->hpc;
-	float hpy = s->hp, hpx = s->hpx, lpa = s->lpa, lpb = s->lpb, mix = s->mix;
-	float eh = 0.5f * e, deh = 0.5f * de; /* 0.5 e exactly: the mono sum's halving */
-	uint32_t wa = s->wa, wb = s->wb, ka = s->ka, kb = s->kb, ia, ib;
-	float ta, tb;
-	int16_t *la = s->la, *lb = s->lb;
+	int R = 4 >> fx_hs; /* engine frames a line sample */
+	float inv = 1.0f / (float)n, de = (s->e1 - s->e0) * inv, e = s->e0, mix = s->mix;
+	float kin = 0.5f / (float)R, kt = 1.0f / (float)R;
+	float yl = s->yl, yr = s->yr;
 
-	rd_pos(SPRING_LA, wa, (SPRING_DA + mod) * sc, &ia, &ta);
-	rd_pos(SPRING_LB, wb, (SPRING_DB - mod) * sc, &ib, &tb);
-	float a0 = la[ia], b0 = lb[ib];
-	int ra = (int)ia, rb = (int)ib, xa_w = (int)wa, xb_w = (int)wb; /* last read, next write */
+	for (int i = 0; i + R <= n; i += R) {
+		float in = 0.0f, side;
 
-	for (int i = 0; i < n;) {
-		/* a run without a wrap of any of the 4 indices: no wrap tests inside */
-		int m = n - i;
+		for (int j = 0; j < R; j++) {
+			in += (l[i + j] + r[i + j]) * (e + de * (float)(j + 1));
+		}
+		float o = 0.8f * verb_step(s, in * kin, &side);
+		float nl = o + 0.5f * side, nr = o - 0.5f * side;
+		float dl = (nl - yl) * kt, dr = (nr - yr) * kt;
 
-		ra = ra + 1 == SPRING_LA ? -1 : ra;
-		rb = rb + 1 == SPRING_LB ? -1 : rb;
-		xa_w = xa_w == SPRING_LA ? 0 : xa_w;
-		xb_w = xb_w == SPRING_LB ? 0 : xb_w;
-		m = m < SPRING_LA - 1 - ra ? m : SPRING_LA - 1 - ra;
-		m = m < SPRING_LB - 1 - rb ? m : SPRING_LB - 1 - rb;
-		m = m < SPRING_LA - xa_w ? m : SPRING_LA - xa_w;
-		m = m < SPRING_LB - xb_w ? m : SPRING_LB - xb_w;
-		const int16_t *pa = la + ra + 1, *pb = lb + rb + 1;
-		int16_t *qa = la + xa_w, *qb = lb + xb_w;
-
-		ra += m;
-		rb += m;
-		xa_w += m;
-		xb_w += m;
-		for (int end = i + m; i < end; i++) {
+		for (int j = 0; j < R; j++) { /* linear between the line's samples */
 			e += de;
-			eh += deh;
-			float in = (l[i] + r[i]) * eh;
+			yl += dl;
+			yr += dr;
+			float em = e * mix;
 
-			if (burst && s->burst_left) { /* kick the tank */
-				float z = ((float)(fx_rng(&s->krng) >> 8) * (1.0f / 8388608.0f) - 1.0f) *
-					  s->burst_amp * 32767.0f;
-
-				in += z;
-				if (s->burst_clip) {
-					float u = in * (1.0f / 32768.0f);
-
-					in = u / (1.0f + absf(u)) * 32768.0f;
-				}
-				s->burst_left--;
-			}
-			hpy = hpc * (hpy + in - hpx); /* pre-emphasis */
-			hpx = in;
-			float a1 = *pa++, b1 = *pb++;
-			float fa = a0 + ta * (a1 - a0), fb = b0 + tb * (b1 - b0);
-
-			a0 = a1;
-			b0 = b1;
-			float xa = hpy + ga * fa, xb = hpy + gb * fb;
-			float *apa = &s->apa[0][ka], *apb = &s->apb[0][kb];
-
-#pragma GCC unroll 6
-			for (int j = 0; j < FX_SPRING_AP; j++) { /* dispersion: allpass(z^-K) chains */
-				float vk = apa[3 * j], v = xa - a * vk;
-
-				apa[3 * j] = v;
-				xa = a * v + vk;
-				vk = apb[4 * j];
-				v = xb - a * vk;
-				apb[4 * j] = v;
-				xb = a * v + vk;
-			}
-			ka = ka == 2 ? 0 : ka + 1;
-			kb = (kb + 1) & 3;
-			lpa += lpc * (xa - lpa);
-			lpb += lpc * (xb - lpb);
-			*qa++ = to16(lpa);
-			*qb++ = to16(lpb);
-			float wl = 0.7f * fa, wr = 0.7f * fb, em = e * mix;
-
-			if (wet) {
-				l[i] = em * wl; /* a let-go fades the tail too: no cut */
-				r[i] = em * wr;
+			if (s->wet_only) {
+				l[i + j] = em * yl; /* a let-go fades the tail too: no cut */
+				r[i + j] = em * yr;
 			} else {
-				l[i] += em * (wl - l[i]);
-				r[i] += em * (wr - r[i]);
+				l[i + j] += em * (yl - l[i + j]);
+				r[i + j] += em * (yr - r[i + j]);
 			}
 		}
+		yl = nl;
+		yr = nr;
 	}
-	wa = (uint32_t)(xa_w == SPRING_LA ? 0 : xa_w);
-	wb = (uint32_t)(xb_w == SPRING_LB ? 0 : xb_w);
-	s->hp = hpy;
-	s->hpx = hpx;
-	s->lpa = lpa;
-	s->lpb = lpb;
-	s->wa = wa;
-	s->wb = wb;
-	s->ka = ka;
-	s->kb = kb;
-}
-
-void fx_spring_run(struct fx_spring *s, float *l, float *r, int n)
-{
-	bool burst = s->burst_left != 0;
-
-	if (s->wet_only) {
-		if (burst) {
-			spring_loop(s, l, r, n, true, true);
-		} else {
-			spring_loop(s, l, r, n, false, true);
-		}
-	} else if (burst) {
-		spring_loop(s, l, r, n, true, false);
-	} else {
-		spring_loop(s, l, r, n, false, false);
-	}
+	s->yl = yl;
+	s->yr = yr;
 	/* the bus idles on this: the last frame's level is enough over 50 blocks */
-	s->peak = absf(l[n - 1]) + absf(r[n - 1]);
-	s->crash_left = s->crash_left > (uint32_t)n ? s->crash_left - (uint32_t)n : 0;
-	for (int j = 0; j < FX_SPRING_AP; j++) {
-		for (int k = 0; k < 4; k++) {
-			flush(&s->apb[j][k]);
-			if (k < 3) {
-				flush(&s->apa[j][k]);
-			}
-		}
-	}
-	flush(&s->lpa);
-	flush(&s->lpb);
-	flush(&s->hp);
-}
-
-void fx_spring_knock(struct fx_spring *s)
-{
-	s->burst_left = 240u >> fx_hs;   /* 5 ms */
-	s->burst_amp = 0.25f;  /* +12 dB over a -24 dBFS reference */
-	s->burst_clip = false;
-}
-
-void fx_spring_crash(struct fx_spring *s)
-{
-	s->burst_left = 960u >> fx_hs;   /* 20 ms */
-	s->burst_amp = 0.63f;  /* +20 dB over -24 dBFS, into the soft clipper */
-	s->burst_clip = true;
-	s->crash_left = 14400u >> fx_hs; /* feedback 0.98 for 300 ms */
+	s->peak = absf(yl) + absf(yr) + absf(s->lp);
+	flush(&s->lp);
 }
 
 /* ---- auto-wah ---- */

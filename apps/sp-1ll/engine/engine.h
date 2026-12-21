@@ -24,7 +24,7 @@
  * app's store bytes).
  *
  * Effects (fx.h has the DSP): one instance each (a filter per slot + one more), latched on a
- * slot, the master or (spring) the send bus, admitted against the cycle budget of the voices
+ * slot, the master or (the echo-verb) the send bus, admitted against the cycle budget of the voices
  * playing (eng_fx_budget). Each slot plays its stem's chain (the song header's chain record,
  * or the default): nodes in their order, a split into a clean path (aligned to the dirty
  * nodes' fixed latency, optional LR2 / LR4 crossover: only the highs go dirty) and a dirty one,
@@ -35,7 +35,7 @@
  * post-fader send; a slot without renders straight into the mix as before, so the dry path
  * is bit-identical. Function + a fader plays the slot's flavor macro (the song's macro
  * record, or its role's default). Chance rolls (one seeded xorshift32 per action, rolled on
- * its grid while its effect is engaged) fire spring knocks / crashes, beat repeat
+ * its grid while its effect is engaged) fire beat repeat
  * retriggers / stutters and granular recaptures / freezes. Track n held + rwd freezes slot n's
  * granular (or recaptures it once frozen, at the drop; moving the instance there if needed),
  * + fwd releases it at the drop; slot n's window writer pauses while the slot is cut.
@@ -138,15 +138,15 @@ enum { ENG_F3_BEND, ENG_F3_FILTER };
 /* Effect instances: the filter one per slot (that slot's chain filter node, which its DJ
  * value drives) + one for the master, tape color and the whammy shifter pools of 2, the rest
  * one each. Chain node
- * types (song header chain record): 0 empty, 1 filter, 2 color, 3 granular, 4 space (spring),
+ * types (song header chain record): 0 empty, 1 filter, 2 color, 3 granular, 4 space (the echo-verb),
  * 5 auto-wah, 6 whammy.
  */
 enum eng_fx_id { ENG_FX_F1, ENG_FX_F2, ENG_FX_F3, ENG_FX_F4, ENG_FX_FM, ENG_FX_COLOR,
-		 ENG_FX_COLOR2, ENG_FX_SPRING, ENG_FX_WAH, ENG_FX_DUCK, ENG_FX_BREP, ENG_FX_SHIFT,
+		 ENG_FX_COLOR2, ENG_FX_VERB, ENG_FX_WAH, ENG_FX_DUCK, ENG_FX_BREP, ENG_FX_SHIFT,
 		 ENG_FX_SHIFT2, ENG_FX_GRAIN, ENG_FX_N };
 enum { ENG_TGT_MASTER = 4, ENG_TGT_SEND = 5 }; /* targets: slots 0-3, master, send bus */
 /* Chance actions; recapture and freeze are granular's (freeze toggles). */
-enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER, ENG_ACT_RECAP,
+enum eng_fx_act { ENG_ACT_0, ENG_ACT_1 /* retired with the spring: never fire */, ENG_ACT_RETRIG, ENG_ACT_STUTTER, ENG_ACT_RECAP,
 		  ENG_ACT_FREEZE, ENG_ACTS };
 #define ENG_KNOBS 9 /* p1-p4, page 2 p5-p8, vol */
 #define ENG_MT    6 /* a flavor macro's targets (a v2 record; v1 has 4) */
@@ -163,7 +163,7 @@ enum eng_fx_act { ENG_ACT_KNOCK, ENG_ACT_CRASH, ENG_ACT_RETRIG, ENG_ACT_STUTTER,
  * extra binding (an all-slots lane has 4), + FOLLOW per followed source (shared), + BLEND for a
  * blend binding on a slot whose chain has no split.
  */
-enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_SPRING,
+enum eng_cy { ENG_CY_FILTER, ENG_CY_SCOOP, ENG_CY_MIDS, ENG_CY_COLOR, ENG_CY_VERB,
 	      ENG_CY_WAH, ENG_CY_DUCK, ENG_CY_BREP, ENG_CY_LIMIT, ENG_CY_SEND, ENG_CY_BLEND,
 	      ENG_CY_LR2, ENG_CY_LR4, ENG_CY_OVERHEAD, ENG_CY_VOICE, ENG_CY_RESAMPLE,
 	      ENG_CY_XFADE, ENG_CY_CUT, ENG_CY_SHIFT, ENG_CY_SHIFT2, ENG_CY_GRAIN, ENG_CY_WARP,
@@ -906,7 +906,7 @@ struct eng {
 	struct eng_inst fx[ENG_FX_N];
 	struct fx_filter filt[ENG_SLOTS + 1];
 	struct fx_color color[2];
-	struct fx_spring spring;
+	struct fx_verb verb;
 	struct fx_wah wah;
 	struct fx_duck duck;
 	struct fx_shift shift[2];
@@ -930,7 +930,7 @@ struct eng {
 	uint32_t gdry_at;  /* the CPU guard: its last event (block) */
 	uint8_t gdry;      /* events with nothing left to fade in a row (each within GDRY_BLOCKS of the last) */
 	uint8_t gcut;      /* slots the guard cut (bits): they return by themselves */
-	uint8_t bus_quiet; /* blocks the send bus has been silent (its spring then idles) */
+	uint8_t bus_quiet; /* blocks the send bus has been silent (its echo-verb then idles) */
 	uint8_t tape_k[3]; /* tape stop knobs: stop time, start time, curve */
 	uint32_t rng[ENG_ACTS]; /* chance rolls, one stream per action */
 	uint32_t fires, refusals;
@@ -1110,8 +1110,8 @@ bool eng_fx_latch(struct eng *e, int id, int tgt);
  * false = a filter's dearer mode over the budget (nack).
  */
 bool eng_fx_knob(struct eng *e, int id, int p, uint8_t v);
-/* A chance action by hand (the rolls fire them by themselves: page 2 f3 / f4 of the spring,
- * the beat repeat and granular, on their grid): spring knock / crash, beat repeat retrigger /
+/* A chance action by hand (the rolls fire them by themselves: page 2 f3 / f4 of
+ * the beat repeat and granular, on their grid): beat repeat retrigger /
  * stutter on slot n, granular recapture / freeze toggle on target n. false = its effect is not
  * engaged there.
  */
@@ -1170,7 +1170,7 @@ bool eng_midi_put(struct eng *e, uint8_t st, uint16_t pos, uint32_t now);
 /* A set record's block 0 (NULL or a bad block: the defaults): its settings, then its lanes,
  * admitted in order like latches after the first song is loaded (a refused lane stays off,
  * nack); call between blocks. A DJ binding latches the slot's filter, a send binding the
- * spring on the send bus, a master node binding that effect on the master.
+ * echo-verb on the send bus, a master node binding that effect on the master.
  */
 void eng_lanes_set(struct eng *e, const uint8_t *set);
 /* The device draws (points, morph, rate of the lanes drawn) <-> ENG_DRAWS bytes. load: only

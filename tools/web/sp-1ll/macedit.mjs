@@ -6,7 +6,7 @@ import { macroList, macroRecord, ZONES, PARAMS, CURVES } from "./chains.mjs";
 
 export { CURVES, ZONES };
 export const MAX = 6;
-export const SLOT_PARAMS = ["blend", "spring send", "dj filter", "pan"]; // engine.c mac_load: the slot's own params
+export const SLOT_PARAMS = ["blend", "echo send", "dj filter", "pan"]; // engine.c mac_load: the slot's own params
 const z8 = (k) => Math.floor((k * 255 + 4) / 8);
 
 /** The zone whose ends lie nearest fader positions t0..t1 (u8): exact for a v2 target. */

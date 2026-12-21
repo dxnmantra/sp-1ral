@@ -266,24 +266,24 @@ fade), returning to it lets go. Pressing Function never moves a macro: each one 
 its fader moves at least `mac_pickup` (20 of 1023) from where Function found it. The song can store a macro per stem; without one, the stem's
 role picks a default. Every macro latches (0.17.0): after Function it holds its value, and lets
 go only when its fader is back at the bottom under Function (the vocals' glide back to 0 is gone).
-A stored macro has up to 6 targets (each a node param, the blend, the spring send or the DJ
+A stored macro has up to 6 targets (each a node param, the blend, the echo send or the DJ
 filter), each with its own zone of the travel, curve (lin, sq, sqrt, 4 or 8 steps) and from / to
-values. The studio has five presets (S-4 style performance macros) that resolve to the stem's
-chain: wash (spring in, darker, longer; grains under it), dub (spring with a high-pass sweep,
+values. The studio has five presets (performance macros) that resolve to the stem's
+chain: wash (echo-verb in, darker, longer; grains under it), dub (echo-verb with a high-pass sweep,
 resonance, wow, the send at the top), close (the low-pass shuts with resonance, drive, crush in
-the last eighth), lift (high-pass rises, spring opens, grains an octave up at the top) and full
-rip (granular to a full wet pad: 1 s grains, shimmer, feedback 0.92, darker loop, into the spring).
+the last eighth), lift (high-pass rises, echo-verb opens, grains an octave up at the top) and full
+rip (granular to a full wet pad: 1 s grains, shimmer, feedback 0.92, darker loop, into the echo-verb).
 
 | role | the macro, bottom to top | after Function |
 |---|---|---|
 | drums | low-pass closing to 300 Hz, resonance, drive, then a beat repeat 1/4 -> 1/16 beat at the top | stays |
-| bass | low-pass to 180 Hz, drive, tape wow, a little spring | stays |
-| other | blend toward the dirty path, send to the spring, wow | stays |
-| vocals | blend toward the dirty path, send to the spring, high-pass to 700 Hz at the top | stays |
+| bass | low-pass to 180 Hz, drive, tape wow, a little echo-verb | stays |
+| other | blend toward the dirty path, send to the echo-verb, wow | stays |
+| vocals | blend toward the dirty path, send to the echo-verb, high-pass to 700 Hz at the top | stays |
 
 The effects: a filter per slot and one for the master (low-pass / high-pass around a center,
 a scoop that cuts a band, or the mids band alone), tape color (wow and flutter, drive,
-bitcrush, tone; two instances), a spring reverb (on the send bus unless a chain holds it),
+bitcrush, tone; two instances), the echo-verb (on the send bus unless a chain holds it; below),
 auto-wah, a sidechain duck, the beat repeat, whammy and granular. Each has one instance (the
 filter one per slot, color and whammy two); what runs at once is limited by the CPU cap. An effect that does not fit,
 or is busy on another slot, is refused with the double flash and stays off; busy on a cut
@@ -291,6 +291,21 @@ slot (by its chain or macro) it moves at once to the slot that asks, and the cut
 for it again when it comes back (refused while the other still holds it). If
 a block ever runs over 90 % of the CPU the newest effect fades out. The tape stop (Function +
 rwd) takes its time and curve from the same knobs (a beat, curve 1.8, by default).
+
+**Echo-verb** (the chain's "space" node, and what the send bus feeds; it replaces the spring
+reverb, which cost 284 cycles a frame on U1 and is gone everywhere: chains, the send, the role
+macros and the studio's presets now reach the echo-verb, and the spring's knock and crash
+chances went with it). A feedback echo whose repeats pass three allpasses that live inside the
+echo's own delay line: f1 decay (feedback 0.2 .. 0.92), f2 tone (the loop's low-pass, 0.5 ..
+5.3 kHz: every repeat darker), f3 smear (0: plain repeats; toward the top each repeat is blurred
+further, until they run into one long tail), f4 time (60 .. 504 ms; a turn glides, bending the
+pitch like a tape echo), vol the mix (on the send bus: the return, wet only). Mono in, the
+smear out of phase left and right. Lo-fi by design: the line is 6 KiB of 8-bit mu-law at
+12 kHz at either engine rate (a 6 kHz band, ~38 dB SNR), a loud loop clips into the line, and a
+tail fades out below about -60 dBFS (which is what lets the send bus idle). `cy_verb` 220
+cycles a frame is an estimate from the host's cycles, to be measured on the device: the model
+halves it for a 24 kHz song (110, about what it should take there) and so over-charges a
+48 kHz song by about 100.
 
 **Whammy** shifts pitch by -24 .. +24 semitones (f1, snapping to whole semitones near them),
 gliding there over f2 (0 .. 1 s). f3 adds a 2nd copy at a fixed interval (off, +3, +4, +5, +7,
@@ -326,7 +341,7 @@ place, level and pitch rather than a glide.
 
 The studio's preset picker has five granular chains: grain cloud, drone wall (freeze a
 sustained moment first), percussive grains, grain stretch and full rip (1 s grains, full
-spread with shimmer, feedback 0.92, all wet, into the spring: a pad from anything). For
+spread with shimmer, feedback 0.92, all wet, into the echo-verb: a pad from anything). For
 movement, bind a lane to size, spread or speed at depth 1/8 and raise it.
 
 - **Freeze** (Track n held + rwd): the window stops being written. Holding a Track cuts its
@@ -393,7 +408,7 @@ cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 r
   times the stream came back after being down; `nacks`: double flashes so far.
 - `reads`, `rerr`: eMMC reads and read errors so far; `rate`: the card's measured blocks/s.
 - `voices`: voices playing; `fx`: hex mask of what runs: bits 0-13 the effect instances (f1,
-  f2, f3, f4, fm, color, color2, spring, wah, duck, brep, shift, shift2, grain), bit 16 a
+  f2, f3, f4, fm, color, color2, verb, wah, duck, brep, shift, shift2, grain), bit 16 a
   sounding chord, 17 brake, 18 echo out, 19 the live slot; `macros`: the four flavor macros, %.
 - `down`: 1 while the stream is down; `lost`: event lines dropped (more than 8 waiting).
 - `sw`: of `mean`, the cycles a frame the render thread was switched out for the threads above
@@ -478,7 +493,7 @@ lo-fi song (its rate check) rather than play it wrong.
   layer change. The macro's effects are admitted exactly as under the fader: with no CPU room
   the refused target stays out (the double flash) until the macro is back at the bottom, and
   nothing else changes. Function up ends every punch. These replace the fx throws of 0.20.0
-  (a fixed full send to the spring): a set that chose them plays punch pads, and a send
+  (a fixed full send to the echo-verb): a set that chose them plays punch pads, and a send
   macro at full depth is that throw.
 - **stem stabs** and **key pads**: not played yet (they play chords).
 - **granular** (byte 164 = 7): granular on the master mix; below.
@@ -596,7 +611,7 @@ are (no re-upload); `lofi_24k` 0 in the tuning record turns it off. The output i
 than at 48 kHz, and a delay effect's tail glitches once where the mix changes rate.
 
 **Bake (0.17.0, studio).** Static nodes a stem has on at its start (a filter without LFO, color,
-a spring without chances, auto-wah as a follower, whammy; before the split and not moved by
+the echo-verb, auto-wah as a follower, whammy; before the split and not moved by
 the stem's macro) can be rendered into the stem's audio before upload, by the engine's own
 effect code (render.wasm), at the song's engine rate. The chain record loses those nodes, so the
 device spends nothing on them. Granular never bakes (its window and chances).
@@ -612,7 +627,7 @@ a stem takes a slot (the end of a switch's crossfade, or a cut) its chain loads:
 start" nodes are admitted in chain order; one whose effect is busy on another slot or does
 not fit stays off (the double flash). A load never takes an effect from another slot. A
 change of order, split or crossover crossfades the slot over 20 ms each way; params of a node
-that stays on glide over a beat. The spring's knock and crash and the beat repeat's
+that stays on glide over a beat. The beat repeat's
 retrigger and stutter fire by chance (their page 2 f3 / f4), rolled on the node's grid (1/32
 beat .. 1 bar) while the effect is on, from a fixed seed: the same session plays the same
 fires. At its bottom a macro leaves the chain as loaded.
@@ -717,7 +732,7 @@ cancel stops after the current step; "retry failed" runs the failed ones again.
   or an envelope (on the grid or on a slot's transients: fast vs slow follower, +6 dB over it,
   above -40 dBFS, 50 ms hold-off; threshold and floor are set-record bytes);
 - rate 4 bars .. 1/32 (+ triplet), bar-locked to the master clock; depth -1..1 in 1/8;
-- bindings: a slot's or all slots' volume, DJ filter, spring send or blend, a flavor macro,
+- bindings: a slot's or all slots' volume, DJ filter, echo send or blend, a flavor macro,
   or one knob of a node on a slot (filter mode excepted), one knob of an effect on the master
   (all slots + node: the effect type), the chord sound's level or tone. Every move is ramped
   (no steps).

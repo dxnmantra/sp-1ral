@@ -164,9 +164,16 @@ class Sp1llTest(unittest.TestCase):
 
     def test_lofi_per_stem(self):
         """A song with its stems at 48 / 24 / 12 / 24 kHz (header version 2): the device takes
-        it and plays each stem's stored frames held 2^sh, sample-exact in the 48 kHz mix."""
+        it and plays each stem's stored frames held 2^sh, sample-exact in the 48 kHz mix (with
+        the tape bed of a lo-fi song, header byte 504, taken out; with it the mix has the bed's
+        noise on top, quiet and never silent)."""
         sh = [0, 1, 2, 1]
-        song = sprl_song.pack(stems(3), title="lofi", bpm=120, lofi=sh)
+        bed = sprl_song.pack(stems(3), title="lofi", bpm=120, lofi=sh)
+        self.assertEqual(bed[504], 1)
+        h = bytearray(bed[:512])
+        h[504] = 0
+        h[508:] = struct.pack("<I", zlib.crc32(bytes(h[:508])))
+        song = bytes(h) + bed[512:]
         dec = []
         for n, x in enumerate(decoded(song)):
             dec.append([x[2 * (f >> sh[n]) + c] for f in range(len(x) // 2 << sh[n]) for c in (0, 1)])
@@ -183,6 +190,16 @@ class Sp1llTest(unittest.TestCase):
         s0, f0 = k - k % BLOCK, k - k % BLOCK + BLOCK
         self.assertEqual([f for f in range(f0, f0 + 48000) if list(a[2 * f:2 * f + 2]) !=
                           mix(dec, f - s0)], [])
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, bed)
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + self.stop_and_exit(3500))
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        b = wav(d)
+        dif = [b[2 * f] - mix(dec, f - s0)[0] for f in range(f0, f0 + 48000)]
+        self.assertTrue(0 < max(abs(x) for x in dif) < 3000, max(abs(x) for x in dif))
+        self.assertGreater(sum(1 for x in dif if x), 40000)
 
     def test_pan(self):
         """Stem 1 stored hard left (header 505): a stereo stem pans as a balance, so its left

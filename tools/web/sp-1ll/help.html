@@ -133,7 +133,7 @@
           <tr><td><kbd>rwd</kbd> held, then <kbd>function</kbd></td><td></td><td>the <a href="#gesture-loops">gesture loop</a> goes, on the snap grid</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td><a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td><a href="#echo-out">echo out</a>: a 3/4-beat dub echo, the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td>nothing</td></tr>
           <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nudge the phase 5 ms back / forward, or cue the previous / next set-list item (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike a chord of the song's key: tracks 1 .. 4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting <code>chord layout</code> steps: chord n, pairs 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, a punch (<a href="#pad-modes">pad modes</a>)</td></tr>
@@ -236,7 +236,7 @@
         <li>the faders then wait for a move, as after any layer: nothing jumps.</li>
         <li>it lets go by itself 25 s after the last key you pressed inside it (a fader move does not count), or 100 s after <kbd>function</kbd> went down: the play row blinks through the last 2 s. let <kbd>function</kbd> go then.</li></ul>
       <h3 class="sub">what it leaves alone</h3>
-      <p>macros, chords, pads, cue, brake and echo out are function's: not reachable inside the hold, and a macro or punch depth set before it stays as it was.
+      <p>macros, chords, pads, cue and the brake are function's: not reachable inside the hold, and a macro or punch depth set before it stays as it was.
         <kbd>track</kbd> held + rocker, the rocker alone and the triple-tap reset are left out (they cannot be undone): a nack, or nothing. the master volume stays where you put it.</p>
       <h3 class="sub">why</h3>
       <p>a breakdown you can always get out of: cut the drums, loop a beat, pull the bass down, and one finger up brings the whole mix back on the grid.
@@ -255,7 +255,7 @@
         <li><kbd>fwd</kbd> + <kbd>function</kbd> over a running loop drops it and begins a new take. stop ends it.</li></ul>
       <h3 class="sub">what it keeps</h3>
       <p>what the controls did, not the keys: a slot's cut, volume, macro and punch, a hot cue jump, a roll pad's loop. a fader ride is kept as a point every 1/16 and played back as lines.
-        not kept: chords, the <kbd>play</kbd> loop, reverse and half speed, mix-in, brake and echo out. a take holds 128 events: full, it nacks once and loops what it has.
+        not kept: chords, the <kbd>play</kbd> loop, reverse and half speed, mix-in and the brake. a take holds 128 events: full, it nacks once and loops what it has.
         a <a href="#jams">jam</a> recorded while you loop replays the loop too; an armed recording waits for a running loop to go before it starts.</p>
       <h3 class="sub">why</h3>
       <p>two hands become three: the drums keep your cut pattern while you play chords, a filter sweep comes round every two bars while you cut the vocal.
@@ -319,7 +319,7 @@
           two <kbd>function</kbd> taps (each under half a second, no other key, the second within half a second) latch the layer: the faders and tracks are the mode's with nothing held (the play row lit, the beat a dark step); two more let it go, and the volumes wait for their faders. holding <kbd>function</kbd> while you ride a fader no longer runs into the 30 s reset; one hold still ends at 120 s.
           <kbd>track 4</kbd> is the hold (set setting <code>granular hold</code>). hold the song: from the next bar line the song loops (<code>granular loop</code>: 4, 2 or 1 bars) while you wash it out; again and the loop lets go at its end, the song carries on.
           leave the song: a freeze. the window stops, the stems stop playing (their cpu goes to the grains) and the bar is marked; again and the song comes back from that bar on the next bar line, grains off.
-          no cpu room for the grains: the nack, and the macro waits until it has been back at the bottom. echo out is not played in a granular set (the window is its line).</dd>
+          no cpu room for the grains: the nack, and the macro waits until it has been back at the bottom.</dd>
       </dl>
       <h3 class="sub">why</h3>
       <p>one gesture, four jobs: pick the one your set needs. a jam keeps the mode it was recorded with.</p>
@@ -348,7 +348,7 @@
     <section class="plate wide" id="effects-intro">
       <h2>how effects work here</h2>
       <p>each stem carries its own <a href="#chains">chain</a> of up to 4 effects, set in the studio's rack. on the device you play them with the
-        <a href="#macros">flavor macros</a> and a few master gestures (brake, echo out). most effects exist once: the filter one per slot, color and whammy twice,
+        <a href="#macros">flavor macros</a> and a master gesture (the brake). most effects exist once: the filter one per slot, color and whammy twice,
         the rest once on the whole device. an effect busy on another slot, or one there is no <a href="#cpu">room</a> for, is refused with a nack and stays off.</p>
     </section>
 
@@ -440,15 +440,6 @@
       </dl>
       <h3 class="sub">why</h3>
       <p>an ending or a break with drama. each style needs some cpu: no room means a nack, and the mix plays on.</p>
-    </section>
-
-    <section class="plate" id="echo-out">
-      <h2>echo out</h2>
-      <p>the dub exit: the mix becomes its own echo.</p>
-      <h3 class="sub">how to</h3>
-      <p><kbd>function</kbd> + <kbd>fwd</kbd> held while playing: a 3/4-beat echo, and the dry sound cuts from the next beat. let go: the dry returns on the next bar while the echo rings out.</p>
-      <h3 class="sub">why</h3>
-      <p>a clean way out of a phrase or into the next song.</p>
     </section>
 
     <section class="plate" id="chains">

@@ -195,21 +195,12 @@ int fx_shift_iv2(float k);
 
 /* The window's 24 KiB is shared, one owner at a time (engine.c arbitrates, nothing is copied):
  *   granular   while it is latched: its window (the latch clears it, fx_grain_reset).
- *   the line   otherwise: echo out's delay line and the brake wash's, mu-law too, 24,576
- *              samples (1.02 s) of the master mix, mono at 24 kHz, at half scale. While echo out
- *              and the wash are off it still runs as a plain history of the mix (no feedback,
- *              ~14 cycles a frame), so echo out's first repeat is the audio already played (no
- *              wait for the line to fill) and the wash has the 100-300 ms before the brake.
- * Why not both: a separate history needs 12-24 KiB more (sp-1ll has < 1 KiB free). Why not
- * hold the history across granular: granular writes every window sample within a second of
- * its latch. So granular's latch takes the window (the line's history is gone: fill = 0), and
- * granular cannot latch while echo out or the wash runs, nor echo out start while granular is
- * engaged (refused with a nack, as before). After granular lets go the history refills from
- * empty: unwritten samples read as silence (the line's fill count), so no clear is needed.
+ *   the line   while the brake's wash runs: mu-law too, 24,576 samples (1.02 s) of the
+ *              master mix, mono at 24 kHz, at half scale, written from the wash's start
+ *              (unwritten samples read as silence: the line's fill count).
+ * Granular cannot latch while the wash runs; a wash with granular engaged plays as crush.
  * The mu-law trade (test_fx test_mulaw, a 3-tone mix): SNR 37.7 dB at a full-scale mix, 36.2
- * at -20 dB, 28.6 at -40 (int16 at half scale: ~92 dB, but 512 ms of line in these bytes, so
- * no room for a history); the loop's own low-pass (~2.5 kHz) darkens every repeat anyway. The
- * smallest step (-66 dBFS) is held by the feedback, so the tail counts it as silence.
+ * at -20 dB, 28.6 at -40 (int16 at half scale: ~92 dB, but 512 ms of line in these bytes).
  */
 extern const float fx_mu_dec[256];
 

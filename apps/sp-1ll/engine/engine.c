@@ -32,10 +32,6 @@ enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
  */
 enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE, ROLL_ALL, ROLL_CUT };
 enum { TAPE_OFF, TAPE_BRAKE, TAPE_START };
-/* echo out: off, fed (the dry until the beat), dry cut, release (the dry back at the bar),
- * tail (the repeats decay)
- */
-enum { ECHO_OFF, ECHO_FEED, ECHO_CUT, ECHO_REL, ECHO_TAIL };
 
 #ifdef SP1LL_TAPS
 /* The renderer's build only: the mix's running sum copied at each stage (engine.h ENG_TAP_*). */
@@ -2233,7 +2229,7 @@ static void scene_apply(struct eng *e, int64_t anchor, int off)
 	}
 }
 
-/* ---- brake, echo out, nudge ---- */
+/* ---- brake, nudge ---- */
 
 /* Tape stop / start time, frames: a beat x 2^(knob / 64 - 1), 1/2 beat .. ~8 beats. */
 static uint32_t tape_time(const struct eng *e, uint8_t k)
@@ -2250,7 +2246,7 @@ static uint32_t tape_time(const struct eng *e, uint8_t k)
  *          timelines as before (each voice fades in at its timeline's frame).
  *   crush  the mix keeps time; its bits and rate fall with the speed, down to nothing.
  *   wash   the mix keeps time; it washes out into grains of its last 100-300 ms (granular's
- *          window as echo out's line: 24 kHz mono), their feedback rising, then fades to nothing.
+ *          window as a 24 kHz mono line), their feedback rising, then fades to nothing.
  *          With granular engaged (its window taken) the wash plays as crush.
  * Each style is admitted like a latch at its own cost (ENG_CY_BTAPE + style); refused (a nack),
  * nothing moves.
@@ -2287,7 +2283,10 @@ static void tape_on(struct eng *e)
 		e->brk.fade = false;
 		e->brk.cn = 0;
 		e->brk.lp = 0.0f;
-		e->brk.wr = st == ENG_BRAKE_WASH && e->echo.st == ECHO_OFF; /* on the line's history */
+		if (st == ENG_BRAKE_WASH) { /* its line starts empty */
+			e->line.w = 0;
+			e->line.fill = 0;
+		}
 		memset(e->brk.ga, 0, sizeof(e->brk.ga));
 		memset(e->brk.gl, 0, sizeof(e->brk.gl));
 	}
@@ -2337,7 +2336,7 @@ static void tape_land(struct eng *e)
 	}
 	e->tape = TAPE_OFF;
 	e->tape_v = 1.0f;
-	e->brk.fade = e->brk.wr = false;
+	e->brk.fade = false;
 }
 
 /* Per block: the speed; tape: voices that started meanwhile detach too, the block before the
@@ -2372,178 +2371,22 @@ static void tape_step(struct eng *e)
 
 		v->det |= v->tl >= 0 && !v->hold;
 	}
-	if (e->brk.st == ENG_BRAKE_WASH && e->brk.wr && e->echo.st != ECHO_OFF) {
-		e->brk.wr = false; /* echo out took the line (it writes on): the wash reads it */
-	}
 }
 
-/* Echo out (Function + fwd held): a dub delay in the granular window (granular is refused while
- * it runs, and echo while granular is engaged; fx.h). The mix feeds a mono mu-law line at
- * 24 kHz (a stored sample = 2 frames, 24,576 of them: 1.02 s) with a darkened feedback. The line
- * runs as a plain history of the mix while echo is off (and granular too), so the first repeat
- * at the press is the audio a delay ago; the dry cuts on the next beat; after the release it
- * comes back on the next bar and the repeats ring out. Admitted like a latch (ENG_ECHO_CY).
+/* The wash's line: granular's window as a mono mu-law line at 24 kHz (a stored sample = 2
+ * frames, 24,576 of them: 1.02 s), written by the wash from its start (wash_run).
  */
 #define ECHO_LINE FX_GRAIN_LEN
-#define ECHO_FB   0.55f /* feedback: ~ -60 dB after 12 repeats */
-#define ECHO_LP   0.35f /* the loop's one-pole, per stored sample (~2.5 kHz) */
-#define ECHO_WET  0.8f
 
-/* The delay, stored samples: 3/4 beat (the dub dotted 1/8), else 1/2, 3/8, 1/4 beat. */
-static uint16_t echo_delay(const struct eng *e)
+/* The granular mode's rolling window while granular is off: the mix, as granular writes it. */
+static void gr_roll(struct eng *e, const float *L, const float *R)
 {
-	static const uint8_t num[4] = {3, 1, 3, 1}, den[4] = {4, 2, 8, 4};
-	uint64_t b = beat_or_nominal(e) >> 32;
-
-	for (int i = 0; i < 4; i++) {
-		uint64_t d = b * num[i] / den[i] / 2;
-
-		if (d >= 2 && d < ECHO_LINE - 2) {
-			return (uint16_t)d;
+	if (e->cfg.pads == ENG_PAD_GRAIN && e->fx[ENG_FX_GRAIN].tgt < 0 && e->playing) {
+		if (e->line.fill) { /* a wash's line was here: the window starts clean */
+			fx_grain_reset(&e->grain);
+			e->line.fill = 0;
 		}
-	}
-	return ECHO_LINE - 2;
-}
-
-static void echo_on(struct eng *e)
-{
-	uint8_t st = e->echo.st;
-
-	if (!e->playing || e->fx[ENG_FX_GRAIN].tgt >= 0 || e->cfg.pads == ENG_PAD_GRAIN) {
-		nack(e); /* (the granular mode's window keeps rolling: no echo out in its set) */
-		return;
-	}
-	e->echo.st = ECHO_FEED;
-	if (!cpu_ok(e)) {
-		e->echo.st = st;
-		nack(e);
-		return;
-	}
-	if (st == ECHO_OFF) { /* the line goes on: its history is the first repeats */
-		e->echo.lp = 0.0f;
-	}
-	e->echo.d = echo_delay(e);
-	e->echo.at = e->beat_q ? next_point(e, e->M, false) : e->M;
-	e->echo.quiet = 0;
-	ramp_to(&e->echo.dry, 1.0f, ENG_BLOCK);
-}
-
-static void echo_off(struct eng *e)
-{
-	if (e->echo.st == ECHO_FEED) {
-		e->echo.st = ECHO_TAIL; /* let go before the beat: the dry never went */
-	} else if (e->echo.st == ECHO_CUT) {
-		e->echo.st = ECHO_REL;
-		e->echo.at = e->beat_q ? next_point(e, e->M, true) : e->M;
-	}
-}
-
-/* Per block: the dry cut and its return, on their points (block-exact). */
-static void echo_step(struct eng *e)
-{
-	if (!e->playing && e->echo.st != ECHO_OFF && e->echo.st != ECHO_TAIL) {
-		e->echo.st = ECHO_TAIL; /* stopped: the dry back, the repeats ring out */
-		ramp_to(&e->echo.dry, 1.0f, ENG_BLOCK);
-	} else if (e->echo.st == ECHO_FEED && e->echo.at < e->M + ENG_BLOCK) {
-		e->echo.st = ECHO_CUT;
-		ramp_to(&e->echo.dry, 0.0f, ENG_BLOCK);
-	} else if (e->echo.st == ECHO_REL && e->echo.at < e->M + ENG_BLOCK) {
-		e->echo.st = ECHO_TAIL;
-		ramp_to(&e->echo.dry, 1.0f, ENG_BLOCK);
-	}
-}
-
-/* One stored sample into the line (half scale), the write index on. */
-static void line_put(struct eng *e, float v)
-{
-	((uint8_t *)e->grain.buf)[e->echo.w] = fx_mu_enc(v);
-	e->echo.w = (uint16_t)(e->echo.w + 1 == ECHO_LINE ? 0 : e->echo.w + 1);
-	e->echo.fill += e->echo.fill < ECHO_LINE;
-}
-
-/* Stored sample i (full scale). */
-static float line_at(const struct eng *e, uint32_t i)
-{
-	return fx_mu_dec[((const uint8_t *)e->grain.buf)[i]] * 2.0f;
-}
-
-/* The line's history: the mix, mono at 24 kHz, no feedback, nothing heard. Granular's latch
- * holds the window (it writes nothing); the wash writes its own feedback (wash_run).
- */
-static void line_hist(struct eng *e, const float *L, const float *R)
-{
-	if (e->cfg.pads == ENG_PAD_GRAIN) { /* the granular mode's rolling window, as granular writes it */
-		if (e->fx[ENG_FX_GRAIN].tgt < 0 && e->playing) {
-			if (e->echo.fill) { /* the line's history was here: the window starts clean */
-				fx_grain_reset(&e->grain);
-				e->echo.fill = 0;
-			}
-			fx_grain_write(&e->grain, L, R, ENG_BLOCK >> e->hs);
-		}
-		return;
-	}
-	if (e->fx[ENG_FX_GRAIN].tgt >= 0 || e->brk.wr) {
-		return;
-	}
-	for (int i = 0; e->hs && i < ENG_BLOCK / 2; i++) {
-		line_put(e, 0.25f * (L[i] + R[i]));
-	}
-	for (int i = 0; !e->hs && i < ENG_BLOCK; i += 2) {
-		line_put(e, 0.125f * (L[i] + R[i] + L[i + 1] + R[i + 1]));
-	}
-}
-
-/* The mix through the echo: dry x the dry ramp + the repeats; the line is fed until the release. */
-static void echo_run(struct eng *e, float *L, float *R)
-{
-	bool feed = e->echo.st == ECHO_FEED || e->echo.st == ECHO_CUT;
-	float pk = 0.0f;
-
-	if (e->echo.st == ECHO_OFF) {
-		line_hist(e, L, R);
-		return;
-	}
-	for (int i = 0; e->hs && i < ENG_BLOCK / 2; i++) { /* 24 kHz: a stored sample a sample */
-		uint32_t r = (e->echo.w + ECHO_LINE - e->echo.d) % ECHO_LINE;
-		float y0 = e->echo.fill >= e->echo.d ? line_at(e, r) : 0.0f;
-		float d0 = e->echo.dry.v, x0 = feed ? 0.5f * (L[i] + R[i]) * d0 : 0.0f;
-
-		rstep(e, &e->echo.dry);
-		L[i] = L[i] * d0 + ECHO_WET * y0;
-		R[i] = R[i] * d0 + ECHO_WET * y0;
-		e->echo.lp += ECHO_LP * (y0 - e->echo.lp);
-		line_put(e, 0.5f * x0 + 0.5f * ECHO_FB * e->echo.lp);
-		y0 = y0 < 0.0f ? -y0 : y0;
-		pk = y0 > pk ? y0 : pk;
-	}
-	for (int i = 0; !e->hs && i < ENG_BLOCK; i += 2) { /* a stored sample per 2 frames */
-		uint32_t r = (e->echo.w + ECHO_LINE - e->echo.d) % ECHO_LINE;
-		bool old = e->echo.fill >= e->echo.d; /* r and r + 1 written since the start */
-		float y0 = old ? line_at(e, r) : 0.0f;
-		float y1 = old ? line_at(e, r + 1 == ECHO_LINE ? 0 : r + 1) : 0.0f;
-		float d0 = e->echo.dry.v, x0, x1, ym = 0.5f * (y0 + y1);
-
-		ramp_step(&e->echo.dry);
-		float d1 = e->echo.dry.v;
-
-		ramp_step(&e->echo.dry);
-		x0 = feed ? 0.5f * (L[i] + R[i]) * d0 : 0.0f;
-		x1 = feed ? 0.5f * (L[i + 1] + R[i + 1]) * d1 : 0.0f;
-		L[i] = L[i] * d0 + ECHO_WET * y0;
-		R[i] = R[i] * d0 + ECHO_WET * y0;
-		L[i + 1] = L[i + 1] * d1 + ECHO_WET * ym;
-		R[i + 1] = R[i + 1] * d1 + ECHO_WET * ym;
-		e->echo.lp += ECHO_LP * (y0 - e->echo.lp);
-		line_put(e, 0.25f * (x0 + x1) + 0.5f * ECHO_FB * e->echo.lp); /* at half scale */
-		y0 = y0 < 0.0f ? -y0 : y0;
-		pk = y0 > pk ? y0 : pk;
-	}
-	/* the tail is over once a whole delay of the line has been silent: mu-law's smallest step
-	 * (16, -66 dBFS) counts as silence, since the loop holds it (0.275 x 16 rounds back up to it)
-	 */
-	e->echo.quiet = pk > 16.0f ? 0 : e->echo.quiet < 1000 ? (uint16_t)(e->echo.quiet + 1) : 1000;
-	if (e->echo.st == ECHO_TAIL && e->echo.quiet > 2 * e->echo.d / ENG_BLOCK + 2) {
-		e->echo.st = ECHO_OFF; /* the line goes on as the history */
+		fx_grain_write(&e->grain, L, R, ENG_BLOCK >> e->hs);
 	}
 }
 
@@ -3570,22 +3413,18 @@ static void on_key(struct eng *e, int k, bool dn)
 				e->draw.show_rate = e->blk + ENG_MS(1000);
 			}
 		} else if (e->ctx == C_FN && chord_rocker(e, k, dn)) {
-			/* armed: strum / hold. A brake or echo out held since before the arm lets go
-			 * with the last rocker key, whichever layer took the release
+			/* armed: strum / hold. A brake held since before the arm lets go with the
+			 * last rocker key, whichever layer took the release
 			 */
 			if (!dn && !(e->keys & ROCKER)) {
 				tape_off(e);
-				echo_off(e);
 			}
 		} else if (dn && e->ctx == C_FN && !(e->keys & ROCKER & ~bit)) {
-			if (k == ENG_FWD) {
-				echo_on(e); /* fwd: echo out */
-			} else {
-				tape_on(e); /* rwd: brake */
+			if (k == ENG_RWD) {
+				tape_on(e); /* rwd: brake (fwd: nothing) */
 			}
 		} else if (!dn && e->ctx == C_FN && !(e->keys & ROCKER)) {
 			tape_off(e);
-			echo_off(e);
 		}
 	}
 	if (!(e->keys & CTX_KEYS) && e->ctx != C_HOME) {
@@ -6027,7 +5866,7 @@ enum { SP_BLEND, SP_SEND, SP_DJ, SP_PAN }; /* slot params */
 /* U1, 0.16.0 / 0.16.1, a lo-fi (24 kHz) song, host attached, no audio stream: the render a
  * frame stopped 446-458, 4 stems playing 757-779 while the model said 699: a stopped voice still
  * renders (~30), so VOICE = (765 - OVERHEAD - reads 48) / 4 = 95 (RESAMPLE, XFADE keep their
- * offsets: + 130, + 57); chord harm +276 / +315; echo out +67-75 (ENG_ECHO_CY); f1+color 220
+ * offsets: + 130, + 57); chord harm +276 / +315; f1+color 220
  * and f2+color2 219 (COLOR 135 -> 165); spring with color +383 on the mean (cost line 455):
  * SPRING 195 -> 260. OVERHEAD stays: the stopped render's rise from 407 (0.14.0) may be the USB
  * stack's time inside the window (the report's sw= splits it).
@@ -6207,14 +6046,6 @@ static int rc(int c, int h)
 	return (c + h) >> h;
 }
 
-/* the line's history, while it runs (line_hist: echo out, the wash and granular off) */
-static int hist_cost(const struct eng *e)
-{
-	bool on = e->echo.st == ECHO_OFF && !e->brk.wr && e->fx[ENG_FX_GRAIN].tgt < 0;
-
-	return on ? rc(ENG_HIST_CY, eng_hs(e)) : 0;
-}
-
 /* the lead song has the tape bed (its header byte 504: the studio sets it on a lo-fi song) */
 static bool bed_on(const struct eng *e)
 {
@@ -6239,8 +6070,7 @@ int eng_fx_cycles(const struct eng *e)
 	c += e->gr.bon ? ENG_BANK_CY : 0; /* 24 kHz at either rate */
 	c += bed_on(e) ? rc(ENG_BED_CY, h) : 0;
 	/* the chord sound and the lanes run at 48 kHz / per block at either rate */
-	return c + chord_cost(e) + lane_cost(e) + hist_cost(e) +
-	       (e->echo.st != ECHO_OFF ? rc(ENG_ECHO_CY, h) : 0) +
+	return c + chord_cost(e) + lane_cost(e) +
 	       (e->tape != TAPE_OFF ? rc(e->cfg.cost[ENG_CY_BTAPE + e->brk.st], h) : 0);
 }
 
@@ -6488,7 +6318,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	float k[ENG_KNOBS];
 
 	if (x->guard || (id == ENG_FX_GRAIN && win_busy(e))) {
-		return false; /* the CPU guard's: out until bypassed; echo out / the wash hold its window */
+		return false; /* the CPU guard's: out until bypassed; the wash holds its window */
 	}
 	if (tgt < ENG_SLOTS && node < 0 && inst_type(id) != NT_EMPTY) {
 		for (int i = 0; i < 4 && node < 0; i++) {
@@ -6541,8 +6371,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 		e->gcap = c <= 5 ? c : 0;
 		e->grain.tex = node >= 0 ? e->slot[tgt].ch[45] : 0;
 	}
-	/* granular takes the window: the line's history stops */
-	if (eng_fx_cycles(e) - (id == ENG_FX_GRAIN ? hist_cost(e) : 0) + fx_cost(e, id, k) + extra >
+	if (eng_fx_cycles(e) + fx_cost(e, id, k) + extra >
 	    eng_fx_budget(e)) {
 		return false;
 	}
@@ -6581,7 +6410,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 		fx_shift_init(&e->shift[id - ENG_FX_SHIFT]);
 		break;
 	case ENG_FX_GRAIN:
-		if (e->cfg.pads == ENG_PAD_GRAIN && tgt == ENG_TGT_MASTER && !e->echo.fill) {
+		if (e->cfg.pads == ENG_PAD_GRAIN && tgt == ENG_TGT_MASTER && !e->line.fill) {
 			struct fx_grain *g = &e->grain; /* the mode: the rolling window as it is */
 
 			memset(g->g, 0, sizeof(g->g));
@@ -6592,7 +6421,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 			break;
 		}
 		fx_grain_reset(&e->grain); /* cfg.grain_mono: no longer used, the window is mono */
-		e->echo.fill = 0;          /* the window is granular's: the line's history is gone */
+		e->line.fill = 0;          /* the window is granular's */
 		break;
 	default:
 		fx_filter_init(&e->filt[id]);
@@ -7258,14 +7087,10 @@ static int cpu_shed(struct eng *e, bool live)
 		e->cpu_fades++;
 		return c;
 	}
-	if (best < 0) { /* nothing to fade: the brake lands now, else echo out stops, else live goes */
+	if (best < 0) { /* nothing to fade: the brake lands now, else live goes */
 		if (e->tape) {
 			c = e->cfg.cost[ENG_CY_BTAPE + e->brk.st];
 			tape_land(e);
-		} else if (e->echo.st != ECHO_OFF) {
-			c = ENG_ECHO_CY;
-			e->echo.st = ECHO_OFF;
-			e->echo.dry = (struct eng_ramp){.v = 1.0f, .tgt = 1.0f};
 		} else if (live && e->lv.vn >= 0 && e->lv.to >= 0) {
 			c = e->cfg.cost[ENG_CY_LIVE];
 			live_release(e);
@@ -9468,10 +9293,10 @@ static void song_end(struct eng *e)
 
 /* ---- the brake on the master bus (tape_on) ---- */
 
-/* granular's window is echo out's line or the wash's (the bare history gives way, fx.h) */
+/* granular's window is the wash's line */
 static bool win_busy(const struct eng *e)
 {
-	return e->echo.st != ECHO_OFF || (e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_WASH);
+	return e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_WASH;
 }
 
 /* crush: the output's bits and rate fall with the speed; gone at a stop */
@@ -9498,12 +9323,12 @@ static void crush_run(struct eng *e, int16_t *out)
 	}
 }
 
-/* wash: grains of the line (24 kHz mono, stored at half scale as echo out's), each a delay of
+/* wash: grains of the line (24 kHz mono, stored at half scale), each a delay of
  * 100-300 ms and 50-100 ms long (the second an octave up when there is room), triangle
  * windows; their sum fed back through a one-pole (rising: 0.3 -> 0.9) while the dry goes
  * (gone at half the ramp) and the input to the line fades; the wet fades in fast and out over
- * the ramp's last quarter: nothing at a stop. Echo out off, the wash writes the line on from
- * its history (its first grains are the mix before the brake); with echo out it only reads.
+ * the ramp's last quarter: nothing at a stop. The wash writes the line from its start (its
+ * first grains are the mix since the press).
  */
 #define WASH_LEN  1200 /* stored samples: 50 ms .. 2x */
 #define WASH_BACK 2400 /* 100 ms .. 3x */
@@ -9511,10 +9336,7 @@ static void crush_run(struct eng *e, int16_t *out)
 static void wash_run(struct eng *e, float *L, float *R)
 {
 	uint8_t *line = (uint8_t *)e->grain.buf;
-	bool wr = e->brk.wr;
-	/* echo out's line: it wrote this block's samples already (one a frame pair) */
-	uint16_t head = wr ? e->echo.w : (uint16_t)((e->echo.w + ECHO_LINE - ENG_BLOCK / 2) % ECHO_LINE);
-	uint16_t fill = wr ? e->echo.fill : e->echo.fill > ENG_BLOCK / 2 ? e->echo.fill - ENG_BLOCK / 2 : 0;
+	uint16_t head = e->line.w, fill = e->line.fill;
 	float a = 1.0f - e->tape_v;
 	float dry = clampf(1.0f - 2.0f * a, 0.0f, 1.0f), fb = 0.3f + 0.6f * a, in = 1.0f - a;
 	float wg = clampf(3.0f * a, 0.0f, 1.0f) * clampf(4.0f * (1.0f - a), 0.0f, 1.0f);
@@ -9554,13 +9376,10 @@ static void wash_run(struct eng *e, float *L, float *R)
 			e->brk.ga[g] = (uint16_t)(age + 1);
 		}
 		e->brk.lp += 0.5f * (wet - e->brk.lp);
-		if (wr) {
-			float x = st == 2 ? 0.25f * (L[i] + R[i] + L[i + 1] + R[i + 1]) : 0.5f * (L[i] + R[i]);
-			float v = 0.5f * in * x + 0.5f * fb * e->brk.lp; /* stored at half scale */
+		float x = st == 2 ? 0.25f * (L[i] + R[i] + L[i + 1] + R[i + 1]) : 0.5f * (L[i] + R[i]);
 
-			line[head] = fx_mu_enc(v);
-			fill += fill < ECHO_LINE;
-		}
+		line[head] = fx_mu_enc(0.5f * in * x + 0.5f * fb * e->brk.lp); /* stored at half scale */
+		fill += fill < ECHO_LINE;
 		float o = 2.0f * wg * wet;
 
 		for (int j = i; j < i + st; j++) {
@@ -9569,10 +9388,8 @@ static void wash_run(struct eng *e, float *L, float *R)
 		}
 		head = head + 1 == ECHO_LINE ? 0 : (uint16_t)(head + 1);
 	}
-	if (wr) {
-		e->echo.w = head;
-		e->echo.fill = fill;
-	}
+	e->line.w = head;
+	e->line.fill = fill;
 }
 
 /* Pending actions fire on their point, sample-exact, in press order: the segments before them
@@ -9700,11 +9517,11 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 		e->fol[4].pk = a > e->fol[4].pk ? a : e->fol[4].pk;
 	}
 	ST(ENG_ST_MASTER);
-	echo_run(e, L, R);
+	gr_roll(e, L, R);
 	if (rt && e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_WASH) {
 		wash_run(e, L, R);
 	}
-	ST(ENG_ST_ECHO);
+	ST(ENG_ST_WASH);
 	if (bed_on(e) && e->playing) {
 		/* The lo-fi tape bed: brown noise on top of the finished mix, whatever is cut or turned
 		 * down, after the master chain, the grains, the band bank and the echoes (none of them
@@ -9915,7 +9732,6 @@ void eng_render(struct eng *e, int16_t *out)
 	chord_tick(e);
 	tempo_step(e);
 	tape_step(e);
-	echo_step(e);
 	recover(e);
 	live_step(e);
 	br_step(e);
@@ -10325,7 +10141,7 @@ static void jam_capture(const struct eng *e, uint8_t *b)
  */
 static bool jam_quiet(const struct eng *e)
 {
-	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF || e->echo.st != ECHO_OFF ||
+	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF ||
 	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
 	    e->gr.in || e->gr.hold || e->gr.lp || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
 		return false;
@@ -10374,7 +10190,7 @@ static void jam_start(struct eng *e)
 	J->blk0 = e->blk;
 	J->at = J->last = 0;
 	J->lost = 0;
-	e->echo.w = e->echo.fill = 0; /* the line's history starts here, as in the replay's recall */
+	e->line.w = e->line.fill = 0; /* (a wash's line: gone, as in the replay's recall) */
 	gr_reset(e);                  /* the granular mode's faders and its window too */
 	if (e->cfg.pads == ENG_PAD_GRAIN) {
 		fx_grain_reset(&e->grain);

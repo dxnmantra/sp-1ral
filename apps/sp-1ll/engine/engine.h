@@ -41,11 +41,10 @@
  * + fwd releases it at the drop; slot n's window writer pauses while the slot is cut.
  * ENG_EV_CPU (the app's guard: 8 blocks over 90 % on average, eng_guard_step) fades the newest
  * effect out; the macro that engaged it leaves it alone until it is back at the bottom; with no
- * effect or chord to fade it lands the brake at once, else stops echo out, else releases the
+ * effect or chord to fade it lands the brake at once, else releases the
  * live slot. The brake works on the master bus in one of three sounds (tape / crush / wash,
  * eng_cfg.brake; engine.c tape_on) and is admitted like a latch at its style's cost
- * (ENG_CY_BTAPE + style), echo out too (ENG_ECHO_CY): over the budget they are refused with a
- * nack.
+ * (ENG_CY_BTAPE + style): over the budget it is refused with a nack.
  *
  * Chords (chord.h has the theory and the sounds): Function + Track n strikes degree n of the
  * lead's key (pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7, re-voiced within 30 ms; the set's chord
@@ -685,15 +684,6 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * voices). Re-baseline from the device's cycle meter (mean while recording - not).
  */
 #define ENG_MREC_CY   70
-/* echo out's cycles per frame: the line's loop on the M4 listing (a pair of frames: ~40
- * instructions, 4 loads, 1 store) + the dry ramp + the mu-law encode (~12 instructions a stored
- * sample). Re-baseline from the cost line ("echo").
- */
-#define ENG_ECHO_CY   73
-/* the line's history while echo out is off (fx.h): ~25 instructions a stored sample (4 loads,
- * the mu-law encode, 1 byte store), an estimate. Re-baseline from the device's cycle meter.
- */
-#define ENG_HIST_CY   14
 /* the band bank on the grains: 10 bands at 24 kHz at either engine rate, so the same share of
  * the CPU at both and not halved at 24 kHz. ~16 instructions a band a 24 kHz sample, the
  * levels' 10 sines a block, the ceiling and the mix: an estimate (the host is no guide: the
@@ -718,7 +708,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * brackets inside it (the decode inside the voices, an effect inside its bus).
  */
 enum { ENG_ST_CTL, ENG_ST_VOICE, ENG_ST_DEC, ENG_ST_CHORD, ENG_ST_SLOTS, ENG_ST_SEND, ENG_ST_MASTER,
-       ENG_ST_GWRITE, ENG_ST_BANK, ENG_ST_ECHO, ENG_ST_BED, ENG_ST_UP, ENG_ST_OUT, ENG_ST_TAIL,
+       ENG_ST_GWRITE, ENG_ST_BANK, ENG_ST_WASH, ENG_ST_BED, ENG_ST_UP, ENG_ST_OUT, ENG_ST_TAIL,
        ENG_ST_FX, ENG_ST_N = ENG_ST_FX + ENG_FX_N };
 #ifdef CONFIG_SP1LL_STAGE_PROF
 extern uint32_t eng_stage[ENG_ST_N];
@@ -729,7 +719,7 @@ uint32_t eng_stage_now(void);
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  20u
+#define ENG_PLAY_VER  21u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -927,7 +917,6 @@ struct eng {
 		uint8_t st;          /* ENG_BRAKE_* while the tape is not off */
 		bool src;            /* rendering a source block (tape): the timelines hold */
 		bool fade;           /* tape: the block before the landing fades out */
-		bool wr;             /* wash: it writes the line (echo out is off; engine.c echo) */
 		uint8_t cn;          /* crush: frames the held sample has been held */
 		int16_t k;           /* tape: the source frame in hold (ENG_BLOCK: none yet) */
 		uint32_t frac;       /* tape: the position's fraction */
@@ -937,15 +926,10 @@ struct eng {
 		float gi[2];         /* wash: 2 / grain length */
 		float lp;            /* wash: the feedback's low-pass */
 	} brk;
-	struct {                 /* echo out: a dub delay in granular's window (engine.c, fx.h) */
-		uint8_t st;          /* ECHO_* in engine.c */
-		uint16_t w, d;       /* the line's write index (echo, wash, history), the delay */
-		uint16_t quiet;      /* tail blocks silent */
+	struct {                 /* the wash's line in granular's window (engine.c) */
+		uint16_t w;          /* the write index */
 		uint16_t fill;       /* stored samples written since granular last held the window */
-		int64_t at;          /* master frame of the dry cut / return */
-		float lp;            /* the loop's low-pass */
-		struct eng_ramp dry;
-	} echo;
+	} line;
 	uint8_t ptap, vtap[2];   /* triple taps: Play, Track + vol- / vol+ (taps so far) */
 	struct {                 /* key routing (cfg.vroute): the live vol key's press in flight */
 		uint8_t st;          /* 0 up, 1 down (tap or hold not known yet), 2 held: k sent down */

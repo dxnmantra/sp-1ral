@@ -171,7 +171,6 @@ static void p_off(void *ctx)
 static struct eng E;
 static struct tport P;
 static int16_t out[ENG_BLOCK * 2];
-#define ECHO_LEN FX_GRAIN_LEN /* echo out's line (engine.c ECHO_LINE) */
 
 static void setup_cfg(int lat, const struct eng_cfg *c)
 {
@@ -1165,8 +1164,7 @@ static void test_nudge(void)
 }
 
 /* Function + rwd: brake to a stop over 2 beats, release = tape start, the voices rejoin the
- * clock. Function + fwd: echo out, the dry cut on the next beat, back on the next bar after the
- * release; the repeats ring out, then granular's window is empty again.
+ * clock.
  */
 /* No tape left over: speed 1, every voice attached, forward, on its timeline. */
 static void tape_normal(const char *what)
@@ -1206,73 +1204,17 @@ static void test_brake(void)
 	}
 	tape_normal("after a brake");
 	key(ENG_FN, false);
-	run(100);
-	key(ENG_FN, true);
-	step();
-	key(ENG_FWD, true);
-	step();
-	CHECK(E.echo.st == 1 && !E.tape); /* fed, the dry still on */
-	int64_t cut = (E.M / 24000 + 1) * 24000, back = 0, m0 = 0;
-	int wet = 0;
-
-	for (int b = 0; b < 300 && E.echo.st == 1; b++) {
-		m0 = E.M;
-		step();
-	}
-	CHECK(E.echo.st == 2 && cut >= m0 && cut < E.M + ENG_BLOCK);
-	run(2);
-	for (int b = 0; b < 200; b++) { /* dry gone: only the repeats sound */
-		step();
-		for (int i = 0; i < ENG_BLOCK * 2; i++) {
-			wet += out[i] != 0;
-		}
-	}
-	CHECK(wet > 1000 && E.echo.dry.v == 0.0f);
-	key(ENG_FWD, false);
-	step();
-	CHECK(E.echo.st == 3);
-	back = (E.M / 96000 + 1) * 96000; /* the next bar */
-	for (int b = 0; b < 1200 && E.echo.st == 3; b++) {
-		m0 = E.M;
-		step();
-	}
-	CHECK(E.echo.st == 4 && back >= m0 && back < E.M + ENG_BLOCK);
-	run(2);
-	CHECK(E.echo.dry.v == 1.0f);
-	for (int b = 0; b < 3000 && E.echo.st; b++) {
-		step();
-	}
-	CHECK(!E.echo.st);
-	/* the line goes on as the history; granular takes the window at once (and its history) */
-	uint16_t w0 = E.echo.w;
-
-	step();
-	CHECK(E.echo.w != w0 && E.echo.fill == ECHO_LEN);
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.echo.fill == 0);
-	w0 = E.echo.w;
-	run(5);
-	CHECK(E.echo.w == w0 && E.echo.fill == 0); /* granular's: nothing written */
-	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, -1));
-	for (int b = 0; b < 2000 && E.fx[ENG_FX_GRAIN].tgt >= 0; b++) {
-		step(); /* it fades out, then lets go */
-	}
-	run(5);
-	/* refilled from empty (the block granular let go in wrote too) */
-	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && E.echo.fill >= 5 * ENG_BLOCK / 2 && E.echo.fill <= 6 * ENG_BLOCK / 2);
-	key(ENG_FN, false);
 	run(200);
 	CHECK(E.underruns == 0 && P.bad == 0);
-	tape_normal("after echo out");
 }
 
-/* Echo out with no gap: the line runs as the mix's history while echo is off, so the repeats
- * sound from the press block (the audio a delay ago), not one delay later. The same session
- * with and without the press differs from its first block; the first repeat is the history.
+/* Function + fwd does nothing (echo out is gone): the same session with and without the press
+ * is the same samples, no double flash, no brake; granular's window is not written.
  */
-static void test_echo_nogap(void)
+static void test_fwd_nothing(void)
 {
-	int16_t o[2][ENG_BLOCK * 2];
-	int64_t hit = 0;
+	static int16_t o[2][300][ENG_BLOCK * 2];
+	uint32_t nk[2];
 
 	for (int r = 0; r < 2; r++) {
 		setup(1, 65536);
@@ -1280,26 +1222,23 @@ static void test_echo_nogap(void)
 		run(1000);
 		key(ENG_FN, true);
 		step();
-		CHECK(E.echo.fill == ECHO_LEN); /* 2 s of history: the line is full */
 		if (r) {
 			key(ENG_FWD, true);
 		}
-		step();
-		memcpy(o[r], out, sizeof(out));
-		CHECK(r ? E.echo.st == 1 && E.echo.dry.v == 1.0f : E.echo.st == 0); /* fed, dry still on */
-		key(ENG_FN, false);
-		if (r) {
-			key(ENG_FWD, false);
+		for (int b = 0; b < 300; b++) {
+			step();
+			memcpy(o[r][b], out, sizeof(out));
+			if (b == 200 && r) {
+				key(ENG_FWD, false);
+			}
 		}
+		CHECK(!E.tape && E.tape_v == 1.0f && E.line.fill == 0);
+		nk[r] = E.nacks;
+		key(ENG_FN, false);
 		run(10);
 	}
-	for (int i = 0; i < ENG_BLOCK * 2; i++) {
-		hit += o[1][i] != o[0][i];
-	}
-	CHECK(hit > ENG_BLOCK); /* the repeats from the press block on, under the dry */
+	CHECK(memcmp(o[0], o[1], sizeof(o[0])) == 0 && nk[0] == nk[1]);
 	CHECK(E.underruns == 0 && P.bad == 0);
-	printf("  echo out: repeats from the press block (%lld of %d samples differ), the line's history\n",
-	       (long long)hit, ENG_BLOCK * 2);
 }
 
 /* Key routing for a dead vol key (set byte 95): the dead key does nothing; the live key's tap
@@ -1394,7 +1333,7 @@ static void test_vroute(void)
 	printf("  key routing: vol+ out / vol- out, tap = the live key, hold = the dead key's; draw taps tap tempo\n");
 }
 
-/* Brake / echo out over the budget (the brake's bus cost does not fit): refused with a
+/* The brake over the budget (its bus cost does not fit): refused with a
  * nack, nothing detaches; the release changes nothing; the voices stay on their timeline.
  */
 static void test_brake_refused(void)
@@ -1408,26 +1347,23 @@ static void test_brake_refused(void)
 	setup_cfg(1, &c);
 	play_from_start();
 	run(1000);
-	for (int i = 0; i < 2; i++) {
-		int k = i ? ENG_FWD : ENG_RWD;
+	for (int i = 0; i < 1; i++) {
+		int k = ENG_RWD;
 		uint32_t nk = E.nacks;
 
-		if (i) { /* echo out: ENG_ECHO_CY more than is left */
-			E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) + ENG_HIST_CY - ENG_ECHO_CY + 1;
-		}
 		key(ENG_FN, true);
 		step();
 		key(k, true);
 		run(100);
-		CHECK(!E.tape && !E.echo.st && E.nacks == nk + 1 && E.tape_v == 1.0f);
+		CHECK(!E.tape && E.nacks == nk + 1 && E.tape_v == 1.0f);
 		key(k, false);
 		run(50);
 		key(ENG_FN, false);
 		run(50);
-		tape_normal(k == ENG_RWD ? "brake refused" : "echo refused");
+		tape_normal("brake refused");
 	}
 	CHECK(E.underruns == 0 && P.bad == 0);
-	printf("  brake / echo out: admitted (ENG_CY_BTAPE / ENG_ECHO_CY), refused over the budget\n");
+	printf("  brake: admitted (ENG_CY_BTAPE), refused over the budget\n");
 }
 
 /* Snap: a press 29 ms after a 1/16 point fires at once anchored to it, 31 ms waits; at
@@ -2865,7 +2801,7 @@ static void test_chain_load(void)
 		}
 		CHECK(nref == want && E.refusals == (uint32_t)want && E.nacks == (uint32_t)want);
 		CHECK(want != 1 || (ref_ev[0][0] == 1 && ref_ev[0][1] == wnode));
-		CHECK(eng_fx_cycles(&E) == sum + ENG_HIST_CY && sum <= eng_fx_budget(&E)); /* + the line's history */
+		CHECK(eng_fx_cycles(&E) == sum && sum <= eng_fx_budget(&E));
 		rows++;
 	}
 	/* switches (take all, roll order 4, 3, 2, 1; 5 voices while the next one fills): slot 2
@@ -3094,7 +3030,7 @@ static void test_grain_gone(void)
 	int c0 = eng_fx_cycles(&E);
 
 	CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0) && E.grain.tex == 0);
-	CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN] - ENG_HIST_CY); /* the history stops */
+	CHECK(eng_fx_cycles(&E) - c0 == E.cfg.cost[ENG_CY_GRAIN]);
 	printf("  granular out of the chains: type 3 reads empty, no freeze gesture, the wash is the echo send\n");
 }
 
@@ -4193,28 +4129,6 @@ static void test_chord_guard(void)
 	key(ENG_T1, false);
 	key(ENG_FN, false);
 	run(600);
-	/* echo out first, then a chord: the guard takes the chord, then (the chord releasing frees
-	 * nothing more) echo out, not the chord again
-	 */
-	key(ENG_FN, true);
-	step();
-	key(ENG_FWD, true);
-	run(20);
-	key(ENG_FWD, false);
-	step();
-	key(ENG_T2, true);
-	run(70);
-	CHECK(E.echo.st && E.ch.gated);
-	f = E.cpu_fades;
-	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
-	run(2);
-	CHECK(E.echo.st && !E.ch.gated && E.cpu_fades == f + 1);
-	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
-	run(2);
-	CHECK(!E.echo.st && E.cpu_fades == f + 2);
-	key(ENG_T2, false);
-	key(ENG_FN, false);
-	run(600);
 	CHECK(!E.ch.on);
 	printf("  guard takes a held chord: nack once; a releasing chord is passed over\n");
 }
@@ -4287,12 +4201,12 @@ static void test_chord_revoice_release(void)
 
 /* A brake (Function + rwd) held when a chord is armed under it: the other rocker key strums,
  * and the brake lets go with the last rocker key. Through 0.23.0 the chord layer took both
- * releases and the brake never let go (the same for echo out under fwd).
+ * releases and the brake never let go.
  */
 static void test_chord_brake_under(void)
 {
-	for (int echo = 0; echo < 2; echo++) {
-		int held = echo ? ENG_FWD : ENG_RWD, other = echo ? ENG_RWD : ENG_FWD;
+	{
+		int held = ENG_RWD, other = ENG_FWD;
 
 		songs_plain();
 		song_chord(0, (const uint8_t[16]){CH_PLUCK}, 0);
@@ -4302,7 +4216,7 @@ static void test_chord_brake_under(void)
 		step();
 		key(held, true);
 		run(20);
-		CHECK(echo ? E.echo.st != 0 : E.tape != 0);
+		CHECK(E.tape != 0);
 		key(ENG_T1, true); /* the arm */
 		run(20);
 		key(other, true); /* the chord's strum */
@@ -4315,9 +4229,9 @@ static void test_chord_brake_under(void)
 		key(ENG_T1, false);
 		key(ENG_FN, false);
 		run(3000);
-		CHECK(!E.tape && !E.echo.st && !E.ch.on);
+		CHECK(!E.tape && !E.ch.on);
 	}
-	printf("  a brake / echo out held under a chord arm lets go with the last rocker key\n");
+	printf("  a brake held under a chord arm lets go with the last rocker key\n");
 }
 
 /* The keys let go while a strum's tones are still to come (a strum waiting on a coarse grid
@@ -4369,6 +4283,7 @@ static void test_chord_pad_cap(void)
 	songs_plain();
 	song_chord(0, NULL, 0x87); /* pad, G minor */
 	setup_cap(0);
+	E.cfg.cost[ENG_CY_OVERHEAD] += 14; /* (the table was measured with the line's history, 14, running) */
 	chord_start();
 	CHECK(voices_used() == 4 && eng_fx_cycles(&E) + 284 <= eng_fx_budget(&E) &&
 	      eng_fx_cycles(&E) + 319 > eng_fx_budget(&E)); /* U1's two cost lines straddle the cap */
@@ -4462,6 +4377,7 @@ static void test_chord_replaces(void)
 	songs_plain();
 	song_chord(0, NULL, 0x87); /* pad, G minor */
 	setup_cap(0);
+	E.cfg.cost[ENG_CY_OVERHEAD] += 14; /* (as test_chord_pad_cap) */
 	chord_set(0, 2, 0);
 	CHECK(E.cfg.ch_cut == 1);
 	chord_start();
@@ -4820,7 +4736,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0xb141600du /* 0.24.0: the echo-verb in the spring's place (the script's send) */
+#define CHORD_HASH 0x8677faf3u /* echo out gone (the script's Function + fwd) */
 
 static uint32_t script_chords(void)
 {
@@ -6689,7 +6605,7 @@ static void test_lofi_stems(void)
 /* A lo-fi mix at 24 kHz (eng_hs): every stored frame is one sample (24 kHz) or two (12 kHz),
  * the upsampler's even output frames are its input UP_K samples back, exactly; the admission
  * halves each rendered item (a voice but for its decode share) and adds the upsampler; resampling (off tempo)
- * runs; the brake, echo out and the chord are covered at this rate by their own tests (setup_cap
+ * runs; the brake and the chord are covered at this rate by their own tests (setup_cap
  * runs the default, 24 kHz). Host time per block against the same mix at 48 kHz.
  */
 /* A mono stem (header byte 197 bit n): its left channel decoded into both sides, sample for
@@ -7025,13 +6941,6 @@ static void test_grain_mode(void)
 	run(2);
 	CHECK(x->tgt < 0 && !E.gr.in && E.gr.mark < 0 && E.grain.w == (w0 + 96) % FX_GRAIN_LEN);
 	CHECK(E.tl[0].S == E.M - lag);
-	/* echo out keeps off the rolling window */
-	n0 = E.nacks;
-	key(ENG_FWD, true);
-	step();
-	key(ENG_FWD, false);
-	step();
-	CHECK(E.nacks == n0 + 1 && E.echo.st == 0);
 	/* no room: the double flash, once; the macro stays out until it has been at its bottom */
 	E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) - 100;
 	n0 = E.nacks;
@@ -7719,7 +7628,7 @@ static void test_grain_stems(void)
 	run(12);
 	int roll = eng_fx_cycles(&E);
 
-	CHECK(E.gr.in && eng_fx_budget(&E) == b4 && roll == idle - ENG_HIST_CY + c.cost[ENG_CY_GRAIN]);
+	CHECK(E.gr.in && eng_fx_budget(&E) == b4 && roll == idle + c.cost[ENG_CY_GRAIN]);
 	/* rolling beside four stems: no room for the crush action's color */
 	uint32_t n0 = E.nacks;
 
@@ -8827,7 +8736,7 @@ static void test_half(void)
 		E.cfg.half = true;
 		int dv = E.cfg.cost[ENG_CY_VDEC], v24 = (90 - dv + 1) / 2 + dv;
 
-		CHECK(eng_hs(&E) == 1 && b1 - b0 == 4 * (90 - v24) && c1 - c0 == E.cfg.cost[ENG_CY_UP] - ENG_HIST_CY / 2);
+		CHECK(eng_hs(&E) == 1 && b1 - b0 == 4 * (90 - v24) && c1 - c0 == E.cfg.cost[ENG_CY_UP]);
 		printf("  24 kHz mix (%d kHz stored): even frames exact after %d, a voice 90 -> %d, "
 		       "+ upsampler %d\n", 48 >> sh, lat, v24, E.cfg.cost[ENG_CY_UP]);
 	}
@@ -8927,9 +8836,9 @@ static void test_half(void)
 	make_song(0, 120, 0);
 }
 
-/* U1 (0.16.0), 4 lo-fi stems, echo out, then the brake: the per-voice brake measured 787 + 519
+/* U1 (0.16.0), 4 lo-fi stems, then the brake: the per-voice brake measured 787 + 519
  * of 1,333 cycles a frame and the device reset; 0.16.1 refused it. On the master bus every style
- * fits there on the measured table (all three admitted next to 4 playing stems and echo out),
+ * fits there on the measured table (all three admitted next to 4 playing stems),
  * and each: the model within the budget while it runs; silent at the stop (the last 100
  * blocks of the hold all zero); no click going in or landing (no step over the music's own
  * largest, x 1.5 + 600); its state finite; it lands on the timelines.
@@ -8950,7 +8859,7 @@ static int max_step(int16_t *last)
 	return m;
 }
 
-static void brake_style(int st, bool echo)
+static void brake_style(int st)
 {
 	static const char *nm[] = {"tape", "crush", "wash"};
 	int16_t last[2] = {0, 0};
@@ -8970,13 +8879,6 @@ static void brake_style(int st, bool echo)
 	}
 	key(ENG_FN, true);
 	step();
-	if (echo) {
-		key(ENG_FWD, true);
-		run(20);
-		key(ENG_FWD, false);
-		step();
-		CHECK(E.echo.st != 0);
-	}
 	(void)max_step(last);
 	uint32_t nk = E.nacks;
 
@@ -9010,17 +8912,16 @@ static void brake_style(int st, bool echo)
 	key(ENG_FN, false);
 	run(200);
 	CHECK(E.underruns == 0 && P.bad == 0);
-	printf("  brake %s%s, 4 lo-fi stems: admitted, %d cycles/frame to spare at the worst, silent at "
-	       "the stop, steps %d (music %d)\n", nm[st], echo ? " + echo out" : "", room, edge, mus);
+	printf("  brake %s, 4 lo-fi stems: admitted, %d cycles/frame to spare at the worst, silent at "
+	       "the stop, steps %d (music %d)\n", nm[st], room, edge, mus);
 	lofi_sh = 0;
 	make_song(0, 120, 0);
 }
 
-static void test_lofi_echo_brake(void)
+static void test_lofi_brake(void)
 {
 	for (int st = 0; st < ENG_BRAKE_N; st++) {
-		brake_style(st, false);
-		brake_style(st, true);
+		brake_style(st);
 	}
 	/* an unknown style (a newer record's) plays tape */
 	lofi_sh = 1;
@@ -9071,38 +8972,31 @@ static void test_guard_trigger(void)
 	       "1,250 fires after %d blocks, %d times in 100\n", first + 1, fired);
 }
 
-/* The CPU guard with no effect or chord to fade: the brake lands at once, then echo out stops
- * (its tail cut), so an overload the model let through cannot starve the device.
+/* The CPU guard with no effect or chord to fade: the brake lands at once, so an overload the
+ * model let through cannot starve the device.
  */
-static void test_guard_tape_echo(void)
+static void test_guard_tape(void)
 {
 	setup(1, 65536);
 	play_from_start();
 	run(1000);
 	key(ENG_FN, true);
 	step();
-	key(ENG_FWD, true);
-	run(20);
-	key(ENG_FWD, false);
-	step();
 	key(ENG_RWD, true);
 	run(50);
-	CHECK(E.tape && E.echo.st);
+	CHECK(E.tape);
 	uint32_t f = E.cpu_fades;
 
 	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
 	run(2);
-	CHECK(!E.tape && E.echo.st && E.cpu_fades == f + 1);
+	CHECK(!E.tape && E.cpu_fades == f + 1);
 	for (int n = 0; n < ENG_VOICES; n++) {
 		CHECK(!E.voice[n].det);
 	}
-	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
-	run(2);
-	CHECK(!E.echo.st && E.echo.dry.v == 1.0f && E.cpu_fades == f + 2);
 	key(ENG_RWD, false);
 	key(ENG_FN, false);
 	run(200);
-	CHECK(!E.tape && !E.echo.st && E.underruns == 0 && P.bad == 0);
+	CHECK(!E.tape && E.underruns == 0 && P.bad == 0);
 	tape_normal("after the guard");
 }
 
@@ -9898,8 +9792,8 @@ static void live_cue(int d)
 /* Admission (the measured table): an open stream is armed when the mix fits (retried each
  * second); it is received (the USB's 240) only once cued, and the cue is refused over the budget.
  * The take replaces the slot's stem at no more than its cost: next to 3 other playing stems it
- * fits; over the budget all the same (a live voice costed high here, echo out running) it sheds
- * in the guard's order (echo out stops) instead of refusing. The live slot heard through its
+ * fits; over the budget all the same (a live voice costed high here, an effect latched) it sheds
+ * in the guard's order (the effect fades) instead of refusing. The live slot heard through its
  * fader with the transport stopped too; host stop; release by a switch.
  */
 static uint32_t live_session(bool chk)
@@ -9943,18 +9837,14 @@ static uint32_t live_session(bool chk)
 		CHECK(E.lv.cued && E.nacks == nk + 2);
 		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) == room - E.cfg.cost[ENG_CY_USB]);
 	}
-	/* echo out runs (Function + fwd), and the live voice is costed so that the take does not
-	 * fit: it sheds echo out (a guard fade) and takes slot 2 (its own stem goes)
+	/* an effect is latched, and the live voice is costed so that the take does not fit: it
+	 * sheds the effect (a guard fade) and takes slot 2 (its own stem goes)
 	 */
 	int old = E.slot[1].va, room0 = room - E.cfg.cost[ENG_CY_USB]; /* cued, 4 stems */
 	uint16_t lc = E.cfg.cost[ENG_CY_LIVE];
 
-	key(ENG_FN, true);
-	lstep(true);
-	key(ENG_FWD, true);
-	lrun(5, true);
-	key(ENG_FWD, false);
-	key(ENG_FN, false);
+	bool lat = eng_fx_latch(&E, 0, 0); /* slot 1's filter */
+
 	lrun(5, true);
 	room = eng_fx_budget(&E) - eng_fx_cycles(&E);
 	E.cfg.cost[ENG_CY_LIVE] = (uint16_t)(room + E.cfg.cost[ENG_CY_VOICE] + 1);
@@ -9963,7 +9853,7 @@ static uint32_t live_session(bool chk)
 
 	mix_tap(ENG_T2);
 	if (chk) {
-		CHECK(E.echo.st == 0 && E.cpu_fades == fades + 1 && E.nacks == nk);
+		CHECK(lat && !E.fx[0].on && E.cpu_fades == fades + 1 && E.nacks == nk + 1); /* (the fade's double flash) */
 		CHECK(E.lv.vn >= 0 && E.lv.slot == 1 && E.lv.drop == old && E.voice[old].tl >= 0);
 	}
 	E.cfg.cost[ENG_CY_LIVE] = lc;
@@ -9973,7 +9863,7 @@ static uint32_t live_session(bool chk)
 		CHECK(E.lv.drop < 0 && E.slot[1].va < 0 && E.voice[old].tl < 0);
 		CHECK(E.lv.l.st == LIVE_RUN && E.lv.l.uf == 1.0f && E.underruns == 0);
 		CHECK(eng_fx_budget(&E) - eng_fx_cycles(&E) >= room + E.cfg.cost[ENG_CY_VOICE]);
-		CHECK(E.cfg.cost[ENG_CY_LIVE] <= E.cfg.cost[ENG_CY_VOICE] && room >= 0);
+		CHECK(E.cfg.cost[ENG_CY_LIVE] <= E.cfg.cost[ENG_CY_VOICE] && eng_fx_cycles(&E) <= eng_fx_budget(&E));
 	}
 	E.thawn = 0; /* no fader moved under the mix-in's keys (as no_thaw) */
 	faders(0, 1023, 0, 0); /* the live slot alone */
@@ -10401,7 +10291,7 @@ int main(int argc, char **argv)
 	test_eight();
 	test_nudge();
 	test_brake();
-	test_echo_nogap();
+	test_fwd_nothing();
 	test_vroute();
 	test_brake_refused();
 	test_late_window();
@@ -10422,9 +10312,9 @@ int main(int argc, char **argv)
 	test_half();
 	test_mono();
 	test_pan();
-	test_lofi_echo_brake();
+	test_lofi_brake();
 	test_guard_trigger();
-	test_guard_tape_echo();
+	test_guard_tape();
 	test_fx_admission();
 	test_fx_tape();
 	test_fx_brep();

@@ -1453,7 +1453,7 @@ static void test_cycles(void)
 	fx_hs = 0;
 }
 
-/* The mu-law line (granular's window, echo out's line; fx.h): the SNR of a round trip of a
+/* The mu-law line (granular's window, the wash's line; fx.h): the SNR of a round trip of a
  * three-tone mix stored at half scale as the line does, at a few levels (dB below a full-scale
  * mix). int16 at half scale would give ~92 dB at 0 dB.
  */

@@ -120,7 +120,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
 | function + vol+ / vol- | cue the next / previous song, around past either end (the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
 | function + rwd held | | brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock |
-| function + fwd held | | echo out: a 3/4-beat dub echo, repeating from the press (the last 3/4 beat already played), the dry cut from the next beat; let go: the dry returns on the next bar, the echo rings out |
+| function + fwd held | | nothing (echo out is gone) |
 | rwd / fwd tap | | nudge the phase 5 ms back / forward |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
 | fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
@@ -145,7 +145,7 @@ after any layer), cuts, reverse and half speed, the loop (a loop made inside goe
 loop that was on comes back with its length and place, the songs back inside it in phase). The
 return lands on the snap grid like any action (inside the late window, with snap off, or
 stopped: at the release). The Play row shows Function's look (dim, the beat lit) while it
-holds. Not reachable inside it: macros, chords, pads, cue, brake and echo out (they are
+holds. Not reachable inside it: macros, chords, pads, cue and the brake (they are
 Function's). Left out, because they are not undone: Track held + rocker
 (a nack, as anywhere), the rocker alone (nudge, cue, mix-in: nothing), the triple-tap reset (a nack). Not
 part of it: the master volume (it stays where you put it), macros and punch depths (as they
@@ -176,7 +176,7 @@ a punch pad and its release, a hot cue jump, a roll pad's loop with its length c
 slip. Every event sits at its place in the bar (256 ticks a beat: 2 ms at 120 BPM, under the
 8 ms key scan), so a tempo change, a tap or a MIDI clock keeps the loop on the grid; jumps and
 rolls fire on their snap point to the frame. Not kept: chords, the master loop (Play), reverse
-and half speed, mix-in, brake and echo out, the 3-key solo, the master volume.
+and half speed, mix-in, the brake, the 3-key solo, the master volume.
 
 The hand wins. A control the hand moves while the loop plays (a slot's cut, its volume, its
 macro, its punch; the pads) is the hand's until the loop's next pass: the loop's events for it
@@ -322,7 +322,7 @@ macro is the blend, the send to the echo-verb and wow, with no grains under it; 
 macro preset full rip is replaced by throw (the echo send alone, bottom to top).
 The grains themselves are as before: the window is the last 1.02 s as a 24 kHz mono line,
 stored 8-bit (mu-law): about 38 dB of signal to noise and a 12 kHz band, in 24 KiB (shared with
-echo out's line and the brake's wash). Up to 8 overlapping Hann grains (a new one every quarter
+the brake's wash). Up to 8 overlapping Hann grains (a new one every quarter
 grain), each read at the pitch (+-24 semitones) with a size of 10 ms .. 1 s, spread (spray,
 timing jitter and pan; above 0.4 each grain's pitch scatters, above 0.8 up to 40 % of grains
 play an octave up: shimmer), feedback (the wet back into the window, 0 .. 0.95) through a
@@ -334,8 +334,8 @@ voice once it is silent costs next to nothing, it is not rendered), the voices' 
 (`rd_req_us` per request, one per 4 blocks (steady voices are read 4 blocks at a time), + `rd_blk_us` per block: 130 + 120 us
 measured on SPIM; four 1.0x stems read ~5.8 % of the CPU) and every engaged effect must stay
 within the budget percent (85 %) of the 1,333 cycles of a frame. A voice start
-(mix-in, swap, take all, the roll), an un-cut, half speed, an effect latch, a brake (its
-style's `cy_brake_*`) or an echo out that would go over is refused with the double flash, so
+(mix-in, swap, take all, the roll), an un-cut, half speed, an effect latch or a brake (its
+style's `cy_brake_*`) that would go over is refused with the double flash, so
 there is always room for what plays; a refused brake leaves the voices on their timeline at
 1.0x. A cut slot keeps its place: its position runs on and it sounds again
 sample-exact. The beat repeat is costed at 390 (its voice re-reads the window at every
@@ -381,7 +381,7 @@ cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 r
 - `reads`, `rerr`: eMMC reads and read errors so far; `rate`: the card's measured blocks/s.
 - `voices`: voices playing; `fx`: hex mask of what runs: bits 0-13 the effect instances (f1,
   f2, f3, f4, fm, color, color2, verb, wah, duck, brep, shift, shift2, grain), bit 16 a
-  sounding chord, 17 brake, 18 echo out, 19 the live slot; `macros`: the four flavor macros, %.
+  sounding chord, 17 brake, 19 the live slot; `macros`: the four flavor macros, %.
 - `down`: 1 while the stream is down; `lost`: event lines dropped (more than 8 waiting).
 - `sw`: of `mean`, the cycles a frame the render thread was switched out for the threads above
   it (the USB stack's cooperative threads); interrupts stay in `mean`. `mean - sw` is the
@@ -477,8 +477,8 @@ lo-fi song (its rate check) rather than play it wrong.
 
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
 before the rest of the master chain: cut a stem and it stays out of the grains. While the set
-plays, the 1.02 s window (the one echo out's line uses) keeps rolling as a history of the mix,
-written the way granular writes it, at the history's cost (`ENG_HIST_CY`, 14). Under Function
+plays, the 1.02 s window keeps rolling as a history of the mix,
+written the way granular writes it. Under Function
 the faders are the mode's, each waiting for a move like a macro (the flavor macros and chords
 are not played in this mode). Each fader is a macro and Track 1 / 2 / 3 held are actions, both
 defined by the set (the studio's set settings, `granular fader n` / `granular track n`); a set
@@ -635,8 +635,7 @@ cap has room: what the master chain holds beside the grains lets go first, then 
 The CPU guard taking the grains ends the mode's hold on the master the same way, with the
 double flash: fader 2 then does nothing until it has been at its bottom (pushed up from where
 it stands it brings nothing in; the first time, before any refusal or fade, a move of the
-pickup up or down from wherever it stands takes it). Echo out is
-refused in a granular set (the window is its line), the wash brake plays as crush, and the
+pickup up or down from wherever it stands takes it). In a granular set the wash brake plays as crush, and the
 Track held + rocker is the double flash (as in any set).
 
 The home rocker tap (byte 165): **phase nudge** (default) or **cue**: fwd = next set-list item,
@@ -952,7 +951,7 @@ later), listed as `edited`; the original stays.
 **Brake.** Function + rwd held slows the whole mix to a stop over 2 beats (the tape knobs:
 stop time, start time, curve); let go, it comes back over half a beat and lands on the clock
 (each stem fades in at its timeline's frame, as if the song had run on). It works on the
-master bus, after the chains, echo out and the master effects, in one of three sounds (the
+master bus, after the chains and the master effects, in one of three sounds (the
 tuning record's `brake_style`; records before 0.16.2 have no such field and play tape):
 
 - `0` tape (default): the mix slows down, its pitch falling with the speed, to silence. Its
@@ -965,29 +964,20 @@ tuning record's `brake_style`; records before 0.16.2 have no such field and play
 - `2` wash: the mix keeps time; it washes out into grains of its last 100-300 ms (two
   triangle grains of 50-100 ms, one an octave up, in granular's window as a 24 kHz mono line)
   whose feedback rises from 0.3 to 0.9 while the dry goes (gone at half the ramp), then fades
-  out over the last quarter. It goes on from the line's history (below), so its first grains
-  are the mix just before the brake; with echo out running it reads echo out's line instead of
-  writing. With granular engaged (its window taken) it plays as crush. Values above 2
+  out over the last quarter. Its line starts empty at the press, so its first grains are the
+  mix since the press. With granular engaged (its window taken) it plays as crush. Values above 2
   are kept for later styles; this firmware plays them as tape.
 
-**Echo out and its line** (0.19.0). Echo out's delay line is granular's 24 KiB window, stored as
-8-bit mu-law like granular's: 1.02 s of the mix, mono at 24 kHz. While echo out, the wash and
-granular are all off, the line keeps running as a history of what was heard (no feedback,
-nothing added to the sound, `ENG_HIST_CY` 14 cycles a frame, an estimate), so echo out's first
-repeat comes at the press: the last 3/4 beat already played, not silence until the line has
-filled. Granular engaging takes the window (the history is dropped; granular is refused while
-echo out or the wash runs, and echo out while granular is engaged, as before); after granular
-lets go the history fills again from empty, so an echo out within a second of that still has a
-short gap. A jam's recording starts the history empty, as its replay does. The trade of 8 bits:
-SNR 37.7 dB on a full-scale mix, 36.2 dB at -20 dB, 28.6 dB at -40 dB (int16 gave ~92 dB but
-only 512 ms in the same bytes: no room for a history); the repeats go through the loop's
-~2.5 kHz low-pass anyway. Echo out costs `ENG_ECHO_CY` 73 cycles a frame (67 before the
-mu-law encode), an estimate until the `cost echo` line re-measures it.
+**The wash's line.** The wash's line is granular's 24 KiB window, stored as 8-bit mu-law like
+granular's: 1.02 s of the mix, mono at 24 kHz, written only while a wash runs (granular is
+refused while it does). Echo out (Function + fwd, 0.13 to 0.26) is gone, and with it the
+line's running history of the mix while nothing used it: nothing is written to the window
+outside a wash, granular or a granular set.
 
 Each style is admitted like a latch at its own cost: `cy_brake_tape` 60, `cy_brake_crush` 50,
 `cy_brake_wash` 130 cycles a frame on top of the mix (estimates from the host model and the M4
 listing with margin; re-measure with the `cost brake` line: a 4-stem lo-fi song at mean ~765
-leaves room for all three, echo out included). Bit-depth reduction alone would not cut the
+leaves room for all three). Bit-depth reduction alone would not cut the
 brake's CPU (the work is per frame, not per bit): crush is a sound, not a saving. 0.16.1's brake
 resampled every voice with 4-point Hermite on the per-voice loop (+130 a voice: +519 on U1 for 4
 lo-fi stems, refused with a nack on the measured table); on the bus it is one linear resampler
@@ -1009,7 +999,7 @@ open stream that is not cued costs nothing). Receiving costs about 240 cycles a 
 stack, checked at the cue (no room: a nack). The take replaces the slot's stem at no more than
 its cost (`ENG_CY_LIVE` 80, an estimate: re-measure with the `cost live` line; a stem is 95), so
 it fits next to 3 other playing stems. If the mix is over the budget all the same, the take
-sheds in the CPU guard's order (the newest effect or chord, then the brake, then echo out)
+sheds in the CPU guard's order (the newest effect or chord, then the brake)
 instead of refusing; only no free voice for its buffer is a nack. While a stream is
 open the console prints a `usb ...` line a second beside the `cpu` line (CPU report). Jams do not record the live input (a replay
 releases it).

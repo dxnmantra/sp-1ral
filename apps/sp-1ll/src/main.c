@@ -1495,7 +1495,6 @@ enum { WHY_START, WHY_STALL, WHY_WRITE };
 #define PR_LEN   64 /* blocks measured */
 #define SIG_CHORD BIT(16)
 #define SIG_BRAKE BIT(17)
-#define SIG_ECHO  BIT(18)
 #define SIG_LIVE  BIT(19)
 BUILD_ASSERT(ENG_FX_N <= 16, "the report's effect bits");
 
@@ -1543,7 +1542,7 @@ static void rep_push(uint8_t type, uint8_t sub, int a, uint32_t b)
 }
 
 /* What runs: the engaged effects (bits 0-13, enum eng_fx_id), a sounding chord, the tape
- * (engine.c TAPE_*: 1-2 brake / start), echo out.
+ * (engine.c TAPE_*: 1-2 brake / start).
  */
 static uint32_t rep_sig(void)
 {
@@ -1554,7 +1553,6 @@ static uint32_t rep_sig(void)
 	}
 	m |= eng.ch.on && !ch_silent(&eng.ch.dsp) ? SIG_CHORD : 0;
 	m |= eng.tape ? SIG_BRAKE : 0;
-	m |= eng.echo.st ? SIG_ECHO : 0;
 	m |= eng.lv.vn >= 0 ? SIG_LIVE : 0;
 	return m;
 }
@@ -1738,7 +1736,7 @@ static void rep_names(uint32_t m, uint8_t sub)
 		} else if (BIT(b) == SIG_CHORD) {
 			con_add("%schord-%s", sep, sub < CH_TYPES ? ch[sub] : "?");
 		} else {
-			con_add("%s%s", sep, BIT(b) == SIG_BRAKE ? "brake" : BIT(b) == SIG_ECHO ? "echo" : "live");
+			con_add("%s%s", sep, BIT(b) == SIG_BRAKE ? "brake" : "live");
 		}
 		sep = "+";
 	}
@@ -1793,11 +1791,11 @@ static void rep_main(void *a, void *b, void *c)
 #ifdef CONFIG_SP1LL_STAGE_PROF
 			/* the render by stage, cycles a frame (they add up to mean, less the brackets) */
 			con_add("stage ctl=%u voices=%u dec=%u chord=%u slots=%u send=%u master=%u "
-				"gwrite=%u bank=%u echo=%u bed=%u up=%u out=%u tail=%u ic=%u",
+				"gwrite=%u bank=%u wash=%u bed=%u up=%u out=%u tail=%u ic=%u",
 				rep_st[ENG_ST_CTL], rep_st[ENG_ST_VOICE], rep_st[ENG_ST_DEC],
 				rep_st[ENG_ST_CHORD], rep_st[ENG_ST_SLOTS], rep_st[ENG_ST_SEND],
 				rep_st[ENG_ST_MASTER], rep_st[ENG_ST_GWRITE], rep_st[ENG_ST_BANK],
-				rep_st[ENG_ST_ECHO], rep_st[ENG_ST_BED], rep_st[ENG_ST_UP],
+				rep_st[ENG_ST_WASH], rep_st[ENG_ST_BED], rep_st[ENG_ST_UP],
 				rep_st[ENG_ST_OUT], rep_st[ENG_ST_TAIL],
 				(unsigned int)(NRF_NVMC->ICACHECNF & 1u)); /* the instruction cache: on */
 			(void)con_end();

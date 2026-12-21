@@ -1793,12 +1793,13 @@ static void rep_main(void *a, void *b, void *c)
 #ifdef CONFIG_SP1LL_STAGE_PROF
 			/* the render by stage, cycles a frame (they add up to mean, less the brackets) */
 			con_add("stage ctl=%u voices=%u dec=%u chord=%u slots=%u send=%u master=%u "
-				"gwrite=%u bank=%u echo=%u bed=%u up=%u out=%u tail=%u",
+				"gwrite=%u bank=%u echo=%u bed=%u up=%u out=%u tail=%u ic=%u",
 				rep_st[ENG_ST_CTL], rep_st[ENG_ST_VOICE], rep_st[ENG_ST_DEC],
 				rep_st[ENG_ST_CHORD], rep_st[ENG_ST_SLOTS], rep_st[ENG_ST_SEND],
 				rep_st[ENG_ST_MASTER], rep_st[ENG_ST_GWRITE], rep_st[ENG_ST_BANK],
 				rep_st[ENG_ST_ECHO], rep_st[ENG_ST_BED], rep_st[ENG_ST_UP],
-				rep_st[ENG_ST_OUT], rep_st[ENG_ST_TAIL]);
+				rep_st[ENG_ST_OUT], rep_st[ENG_ST_TAIL],
+				(unsigned int)(NRF_NVMC->ICACHECNF & 1u)); /* the instruction cache: on */
 			(void)con_end();
 			con_add("stagefx f1=%u f2=%u f3=%u f4=%u fm=%u color=%u color2=%u verb=%u wah=%u "
 				"duck=%u brep=%u shift=%u shift2=%u grain=%u",

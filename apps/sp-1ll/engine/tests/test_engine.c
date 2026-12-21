@@ -4403,6 +4403,60 @@ static void test_chord_pad_cap(void)
  * comes back in phase when the chord ends. A hand's cut is the hand's; a chord refused anyway
  * leaves nothing cut; a harmonizer on that stem cuts nothing; an old set (byte 170 = 0): off.
  */
+static void test_rest_skip(void)
+{
+	int nz = 0, same = 0;
+
+	setup(0, 65536);
+	faders(1023, 1023, 1023, 1023);
+	run(50);
+	for (int b = 0; b < 50; b++) { /* stopped: no voice renders, the output is zeros */
+		step();
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			nz += out[i] != 0;
+		}
+	}
+	CHECK(nz == 0 && !E.playing);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		CHECK(E.voice[E.slot[n].va].stale);
+	}
+	play_from_start();
+	run(200);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		CHECK(!E.voice[E.slot[n].va].stale);
+	}
+	fader(1, 0); /* a fader at its bottom, its ramp done: skipped as a cut slot is, in phase */
+	run(300);
+	CHECK(E.slot[1].vol.v == 0.0f && E.voice[E.slot[1].va].stale && !E.voice[E.slot[0].va].stale);
+	CHECK(E.voice[E.slot[1].va].ipos == E.voice[E.slot[0].va].ipos && E.voice[E.slot[1].va].frac == E.voice[E.slot[0].va].frac);
+	fader(1, 1023);
+	run(100);
+	CHECK(!E.voice[E.slot[1].va].stale && E.voice[E.slot[1].va].ipos == E.voice[E.slot[0].va].ipos);
+	/* the stem back is the stem that never left: the same samples as a run with the fader up
+	 * all the way, once its ramp is done
+	 */
+	static int16_t was[40][2 * ENG_BLOCK];
+	uint32_t at = E.blk;
+
+	for (int b = 0; b < 40; b++) {
+		step();
+		memcpy(was[b], out, sizeof(out));
+	}
+	setup(0, 65536);
+	faders(1023, 1023, 1023, 1023);
+	run(100);
+	play_from_start();
+	while (E.blk < at) {
+		step();
+	}
+	for (int b = 0; b < 40; b++) {
+		step();
+		same += memcmp(was[b], out, sizeof(out)) == 0;
+	}
+	CHECK(same == 40);
+	printf("  rest: a stopped song and a fader at its bottom render no voice; back in phase, %d of 40 blocks the same\n", same);
+}
+
 static void test_chord_replaces(void)
 {
 	songs_plain();
@@ -4411,6 +4465,8 @@ static void test_chord_replaces(void)
 	chord_set(0, 2, 0);
 	CHECK(E.cfg.ch_cut == 1);
 	chord_start();
+	faders(1023, 1023, 1023, 1023); /* (a fader at its bottom is skipped like a cut slot) */
+	run(20);
 	uint32_t n = E.nacks;
 	int full = eng_fx_cycles(&E) + (ENG_CPU_FRAME * E.cfg.budget_pct / 100 - eng_fx_budget(&E));
 
@@ -10422,6 +10478,7 @@ int main(int argc, char **argv)
 	test_chord_brake_under();
 	test_chord_release_queued();
 	test_chord_pad_cap();
+	test_rest_skip();
 	test_chord_replaces();
 	test_chord_source();
 	test_chord_notes();

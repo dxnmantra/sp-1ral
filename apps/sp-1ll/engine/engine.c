@@ -8880,7 +8880,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 
 /* ---- render ---- */
 
-static void soft_limit(float *x)
+static inline __attribute__((always_inline)) void soft_limit(float *x)
 {
 	const float t = 0.8f;
 	float a = *x < 0.0f ? -*x : *x;
@@ -9297,9 +9297,11 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 	e->seg_s0 = s0;
 	for (int i = s0; i < s1; i++) {
 		tgm[i] = e->tg.v;
-		rstep(e, &e->tg);
 		mg[i] = e->master.v * e->master.v;
-		rstep(e, &e->master);
+		if (e->tg.left | e->master.left) { /* (at rest: nothing to step) */
+			rstep(e, &e->tg);
+			rstep(e, &e->master);
+		}
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		TAP(ENG_TAP_D0 + n, L, R, s0, s1);
@@ -9311,15 +9313,24 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		float *r = e->fxs >> n & 1u ? e->sl[n][1] : R;
 		bool key = n == e->dkey, xf = s->vb >= 0 && !e->voice[s->vb].hold, tap = n == e->ctap;
 		/* cut, ramp done: all gains 0 (a chord source renders on: its tap is before the cut) */
-		bool quiet = s->mute.v == 0.0f && !s->mute.left && !tap;
+		bool quiet = s->mute.v == 0.0f && !s->mute.left && !tap, skip = quiet;
 
 		if (!key && !tap && !xf && !s->vol.left && !s->lvol.left && !s->mute.left) {
 			/* the faders rest (a lane's volume offset, if any, rests too) */
 			float vv = s->lvol.v != 0.0f ? clampf(s->vol.v + s->lvol.v, 0.0f, 1.0f) : s->vol.v;
 			float m0 = s->mute.v;
 
-			for (int i = s0; i < s1; i++) {
-				g[i] = tg[i] * vv * vv * m0; /* this order: bit-exact dry */
+			if (!live && (!run || vv * m0 == 0.0f)) {
+				/* stopped, or the fader at its bottom: every gain is 0, as for a cut slot
+				 * (the voices' positions run on, their history is filled when they sound;
+				 * not with a lane following the slot: it reads the stem under the fader)
+				 */
+				memset(&g[s0], 0, sizeof(float) * (size_t)(s1 - s0));
+				skip = !run || !(e->fmask >> n & 1u);
+			} else {
+				for (int i = s0; i < s1; i++) {
+					g[i] = tg[i] * vv * vv * m0; /* this order: bit-exact dry */
+				}
 			}
 		} else if (!key && !tap && !xf && !s->vol.left && !s->mute.left) {
 			/* only a lane moves the volume: the gain ramps linearly over its block */
@@ -9359,13 +9370,13 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 			memset(&kr[s0], 0, sizeof(float) * (size_t)(s1 - s0));
 		}
 		/* the slot's voices, a then b */
-		if (xf && s->va >= 0 && !(quiet && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
+		if (xf && s->va >= 0 && !(skip && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
 			voice_seg(e, s->va, s0, s1, g, x, 1, key ? kl : l, key ? kr : r, run, vinc[s->va]);
 		}
-		if (xf && !(quiet && voice_skip(e, s->vb, s1 - s0, run, vinc[s->vb]))) {
+		if (xf && !(skip && voice_skip(e, s->vb, s1 - s0, run, vinc[s->vb]))) {
 			voice_seg(e, s->vb, s0, s1, g, x, 2, key ? kl : l, key ? kr : r, run, vinc[s->vb]);
 		} else if (!xf && s->va >= 0 &&
-			   !(quiet && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
+			   !(skip && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
 			voice_seg(e, s->va, s0, s1, g, x, 0, key ? kl : l, key ? kr : r, run, vinc[s->va]);
 		}
 		if (live) {
@@ -9603,57 +9614,68 @@ static int pend_run(struct eng *e, float *L, float *R, float *mg, bool audio)
 /* A block of the mix into out: the output (rt), or a tape brake's source block (its own time:
  * no pending action, the timelines hold, brk.src).
  */
-/* The half-band (Kaiser 5, 8 taps a side): 24 -> 48 kHz flat to 9.6 kHz (+-0.04 dB), images
- * above 14.4 kHz -52 dB; the same filter decimates the chord sound 48 -> 24 kHz.
+/* The chord sound's decimator 48 -> 24 kHz: a half-band (Kaiser 5, 8 taps a side), flat to
+ * 9.6 kHz (+-0.04 dB), -52 dB above 14.4 kHz.
  */
-static const float hb[ENG_UP_K] = {0.63184326f, -0.19629739f, 0.10200048f, -0.05823378f,
+static const float hb[ENG_DN_K] = {0.63184326f, -0.19629739f, 0.10200048f, -0.05823378f,
 				   0.03299897f, -0.01752942f, 0.00820151f, -0.00298363f};
 
-/* n samples at 24 kHz -> 2n frames: the even ones the input UP_K samples back (0.33 ms), the
- * odd ones the half-band between; h = the last 2 UP_K - 1 inputs.
+/* n samples at 24 kHz -> 2n frames: the even ones the input UP_K samples back (0.17 ms), the
+ * odd ones the half-band between (Kaiser 4, 4 taps a side: +-0.06 dB to 8 kHz, -0.9 dB at
+ * 9.6 kHz, images -20 dB at 14.4 kHz and -43 dB from 16 kHz); h = the last 2 UP_K - 1 inputs.
+ * Written out tap by tap (a loop over the taps cost twice the cycles on the device). A silent
+ * block on a silent history is zeros and nothing runs: true.
  */
-static void upsample(float *h, const float *x, float *y, int n)
+static bool upsample(float *h, const float *x, float *y, int n)
 {
+	const float h0 = 0.62260082f, h1 = -0.16600833f, h2 = 0.06104649f, h3 = -0.01763898f;
 	float b[2 * ENG_UP_K - 1 + ENG_BLOCK / 2];
+	uint32_t nz = 0, w;
 
 	memcpy(b, h, sizeof(float) * (2 * ENG_UP_K - 1));
 	memcpy(b + 2 * ENG_UP_K - 1, x, sizeof(float) * (size_t)n);
+	for (int i = 0; i < n + 2 * ENG_UP_K - 1; i++) {
+		memcpy(&w, &b[i], sizeof(w));
+		nz |= w;
+	}
+	if (!(nz << 1)) { /* (+-0) */
+		memset(y, 0, sizeof(float) * (size_t)(2 * n));
+		return true;
+	}
 	for (int i = 0; i < n; i++) {
 		const float *p = b + i + ENG_UP_K - 1;
-		float s = 0.0f;
 
-		for (int k = 0; k < ENG_UP_K; k++) {
-			s += hb[k] * (p[-k] + p[1 + k]);
-		}
 		y[2 * i] = p[0];
-		y[2 * i + 1] = s;
+		y[2 * i + 1] = h0 * (p[0] + p[1]) + h1 * (p[-1] + p[2]) + h2 * (p[-2] + p[3]) + h3 * (p[-3] + p[4]);
 	}
 	memcpy(h, b + n, sizeof(float) * (2 * ENG_UP_K - 1));
+	return false;
 }
 
-/* 2n frames at 48 kHz -> n samples (mono); h = the last 4 UP_K - 2 inputs. */
+/* 2n frames at 48 kHz -> n samples (mono); h = the last 4 DN_K - 2 inputs. */
 static void decimate(float *h, const float *x, float *y, int n)
 {
-	float b[4 * ENG_UP_K - 2 + ENG_BLOCK];
+	float b[4 * ENG_DN_K - 2 + ENG_BLOCK];
 
-	memcpy(b, h, sizeof(float) * (4 * ENG_UP_K - 2));
-	memcpy(b + 4 * ENG_UP_K - 2, x, sizeof(float) * (size_t)(2 * n));
+	memcpy(b, h, sizeof(float) * (4 * ENG_DN_K - 2));
+	memcpy(b + 4 * ENG_DN_K - 2, x, sizeof(float) * (size_t)(2 * n));
 	for (int i = 0; i < n; i++) {
-		const float *p = b + 2 * i + 2 * ENG_UP_K - 1;
+		const float *p = b + 2 * i + 2 * ENG_DN_K - 1;
 		float s = p[0];
 
-		for (int k = 0; k < ENG_UP_K; k++) {
+		for (int k = 0; k < ENG_DN_K; k++) {
 			s += hb[k] * (p[-2 * k - 1] + p[2 * k + 1]);
 		}
 		y[i] = 0.5f * s;
 	}
-	memcpy(h, b + 2 * n, sizeof(float) * (4 * ENG_UP_K - 2));
+	memcpy(h, b + 2 * n, sizeof(float) * (4 * ENG_DN_K - 2));
 }
 
 static void mix(struct eng *e, int16_t *out, bool rt)
 {
 	float L[ENG_BLOCK] = {0}, R[ENG_BLOCK] = {0}, mg[ENG_BLOCK];
 	int nb = ENG_BLOCK >> e->hs;
+	bool sil = false;
 
 	for (int n = 0; n < ENG_SLOTS; n++) { /* only the slots rendering apart read sl[] */
 		if (e->fxs >> n & 1u) {
@@ -9710,8 +9732,8 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 
 		memcpy(u[0], L, sizeof(u[0]));
 		memcpy(u[1], R, sizeof(u[1]));
-		upsample(e->up[0], u[0], L, nb);
-		upsample(e->up[1], u[1], R, nb);
+		sil = upsample(e->up[0], u[0], L, nb);
+		sil = upsample(e->up[1], u[1], R, nb) && sil;
 		for (int i = ENG_BLOCK - 1; i >= 0; i--) {
 			mg[i] = mg[i >> 1];
 		}
@@ -9731,7 +9753,24 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 #endif
 	}
 	ST(ENG_ST_UP);
-	for (int i = 0; i < ENG_BLOCK; i++) {
+	if (!e->hs) { /* a silent mix (stopped, all cut, no tail): the output is zeros */
+		uint32_t nz = 0, w;
+
+		for (int i = 0; i < ENG_BLOCK; i++) {
+			memcpy(&w, &L[i], sizeof(w));
+			nz |= w;
+			memcpy(&w, &R[i], sizeof(w));
+			nz |= w;
+		}
+		sil = !(nz << 1);
+	}
+#ifdef SP1LL_TAPS
+	sil = false;
+#endif
+	if (sil) {
+		memset(out, 0, sizeof(int16_t) * 2 * ENG_BLOCK);
+	}
+	for (int i = 0; !sil && i < ENG_BLOCK; i++) {
 		float l = L[i] * mg[i] * (1.0f / 32768.0f), r = R[i] * mg[i] * (1.0f / 32768.0f);
 
 		soft_limit(&l);

@@ -691,14 +691,14 @@ than play wrong.
 
 **24 kHz mix (0.16.3).** A lo-fi song mixes at 24 kHz: voices, chains, splits, echo out and the
 brake render one sample per 24 kHz frame (a 12 kHz song holds each stored frame for 2), and a
-half-band upsampler (Kaiser, 8 taps a side: flat to 9.6 kHz within 0.04 dB, images 52 dB down)
+half-band upsampler (Kaiser, 4 taps a side: flat to 8 kHz within 0.06 dB, -0.9 dB at 9.6 kHz, images 20 dB down at 14.4 kHz and 43 dB from 16 kHz; a silent mix is not filtered at all)
 takes the mix to 48 kHz before the master gain and limiter. The chord voice, the live take and
 the limiter stay at 48 kHz (a live take puts the whole mix at 48 kHz while it plays). Effects keep
 their sound at either rate (time constants, delays and the beat clock follow the rate; host test:
 each effect's wet within 2 dB). The cost model halves each rendered item, a voice but for its
 decode share (`cy_vdec` 16): a voice 95 -> 56, resampling 225 -> 121, + `cy_up` 16; 4 lo-fi stems
 leave 516 cycles a frame for effects where 0.16.2 left 376. Existing lo-fi songs get it as they
-are (no re-upload); `lofi_24k` 0 in the tuning record turns it off. The output is 0.33 ms later
+are (no re-upload); `lofi_24k` 0 in the tuning record turns it off. The output is 0.17 ms later
 than at 48 kHz, and a delay effect's tail glitches once where the mix changes rate.
 
 **Bake (0.17.0, studio).** Static nodes a stem has on at its start (a filter without LFO, color,

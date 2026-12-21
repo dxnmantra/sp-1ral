@@ -85,7 +85,8 @@
 #define ENG_READ_MAX 8             /* blocks per read (one CMD18) */
 #define ENG_QLEN     64
 #define ENG_PEND     16            /* snap queue */
-#define ENG_UP_K     8             /* half-band taps a side (24 <-> 48 kHz) */
+#define ENG_UP_K     4             /* the upsampler's half-band taps a side (24 -> 48 kHz) */
+#define ENG_DN_K     8             /* the chord decimator's (48 -> 24 kHz) */
 #define ENG_MS(ms)   ((uint32_t)(ms) / 2u) /* ms -> blocks */
 
 /* Key routing (set byte 95) for a unit whose vol+ or vol- key is broken: the dead key is ignored
@@ -728,7 +729,7 @@ uint32_t eng_stage_now(void);
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  19u
+#define ENG_PLAY_VER  20u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -891,7 +892,7 @@ struct eng {
 	 */
 	uint8_t hs;
 	float up[2][2 * ENG_UP_K - 1];     /* the upsampler's input history */
-	float cdn[4 * ENG_UP_K - 2];       /* the chord decimator's (mono) */
+	float cdn[4 * ENG_DN_K - 2];       /* the chord decimator's (mono) */
 	int64_t M;      /* master clock, frames, runs while playing */
 	uint32_t bpm;   /* master BPM, Q16.16 (0 = no tempo) */
 	uint64_t beat_q; /* master beat, Q32.32 frames (0 = no tempo) */

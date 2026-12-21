@@ -1382,11 +1382,11 @@ void fx_grain_run(struct fx_grain *g, float *l, float *r, int n)
 	int m = fx_hs ? n : n / 2;
 	float ic1 = g->ic1, ic2 = g->ic2, a1 = g->a1, a2 = g->a2, a3 = g->a3;
 	float fg = g->fbg * (1.0f + 0.15f * g->spread); /* the pan's loss in the mono sum */
-	float f0 = fg * g->fm[0], f1 = fg * g->fm[1], f2 = fg * g->fm[2];
+	float f0 = fg * g->fm[0], f1 = fg * g->fm[1], f2 = fg * g->fm[2], dc = g->dcz;
 
 	m = m > FX_GRAIN_BLK ? FX_GRAIN_BLK : m;
 	if (fg == 0.0f) { /* no feedback: nothing to filter (the filter starts from rest when it comes) */
-		ic1 = ic2 = 0.0f;
+		ic1 = ic2 = dc = 0.0f;
 		m = 0; /* (nfb 0: the write adds nothing) */
 	}
 	for (int j = 0; j < m; j++) {
@@ -1395,10 +1395,15 @@ void fx_grain_run(struct fx_grain *g, float *l, float *r, int n)
 
 		ic1 = 2.0f * v1 - ic1;
 		ic2 = 2.0f * v2 - ic2;
-		g->fbk[j] = f0 * s + f1 * v1 + f2 * v2;
+		float y = f0 * s + f1 * v1 + f2 * v2;
+
+		dc += 0.001f * (y - dc); /* (4 Hz) */
+		g->fbk[j] = y - dc;
 	}
 	flush(&ic1);
 	flush(&ic2);
+	flush(&dc);
+	g->dcz = dc;
 	g->ic1 = ic1;
 	g->ic2 = ic2;
 	g->nfb = (uint8_t)m;

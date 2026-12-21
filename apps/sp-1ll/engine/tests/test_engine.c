@@ -3254,9 +3254,9 @@ static void test_grain_chance(void)
 /* Freeze, recapture (master), whammy with a 2nd interval and a bend glide, granular feedback,
  * under a scripted session: the same samples every run and at -O3; pinned like CHAIN_HASH.
  */
-#define GRAIN_HASH 0xed55cc7cu
+#define GRAIN_HASH 0x86d4d464u
 /* The same session with every texture field at its top on both granular chains. */
-#define GTEX_HASH 0xa4a481d7u
+#define GTEX_HASH 0x38134738u
 
 static uint32_t script_grain(uint8_t tex)
 {
@@ -3305,7 +3305,7 @@ static void test_determinism_grain(void)
 	CHECK(a == b && c == d && c != a);
 	CHECK(a == GRAIN_HASH);
 	CHECK(c == GTEX_HASH);
-	printf("  determinism (pitch + granular): %08x\n", a);
+	printf("  determinism (pitch + granular): %08x, textures %08x\n", a, c);
 	printf("  determinism (granular texture): %08x\n", c);
 }
 

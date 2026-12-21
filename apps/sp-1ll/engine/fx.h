@@ -258,6 +258,9 @@ struct fx_grain {
 	float rate, norm, xg;          /* center scan, overlap gain, recapture fade-in */
 	float fbg, fm[3];              /* feedback gain; the filter's output mix x, bp, lp */
 	float a1, a2, a3, ic1, ic2;    /* the loop's SVF */
+	float dcz;       /* the feedback's DC, taken out of it (grains in phase add up at DC: the window's loop
+			  * passes 1 there first, and what builds is a level, not a sound)
+			  */
 	float fbk[FX_GRAIN_BLK];       /* the last block's feedback, written with the next input */
 	float dry, wet;
 	float kg, kin, kz;             /* keep: the old audio's gain, the input's, the low-pass on the old */

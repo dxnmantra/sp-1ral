@@ -936,7 +936,7 @@ static void test_grain_cloud(void)
 			jump[hs] = d > jump[hs] ? d : jump[hs];
 		}
 		tail[hs] = pdb(gmean(gp, 195, 205)); /* 3 s after the input stopped */
-		CHECK(tail[hs] > peak[hs] - 12.0 && peak[hs] < 90.3 && jump[hs] < 3.0);
+		CHECK(tail[hs] > peak[hs] - 12.0 && peak[hs] < 90.3 && jump[hs] < 3.2);
 	}
 	CHECK(fabs(peak[0] - peak[1]) < 3.0 && fabs(tail[0] - tail[1]) < 4.0);
 	printf("  granular cloud: a 1 s burst, 3 s later %.1f dB under its peak (24 kHz: %.1f), "

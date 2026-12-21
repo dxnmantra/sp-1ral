@@ -91,10 +91,12 @@ enum { TH_MOVE, TH_LEFT, TH_TAKE };  /* follow(): a read; left under the keys; t
 #define MAC_BOTTOM     0.02f         /* flavor macro bottom zone: exactly dry */
 #define NOMINAL_BEAT   24000         /* frames: loop / crossfade unit without a tempo */
 #define MVOL_STEPS     16
-/* a block is decoded as it plays: this many stored frames past the one asked for (a run of
- * 96 frames decodes ~once per audio block, never all 505 frames of 4 stems in one block)
+/* a block is decoded as it plays: this many stored frames past the one asked for: a run is
+ * what one audio block plays at 1.0x (96 frames, 48 of a lo-fi stem), so every audio block
+ * decodes the same share of every stem (with 128, four stems in step decoded 260 frames in
+ * two blocks of three and none in the third), never all 505 frames of 4 stems in one block
  */
-#define DEC_AHEAD      128
+#define DEC_AHEAD      (ENG_BLOCK - 1)
 /* 1 / the samples of this block (a 24 kHz block has half) */
 #define INV_NB(e)      ((e)->hs ? 1.0f / (ENG_BLOCK / 2) : 1.0f / ENG_BLOCK)
 #ifdef CONFIG_SP1LL_STAGE_PROF

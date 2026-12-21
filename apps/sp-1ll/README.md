@@ -616,7 +616,7 @@ a turn every 16, 8, 4, 2, 1, 1/2, 1/4, 1/8 beats, locked to the bar), noise (eac
 level wandering at random, smoothly) with its rate (0.1 .. 20 new levels a second). Levels
 and coefficients move once a block (2 ms), the sum has a soft ceiling, and it is lo-fi by
 design. It runs while its wet is above 0 and the grains are on, admitted on its own at
-`ENG_BANK_CY` (110 cycles a frame at 48 kHz and at 24: an estimate, not halved at 24 kHz
+`ENG_BANK_CY` (200 cycles a frame at 48 kHz and at 24: 197 measured on a device, not halved at 24 kHz
 since its rate does not change); refused, the double flash, and it stays out until its wet
 has been back at 0. It goes with the grains.
 

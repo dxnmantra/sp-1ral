@@ -692,7 +692,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * levels' 10 sines a block, the ceiling and the mix: an estimate (the host is no guide: the
  * recursion is latency-bound there). Re-baseline from the device's cycle meter.
  */
-#define ENG_BANK_CY   110
+#define ENG_BANK_CY   200
 /* the lo-fi tape bed on the master: a hash and a leaky integrator a frame (an estimate), and its
  * default level (eng_cfg.bed, the tuning record's bed_lvl): brown noise at about -46 dBFS rms
  * before the master volume
@@ -1145,6 +1145,7 @@ struct eng {
 
 	/* stats */
 	uint32_t underruns, read_errors, reads, nacks, switches;
+	uint32_t nack_at; /* the engine.c line of the last refusal (the profiling build prints it) */
 
 	/* LEDs: Track 1-4, Play 1-4 (top to bottom), duty 0..1023 */
 	uint16_t led[8];

@@ -7155,6 +7155,7 @@ static void test_grain_first(void)
 	memcpy(E.cfg.gmac[5], (uint8_t[ENG_GM_REC]){3, ENG_GP_COLOR, 0, 0, 200, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
 	E.cfg.cost[ENG_CY_OVERHEAD] = 0; /* room for all of it */
 	E.cfg.cost[ENG_CY_VERB] = 100;
+	E.cfg.cost[ENG_CY_COLOR] = 75;
 	fader(1, 600);
 	run(30);
 	fader(3, 300);

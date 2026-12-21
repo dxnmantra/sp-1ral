@@ -354,12 +354,15 @@ static int64_t floordiv(int64_t x, int64_t d)
 	return x >= 0 ? x / d : -1 - (-x - 1) / d;
 }
 
-static void nack(struct eng *e)
+static void nack_(struct eng *e)
 {
 	e->nacks++;
 	e->flash_nack = e->blk + ENG_MS(320);
 	jam_out(e, ENG_JE_NACK, NULL, 0); /* an outcome: the jam's timeline marks it */
 }
+
+/* (which rule refused: its line here, for the profiling build's console) */
+#define nack(e) ((e)->nack_at = __LINE__, nack_(e))
 
 void eng_nack(struct eng *e)
 {

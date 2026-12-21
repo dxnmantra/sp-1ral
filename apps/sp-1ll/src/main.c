@@ -1817,12 +1817,13 @@ static void rep_main(void *a, void *b, void *c)
 				wfx += rep_sw[i];
 			}
 			con_add("worst ctl=%u voices=%u dec=%u chord=%u slots=%u send=%u master=%u "
-				"gwrite=%u bank=%u wash=%u bed=%u up=%u out=%u tail=%u fx=%u",
+				"gwrite=%u bank=%u wash=%u bed=%u up=%u out=%u tail=%u fx=%u nackat=%u",
 				rep_sw[ENG_ST_CTL], rep_sw[ENG_ST_VOICE], rep_sw[ENG_ST_DEC],
 				rep_sw[ENG_ST_CHORD], rep_sw[ENG_ST_SLOTS], rep_sw[ENG_ST_SEND],
 				rep_sw[ENG_ST_MASTER], rep_sw[ENG_ST_GWRITE], rep_sw[ENG_ST_BANK],
 				rep_sw[ENG_ST_WASH], rep_sw[ENG_ST_BED], rep_sw[ENG_ST_UP],
-				rep_sw[ENG_ST_OUT], rep_sw[ENG_ST_TAIL], (unsigned int)wfx);
+				rep_sw[ENG_ST_OUT], rep_sw[ENG_ST_TAIL], (unsigned int)wfx,
+				(unsigned int)eng.nack_at);
 			(void)con_end();
 #endif
 #ifdef CONFIG_SP1LL_USB_AUDIO

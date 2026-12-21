@@ -7511,6 +7511,57 @@ static void test_grain_latch(void)
 	CHECK(!E.gr.layer);
 }
 
+/* Fader 2 found high (it was stem 2's volume): pushed up from there the grains come in, under
+ * Function and with the layer latched; a move under the pickup does nothing. The CPU guard
+ * taking the grains: the double flash, and the macro stays out until it has been at its bottom.
+ */
+static void test_grain_up(void)
+{
+	for (int lat = 0; lat < 2; lat++) {
+		setup(0, 65536);
+		E.cfg.pads = ENG_PAD_GRAIN;
+		play_from_start();
+		no_thaw();
+		fader(1, 700);
+		run_to(60000);
+		if (lat) {
+			fn_tap();
+			fn_tap();
+			CHECK(E.gr.layer);
+		} else {
+			key(ENG_FN, true);
+		}
+		run(5);
+		no_thaw();
+		fader(1, 710); /* under the pickup (20): nothing */
+		run(20);
+		CHECK(!E.gr.in);
+		fader(1, 730); /* up from where it stood */
+		run(40);
+		CHECK(E.gr.in && E.fx[ENG_FX_GRAIN].on && E.gr.v[ENG_GR_MACRO] == 730 >> 2);
+		uint32_t n = E.nacks, f = E.cpu_fades;
+
+		while (E.gr.in && E.cpu_fades < f + 8) { /* the guard: what is beside them, then the grains */
+			eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+			run(15);
+		}
+		CHECK(!E.gr.in && E.nacks == n + (E.cpu_fades - f));
+		fader(1, 800); /* still up: stays out */
+		run(40);
+		CHECK(!E.gr.in);
+		fader(1, 0);
+		run(40);
+		fader(1, 400);
+		run(40);
+		CHECK(E.gr.in);
+		fader(1, 0);
+		run(40);
+		key(ENG_FN, false);
+		run(300);
+	}
+	printf("  granular from a high fader: an upward move brings the grains in (held and latched); a guard fade flashes\n");
+}
+
 static void test_grain_cue(void)
 {
 	const struct eng_inst *x = &E.fx[ENG_FX_GRAIN];
@@ -10334,6 +10385,7 @@ int main(int argc, char **argv)
 	test_grain_first();
 	test_grain_acts_lofi();
 	test_grain_latch();
+	test_grain_up();
 	test_grain_cloud();
 	test_grain_cue();
 	test_grain_stems();

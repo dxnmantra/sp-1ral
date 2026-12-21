@@ -345,7 +345,8 @@ The model is a guess until measured; the device checks it: when the last 8 block
 90 % of their 2 ms on average, the newest effect fades out (the CPU guard; then not again for
 20 ms). A single slow block (an eMMC read, interrupts: U1 shows peaks of 1,200-1,500 a frame
 in a mean of 800) is not an overload: the I2S queue holds 4 blocks. 0.16.1 acted on single
-blocks over 90 % and faded effects the moment they were engaged. What the guard takes stays out: no
+blocks over 90 % and faded effects the moment they were engaged. What the guard takes goes with
+the double flash (an effect, the band bank; as a refusal does) and stays out: no
 latch takes it while it fades, and a macro that engaged it (or drives its send or its beat
 repeat) leaves it alone until the macro has been back to its bottom. A chord already releasing is
 passed over while anything else is left (its release costs what the held chord did); with
@@ -627,7 +628,10 @@ stems the model says 1,076 of 1,133 (820 - the history's 14 + 270): nothing else
 (leave the song), the four stems cost `cy_cut` instead of `cy_voice` (4 x 85 back): 736, so
 the crush action's color (165) fits. When the freeze ends the stems come back as soon as the
 cap has room: what the master chain holds beside the grains lets go first, then the grains.
-The CPU guard taking the grains ends the mode's hold on the master the same way. Echo out is
+The CPU guard taking the grains ends the mode's hold on the master the same way, with the
+double flash: fader 2 then does nothing until it has been at its bottom (pushed up from where
+it stands it brings nothing in; the first time, before any refusal or fade, a move of the
+pickup up or down from wherever it stands takes it). Echo out is
 refused in a granular set (the window is its line), the wash brake plays as crush, and the
 Track held + rocker is the double flash (as in any set).
 

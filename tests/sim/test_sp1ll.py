@@ -729,6 +729,38 @@ class Sp1llGrainTest(unittest.TestCase):
         self.assertTrue(all(abs(x) < 32767 for x in a))
         self.assertGreater(rms(a, k + 2200 * 48, k + 3800 * 48), 100)
 
+    def latch(self, gap):
+        """Two Function taps of 400 ms, gap ms apart, through the app's key path, the four
+        faders 2 and 3 moving two counts all the while (a hand resting on them: the scan's
+        noise); then, nothing held, fader 2 is ridden."""
+        d = tempfile.mkdtemp(prefix="sprl-sim-")
+        self.addCleanup(shutil.rmtree, d, True)
+        sprl_song.sim_put(d, sprl_song.pack(stems(), bpm=120))
+        sprl_song.sim_put_set(d, sprl_song.set_record(settings={"pads": "granular"}))
+        script = [{"at": 0, "fader": n, "v": 0.5} for n in (1, 2, 3, 4)]
+        script += [key(1000, "play", True), key(1100, "play", False)]
+        script += [{"at": 2500 + 240 * i, "fader": n, "v": 0.5 + 0.002 * ((i + n) & 1)}
+                   for i in range(6) for n in (2, 3)]  # (the bridge holds 32 lines that wait)
+        script += [key(2600, "fn", True), key(3000, "fn", False),
+                   key(3000 + gap, "fn", True), key(3400 + gap, "fn", False)]
+        script += [{"at": 4700, "fader": 2, "v": 0.8}, {"at": 4800, "fader": 2, "v": 0.9}]
+        script.sort(key=lambda e: e["at"])  # (stable: the sim plays the script in order)
+        script += Sp1llTest.stop_and_exit(self, 6500)
+        s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script)
+        self.addCleanup(s.stop)
+        self.assertEqual(s.exit_code(), EXIT_EXIT)
+        return wav(d)
+
+    def test_latch_slow_hand(self):
+        """400 ms apart the taps latch the layer: fader 2 brings the grains in with no key
+        held. 900 ms apart they are two taps: fader 2 is stem 2's volume, no grains."""
+        a, b, c = self.latch(400), self.latch(400), self.latch(900)
+        self.assertEqual(a, b)
+        k = next(i for i, x in enumerate(c) if x) // 2
+        seg = range(2 * (k + 4000 * 48), 2 * (k + 5200 * 48))  # after the ride at 4.7 s
+        self.assertGreater(sum(1 for i in seg if a[i] != c[i]), 0.9 * len(seg))
+        self.assertEqual(a[:2 * (k + 1400 * 48)], c[:2 * (k + 1400 * 48)])  # the same until the taps
+
 
 class Sp1llChordTest(unittest.TestCase):
     """The stem harmonizer chord on a song with a note track (vocals: A, confident, for 3 s,

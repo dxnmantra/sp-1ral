@@ -7233,6 +7233,7 @@ static int cpu_shed(struct eng *e, bool live)
 			e->gr.bon = false;
 			e->gr.bref = true;
 			e->cpu_fades++;
+			nack(e); /* what is taken goes with the double flash, as a refusal does */
 			return ENG_BANK_CY;
 		} else if (e->gr.von && e->fx[ENG_FX_VERB].on) {
 			best = ENG_FX_VERB;
@@ -7286,6 +7287,7 @@ static int cpu_shed(struct eng *e, bool live)
 	e->fx[best].on = false;
 	e->fx[best].guard = true;
 	e->cpu_fades++;
+	nack(e); /* an effect taken (it stays out until asked for again): the double flash */
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
 
@@ -8999,7 +9001,22 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 				if (sh) {
 					int j0 = st == 1 ? 3 : 2;
 
-					for (kq += (int64_t)(j - j0) * st * dir; j < m; j++, i++, kq += st * dir) {
+					kq += (int64_t)(j - j0) * st * dir;
+					if (xs == 0 && (ufd == 0.0f || (uf >= 1.0f && ufd > 0.0f))) {
+						/* steady: uf holds; the frame's place in the block fits 32 bits */
+						int kk = (int)kq, dk = st * dir;
+
+						for (; j < m; j++, i++, kk += dk) {
+							float gg = g[i] * trim * uf;
+							const int16_t *z = dec + 2 * (kk >> sh);
+
+							if (gg != 0.0f) {
+								l[i] += gg * (float)z[0];
+								r[i] += gg * (float)z[1];
+							}
+						}
+					}
+					for (; j < m; j++, i++, kq += st * dir) {
 						float gi = xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]);
 						float gg = gi * trim * uf;
 						const int16_t *z = dec + 2 * (kq >> sh);

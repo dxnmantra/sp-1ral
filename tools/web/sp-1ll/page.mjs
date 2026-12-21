@@ -70,6 +70,7 @@ const st = {
   ntMode: "pitched", presets: [],
   queue: [],             // the folder queue (batch.mjs songs)
   wash: WA.washDef(4),   // the baked wash (wash.mjs), kept in this browser: the same for the next song
+  washPresets: {},       // the owner's wash presets (wash.mjs presetOf), kept in this browser
 };
 
 // ---- stems -------------------------------------------------------------------------------------
@@ -1578,10 +1579,12 @@ WP.init({
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   names: () => slots().map((x) => x.name), ready: () => st.stems.length > 0 && !stemError(),
   stopOther: () => PV.stop(),
+  presets: () => st.washPresets, savePresets: (p) => { st.washPresets = p; setting("washPresets", p).catch(() => {}); },
   inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },
   field, num, sel,
 });
 setting("wash").then((w) => { if (w?.levels?.length && w.devices) { st.wash = w; WP.show(); } }).catch(() => {});
+setting("washPresets").then((p) => { if (p && typeof p === "object") { st.washPresets = p; WP.show(); } }).catch(() => {});
 chordFields();
 loadPresets();
 Promise.all([setting("tempoMatch"), setting("projectTempo")]).then(([v, pt]) => {

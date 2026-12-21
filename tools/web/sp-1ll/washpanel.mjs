@@ -38,6 +38,8 @@ function failed(why) {
 export const fast = (n) => { for (let i = 0; sand && i < n; i++) sand.step(WA.sandOf(W())); };
 /** The wash's devices (the tests read them). */
 export const devices = () => W().devices;
+/** The wash (the tests read it). */
+export const wash = () => W();
 
 export async function stop(why = "") {
   if (!pv.on) return;
@@ -99,6 +101,33 @@ function trackKey(e, down) {
   sceneKey(TRACK[e.key], down); e.preventDefault();
 }
 
+// a knob of the sound moved: the preset in use is marked as edited (its name in the menu, drawn at the next show)
+const edited = () => { const w = W(); if (!w.edited) { w.edited = true; const o = $("wash-preset")?.selectedOptions[0]; if (o && !o.textContent.endsWith(" · edited")) { o.textContent += " · edited"; $("wash-preset")._hw?.(); } } };
+/** The presets: the built-in ones, then the owner's (ctx.presets(): { name: preset }). */
+const presets = () => ({ ...Object.fromEntries(Object.entries(WA.PRESETS).map(([k, f]) => [k, f()])), ...(ctx.presets?.() || {}) });
+function presetRow() {
+  const w = W(), all = presets(), own = ctx.presets?.() || {}, cur = w.preset in all ? w.preset : "";
+  const again = (stopped) => { changed(); if (pv.on && stopped) play(pv.pos); show(); };
+  const menu = ctx.sel([...(cur ? [] : [["", "no preset"]]), ...Object.keys(all).map((k) => [k, k === cur && w.edited ? `${k} · edited` : k])], cur,
+    (k) => { if (!all[k]) return; const n = w.levels.length; WA.applyPreset(w, all[k], k); again(w.levels.length !== n); });
+  menu.id = "wash-preset"; menu.ariaLabel = "wash preset";
+  const tape = el("label", { className: "tape" }), nm = el("input", { type: "text", id: "wash-preset-name", maxLength: 24, placeholder: "name this wash", ariaLabel: "wash preset name" });
+  tape.append(nm);
+  const save = el("button", { type: "button", id: "wash-preset-save", textContent: "save as", onclick: () => {
+    const k = nm.value.trim().toLowerCase();
+    if (!k || k in WA.PRESETS) return say(k ? `"${k}" is a built-in preset: pick another name.` : "name the preset first.", true);
+    ctx.savePresets({ ...own, [k]: WA.presetOf(w) }); w.preset = k; w.edited = false; again(false); say(`saved as "${k}".`);
+  } });
+  const del = el("button", { type: "button", id: "wash-preset-del", textContent: "delete", disabled: !(cur in own), onclick: () => {
+    const { [cur]: _gone, ...left } = own; ctx.savePresets(left); w.preset = ""; again(false); say(`"${cur}" deleted: the wash stays as it is.`);
+  } });
+  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "wash" ? "reset this level to its default" : `reset this ${pv.page} scene to its default`,
+    onclick: () => { WA.resetPage(w, pv.page, pv.level); again(false); } });
+  const all0 = el("button", { type: "button", id: "wash-reset-all", textContent: "reset all", ariaLabel: "reset the whole wash: levels, scenes, group",
+    onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); pv.level = 0; again(n !== 4); } });
+  return el("div", { className: "keys", id: "wash-presets" }, el("span", { className: "engr", textContent: "preset" }), menu, tape, save, del, reset, all0);
+}
+
 const knob = (label, v, on, id) => { const x = ctx.num(v, 255, on); if (id) x.id = id; return ctx.field(label, x); };
 function fields() {
   const w = W(), box = $("wash-fields"), d = pv.page;
@@ -109,8 +138,8 @@ function fields() {
     box.append(ctx.field("level", ctx.sel(w.levels.map((_, k) => [k, String(k + 1)]), pv.level, (v) => { pv.level = v; fields(); })));
     for (const k of WA.LEVEL_KEYS) {
       if (k === "texture") continue;
-      if (k === "layers") box.append(ctx.field("layers", ctx.sel([1, 2, 3, 4].map((n) => [n, String(n)]), l.layers, (v) => { l.layers = v; l.ed = true; changed(); })));
-      else box.append(knob(k, l[k], (v) => { l[k] = v; l.ed = true; changed(); }));
+      if (k === "layers") box.append(ctx.field("layers", ctx.sel([1, 2, 3, 4].map((n) => [n, String(n)]), l.layers, (v) => { l.layers = v; l.ed = true; edited(); changed(); })));
+      else box.append(knob(k, l[k], (v) => { l[k] = v; l.ed = true; edited(); changed(); }));
     }
     return;
   }
@@ -123,7 +152,7 @@ function fields() {
   key.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { sceneKey(d, false); e.preventDefault(); } });
   box.append(el("div", { className: "keys" }, key), knob("amount", x.amount, (v) => { x.amount = v; changed(); }, "wash-amount"));
   // (a knob writes the scene that sounds: a scene key in the middle of a drag moves the knobs to the other scene's values)
-  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { x.scenes[x.scene ? 1 : 0][k] = v; changed(); }); box.append(f); return [f.querySelector("input"), d, k]; });
+  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { x.scenes[x.scene ? 1 : 0][k] = v; edited(); changed(); }); box.append(f); return [f.querySelector("input"), d, k]; });
 }
 
 /** Draw the plate from the state. */
@@ -139,9 +168,9 @@ export function show() {
   const go = el("button", { type: "button", id: "wash-play", textContent: pv.on ? "stop" : "audition", disabled: pv.busy || !ctx.ready(), onclick: () => (pv.on ? stop() : play(0)) });
   top.replaceChildren(el("div", { className: "keys" }, on, el("label", { htmlFor: "wash-on", textContent: "bake into the upload" }), el("span", { className: "engr", textContent: "group" }), group),
     el("div", { className: "fields" },
-      ctx.field("bakes", ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); changed(); if (pv.on) play(pv.pos); show(); })),
+      ctx.field("bakes", ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); edited(); changed(); if (pv.on) play(pv.pos); show(); })),
       knob("wash fader", w.fader, (v) => { w.fader = v; changed(); }, "wash-fader")),
-    el("div", { className: "keys" }, go));
+    el("div", { className: "keys" }, go), presetRow());
   const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
     const b = el("button", { type: "button", textContent: d, onclick: () => { pv.page = d; show(); } });
     b.setAttribute("aria-pressed", String(d === pv.page));
@@ -178,7 +207,7 @@ function draw() {
 }
 
 /** c: { get (the wash), changed (it was edited: keep it), key (the song's key byte), frames, mask (bits of the stems
- *  there are), names (the stems in the upload's order), ready, stopOther, inputs: async -> { pcm (the stems at the
+ *  there are), names (the stems in the upload's order), ready, stopOther, presets: -> the owner's presets { name: preset }, savePresets(them), inputs: async -> { pcm (the stems at the
  *  engine's rate), hs }, field, num, sel (the page's controls) }. */
 export function init(c) {
   ctx = c;

@@ -251,6 +251,17 @@ test("w: the sand view: three values; everything at its minimum a thin stream of
     if (d === "color") { let blk = 0; for (let i = 0; i < c.n; i++) blk = Math.max(blk, c.blk[i]); assert.ok(blk >= 2 && blk <= 3 && c.n === m.n, `the color: small blocks (${blk} cells), no more pieces`); }
     if (d === "space") { let tr = 0; for (let i = 0; i < c.n; i++) tr = Math.max(tr, c.trail[i]); assert.ok(tr >= 10, `the space: trails (${tr} cells)`); }
   }
+  // presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back
+  { const w = WA.washDef(4); w.levels = WA.relevel(w.levels, 6); w.levels[2].pitch = 39; w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44;
+    const p = JSON.parse(JSON.stringify(WA.presetOf(w))), v = WA.applyPreset(WA.washDef(4), p, "mine");
+    assert.deepEqual(WA.presetOf(v), WA.presetOf(w)); assert.deepEqual([v.levels.length, v.levels[2].pitch, v.devices.color.scenes[1].noise, v.preset, v.edited, v.group, v.fader], [6, 39, 7, "mine", false, 0, 255]);
+    WA.applyPreset(w, WA.PRESETS.default(), "default");
+    assert.deepEqual([WA.presetOf(w), w.group, w.fader, w.devices.ring.amount], [WA.presetOf(WA.washDef(4)), 5, 99, 44], "the default preset is a fresh wash's sound; the group, the fader and the amounts stay");
+    const deep = WA.PRESETS.deep().levels, def = WA.PRESETS.default().levels;
+    assert.deepEqual(deep[0], WA.presetOf(WA.washDef(4)).levels[0]); assert.ok(deep[3].scan < def[3].scan && deep[3].size > def[3].size && deep[3].keep > def[3].keep && deep[3].layers === 4);
+    w.levels[1].octaves = 155; w.devices.space.scene = 1; w.devices.space.scenes[1].decay = 3;
+    WA.resetPage(w, "wash", 1); WA.resetPage(w, "space", 0);
+    assert.deepEqual([w.levels[1], w.devices.space.scenes[1], w.edited], [WA.levelDef(1 / 3), WA.washDef(4).devices.space.scenes[1], true]); }
   // the color's noise: a finer second cloud of single cells from its window down, none with the noise at 0
   { const nz = set((w) => { w.fader = 0; w.devices.color.amount = 255; w.devices.color.scenes[0].noise = 255; }), s = mk(), q = mk(), one = set((w) => { w.fader = 0; w.devices.color.amount = 255; });
     for (let t = 0; t < T; t++) { s.step(nz); q.step(one); }

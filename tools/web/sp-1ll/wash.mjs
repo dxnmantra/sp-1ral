@@ -27,8 +27,35 @@ const SCENES = {
 };
 /** A wash: on (bake it into the upload), group (bit n: stem n of the upload's order), its levels, the fader, and the
  *  three devices, each an amount (its fader), the scene that is on and its two scenes. */
-export const washDef = (n = 4) => ({ on: false, group: 0, fader: 255, levels: levelsDef(n),
+export const washDef = (n = 4) => ({ on: false, group: 0, fader: 255, preset: "default", edited: false, levels: levelsDef(n),
   devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, scenes: SCENES[d].map((s) => ({ ...s })) }])) });
+
+
+// ---- presets: the whole wash's sound (the level count, every level, the devices' scenes), not the group, the
+// fader or the amounts ----
+/** The deeper ladder's top: long grains in four layers, the scan nearly still, most of the window kept, a third of the
+ *  grains reversed: the song is not followed any more. Its bottom is the default's. */
+const DEEP = { size: 240, density: 255, spread: 230, scan: 10, feedback: 100, keep: 200, reverse: 110, octaves: 0, drift: 180, tone: 128, pitch: 128, texture: 0, layers: 4, head: 255, gain: 0 };
+const deepDef = (n) => [...Array(n)].map((_, k) => { const t = n > 1 ? k / (n - 1) : 1, a = levelDef(0); return Object.fromEntries(LEVEL_KEYS.map((key) => [key, lerp(a[key], DEEP[key], t)])); });
+const scenesDef = () => Object.fromEntries(Object.keys(DEVICES).map((d) => [d, SCENES[d].map((s) => ({ ...s }))]));
+/** The built-in presets, by name: { levels, scenes: { device: its two scenes } }. */
+export const PRESETS = { default: () => ({ levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ levels: deepDef(4), scenes: scenesDef() }) };
+/** A wash's sound as a preset. */
+export const presetOf = (w) => ({ levels: w.levels.map((l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k]]))),
+  scenes: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, w.devices[d].scenes.map((s) => Object.fromEntries(DEVICES[d].map((k) => [k, s[k] ?? 0])))])) });
+/** A preset into a wash (its group, fader, amounts and scene keys stay); name: the preset now in use, not edited. */
+export function applyPreset(w, p, name) {
+  w.levels = p.levels.slice(0, LEVELS).map((l) => ({ ...l }));
+  for (const d of Object.keys(DEVICES)) if (p.scenes?.[d]?.length === 2) w.devices[d].scenes = p.scenes[d].map((s) => ({ ...s }));
+  w.preset = name; w.edited = false;
+  return w;
+}
+/** The shown page back to its defaults: the level at its place on the default ladder, or a device's scene. */
+export function resetPage(w, page, level) {
+  if (page === "wash") { const n = w.levels.length; w.levels[level] = levelDef(n > 1 ? level / (n - 1) : 1); } else { const x = w.devices[page], i = x.scene ? 1 : 0; x.scenes[i] = { ...SCENES[page][i] }; }
+  w.edited = true;
+  return w;
+}
 
 const u8 = (v) => Math.max(0, Math.min(255, Math.round(+v || 0)));
 export function levelRecord(l) {

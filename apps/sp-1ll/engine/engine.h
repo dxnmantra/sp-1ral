@@ -1048,6 +1048,7 @@ struct eng {
 	uint64_t tinc[ENG_SONGS]; /* the running timelines' steps this segment */
 	uint8_t act[ENG_SONGS];
 	int seg_s0, seg_i;        /* the segment's first frame, the voice's current one */
+	int seg_ah;               /* 1 + the frames a fetch decodes ahead in a segment's voice (0: a block's) */
 
 	/* modulation lanes */
 	struct eng_lane lane[ENG_LANES];

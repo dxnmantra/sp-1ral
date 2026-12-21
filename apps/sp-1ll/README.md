@@ -470,6 +470,24 @@ lo-fi song (its rate check) rather than play it wrong.
 - **stem stabs** and **key pads**: not played yet (they play chords).
 - **granular** (byte 164 = 7): granular on the master mix; below.
 
+**Baked wash.** A song uploaded from the studio with a wash baked in (its wash plate, "bake into
+the upload") carries up to 8 tracks of its group's stems washed ever deeper. In a granular set such
+a song's Function layer is the wash's, in place of the live grains: fader 2 picks a bake (its
+bottom the dry group, then the nearest bake; a move is a crossfade to the level the fader rests
+on), and while a bake plays alone the group's stems are neither read nor rendered: the group shows
+as one lit Track LED. Faders 1, 3 and 4 are space, color and ring (the ring on the wash only), each
+an amount on one of two scenes: the Track key under the fader swaps the scene at the press (a tap
+stays, a hold is only while held; a second scene's LED blinks on the beat). Track 2 tapped holds a
+bar loop; held 2 s it arms the lift (its LED flickers), fired by the Function release, by the next
+Function tap in a latched layer, or by itself 2 bars on: every device at its bottom and in its
+first scene, the wash back to the dry group, the loop let go. The brake (Function + rwd held)
+lifts too. Function + fwd held with the wash off brings it in over a beat, at the fader's level or
+with the fader at its bottom at the deepest bake (the fader takes over when it reaches it); with
+the wash on it freezes the bake while held. When the next song becomes the lead under a bake, its
+bake at the same level comes in over 2 bars. Set settings: the entry's level and length, the
+devices' scenes (CONTRACTS, set bytes 173-175, 178-191, 479-498). A song without bakes in the same
+set has the live granular layer below.
+
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
 before the rest of the master chain: cut a stem and it stays out of the grains. While the set
 plays, the 1.02 s window keeps rolling as a history of the mix,

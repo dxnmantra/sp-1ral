@@ -122,7 +122,7 @@
 .head .name { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .head .name h2 { margin: 0; font-size: 15px; }
 .head .name .mono { font-size: 11px; color: #ab9f91; }
-.head .sw { display: flex; gap: 14px; align-items: flex-end; }
+.head .sw { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; min-width: 0; }
 .head .sw .lofi { display: flex; flex-direction: column; gap: 6px; align-self: center; }
 .head .sw .bake { margin-left: auto; font-size: 10.5px; color: #ab9f91; align-self: center; }
 .mac-pick .choice { flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; }

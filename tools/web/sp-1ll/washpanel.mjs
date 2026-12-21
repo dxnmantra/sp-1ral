@@ -34,6 +34,8 @@ function failed(why) {
 }
 
 /** why: said on the plate when the audition was playing and something else stopped it. */
+/** The sand view n frames on at once (the tests do not wait for a grain's 40 s). */
+export const fast = (n) => { for (let i = 0; sand && i < n; i++) sand.step(WA.sandOf(W())); };
 /** The wash's devices (the tests read them). */
 export const devices = () => W().devices;
 
@@ -157,7 +159,7 @@ for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { dr
 // the sand view: a cell a CSS pixel (2 on a narrow plate), over the plate's width; one putImageData a frame
 let sand = null, img = null, u32 = null;
 function size() {
-  const c = $("wash-sand"), cw = c.parentElement.clientWidth - 36, cell = cw < 480 ? 2 : 1, w = Math.max(64, Math.floor(cw / cell)), h = cell === 2 ? 112 : 176; // (36: the plate's padding)
+  const c = $("wash-sand"), cw = c.parentElement.clientWidth - 36, cell = cw < 480 ? 2 : 1, w = Math.max(64, Math.floor(cw / cell)), h = cell === 2 ? 224 : 448; // (36: the plate's padding)
   if (sand && c.width === w && c.height === h) return;
   c.width = w; c.height = h; c.style.height = `${h * cell}px`;
   sand = new WA.Sand(w, h); img = c.getContext("2d").createImageData(w, h); u32 = new Uint32Array(img.data.buffer);

@@ -20,6 +20,12 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 	float gain = norm[nl] * (rec[WASH_GAIN] ? (float)rec[WASH_GAIN] * (1.0f / 128.0f) : 1.0f);
 	float max = (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK), base = (1.0f - (float)rec[WASH_HEAD] * u) * max;
 
+	/* the level control: a loop that grows (feedback over a kept window) is held where its
+	 * grains are 3 dB over the source: past that the feedback comes down with the excess. A
+	 * level that stays under it is as it was
+	 */
+	float ctl = w->eout > 2.0f * w->ein && w->eout > 1.0f ? 2.0f * w->ein / w->eout : 1.0f, pin = 0.0f, pout = 0.0f;
+
 	memset(ol, 0, sizeof(float) * (size_t)nb);
 	memset(orr, 0, sizeof(float) * (size_t)nb);
 	/* the drift: a new place to head for every 256 ms, approached over ~200 ms */
@@ -54,6 +60,7 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 		float co = g->norm * 0.5f * (float)g->ov, lim = 4.0f * (1.0f - g->kg) / (co > 1.0f ? co : 1.0f);
 
 		g->fbg = g->fbg > lim ? lim : g->fbg;
+		g->fbg *= ctl;
 		/* the scan, as the granular mode's: below the song's speed the read point falls
 		 * behind the playhead, turns at the window's oldest audio and comes back
 		 */
@@ -81,13 +88,25 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 			orr[i] += gain * r[i];
 		}
 	}
-	for (int i = 0; i < nb; i++) { /* the level's sum bends into full scale (1.5 x - 0.5 x^3, unity until it does) */
-		float x = ol[i] * (1.0f / 49152.0f), y = orr[i] * (1.0f / 49152.0f);
+	for (int i = 0; i < nb; i++) {
+		pin += il[i] * il[i] + ir[i] * ir[i];
+		pout += ol[i] * ol[i] + orr[i] * orr[i];
+	}
+	pin /= (float)nb;
+	pout /= gain * gain * (float)nb;
+	w->ein += (pin > w->ein ? 0.02f : 0.0002f) * (pin - w->ein);
+	w->eout += 0.002f * (pout - w->eout);
+	for (int i = 0; i < nb; i++) { /* the level's sum: as it is up to half of full scale, over it bent toward full scale, which it nears and does not reach */
+		float v[2] = {ol[i] * (1.0f / 32768.0f), orr[i] * (1.0f / 32768.0f)};
 
-		x = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x;
-		y = y > 1.0f ? 1.0f : y < -1.0f ? -1.0f : y;
-		ol[i] = 32767.0f * x * (1.5f - 0.5f * x * x);
-		orr[i] = 32767.0f * y * (1.5f - 0.5f * y * y);
+		for (int c = 0; c < 2; c++) {
+			float a = v[c] < 0.0f ? -v[c] : v[c], t = 2.0f * (a - 0.5f);
+
+			a = a > 0.5f ? 0.5f + 0.5f * t / (1.0f + t) : a;
+			v[c] = 32767.0f * (v[c] < 0.0f ? -a : a);
+		}
+		ol[i] = v[0];
+		orr[i] = v[1];
 	}
 	w->on = true;
 	w->blk++;

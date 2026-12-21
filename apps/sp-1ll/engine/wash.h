@@ -36,6 +36,7 @@ struct wash_lv {
 	float lag[WASH_LAYERS], dr, drt;
 	bool back[WASH_LAYERS], on;
 	uint32_t blk;
+	float ein, eout; /* the level control: the source's power (fast up, 10 s down), the grains' (1 s) */
 };
 
 /* idx: the level's place (its grains' seeds). */

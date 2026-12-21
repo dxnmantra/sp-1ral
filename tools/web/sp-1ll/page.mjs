@@ -278,7 +278,7 @@ function packOptions() {
       roles: mix ? [0] : order.map((s) => s.role), names: mix ? ["mix"] : order.map((s) => G.ROLES[s.role]),
       trims: order.map((s) => Math.round(s.trim * 4)), chord, chains: order.map((s) => s.chain),
       notes: noteTracks(order, bpm, downbeat, tflags), notes_cents: noteCents(order),
-      lofi: lofiOf(order), bits: +$("bits").value, hiss: Math.max(0, Math.min(255, Math.round(+$("hiss").value) || 0)),
+      lofi: lofiOf(order), bits: +$("bits").value,
       hot_cues: tflags & G.T_GRID ? hotCues($("hotcues").value, bpb) : undefined,
       pan: mix ? undefined : order.map((s) => s.pan || 0),
       macros: P.map((x) => x.mac.packed), mono: monoMask(order), bake: P.map((x) => x.m) }, // bake: nodes, packImage renders them
@@ -1460,7 +1460,6 @@ $("preset-export").onclick = presetExport;
 $("preset-import").onchange = (e) => { if (e.target.files[0]) presetImport(e.target.files[0]); e.target.value = ""; };
 $("first-ok").onchange = update;
 $("lofi").onchange = () => { if ($("lofi").value !== "mix") for (const s of st.stems) s.lofi = +$("lofi").value; RK.draw(); update(); }; // all stems
-$("hiss").onchange = update;
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
 $("refresh").onclick = () => task("lib-status", "library read", refresh);

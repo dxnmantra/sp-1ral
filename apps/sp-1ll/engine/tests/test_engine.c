@@ -6468,45 +6468,62 @@ static void test_lofi(void)
 		printf("  lo-fi %d kHz: held frames exact, decode %d cycles/frame (worst block %d)\n",
 		       48 >> sh, mean, now);
 	}
-	/* the tape bed: only the "other" stem (slot 3), under its fader; ~ -40 dBFS rms at 255 */
+	/* the tape bed: on the master of a lo-fi song that has it (header byte 504), constant with
+	 * every fader down and every slot cut, the same left and right, costed; under the master
+	 * volume; silent when stopped; the grains' window takes it with the mix
+	 */
 	double e2[2] = {0, 0};
 
 	for (int hiss = 0; hiss < 2; hiss++) {
+		int c0, nz = 0;
+		bool same = true;
+
 		lofi_sh = 1;
-		lofi_hiss = hiss ? 255 : 0;
+		lofi_hiss = 0;
 		make_song(0, 120, 0);
 		setup(0, 65536);
+		c0 = eng_fx_cycles(&E);
+		lofi_hiss = hiss ? 1 : 0;
+		make_song(0, 120, 0);
+		setup(0, 65536);
+		CHECK(eng_fx_cycles(&E) == c0 + (hiss ? (ENG_BED_CY + E.hs) >> E.hs : 0));
+		E.cfg.pads = ENG_PAD_GRAIN;
+		no_thaw();
+		faders(0, 0, 0, 0);
+		for (int b = 0; b < 20; b++) { /* stopped: nothing */
+			step();
+			for (int i = 0; i < ENG_BLOCK * 2; i++) {
+				nz += out[i] != 0;
+			}
+		}
+		CHECK(nz == 0);
 		play_from_start();
 		no_thaw();
-		faders(0, 0, 1023, 0);
+		faders(0, 0, 0, 0);
 		run(99);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			tap(ENG_T1 + n);
+		}
+		run(50);
+		CHECK(E.slot[0].cut && E.slot[3].cut);
 		for (int b = 0; b < 500; b++) {
 			step();
 			for (int i = 0; i < ENG_BLOCK; i++) {
-				int f = ((b + 101) * ENG_BLOCK + i) >> 1;
-				double d = (double)out[2 * i] - expect((float)ref[0][2][2 * f]);
-
-				e2[hiss] += d * d;
+				e2[hiss] += (double)out[2 * i] * (double)out[2 * i];
+				same &= out[2 * i] == out[2 * i + 1];
 			}
 		}
-		if (hiss) {
-			faders(0, 0, 0, 0); /* fader down: the bed goes with it */
-			run(10);
-			int nz = 0;
-
-			for (int b = 0; b < 50; b++) {
-				step();
-				for (int i = 0; i < ENG_BLOCK * 2; i++) {
-					nz += out[i] != 0;
-				}
-			}
-			CHECK(nz == 0);
+		CHECK(same);
+		nz = 0;
+		for (int i = 0; i < FX_GRAIN_LEN; i++) {
+			nz += ((const uint8_t *)E.grain.buf)[i] != ((const uint8_t *)E.grain.buf)[0];
 		}
+		CHECK(hiss ? nz > FX_GRAIN_LEN / 4 : nz == 0);
 	}
 	double rms = sqrt(e2[1] / (500.0 * ENG_BLOCK)) / 32768.0;
 
-	CHECK(e2[0] < 500.0 * ENG_BLOCK && rms > 0.003 && rms < 0.03); /* exact without; -50..-30 dB */
-	printf("  tape bed: %.1f dBFS rms at 255 (x 0.5625 master)\n", 20.0 * log10(rms));
+	CHECK(e2[0] == 0.0 && rms > 0.0015 && rms < 0.006); /* nothing without; about -51 dBFS out */
+	printf("  tape bed: %.1f dBFS rms on the master (x 0.5625 master volume)\n", 20.0 * log10(rms));
 	lofi_sh = 0;
 	lofi_hiss = 0;
 	make_song(0, 120, 0);

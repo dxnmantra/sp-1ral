@@ -994,7 +994,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 392 | u8 macro[4][25] |
 | 492 | u32 notes start, u16 notes len, u8 notes bits, u8 0 |
 | 500 | u32 orig_bpm, Q16.16 (pre-stretched songs) |
-| 504 | u8 tape bed (0 none, 1-255: brown noise under the "other" stem at its gain, 255 ~ -45 dBFS rms); u24 stem pans (sp-1ll 0.19.0; 0 = all centered, older firmware plays them centered): 6 bits per stem, stem n in bits 6n..6n+5, two's complement -31 (left) .. 31 (right), -32 reads as -31; a mono stem (byte 197) pans as a point (constant power, +3 dB at either end), a stereo one as a balance (the far side down to off, the near side at 1) |
+| 504 | u8 tape bed (0 none; not 0: brown noise on the master while this song leads and plays, at the firmware's fixed level, about -46 dBFS rms before the master volume. The packers set 1 on a song with a lo-fi stem. Before sp-1ll 0.24.0: a level 1-255 under the "other" stem); u24 stem pans (sp-1ll 0.19.0; 0 = all centered, older firmware plays them centered): 6 bits per stem, stem n in bits 6n..6n+5, two's complement -31 (left) .. 31 (right), -32 reads as -31; a mono stem (byte 197) pans as a point (constant power, +3 dB at either end), a stereo one as a balance (the far side down to off, the near side at 1) |
 | 508 | u32 crc32 of bytes [0, 508) |
 
 A reader accepts a header when magic, version (1 or 2; version 2 with no stem rate of 3), codec, rate (one of the three) and crc pass and every stem with

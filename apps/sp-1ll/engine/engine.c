@@ -6149,6 +6149,12 @@ static int hist_cost(const struct eng *e)
 	return on ? rc(ENG_HIST_CY, eng_hs(e)) : 0;
 }
 
+/* the lead song has the tape bed (its header byte 504: the studio sets it on a lo-fi song) */
+static bool bed_on(const struct eng *e)
+{
+	return e->lead >= 0 && e->tl[e->lead].used && e->tl[e->lead].song.hiss;
+}
+
 int eng_fx_cycles(const struct eng *e)
 {
 	int h = eng_hs(e);
@@ -6165,6 +6171,7 @@ int eng_fx_cycles(const struct eng *e)
 		c += e->slot[n].pan != 0.0f ? rc(ENG_PAN_CY, h) : 0;
 	}
 	c += e->gr.bon ? ENG_BANK_CY : 0; /* 24 kHz at either rate */
+	c += bed_on(e) ? rc(ENG_BED_CY, h) : 0;
 	/* the chord sound and the lanes run at 48 kHz / per block at either rate */
 	return c + chord_cost(e) + lane_cost(e) + hist_cost(e) +
 	       (e->echo.st != ECHO_OFF ? rc(ENG_ECHO_CY, h) : 0) +
@@ -8613,6 +8620,23 @@ static void fx_post(struct eng *e, float *L, float *R)
 			R[i] += e->sb[1][i];
 		}
 	}
+	if (bed_on(e) && e->playing) {
+		/* The lo-fi tape bed: brown noise on the master sum, whatever is cut or turned down,
+		 * before the master chain (the grains' window takes it with the mix) and the master
+		 * volume; silent when stopped. White noise from the master frame (a replay hears the
+		 * same) through a leaky integrator (brown, -6 dB / octave).
+		 */
+		for (int i = 0; i < nb; i++) {
+			uint32_t h = (uint32_t)(e->M + ((int64_t)i << e->hs)) * 0x9E3779B1u;
+
+			h ^= h >> 15;
+			h *= 0x85EBCA77u;
+			h ^= h >> 13;
+			e->hbn = (e->hbn + 0.02f * ((float)(int32_t)h * (1.0f / 2147483648.0f))) * (1.0f / 1.02f);
+			L[i] += ENG_BED_LVL * e->hbn;
+			R[i] += ENG_BED_LVL * e->hbn;
+		}
+	}
 	TAP(ENG_TAP_PRE, L, R, 0, nb);
 	if (e->gwr && e->gcap == 5) { /* the master sum before the master chain: read from next block */
 		fx_grain_write(&e->grain, L, R, nb);
@@ -8695,35 +8719,6 @@ static bool fast_bounds(const struct eng *e, int n, int64_t *lo, int64_t *hi)
 	return *lo <= v->ipos;
 }
 
-/* The lo-fi tape bed (song header byte 504): brown noise under the song's "other" stem, at its
- * gain (fader, cut, transport, crossfade), level 1-255 = up to ~ -40 dBFS rms. White noise from the
- * master frame (a replay hears the same), through a leaky integrator (brown, -6 dB/octave).
- */
-
-static void hiss_add(struct eng *e, int vn, int s0, int s1, const float *g, const float *x, int xs,
-		     float *l, float *r)
-{
-	const struct eng_voice *v = &e->voice[vn];
-	const struct eng_song *sg = &e->tl[v->tl].song;
-	float a = (float)sg->hiss * (1638.0f * 3.5f / 255.0f) * v->trim;
-
-	if (!sg->hiss || sg->stem[v->stem].role != ROLE_OTHER) {
-		return;
-	}
-	for (int i = s0; i < s1; i++) {
-		uint32_t h = (uint32_t)(e->M + ((int64_t)i << e->hs)) * 0x9E3779B1u;
-
-		h ^= h >> 15;
-		h *= 0x85EBCA77u;
-		h ^= h >> 13;
-		e->hbn = (e->hbn + 0.02f * ((float)(int32_t)h * (1.0f / 2147483648.0f))) * (1.0f / 1.02f);
-		float n = e->hbn * a * (xs == 0 ? g[i] : g[i] * eqp(xs == 1 ? 1.0f - x[i] : x[i]));
-
-		l[i] += n;
-		r[i] += n;
-	}
-}
-
 /* One voice over a segment: gain g[i], x eqp(1 - x[i]) (xs 1) or eqp(x[i]) (xs 2) in a
  * crossfade, into l / r. Voices only share e->brp (one beat repeat) and counters, so a voice
  * runs its whole segment at once; the sums into a buffer keep the per-sample order. Inside
@@ -8735,7 +8730,6 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 	struct eng_voice *v = &e->voice[vn];
 	int i = s0;
 
-	hiss_add(e, vn, s0, s1, g, x, xs, l, r);
 	if (v->stale) { /* sounds again: the history at ipos, as a rendered voice would have it */
 		v->stale = false;
 		if (!v->under) {

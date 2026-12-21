@@ -202,7 +202,7 @@ export function songHeader(h) {
   (h.macros || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 25), 392 + 25 * i));
   const [ns, nl, nb] = h.notes || [0, 0, 0];
   d.setUint32(492, ns, true); d.setUint16(496, nl, true); b[498] = nb;
-  d.setUint32(500, q16(h.orig_bpm || 0), true); b[504] = h.hiss || 0; b.set(panBytes(h.pan), 505);
+  d.setUint32(500, q16(h.orig_bpm || 0), true); b[504] = sh.some(Boolean) ? 1 : 0; /* the tape bed: on the master of every lo-fi song */ b.set(panBytes(h.pan), 505);
   if (h.hot_cues) b.set(hotCueBytes(h.hot_cues), 36);
   d.setUint32(508, crc32(b.subarray(0, 508)), true);
   return b;
@@ -246,7 +246,7 @@ export function parseSongHeader(b, blocks) {
  *      cue, roll, chord, chains (per stem a chain record or null), notes (per stem segment bytes or
  *      null: 1/16 beat with a grid, else 50 ms), notes_cents, orig_bpm,
  *      lofi (0-2: stored at 48 / 24 / 12 kHz, each stored frame held 2^lofi; a number for every stem
- *      or an array of 4, per stem), bits (16 = full; 8-15 baked in; a number or an array of 4), pan (4 x -1 left .. 1 right, 0 = center), hot_cues (up to 7 beats, null = none), hiss (0-255: the device's tape bed under the "other" stem), mono (bit n: stem n stored
+ *      or an array of 4, per stem), bits (16 = full; 8-15 baked in; a number or an array of 4), pan (4 x -1 left .. 1 right, 0 = center), hot_cues (up to 7 beats, null = none), mono (bit n: stem n stored
  *      mono, L = R = the mid; a stem whose channels are equal is mono anyway) }
  */
 /** Lo-fi: every 2^sh frames averaged into one stored frame (the device holds it 2^sh frames), then

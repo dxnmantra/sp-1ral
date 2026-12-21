@@ -673,7 +673,7 @@ try {
     assert.ok(await js(`document.querySelectorAll(".hw-sel.menu-sel").length`) >= 5);
     // every control of the old form, by id: shown itself, or through its key / selector / knob (state-hidden ones excepted)
     const IDS = ["play", "files", "mix", "bpm", "tap", "x2", "half", "match", "db-beat-", "db-beat+", "db-ms-", "db-ms+", "bpb", "key", "stretch",
-      "chord-type", "nt-mode", "nt-thr", "nt-run", "title", "artist", "lofi", "bits", "hiss", "upload", "folder", "batch-run", "batch-cancel",
+      "chord-type", "nt-mode", "nt-thr", "nt-run", "title", "artist", "lofi", "bits", "upload", "folder", "batch-run", "batch-cancel",
       "connect", "match-default", "project", "preset-export", "preset-import", "scene-add", "item-pick", "item-add", "sep-add", "jam-pick", "jam-add",
       "set-export", "set-import", "set-upload", "pool-create", "tune-read", "tune-write", "tune-reset", "tune-export", "tune-import"];
     const gone = await js(`${JSON.stringify(IDS)}.filter((id) => { const e = document.getElementById(id); if (!e) return true;
@@ -685,10 +685,6 @@ try {
     assert.equal(await js(`document.getElementById("bits").value`), "12");
     assert.equal(await js(`document.querySelector("#bits + .hw-sel [aria-pressed=true]").textContent`), "12");
     await js(`[...document.querySelectorAll("#bits + .hw-sel button")].find((b) => b.textContent === "16").click()`);
-    // the tape bed knob writes its input
-    await js(`(() => { const k = document.querySelector("#hiss + .knob"); k.focus(); k.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })); })()`);
-    assert.equal(await js(`document.getElementById("hiss").value`), "10");
-    assert.equal(await js(`document.querySelector("#hiss + .knob").getAttribute("aria-valuenow")`), "10");
   });
 
   await check("simple unsets nothing: a pan set in advanced is in the song uploaded from simple; a hidden warning lights the key by the switch, which opens advanced", async () => {

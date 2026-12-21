@@ -87,9 +87,11 @@ export const monoSave = (mono, n, cy, lofi) => [0, 1, 2, 3].filter((i) => i < n 
  *  overhead, its stems' voices (resampling when the device plays it off its tempo) and reads (lo-fi:
  *  2^lofi fewer) and the chain nodes on at the start; a lo-fi song runs at 24 kHz (hs 1): each voice and node
  *  halved (a voice but for its decode), + the upsampler. */
+/** The tape bed on the master of a lo-fi song (engine.h ENG_BED_CY), at rate shift h. */
+const bedCost = (lofi, h) => ([].concat(lofi).some(Boolean) ? rc(12, h) : 0);
 export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0, pan = [] } = {}) {
   const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, h = rateShift(lofi, cy, n);
-  let model = panCost(pan, n, h) + cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, h) + readCost(n, cy, lofi) + (h ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
+  let model = panCost(pan, n, h) + cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, h) + readCost(n, cy, lofi) + (h ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi) + bedCost(lofi, h);
   for (const r of recs) if (r && !isDefault(r)) model += fromRecord(r).nodes.filter((x) => x.on).reduce((a, x) => a + rc(nodeCost(x, cy), h), 0);
   const budget = Math.floor(1333 * cy.budget_pct / 100);
   return { model, budget, room: budget - model, hs: h };
@@ -102,7 +104,7 @@ export function songCost(recs, v = T.defaults(), { resample = false, lofi = 0, m
  *  is refused, no record splits and no slot holds an instance twice. */
 export function admit(recs, v = T.defaults(), { resample = false, lofi = 0, mono = 0, pan = [], names = [] } = {}) {
   const cy = Object.fromEntries(T.FIELDS.map((f, i) => [f[0], v[i]])), n = recs.length, hs = rateShift(lofi, cy, n);
-  const base = panCost(pan, n, hs) + cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, hs) + readCost(n, cy, lofi) + (hs ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi);
+  const base = panCost(pan, n, hs) + cy.cy_overhead + n * voiceAt(resample ? cy.cy_resample : cy.cy_voice, cy, hs) + readCost(n, cy, lofi) + (hs ? cy.cy_up : 0) - monoSave(mono, n, cy, lofi) + bedCost(lofi, hs);
   const budget = Math.floor(1333 * cy.budget_pct / 100), held = {}, POOL = { color: 2, whammy: 2 };
   let model = base, wanted = base;
   const per = recs.map(() => 0), nodes = recs.map(() => []), split = recs.map(() => ({ state: "", cost: 0, why: "" }));

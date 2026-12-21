@@ -390,7 +390,7 @@ struct eng_song {
 	uint8_t sh;                          /* lo-fi: header rate 48 / 24 / 12 kHz = 0 / 1 / 2 */
 	uint8_t hcue[12];                    /* hot cues: header bytes 36-47 (7 x 13 bits) */
 	uint8_t mono;                        /* stems stored mono: bit n stem n (header byte 197) */
-	uint8_t hiss;                        /* lo-fi: tape bed level on the "other" stem, 0 off */
+	uint8_t hiss;                        /* lo-fi: the tape bed on the master while this song leads, 0 off */
 	uint8_t key;                         /* tonic 0-11, bit 7 minor */
 	bool nokey;                          /* no key known (header byte 30, its confidence, 0) */
 	uint8_t chord[16];                   /* chord sound: type, params[15] */
@@ -688,6 +688,11 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * recursion is latency-bound there). Re-baseline from the device's cycle meter.
  */
 #define ENG_BANK_CY   110
+/* the lo-fi tape bed on the master: a hash and a leaky integrator a frame (an estimate), and its
+ * level: brown noise at about -46 dBFS rms before the master volume
+ */
+#define ENG_BED_CY    12
+#define ENG_BED_LVL   2866.0f
 /* a slot panned off center (song header 505, a macro or lane target): 2 multiplies and the
  * gain ramp a frame, an estimate. Re-baseline from the device's cycle meter.
  */

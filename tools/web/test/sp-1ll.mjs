@@ -487,9 +487,9 @@ test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, 
   assert.ok(heavy.room < 0 && /^heavy song: \d+ of 1133 cycles a frame at the start\. the device will refuse/.test(C.heavyLine(heavy)));
   // a lo-fi song runs at 24 kHz (engine.c eng_hs): a voice 95 -> (95 - 16) / 2 + 16 = 56, + the upsampler 16
   const lo = C.songCost([null, null, null, null], undefined, { lofi: 1 });
-  assert.ok(lo.hs === 1 && lo.room === 337 + 77 - 38 + 4 * (95 - 56) - 16);
+  assert.ok(lo.hs === 1 && lo.room === 337 + 77 - 38 + 4 * (95 - 56) - 16 - 6); // - the tape bed, 12 halved
   const v48 = T.defaults(); v48[T.I.lofi_24k] = 0;
-  assert.ok(C.songCost([null, null, null, null], v48, { lofi: 1 }).room === 337 + 77 - 38);
+  assert.ok(C.songCost([null, null, null, null], v48, { lofi: 1 }).room === 337 + 77 - 38 - 12);
   assert.equal(C.rc(165, 1), 83); assert.equal(C.voiceAt(225, { cy_vdec: 16 }, 1), 121);
   const x = new Int16Array(2 * 1010);
   for (let i = 0; i < x.length; i++) x[i] = (i * 2654435761 >>> 16) - 32768;
@@ -498,9 +498,11 @@ test("h: heavy-song warning from the cost table; lo-fi pack: rate, held frames, 
   assert.equal(y[2], Math.max(-32768, Math.min(32767, Math.round((x[4] + x[6]) / 2 / 256) * 256)));
   assert.ok(y.every((v) => v % 256 === 0));
   assert.equal(G.lofi(x, 0, 16), x);
-  const img = G.packSong([x, x], { lofi: 2, hiss: 200 }), h = G.parseSongHeader(img);
+  const img = G.packSong([x, x], { lofi: 2 }), h = G.parseSongHeader(img); // a lo-fi song: the tape bed's byte is set
+  assert.equal(G.parseSongHeader(G.packSong([x, x], {})).hiss, 0);
+  assert.equal(G.parseSongHeader(G.packSong([x, x], { lofi: [0, 1] })).hiss, 1);
   assert.equal(new DataView(img.buffer).getUint32(12, true), 12000);
-  assert.deepEqual([h.lofi, h.hiss, h.frames, h.stems[0].len], [2, 200, 1010, 1]);
+  assert.deepEqual([h.lofi, h.hiss, h.frames, h.stems[0].len], [2, 1, 1010, 1]);
 });
 test("o: macro presets: v2 records (6 x 4 B, zone index, curve), resolved to the chain's nodes, through the header", () => {
   const c = C.defaultChain();
@@ -615,7 +617,7 @@ test("h: the studio's stem choices: macro preset in the header, bake up to a nod
 // per-stem lo-fi: lofi a number or an array of 4 (header version 2, byte 198)
 test("h: per-stem lo-fi: the cost of a mixed song sits between all off and all on; packSong takes the array", () => {
   const two = [null, null], at = (lofi) => C.songCost(two, undefined, { lofi }).model;
-  assert.ok(at(0) > at([1, 0]) && at([1, 0]) > at(1), `${at(0)} ${at([1, 0])} ${at(1)}`);
+  assert.ok(at(0) > at([1, 0]) - 12 && at([1, 0]) > at(1), `${at(0)} ${at([1, 0])} ${at(1)}`); // (12: a lo-fi song's tape bed)
   assert.equal(at([1, 1]), at(1));
   assert.equal(C.admit(two, undefined, { lofi: [1, 0] }).model, at([1, 0]));
   const x = new Int16Array(2 * 4000).map((_, k) => (k * 37 % 2001) - 1000);

@@ -169,6 +169,7 @@ def song_header(frames, stems, bpm=0, downbeat=0, beats_per_bar=4, key=0, key_co
         h[392 + 25 * i:417 + 25 * i] = bytes(rec).ljust(25, b"\0")[:25]
     struct.pack_into("<IHB", h, 492, *notes)
     struct.pack_into("<I", h, 500, round(orig_bpm * 65536))
+    h[504] = 1 if any(sh) else 0  # the tape bed: on the master of every lo-fi song
     h[505:508] = pan_bytes(pan)
     if hot_cues is not None:
         h[36:48] = hot_cue_bytes(hot_cues)

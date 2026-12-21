@@ -419,11 +419,13 @@ second), `open` (not cued: nothing is received), `cued` (received and dropped, c
 `over` counts frames dropped because the jitter buffer was full (the audio side fell behind).
 
 **Lo-fi songs.** The studio can store a song at 24 or 12 kHz (each stored frame is held 2 or
-4 frames on the device), at 12 or 8 bits, and give it a tape bed: brown noise under the
-"other" stem at that stem's gain (fader, cut, crossfade). A lo-fi song reads 2 or 4 times
+4 frames on the device), at 12 or 8 bits. A lo-fi song (any stem stored lo-fi; the packers
+set header byte 504) plays over a tape bed: brown noise on the master while the song leads and
+plays, at a fixed level (`ENG_BED_LVL`, about -46 dBFS rms before the master volume), whatever
+is cut or turned down, silent when stopped; it is in the mix the granular window takes. A lo-fi song reads 2 or 4 times
 fewer blocks and decodes 2 or 4 times fewer frames (host model, 4 stems: decode 131 -> 65 /
 32 cycles a frame; reads ~77 -> ~38 / ~19); its voices are costed as 1.0x voices. The tape
-bed is ~12 cycles a frame on one voice and is not in the model. On U1 (0.16.0, 24 kHz) a lo-fi
+bed is in the model at `ENG_BED_CY` (12 cycles a frame, halved at 24 kHz like the rest). On U1 (0.16.0, 24 kHz) a lo-fi
 voice measured 77 a frame over a stopped one and 207 resampling; a stopped voice still renders
 (~30), so the model, which costs a voice the same stopped or playing, said 699 where U1
 measured 765 playing: `cy_voice` is 95 since 0.16.2 (`cy_resample` 225, `cy_xfade` 152 keep

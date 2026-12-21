@@ -142,7 +142,9 @@
 	X(CY_VDEC, "cy_vdec", 16, 0, 1333, "cycles/frame: a lo-fi voice's decode (not halved at 24 kHz)") \
 	X(LOFI_24K, "lofi_24k", 1, 0, 1, "1 = a lo-fi mix runs at 24 kHz (0: always 48 kHz)")  \
 	/* 0.18.0: USB-MIDI clock in */                                                          \
-	X(CY_MIDI, "cy_midi", 12, 0, 1333, "cycles/frame: a USB-MIDI clock while it holds the tempo")
+	X(CY_MIDI, "cy_midi", 12, 0, 1333, "cycles/frame: a USB-MIDI clock while it holds the tempo") \
+	/* the lo-fi tape bed on the master, linear: twice the value = + 6 dB */                     \
+	X(BED_LVL, "bed_lvl", 2866, 0, 5732, "tape bed level on a lo-fi song: 0 off, 2866 = about -46 dBFS rms, 5732 = -40")
 
 #define SP1LL_TUNE_ID(id, name, def, lo, hi, units) SP1LL_T_##id,
 enum sp1ll_tune_id { SP1LL_TUNE_FIELDS(SP1LL_TUNE_ID) SP1LL_TUNE_N };

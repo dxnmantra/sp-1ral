@@ -5250,22 +5250,22 @@ static void test_draw_throws(void)
 	CHECK(E.draw.on);
 	key(ENG_FN, false);
 	run(200);
-	key(ENG_FN, true); /* a 260 ms tap */
-	run(130);
+	key(ENG_FN, true); /* a 520 ms tap */
+	run(260);
 	key(ENG_FN, false);
 	run(10);
 	key(ENG_FN, true);
 	step();
 	CHECK(!E.draw.on);
 	key(ENG_FN, false);
-	run(200);
-	tap(ENG_FN); /* pressed again 320 ms later */
-	run(160);
+	run(300);
+	tap(ENG_FN); /* pressed again 520 ms later */
+	run(260);
 	key(ENG_FN, true);
 	step();
 	CHECK(!E.draw.on);
 	key(ENG_FN, false);
-	run(200);
+	run(300);
 	tap(ENG_FN); /* a fader moved between */
 	fader(2, 900);
 	run(10);
@@ -6470,7 +6470,8 @@ static void test_lofi(void)
 	}
 	/* the tape bed: on the master of a lo-fi song that has it (header byte 504), constant with
 	 * every fader down and every slot cut, the same left and right, costed; under the master
-	 * volume; silent when stopped; the grains' window takes it with the mix
+	 * volume; silent when stopped; after the grains, the band bank and the echoes, which do
+	 * not take it
 	 */
 	double e2[2] = {0, 0};
 
@@ -6518,7 +6519,52 @@ static void test_lofi(void)
 		for (int i = 0; i < FX_GRAIN_LEN; i++) {
 			nz += ((const uint8_t *)E.grain.buf)[i] != ((const uint8_t *)E.grain.buf)[0];
 		}
-		CHECK(hiss ? nz > FX_GRAIN_LEN / 4 : nz == 0);
+		CHECK(nz == 0); /* the window (the stems silent) holds no bed */
+		if (hiss) {
+			/* the grains at the wash end of fader 2 (feedback, the echo-verb): the floor is
+			 * still the bare bed; then the level from the tuning record: half is 6 dB less,
+			 * 0 is off
+			 */
+			double w2 = 0.0, h2 = 0.0;
+
+			key(ENG_FN, true);
+			run(5);
+			no_thaw();
+			fader(1, 100);
+			run(2);
+			fader(1, 1023);
+			run(1000);
+			CHECK(E.gr.in && E.gr.von && E.gr.p[ENG_GP_FEEDBACK] > 128);
+			for (int b = 0; b < 500; b++) {
+				step();
+				for (int i = 0; i < ENG_BLOCK; i++) {
+					w2 += (double)out[2 * i] * (double)out[2 * i];
+				}
+			}
+			CHECK(w2 > 0.8 * e2[1] && w2 < 1.25 * e2[1]); /* within 1 dB (in the window: + 16 to 21) */
+			fader(1, 0);
+			run(30);
+			key(ENG_FN, false);
+			run(500);
+			CHECK(E.cfg.bed == ENG_BED_LVL);
+			E.cfg.bed = ENG_BED_LVL / 2;
+			for (int b = 0; b < 500; b++) {
+				step();
+				for (int i = 0; i < ENG_BLOCK; i++) {
+					h2 += (double)out[2 * i] * (double)out[2 * i];
+				}
+			}
+			CHECK(h2 > 0.2 * e2[1] && h2 < 0.32 * e2[1]);
+			E.cfg.bed = 0;
+			run(2);
+			nz = 0;
+			for (int i = 0; i < ENG_BLOCK * 2; i++) {
+				nz += out[i] != 0;
+			}
+			CHECK(nz == 0);
+			printf("  tape bed: the grains' wash over it %+.1f dB, bed_lvl halved %+.1f dB, 0 = off\n",
+			       10.0 * log10(w2 / e2[1]), 10.0 * log10(h2 / e2[1]));
+		}
 	}
 	double rms = sqrt(e2[1] / (500.0 * ENG_BLOCK)) / 32768.0;
 
@@ -7303,10 +7349,10 @@ static void test_grain_latch(void)
 
 	gr_setup();
 	key(ENG_FN, false);
-	run(200);
+	run(300);
 	CHECK(!E.gr.layer);
 	fn_tap(); /* one tap: nothing */
-	run(200);
+	run(300);
 	CHECK(!E.gr.layer && !E.draw.on);
 	fn_tap();
 	fn_tap();
@@ -7340,7 +7386,7 @@ static void test_grain_latch(void)
 	CHECK(!E.gr.frz && !E.gr.in && E.slot[0].mute.tgt == 1.0f); /* (the return ends the interlude) */
 	/* a tap, a fader ride, a tap: no latch change (and no draw) */
 	fn_tap();
-	run(200);
+	run(300);
 	fn_tap();
 	fn_tap();
 	CHECK(!E.gr.layer && !E.draw.on);
@@ -7374,6 +7420,88 @@ static void test_grain_latch(void)
 	fn_tap();
 	fn_tap();
 	CHECK(!E.gr.layer);
+	/* a slow hand: taps of 400 ms, 400 ms apart, latch and let go */
+	gr_setup();
+	key(ENG_FN, false);
+	run(300);
+	for (int on = 1; on >= 0; on--) {
+		key(ENG_FN, true);
+		run(200);
+		key(ENG_FN, false);
+		run(200);
+		CHECK(E.gr.layer == !on && !E.draw.on);
+		key(ENG_FN, true);
+		run(200);
+		CHECK(!E.draw.on);
+		key(ENG_FN, false);
+		run(2);
+		CHECK(E.gr.layer == on && !E.draw.on);
+		run(300);
+	}
+	/* a hand resting on the faders: they move through both taps and the gap (under the
+	 * pickup and past it); the latch stands, no lane is drawn
+	 */
+	uint32_t seq = E.draw.seq;
+
+	for (int on = 1; on >= 0; on--) {
+		for (int i = 0; i < 300; i++) {
+			if (i == 0 || i == 200) {
+				key(ENG_FN, true);
+			}
+			if (i == 100 || i == 299) {
+				key(ENG_FN, false);
+			}
+			if (i % 7 == 0) {
+				fader(0, 500 + i % 5);
+				fader(2, 300 + (on ? i / 4 : 75 - i / 4));
+			}
+			step();
+		}
+		CHECK(E.gr.layer == on && !E.draw.on && E.draw.seq == seq);
+		run(300);
+	}
+	/* no latch: one long hold with a Track press in it; a tap with a Track press in it and a
+	 * tap; a tap and a press with a Track in it; a tap and a press 600 ms after it
+	 */
+	key(ENG_FN, true);
+	run(100);
+	tap(ENG_T2);
+	run(100);
+	key(ENG_FN, false);
+	run(300);
+	CHECK(!E.gr.layer);
+	key(ENG_FN, true);
+	run(20);
+	tap(ENG_T2);
+	key(ENG_FN, false);
+	run(50);
+	fn_tap();
+	CHECK(!E.gr.layer && !E.draw.on);
+	run(300);
+	fn_tap();
+	key(ENG_FN, true);
+	run(20);
+	tap(ENG_T2);
+	CHECK(!E.draw.on);
+	key(ENG_FN, false);
+	run(300);
+	CHECK(!E.gr.layer);
+	fn_tap();
+	run(280);
+	fn_tap();
+	CHECK(!E.gr.layer);
+	run(300);
+	/* a tap and a press held on: once it is no tap (500 ms) it is the draw context */
+	fn_tap();
+	key(ENG_FN, true);
+	run(240);
+	CHECK(!E.draw.on);
+	run(20);
+	CHECK(E.draw.on);
+	key(ENG_FN, false);
+	run(300);
+	CHECK(!E.gr.layer && !E.draw.on);
+	printf("  granular latch: taps of 400 ms 400 ms apart, faders moving; a key in a tap, a late or a held press: none\n");
 	/* a set that is not granular: two taps are a tap and a draw, as before */
 	setup(0, 65536);
 	play_from_start();

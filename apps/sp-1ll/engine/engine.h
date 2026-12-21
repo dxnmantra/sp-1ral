@@ -372,6 +372,7 @@ struct eng_cfg {
 	float live_hz;        /* the rate of the counter that stamps live packets (eng_live.now) */
 	uint8_t brake;        /* ENG_BRAKE_* (tuning record: brake_style; default tape) */
 	bool half;            /* a lo-fi mix runs at 24 kHz (tuning record: lofi_24k; default on) */
+	uint16_t bed;         /* the lo-fi tape bed's level, 0 off (tuning record: bed_lvl; default ENG_BED_LVL) */
 	uint8_t swing;        /* set setting: the 1/16 snap grid's off points, twelfths of a step later (0-4) */
 	uint8_t ghold;        /* set setting: the granular mode's Track 4, 0 hold the song (default), 1 leave it */
 	uint8_t gbars;        /* set setting: the held loop, 0 = 4 bars (default), 1 = 2, 2 = 1 */
@@ -697,10 +698,11 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  */
 #define ENG_BANK_CY   110
 /* the lo-fi tape bed on the master: a hash and a leaky integrator a frame (an estimate), and its
- * level: brown noise at about -46 dBFS rms before the master volume
+ * default level (eng_cfg.bed, the tuning record's bed_lvl): brown noise at about -46 dBFS rms
+ * before the master volume
  */
 #define ENG_BED_CY    12
-#define ENG_BED_LVL   2866.0f
+#define ENG_BED_LVL   2866
 /* a slot panned off center (song header 505, a macro or lane target): 2 multiplies and the
  * gain ramp a frame, an estimate. Re-baseline from the device's cycle meter.
  */
@@ -712,7 +714,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  17u
+#define ENG_PLAY_VER  18u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -1029,7 +1031,7 @@ struct eng {
 				 * mode's with no Function held (two clean Function taps, the same to
 				 * let go; a jam's start lets it go)
 				 */
-		bool tap2;      /* a clean Function tap, then this press: let go as a tap, the latch */
+		bool tap2;      /* a clean Function tap, then this press: let go as a tap, the latch; held on, draw */
 		bool wait;      /* the map is applied in the next gr_step: an action taken, or a request that
 				 * waits for a stem effect it took back to fade out
 				 */
@@ -1104,6 +1106,7 @@ struct eng {
 	uint32_t vrep_at;
 	uint32_t fn_at, stop_at, touched_at;
 	bool fn_touched, off_armed;
+	bool fn_keyed; /* a key pressed under this Function hold (fn_touched: or a fader moved) */
 	uint8_t thawn;          /* faders whose first read since the rail freeze is still due */
 	uint8_t thaw_left[ENG_SLOTS]; /* blocks until that read, left under the keys, is taken (0: none) */
 	uint32_t play_at;

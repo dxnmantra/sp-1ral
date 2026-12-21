@@ -51,6 +51,11 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 
 #define TAP_BLOCKS     ENG_MS(250)   /* tap / hold split */
 #define STOP_BLOCKS    ENG_MS(1000)  /* Function + Play hold (or the vol pair's): transport stop */
+#define FN_TAP_BLOCKS  ENG_MS(500)   /* a clean Function tap (nothing else pressed in it): let go
+				      * within this; a hand's press runs over 300 ms. The first
+				      * tap of the draw context and both taps of the granular latch
+				      */
+#define FN_GAP_BLOCKS  ENG_MS(500)   /* ... and the next Function press this soon after it */
 #define JAM_TAP_BLOCKS ENG_MS(500)   /* Function + Play: a Play press under this is the tap (a hand's
 				      * are 300 ms and more; from here to the 1 s stop hold: nothing) */
 #define SB_BLOCKS      ENG_MS(400)   /* a Function + Play tap, Function still down this long after
@@ -3426,7 +3431,7 @@ static void on_key(struct eng *e, int k, bool dn)
 		}
 		e->gr.tap2 = false;
 		if (e->ctx == C_FN && k != ENG_FN) {
-			e->fn_touched = true;
+			e->fn_touched = e->fn_keyed = true;
 		}
 		if (e->ctx == C_MIX) {
 			e->mix_touched = true;
@@ -3443,11 +3448,12 @@ static void on_key(struct eng *e, int k, bool dn)
 					 : C_MIX;
 		if (k == ENG_FN) {
 			e->fn_at = e->blk;
-			e->fn_touched = false;
+			e->fn_touched = e->fn_keyed = false;
 			fn_enter(e);
-			if (e->draw.arm && e->blk <= e->draw.arm) {
+			if (e->draw.arm && e->blk <= e->draw.arm && e->cfg.pads == ENG_PAD_GRAIN) {
+				e->gr.tap2 = true; /* let go as a tap: the latch; held past one: draw (control) */
+			} else if (e->draw.arm && e->blk <= e->draw.arm) {
 				draw_enter(e); /* a clean Function tap, then this press: draw */
-				e->gr.tap2 = e->cfg.pads == ENG_PAD_GRAIN;
 			}
 			e->draw.arm = 0;
 		}
@@ -3557,16 +3563,17 @@ static void on_key(struct eng *e, int k, bool dn)
 		}
 		if (e->ctx == C_FN) {
 			fn_leave(e);
-			if (e->draw.on) {
-				bool edit = e->draw.edit;
+			/* a granular set: a fader under a resting hand does not spoil a tap (only a key does) */
+			bool clean = e->cfg.pads == ENG_PAD_GRAIN ? !e->fn_keyed : !e->fn_touched;
 
+			if (e->draw.on) {
 				draw_leave(e);
-				if (k == ENG_FN && e->gr.tap2 && !edit && e->blk - e->fn_at < TAP_BLOCKS) {
-					gr_latch(e, !e->gr.layer); /* the second clean tap */
-				}
-			} else if (k == ENG_FN && e->blk - e->fn_at < TAP_BLOCKS && !e->fn_touched) {
-				e->draw.arm = e->blk + ENG_MS(300); /* a clean tap: a press by then draws */
+			} else if (k == ENG_FN && e->gr.tap2) {
+				gr_latch(e, !e->gr.layer); /* the second clean tap (not yet FN_TAP_BLOCKS long) */
+			} else if (k == ENG_FN && e->blk - e->fn_at < FN_TAP_BLOCKS && clean) {
+				e->draw.arm = e->blk + FN_GAP_BLOCKS; /* a clean tap: a press by then draws */
 			}
+			e->gr.tap2 = false;
 		}
 		if (e->ctx == C_FN || e->ctx == C_MIX) {
 			layer_home(e); /* faders meant something else there */
@@ -3726,8 +3733,9 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 		}
 		e->touched_at = e->blk;
 		e->fn_touched |= e->ctx == C_FN;
-		e->draw.arm = 0; /* a macro move: never draw */
-		e->gr.tap2 = false;
+		if (e->cfg.pads != ENG_PAD_GRAIN) {
+			e->draw.arm = 0; /* a macro move: never draw (a granular set: the latch's taps stand) */
+		}
 		if (e->ctx == C_MIX) {
 			e->mix_touched = true;
 			s->noroll = true; /* moved by hand: off the roll queue */
@@ -4102,6 +4110,10 @@ static void tick(struct eng *e)
 	    (uint64_t)(e->blk - e->roll_idle) * ENG_BLOCK >= bar_q(e) >> 32) {
 		e->mix_touched = true; /* one roll per untouched bar */
 		roll_begin(e, ROLL_HOLD);
+	}
+	if (e->gr.tap2 && e->blk - e->fn_at >= FN_TAP_BLOCKS) {
+		e->gr.tap2 = false; /* a granular set's second press, held past a tap with no key: draw */
+		draw_enter(e);
 	}
 	e->off_armed = false;
 	if (e->ctx == C_FN && e->keys == (1u << ENG_FN) && !e->playing && !e->fn_touched) {
@@ -8799,23 +8811,6 @@ static void fx_post(struct eng *e, float *L, float *R)
 			R[i] += e->sb[1][i];
 		}
 	}
-	if (bed_on(e) && e->playing) {
-		/* The lo-fi tape bed: brown noise on the master sum, whatever is cut or turned down,
-		 * before the master chain (the grains' window takes it with the mix) and the master
-		 * volume; silent when stopped. White noise from the master frame (a replay hears the
-		 * same) through a leaky integrator (brown, -6 dB / octave).
-		 */
-		for (int i = 0; i < nb; i++) {
-			uint32_t h = (uint32_t)(e->M + ((int64_t)i << e->hs)) * 0x9E3779B1u;
-
-			h ^= h >> 15;
-			h *= 0x85EBCA77u;
-			h ^= h >> 13;
-			e->hbn = (e->hbn + 0.02f * ((float)(int32_t)h * (1.0f / 2147483648.0f))) * (1.0f / 1.02f);
-			L[i] += ENG_BED_LVL * e->hbn;
-			R[i] += ENG_BED_LVL * e->hbn;
-		}
-	}
 	TAP(ENG_TAP_PRE, L, R, 0, nb);
 	if (e->gwr && e->gcap == 5) { /* the master sum before the master chain: read from next block */
 		fx_grain_write(&e->grain, L, R, nb);
@@ -9615,6 +9610,27 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	echo_run(e, L, R);
 	if (rt && e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_WASH) {
 		wash_run(e, L, R);
+	}
+	if (bed_on(e) && e->playing) {
+		/* The lo-fi tape bed: brown noise on top of the finished mix, whatever is cut or turned
+		 * down, after the master chain, the grains, the band bank and the echoes (none of them
+		 * takes it: a wash or a feedback never multiplies it), under the master volume; silent
+		 * when stopped. Its level is the tuning record's bed_lvl (0 = off). White noise from the
+		 * master frame (a replay hears the same) through a leaky integrator (brown, -6 dB /
+		 * octave).
+		 */
+		float lvl = (float)e->cfg.bed;
+
+		for (int i = 0; i < nb; i++) {
+			uint32_t h = (uint32_t)(e->M + ((int64_t)i << e->hs)) * 0x9E3779B1u;
+
+			h ^= h >> 15;
+			h *= 0x85EBCA77u;
+			h ^= h >> 13;
+			e->hbn = (e->hbn + 0.02f * ((float)(int32_t)h * (1.0f / 2147483648.0f))) * (1.0f / 1.02f);
+			L[i] += lvl * e->hbn;
+			R[i] += lvl * e->hbn;
+		}
 	}
 	if (e->hs) { /* to 48 kHz: the master gain held over each pair */
 		float u[2][ENG_BLOCK / 2];
@@ -11072,7 +11088,7 @@ void eng_cfg_default(struct eng_cfg *c)
 			      .late_ms = 30, .pickup_hint = true, .speed_q16 = 65536u,
 			      .capacity = 900, .seed = 0x2545F491u, .glide_ms = 30, .mac_pickup = 20,
 			      .budget_pct = 85, .rd_req_us = 130, .rd_blk_us = 120,
-			      .live_hz = 64e6f, .brake = ENG_BRAKE_TAPE, .half = true};
+			      .live_hz = 64e6f, .brake = ENG_BRAKE_TAPE, .half = true, .bed = ENG_BED_LVL};
 	memcpy(c->cost, eng_cycles, sizeof(c->cost));
 }
 

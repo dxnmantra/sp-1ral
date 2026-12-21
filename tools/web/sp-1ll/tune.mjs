@@ -48,6 +48,7 @@ export const FIELDS = [
   ["cy_vdec", 16, 0, 1333, "cycles/frame: a lo-fi voice's decode (not halved at 24 kHz)"],
   ["lofi_24k", 1, 0, 1, "1 = a lo-fi mix runs at 24 kHz (0: always 48 kHz)"],
   ["cy_midi", 12, 0, 1333, "cycles/frame: a USB-MIDI clock while it holds the tempo"],
+  ["bed_lvl", 2866, 0, 5732, "tape bed level on a lo-fi song: 0 off, 2866 = about -46 dBFS rms, 5732 = -40"],
 ];
 export const N = FIELDS.length;
 export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
@@ -56,7 +57,7 @@ export const GROUPS = [["ladders", "track_mv_1", "pair_mv"], ["faders, scan", "f
   ["cpu", "budget_pct", "cy_lr4"], ["emmc", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"],
   ["whammy, granular", "cy_shift", "grain_mono"], ["chords", "cy_pad", "cy_sarp"], ["emmc cpu", "rd_req_us", "rd_blk_us"],
   ["macros", "mac_pickup", "mac_pickup"], ["brake", "cy_brake_tape", "brake_style"], ["24 khz mix", "cy_up", "lofi_24k"],
-  ["usb midi", "cy_midi", "cy_midi"]];
+  ["usb midi", "cy_midi", "cy_midi"], ["tape bed", "bed_lvl", "bed_lvl"]];
 export const OK = 0, CLAMPED = 1, BAD = 2, NONE = 3; // tune.h SP1LL_TUNE_*
 export const STATUS = ["ok", "clamped", "bad", "none"];
 const GAP = 20, PAIR_GAP = 80; // tune.c: mV between levels, pair to keys

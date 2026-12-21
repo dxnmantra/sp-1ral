@@ -189,6 +189,7 @@ void sp1ll_tune_cfg(const struct sp1ll_tune *t, struct eng_cfg *c)
 	c->mac_pickup = t->v[SP1LL_T_MAC_PICKUP];
 	c->brake = (uint8_t)t->v[SP1LL_T_BRAKE_STYLE]; /* the engine plays an unknown one as tape */
 	c->half = t->v[SP1LL_T_LOFI_24K] != 0;
+	c->bed = t->v[SP1LL_T_BED_LVL];
 	c->pair = t->v[SP1LL_T_PAIR] != 0;
 }
 

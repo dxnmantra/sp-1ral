@@ -366,7 +366,7 @@ late gets the kernel's boot banner and then whole lines (through 0.22.0 the firs
 was the first 24 characters of the boot line run into a later line). Once a second:
 
 ```
-cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 restarts=0 nacks=1 reads=812 rerr=0 rate=1510 voices=4 fx=00401 macros=0,0,0,71 down=0 lost=0 sw=12
+cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 restarts=0 nacks=1 reads=812 rerr=0 rate=1510 voices=4 fx=00401 macros=0,0,0,71 down=0 lost=0 sw=12 gl=0
 ```
 
 - `mean`, `peak`: the render's cycles a frame over the last second (the DWT cycle counter
@@ -421,8 +421,11 @@ second), `open` (not cued: nothing is received), `cued` (received and dropped, c
 **Lo-fi songs.** The studio can store a song at 24 or 12 kHz (each stored frame is held 2 or
 4 frames on the device), at 12 or 8 bits. A lo-fi song (any stem stored lo-fi; the packers
 set header byte 504) plays over a tape bed: brown noise on the master while the song leads and
-plays, at a fixed level (`ENG_BED_LVL`, about -46 dBFS rms before the master volume), whatever
-is cut or turned down, silent when stopped; it is in the mix the granular window takes. A lo-fi song reads 2 or 4 times
+plays, at the tuning record's `bed_lvl` (0 = off; default 2866, about -46 dBFS rms before the
+master volume; 5732, the top, is 6 dB more), whatever is cut or turned down, silent when stopped.
+It is added to the finished mix, under the master volume: the granular window, the band bank and
+the echoes do not take it, so a wash never multiplies it (in the window it came back 16 to 21 dB
+louder at the wash end of fader 2). A lo-fi song reads 2 or 4 times
 fewer blocks and decodes 2 or 4 times fewer frames (host model, 4 stems: decode 131 -> 65 /
 32 cycles a frame; reads ~77 -> ~38 / ~19); its voices are costed as 1.0x voices. The tape
 bed is in the model at `ENG_BED_CY` (12 cycles a frame, halved at 24 kHz like the rest). On U1 (0.16.0, 24 kHz) a lo-fi
@@ -557,8 +560,9 @@ Function + Track 4 is the hold, by the set's `granular hold` (byte 176):
   whatever the macro says. A stop clears the freeze and its marker. After the return the
   macro stays out until its fader has been at the bottom.
 
-**The layer latched.** Two clean Function taps (each under 250 ms, nothing else touched, the
-second within 300 ms of the first) latch the mode's layer: the faders are the mode's macros
+**The layer latched.** Two clean Function taps (each under 500 ms with no other key pressed in
+it, the second press within 500 ms of the first tap's release; a fader that moves under a
+resting hand spoils nothing) latch the mode's layer: the faders are the mode's macros
 and Track 1-3 its actions, Track 4 the hold, with no Function held, so a long wash needs no
 held key. The same two taps let it go: the actions held end, the macros keep their values,
 and the volumes wait for their faders (the usual pickup); coming in, the macros wait the same
@@ -566,9 +570,12 @@ way. Latched, the Play row is lit with the beat as a dark step across it. Functi
 does what it does (Function + Play held 1 s stops, the rocker, the jam tap), a Track key held
 under a Function tap keeps its action, and Track 1 + Track 4 and the Function-alone reset are
 the device's as ever. The stems cannot be cut by their Track keys while it is latched. The
-gesture is the draw context's first half (a tap, then a press): the second press still opens
-the draw context, and let go as a clean tap it closes it and toggles the latch; held, it
-draws as before. A jam's start lets the layer go, so a jam replays from the home layer.
+gesture is the draw context's first half (a tap, then a press): in a granular set the second
+press let go as a tap toggles the latch, and held past 500 ms with no other key it opens the draw
+context (a key pressed under it first: the Function layer as ever, no draw). In any set the
+draw context's first tap may now last up to 500 ms and its press come up to 500 ms later (250
+and 300 before); outside a granular set a fader move between them still calls it off. The
+once-a-second console line ends with `gl=1` while the layer is latched. A jam's start lets the layer go, so a jam replays from the home layer.
 
 **The dead-man under Function.** Function held with nothing else touched resets after 30 s
 (the device's rule). A key press under it restarts that count, and so does a fader ridden

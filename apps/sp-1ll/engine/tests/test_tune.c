@@ -131,6 +131,25 @@ static void test_record(void)
 	sp1ll_tune_cfg(&d, &c1);
 	CHECK(c1.pair); /* set: the pair held is */
 	d.v[SP1LL_T_PAIR] = 0;
+	/* the tape bed's level: 0 (off) to twice the default (+ 6 dB), over that clamped; a record
+	 * from before the field (90 fields) plays the default
+	 */
+	CHECK(SP1LL_T_BED_LVL == 90 && sp1ll_tune_fields[SP1LL_T_BED_LVL].def == ENG_BED_LVL &&
+	      sp1ll_tune_fields[SP1LL_T_BED_LVL].min == 0 &&
+	      sp1ll_tune_fields[SP1LL_T_BED_LVL].max == 2 * ENG_BED_LVL && c0.bed == ENG_BED_LVL);
+	t = d;
+	t.v[SP1LL_T_BED_LVL] = 0;
+	CHECK(roundtrip(&t, &o) == SP1LL_TUNE_OK && o.v[SP1LL_T_BED_LVL] == 0);
+	sp1ll_tune_cfg(&o, &c1);
+	CHECK(c1.bed == 0);
+	t.v[SP1LL_T_BED_LVL] = 60000;
+	CHECK(roundtrip(&t, &o) == SP1LL_TUNE_CLAMPED && o.v[SP1LL_T_BED_LVL] == 2 * ENG_BED_LVL);
+	t.v[SP1LL_T_BED_LVL] = 100;
+	n = sp1ll_tune_pack(&t, buf);
+	buf[2] = 90;
+	reseal(4 + 2 * 90 + 4);
+	sp1ll_tune_default(&o);
+	CHECK(sp1ll_tune_load(&o, buf, 4 + 2 * 90 + 4) == SP1LL_TUNE_OK && o.v[SP1LL_T_BED_LVL] == ENG_BED_LVL);
 	printf("  record: %d fields, %d bytes\n", SP1LL_TUNE_N, SP1LL_TUNE_BYTES);
 }
 

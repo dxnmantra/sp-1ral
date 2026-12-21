@@ -1510,7 +1510,7 @@ static K_SEM_DEFINE(rep_go, 0, 1);
 static struct {
 	uint32_t mean, peak, model, over, fades, under, werr, restarts, nacks, reads, rerr, rate;
 	uint32_t fx, sw;
-	uint8_t voices, mac[4], down, lost;
+	uint8_t voices, mac[4], down, lost, gl;
 } rep_s;
 static struct {
 	uint32_t sum, peak, over, t0, sw;
@@ -1626,6 +1626,7 @@ static void rep_block(uint32_t cyc, uint32_t sw)
 	}
 	rep_s.down = stream_down;
 	rep_s.lost = rep_acc.lost;
+	rep_s.gl = eng.gr.layer; /* the granular mode's layer latched (two Function taps) */
 	rep_acc.sum = rep_acc.peak = rep_acc.over = rep_acc.sw = rep_acc.n = 0;
 	rep_acc.t0 = now;
 	atomic_set(&rep_mark, 1);
@@ -1767,12 +1768,13 @@ static void rep_main(void *a, void *b, void *c)
 			}
 			con_add("cpu mean=%u peak=%u model=%u budget=%u over=%u fades=%u underruns=%u "
 			       "werr=%u restarts=%u nacks=%u reads=%u rerr=%u rate=%u voices=%u fx=%05x "
-			       "macros=%u,%u,%u,%u down=%u lost=%u sw=%u",
+			       "macros=%u,%u,%u,%u down=%u lost=%u sw=%u gl=%u",
 			       rep_s.mean, rep_s.peak, rep_s.model,
 			       ENG_CPU_FRAME * eng.cfg.budget_pct / 100, rep_s.over, rep_s.fades,
 			       rep_s.under, rep_s.werr, rep_s.restarts, rep_s.nacks, rep_s.reads,
 			       rep_s.rerr, rep_s.rate, rep_s.voices, rep_s.fx, rep_s.mac[0],
-			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost, rep_s.sw);
+			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost, rep_s.sw,
+			       rep_s.gl);
 			reps = con_end() ? reps + 1 : 0; /* nobody read it: the next reader's first */
 #ifdef CONFIG_SP1LL_USB_AUDIO
 			/* while a host's audio stream is open: its own line (the cpu line unchanged) */

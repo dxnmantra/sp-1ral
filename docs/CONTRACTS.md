@@ -1185,7 +1185,8 @@ Data from block 66, jams back to back (a full pool takes no more). A jam:
   tempo: its taps nack and its CPU is reserved); u8 chord source; u8 pad mode (0-5: chords, hot
   cues, loop rolls, stabs, punch pads, key pads; the set's at the start, so a replay plays the mode it
   was recorded in; 0 in older jams); u8 rocker settings (bit 0 tap: 1 cue; bits 1-2 armed tap:
-  0 strum, 1 voicing walk, 2 octave); 1 × 0; from 388, per slot 28 B:
+  0 strum, 1 voicing walk, 2 octave); u8 chord settings (bit 0 layout: 1 wide; bit 1 chord
+  replaces: 1 other; bit 2 chord fader 3: 1 filter; 0 in older jams: steps, off, bend); from 388, per slot 28 B:
   i64 song position, u32 its fraction, f32 volume, f32 macro, u16 fader, u16 its pickup
   reference, u16 last touch, u8 punch depth (of 255; 0 = never set: full, and older jams), 1 × 0; 508 u32 crc32 of bytes 0-507.
 - blocks 2.., the log: an 8 B head (u16 jam id, u16 block seq from 0, u16 crc16 of the 504 B

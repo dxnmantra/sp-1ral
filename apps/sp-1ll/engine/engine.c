@@ -9977,6 +9977,8 @@ static void jam_capture(const struct eng *e, uint8_t *b)
 	b[JST_EXT + 48] = (uint8_t)e->ch.src;
 	b[JST_EXT + 49] = e->cfg.pads; /* the pad and rocker settings: 0 = the defaults (older jams) */
 	b[JST_EXT + 50] = (uint8_t)(e->cfg.rk_tap | e->cfg.rk_atap << 1 | e->cfg.ghold << 3 | e->cfg.gbars << 4);
+	/* the chord settings: 0 = steps, off, bend (older jams) */
+	b[JST_EXT + 51] = (uint8_t)(e->cfg.ch_wide | e->cfg.ch_cut << 1 | e->cfg.ch_f3 << 2);
 	wr32(b + 508, eng_crc32(b, 508));
 }
 
@@ -10283,6 +10285,9 @@ static void jam_recall(struct eng *e)
 	e->ch.src = (int8_t)b[JST_EXT + 48];
 	e->cfg.pads = b[JST_EXT + 49] <= ENG_PAD_GRAIN ? b[JST_EXT + 49] : ENG_PAD_CHORDS;
 	e->cfg.rk_tap = b[JST_EXT + 50] & 1u;
+	e->cfg.ch_wide = b[JST_EXT + 51] & 1u;
+	e->cfg.ch_cut = b[JST_EXT + 51] >> 1 & 1u;
+	e->cfg.ch_f3 = b[JST_EXT + 51] >> 2 & 1u;
 	e->cfg.ghold = b[JST_EXT + 50] >> 3 & 1u;
 	e->cfg.gbars = (uint8_t)((b[JST_EXT + 50] >> 4 & 3u) % 3u);
 	e->cfg.rk_atap = (uint8_t)((b[JST_EXT + 50] >> 1 & 3u) <= ENG_RA_OCT ? b[JST_EXT + 50] >> 1 & 3u : 0u);

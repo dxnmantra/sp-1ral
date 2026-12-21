@@ -6090,6 +6090,40 @@ static void jam_roundtrip(const char *what)
 	       a == b ? "=" : "!=");
 }
 
+/* A jam's start state keeps the set's chord settings (byte 387: layout, chord replaces, chord
+ * fader 3), so a replay under another set strikes the chords it recorded; an older jam's 0 is
+ * steps, off, bend.
+ */
+static void test_jam_chord_settings(void)
+{
+	(void)jam_record(true);
+	CHECK(E.jam.mode == ENG_JAM_IDLE && jst[387] == 0);
+	jst[387] = 1 | 2 | 4; /* as a set with wide, other, filter records it */
+	le32(jst + 508, eng_crc32(jst, 508));
+	jam_items();
+	(void)jam_replay(0);
+	CHECK(E.cfg.ch_wide == 1 && E.cfg.ch_cut == 1 && E.cfg.ch_f3 == ENG_F3_FILTER);
+	setup(0, 65536); /* and the capture */
+	E.cfg.ch_wide = true;
+	E.cfg.ch_f3 = ENG_F3_FILTER;
+	E.jam.blk = jst;
+	E.jam.room = true;
+	jlen = 0;
+	play_from_start();
+	run(700);
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode == ENG_JAM_ARMED; i++) {
+		jstep();
+	}
+	CHECK(E.jam.mode == ENG_JAM_REC && jst[387] == (1 | 4));
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode != ENG_JAM_IDLE; i++) {
+		jstep();
+	}
+	CHECK(E.jam.mode == ENG_JAM_IDLE);
+	printf("  a jam's start state carries the chord settings\n");
+}
+
 static void test_jam_replay(void)
 {
 	jam_sb = true; /* the hold's keys replay as they played: its state back at the same block */
@@ -7305,6 +7339,61 @@ static void test_grain_hold(void)
 	key(ENG_PLAY, false);
 	run(3);
 	CHECK(!E.loop_on && !E.gr.lp);
+}
+
+/* A granular set that also carries the chord settings (bytes 169-171 = 2, as every set packed
+ * now does) and a song with a chord sound: Function + Track are the granular actions, so no
+ * chord is struck, armed or admitted and no slot is cut for one; the freeze's stopped stems
+ * come back with no cut left on any slot.
+ */
+static void test_grain_chords_inert(void)
+{
+	static uint8_t rec[512];
+
+	songs_plain();
+	song_chord(0, NULL, 0x87); /* pad, G minor */
+	setup_cap(0);
+	memset(rec, 0, sizeof(rec));
+	memcpy(rec, ENG_SET_MAGIC, 8);
+	rec[164] = 1 + ENG_PAD_GRAIN;
+	rec[169] = rec[170] = rec[171] = 2;
+	rec[176] = 2; /* Track 4 = the freeze */
+	le32(rec + 508, eng_crc32(rec, 508));
+	eng_lanes_set(&E, rec);
+	CHECK(E.cfg.pads == ENG_PAD_GRAIN && E.cfg.ch_wide && E.cfg.ch_cut && E.cfg.ch_f3 && E.cfg.ghold == 1);
+	play_from_start();
+	run_to(60000);
+	key(ENG_FN, true);
+	step();
+	fader(1, 1000); /* the macro: granular on the master */
+	run(12);
+	fader(2, 300); /* fader 3: the grain size, not the chord filter */
+	run(12);
+	for (int k = ENG_T1; k <= ENG_T3; k++) {
+		gr_tap(k);
+		run(40);
+	}
+	tap(ENG_FWD);
+	run(40);
+	CHECK(E.gr.in && !E.ch.on && !E.ch.armed && E.ch.xs == -1 && !E.ch.phn && !E.ch.dsp.damp);
+	gr_tap(ENG_T4); /* the freeze: the stems stop without a cut */
+	run(40);
+	CHECK(E.gr.frz && E.gr.hold && !E.ch.on && E.ch.xs == -1);
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		CHECK(!E.slot[i].cut && E.slot[i].mute.tgt == 0.0f);
+	}
+	gr_tap(ENG_T4);
+	run(1500); /* back on the bar line */
+	fader(1, 0);
+	run(300);
+	key(ENG_FN, false);
+	run(600);
+	CHECK(!E.gr.frz && !E.gr.hold && !E.gr.in && !E.gcut && !E.ch.on && E.ch.xs == -1);
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		CHECK(!E.slot[i].cut && E.slot[i].mute.tgt == 1.0f);
+	}
+	songs_plain();
+	printf("  a granular set with the chord settings: no chord, no chord cut; the freeze leaves no cut\n");
 }
 
 /* A random key and fader soup in the mode, both holds: whatever the hands did, with every key
@@ -9783,6 +9872,7 @@ int main(int argc, char **argv)
 	test_grain_stems();
 	test_grain_hold();
 	test_grain_soup();
+	test_grain_chords_inert();
 	test_gloop();
 	test_chord_sustain();
 	test_chord_arp();
@@ -9822,6 +9912,7 @@ int main(int argc, char **argv)
 	test_lane_bind_more();
 	test_snapback();
 	test_jam_replay();
+	test_jam_chord_settings();
 	test_jam_size();
 	test_jam_overflow();
 	test_mrec();

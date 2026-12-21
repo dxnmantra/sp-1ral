@@ -4956,6 +4956,15 @@ static bool gl_ride(struct eng *e, int i)
 	struct eng_slot *s = &e->slot[c & 3];
 	bool there = (c < GL_MAC ? s->vol.tgt : s->mac.tgt) == (float)v / 1023.0f;
 
+	if (c >= GL_MAC && e->cfg.pads == ENG_PAD_GRAIN) { /* the granular mode: the fader's macro, stepped */
+		there = e->gr.v[c & 3] == (uint8_t)(v >> 2);
+		e->gr.v[c & 3] = (uint8_t)(v >> 2);
+		gr_apply(e);
+		s->mwait = true;
+		s->mref = e->fpos[c & 3];
+		return there;
+	}
+
 	for (int j = i + 1; there && j < g->n && GL_T(g->ev[j]) <= t + 2 * GL_THIN; j++) {
 		if (GL_C(g->ev[j]) == c && GL_T(g->ev[j]) > t) {
 			v = GL_V(g->ev[j]);
@@ -6607,34 +6616,122 @@ bool eng_fx_fire(struct eng *e, int act, int n)
 /* ---- the granular mode (engine.h, struct eng gr) ---- */
 
 #define GR_BOTTOM 6 /* the macro's bottom zone, of 255 (2 %) */
-enum { GR_STUTTER, GR_OCTAVE, GR_CRUSH }; /* the actions: Track 1-3 held */
 
 static void gr_reset(struct eng *e)
 {
-	static const uint8_t def[4] = {255, 0, 153, 128};
-	static const uint8_t bk[ENG_BK_N] = {128, 153, 128, 0, 0, 64, 0, 64}; /* off; no shift, level */
+	static const uint8_t def[4] = {255, 0, 128, 0}; /* the newest audio, dry, mid size, no ring */
 
 	memset(&e->gr, 0, sizeof(e->gr));
-	memcpy(e->gr.v, def, sizeof(def)); /* the newest audio, dry, 160 ms grains, no shift */
-	memcpy(e->gr.bk, bk, sizeof(bk));
+	memcpy(e->gr.v, def, sizeof(def));
 	e->gr.bkey = 0xFF;
 	e->gr.mark = -1;
 	fx_bank_init(&e->bank);
 }
 
-/* The fader values and the actions held to the sound. The macro leaving its bottom, or the
+/* The default map (engine.h ENG_GM_*; the studio's GRAIN_MAP_DEF). Faders: the playhead; the
+ * granulate macro (mix and spread); size, with feedback over the upper half; ring (the band
+ * bank: its wet over the lower half, decay, waves over the upper half). Actions: stutter (20 ms
+ * grains, no spread, fed back, all wet), ring swell (the bank all wet at a long decay), crush
+ * (tape color's drive and bit crush).
+ */
+#define GM_NO 0xFF, 0, 0, 0
+static const uint8_t gm_def[ENG_GM_N][ENG_GM_REC] = {
+	{1, ENG_GP_HEAD, 0x00, 0, 255, GM_NO, GM_NO, GM_NO},
+	{1, ENG_GP_MIX, 0x00, 0, 255, ENG_GP_SPREAD, 0x00, 0, 255, GM_NO, GM_NO},
+	{1, ENG_GP_SIZE, 0x00, 0, 255, ENG_GP_FEEDBACK, 0x20, 0, 204, GM_NO, GM_NO},
+	{1, ENG_GP_BANK + ENG_BK_WET, 0x10, 0, 230, ENG_GP_BANK + ENG_BK_DECAY, 0x00, 77, 242,
+	 ENG_GP_BANK + ENG_BK_WAVES, 0x20, 0, 204, GM_NO},
+	{1, ENG_GP_SIZE, 0, 0, 38, ENG_GP_SPREAD, 0, 0, 0, ENG_GP_FEEDBACK, 0, 0, 217, ENG_GP_MIX, 0, 0, 255},
+	{1, ENG_GP_BANK + ENG_BK_WET, 0, 0, 255, ENG_GP_BANK + ENG_BK_DECAY, 0, 0, 250, GM_NO, GM_NO},
+	{1, ENG_GP_COLOR, 0, 0, 204, ENG_GP_COLOR + 2, 0, 0, 153, GM_NO, GM_NO},
+};
+
+static const uint8_t *gm_rec(const struct eng *e, int i)
+{
+	return e->cfg.gmac[i][0] & 1u ? e->cfg.gmac[i] : gm_def[i];
+}
+
+static float mvalue(const struct eng_mt *m, float v);
+
+/* The values now: the defaults, then each fader's macro at its position, then the actions held
+ * (and latched) at their to. A target that is not valid (param, zone, curve) is no target.
+ */
+static void gm_values(struct eng *e)
+{
+	static const uint8_t def[ENG_GP_N] = {255, 0, 128, 128, 0, 0, 128, 128, 153, 128, 0, 0, 64, 0, 64,
+					      0, 0, 0, 255, 0, 170, 149, 128, 160};
+	/* as mac_load's Z8: a zone in 1/8 of the travel */
+	static const uint8_t z8[16][2] = {{0, 8}, {0, 4}, {4, 8}, {0, 2}, {2, 4}, {4, 6}, {6, 8}, {0, 6},
+					  {2, 8}, {2, 6}, {0, 1}, {1, 8}, {4, 7}, {6, 7}, {7, 8}, {3, 8}};
+	uint8_t *p = e->gr.p;
+
+	memcpy(p, def, sizeof(def));
+	for (int i = 0; i < ENG_GM_N; i++) {
+		const uint8_t *r = gm_rec(e, i);
+		bool act = i >= 4, bi = !act && r[0] & 2u;
+		float v = act ? 0.0f : (float)e->gr.v[i] * (1.0f / 255.0f), sg = 1.0f;
+
+		if (act && !((e->gr.act | e->gr.lat) >> (i - 4) & 1u)) {
+			continue;
+		}
+		if (bi) { /* the center is from (a 2 % rest around it), the ends to and its mirror */
+			sg = v < 0.5f ? -1.0f : 1.0f;
+			v = clampf((2.0f * (v < 0.5f ? 0.5f - v : v - 0.5f) - 0.02f) * (1.0f / 0.98f), 0.0f, 1.0f);
+		}
+		for (int k = 0; k < ENG_GM_T; k++) {
+			const uint8_t *b = r + 1 + 4 * k;
+			struct eng_mt m = {.curve = b[1] & 15u, .t0 = (uint8_t)((z8[b[1] >> 4][0] * 255 + 4) / 8),
+					   .t1 = (uint8_t)((z8[b[1] >> 4][1] * 255 + 4) / 8), .from = b[2], .to = b[3]};
+
+			if (b[0] >= ENG_GP_N || m.curve > 5) {
+				continue;
+			}
+			float x = act ? (float)b[3] : (float)b[2] + sg * (255.0f * mvalue(&m, v) - (float)b[2]);
+
+			p[b[0]] = (uint8_t)(clampf(x, 0.0f, 255.0f) + 0.5f);
+		}
+	}
+}
+
+/* One of the master's effects the mode plays (tape color, the echo-verb): latched like any
+ * latch while wanted, refused = the double flash and out until it is no longer wanted; let go
+ * when not. Returns whether it is the mode's now.
+ */
+static bool gm_fx(struct eng *e, int id, bool want, bool *on, bool *ref)
+{
+	struct eng_inst *x = &e->fx[id];
+
+	if (!want) {
+		if (*on && x->tgt == ENG_TGT_MASTER) {
+			x->on = false;
+		}
+		*on = *ref = false;
+	} else if (!*on && !*ref) {
+		*on = (x->tgt < 0 || x->tgt == ENG_TGT_MASTER) && latch(e, id, ENG_TGT_MASTER, -1, -1);
+		*ref = !*on;
+		if (*ref) {
+			nack(e);
+		}
+	}
+	*on = *on && x->tgt == ENG_TGT_MASTER; /* (taken by the CPU guard: gone) */
+	return *on;
+}
+
+/* The fader values and the actions held to the sound. The mix leaving its bottom, or the
  * freeze, begins the interlude: the freeze stops the stems first (their cycles are the grains':
  * update_mutes, the model's CUT), then granular latches on the master like any latch; refused =
- * the double flash, and the macro stays out until it has been back at its bottom. The macro
+ * the double flash, and the mix stays out until it has been back at its bottom. The mix
  * back at its bottom with no freeze: granular lets go (20 ms), the song has played on.
  */
 static void gr_apply(struct eng *e)
 {
 	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
-	const uint8_t *v = e->gr.v;
+	const uint8_t *p = e->gr.p;
 	const uint8_t mb = 1u << ENG_GR_MACRO;
-	bool up = v[ENG_GR_MACRO] >= GR_BOTTOM;
-	float m = (float)v[ENG_GR_MACRO] * (1.0f / 255.0f);
+
+	gm_values(e);
+	bool up = p[ENG_GP_MIX] >= GR_BOTTOM;
+	float m = (float)p[ENG_GP_MIX] * (1.0f / 255.0f);
 
 	if (!up) {
 		e->gr.ref &= (uint8_t)~mb;
@@ -6648,7 +6745,7 @@ static void gr_apply(struct eng *e)
 			update_mutes(e);
 		}
 		if (!latch(e, ENG_FX_GRAIN, ENG_TGT_MASTER, -1, -1)) {
-			e->gr.ref |= v[ENG_GR_MACRO] >= GR_BOTTOM ? mb : 0;
+			e->gr.ref |= p[ENG_GP_MIX] >= GR_BOTTOM ? mb : 0;
 			e->gr.frz = false;
 			e->gr.hold = hold;
 			update_mutes(e);
@@ -6664,59 +6761,74 @@ static void gr_apply(struct eng *e)
 		return;
 	}
 	/* the band bank: on with its wet, while the grains are; admitted on its own */
-	e->gr.bref = e->gr.bref && e->gr.bk[ENG_BK_WET];
-	if (!e->gr.bon && e->gr.bk[ENG_BK_WET] && !e->gr.bref) {
+	e->gr.bref = e->gr.bref && p[ENG_GP_BANK + ENG_BK_WET];
+	if (!e->gr.bon && p[ENG_GP_BANK + ENG_BK_WET] && !e->gr.bref) {
 		e->gr.bon = true;
 		if (!cpu_ok(e)) {
 			e->gr.bon = false;
 			e->gr.bref = true;
 			nack(e);
 		}
-	} else if (e->gr.bon && !e->gr.bk[ENG_BK_WET]) {
+	} else if (e->gr.bon && !p[ENG_GP_BANK + ENG_BK_WET]) {
 		e->gr.bon = false;
+	}
+	/* tape color and the echo-verb on the master, after the grains */
+	const uint8_t *c = p + ENG_GP_COLOR, *w = p + ENG_GP_VERB;
+
+	if (gm_fx(e, ENG_FX_COLOR, c[0] || c[1] || c[2], &e->gr.con, &e->gr.cref)) {
+		struct eng_inst *y = &e->fx[ENG_FX_COLOR];
+
+		for (int i = 0; i < 4; i++) {
+			y->k[i] = y->kt[i] = (float)c[i] * (1.0f / 255.0f);
+		}
+		y->kleft = 0;
+	}
+	if (gm_fx(e, ENG_FX_VERB, w[0], &e->gr.von, &e->gr.vref)) {
+		struct eng_inst *y = &e->fx[ENG_FX_VERB];
+
+		for (int i = 0; i < 4; i++) {
+			y->k[i] = y->kt[i] = (float)w[1 + i] * (1.0f / 255.0f);
+		}
+		y->k[8] = y->kt[8] = (float)w[0] * (1.0f / 255.0f);
+		y->kleft = 0;
 	}
 	e->grain.frozen = e->gr.frz;
 	if (e->gr.frz && !e->gr.hold) {
 		e->gr.hold = true;
 		update_mutes(e);
 	}
-	bool st = e->gr.act >> GR_STUTTER & 1u;
-
-	x->k[0] = (float)v[ENG_GR_HEAD] * (1.0f / 255.0f);
-	x->k[1] = (float)v[ENG_GR_PITCH] * (1.0f / 255.0f) + (e->gr.act >> GR_OCTAVE & 1u ? 0.25f : 0.0f);
-	x->k[2] = st ? 0.15f : (float)v[ENG_GR_SIZE] * (1.0f / 255.0f); /* stutter: 20 ms grains */
-	x->k[3] = st ? 0.0f : m;                                      /* the macro spreads the cloud */
-	x->k[4] = st ? 0.85f : 0.0f;                                  /* ... and feeds them back */
-	x->k[5] = 128.0f / 255.0f;
-	x->k[8] = e->gr.frz || st ? 1.0f : m; /* frozen: the grains are all there is */
-	x->k[1] = x->k[1] > 1.0f ? 1.0f : x->k[1];
+	x->k[0] = (float)p[ENG_GP_HEAD] * (1.0f / 255.0f);
+	x->k[1] = (float)p[ENG_GP_PITCH] * (1.0f / 255.0f);
+	x->k[2] = (float)p[ENG_GP_SIZE] * (1.0f / 255.0f);
+	x->k[3] = (float)p[ENG_GP_SPREAD] * (1.0f / 255.0f);
+	x->k[4] = (float)(p[ENG_GP_FEEDBACK] > 242 ? 242 : p[ENG_GP_FEEDBACK]) * (1.0f / 255.0f); /* (above: its hold) */
+	x->k[5] = (float)p[ENG_GP_TONE] * (1.0f / 255.0f);
+	x->k[8] = e->gr.frz ? 1.0f : m; /* frozen: the grains are all there is */
 	memcpy(x->kt, x->k, sizeof(x->kt));
 	x->kleft = 0;
 }
 
 /* An action on the interlude (from punch(): the press and the release on the snap grid, a
- * gesture loop's too). Stutter: 20 ms grains, all wet, fed back; octave: the grains 12 semitones
- * up; crush: tape color on the master after the grains (drive and bit crush), admitted like a
- * latch. Outside an interlude, or refused: the double flash.
+ * gesture loop's too): its targets jump to their to while it is held; a latched one (its
+ * record's flags bit 1) is toggled by the press. Outside an interlude: the double flash. What
+ * it turns on (the bank, tape color, the echo-verb) is admitted in gr_apply.
  */
 static void gr_act(struct eng *e, int n, bool on)
 {
-	struct eng_inst *c = &e->fx[ENG_FX_COLOR];
 	uint8_t bit = (uint8_t)(1u << n);
+	bool lat = n < ENG_GM_N - 4 && gm_rec(e, 4 + n)[0] & 2u;
 
-	if (n > GR_CRUSH || (!on && !(e->gr.act & bit))) {
+	if (n >= ENG_GM_N - 4 || (!on && (lat || !(e->gr.act & bit)))) {
 		return;
 	}
-	if (on && (!e->gr.in || (n == GR_CRUSH && !latch(e, ENG_FX_COLOR, ENG_TGT_MASTER, -1, -1)))) {
+	if (on && !e->gr.in) {
 		nack(e);
 		return;
 	}
-	e->gr.act = (uint8_t)(on ? e->gr.act | bit : e->gr.act & ~bit);
-	if (n == GR_CRUSH && on) {
-		c->k[0] = c->kt[0] = 0.8f;
-		c->k[2] = c->kt[2] = 0.6f;
-	} else if (n == GR_CRUSH && c->tgt == ENG_TGT_MASTER) {
-		c->on = false;
+	if (lat) {
+		e->gr.lat ^= bit;
+	} else {
+		e->gr.act = (uint8_t)(on ? e->gr.act | bit : e->gr.act & ~bit);
 	}
 	e->flash_fire = e->blk + ENG_MS(40);
 	gr_apply(e);
@@ -6743,14 +6855,13 @@ static void gr_out(struct eng *e, bool back)
 		e->flash_fire = e->blk + ENG_MS(40);
 	}
 	unqueue(e, A_GBACK, -1);
-	if (e->gr.act >> GR_CRUSH & 1u && e->fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER) {
-		e->fx[ENG_FX_COLOR].on = false;
-	}
+	(void)gm_fx(e, ENG_FX_COLOR, false, &e->gr.con, &e->gr.cref);
+	(void)gm_fx(e, ENG_FX_VERB, false, &e->gr.von, &e->gr.vref);
 	x->on = e->gr.in && x->tgt == ENG_TGT_MASTER ? false : x->on;
-	e->gr.ref |= e->gr.v[ENG_GR_MACRO] >= GR_BOTTOM ? 1u << ENG_GR_MACRO : 0;
+	e->gr.ref |= e->gr.p[ENG_GP_MIX] >= GR_BOTTOM ? 1u << ENG_GR_MACRO : 0;
 	e->gr.in = e->gr.frz = e->grain.frozen = false;
 	e->gr.bon = false;
-	e->gr.act = 0;
+	e->gr.act = e->gr.lat = 0;
 	e->gr.mark = -1;
 }
 
@@ -6809,14 +6920,6 @@ static void gr_key(struct eng *e)
 /* Fader n under Function in the mode: its control, once it has moved the pickup from where
  * the layer found it.
  */
-void eng_gr_bank(struct eng *e, int p, uint8_t v)
-{
-	if (p >= 0 && p < ENG_BK_N) {
-		e->gr.bk[p] = v;
-		gr_apply(e);
-	}
-}
-
 static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 {
 	struct eng_slot *s = &e->slot[n];
@@ -6832,6 +6935,7 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 	}
 	s->mwait = false;
 	e->gr.v[n] = (uint8_t)(val >> 2);
+	gl_put(e, GL_MAC + n, val); /* a gesture loop takes the ride as it takes a flavor macro's */
 	gr_apply(e);
 }
 
@@ -7601,7 +7705,7 @@ static void gr_bank(struct eng *e, float *l, float *r, int nb)
 {
 	struct fx_bank *b = &e->bank;
 	const struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
-	const uint8_t *v = e->gr.bk;
+	const uint8_t *v = e->gr.p + ENG_GP_BANK;
 	uint8_t key = t && t->used ? (uint8_t)(t->song.key | (t->song.nokey ? 0x40u : 0u)) : 0x40u;
 
 	if (key != e->gr.bkey) {
@@ -7901,6 +8005,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 				  set[164] - 1 != ENG_PAD_PITCH ? (uint8_t)(set[164] - 1) : ENG_PAD_CHORDS;
 		c->ghold = set[176] == 2;
 		c->gbars = set[177] >= 2 && set[177] <= 3 ? (uint8_t)(set[177] - 1) : 0;
+		memcpy(c->gmac, set + 192, sizeof(c->gmac));
 		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_NUDGE;
 		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
 		c->rocker_hold = set[167] == 2 ? ENG_HOLD_RATCHET : c->rocker_hold;

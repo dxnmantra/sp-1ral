@@ -126,8 +126,8 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
 | rwd held, then function | | the gesture loop goes, on the snap grid (a take: at once) |
 | function + track n | strike a chord of the song's key: Tracks 1-4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting `chord layout` steps, and a set from before it: chord n, pairs 5 / 6 / 7) | same, snapped to 1/16 |
-| granular set: function + fader 1 / 2 / 3 / 4 | | the playhead / the macro (dry .. grains) / grain size / pitch |
-| granular set: function + track 1 / 2 / 3 held | | actions on the grains: stutter / an octave up / crush (snapped) |
+| granular set: function + fader 1 / 2 / 3 / 4 | | the set's macros; default: the playhead / granulate (dry .. grains) / size + feedback / ring (the band bank) |
+| granular set: function + track 1 / 2 / 3 held | | the set's actions on the grains; default: stutter / ring swell / crush (snapped) |
 | granular set: function + track 4 | | the hold: the songs loop from the next bar line, again lets the loop go at its end (or, by the set: the freeze) |
 | function held, after a strike: rocker | tap: strum the phrase's next chord (fwd up, rwd down; one strike: that chord); hold: sustain, arpeggiate or ratchet it | same |
 | function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
@@ -474,20 +474,42 @@ before the rest of the master chain: cut a stem and it stays out of the grains. 
 plays, the 1.02 s window (the one echo out's line uses) keeps rolling as a history of the mix,
 written the way granular writes it, at the history's cost (`ENG_HIST_CY`, 14). Under Function
 the faders are the mode's, each waiting for a move like a macro (the flavor macros and chords
-are not played in this mode):
+are not played in this mode). Each fader is a macro and Track 1 / 2 / 3 held are actions, both
+defined by the set (the studio's set settings, `granular fader n` / `granular track n`); a set
+that defines none plays these:
 
-| fader | |
+| fader | default macro |
 |---|---|
-| 1 | the playhead: where in the window the grains read. Top: at the write head (now); bottom: a window back |
-| 2 | the macro: the bottom 2 % is dry and nothing runs; above it granular latches on the master (20 ms in) over the window as it is, and the travel is the mix (dry .. grains, equal power) and the spread (spray, pan, shimmer at the top) |
-| 3 | grain size, 10 ms .. 1 s |
-| 4 | pitch, +-24 semitones (the middle: none) |
+| 1 | **playhead**: where in the window the grains read. Top: at the write head (now); bottom: a window back |
+| 2 | **granulate**: the bottom 2 % is dry and nothing runs; above it granular latches on the master (20 ms in) over the window as it is, and the travel is the mix (dry .. grains, equal power) and the spread (spray, pan, shimmer at the top) |
+| 3 | **size + feedback**: grain size, 10 ms .. 1 s; over the upper half the grains feed back into the window (0 .. 0.8) |
+| 4 | **ring**: the band bank. Its wet over the lower half (0 .. 0.9), its decay over the whole travel (0.3 .. 0.95), its waves over the upper half |
 
-Function + Track 1 / 2 / 3 held are actions on running grains, pressed and let go on the snap
-grid like punch pads (a gesture loop keeps them as it keeps punches): **stutter** (20 ms
-grains, all wet, fed back at 0.85), **octave** (the grains 12 semitones up), **crush** (tape
-color on the master after the grains: drive 0.8, crush 0.6; admitted like a latch). With no
-grains running an action is the double flash. The fader rides are not kept by a gesture loop.
+| Track held | default action |
+|---|---|
+| 1 | **stutter**: 20 ms grains, no spread, all wet, fed back at 0.85 |
+| 2 | **ring swell**: the band bank all wet at a long decay |
+| 3 | **crush**: tape color on the master after the grains, drive 0.8, crush 0.6 |
+
+**The map** (set bytes 192-310, 119 B a set): 7 records of 17 B, faders 1-4 then Track 1-3. A
+record is a flags byte (bit 0: this record is set, else the default above; bit 1: a fader is
+bipolar, an action is latched) and up to 4 targets of 4 B in the flavor macros' layout: the
+param, the zone of the fader's travel and the curve, from, to. A fader's target runs from ..
+to over its zone; a bipolar fader rests at from in its center, reaches to at the top and the
+mirror of it at the bottom (pitch from 128 to 192: an octave either way). An action's targets
+jump to their to while the Track is held and return at the release, both on the snap grid like
+punch pads (a gesture loop keeps them as it keeps punches); a latched action is toggled by the
+press. With no grains running an action is the double flash. The params, each 0-255: playhead,
+mix, size, pitch, spread, feedback, tone (the grains); bank pitch, bank decay, bank tone, bank
+wet, bank waves, bank wave rate, bank noise, bank noise rate (the band bank, below); color
+drive, color wow, color crush, color tone (tape color on the master after the grains: on while
+drive, wow or crush is above 0); echo-verb mix, decay, tone, smear, time (the echo-verb on the
+master: on while its mix is above 0; refused while stems send to it). What a target turns on
+is admitted like any latch; refused, the double flash, and it stays out until its values are
+back at 0. Values come in this order: the defaults (bank, color and echo-verb off), the four
+faders' macros, the actions held; a later one wins a param both move. A gesture loop keeps a
+fader's ride as it keeps a flavor macro's. A jam does not store the map: it replays with the
+map of the set that is loaded.
 
 Function + Track 4 is the hold, by the set's `granular hold` (byte 176):
 

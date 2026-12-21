@@ -6813,13 +6813,14 @@ static void test_grain_mode(void)
 
 	back += back < 0.0f ? (float)FX_GRAIN_LEN : 0.0f;
 	CHECK(E.gr.v[ENG_GR_HEAD] == 0 && back > FX_GRAIN_LEN - 300.0f && back < (float)FX_GRAIN_LEN);
-	/* faders 3, 4: size (10 ms at the bottom) and pitch (+24 semitones at the top) */
+	/* fader 3: size (10 ms at the bottom); fader 4 by a set's map: pitch (+24 semitones at the top) */
+	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){1, ENG_GP_PITCH, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
 	fader(2, 0);
 	fader(3, 900);
 	fader(3, 1023);
 	run(2);
 	CHECK(E.grain.len >= 478 && E.grain.len <= 481 && E.grain.inc > 131000 && E.grain.inc < 131144);
-	fader(2, 600);
+	fader(2, 500); /* (the lower half: size alone; the upper half adds feedback) */
 	fader(3, 512);
 	run(2);
 	uint32_t len = E.grain.len, inc = E.grain.inc;
@@ -6838,18 +6839,53 @@ static void test_grain_mode(void)
 	key(ENG_T1, false);
 	run_to(pt + 6000 + 2 * ENG_BLOCK);
 	CHECK(!E.gr.act && E.grain.len == len && E.grain.fbg == 0.0f && E.grain.wet < 0.99f);
-	/* Track 2 = the grains an octave up; Track 3 = crush: tape color on the master, admitted */
+	/* fader 3's upper half feeds the grains back */
+	fader(2, 1023);
+	run(2);
+	CHECK(E.grain.fbg > 0.7f);
+	fader(2, 500);
+	run(2);
+	CHECK(E.grain.fbg == 0.0f);
+	/* Track 2 = ring swell: the band bank all wet, a long decay; Track 3 = crush: tape color on
+	 * the master, admitted; both gone at the release
+	 */
 	E.cfg.snap_on = ENG_SNAP_OFF;
 	key(ENG_T2, true);
 	run(2);
-	CHECK(E.gr.act == 2 && E.grain.inc == 2 * inc);
+	CHECK(E.gr.act == 2 && E.gr.bon && E.gr.p[ENG_GP_BANK + ENG_BK_WET] == 255 && E.bank.decay > 0.97f);
 	key(ENG_T2, false);
+	run(2);
+	CHECK(!E.gr.act && !E.gr.bon);
 	key(ENG_T3, true);
 	run(2);
-	CHECK(E.gr.act == 4 && E.grain.inc == inc && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER && E.color[0].crush > 0.5f);
+	CHECK(E.gr.act == 4 && E.gr.con && E.grain.inc == inc && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER && E.color[0].crush > 0.5f);
 	key(ENG_T3, false);
 	run(14);
-	CHECK(!E.gr.act && E.fx[ENG_FX_COLOR].tgt < 0 && E.nacks == n0 + 1);
+	CHECK(!E.gr.act && !E.gr.con && E.fx[ENG_FX_COLOR].tgt < 0 && E.nacks == n0 + 1);
+	/* a set's action, latched: Track 1 toggles the echo-verb on the master; a bipolar fader 4:
+	 * pitch level at its center, an octave down at the bottom
+	 */
+	memcpy(E.cfg.gmac[4], (uint8_t[ENG_GM_REC]){3, ENG_GP_VERB, 0, 0, 200, ENG_GP_VERB + 1, 0, 0, 230, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){3, ENG_GP_PITCH, 0, 128, 192, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	gr_tap(ENG_T1);
+	run(2);
+	CHECK(E.gr.lat == 1 && !E.gr.act && E.gr.von && E.fx[ENG_FX_VERB].tgt == ENG_TGT_MASTER && E.verb.decay > 0.89f);
+	fader(3, 600);
+	fader(3, 512);
+	run(2);
+	CHECK(E.grain.inc == inc);
+	fader(3, 0);
+	run(2);
+	CHECK(E.gr.p[ENG_GP_PITCH] == 64 && E.grain.inc == inc / 2);
+	fader(3, 1023);
+	run(2);
+	CHECK(E.gr.p[ENG_GP_PITCH] == 192 && E.grain.inc == 2 * inc);
+	fader(3, 512);
+	gr_tap(ENG_T1);
+	run(14);
+	CHECK(!E.gr.lat && !E.gr.von && E.fx[ENG_FX_VERB].tgt < 0 && E.nacks == n0 + 1);
+	memset(E.cfg.gmac, 0, sizeof(E.cfg.gmac));
+	no_thaw();
 	no_thaw();
 	/* the macro back at its bottom: 20 ms out, bypassed, the window rolls on; the song never moved */
 	fader(1, 0);
@@ -6907,23 +6943,27 @@ static void test_grain_bank(void)
 	int c0;
 
 	gr_setup();
-	eng_gr_bank(&E, ENG_BK_WET, 200); /* no grains yet: nothing runs, nothing is charged */
-	CHECK(!E.gr.bon && E.gr.bk[ENG_BK_WET] == 200);
-	eng_gr_bank(&E, ENG_BK_WET, 0);
+	/* a set's map: fader 3 the waves' rate, fader 4 the bank's wet */
+	memcpy(E.cfg.gmac[2], (uint8_t[ENG_GM_REC]){1, ENG_GP_BANK + ENG_BK_WRATE, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){1, ENG_GP_BANK + ENG_BK_WET, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	fader(3, 800); /* no grains yet: nothing runs, nothing is charged */
+	run(1);
+	CHECK(!E.gr.bon && E.gr.v[3] == 200);
+	fader(3, 0);
 	fader(1, 600);
 	run(30);
 	c0 = eng_fx_cycles(&E);
 	n0 = E.nacks;
 	CHECK(E.gr.in && !E.gr.bon && E.bank.w1 == 0.0f && E.grain.tap == NULL);
-	eng_gr_bank(&E, ENG_BK_WET, 200);
-	eng_gr_bank(&E, ENG_BK_DECAY, 230);
-	CHECK(E.gr.bon && eng_fx_cycles(&E) == c0 + ENG_BANK_CY && E.nacks == n0);
+	fader(3, 800);
+	run(1);
+	CHECK(E.gr.p[ENG_GP_BANK + ENG_BK_WET] == 200 && E.gr.bon && eng_fx_cycles(&E) == c0 + ENG_BANK_CY && E.nacks == n0);
 	run(100);
 	CHECK(E.bank.w1 > 0.78f && E.bank.peak > 0.0f && E.bank.peak == E.bank.peak && E.grain.tap == E.bank.in);
-	CHECK(E.gr.bkey == (uint8_t)(E.tl[0].song.key | (E.tl[0].song.nokey ? 0x40 : 0)) && E.bank.decay > 0.9f);
+	CHECK(E.gr.bkey == (uint8_t)(E.tl[0].song.key | (E.tl[0].song.nokey ? 0x40 : 0)) && E.bank.decay > 0.55f);
 	/* the waves: free below 128, locked to the bar from it (a turn a beat at 192) */
-	eng_gr_bank(&E, ENG_BK_WRATE, 192);
-	run(1);
+	fader(2, 770);
+	run(2);
 	float p0 = E.bank.ph;
 
 	run(6000 / ENG_BLOCK); /* a quarter of the song's beat (24000 frames) */
@@ -6932,7 +6972,8 @@ static void test_grain_bank(void)
 	d += d < 0.0f ? 1.0f : 0.0f;
 	CHECK(d > 0.2f && d < 0.3f);
 	/* the wet back at 0: off, its cycles back; one block on its wet is gone */
-	eng_gr_bank(&E, ENG_BK_WET, 0);
+	fader(3, 0);
+	run(1);
 	CHECK(!E.gr.bon && eng_fx_cycles(&E) == c0);
 	run(2);
 	CHECK(E.bank.w1 == 0.0f && E.grain.tap == NULL);
@@ -6940,13 +6981,17 @@ static void test_grain_bank(void)
 	uint16_t lim = E.cfg.cost[ENG_CY_LIMIT];
 
 	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(lim + eng_fx_budget(&E) - c0 - ENG_BANK_CY + 1);
-	eng_gr_bank(&E, ENG_BK_WET, 200);
+	fader(3, 800);
+	run(1);
 	CHECK(!E.gr.bon && E.gr.bref && E.nacks == n0 + 1 && E.gr.in);
 	E.cfg.cost[ENG_CY_LIMIT] = lim;
-	eng_gr_bank(&E, ENG_BK_WET, 210);
+	fader(3, 840);
+	run(1);
 	CHECK(!E.gr.bon && E.nacks == n0 + 1);
-	eng_gr_bank(&E, ENG_BK_WET, 0);
-	eng_gr_bank(&E, ENG_BK_WET, 210);
+	fader(3, 0);
+	run(1);
+	fader(3, 840);
+	run(1);
 	CHECK(E.gr.bon && !E.gr.bref && E.nacks == n0 + 1);
 	/* the grains go (the macro at its bottom): the bank with them */
 	run(5);
@@ -7309,6 +7354,28 @@ static void test_pads(void)
 		CHECK(E.cfg.pads == want[v] && E.cfg.rk_tap == (v == 2 ? ENG_RT_CUE : ENG_RT_NUDGE));
 		CHECK(E.cfg.rk_atap == (v >= 1 && v <= 3 ? v - 1 : ENG_RA_STRUM));
 	}
+	/* the granular map, bytes 192-310: a set record (fader 4 = pitch) is the set's, the rest the
+	 * defaults; a target that is not valid (param 24 and up, curve 6) is no target
+	 */
+	setup(0, 65536);
+	setrec[164] = 7;
+	memcpy(setrec + 192 + 3 * ENG_GM_REC, (uint8_t[]){1, ENG_GP_PITCH, 0, 0, 255, ENG_GP_N, 0, 0, 255, ENG_GP_SIZE, 6, 0, 7}, 13);
+	eng_lanes_set(&E, set_seal());
+	CHECK(E.cfg.pads == ENG_PAD_GRAIN && E.cfg.gmac[3][0] == 1 && E.cfg.gmac[3][1] == ENG_GP_PITCH && !E.cfg.gmac[2][0]);
+	play_from_start();
+	run(20);
+	key(ENG_FN, true);
+	run(5);
+	no_thaw();
+	fader(3, 900);
+	run(2);
+	fader(3, 1023);
+	fader(2, 400);
+	run(2);
+	CHECK(E.gr.p[ENG_GP_PITCH] == 255 && E.gr.p[ENG_GP_SIZE] == 100 && E.gr.p[ENG_GP_BANK + ENG_BK_WET] == 0);
+	key(ENG_FN, false);
+	run(2);
+	memset(setrec, 0, sizeof(setrec));
 	memset(setrec, 0, sizeof(setrec));
 
 	/* hot cues: cue 1 at beat 20, cue 5 (Track 1 + 2) at beat 40; cue 3 empty */
@@ -7614,6 +7681,37 @@ static void gl_take_end(void)
 	run_to(3 * BAR + 480);
 	gl_tap(ENG_FWD);
 	CHECK(E.gl.st == ENG_GL_PLAY && E.gl.bars == 1 && E.gl.bar == 0);
+}
+
+/* A gesture loop in the granular mode takes a fader's ride as it takes a flavor macro's: the
+ * granulate macro raised over beat 2 comes back every bar, the grains with it.
+ */
+static void test_gl_grain(void)
+{
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_GRAIN;
+	gl_take_begin();
+	run_to(2 * BAR + 20000);
+	key(ENG_FN, true);
+	run_to(2 * BAR + 24000);
+	fader(1, 700);
+	run_to(2 * BAR + 36000);
+	CHECK(E.gr.in && E.gl.n >= 1);
+	run_to(2 * BAR + 48000);
+	fader(1, 0);
+	run_to(2 * BAR + 60000);
+	CHECK(!E.gr.in && E.gl.n >= 2);
+	key(ENG_FN, false);
+	run_to(2 * BAR + 70000);
+	gl_take_end();
+	for (int bar = 3; bar < 5; bar++) {
+		run_to(bar * (int64_t)BAR + 12000);
+		CHECK(!E.gr.in);
+		run_to(bar * (int64_t)BAR + 36000);
+		CHECK(E.gr.in && E.gr.v[1] == 175 && E.fx[ENG_FX_GRAIN].tgt == ENG_TGT_MASTER);
+		run_to(bar * (int64_t)BAR + 60000);
+		CHECK(!E.gr.in && E.gr.v[1] == 0);
+	}
 }
 
 static void test_gloop(void)
@@ -9698,6 +9796,7 @@ int main(int argc, char **argv)
 	test_grain_soup();
 	test_grain_chords_inert();
 	test_gloop();
+	test_gl_grain();
 	test_chord_sustain();
 	test_chord_arp();
 	test_chord_rate();

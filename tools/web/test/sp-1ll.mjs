@@ -127,6 +127,28 @@ test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker s
   assert.deepEqual([...SETM.setRecord({ settings: { pads: "granular" } }).subarray(176, 178)], [0, 0]);
   eqBytes(gr, pySet({ settings: gs }), "granular set");
   assert.throws(() => SETM.setRecord({ settings: { grain_bars: "8 bars" } }), /grain_bars/);
+  // the granular mode's map, bytes 192-310: none = all zero (the device's defaults); the studio's copy of those
+  // defaults packs to the engine's table (engine.c gm_def); a set's own entry, == sprl_song
+  assert.ok(gr.subarray(192, 311).every((x) => x === 0));
+  const N = [255, 0, 0, 0];
+  eqBytes(SETM.grainMapBytes(SETM.GRAIN_MAP_DEF), Uint8Array.from([
+    1, 0, 0x00, 0, 255, ...N, ...N, ...N,
+    1, 1, 0x00, 0, 255, 4, 0x00, 0, 255, ...N, ...N,
+    1, 2, 0x00, 0, 255, 5, 0x20, 0, 204, ...N, ...N,
+    1, 10, 0x10, 0, 230, 8, 0x00, 77, 242, 11, 0x20, 0, 204, ...N,
+    1, 2, 0, 0, 38, 4, 0, 0, 0, 5, 0, 0, 217, 1, 0, 0, 255,
+    1, 10, 0, 0, 255, 8, 0, 0, 250, ...N, ...N,
+    1, 15, 0, 0, 204, 17, 0, 0, 153, ...N, ...N]), "the default map");
+  assert.equal(SETM.GRAIN_PARAMS.length, 24);
+  const gm = [null, null, null, { flag: true, targets: [{ param: "pitch", curve: "sq", zone: 2, from: 128, to: 192 }] },
+    { flag: true, targets: [{ param: "echo-verb mix", from: 0, to: 200 }, { param: "echo-verb decay", from: 0, to: 230 }] }];
+  const gmr = SETM.setRecord({ settings: { pads: "granular", grain_map: gm } });
+  assert.deepEqual([...gmr.subarray(192 + 51, 192 + 60)], [3, 3, 0x22, 128, 192, 255, 0, 0, 0]);
+  assert.deepEqual([...gmr.subarray(192 + 68, 192 + 77)], [3, 19, 0, 0, 200, 20, 0, 0, 230]);
+  assert.ok(gmr.subarray(192, 192 + 51).every((x) => x === 0) && gmr.subarray(192 + 85, 311).every((x) => x === 0));
+  eqBytes(gmr, pySet({ settings: { pads: "granular", grain_map: gm } }), "a set's granular map");
+  assert.throws(() => SETM.setRecord({ settings: { grain_map: [{ targets: [{ param: "reverb", from: 0, to: 1 }] }] } }), /grain_map fader 1/);
+  assert.throws(() => SETM.setRecord({ settings: { grain_map: [{ targets: Array(5).fill({ param: "mix", from: 0, to: 1 }) }] } }), /at most 4/);
 });
 
 test("n: pan per stem (bytes 505-507), == sprl_song.pack; macro target and lane bind; its cost", () => {

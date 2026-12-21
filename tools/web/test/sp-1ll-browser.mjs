@@ -432,6 +432,29 @@ try {
     }
   });
 
+  await check("the granular map: a control set here shows its default targets to edit, and packs into set bytes 192-310", async () => {
+    const lab = (t) => `[...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === ${JSON.stringify(t)})`;
+    const put = (t, v) => js(`(() => { const s = document.getElementById(${lab(t)}.htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change")); })()`);
+    const packed = `(async () => { const d = await new Promise((res, rej) => { const r = indexedDB.open("sp-1ll"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const set = await new Promise((res, rej) => { const r = d.transaction("settings").objectStore("settings").get("set"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      d.close();
+      const rec = (await import(new URL("set.mjs", location.href).href)).setRecord({ settings: set.settings });
+      return [...rec.subarray(192 + 51, 192 + 60)].join(","); })()`;
+    assert.equal(await js(`document.getElementById(${lab("granular fader 4")}.htmlFor).selectedOptions[0].textContent`), "default: ring");
+    assert.equal(await js(`${lab("fader 4 target 1")} === undefined`), true);
+    await put("granular fader 4", "own");
+    assert.equal(await js(`document.getElementById(${lab("fader 4 target 1")}.htmlFor).value`), "bank wet");
+    await until(`${packed}.then((x) => x === "1,10,16,0,230,8,0,77,242")`, "the default targets, now the set's", 5000);
+    await put("fader 4 target 1", "pitch");
+    await put("fader 4 target 1 to", "200");
+    await js(`document.getElementById(${lab("fader 4 bipolar")}.htmlFor).click()`);
+    await until(`${packed}.then((x) => x === "3,3,16,0,200,8,0,77,242")`, "pitch, bipolar, to 200", 5000);
+    assert.equal(await js(`${lab("track 1 target 1")} === undefined`), true);
+    await put("granular fader 4", "");
+    await until(`${packed}.then((x) => x === "0,0,0,0,0,0,0,0,0")`, "back to the default", 5000);
+    assert.equal(await js(`${lab("fader 4 target 1")} === undefined`), true);
+  });
+
   await check("jams: the panel; making the pool and adding a jam need a link and a pool", async () => {
     assert.equal(await js(`document.getElementById("pool-create").disabled`), true);
     assert.equal(await js(`document.getElementById("jam-add").disabled`), true);
@@ -728,5 +751,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`note: ${e.message}`); }
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (18 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (19 checks)");
 process.exit(fail ? 1 : 0);

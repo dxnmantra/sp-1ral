@@ -416,6 +416,47 @@ PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "ke
 # set bytes 176, 177: the granular mode's Track 4 and its held loop (README "granular mode")
 GRAIN_HOLDS = ("hold the song", "leave the song")
 GRAIN_BARS = ("4 bars", "2 bars", "1 bar")
+# set bytes 192-310: the granular mode's map, 7 records of 17 B (faders 1-4, Track 1-3): flags
+# (bit 0 set, bit 1 a fader: bipolar / an action: latched), then 4 targets of 4 B: param
+# (255 none), zone << 4 | curve, from, to (README "granular mode")
+GRAIN_PARAMS = ("playhead", "mix", "size", "pitch", "spread", "feedback", "tone",
+                "bank pitch", "bank decay", "bank tone", "bank wet", "bank waves",
+                "bank wave rate", "bank noise", "bank noise rate",
+                "color drive", "color wow", "color crush", "color tone",
+                "echo-verb mix", "echo-verb decay", "echo-verb tone", "echo-verb smear",
+                "echo-verb time")
+GRAIN_CURVES = ("lin", "exp", "sq", "sqrt", "step4", "step8")
+
+
+def grain_map_bytes(gmap=None) -> bytes:
+    """settings["grain_map"]: up to 7 entries, None = the device's default for that control,
+    else {"flag": bool, "targets": [{"param", "curve", "zone", "from", "to"}]} (4 at most)."""
+    out = bytearray(7 * 17)
+    gmap = gmap or []
+    if len(gmap) > 7:
+        raise SongError("grain_map: up to 7 entries (fader 1-4, track 1-3)")
+    for i, m in enumerate(gmap):
+        if not m:
+            continue
+        ts = m.get("targets") or []
+        if len(ts) > 4:
+            raise SongError("grain_map: at most 4 targets a control")
+        out[17 * i] = 1 | (2 if m.get("flag") else 0)
+        for k in range(4):
+            o = 17 * i + 1 + 4 * k
+            if k >= len(ts):
+                out[o] = 255
+                continue
+            t = ts[k]
+            zone, curve = t.get("zone") or 0, t.get("curve") or "lin"
+            if (t.get("param") not in GRAIN_PARAMS or curve not in GRAIN_CURVES
+                    or not 0 <= zone < 16
+                    or not all(isinstance(t.get(x), int) and 0 <= t[x] <= 255 for x in ("from", "to"))):
+                raise SongError(f"grain_map entry {i + 1}: target {k + 1} "
+                                "(param, curve, zone 0-15, from / to 0-255)")
+            out[o:o + 4] = bytes([GRAIN_PARAMS.index(t["param"]),
+                                  zone << 4 | GRAIN_CURVES.index(curve), t["from"], t["to"]])
+    return bytes(out)
 ROCKER_TAPS = ("nudge", "cue")
 ROCKER_ARMED_TAPS = ("strum", "voicing walk", "octave", "bass walk")
 ROCKER_ARMED_HOLDS = ("sustain", "ratchet")
@@ -466,6 +507,7 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
     b[169] = _opt_new(CHORD_LAYOUTS, st.get("chord_layout"), "chord_layout")
     b[170] = _opt_new(CHORD_REPLACES, st.get("chord_replaces"), "chord_replaces")
     b[171] = _opt_new(CHORD_FADERS, st.get("chord_fader3"), "chord_fader3")
+    b[192:311] = grain_map_bytes(st.get("grain_map"))
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))

@@ -12,6 +12,7 @@ import * as X from "./jamedit.mjs";
 import * as SP from "./split.mjs";
 import * as B from "./batch.mjs";
 import * as RK from "./rack.mjs";
+import * as ME from "./macedit.mjs";
 import * as PV from "./preview.mjs";
 import { hardware } from "./panel.mjs";
 
@@ -597,6 +598,35 @@ function itemRow(it, i) {
   return li;
 }
 
+/** The granular mode's map (set.mjs GRAIN_MAP_DEF): a row a control, the device's default or the set's own
+ *  targets (the flavor macro editor's: param, from, to, curve, zone). */
+function grainMapFields(s) {
+  const map = s.settings.grain_map || [], out = [];
+  const put = () => { s.settings.grain_map = map.some(Boolean) ? Array.from({ length: 7 }, (_, i) => map[i] || null) : undefined; saveSet(); };
+  SET.GRAIN_CONTROLS.forEach((name, i) => {
+    const m = map[i], def = SET.GRAIN_MAP_DEF[i], act = i >= 4;
+    out.push(field(`granular ${name}`, sel([["", `default: ${def.name}`], ["own", "set here"]], m ? "own" : "",
+      (v) => { map[i] = v ? { flag: false, targets: def.targets.map((t) => ({ ...t })) } : null; put(); showSet(); }),
+      i === 0 ? "granular mode, under function: what each fader moves and what track 1-3 do while held. a target runs from .. to over its part of the fader; a track's target jumps to its to" : ""));
+    if (!m) return;
+    out.push(field(`${name} ${act ? "latched" : "bipolar"}`, Object.assign(document.createElement("input"), { type: "checkbox", checked: !!m.flag,
+      onchange: (e) => { m.flag = e.target.checked; put(); } }), act ? "a press turns it on, the next one off" : "from at the center, to at the top, mirrored below"));
+    for (let k = 0; k < SET.GRAIN_TARGETS && k <= m.targets.length; k++) {
+      const t = m.targets[k], tag = `${name} target ${k + 1}`;
+      out.push(field(tag, sel([["", "none"], ...SET.GRAIN_PARAMS.map((p) => [p, p])], t?.param || "", (v) => {
+        if (v) m.targets[k] = { curve: "lin", zone: 0, from: 0, to: 255, ...t, param: v }; else m.targets.splice(k, 1);
+        put(); showSet();
+      })));
+      if (!t) continue;
+      if (!act) out.push(field(`${tag} from`, num(t.from, 255, (v) => { t.from = v; put(); })));
+      out.push(field(`${tag} to`, num(t.to, 255, (v) => { t.to = v; put(); })));
+      if (!act) out.push(field(`${tag} curve`, sel(SET.GRAIN_CURVES.map((c) => [c, c]), t.curve || "lin", (v) => { t.curve = v; put(); })),
+        field(`${tag} part`, sel(C.ZONES.map((_, z) => [z, ME.zoneLabel(z)]), t.zone || 0, (v) => { t.zone = +v; put(); })));
+    }
+  });
+  return out;
+}
+
 function showSet() {
   const s = st.set, box = $("set-settings");
   box.replaceChildren(
@@ -632,6 +662,7 @@ function showSet() {
     field("granular loop", sel([["", "device default"], ...SET.GRAIN_BARS.map((t) => [t, t])], s.settings.grain_bars || "",
       (v) => { s.settings.grain_bars = v || undefined; saveSet(); }),
       "the held loop's length: 4 bars (default), 2 or 1"),
+    ...grainMapFields(s),
     field("rocker tap", sel([["", "device default"], ["nudge", "phase nudge"], ["cue", "cue next / previous"]], s.settings.rocker_tap || "",
       (v) => { s.settings.rocker_tap = v || undefined; saveSet(); })),
     field("rocker after a chord", sel([["", "device default"], ...["strum", "voicing walk", "octave"].map((t) => [t, t])], s.settings.rocker_armed_tap || "",

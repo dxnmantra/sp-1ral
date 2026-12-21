@@ -15,6 +15,46 @@ export const KEY_ROUTINGS = ["stock", "vol+ out", "vol- out"]; // a broken vol k
 export const PAD_MODES = ["chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "key pads", "granular"];
 // bytes 176, 177: the granular mode's track 4 and its held loop
 export const GRAIN_HOLDS = ["hold the song", "leave the song"];
+// bytes 192-310: the granular mode's map (engine.h ENG_GM_*): 7 records of 17 B, faders 1-4 then track 1-3.
+// A record: flags (bit 0 set, bit 1 a fader: bipolar / an action: latched), then 4 targets of 4 B as a flavor
+// macro's v2 targets: param (GRAIN_PARAMS; 255 none), zone << 4 | curve, from, to.
+export const GRAIN_PARAMS = ["playhead", "mix", "size", "pitch", "spread", "feedback", "tone",
+  "bank pitch", "bank decay", "bank tone", "bank wet", "bank waves", "bank wave rate", "bank noise", "bank noise rate",
+  "color drive", "color wow", "color crush", "color tone",
+  "echo-verb mix", "echo-verb decay", "echo-verb tone", "echo-verb smear", "echo-verb time"];
+export const GRAIN_CONTROLS = ["fader 1", "fader 2", "fader 3", "fader 4", "track 1", "track 2", "track 3"];
+export const GRAIN_CURVES = ["lin", "exp", "sq", "sqrt", "step4", "step8"]; // chains.mjs CURVES
+export const GRAIN_TARGETS = 4;
+const gt = (param, from, to, zone = 0) => ({ param, curve: "lin", zone, from, to });
+/** The device's default map (engine.c gm_def): what plays with no map in the set. */
+export const GRAIN_MAP_DEF = [
+  { name: "playhead", targets: [gt("playhead", 0, 255)] },
+  { name: "granulate", targets: [gt("mix", 0, 255), gt("spread", 0, 255)] },
+  { name: "size + feedback", targets: [gt("size", 0, 255), gt("feedback", 0, 204, 2)] },
+  { name: "ring", targets: [gt("bank wet", 0, 230, 1), gt("bank decay", 77, 242), gt("bank waves", 0, 204, 2)] },
+  { name: "stutter", targets: [gt("size", 0, 38), gt("spread", 0, 0), gt("feedback", 0, 217), gt("mix", 0, 255)] },
+  { name: "ring swell", targets: [gt("bank wet", 0, 255), gt("bank decay", 0, 250)] },
+  { name: "crush", targets: [gt("color drive", 0, 204), gt("color crush", 0, 153)] },
+];
+/** The map's 119 B from settings.grain_map: 7 entries { flag (bipolar / latched), targets: [{ param, curve, zone,
+ *  from, to }] }; a missing entry = the device's default for that control (all zero). */
+export function grainMapBytes(map = []) {
+  const out = new Uint8Array(7 * 17);
+  if (!Array.isArray(map) || map.length > 7) throw new Error("grain_map: up to 7 entries (fader 1-4, track 1-3)");
+  map.forEach((m, i) => {
+    if (!m) return;
+    const ts = m.targets || [], o = 17 * i;
+    if (ts.length > GRAIN_TARGETS) throw new Error(`grain_map ${GRAIN_CONTROLS[i]}: at most ${GRAIN_TARGETS} targets`);
+    out[o] = 1 | (m.flag ? 2 : 0);
+    for (let k = 0; k < GRAIN_TARGETS; k++) {
+      const t = ts[k], p = t ? GRAIN_PARAMS.indexOf(t.param) : 255, c = t ? Math.max(0, GRAIN_CURVES.indexOf(t.curve || "lin")) : 0;
+      if (t && (p < 0 || !(t.zone >= 0 && t.zone < 16 || t.zone === undefined) || [t.from, t.to].some((v) => !(v >= 0 && v <= 255))))
+        throw new Error(`grain_map ${GRAIN_CONTROLS[i]}: target ${k + 1} (param, zone 0-15, from / to 0-255)`);
+      out.set(t ? [p, (t.zone || 0) << 4 | c, t.from, t.to] : [255, 0, 0, 0], o + 1 + 4 * k);
+    }
+  });
+  return out;
+}
 export const GRAIN_BARS = ["4 bars", "2 bars", "1 bar"];
 /** The pad mode of a saved set: the fx throws of 0.20.0 are punch pads. */
 export const padMode = (v) => (v === "fx throws" ? "punch pads" : v);
@@ -116,6 +156,7 @@ export function setRecord(j) {
   out[169] = optNew(CHORD_LAYOUTS, st.chord_layout, "chord_layout");
   out[170] = optNew(CHORD_REPLACES, st.chord_replaces, "chord_replaces");
   out[171] = optNew(CHORD_FADERS, st.chord_fader3, "chord_fader3");
+  out.set(grainMapBytes(st.grain_map), 192);
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

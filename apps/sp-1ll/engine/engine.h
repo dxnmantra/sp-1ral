@@ -124,12 +124,31 @@ enum { ENG_SRC_SONG, ENG_SRC_TRACK, ENG_SRC_TOUCH };
 enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_PUNCH, ENG_PAD_PITCH,
        ENG_PAD_GRAIN }; /* granular on the master mix (struct eng gr) */
 /* The granular mode's faders under Function, 1 to 4. */
-enum { ENG_GR_HEAD, ENG_GR_MACRO, ENG_GR_SIZE, ENG_GR_PITCH };
+enum { ENG_GR_HEAD, ENG_GR_MACRO, ENG_GR_SIZE, ENG_GR_PITCH }; /* the default map's faders */
 /* the band bank's values (fx.h), of 255. WRATE: below 128 free, 0.05 .. 10 Hz; from 128 a turn
  * every 16, 8, 4, 2, 1, 1/2, 1/4, 1/8 beats (16 values each), locked to the bar
  */
 enum { ENG_BK_PITCH, ENG_BK_DECAY, ENG_BK_TONE, ENG_BK_WET, ENG_BK_WAVES, ENG_BK_WRATE,
        ENG_BK_NOISE, ENG_BK_NRATE, ENG_BK_N };
+/* What a granular macro or action moves (a target's param), each a value of 255: the grains
+ * (the playhead, the mix dry .. grains: off its bottom it latches granular on the master, size,
+ * pitch, spread, feedback, tone), the band bank (ENG_GP_BANK + ENG_BK_*), tape color on the
+ * master after the grains (drive, wow, crush, tone: on while drive, wow or crush is above 0)
+ * and the echo-verb on the master (mix, decay, tone, smear, time: on while its mix is above 0).
+ */
+enum { ENG_GP_HEAD, ENG_GP_MIX, ENG_GP_SIZE, ENG_GP_PITCH, ENG_GP_SPREAD, ENG_GP_FEEDBACK,
+       ENG_GP_TONE, ENG_GP_BANK, ENG_GP_COLOR = ENG_GP_BANK + ENG_BK_N, ENG_GP_VERB = ENG_GP_COLOR + 4,
+       ENG_GP_N = ENG_GP_VERB + 5 };
+/* The granular mode's map (set bytes 192-310): 7 records of ENG_GM_REC bytes, faders 1-4 then
+ * Track 1-3. A record: flags (bit 0 set: this record, else the default one; bit 1 a fader:
+ * bipolar, from at the fader's center, to at its top, mirrored below; an action: latched, a
+ * press toggles it), then ENG_GM_T targets of 4 B in the flavor macros' v2 layout: param
+ * (ENG_GP_*; ENG_GP_N and up: no target), zone index << 4 | curve, from, to. A fader's target
+ * moves from .. to over its zone of the travel; an action's jumps to its to while held.
+ */
+#define ENG_GM_T   4
+#define ENG_GM_REC (1 + 4 * ENG_GM_T)
+#define ENG_GM_N   7
 enum { ENG_RT_NUDGE, ENG_RT_CUE };
 enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
 enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP, ENG_HOLD_RATCHET };
@@ -348,6 +367,7 @@ struct eng_cfg {
 	uint8_t swing;        /* set setting: the 1/16 snap grid's off points, twelfths of a step later (0-4) */
 	uint8_t ghold;        /* set setting: the granular mode's Track 4, 0 hold the song (default), 1 leave it */
 	uint8_t gbars;        /* set setting: the held loop, 0 = 4 bars (default), 1 = 2, 2 = 1 */
+	uint8_t gmac[ENG_GM_N][ENG_GM_REC]; /* set: the granular mode's macros and actions (above) */
 	bool pair;            /* the vol pair decodes (tuning record: pair_mv set): with no key routing,
 			       * the pair held 1 s is the stop and Function + Play held is not */
 };
@@ -679,7 +699,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  14u
+#define ENG_PLAY_VER  15u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -967,8 +987,9 @@ struct eng {
 	 * Function. The window keeps rolling (the last 1.02 s of the mix after the cuts) while the
 	 * set plays; the macro (fader 2) leaving its bottom latches granular on the master
 	 * (admitted like any latch) over the window as it is, and the song plays on under it.
-	 * Fader 1 is the playhead, 3 the grain size, 4 the pitch. Track 1-3 held are actions
-	 * (stutter, octave, crush), on the snap grid as punch pads. Track 4 by the set's granular
+	 * The faders are macros and Track 1-3 held are actions, both the set's (cfg.gmac; the
+	 * defaults: playhead, granulate, size + feedback, ring; stutter, ring swell, crush), the
+	 * actions on the snap grid as punch pads. Track 4 by the set's granular
 	 * hold (cfg.ghold). Hold the song (default): from the next bar line the songs loop
 	 * (cfg.gbars: 4, 2 or 1 bars, the master loop) and the window keeps rolling on the loop;
 	 * again: the loop lets go at its end and the song carries on. Leave the song: the freeze:
@@ -984,7 +1005,10 @@ struct eng {
 		bool hold;      /* the stems are stopped (the freeze; until the cap has room again) */
 		bool lp, rel;   /* hold the song: its loop is queued or on; it lets go at its end */
 		uint8_t ref;    /* the macro was refused or taken (bit ENG_GR_MACRO): out until at its bottom */
-		uint8_t bk[ENG_BK_N]; /* the band bank's values */
+		uint8_t p[ENG_GP_N]; /* the values now: the defaults, the faders' macros, the actions held */
+		uint8_t lat;    /* latched actions on (bits) */
+		bool con, cref; /* tape color on the master is the mode's; refused: out until its values are 0 */
+		bool von, vref; /* the echo-verb, the same */
 		bool bon;       /* the band bank runs on the grains (wet above 0, admitted at ENG_BANK_CY) */
 		bool bref;      /* ... was refused: out until its wet has been back at 0 */
 		uint8_t bkey;   /* the key its bands are on: the lead's key byte, + 0x40 none; 0xFF unset */
@@ -1120,10 +1144,6 @@ void eng_render(struct eng *e, int16_t *out);
  * Call between blocks.
  */
 bool eng_fx_latch(struct eng *e, int id, int tgt);
-/* A band bank value (ENG_BK_*, of 255) in the granular mode. The wet off 0 with the grains on
- * admits the bank (refused: the double flash, and it stays out until the wet was back at 0).
- */
-void eng_gr_bank(struct eng *e, int p, uint8_t v);
 /* A knob (0..255) of a latched instance; a latch loads the knobs, so set them after it.
  * false = a filter's dearer mode over the budget (nack).
  */

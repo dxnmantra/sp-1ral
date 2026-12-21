@@ -124,12 +124,21 @@ export function renderBakes(w, wash, group, hs, key = 0x40, progress) {
   return out;
 }
 
-// ---- the sand view: grains fall slowly from a funnel through the four devices' windows. A grain is a particle
-// (position, velocity, a slow gravity, a little drag, soft side walls); each window is a rule on the particles
-// inside it, by its device's settings (not by the audio), and what it did stays on the particle below it. Three
-// values a pixel: 0 black, 1 the LED dim, 2 the LED full. Everything random is a hash of the grain and the piece:
-// the same settings give the same pictures.
-export const SAND = { W: 64, H: 96, FUNNEL: 10, CLEAR: 10, WIN: 18, PERIOD: 150, G: 0.0012, DRAG: 0.012 }; // a fall of 0.1 pixel a frame
+/** A wash's levels at another count: one ladder from light to drown. A level that was edited (ed) keeps its settings
+ *  and its place along the ladder (the first stays first, the last last); the others are the new count's defaults.
+ *  The edited ones are not sorted by depth (an edit has no one depth): between defaults they stand where they stood. */
+export function relevel(levels, n) {
+  const out = levelsDef(n), m = levels.length;
+  levels.forEach((l, i) => { if (l.ed) out[m > 1 ? Math.round(i * (n - 1) / (m - 1)) : 0] = l; });
+  return out;
+}
+
+// ---- the sand view: grains fall slowly from a funnel through the four devices' windows, one above the other over the
+// view's width. A grain is a particle (position, velocity, a slow gravity, a little drag, soft side walls), a cell or
+// two in size; each window is a rule on the particles inside it, by its device's settings (not by the audio), and what
+// it did stays on the particle below it. Three values a cell: 0 black, 1 the LED dim, 2 the LED full. Everything
+// random is a hash of the grain and the piece: the same settings and size give the same pictures.
+export const SAND = { PERIOD: 150, MAX: 4096, PIECES: 110 };
 const hash = (a, b) => { let x = (a * 374761393 + b * 668265263) >>> 0; x = ((x ^ (x >>> 13)) * 1274126177) >>> 0; return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
 /** What the picture needs of a wash (0..1 each): the wash by the fader (its amount: 0 at the bottom, the level it
  *  picks), the devices by their amounts and the scenes that are on. */
@@ -140,57 +149,90 @@ export function sandOf(w, fader = w.fader) {
     ring: { a: r.a * r.s.wet / 255, decay: r.s.decay / 255, waves: r.s.waves / 255 }, color: { a: c.a, drive: c.s.drive / 255, crush: c.s.crush / 255 },
     space: { a: s.a * s.s.wet / 255, decay: s.s.decay / 255 } };
 }
-const top = (k) => SAND.FUNNEL + SAND.CLEAR + SAND.WIN * k; // window k's first row
-/** The view's state: step(v) moves it a frame on under the settings v (sandOf), frame(sel) is its picture. */
+const F_CLOUD = 1, F_HOT = 2;
+/** The view's state at W x H cells: step(v) moves it a frame on under the settings v (sandOf), frame(sel) is its
+ *  picture. The particles are typed arrays (n of them): x, y, vx, vy, nx / nv (the ring's push and its swing back),
+ *  g (the grain), j (the piece), sz, blk (the color's grid), trail, lit (frames), fl (F_CLOUD, F_HOT). */
 export class Sand {
-  constructor() { this.t = 0; this.ps = []; this.v = null; }
+  constructor(W = 256, H = 176) {
+    const M = SAND.MAX, f = () => new Float32Array(M), b = () => new Uint8Array(M);
+    Object.assign(this, { W, H, t: 0, n: 0, band: -1, front: -1, v: null, skip: "",
+      FUNNEL: Math.round(H * 0.08), CLEAR: Math.round(H * 0.08), x: f(), y: f(), vx: f(), vy: f(), nx: f(), nv: f(),
+      g: new Uint16Array(M), j: new Uint16Array(M), lit: new Uint16Array(M), sz: b(), blk: b(), trail: b(), fl: b(), px: new Uint8Array(W * H) });
+    this.WIN = Math.floor((H - this.FUNNEL - this.CLEAR) / 4);
+    this.fall = H / 960; // a grain is through the view in about 16 s at 60 frames a second
+  }
+  top(k) { return this.FUNNEL + this.CLEAR + this.WIN * k; } // window k's first row
+  add(g, j, x, y, vx, vy, sz, fl) {
+    const i = this.n; if (i >= SAND.MAX) return;
+    this.n++; this.x[i] = x; this.y[i] = y; this.vx[i] = vx; this.vy[i] = vy; this.nx[i] = this.nv[i] = 0;
+    this.g[i] = g; this.j[i] = j; this.sz[i] = sz; this.fl[i] = fl; this.blk[i] = this.trail[i] = this.lit[i] = 0;
+  }
   /** skip: a device name whose window does nothing (the tests' identity). */
   step(v, skip = "") {
-    const { W, H, WIN, PERIOD, G, DRAG } = SAND, on = (d) => d !== skip && v[d].a > 0, t = this.t++, born = [];
+    const { W, H, WIN, fall } = this, on = (d) => d !== skip && v[d].a > 0, t = this.t++, n0 = this.n, t0 = this.top(0), drag = 0.012;
+    const wa = on("wash"), ri = on("ring"), co = on("color"), sp = on("space"), cc = v.color.a * Math.max(v.color.drive, v.color.crush);
     this.v = v; this.skip = skip;
-    if (t % PERIOD === 0) this.ps.push({ g: t / PERIOD, j: 0, x: W / 2, y: SAND.FUNNEL - 1, vx: 0, vy: 0.1, sz: 1, cloud: false, lit: 0, nx: 0, nv: 0, blk: 0, hot: false, trail: 0 });
-    // the wash's band (rows, top to bottom over the view at the scan's speed), the ring's front (columns, left to right)
-    this.band = on("wash") ? (t * (0.05 + 0.5 * v.wash.scan)) % H : -1;
-    this.front = on("ring") ? (t * (0.08 + 0.5 * v.ring.waves)) % W : -1;
-    for (const p of this.ps) {
-      const k = Math.floor((p.y - top(0)) / WIN), d = k >= 0 && k < 4 ? ORDER[k] : "";
-      if (d === "wash" && on(d) && !p.cloud) { // the grain bursts: pieces by the density, their speed apart by the spread, their size by the size
-        const n = Math.round(v.wash.a * v.wash.dens * 15);
-        p.cloud = true; p.sz = 1 + Math.round(v.wash.a * v.wash.size * 1.4);
-        for (let j = 1; j <= n; j++) born.push({ ...p, j, vx: (2 * hash(p.g, 3 * j) - 1) * (0.02 + 0.14 * v.wash.spread) * v.wash.a, vy: p.vy * (0.6 + 0.8 * hash(p.g, 3 * j + 1)) });
+    if (t % SAND.PERIOD === 0) this.add(t / SAND.PERIOD & 65535, 0, W / 2, this.FUNNEL - 1, 0, fall, 1, 0);
+    // the wash's band (rows, top to bottom at the scan's speed), the ring's front (columns, left to right)
+    this.band = wa ? (t * H / 96 * (0.05 + 0.5 * v.wash.scan)) % H : -1;
+    this.front = ri ? (t * W / 64 * (0.08 + 0.5 * v.ring.waves)) % W : -1;
+    for (let i = 0; i < n0; i++) {
+      const k = Math.floor((this.y[i] - t0) / WIN), g = this.g[i], j = this.j[i];
+      if (k === 0 && wa) {
+        if (!(this.fl[i] & F_CLOUD)) { // the grain bursts: pieces by the density, their speed apart by the spread, some of 2 cells by the size
+          const m = Math.round(v.wash.a * v.wash.dens * SAND.PIECES), s = (0.15 + v.wash.spread) * v.wash.a * W / 1500;
+          this.fl[i] |= F_CLOUD;
+          for (let q = 1; q <= m; q++) this.add(g, q, this.x[i], this.y[i], (2 * hash(g, 3 * q) - 1) * s, this.vy[i] * (0.5 + hash(g, 3 * q + 1)), hash(g, 3 * q + 2) < v.wash.size * v.wash.a * 0.6 ? 2 : 1, F_CLOUD);
+        } else if (j) this.vx[i] *= 1.004; // and they keep drifting apart in it
       }
-      if (d === "ring" && on(d) && hash(p.g, 97 + p.j) < v.ring.a) { // the front passes: lit, and pushed along; then it swings back
-        const dx = this.front - p.x;
-        if (dx >= 0 && dx < 1.5) { p.lit = Math.round(8 + 110 * v.ring.decay); p.nv += 0.25; }
+      if (k === 1 && ri && hash(g, 97 + j) < 0.35 + 0.65 * v.ring.a) { // the front passes: lit, and pushed along; then it swings back
+        const dx = this.front - this.x[i];
+        if (dx >= 0 && dx < W / 40) { this.lit[i] = Math.round(10 + 140 * v.ring.decay); this.nv[i] += 0.02 * W / 64 * v.ring.a; }
       }
-      if (d === "color" && on(d)) { // blocky: on a coarser grid, bigger, more of them full
-        const c = v.color.a * Math.max(v.color.drive, v.color.crush);
-        p.blk = Math.max(p.blk, Math.round(1 + 2.4 * c)); p.hot = p.hot || hash(p.g, 197 + p.j) < 0.3 + 0.7 * c;
+      if (k === 2 && co) { // blocky: on a coarser grid, clumped, more of them full
+        const b = Math.round(2 + 4 * cc); if (b > this.blk[i]) this.blk[i] = b;
+        if (hash(g, 197 + j) < 0.3 + 0.7 * cc) this.fl[i] |= F_HOT;
       }
-      if (d === "space" && on(d)) { p.vy *= 1 - 0.05 * v.space.a; p.trail = Math.max(p.trail, Math.round(2 + 12 * v.space.a * v.space.decay)); } // it floats, and leaves a trail
-      p.nv += -0.02 * p.nx - 0.06 * p.nv; p.nx += p.nv; p.lit -= p.lit > 0;
-      if (p.cloud && p.j) p.vx += (hash(p.g * 131 + p.j, t >> 5) - 0.5) * 0.004; // a small drift
-      p.vy = Math.max(0.02, (p.vy + G) * (1 - DRAG)); p.vx *= 1 - DRAG / 4;
-      p.x += p.vx; p.y += p.vy;
-      if (p.x < 5) { p.x = 5; p.vx = Math.abs(p.vx) * 0.6; } else if (p.x > W - 6) { p.x = W - 6; p.vx = -Math.abs(p.vx) * 0.6; } // soft walls
+      if (k === 3 && sp) { // it floats, and leaves a trail
+        const tr = Math.round(3 + (WIN - 4) * v.space.a * v.space.decay);
+        this.vy[i] *= 1 - 0.05 * v.space.a; if (tr > this.trail[i]) this.trail[i] = tr;
+      }
+      this.nv[i] += -0.004 * this.nx[i] - 0.03 * this.nv[i]; this.nx[i] += this.nv[i]; if (this.lit[i]) this.lit[i]--;
+      if (j) this.vx[i] += (hash(g * 131 + j, t >> 5) - 0.5) * 0.004 * W / 256; // a small drift
+      this.vy[i] = Math.max(fall / 5, (this.vy[i] + fall * drag) * (1 - drag)); this.vx[i] *= 1 - drag / 4;
+      this.x[i] += this.vx[i]; this.y[i] += this.vy[i];
+      if (this.x[i] < 4) { this.x[i] = 4; this.vx[i] = Math.abs(this.vx[i]) * 0.6; } else if (this.x[i] > W - 5) { this.x[i] = W - 5; this.vx[i] = -Math.abs(this.vx[i]) * 0.6; } // soft walls
     }
-    this.ps = [...this.ps, ...born].filter((p) => p.y < H + 16);
+    let m = 0; // the ones past the view go
+    for (let i = 0; i < this.n; i++) {
+      if (this.y[i] >= H + WIN) continue;
+      if (m !== i) for (const a of [this.x, this.y, this.vx, this.vy, this.nx, this.nv, this.g, this.j, this.lit, this.sz, this.blk, this.trail, this.fl]) a[m] = a[i];
+      m++;
+    }
+    this.n = m;
   }
-  /** The picture: W x H values (0, 1, 2). sel: the device whose window is marked. */
+  /** The picture: W x H values (0, 1, 2), valid until the next frame(). sel: the device whose window is marked. */
   frame(sel = "") {
-    const { W, H, FUNNEL, WIN } = SAND, px = new Uint8Array(W * H), put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
+    const { W, H, FUNNEL, WIN, px, v, skip } = this, on = (d) => v && d !== skip && v[d].a > 0;
+    const put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
+    px.fill(0);
     for (let y = 0; y < FUNNEL; y++) { const h = Math.max(1, Math.round((FUNNEL - 1 - y) * 1.6)); put(W / 2 - h, y, 1); put(W / 2 + h, y, 1); } // the funnel
-    ORDER.forEach((d, k) => { // the windows: their sides, the marked one's full
-      const b = d === sel ? 2 : 1, y0 = top(k);
+    ORDER.forEach((d, k) => { // the windows: brackets at their sides, the marked one's full
+      const b = d === sel ? 2 : 1, y0 = this.top(k);
       for (let y = y0 + 1; y < y0 + WIN - 1; y++) { put(0, y, b); put(W - 1, y, b); }
-      for (let x = 0; x < 4; x++) { put(x, y0, b); put(W - 1 - x, y0, b); put(x, y0 + WIN - 1, b); put(W - 1 - x, y0 + WIN - 1, b); }
+      for (let x = 0; x < 3; x++) { put(x, y0 + 1, b); put(W - 1 - x, y0 + 1, b); put(x, y0 + WIN - 2, b); put(W - 1 - x, y0 + WIN - 2, b); }
     });
-    if (this.front >= 0) for (let y = top(1) + 1; y < top(1) + WIN - 1; y += 2) put(Math.round(this.front), y, 1); // the ring's front, in its window
-    for (const p of this.ps) {
-      const sz = p.sz + p.blk, g = p.blk ? p.blk + 1 : 1, y0 = p.blk ? top(2) : 0; // a blocky piece sits on its grid (never above the color window)
-      const x = Math.floor(Math.round(p.x + p.nx - (sz - 1) / 2) / g) * g, y = Math.max(y0, Math.floor(Math.round(p.y) / g) * g);
-      const b = !p.cloud || p.hot || p.lit > 0 || Math.abs(p.y - this.band) < 2.5 ? 2 : 1; // a cloud's piece is dim but under the band
-      for (let k = 1; k <= p.trail && y - k >= top(3); k++) for (let a = 0; a < sz; a++) put(x + a, y - k, 1);
+    // what a device that is up shows of itself in its window, grain or none: the ring its front and the two waves behind
+    // it, the color its grid's corners, the space a floor of haze
+    if (on("ring")) for (let q = 0; q < 3; q++) { const x = Math.round(this.front - q * W / 24); for (let y = this.top(1) + 2 + q; y < this.top(1) + WIN - 2 - q; y += 1 + q) put(x, y, 1); }
+    if (on("color")) { const g = Math.round(2 + 4 * v.color.a * Math.max(v.color.drive, v.color.crush)) * 3; for (let y = this.top(2) + g; y < this.top(2) + WIN - 2; y += g) for (let x = g; x < W - 2; x += g) put(x, y, 1); }
+    if (on("space")) { const h = Math.round(1 + (WIN / 3) * v.space.a * v.space.decay); for (let q = 0; q < h; q++) for (let x = 4 + (q * 7) % 5; x < W - 4; x += 5 + 3 * q) put(x, this.top(3) + WIN - 3 - q, 1); }
+    for (let i = 0; i < this.n; i++) {
+      const blk = this.blk[i], sz = blk || this.sz[i], g = blk || 1, y0 = blk ? this.top(2) : 0; // a blocky piece sits on its grid (never above the color window)
+      const x = Math.floor(Math.round(this.x[i] + this.nx[i]) / g) * g, y = Math.max(y0, Math.floor(Math.round(this.y[i]) / g) * g);
+      const b = !(this.fl[i] & F_CLOUD) || this.fl[i] & F_HOT || this.lit[i] || Math.abs(this.y[i] - this.band) < H / 40 ? 2 : 1; // a cloud's piece is dim but under the band
+      for (let q = 1; q <= this.trail[i] && y - q >= this.top(3); q++) put(x, y - q, 1);
       for (let a = 0; a < sz; a++) for (let c = 0; c < sz; c++) put(x + a, y + c, b);
     }
     return px;

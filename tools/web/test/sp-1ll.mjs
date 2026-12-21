@@ -153,6 +153,14 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   assert.deepEqual([y[0], y[1], y[2], y[3]], [y[0], y[1], y[0], y[1]]);
   assert.equal(WA.atRate(G.lofi(x, 1, 16), 1, 1).length, 8);
   eqBytes(WA.levelRecord({ ...WA.levelDef(1), layers: 9 }).subarray(12, 13), [4], "layers clamp");
+  // another count of levels: one ladder, light to drown; an edited level keeps its settings and its place along it
+  const l4 = WA.levelsDef(4), l8 = WA.relevel(l4, 8);
+  assert.deepEqual(l8, WA.levelsDef(8));
+  assert.ok(l8.every((l, k) => !k || (l.size > l8[k - 1].size && l.feedback >= l8[k - 1].feedback)), "4 -> 8: no level twice, each deeper than the one before");
+  l4[3] = { ...l4[3], size: 77, ed: true }; l4[1] = { ...l4[1], scan: 9, ed: true };
+  const e8 = WA.relevel(l4, 8), e2 = WA.relevel(l4, 2);
+  assert.deepEqual([e8[7].size, e8[2].scan, e8.filter((l) => l.ed).length, e8[0], e8[4]], [77, 9, 2, WA.levelsDef(8)[0], WA.levelsDef(8)[4]]);
+  assert.deepEqual([e2[1].size, e2[0].scan], [77, 9]);
 });
 
 test("w: the wash never runs to its rail: a full-length song (4.4 min), every level, the top of every knob, both scenes: no block of the bakes or the mix stuck at one value, and it sounds at the end", async () => {
@@ -184,56 +192,61 @@ test("w: the wash never runs to its rail: a full-length song (4.4 min), every le
   }
 });
 
-test("w: the sand view: three values; everything at its minimum one pixel falls straight through; a device at its minimum is its window doing nothing; a control raised changes the picture from its window down; the same settings, the same pictures", () => {
-  const { W, H, FUNNEL, CLEAR, WIN, PERIOD } = WA.SAND, wash = WA.washDef(4);
+test("w: the sand view: three values; everything at its minimum one cell falls straight through; a device at its minimum is its window doing nothing; a control raised changes the picture from its window down, and a still shows which device it is; the wash is hundreds of pieces; the same settings, the same pictures", () => {
+  const W = 256, H = 176, wash = WA.washDef(4), mk = () => new WA.Sand(W, H), { PERIOD } = WA.SAND;
   const set = (f) => { const w = structuredClone(wash); f(w); return WA.sandOf(w); };
   const rows = (px, y0, y1) => px.subarray(y0 * W, y1 * W).join("");
-  const inner = (px) => { const o = []; for (let y = 0; y < H; y++) for (let x = 5; x < W - 5; x++) o.push(px[y * W + x]); return o.join(""); };
-  const T = 12 * PERIOD; // (a grain is through the view in about 6 periods)
-  // everything at its minimum (the fader at the bottom, the amounts 0): one full pixel a grain, on the center line
-  const min = set((w) => { w.fader = 0; }), s0 = new WA.Sand();
+  const inner = (px) => { const o = []; for (let y = 0; y < H; y++) o.push(px.subarray(y * W + 4, y * W + W - 4).join("")); return o.join(""); };
+  const count = (px, y0, y1, f = (v) => v > 0) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = 4; x < W - 4; x++) n += f(px[y * W + x]); return n; };
+  const T = 12 * PERIOD; // (a grain is through the view in about 6.4 periods)
+  // everything at its minimum (the fader at the bottom, the amounts 0): one full cell a grain, on the center line
+  const min = set((w) => { w.fader = 0; }), s0 = mk();
   for (let t = 0; t < T; t++) {
     s0.step(min);
     if (t % 37) continue;
     const px = s0.frame("ring");
-    assert.ok(s0.ps.length >= 1 && s0.ps.every((p) => p.sz === 1 && !p.cloud && !p.blk && !p.trail && p.x === W / 2), `t ${t}`);
-    for (let y = FUNNEL; y < H; y++) for (let x = 5; x < W - 5; x++) assert.ok(px[y * W + x] === (x === W / 2 && px[y * W + x] ? 2 : 0), `t ${t}: (${x}, ${y})`);
+    for (let i = 0; i < s0.n; i++) assert.ok(s0.sz[i] === 1 && !s0.fl[i] && !s0.blk[i] && !s0.trail[i] && s0.x[i] === W / 2, `t ${t}`);
+    for (let y = s0.FUNNEL; y < H; y++) for (let x = 4; x < W - 4; x++) assert.ok(px[y * W + x] === (x === W / 2 && px[y * W + x] ? 2 : 0), `t ${t}: (${x}, ${y})`);
     assert.ok(px.every((v) => v <= 2));
   }
-  assert.ok(s0.ps.length >= 5, "several grains in the view at once");
+  assert.ok(s0.n >= 5 && s0.n <= 9, `several grains in the view at once (${s0.n})`);
   const full = (w) => { w.fader = 255; for (const d of Object.values(w.devices)) d.amount = 255; };
+  const lit = {}; // cells a device alone lights in its own window, at the last frame
   for (const [k, d] of WA.ORDER.entries()) {
-    const y0 = FUNNEL + CLEAR + WIN * k;
+    const y0 = s0.top(k);
     // d at its minimum, the others up: the picture is the one with d's window doing nothing
-    const off = set((w) => { full(w); if (d === "wash") w.fader = 0; else w.devices[d].amount = 0; }), a = new WA.Sand(), b = new WA.Sand();
+    const off = set((w) => { full(w); if (d === "wash") w.fader = 0; else w.devices[d].amount = 0; }), a = mk(), b = mk();
     // d alone raised: nothing above its window changes, something in or below it does
-    const one = set((w) => { w.fader = 0; if (d === "wash") w.fader = 255; else w.devices[d].amount = 255; }), c = new WA.Sand(), m = new WA.Sand();
+    const one = set((w) => { w.fader = 0; if (d === "wash") w.fader = 255; else w.devices[d].amount = 255; }), c = mk(), m = mk();
     let changed = 0;
     for (let t = 0; t < T; t++) {
       a.step(off); b.step(set(full), d); c.step(one); m.step(min);
       if (t % 29) continue;
-      assert.equal(inner(a.frame()), inner(b.frame()), `${d} at its minimum, t ${t}`);
-      const x = m.frame(), y = c.frame();
+      assert.equal(inner(a.frame()), inner(b.frame().slice()), `${d} at its minimum, t ${t}`);
+      const x = m.frame().slice(), y = c.frame();
       assert.equal(rows(x, 0, y0), rows(y, 0, y0), `${d} raised: above its window, t ${t}`);
       changed += rows(x, y0, H) !== rows(y, y0, H);
     }
     assert.ok(changed > 20, `${d} raised changes the grain (${changed})`);
+    lit[d] = count(c.frame(), y0, y0 + s0.WIN) - count(m.frame(), y0, y0 + s0.WIN);
+    if (d === "wash") { assert.ok(c.n > 300 && c.n < WA.SAND.MAX, `the wash: hundreds of pieces (${c.n})`); assert.ok(c.band >= 0 && m.band < 0); let wide = 0; for (let i = 0; i < c.n; i++) wide += Math.abs(c.x[i] - W / 2) > W / 8; assert.ok(wide > 50, `a cloud over the width (${wide})`); }
+    if (d === "ring") assert.ok(c.front >= 0 && m.front < 0, "the ring: a front; none at the minimum");
+    if (d === "color") { let blk = 0; for (let i = 0; i < c.n; i++) blk = Math.max(blk, c.blk[i]); assert.ok(blk >= 4, `the color: blocks (${blk} cells)`); }
+    if (d === "space") { let tr = 0; for (let i = 0; i < c.n; i++) tr = Math.max(tr, c.trail[i]); assert.ok(tr >= 10, `the space: trails (${tr} cells)`); }
   }
-  // which device it is, in a still: the wash a cloud (many pieces), the ring pieces off the center line, the color blocks (3 x 3 and more), the space trails (dim above full)
-  const still = (f) => { const s = new WA.Sand(); for (let t = 0; t < T; t++) s.step(set(f)); return s; };
-  const wa = still((w) => { w.fader = 255; }), ri = still((w) => { w.fader = 0; w.devices.ring.amount = 255; }), co = still((w) => { w.fader = 0; w.devices.color.amount = 255; }), sp = still((w) => { w.fader = 0; w.devices.space.amount = 255; });
-  assert.ok(wa.ps.length > 6 * s0.ps.length && wa.ps.some((p) => Math.abs(p.x - W / 2) > 6), `the wash: a cloud (${wa.ps.length} pieces)`);
-  assert.ok(wa.band >= 0 && ri.front >= 0 && s0.band < 0 && s0.front < 0, "one band, one front; none at the minimum");
-  assert.ok(co.ps.some((p) => p.blk >= 2) && co.ps.every((p) => p.x === W / 2), "the color: blocks");
-  assert.ok(sp.ps.some((p) => p.trail >= 4) && sp.ps.every((p) => !p.blk && p.sz === 1), "the space: trails");
-  let swung = 0; { const s = new WA.Sand(), v = set((w) => { w.fader = 0; w.devices.ring.amount = 255; }); for (let t = 0; t < T; t++) { s.step(v); swung += s.ps.some((p) => Math.abs(p.nx) > 1 && p.lit > 0); } }
+  // a still shows which device is up: each alone lights many cells in its own window that the minimum does not
+  if (process.env.SAND_LOOK) console.log("sand: cells a device alone lights in its own window", JSON.stringify(lit));
+  for (const d of WA.ORDER) assert.ok(lit[d] >= 25, `${d} alone is plain in a still: ${lit[d]} cells more in its window (${JSON.stringify(lit)})`);
+  // the ring's front pushes a piece aside and lights it
+  let swung = 0; { const s = mk(), v = set((w) => { w.fader = 0; w.devices.ring.amount = 255; }); for (let t = 0; t < T; t++) { s.step(v); for (let i = 0; i < s.n; i++) if (Math.abs(s.nx[i]) > 1 && s.lit[i]) { swung++; break; } } }
   assert.ok(swung > 20, `the ring: pieces lit and pushed by the front (${swung} frames)`);
   // the marked window: its sides full
-  const mk = s0.frame("color"), yc = FUNNEL + CLEAR + WIN * 2 + 5;
-  assert.deepEqual([mk[yc * W], mk[(yc - WIN) * W]], [2, 1]);
-  // the same settings: the same pictures
-  const again = still((w) => { w.fader = 255; });
-  assert.equal(again.frame().join(""), wa.frame().join(""));
+  const f = s0.frame("color"), yc = s0.top(2) + 5;
+  assert.deepEqual([f[yc * W], f[(yc - s0.WIN) * W]], [2, 1]);
+  // the same settings: the same pictures; another size is another view
+  const still = (g, w = W, h = H) => { const s = new WA.Sand(w, h); for (let t = 0; t < T; t++) s.step(set(g)); return s; };
+  assert.equal(still(full).frame().join(""), still(full).frame().join(""));
+  assert.equal(still(full, 120, 112).frame().length, 120 * 112);
   // the scene that is on is the one drawn
   const sc = (n) => still((w) => { w.fader = 255; w.devices.space.amount = 255; w.devices.space.scene = n; w.devices.space.scenes[1].decay = 10; });
   assert.notEqual(sc(0).frame().join(""), sc(1).frame().join(""));

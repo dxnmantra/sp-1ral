@@ -34,6 +34,9 @@ function failed(why) {
 }
 
 /** why: said on the plate when the audition was playing and something else stopped it. */
+/** The wash's devices (the tests read them). */
+export const devices = () => W().devices;
+
 export async function stop(why = "") {
   if (!pv.on) return;
   pv.on = false; pv.note = why ? `the audition stopped: ${why}.` : "";
@@ -85,7 +88,9 @@ function sceneKey(d, down) {
     if (!t0) return;
     if (performance.now() - t0 >= HOLD_MS) x.scene = x.scene ? 0 : 1;
   }
-  changed(); show();
+  changed();
+  if (drag) for (const [inp, dd, k] of live) if (dd === d) { inp.value = x.scenes[x.scene ? 1 : 0][k]; inp._hw?.(); }
+  show();
 }
 function trackKey(e, down) {
   if (!pv.on || !TRACK[e.key] || e.repeat || e.target.closest?.("input, select, textarea, [contenteditable]")) return;
@@ -95,15 +100,15 @@ function trackKey(e, down) {
 const knob = (label, v, on, id) => { const x = ctx.num(v, 255, on); if (id) x.id = id; return ctx.field(label, x); };
 function fields() {
   const w = W(), box = $("wash-fields"), d = pv.page;
-  box.replaceChildren();
+  box.replaceChildren(); live = [];
   if (d === "wash") {
     pv.level = Math.min(pv.level, w.levels.length - 1);
     const l = w.levels[pv.level];
     box.append(ctx.field("level", ctx.sel(w.levels.map((_, k) => [k, String(k + 1)]), pv.level, (v) => { pv.level = v; fields(); })));
     for (const k of WA.LEVEL_KEYS) {
       if (k === "texture") continue;
-      if (k === "layers") box.append(ctx.field("layers", ctx.sel([1, 2, 3, 4].map((n) => [n, String(n)]), l.layers, (v) => { l.layers = v; changed(); })));
-      else box.append(knob(k, l[k], (v) => { l[k] = v; changed(); }));
+      if (k === "layers") box.append(ctx.field("layers", ctx.sel([1, 2, 3, 4].map((n) => [n, String(n)]), l.layers, (v) => { l.layers = v; l.ed = true; changed(); })));
+      else box.append(knob(k, l[k], (v) => { l[k] = v; l.ed = true; changed(); }));
     }
     return;
   }
@@ -115,7 +120,8 @@ function fields() {
   key.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { sceneKey(d, true); e.preventDefault(); } });
   key.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { sceneKey(d, false); e.preventDefault(); } });
   box.append(el("div", { className: "keys" }, key), knob("amount", x.amount, (v) => { x.amount = v; changed(); }, "wash-amount"));
-  for (const k of WA.DEVICES[d]) box.append(knob(k, sc[k], (v) => { sc[k] = v; changed(); }));
+  // (a knob writes the scene that sounds: a scene key in the middle of a drag moves the knobs to the other scene's values)
+  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k], (v) => { x.scenes[x.scene ? 1 : 0][k] = v; changed(); }); box.append(f); return [f.querySelector("input"), d, k]; });
 }
 
 /** Draw the plate from the state. */
@@ -131,7 +137,7 @@ export function show() {
   const go = el("button", { type: "button", id: "wash-play", textContent: pv.on ? "stop" : "audition", disabled: pv.busy || !ctx.ready(), onclick: () => (pv.on ? stop() : play(0)) });
   top.replaceChildren(el("div", { className: "keys" }, on, el("label", { htmlFor: "wash-on", textContent: "bake into the upload" }), el("span", { className: "engr", textContent: "group" }), group),
     el("div", { className: "fields" },
-      ctx.field("bakes", ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = n > w.levels.length ? [...w.levels, ...WA.levelsDef(n).slice(w.levels.length)] : w.levels.slice(0, n); changed(); if (pv.on) play(pv.pos); show(); })),
+      ctx.field("bakes", ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); changed(); if (pv.on) play(pv.pos); show(); })),
       knob("wash fader", w.fader, (v) => { w.fader = v; changed(); }, "wash-fader")),
     el("div", { className: "keys" }, go));
   const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
@@ -144,21 +150,28 @@ export function show() {
   if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (ctx.ready() ? "audition plays the wash live, before anything is baked." : "load stems first."));
 }
 
-let drag = false, late = false;
+let drag = false, late = false, live = [];
 addEventListener("pointerdown", (e) => { drag = !!e.target.closest?.("#wash .knob"); }, true);
 for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { drag = false; if (late) { late = false; show(); } }, true);
 
-const sand = new WA.Sand();
+// the sand view: a cell a CSS pixel (2 on a narrow plate), over the plate's width; one putImageData a frame
+let sand = null, img = null, u32 = null;
+function size() {
+  const c = $("wash-sand"), cw = c.parentElement.clientWidth - 36, cell = cw < 480 ? 2 : 1, w = Math.max(64, Math.floor(cw / cell)), h = cell === 2 ? 112 : 176; // (36: the plate's padding)
+  if (sand && c.width === w && c.height === h) return;
+  c.width = w; c.height = h; c.style.height = `${h * cell}px`;
+  sand = new WA.Sand(w, h); img = c.getContext("2d").createImageData(w, h); u32 = new Uint32Array(img.data.buffer);
+}
 function draw() {
-  const c = $("wash-sand"), g = c.getContext("2d"), { W: w, H: h } = WA.SAND;
+  const c = $("wash-sand");
+  size();
   const led = getComputedStyle(c).getPropertyValue("--led-rgb").trim().split(/\s+/).map(Number);
+  const rgba = (k) => (255 << 24 | Math.round(led[2] * k) << 16 | Math.round(led[1] * k) << 8 | Math.round(led[0] * k)) >>> 0; // (little-endian)
+  const pal = [rgba(0), rgba(0.5), rgba(1)]; // black, the LED dim (the theme's dim lamp: half), the LED full
   sand.step(WA.sandOf(W())); pv.t++;
-  const px = sand.frame(pv.page), img = g.createImageData(w, h);
-  for (let i = 0; i < px.length; i++) {
-    const k = px[i] === 2 ? 1 : px[i] === 1 ? 0.5 : 0; // black, the LED dim (the theme's dim lamp: half), the LED full
-    img.data.set([Math.round(led[0] * k), Math.round(led[1] * k), Math.round(led[2] * k), 255], 4 * i);
-  }
-  g.putImageData(img, 0, 0);
+  const px = sand.frame(pv.page);
+  for (let i = 0; i < px.length; i++) u32[i] = pal[px[i]];
+  c.getContext("2d").putImageData(img, 0, 0);
   requestAnimationFrame(draw);
 }
 

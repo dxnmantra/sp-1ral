@@ -648,6 +648,8 @@ try {
     // the transport's keys share one line: the four caps' tops, the four labels' tops (stop has no LED)
     const tops = await js(`["play", "stop", "loop", "rec"].map((id) => [...document.getElementById(id).querySelectorAll("b, span")].map((x) => Math.round(x.getBoundingClientRect().top * 10)))`);
     assert.ok(tops.every((t) => t.length === 2 && t[0] === tops[0][0] && t[1] === tops[0][1]), `key caps and labels in line: ${JSON.stringify(tops)}`);
+    const mids = await js(`["play", "stop", "loop", "rec"].map((id) => { const r = document.getElementById(id).querySelector("b").getBoundingClientRect(); return r.left + r.width / 2; })`);
+    assert.ok(mids.slice(2).every((m, i) => Math.abs(m - mids[i + 1] - (mids[1] - mids[0])) < 0.5), `the keys at one pitch: ${mids}`);
     assert.equal(new Set(await js(`[...document.querySelectorAll("#wash-pages button, #wash-play")].map((x) => x.querySelectorAll("i").length)`)).size, 1, "the wash plate's keys are built alike");
     assert.equal(new Set(await js(`[...document.querySelectorAll("#wash-pages button")].map((x) => Math.round(x.getBoundingClientRect().top * 10))`)).size, 1);
     await js(`document.getElementById("play").click()`);
@@ -685,16 +687,33 @@ try {
   });
 
   await check("the wash: the sand view in three values, a device at its minimum leaves the grain alone and a raised one changes it; one device a page; the audition plays across pages, scene keys; the upload carries the bakes", async () => {
-    await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; })`);
+    await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; window.__wd = m.devices; })`);
     const setv = (id, v) => js(`(() => { const x = document.getElementById("${id}"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
     const page = (d) => js(`[...document.querySelectorAll("#wash-pages button")].find((b) => b.textContent === "${d}").click()`);
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-pages button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["washtrue", "ringfalse", "colorfalse", "spacefalse"]);
     assert.equal(await js(`getComputedStyle(document.getElementById("wash-sand")).imageRendering`), "pixelated");
-    // the picture: per window (wash, ring, color, space) the lit pixels inside the frame: [count, those off the center column]; the colors in it
-    const sand = () => js(`(() => { const d = document.getElementById("wash-sand").getContext("2d").getImageData(0, 0, 64, 96).data, col = new Set(), win = [0, 1, 2, 3].map(() => [0, 0]);
-      for (let y = 0; y < 96; y++) for (let x = 0; x < 64; x++) { const i = 4 * (y * 64 + x); col.add(d[i] + " " + d[i + 1] + " " + d[i + 2]);
-        const k = Math.floor((y - 20) / 18); if (k >= 0 && k < 4 && x >= 5 && x < 59 && d[i] + d[i + 1] + d[i + 2]) { win[k][0]++; win[k][1] += x !== 32; } }
-      return { col: [...col], win, led: getComputedStyle(document.getElementById("wash-sand")).getPropertyValue("--led-rgb").trim() }; })()`);
+    // the picture: per window (wash, ring, color, space) the lit cells inside the frame: [count, those off the center column]; the colors in it
+    const sand = () => js(`(() => { const c = document.getElementById("wash-sand"), W = c.width, H = c.height, d = c.getContext("2d").getImageData(0, 0, W, H).data, col = new Set(), win = [0, 1, 2, 3].map(() => [0, 0]);
+      const f = Math.round(H * 0.08), wn = Math.floor((H - 2 * f) / 4), mid = Math.round(W / 2); let all = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = 4 * (y * W + x); col.add(d[i] + " " + d[i + 1] + " " + d[i + 2]);
+        const k = Math.floor((y - 2 * f) / wn); if (k >= 0 && k < 4 && x >= 4 && x < W - 4 && d[i] + d[i + 1] + d[i + 2]) { win[k][0]++; win[k][1] += x !== mid; all++; } }
+      return { col: [...col], win, all, W, H, led: getComputedStyle(c).getPropertyValue("--led-rgb").trim() }; })()`);
+    // the view is the plate's width, a cell a pixel, over the device's pages; the page does not run over sideways, wide or narrow
+    const lay = () => js(`(() => { const r = (id) => document.getElementById(id).getBoundingClientRect(), c = r("wash-sand"), p = r("wash");
+      return { cw: c.width, ch: c.height, cells: [document.getElementById("wash-sand").width, document.getElementById("wash-sand").height], pw: p.width, above: c.bottom <= r("wash-pages").top && c.bottom <= r("wash-top").top,
+        over: document.documentElement.scrollWidth - document.documentElement.clientWidth, out: [...document.querySelectorAll("#wash *")].filter((e) => e.getBoundingClientRect().right > p.right + 0.5 && e.getBoundingClientRect().width).length,
+        rows: new Set([...document.querySelectorAll("#wash-fields > .row")].map((e) => Math.round(e.getBoundingClientRect().top))).size,
+        wide: [...document.querySelectorAll("#wash *")].filter((e) => e.getBoundingClientRect().right > p.right + 0.5 && e.getBoundingClientRect().width).slice(0, 8).map((e) => e.tagName + "#" + e.id + "." + e.className + " " + Math.round(e.getBoundingClientRect().right) + "/" + Math.round(p.right)) }; })()`);
+    const l0 = await lay();
+    assert.ok(l0.above && l0.cw > l0.pw - 40 && l0.cells[0] === Math.round(l0.cw) && l0.cells[1] === l0.ch && l0.over <= 0 && l0.out === 0 && l0.rows <= 2, `the wash plate's layout: ${JSON.stringify(l0)}`);
+    for (const w of [700, 420]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: 1000, deviceScaleFactor: 1, mobile: false });
+      await sleep(300);
+      const l = await lay();
+      assert.ok(l.above && (l.over <= 0 || w < 540) && l.out === 0 && Math.abs(l.cw - l.cells[0] * (l.ch / l.cells[1])) <= 1, `the wash plate at ${w} px: ${JSON.stringify(l)}`);
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+    await sleep(300);
     await setv("wash-fader", 0);
     await sleep(21000); // the cloud of before has left the view (a grain is through it in about 19 s)
     for (let i = 0; i < 25; i++, await sleep(60)) {
@@ -712,7 +731,9 @@ try {
     await page("wash");
     assert.ok((await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`)).includes("density"));
     await setv("wash-fader", 255);
-    await until(`(() => { const d = document.getElementById("wash-sand").getContext("2d").getImageData(5, 20, 54, 72).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += d[i] > 0; return n > 12; })()`, "the wash raised: a cloud", 30000);
+    let cloud = 0;
+    for (let i = 0; i < 300 && cloud < 300; i++, await sleep(100)) cloud = (await sand()).all;
+    assert.ok(cloud >= 300, `the wash raised: a cloud of hundreds (${cloud} cells)`);
     // the audition: the group's stems through the wash's code, live
     assert.equal(await js(`document.getElementById("wash-play").disabled`), false);
     await js(`document.getElementById("wash-g0").click()`);
@@ -778,9 +799,27 @@ try {
     assert.ok(await js(`window.__wp().on`), "the audition plays on");
     await pull(30, async () => { await kb("keydown"); await kb("keyup"); }); // the ring's scene key in the middle of a drag
     assert.equal(await js(`document.getElementById("wash-scene").getAttribute("aria-pressed")`), "true", "the plate is drawn at the release");
-    await pe("pointerdown"); await pe("pointerup"); // back in the scene the knob was held in
+    const s2 = await kv(), d2 = await js(`window.__wd().ring.scenes[1].pitch`);
+    assert.ok(s2 === d2 && s2 > 128 + 10 && s2 < 128 + 45, `a scene key in a drag: the rest of the drag turns the scene that sounds, from its value (128 -> ${s2})`);
+    await pe("pointerdown"); await pe("pointerup"); // back in the scene the drag began in
     const v3 = await kv();
-    assert.ok(v3 >= v2 + 40 || v3 === 255, `a scene key in a drag: the knob follows on (${v2} -> ${v3})`);
+    assert.ok(v3 > v2 + 10 && v3 < v2 + 45, `and the first scene has the drag's first half (${v2} -> ${v3})`);
+    { // the other buttons turn nothing
+      const [x, y] = await kn();
+      for (const [button, buttons] of [["right", 2], ["middle", 4]]) {
+        await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, buttons, clickCount: 1 });
+        await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: y - 40, button, buttons });
+        await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x, y: y - 40, button, buttons: 0, clickCount: 1 });
+      }
+      assert.equal(await kv(), v3, "the right and the middle button turn no knob");
+      // a knob held: another pointer on a page key does nothing
+      await mouse("mousePressed", x, y, 1); await mouse("mouseMoved", x, y - 10, 1);
+      await js(`(() => { const b = [...document.querySelectorAll("#wash-pages button")].find((b) => b.textContent === "color"); for (const t of ["pointerdown", "pointerup"]) b.dispatchEvent(new PointerEvent(t, { pointerId: 7, bubbles: true, cancelable: true })); b.click(); })()`);
+      await mouse("mouseMoved", x, y - 30, 1);
+      const v4 = await kv();
+      await mouse("mouseReleased", x, y - 30, 0);
+      assert.ok(v4 > v3 + 30 && await js(`[...document.querySelectorAll("#wash-pages button")].find((b) => b.getAttribute("aria-pressed") === "true").textContent`) === "ring", `another pointer in a drag: the page stays, the knob goes on (${v3} -> ${v4})`);
+    }
     // a drop that carries no file changes nothing; something else stopping the audition is said
     await js(`document.body.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }))`);
     await sleep(200);

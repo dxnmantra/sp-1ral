@@ -8,7 +8,7 @@
 .soon { font: 500 9.5px/1.3 Inter, sans-serif; letter-spacing: .06em; color: #8d8276; text-shadow: var(--engrave); }
 
 /* ---- device zone: song plate | render | macro plate ---- */
-.zone { display: flex; justify-content: center; align-items: flex-start; gap: 24px; padding: 10px 24px 0; }
+.zone { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 24px; padding: 10px 24px 0; } /* (under 1090 px the racks go under the device) */
 /* a plate: raised, two screws in its top corners */
 .studio .plate { position: relative; min-width: 0; padding: 16px 18px 14px; border-radius: 7px; background-color: #221b16;
   background-image: radial-gradient(circle at 8px 8px, #6d6258 0 .8px, #3a3029 1.6px, #1c1612 2.6px, rgb(0 0 0 / 0) 3px),
@@ -70,7 +70,7 @@
 .studio .head .macbtn[aria-pressed=true] { box-shadow: var(--recess), 0 0 0 1px rgb(var(--accent-rgb) / .35); }
 .studio .head .macbtn:hover .engr { color: #ece4d9; }
 /* ---- shared controls: a key with its LED (toggle), a knob (continuous), a lit selector (choice) ---- */
-.k { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; }
+.k { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; min-width: 30px; } /* (keys at one pitch, whatever their labels) */
 .k > i { width: 6px; height: 6px; border-radius: 50%; background: #0b0806;
   box-shadow: inset calc(var(--light-x) * 1px) calc(var(--light-y) * 1px) 1px rgb(var(--shade-rgb) / .9), calc(var(--light-x) * .6px) calc(var(--light-y) * .6px) 0 rgb(var(--light-rgb) / .14); }
 .k > b:first-child { margin-top: 10px; } /* a key with no LED keeps the LED's place (6px + the gap) */
@@ -410,7 +410,7 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 .mod.nack .mh .k > i, .joint.nack { animation: nack .32s steps(1, end) 2; }
 .mod.nack .mh .k > i { background: rgb(var(--led-rgb)); }
 
-/* the wash plate: the sand view (64 x 96, hard pixels) beside the controls of the device on screen */
-.washrow { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
-.washside { flex: 1 1 320px; min-width: 0; }
-#wash-sand { flex: none; width: 192px; height: 288px; image-rendering: pixelated; background: #000; }
+/* the wash plate: the sand view over the plate's width (a cell a pixel, hard), the device on screen under it */
+#wash-sand { display: block; width: 100%; image-rendering: pixelated; background: #000; }
+#wash :is(#wash-fields, #wash-top .fields) .row { flex: 0 1 auto; max-width: 100%; }
+#wash .grp { flex-wrap: wrap; }

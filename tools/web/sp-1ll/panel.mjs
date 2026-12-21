@@ -44,6 +44,15 @@ export function keepOpen() {
 }
 // nothing on the page is dragged away: a press that the browser turns into a drag would take the pointer from its control
 addEventListener("dragstart", (e) => e.preventDefault());
+// a knob is turned by the main button only, and while one is held no other pointer presses anything
+let held = null;
+addEventListener("pointerdown", (e) => {
+  const k = e.target.closest?.(".knob");
+  if (held ? e.pointerId !== held.id : k && e.button !== 0) { e.stopImmediatePropagation(); e.preventDefault(); return; }
+  if (k) held = { id: e.pointerId };
+}, true);
+for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, (e) => { if (held && e.pointerId === held.id) held = null; else if (held) e.stopImmediatePropagation(); }, true);
+addEventListener("click", (e) => { if (held) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
 addEventListener("pointerdown", (e) => { if (cur && !cur.m.contains(e.target) && !cur.b.contains(e.target)) closeMenu(); }, true);
 
 /** Lay the menu spec() out for readout b in host (a positioned box; o.fill: the menu spans it, o.up: opens above).
@@ -153,9 +162,14 @@ function upKnob(x) {
   const val = el("em", "", w);
   const draw = () => { const v = +x.value; w.style.setProperty("--v", (v - lo) / (hi - lo)); val.textContent = v === lo && x.dataset.zero ? x.dataset.zero : String(v); w.setAttribute("aria-valuenow", v); };
   const set = (v) => { v = Math.min(hi, Math.max(lo, Math.round(v))); if (v !== +x.value) { x.value = v; fire(x); } };
-  let y0 = 0, v0 = 0;
-  w.addEventListener("pointerdown", (e) => { w.setPointerCapture(e.pointerId); y0 = e.clientY; v0 = +x.value; });
-  w.addEventListener("pointermove", (e) => { if (w.hasPointerCapture(e.pointerId)) set(v0 + (y0 - e.clientY) * (hi - lo) / 150); });
+  let y0 = 0, acc = 0; // the drag moves the value from where it is (a value set from outside in the middle of one is where it goes on from)
+  w.addEventListener("pointerdown", (e) => { w.setPointerCapture(e.pointerId); y0 = e.clientY; acc = 0; });
+  w.addEventListener("pointermove", (e) => {
+    if (!w.hasPointerCapture(e.pointerId)) return;
+    acc += (y0 - e.clientY) * (hi - lo) / 150; y0 = e.clientY;
+    const d = Math.trunc(acc);
+    if (d) { acc -= d; set(+x.value + d); }
+  });
   w.addEventListener("keydown", (e) => { const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[e.key]; if (d) { set(+x.value + d); e.preventDefault(); } });
   x._hw = draw;
   x.classList.add("sr"); x.tabIndex = -1;

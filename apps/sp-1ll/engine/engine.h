@@ -159,7 +159,7 @@ enum { ENG_GP_HEAD, ENG_GP_MIX, ENG_GP_SIZE, ENG_GP_PITCH, ENG_GP_SPREAD, ENG_GP
 #define ENG_GM_T   10
 #define ENG_GM_REC (1 + 4 * ENG_GM_T)
 #define ENG_GM_N   7
-enum { ENG_RT_LEN, ENG_RT_CUE };
+enum { ENG_RT_CUE, ENG_RT_LEN }; /* (LEN: nothing with no loop on) */
 enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
 enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP, ENG_HOLD_RATCHET };
 /* Fader 3 after a strike (set byte 171): bend, or the chord filter (a resonant low-pass on the
@@ -363,7 +363,7 @@ struct eng_cfg {
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
 	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
-	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap with no Play loop on (default nothing) */
+	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap with no Play loop on (default the cue) */
 	bool fn_brake;        /* set setting: Function + rwd held is the brake (default off) */
 	uint8_t rk_atap;      /* set setting: ENG_RA_* the rocker tap after a chord strike (strum) */
 	bool ch_wide;         /* set setting `chord layout` (byte 169): Tracks 1-4 strike degrees 1, 4, 5, 6
@@ -1145,6 +1145,7 @@ struct eng {
 
 	/* stats */
 	uint32_t underruns, read_errors, reads, nacks, switches;
+	uint16_t quiet;   /* blocks of silent output with no input since (mix: stopped and silent, it rests) */
 	uint32_t nack_at; /* the engine.c line of the last refusal (the profiling build prints it) */
 
 	/* LEDs: Track 1-4, Play 1-4 (top to bottom), duty 0..1023 */

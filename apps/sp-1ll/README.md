@@ -116,11 +116,12 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + fader | the slot's flavor macro (absolute) | same |
 | function + play 1 s | | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |
 | function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
-| function + vol+ / vol- | cue the next / previous song, around past either end (the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
+| fwd / rwd tap, no Play loop on | cue the next / previous song, around past either end (a set can turn the cue off; the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
 | function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a tap tempo is x 1 again). A chord set: the chords' rocker instead |
 | function + rwd held | | where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock. In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
+| function + vol+ / vol- | master volume, as anywhere (draw: tap tempo / morph; after a chord strike: the quality picks) | same |
 | function + fwd held | | nothing |
-| rwd / fwd tap | | the Play loop on: its length /2 / x2 (1/32 beat .. 4 bars; shorter: the loop is the part the song is in, no jump). No loop: nothing, or cue previous / next where the set says so |
+| rwd / fwd tap | | the Play loop on: its length /2 / x2 (1/32 beat .. 4 bars; shorter: the loop is the part the song is in, no jump). No loop: the cue (the row above) |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
 | fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
 | rwd held, then function | | the gesture loop goes, on the snap grid (a take: at once) |
@@ -214,7 +215,7 @@ unit with a broken vol key: `vol+ out` or `vol- out` (default `stock`). The brok
 ignored, and the working one does both keys' jobs in every row above: a **tap** (released
 within 250 ms) is its own action, at the release; a **hold** is the broken key's action from
 250 ms, held until the release (so master volume: tap = a step its way, hold = steps the other
-way, repeating; cue: tap = its direction, hold = the other; the quality picks: tap latches its
+way, repeating; the quality picks: tap latches its
 own pick, a hold is the other pick, momentary past 500 ms, latched when let go sooner; nothing else sits on the vol keys). Exceptions: in draw with `vol+ out` the taps are tap tempo (timed by
 their releases) and a hold is the morph. Restart: track 2 + track 3 + the working key held 2 s (way out,
 above). Taps act at their release, up to 250 ms later than stock; nothing rhythmic sits on the
@@ -631,8 +632,8 @@ double flash: fader 2 then does nothing until it has been at its bottom (pushed 
 it stands it brings nothing in; the first time, before any refusal or fade, a move of the
 pickup up or down from wherever it stands takes it). In a granular set the wash brake plays as crush.
 
-The home rocker tap with no Play loop on (byte 165): **nothing** (default) or **cue**: fwd = next set-list item,
-rwd = previous (the rocker hold stays mix-in; with the loop on the tap is its length). Function + rwd held (byte 172): **nothing** (default) or the **brake**; a granular set brakes either way (the brake lift), and a chord set's Function + rocker stays the chords'. The rocker tap after a chord strike (byte 166):
+The home rocker tap with no Play loop on (byte 165): **cue** (default: fwd = next set-list item,
+rwd = previous) or **nothing** (the rocker hold stays mix-in; with the loop on the tap is its length). Function + rwd held (byte 172): **nothing** (default) or the **brake**; a granular set brakes either way (the brake lift), and a chord set's Function + rocker stays the chords'. The rocker tap after a chord strike (byte 166):
 **strum** (default), **voicing walk** (fwd = the lowest tone an octave up, rwd = the highest an
 octave down) or **octave** (up / down); in the two walks the press moves the voicing at once (the
 sounding chord retunes, later strikes lead from it) and the rocker does not strum or arpeggiate.
@@ -918,7 +919,7 @@ under the same reserve. The studio lists such a jam as `recording`, downloads th
 a WAV (`recording wav`), and its `render wav` compares the device's recording with the
 render through the same encoder (byte for byte when the device and the render agree).
 
-**Overdub.** Cue a jam (Function + vol), arm (Function + Play tap: with a jam cued the arm waits
+**Overdub.** Cue a jam (a rocker tap), arm (Function + Play tap: with a jam cued the arm waits
 for the take, the Play row blinking), then take it (fwd + Play): the jam re-performs its log
 and records a new jam at the same time. The first touch of a key or fader takes that control
 over for the rest of the pass (latch): from then on the log's events for it are dropped and
@@ -979,7 +980,7 @@ for the whole mix.
 **USB audio in.** sp-1ll is a USB sound card (one stereo input, 48 kHz 16-bit) and a USB-MIDI
 device beside its console, same ID as before (2fe3:0004; the console's port name is unchanged).
 Pick `sp-1ll` as the audio output on a phone or computer; the host's stream becomes a live
-input: with it open and admitted, Function + vol- with nothing cued (or from the first entry)
+input: with it open and admitted, a rwd tap with nothing cued (or from the first entry)
 cues `live` (no LED of its own yet), and fwd + Track N takes it into slot N, the slot's song
 voice fading out. The live slot plays through its
 fader, chain and the master; it sounds while the transport is stopped too. A take onto another

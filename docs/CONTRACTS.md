@@ -1111,7 +1111,7 @@ Block 0:
 | 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
 | 160 | u32 crc32 of the items (count x 16 B, from block 1) |
 | 164 | u8 Function + Track pad mode (sp-1ll 0.20.0), 0 default (chords): 1 chords, 2 hot cues, 3 loop-roll pads, 4 stem stabs, 5 punch pads (the fx throws of 0.20.0), 6 key pads. sp-1ll 0.20.0 plays 1, 2, 3, 5; 4, 6 and others: chords; 7 granular on the master mix |
-| 165 | u8 home rocker tap with no Play loop on: 0 default (nothing), 1 nothing, 2 cue next (fwd) / previous (rwd) item. With the Play loop on the tap is the loop's length (rwd half, fwd double) |
+| 165 | u8 home rocker tap with no Play loop on: 0 default (the cue), 1 nothing, 2 cue next (fwd) / previous (rwd) item. With the Play loop on the tap is the loop's length (rwd half, fwd double) |
 | 166 | u8 rocker tap after a chord strike: 0 default (strum), 1 strum, 2 voicing walk (inversion up fwd / down rwd), 3 octave up / down, 4 bass walk (not played yet: strum) |
 | 167 | u8 rocker hold after a chord strike: 0 default (the rocker hold setting, 77), 1 the same, 2 ratchet (the chord struck again every step; over 77) |
 | 168 | u8 snap swing, the 1/16 grid's off points later: 0 default (straight), 1 straight, 2-5 = 1-4 twelfths of a step (54, 58, 62, 66 % of the 1/8) |
@@ -1188,7 +1188,7 @@ Data from block 66, jams back to back (a full pool takes no more). A jam:
   and CPU room reserved, the replay admits under the same reserve; 8 a USB-MIDI clock holds the
   tempo: its taps nack and its CPU is reserved); u8 chord source; u8 pad mode (0-5: chords, hot
   cues, loop rolls, stabs, punch pads, key pads; the set's at the start, so a replay plays the mode it
-  was recorded in; 0 in older jams); u8 rocker settings (bit 6: 1 Function + rwd held is the brake; bit 0 tap: 1 cue; bits 1-2 armed tap:
+  was recorded in; 0 in older jams); u8 rocker settings (bit 6: 1 Function + rwd held is the brake; bit 0 tap: 1 nothing (0 the cue); bits 1-2 armed tap:
   0 strum, 1 voicing walk, 2 octave); u8 chord settings (bit 0 layout: 1 wide; bit 1 chord
   replaces: 1 other; bit 2 chord fader 3: 1 filter; 0 in older jams: steps, off, bend); from 388, per slot 28 B:
   i64 song position, u32 its fraction, f32 volume, f32 macro, u16 fader, u16 its pickup

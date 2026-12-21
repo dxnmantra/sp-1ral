@@ -765,18 +765,14 @@ static void run_to(int64_t m)
 	}
 }
 
-/* Function + vol+ (vol-): cue the next (previous) item; waits for its header. */
+/* A rocker tap, fwd (rwd): cue the next (previous) item; waits for its header. */
 static void cue_next(int d)
 {
-	int k = d > 0 ? ENG_VUP : ENG_VDN;
+	int k = d > 0 ? ENG_FWD : ENG_RWD;
 
-	key(ENG_FN, true);
-	step();
 	key(k, true);
 	run(3);
-	key(k, false); /* inside the pair window: acts at the release */
-	step();
-	key(ENG_FN, false);
+	key(k, false);
 	step();
 	for (int i = 0; i < 500 && E.cue < 0; i++) {
 		step();
@@ -1148,6 +1144,58 @@ static void test_eight(void)
 	key(ENG_FWD, false);
 	run(10);
 	CHECK(E.underruns == 0);
+}
+
+/* Function + a vol key: the master volume, as anywhere; nothing is cued. */
+static void test_fn_vol(void)
+{
+	int v0, c0, i0;
+
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	v0 = E.mvol;
+	c0 = E.cue;
+	i0 = (int)E.cue_idx;
+	key(ENG_FN, true);
+	step();
+	tap(ENG_VDN);
+	run(5);
+	key(ENG_FN, false);
+	step();
+	CHECK(E.mvol == v0 - 1 && E.cue == c0 && E.cue_idx == i0 && E.nacks == 0);
+}
+
+/* Stopped, silent and untouched for a second the mix rests (zeros, nothing rendered); a start
+ * after the rest is the samples of a start without one.
+ */
+static uint32_t hash_out(uint32_t h);
+
+static void test_rest(void)
+{
+	uint32_t h[2];
+
+	for (int k = 0; k < 2; k++) {
+		setup(0, 65536);
+		faders(1023, 1023, 1023, 1023);
+		for (int i = 0; i < 2000; i++) {
+			E.quiet = k ? 0 : E.quiet;
+			step();
+		}
+		CHECK(k || E.quiet >= 500);
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			CHECK(out[i] == 0);
+		}
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		CHECK(E.quiet == 0);
+		h[k] = 0;
+		for (int i = 0; i < 500; i++) {
+			step();
+			h[k] = hash_out(h[k]);
+		}
+	}
+	CHECK(h[0] == h[1] && h[0] != 0);
 }
 
 /* Rocker tap at home: nothing moves (the phase nudge is gone); with the Play loop on it sets
@@ -1650,8 +1698,8 @@ static uint32_t script_mix(void)
 		static const struct {
 			int at, k, dn;
 		} ev[] = {
-			{20, ENG_PLAY, 1}, {21, ENG_PLAY, 0}, {400, ENG_FN, 1}, {402, ENG_VUP, 1},
-			{405, ENG_VUP, 0}, {410, ENG_FN, 0}, {700, ENG_FWD, 1}, {720, ENG_T2, 1},
+			{20, ENG_PLAY, 1}, {21, ENG_PLAY, 0}, {402, ENG_FWD, 1},
+			{405, ENG_FWD, 0}, {700, ENG_FWD, 1}, {720, ENG_T2, 1},
 			{722, ENG_T2, 0}, {900, ENG_PLAY, 1}, {902, ENG_PLAY, 0}, {950, ENG_FWD, 0},
 			{3000, ENG_FN, 1}, {3010, ENG_RWD, 1}, {3200, ENG_RWD, 0}, {3500, ENG_FN, 0},
 			{4000, ENG_FWD, 1}, {4005, ENG_FWD, 0}, {5000, ENG_PLAY, 1}, {5300, ENG_PLAY, 0},
@@ -4810,7 +4858,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0x52d2a1b7u /* echo out gone (the script's Function + fwd) */
+#define CHORD_HASH 0x95476a4bu /* echo out gone (the script's Function + fwd) */
 
 static uint32_t script_chords(void)
 {
@@ -9213,16 +9261,12 @@ static void scene_list(int n)
 	eng_set_list(&E, sit, (uint16_t)(1 + n), 0);
 }
 
-/* Function + vol+: the next item; waits until a cued scene and its songs' headers are read. */
+/* A fwd tap: the next item; waits until a cued scene and its songs' headers are read. */
 static void cue_scene(void)
 {
-	key(ENG_FN, true);
-	step();
-	key(ENG_VUP, true);
+	key(ENG_FWD, true);
 	run(3);
-	key(ENG_VUP, false);
-	step();
-	key(ENG_FN, false);
+	key(ENG_FWD, false);
 	step();
 	for (int i = 0; i < 500; i++) {
 		bool busy = E.scn.st == 1;
@@ -9844,13 +9888,9 @@ static void mix_tap(int n)
 
 static void live_cue(int d)
 {
-	key(ENG_FN, true);
+	key(d > 0 ? ENG_FWD : ENG_RWD, true);
 	lstep(true);
-	key(d > 0 ? ENG_VUP : ENG_VDN, true);
-	lstep(true);
-	key(d > 0 ? ENG_VUP : ENG_VDN, false);
-	lstep(true);
-	key(ENG_FN, false);
+	key(d > 0 ? ENG_FWD : ENG_RWD, false);
 	lstep(true);
 }
 
@@ -10354,6 +10394,8 @@ int main(int argc, char **argv)
 	test_swap();
 	test_roll();
 	test_eight();
+	test_fn_vol();
+	test_rest();
 	test_rocker_len();
 	test_speed_steps();
 	test_track_rocker();

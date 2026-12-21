@@ -285,15 +285,15 @@ class Sp1llTest(unittest.TestCase):
             self.assertTrue(lines[0].startswith("boot reason=%s launcher=" % want), lines[0])
 
     def test_live_input(self):
-        """USB audio in (--sp1ll-live: a host 120 ppm fast opens the stream at 0.5 s): Function
-        + vol- cues the live entry, rocker fwd + Track 2 takes it into slot 2 next to the 3
+        """USB audio in (--sp1ll-live: a host 120 ppm fast opens the stream at 0.5 s): a rwd
+        tap cues the live entry, rocker fwd + Track 2 takes it into slot 2 next to the 3
         other stems (it replaces the slot's stem at no more than its cost: no cut needed); with
         the transport stopped only the live slot sounds, through its fader. The host closes the
         stream at 6 s: the slot fades out and waits. Track1+4 exits (stopped). Twice: the
         same samples."""
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
-        script += [key(1500, "fn", True), key(1600, "vol_down", True),
-                   key(1660, "vol_down", False), key(1800, "fn", False),
+        script += [key(1600, "rwd", True),
+                   key(1660, "rwd", False),
                    key(2000, "fwd", True), key(2100, "track_2", True),
                    key(2160, "track_2", False), key(2300, "fwd", False),
                    {"at": 4000, "fader": 2, "v": 0.5},
@@ -853,13 +853,12 @@ class Sp1llSetTest(unittest.TestCase):
         return s, d
 
     def test_take_all(self):
-        """Function + vol+ cues song 1; fwd + Play takes all: one stem per bar from the next
+        """a fwd tap cues song 1; fwd + Play takes all: one stem per bar from the next
         bar, vocals first; each crossfade starts on its bar (the frames before it are the old
         mix exactly); after the last one the output is song 1 sample-exact."""
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
         script += [key(1000, "play", True), key(1100, "play", False),
-                   key(1400, "fn", True), key(1500, "vol_up", True), key(1600, "vol_up", False),
-                   key(1700, "fn", False),
+                   key(1500, "fwd", True), key(1600, "fwd", False),
                    key(2000, "fwd", True), key(2100, "play", True), key(2150, "play", False),
                    key(2400, "fwd", False)]
         s, d = self.sim(script + Sp1llTest.stop_and_exit(self, 12500))
@@ -886,7 +885,7 @@ class Sp1llSetTest(unittest.TestCase):
 
     def test_scene_recall(self):
         """A set record with 16 scenes and 8 shapes (sim_put_set): the set list is song 0, a
-        separator, the scenes. Function + vol+ cues scene 1 (the separator stepped over); fwd +
+        separator, the scenes. a fwd tap cues scene 1 (the separator stepped over); fwd +
         Play takes it: the slots roll to it one a bar from the next bar (the frames before it
         are the old mix exactly), to song 1, stems as the scene says (slot n: stem 3 - n); after
         the last 1-beat crossfade the output is that sample-exact (no volume moved)."""
@@ -910,8 +909,7 @@ class Sp1llSetTest(unittest.TestCase):
         sprl_tune.sim_put(d, {"read_seed": 2000})
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
         script += [key(1000, "play", True), key(1100, "play", False),
-                   key(1400, "fn", True), key(1500, "vol_up", True), key(1600, "vol_up", False),
-                   key(1700, "fn", False),
+                   key(1500, "fwd", True), key(1600, "fwd", False),
                    key(2000, "fwd", True), key(2100, "play", True), key(2150, "play", False),
                    key(2400, "fwd", False)]
         s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + Sp1llTest.stop_and_exit(self, 11000, pair=False))
@@ -1012,7 +1010,7 @@ class JamTest(unittest.TestCase):
 
     def test_record_replay(self):
         """Record a jam (Function + Play taps, faders and track keys between); it is saved and
-        listed; taking it (Function + vol+ cues it, fwd + Play) twice gives bit-identical
+        listed; taking it (a fwd tap cues it, fwd + Play) twice gives bit-identical
         output, every checkpoint matching; recording costs no underrun."""
         d = self.card()
         log = self.run_sim(d, self.record(), 10500)
@@ -1020,8 +1018,8 @@ class JamTest(unittest.TestCase):
         _, jams = sprl_song.sim_jams(d)
         self.assertEqual([(j["id"], j["flags"], j["name"]) for j in jams], [(1, 0, "jam 001")])
         self.assertGreater(jams[0]["dur"], 2500)  # 5 s+ of 2 ms blocks
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         outs = []
         for _ in range(2):
@@ -1058,8 +1056,8 @@ class JamTest(unittest.TestCase):
         # more often on a 1/16 than it did on the beat (less time to read ahead)
         self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns [0-5], rc=0")
         sprl_song.sim_put_set(d, sprl_song.set_record(settings={"pads": "chords"}))
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         outs = []
         for _ in range(2):
@@ -1091,8 +1089,8 @@ class JamTest(unittest.TestCase):
                    key(6000, "play", True), key(6100, "play", False)]
         log = self.run_sim(d, script + self.tap(7000), 9500)
         self.assertRegex(log, r"jam 1 saved: .*lost 0 .*underruns ([0-9]|10), rc=0")  # two jumps
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         outs = []
         for _ in range(2):
@@ -1127,8 +1125,8 @@ class JamTest(unittest.TestCase):
                    key(4900, "track_1", False), key(4950, "track_2", False), key(5000, "fn", False)]
         log = self.run_sim(d, script + self.tap(7000), 9500)
         self.assertRegex(log, r"jam 1 saved: .*lost 0 .*rc=0")
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         outs = []
         for _ in range(2):
@@ -1160,8 +1158,8 @@ class JamTest(unittest.TestCase):
         before, inside, after = (rms(a, t * 48, (t + 500) * 48) for t in (2400, 4300, 5300))
         self.assertLess(inside, 0.8 * before, (before, inside, after))  # a slot cut, one down
         self.assertLess(abs(after - before), 0.1 * before, (before, inside, after))  # all back
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         outs = []
         for _ in range(2):
@@ -1195,8 +1193,8 @@ class JamTest(unittest.TestCase):
         for cut in (hand, cut1, cut2):
             self.assertLess(cut, 0.9 * open1, (hand, cut1, open1, cut2, open2))
         self.assertLess(abs(open2 - open1), 0.1 * open1, (open1, open2))
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         outs = []
         for _ in range(2):
@@ -1230,8 +1228,8 @@ class JamTest(unittest.TestCase):
                    key(5600, "fwd", False), {"at": 5800, "fader": 1, "v": 0.5}, key(6000, "fn", False)]
         log = self.run_sim(d, script + self.tap(7000), 9500)
         self.assertRegex(log, r"jam 1 saved: .*lost 0 .*rc=0")
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         outs = []
         for _ in range(2):
@@ -1260,8 +1258,8 @@ class JamTest(unittest.TestCase):
         self.assertGreaterEqual(len(held), 3, log[-2000:])
         for b in held[1:]:
             self.assertAlmostEqual(b, 128.0, delta=0.1)
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         outs = []
         for _ in range(2):
@@ -1288,13 +1286,13 @@ class JamTest(unittest.TestCase):
         sprl_tune.sim_put(d, {"read_seed": 2000})  # a card rate that holds 8 voices
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
         script += [key(1000, "play", True), key(1100, "play", False)] + self.tap(1300)
-        script += [key(4200, "fn", True), key(4300, "vol_up", True), key(4400, "vol_up", False),
-                   key(4500, "fn", False), key(4800, "fwd", True), key(4900, "play", True),
+        script += [key(4300, "fwd", True), key(4400, "fwd", False),
+                   key(4800, "fwd", True), key(4900, "play", True),
                    key(4950, "play", False), key(5100, "fwd", False)] + self.tap(14000)
         log = self.run_sim(d, script, 15500, pair=False)
         self.assertRegex(log, r"jam 1 saved: \d+ blocks, \d+ ms, lost 0 \(ring 0\), underruns 0, rc=0")
-        cue2 = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "vol_up", True), key(1400, "vol_up", False), key(1500, "fn", False),
+        cue2 = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1300, "fwd", True), key(1400, "fwd", False),
                 key(1800, "fwd", True), key(1900, "play", True), key(1950, "play", False),
                 key(2100, "fwd", False)]
         log = self.run_sim(d, cue2, 17000, pair=False)
@@ -1389,8 +1387,8 @@ class JamTest(unittest.TestCase):
         for p in (a, b):
             with open(p, "rb") as f:
                 self.assertEqual(f.read(), rec, p)
-        take = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-                key(1300, "fn", False), key(1800, "fwd", True), key(1900, "play", True),
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
                 key(1950, "play", False), key(2100, "fwd", False)]
         log = self.run_sim(d, take, 13000)
         m = [x for x in log.splitlines() if x.startswith("jam replay:")]
@@ -1421,10 +1419,10 @@ class JamTest(unittest.TestCase):
             return f.read(j["len"] * 512)
 
     def replay(self, d, cues):  # take the jams group's item `cues` (1 = newest): log line, wav
-        take = [key(1000, "fn", True)]
+        take = []
         for i in range(cues):
-            take += [key(1100 + 200 * i, "vol_up", True), key(1200 + 200 * i, "vol_up", False)]
-        take += [key(1100 + 200 * cues, "fn", False), key(1800, "fwd", True),
+            take += [key(1100 + 200 * i, "fwd", True), key(1200 + 200 * i, "fwd", False)]
+        take += [key(1800, "fwd", True),
                  key(1900, "play", True), key(1950, "play", False), key(2100, "fwd", False)]
         e = tempfile.mkdtemp(prefix="sprl-sim-")
         try:  # one card copy at a time (the tmpfs quota)
@@ -1437,7 +1435,7 @@ class JamTest(unittest.TestCase):
             shutil.rmtree(e, True)
 
     def test_overdub(self):
-        """Overdub (§6.7): jam 1 cued (Function + vol+), Function + Play tap arms (it waits for
+        """Overdub (§6.7): jam 1 cued (a fwd tap), Function + Play tap arms (it waits for
         the take), fwd + Play takes it: its log re-performed while the hand takes fader 2 and
         Track 3 over. At the log's end jam 2 is saved (overdub flag, parent 1). It replays
         bit-identically twice, every checkpoint matching; jam 1's blocks and index entry are
@@ -1446,8 +1444,7 @@ class JamTest(unittest.TestCase):
         self.run_sim(d, self.record(), 10500)
         _, jams = sprl_song.sim_jams(d)
         src, src_ent = self.jam_bytes(d, jams[0]), jams[0]
-        od = [key(1000, "fn", True), key(1100, "vol_up", True), key(1200, "vol_up", False),
-              key(1300, "fn", False)] + self.tap(1400)
+        od = [key(1100, "fwd", True), key(1200, "fwd", False)] + self.tap(1400)
         od += [key(1800, "fwd", True), key(1900, "play", True), key(1950, "play", False),
                key(2100, "fwd", False)]
         od += [{"at": 3700, "fader": 2, "v": 0.5}, {"at": 4000, "fader": 2, "v": 0.0}]

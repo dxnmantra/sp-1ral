@@ -19,6 +19,15 @@ config SP1LL_STAGE_PROF
 	  (cycles a frame) once a second after the cpu line, as a "stage" and
 	  a "stagefx" line. The brackets cost about 30 counter reads a block.
 
+config SP1LL_REPORT_MS
+	int "The console report's period, ms"
+	default 1000
+	range 250 20000
+	help
+	  The cpu line (and a profiling build's stage lines) once per period;
+	  its means and peaks are the period's. A longer period on a profiling
+	  build shows whether the report's own traffic is in a second's peaks.
+
 config SP1LL_ROCKER_FADERS
 	bool "Read the faders while rwd / fwd is held (mix-in)"
 	default y

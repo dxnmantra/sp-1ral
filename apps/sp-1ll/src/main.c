@@ -1605,7 +1605,7 @@ static void rep_block(uint32_t cyc, uint32_t sw)
 	rep_acc.over += cyc > 64000000u / ENG_RATE * ENG_BLOCK;
 	rep_acc.n++;
 	rep_probe(cyc);
-	if (now - rep_acc.t0 < 1000 || !rep_acc.n) {
+	if (now - rep_acc.t0 < CONFIG_SP1LL_REPORT_MS || !rep_acc.n) {
 		return;
 	}
 	int budget = ENG_CPU_FRAME * eng.cfg.budget_pct / 100;

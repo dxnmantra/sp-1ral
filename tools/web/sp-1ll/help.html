@@ -81,7 +81,7 @@
       <h3 class="sub">how to</h3>
       <p>performance drawer, set settings, key routing: <code>vol+ out</code> or <code>vol- out</code> (default <code>stock</code>), then upload the set.
         a <strong>tap</strong> of the working key is its own action; a <strong>hold</strong> (from 250 ms) is the broken key's. so master volume: tap steps its way, hold steps the other way.
-        cue and the chord's quality picks work the same: tap its own, hold the other.</p>
+        the chord's quality picks work the same: tap its own, hold the other.</p>
       <ul><li>restart: <kbd>track 2</kbd> + <kbd>track 3</kbd> + the working vol key, held 2 s.</li>
         <li>stop stays <kbd>function</kbd> + <kbd>play</kbd> 1 s (the restart keys cut slots 2 and 3 while held, so they are no stop).</li>
         <li>in draw with <code>vol+ out</code>, taps are tap tempo and a hold is the morph.</li></ul>
@@ -128,11 +128,11 @@
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap, <kbd>function</kbd> kept down</td><td></td><td>the <a href="#snap-back">snap-back hold</a>: change the mix, let go, it all returns</td></tr>
           <tr><td><kbd>fwd</kbd> held, then <kbd>function</kbd></td><td></td><td>a <a href="#gesture-loops">gesture loop</a>: the take begins on the bar line; again: it closes on the bar line and loops</td></tr>
           <tr><td><kbd>rwd</kbd> held, then <kbd>function</kbd></td><td></td><td>the <a href="#gesture-loops">gesture loop</a> goes, on the snap grid</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
+          <tr><td><kbd>fwd</kbd> / <kbd>rwd</kbd> tap, no loop on</td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td>where the set has it (<a href="#rocker-settings">rocker settings</a>; a granular set always): <a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>the song speed one step down / up on the next beat (an octave, a fifth, a fourth below .. above; the pitch moves with it). a chord set: the chords' rocker instead</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td>nothing</td></tr>
-          <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>the <kbd>play</kbd> loop on: its length /2 / x2 (1/32 beat .. 4 bars). no loop: nothing, or cue the previous / next set-list item (<a href="#rocker-settings">rocker settings</a>)</td></tr>
+          <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>the <kbd>play</kbd> loop on: its length /2 / x2 (1/32 beat .. 4 bars). no loop: the cue, unless the set turns it off (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike a chord of the song's key: tracks 1 .. 4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting <code>chord layout</code> steps: chord n, pairs 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, a punch (<a href="#pad-modes">pad modes</a>)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum the next chord of the <a href="#chords">phrase</a> (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain, arpeggiate or ratchet</td></tr>
@@ -152,7 +152,7 @@
       <p>the same keys do different things depending on what you hold. let go and you are home again.</p>
       <dl class="kv">
         <dt>home</dt><dd>nothing held: faders are volumes, tracks cut, play loops.</dd>
-        <dt><kbd>function</kbd> held</dt><dd>faders play the flavor macros; tracks strike chords; vol cues songs; rocker taps step the song speed, <kbd>rwd</kbd> held brakes where the set has it.</dd>
+        <dt><kbd>function</kbd> held</dt><dd>faders play the flavor macros; tracks strike chords; rocker taps step the song speed, <kbd>rwd</kbd> held brakes where the set has it.</dd>
         <dt><kbd>function</kbd> tap + hold</dt><dd>draw: the faders draw a lane's 4 points.</dd>
         <dt>rocker held</dt><dd>mix-in: the faders become crossfaders to the cued song.</dd>
         <dt><kbd>play</kbd> held</dt><dd>loop length and loop position.</dd>
@@ -263,7 +263,7 @@
     <section class="plate" id="mix-in">
       <h2>moving between songs</h2>
       <h3 class="sub">how to</h3>
-      <ol><li>cue a song: <kbd>function</kbd> + <kbd>vol+</kbd> (next) or <kbd>vol-</kbd> (previous).</li>
+      <ol><li>cue a song: a <kbd>fwd</kbd> tap (next) or a <kbd>rwd</kbd> tap (previous).</li>
         <li>hold <kbd>fwd</kbd>: mix-in. each fader now crossfades its slot from the old stem (bottom) to the new one (top).
           a fader does nothing until it crosses where the blend sits; from a fader at the top, go to the bottom, then back up.</li>
         <li>inside mix-in: a <kbd>track</kbd> tap swaps that slot over one beat; tap again to park or resume.
@@ -281,7 +281,7 @@
       <p>the order of songs, scenes and jams you cue through, made in the studio's performance drawer.</p>
       <h3 class="sub">how to</h3>
       <p>add songs from the device's list, separators, scenes and jams; a song can swap roles (slot n plays the stem of another role).
-        upload the set. on the device, <kbd>function</kbd> + <kbd>vol</kbd> steps through it in groups of 4, as the cue leds show them.</p>
+        upload the set. on the device, a rocker tap steps through it in groups of 4, as the cue leds show them.</p>
       <h3 class="sub">why</h3>
       <p>one set on the device at a time: uploading replaces it, and lane shapes drawn on the device for the old set are dropped.
         without a set the songs on the card are the list, in their stored order.</p>
@@ -327,7 +327,7 @@
       <h2>rocker settings</h2>
       <p>set settings, the choices for the rocker. the rocker hold stays <a href="#mix-in">mix-in</a>.</p>
       <dl class="kv">
-        <dt>rocker tap</dt><dd>with no <kbd>play</kbd> loop on: nothing (the default), or cue: <kbd>fwd</kbd> = the next set-list item, <kbd>rwd</kbd> = the previous. with the loop on a tap is its length.</dd>
+        <dt>rocker tap</dt><dd>with no <kbd>play</kbd> loop on: cue (the default: <kbd>fwd</kbd> = the next set-list item, <kbd>rwd</kbd> = the previous), or nothing. with the loop on a tap is its length.</dd>
         <dt>function + rwd held</dt><dd>nothing (the default), or the <a href="#brake">brake</a>. a granular set brakes either way, and the grains go with it (the brake lift); a chord set's rocker stays the chords'.</dd>
         <dt>rocker after a chord</dt><dd>with <kbd>function</kbd> held after a strike: strum (the default), voicing walk (<kbd>fwd</kbd>: the lowest tone an octave up, <kbd>rwd</kbd>: the highest an octave down) or octave (up / down).
           a walk retunes the sounding chord at once, and later strikes start from it.</dd>
@@ -337,7 +337,7 @@
           the two faders' macros hold meanwhile and wait for a move afterwards.</dd>
       </dl>
       <h3 class="sub">why</h3>
-      <p>a player who cues often can do it with one thumb; a walk plays a chord's voicings without a strum. a jam keeps the settings it was recorded with.</p>
+      <p>a walk plays a chord's voicings without a strum. a jam keeps the settings it was recorded with.</p>
     </section>
   </div>
 
@@ -542,7 +542,7 @@
       <ol><li>once, in the studio's jams panel: make the jam pool on the card.</li>
         <li><kbd>function</kbd> + <kbd>play</kbd> tap (a press under half a second), then let <kbd>function</kbd> go within 400 ms (kept down it is the <a href="#snap-back">snap-back hold</a>): armed, the play row blinks. recording starts at the next bar where nothing is held (all 8 light 300 ms).</li>
         <li>the same tap stops; the jam is saved (all 8 blink 3 times). no pool, or a full one: a nack.</li>
-        <li>to replay: jams are listed after the set list, newest first. cue one (<kbd>function</kbd> + <kbd>vol</kbd>) and take it with <kbd>fwd</kbd> + <kbd>play</kbd>: it starts on the next bar.</li>
+        <li>to replay: jams are listed after the set list, newest first. cue one (a rocker tap) and take it with <kbd>fwd</kbd> + <kbd>play</kbd>: it starts on the next bar.</li>
         <li>in the studio: list, download, and render a jam to wav with the device's own engine.</li></ol>
       <h3 class="sub">why</h3>
       <p>tiny files, and a jam can be edited later. turn on master record in the set's settings to also keep the sound (about 175 MB an hour; it borrows 2 of the device's 8 voices, so fewer stems can crossfade at once while it records).
@@ -552,7 +552,7 @@
     <section class="plate" id="overdub">
       <h2>overdub</h2>
       <h3 class="sub">how to</h3>
-      <p>cue a jam (<kbd>function</kbd> + <kbd>vol</kbd>), arm (<kbd>function</kbd> + <kbd>play</kbd> tap), then take it (<kbd>fwd</kbd> + <kbd>play</kbd>).
+      <p>cue a jam (a rocker tap), arm (<kbd>function</kbd> + <kbd>play</kbd> tap), then take it (<kbd>fwd</kbd> + <kbd>play</kbd>).
         the jam plays and a new one records. the first touch of a key or fader takes that control over for the rest of the pass; controls you never touch play on from the old jam.</p>
       <h3 class="sub">why</h3>
       <p>fix one part, or add a layer, without playing the rest again. the old jam stays as it was.</p>
@@ -577,7 +577,7 @@
       <p>sp-1ll is also a usb sound card. play from a phone or a computer into a slot, through its fader, chain and the master.</p>
       <h3 class="sub">how to</h3>
       <ol><li>plug in usb and pick <code>sp-1ll</code> as the audio output on the phone or computer, then play.</li>
-        <li><kbd>function</kbd> + <kbd>vol-</kbd> with nothing cued (or from the first entry) cues <code>live</code> (it has no led of its own yet).</li>
+        <li>a <kbd>rwd</kbd> tap with nothing cued (or from the first entry) cues <code>live</code> (it has no led of its own yet).</li>
         <li><kbd>fwd</kbd> + <kbd>track n</kbd> takes it into slot n. the host's volume keys set its level.</li></ol>
       <h3 class="sub">why</h3>
       <p>latency is about 5 ms. it sounds while stopped too. when the host stops sending, the slot fades and waits. jams do not record the live input.</p>

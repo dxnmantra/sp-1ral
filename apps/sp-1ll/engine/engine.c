@@ -3078,7 +3078,7 @@ static void vol_fire(struct eng *e, int up, uint32_t raw)
 		*m = *m >= 128 ? 0 : 255;
 		draw_edit(e);
 	} else if (e->ctx == C_FN) {
-		cue_step(e, up ? 1 : -1); /* Function + vol: cue the next / previous item */
+		master_step(e, up ? 1 : -1); /* (the cue is the rocker's tap) */
 	}
 	/* (Play or a Track held: the vol keys do nothing, they are volume only) */
 }
@@ -8190,7 +8190,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->ghold = set[176] == 2;
 		c->gbars = set[177] >= 2 && set[177] <= 3 ? (uint8_t)(set[177] - 1) : 0;
 		memcpy(c->gmac, set + 192, sizeof(c->gmac));
-		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_LEN;
+		c->rk_tap = set[165] == 1 ? ENG_RT_LEN : ENG_RT_CUE;
 		c->fn_brake = set[172] == 2; /* 0 and 1: off */
 		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
 		c->rocker_hold = set[167] == 2 ? ENG_HOLD_RATCHET : c->rocker_hold;
@@ -9675,7 +9675,15 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	int nb = ENG_BLOCK >> e->hs;
 	size_t zb = sizeof(float) * (size_t)nb; /* a 24 kHz block has half the samples */
 	bool sil = false;
+	bool run = e->playing || e->tg.left || e->tg.v > 0.0f, mflat = !e->master.left;
 
+	/* stopped, silent and untouched for a second, no chord sound, no live input, no brake:
+	 * nothing can sound, the block is zeros (an input or a start renders again)
+	 */
+	if (rt && !run && e->quiet >= ENG_MS(1000) && !e->ch.on && e->lv.vn < 0 && e->tape == TAPE_OFF) {
+		memset(out, 0, sizeof(int16_t) * 2 * ENG_BLOCK);
+		return;
+	}
 	memset(L, 0, zb);
 	memset(R, 0, zb);
 	for (int n = 0; n < ENG_SLOTS; n++) { /* only the slots rendering apart read sl[] */
@@ -9688,7 +9696,6 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	memset(e->sb[1], 0, zb);
 	memset(e->key, 0, zb);
 	memset(e->csig, 0, zb);
-	bool run = e->playing || e->tg.left || e->tg.v > 0.0f, mflat = !e->master.left;
 	int s0 = rt && run ? pend_run(e, L, R, mg, true) : 0;
 
 	render_seg(e, s0, nb, L, R, mg, run);
@@ -9774,6 +9781,7 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	if (sil) {
 		memset(out, 0, sizeof(int16_t) * 2 * ENG_BLOCK);
 	}
+	e->quiet = !rt ? e->quiet : sil ? (uint16_t)(e->quiet < UINT16_MAX ? e->quiet + 1 : e->quiet) : 0;
 	float mk = mg[0] * (1.0f / 32768.0f);
 
 	for (int i = 0; !sil && i < ENG_BLOCK; i++) {
@@ -9910,9 +9918,11 @@ void eng_render(struct eng *e, int16_t *out)
 	jam_pre(e); /* a record start sees the state this block begins with; a replay's events */
 	route_tick(e);
 	while (q_get(&e->qin, &ev)) {
+		e->quiet = 0;
 		route_in(e, &ev);
 	}
 	while (q_get(&e->qio, &ev)) {
+		e->quiet = 0;
 		jam_in(e, &ev);
 	}
 	midi_step(e);

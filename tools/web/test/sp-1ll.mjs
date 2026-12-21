@@ -133,15 +133,15 @@ test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker s
   const N = [255, 0, 0, 0];
   eqBytes(SETM.grainMapBytes(SETM.GRAIN_MAP_DEF), Uint8Array.from([
     1, 0, 0x00, 0, 255, ...N, ...N, ...N, ...N, ...N, ...N, ...N, ...N, ...N,
-    1, 1, 0x10, 0, 255, 2, 0x00, 77, 224, 24, 0x00, 255, 46, 4, 0x00, 0, 230, 5, 0x20, 0, 166, 19, 0x20, 0, 140,
-    25, 0x20, 0, 64, 27, 0x20, 0, 128, 28, 0x00, 109, 255, 26, 0x20, 0, 38,
+    1, 1, 0x10, 0, 255, 2, 0x00, 77, 242, 24, 0x00, 255, 46, 4, 0x00, 0, 199, 5, 0x20, 0, 128, 19, 0x20, 0, 166,
+    25, 0x20, 0, 64, 27, 0x20, 0, 128, 21, 0x20, 149, 90, 29, 0xF0, 0, 217,
     3, 6, 0x00, 128, 255, ...N, ...N, ...N, ...N, ...N, ...N, ...N, ...N, ...N,
     1, 10, 0x10, 0, 230, 8, 0x00, 77, 242, 11, 0x20, 0, 204, ...N, ...N, ...N, ...N, ...N, ...N, ...N,
     1, 2, 0, 0, 38, 4, 0, 0, 0, 5, 0, 0, 217, 1, 0, 0, 255, 24, 0, 0, 255, 25, 0, 0, 0, 27, 0, 0, 0, 28, 0, 0, 109,
-    26, 0, 0, 0, ...N,
+    26, 0, 0, 0, 29, 0, 0, 0,
     1, 10, 0, 0, 255, 8, 0, 0, 250, ...N, ...N, ...N, ...N, ...N, ...N, ...N, ...N,
     1, 15, 0, 0, 204, 17, 0, 0, 153, ...N, ...N, ...N, ...N, ...N, ...N, ...N, ...N]), "the default map");
-  assert.equal(SETM.GRAIN_PARAMS.length, 29);
+  assert.equal(SETM.GRAIN_PARAMS.length, 30);
   const gm = [null, null, null, { flag: true, targets: [{ param: "pitch", curve: "sq", zone: 2, from: 128, to: 192 }] },
     { flag: true, targets: [{ param: "echo-verb mix", from: 0, to: 200 }, { param: "echo-verb decay", from: 0, to: 230 }] }];
   const gmr = SETM.setRecord({ settings: { pads: "granular", grain_map: gm } });

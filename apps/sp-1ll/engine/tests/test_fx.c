@@ -1007,6 +1007,73 @@ static void test_grain_cloud(void)
 	       pdb(br[0][1] / br[0][0]), pdb(br[1][1] / br[1][0]));
 }
 
+/* Keep (sound on sound): what the window held a turn ago stays under the input at equal power.
+ * 60 s of loud noise at the top of keep, alone and with the feedback at its top: the window's
+ * level stays near the input's (alone: at or under it) and nothing leaves the range.
+ * Then no input: the window empties to zeros (keep is below 1 a turn, and darker each turn).
+ */
+static void test_grain_keep(void)
+{
+	for (int t = 0; t < 4; t++) { /* either rate; keep alone, then with the feedback at its top */
+		uint32_t rng = 90u + (uint32_t)t;
+		double pin = 0.0, pw = 0.0;
+		float top = 0.0f, fb = t & 1 ? 0.95f : 0.0f, z1 = 0.0f;
+		int bad = 0, turns = 0;
+
+		fx_hs = (uint8_t)(t >> 1);
+		fx_grain_init(&G, 9u);
+		grain_knobs(&G);
+		fx_grain_set(&G, 1.0f);
+		CHECK(G.kg == 0.0f); /* off: the write is the one before keep */
+		G.keep = 1.0f;
+		G.fb = fb;
+		G.size = 0.9f;
+		G.spread = 0.78f;
+		for (int b = 0; b < 30000; b++) { /* 60 s */
+			float l[N], r[N];
+
+			for (int i = 0; i < gn(); i++) {
+				z1 += (fx_hs ? 0.2f : 0.1f) * /* noise low-passed near 800 Hz, peaks near full scale */
+				      (100000.0f * ((float)(fx_rng(&rng) >> 8) * (1.0f / 8388608.0f) - 1.0f) - z1);
+				l[i] = r[i] = z1;
+				pin += b >= 29000 ? (double)l[i] * l[i] : 0.0;
+			}
+			grain_blk(l, r);
+			for (int i = 0; i < gn(); i++) {
+				top = fabsf(l[i]) > top ? fabsf(l[i]) : top;
+				bad += !(fabsf(l[i]) < 1e6f) || !(fabsf(r[i]) < 1e6f);
+			}
+			bad += !(fabsf(G.kz) <= 32768.0f);
+		}
+		for (int i = 0; i < FX_GRAIN_LEN; i++) {
+			double v = fx_mu_dec[((const uint8_t *)G.buf)[i]];
+
+			pw += v * v;
+		}
+		pin /= 1000.0 * gn();
+		pw /= FX_GRAIN_LEN;
+		CHECK(bad == 0 && G.kg > 0.97f && G.kg < 0.98f && G.kin > 0.2f && top < 4.0f * 32768.0f);
+		CHECK(pdb(pw / pin) > (fb > 0.0f ? -3.0 : -8.0) && pdb(pw / pin) < (fb > 0.0f ? 12.0 : 1.0));
+		printf("  granular keep at %d Hz, feedback %.2f: 60 s of loud noise, the window %+.1f dB against the input, the grains' peak %.0f\n",
+		       48000 >> fx_hs, (double)fb, pdb(pw / pin), (double)top);
+		G.fb = 0.0f; /* the window alone: no input, each turn 0.975 of the last at most, and darker */
+		for (int z = 1; z && turns < 200; turns++) {
+			for (int b = 0; b < FX_GRAIN_LEN / FX_GRAIN_BLK; b++) {
+				float l[N] = {0}, r[N] = {0};
+
+				grain_blk(l, r);
+			}
+			z = 0;
+			for (int i = 0; i < FX_GRAIN_LEN; i++) {
+				z |= ((const uint8_t *)G.buf)[i] & 0x7F;
+			}
+		}
+		CHECK(turns < 200 && G.kz == 0.0f);
+		printf("  granular keep: with no input the window is all zeros after %d turns (%.0f s)\n", turns, turns * 1.024);
+	}
+	fx_hs = 0;
+}
+
 /* ---- granular safety and texture ---- */
 
 struct spawn {
@@ -1578,6 +1645,7 @@ int main(void)
 	test_shift();
 	test_grain();
 	test_grain_cloud();
+	test_grain_keep();
 	test_grain_texture();
 	test_grain_scan();
 	test_cycles();

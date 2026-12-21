@@ -425,7 +425,7 @@ GRAIN_PARAMS = ("playhead", "mix", "size", "pitch", "spread", "feedback", "tone"
                 "bank wave rate", "bank noise", "bank noise rate",
                 "color drive", "color wow", "color crush", "color tone",
                 "echo-verb mix", "echo-verb decay", "echo-verb tone", "echo-verb smear",
-                "echo-verb time", "scan", "reverse", "intervals", "drift", "density")
+                "echo-verb time", "scan", "reverse", "intervals", "drift", "density", "keep")
 GRAIN_TARGETS = 10
 GRAIN_REC = 1 + 4 * GRAIN_TARGETS
 GRAIN_CURVES = ("lin", "exp", "sq", "sqrt", "step4", "step8")

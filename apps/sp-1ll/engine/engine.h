@@ -142,11 +142,13 @@ enum { ENG_BK_PITCH, ENG_BK_DECAY, ENG_BK_TONE, ENG_BK_WET, ENG_BK_WAVES, ENG_BK
  * intervals (the chance a grain plays another note: of those 2 in 4 an octave down, 1 in 4 a
  * fifth up, 1 in 4 an octave up) and drift (the read point wanders, smoothly and at random, up
  * to a quarter of the window either way at 255) and density (the grains sounding at once, 1 at 0
- * to all 8 at 255, a new one every size / that many; 109: the 4 of a set without it).
+ * to all 8 at 255, a new one every size / that many; 109: the 4 of a set without it) and keep
+ * (sound on sound: how much of what the window held a turn, 1.02 s, ago stays under the input,
+ * a little darker each turn; 0 none, 255: 0.975 of it, the input down to 0.22).
  */
 enum { ENG_GP_HEAD, ENG_GP_MIX, ENG_GP_SIZE, ENG_GP_PITCH, ENG_GP_SPREAD, ENG_GP_FEEDBACK,
        ENG_GP_TONE, ENG_GP_BANK, ENG_GP_COLOR = ENG_GP_BANK + ENG_BK_N, ENG_GP_VERB = ENG_GP_COLOR + 4,
-       ENG_GP_SCAN = ENG_GP_VERB + 5, ENG_GP_REV, ENG_GP_OCT, ENG_GP_DRIFT, ENG_GP_DENS, ENG_GP_N };
+       ENG_GP_SCAN = ENG_GP_VERB + 5, ENG_GP_REV, ENG_GP_OCT, ENG_GP_DRIFT, ENG_GP_DENS, ENG_GP_KEEP, ENG_GP_N };
 /* The granular mode's map (set bytes 192-478): 7 records of ENG_GM_REC bytes, faders 1-4 then
  * Track 1-3. A record: flags (bit 0 set: this record, else the default one; bit 1 a fader:
  * bipolar, from at the fader's center, to at its top, mirrored below; an action: latched, a
@@ -726,7 +728,7 @@ uint32_t eng_stage_now(void);
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  18u
+#define ENG_PLAY_VER  19u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located

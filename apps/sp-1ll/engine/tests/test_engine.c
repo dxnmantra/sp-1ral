@@ -6534,7 +6534,7 @@ static void test_lofi(void)
 			run(2);
 			fader(1, 1023);
 			run(1000);
-			CHECK(E.gr.in && E.gr.von && E.gr.p[ENG_GP_FEEDBACK] > 128);
+			CHECK(E.gr.in && E.gr.von && E.gr.p[ENG_GP_FEEDBACK] >= 128 && E.gr.p[ENG_GP_KEEP] > 200);
 			for (int b = 0; b < 500; b++) {
 				step();
 				for (int i = 0; i < ENG_BLOCK; i++) {
@@ -7212,7 +7212,8 @@ static void test_grain_first(void)
 static void test_grain_cloud(void)
 {
 	float max = (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK), lo = 1e9f, hi = -1.0f, was, jump = 0.0f;
-	int turns = 0, clip = 0, over = 0, most = 0;
+	int turns = 0, clip = 0, over = 0, most = 0, up = 0, born = 0;
+	uint32_t left[FX_GRAIN_N] = {0};
 	double sum = 0.0;
 	bool back = false;
 
@@ -7231,10 +7232,16 @@ static void test_grain_cloud(void)
 	CHECK(E.grain.ov >= 4 && E.grain.ov <= 5);
 	fader(1, 1023);
 	run(2);
-	CHECK(E.gr.p[ENG_GP_SCAN] == 46 && E.gr.p[ENG_GP_SIZE] == 224 && E.gr.p[ENG_GP_SPREAD] == 230 &&
-	      E.gr.p[ENG_GP_FEEDBACK] == 166 && E.gr.p[ENG_GP_REV] == 64 && E.gr.p[ENG_GP_DRIFT] == 128 && E.gr.von);
-	CHECK(E.gr.p[ENG_GP_DENS] == 255 && E.grain.ov == 8 && E.grain.iv == E.grain.len / 8 && E.gr.p[ENG_GP_OCT] == 38);
-	CHECK(E.grain.prev > 0.24f && E.grain.prev < 0.26f && E.grain.len > 25000);
+	CHECK(E.gr.p[ENG_GP_SCAN] == 46 && E.gr.p[ENG_GP_SIZE] == 242 && E.gr.p[ENG_GP_SPREAD] == 199 &&
+	      E.gr.p[ENG_GP_FEEDBACK] == 128 && E.gr.p[ENG_GP_REV] == 64 && E.gr.p[ENG_GP_DRIFT] == 128 && E.gr.von);
+	/* the wash: 4 long grains at once, a new one every 0.2 s (jittered), none at another note
+	 * (the spread stays below its shimmer), all wet, the echo-verb darker, the window kept
+	 */
+	CHECK(E.gr.p[ENG_GP_DENS] == 109 && E.grain.ov == 4 && E.grain.iv == E.grain.len / 4 && E.gr.p[ENG_GP_OCT] == 0);
+	CHECK(E.grain.len > 0.75f * 48000 && E.grain.iv > 0.18f * 48000 && E.grain.iv < 0.22f * 48000);
+	CHECK(E.grain.spread < 0.8f && E.grain.poct == 0.0f && E.grain.dry < 0.001f && E.grain.wet > 0.999f);
+	CHECK(E.gr.p[ENG_GP_KEEP] == 217 && E.grain.kg > 0.9f && E.grain.kg < 0.975f && E.gr.p[ENG_GP_VERB + 2] == 90);
+	CHECK(E.grain.prev > 0.24f && E.grain.prev < 0.26f);
 	was = E.gr.lag;
 	for (int i = 0; i < 4000; i++) { /* 8 s: the window is 1.02 s, the scan 0.18x */
 		step();
@@ -7258,9 +7265,15 @@ static void test_grain_cloud(void)
 		}
 		most = live > most ? live : most;
 		sum += live;
+		for (int k = 0; k < FX_GRAIN_N; k++) { /* no grain above the song's pitch by more than the detune */
+			up += E.grain.g[k].left && E.grain.g[k].inc > E.grain.inc + E.grain.inc / 32;
+			born += E.grain.g[k].left > left[k];
+			left[k] = E.grain.g[k].left;
+		}
 	}
 	printf("  grain cloud: at the wash end %.1f grains sound at once on average, %d at most\n", sum / 4000.0, most);
-	CHECK(most == FX_GRAIN_N && sum / 4000.0 > 6.0);
+	printf("  grain cloud: %.1f new grains a second\n", born / 8.0);
+	CHECK(most <= 6 && sum / 4000.0 > 3.0 && sum / 4000.0 < 4.6 && up == 0 && born >= 3 * 8 && born <= 7 * 8);
 	/* (0.82 x 48 samples a block: an end every ~1.2 s) */
 	CHECK(turns >= 5 && turns <= 8 && jump < 48.0f && lo >= 0.0f && hi <= max + FX_GRAIN_BLK && hi > 0.9f * max); /* (the block just written: + 48) */
 	CHECK(clip == 0 && over == 0 && E.playing);

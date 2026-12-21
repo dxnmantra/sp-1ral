@@ -22,7 +22,7 @@ export const GRAIN_PARAMS = ["playhead", "mix", "size", "pitch", "spread", "feed
   "bank pitch", "bank decay", "bank tone", "bank wet", "bank waves", "bank wave rate", "bank noise", "bank noise rate",
   "color drive", "color wow", "color crush", "color tone",
   "echo-verb mix", "echo-verb decay", "echo-verb tone", "echo-verb smear", "echo-verb time",
-  "scan", "reverse", "intervals", "drift", "density"];
+  "scan", "reverse", "intervals", "drift", "density", "keep"];
 export const GRAIN_CONTROLS = ["fader 1", "fader 2", "fader 3", "fader 4", "track 1", "track 2", "track 3"];
 export const GRAIN_CURVES = ["lin", "exp", "sq", "sqrt", "step4", "step8"]; // chains.mjs CURVES
 export const GRAIN_TARGETS = 10;
@@ -31,13 +31,13 @@ const gt = (param, from, to, zone = 0) => ({ param, curve: "lin", zone, from, to
 /** The device's default map (engine.c gm_def): what plays with no map in the set. */
 export const GRAIN_MAP_DEF = [
   { name: "playhead", targets: [gt("playhead", 0, 255)] },
-  { name: "granulate", targets: [gt("mix", 0, 255, 1), gt("size", 77, 224), gt("scan", 255, 46), gt("spread", 0, 230),
-    gt("feedback", 0, 166, 2), gt("echo-verb mix", 0, 140, 2), gt("reverse", 0, 64, 2), gt("drift", 0, 128, 2),
-    gt("density", 109, 255), gt("intervals", 0, 38, 2)] },
+  { name: "granulate", targets: [gt("mix", 0, 255, 1), gt("size", 77, 242), gt("scan", 255, 46), gt("spread", 0, 199),
+    gt("feedback", 0, 128, 2), gt("echo-verb mix", 0, 166, 2), gt("reverse", 0, 64, 2), gt("drift", 0, 128, 2),
+    gt("echo-verb tone", 149, 90, 2), gt("keep", 0, 217, 15)] },
   { name: "tone", flag: true, targets: [gt("tone", 128, 255)] },
   { name: "ring", targets: [gt("bank wet", 0, 230, 1), gt("bank decay", 77, 242), gt("bank waves", 0, 204, 2)] },
   { name: "stutter", targets: [gt("size", 0, 38), gt("spread", 0, 0), gt("feedback", 0, 217), gt("mix", 0, 255),
-    gt("scan", 0, 255), gt("reverse", 0, 0), gt("drift", 0, 0), gt("density", 0, 109), gt("intervals", 0, 0)] },
+    gt("scan", 0, 255), gt("reverse", 0, 0), gt("drift", 0, 0), gt("density", 0, 109), gt("intervals", 0, 0), gt("keep", 0, 0)] },
   { name: "ring swell", targets: [gt("bank wet", 0, 255), gt("bank decay", 0, 250)] },
   { name: "crush", targets: [gt("color drive", 0, 204), gt("color crush", 0, 153)] },
 ];

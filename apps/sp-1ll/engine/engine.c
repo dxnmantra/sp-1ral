@@ -6703,9 +6703,10 @@ static void gr_reset(struct eng *e)
 
 /* The default map (engine.h ENG_GM_*; the studio's GRAIN_MAP_DEF). Faders: the playhead; the
  * granulate macro (from a light echo of short grains at the song's speed to the wash: the mix
- * over the lower half, the size up, the scan down to a sixth of the song's speed, spread, and
- * the density from 4 grains at once to all 8, and over the upper half feedback, the echo-verb,
- * 1 grain in 4 reversed, drift and 1 grain in 7 at another note); tone (rests at its center: low-pass below,
+ * over the lower half, the size up to 0.79 s (4 grains at once: about 5 new ones a second), the
+ * scan down to a sixth of the song's speed, spread (below the shimmer: no grain jumps up),
+ * from 3/8 of the travel keep, and over the upper half feedback, the echo-verb coming in and
+ * darker, 1 grain in 4 reversed and drift); tone (rests at its center: low-pass below,
  * high-pass above); ring (the band
  * bank: its wet over the lower half, decay, waves over the upper half). Actions: stutter (20 ms
  * grains, no spread, fed back, all wet), ring swell (the bank all wet at a long decay), crush
@@ -6714,16 +6715,16 @@ static void gr_reset(struct eng *e)
 #define GM_NO 0xFF, 0, 0, 0
 static const uint8_t gm_def[ENG_GM_N][ENG_GM_REC] = {
 	{1, ENG_GP_HEAD, 0x00, 0, 255, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO},
-	{1, ENG_GP_MIX, 0x10, 0, 255, ENG_GP_SIZE, 0x00, 77, 224, ENG_GP_SCAN, 0x00, 255, 46,
-	 ENG_GP_SPREAD, 0x00, 0, 230, ENG_GP_FEEDBACK, 0x20, 0, 166, ENG_GP_VERB, 0x20, 0, 140,
-	 ENG_GP_REV, 0x20, 0, 64, ENG_GP_DRIFT, 0x20, 0, 128, ENG_GP_DENS, 0x00, 109, 255,
-	 ENG_GP_OCT, 0x20, 0, 38},
+	{1, ENG_GP_MIX, 0x10, 0, 255, ENG_GP_SIZE, 0x00, 77, 242, ENG_GP_SCAN, 0x00, 255, 46,
+	 ENG_GP_SPREAD, 0x00, 0, 199, ENG_GP_FEEDBACK, 0x20, 0, 128, ENG_GP_VERB, 0x20, 0, 166,
+	 ENG_GP_REV, 0x20, 0, 64, ENG_GP_DRIFT, 0x20, 0, 128, ENG_GP_VERB + 2, 0x20, 149, 90,
+	 ENG_GP_KEEP, 0xF0, 0, 217},
 	{3, ENG_GP_TONE, 0x00, 128, 255, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO},
 	{1, ENG_GP_BANK + ENG_BK_WET, 0x10, 0, 230, ENG_GP_BANK + ENG_BK_DECAY, 0x00, 77, 242,
 	 ENG_GP_BANK + ENG_BK_WAVES, 0x20, 0, 204, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO},
 	{1, ENG_GP_SIZE, 0, 0, 38, ENG_GP_SPREAD, 0, 0, 0, ENG_GP_FEEDBACK, 0, 0, 217, ENG_GP_MIX, 0, 0, 255,
 	 ENG_GP_SCAN, 0, 0, 255, ENG_GP_REV, 0, 0, 0, ENG_GP_DRIFT, 0, 0, 0, ENG_GP_DENS, 0, 0, 109,
-	 ENG_GP_OCT, 0, 0, 0, GM_NO},
+	 ENG_GP_OCT, 0, 0, 0, ENG_GP_KEEP, 0, 0, 0},
 	{1, ENG_GP_BANK + ENG_BK_WET, 0, 0, 255, ENG_GP_BANK + ENG_BK_DECAY, 0, 0, 250, GM_NO, GM_NO, GM_NO, GM_NO,
 	 GM_NO, GM_NO, GM_NO, GM_NO},
 	{1, ENG_GP_COLOR, 0, 0, 204, ENG_GP_COLOR + 2, 0, 0, 153, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO,
@@ -6743,7 +6744,7 @@ static float mvalue(const struct eng_mt *m, float v);
 static void gm_values(struct eng *e)
 {
 	static const uint8_t def[ENG_GP_N] = {255, 0, 128, 128, 0, 0, 128, 128, 153, 128, 0, 0, 64, 0, 64,
-					      0, 0, 0, 255, 0, 170, 149, 128, 160, 255, 0, 0, 0, 109};
+					      0, 0, 0, 255, 0, 170, 149, 128, 160, 255, 0, 0, 0, 109, 0};
 	/* as mac_load's Z8: a zone in 1/8 of the travel */
 	static const uint8_t z8[16][2] = {{0, 8}, {0, 4}, {4, 8}, {0, 2}, {2, 4}, {4, 6}, {6, 8}, {0, 6},
 					  {2, 8}, {2, 6}, {0, 1}, {1, 8}, {4, 7}, {6, 7}, {7, 8}, {3, 8}};
@@ -7881,6 +7882,7 @@ static void fx_set(struct eng *e, int id)
 		g->prev = g->poct = 0.0f;
 		g->ov = e->cfg.pads == ENG_PAD_GRAIN && x->tgt == ENG_TGT_MASTER
 				? (uint8_t)(1 + (e->gr.p[ENG_GP_DENS] * 7 + 127) / 255) : 0;
+		g->keep = g->ov ? (float)e->gr.p[ENG_GP_KEEP] * (1.0f / 255.0f) : 0.0f;
 		fx_grain_set(g, eg);
 		if (e->cfg.pads == ENG_PAD_GRAIN && x->tgt == ENG_TGT_MASTER) {
 			/* the mode: f1 is the playhead (top: at the write head, bottom: a window back) */

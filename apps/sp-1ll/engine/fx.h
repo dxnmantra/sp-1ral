@@ -246,6 +246,9 @@ struct fx_grain {
 	float vs;   /* the voice speed (0.5 at half speed) */
 	uint8_t tex;                   /* texture (above) */
 	uint8_t ov;                    /* grains sounding at once, 1..8 (0: 4): a new one every size / ov */
+	float keep;                    /* sound on sound, 0..1: what the window held a turn ago stays under
+					* the input (0.975 a turn at 1, a little darker each turn)
+					*/
 	float prev, poct;              /* per grain: the chance it plays reversed; that it plays
 					* another note (2 in 4 an octave down, 1 in 4 a fifth up,
 					* 1 in 4 an octave up)
@@ -266,6 +269,7 @@ struct fx_grain {
 	float a1, a2, a3, ic1, ic2;    /* the loop's SVF */
 	float fbk[FX_GRAIN_BLK];       /* the last block's feedback, written with the next input */
 	float dry, wet;
+	float kg, kin, kz;             /* keep: the old audio's gain, the input's, the low-pass on the old */
 	float e0, e1;
 	float *tap;                    /* NULL, or n frames: the grains alone as they went out, mono */
 };

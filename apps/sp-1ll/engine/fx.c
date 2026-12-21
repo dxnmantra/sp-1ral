@@ -986,7 +986,7 @@ void fx_grain_reset(struct fx_grain *g)
 	g->c = (float)(FX_GRAIN_LEN - FX_GRAIN_LEN / 4);
 	g->xg = 1.0f;
 	g->vs = 1.0f;
-	g->ic1 = g->ic2 = 0.0f;
+	g->ic1 = g->ic2 = g->kz = 0.0f;
 	g->e0 = g->e1 = 0.0f;
 }
 
@@ -1033,6 +1033,10 @@ void fx_grain_set(struct fx_grain *g, float engage)
 	}
 	g->wet = fx_sin1(0.25f * mix);
 	g->dry = fx_sin1(0.25f * (1.0f - mix));
+	float kp = 0.86f * clampf(g->keep, 0.0f, 1.0f); /* equal power: the window's level stays */
+
+	g->kg = fx_sin1(0.25f * kp);
+	g->kin = fx_sin1(0.25f * (1.0f - kp));
 	g->e0 = g->e1;
 	g->e1 = engage;
 }
@@ -1043,6 +1047,7 @@ void fx_grain_write(struct fx_grain *g, const float *l, const float *r, int n)
 	bool fb = !g->fill;
 	uint8_t *b = (uint8_t *)g->buf;
 	uint32_t w = g->w;
+	int j0 = 0;
 
 	if (g->hold && fb) { /* the freeze hold: the window keeps what it holds */
 		g->nfb = 0;
@@ -1050,7 +1055,29 @@ void fx_grain_write(struct fx_grain *g, const float *l, const float *r, int n)
 	}
 	m = m > FX_GRAIN_BLK ? FX_GRAIN_BLK : m;
 	m = g->fill && (uint32_t)m > g->fill ? (int)g->fill : m;
-	for (int j = 0; j < m; j++) {
+	if (fb && g->kg > 0.0f) { /* sound on sound: the sample a turn old stays, low-passed (4.6 kHz) */
+		float kg = g->kg, kin = g->kin, kz = g->kz;
+
+		for (int j = 0; j < m; j++) {
+			float x = fx_hs ? 0.5f * (l[j] + r[j])
+					: 0.25f * ((l[2 * j] + l[2 * j + 1]) + (r[2 * j] + r[2 * j + 1]));
+
+			/* the old sample from its code's lower edge: each turn it loses a code at
+			 * least, so with no input the window ends in zeros
+			 */
+			uint8_t c = b[w];
+			float d = fx_mu_dec[c], h = (float)(4 << (c >> 4 & 7u));
+
+			kz += 0.7f * ((!(c & 0x7Fu) ? 0.0f : c & 0x80u ? d + h : d - h) - kz);
+			x = kin * x + kg * kz + (j < g->nfb ? g->fbk[j] : 0.0f);
+			b[w] = fx_mu_enc(32768.0f * clip3(x * (1.0f / 49152.0f)));
+			w = w + 1 == FX_GRAIN_LEN ? 0 : w + 1;
+		}
+		flush(&kz);
+		g->kz = kz;
+		j0 = m;
+	}
+	for (int j = j0; j < m; j++) {
 		float x = fx_hs ? 0.5f * (l[j] + r[j])
 				: 0.25f * ((l[2 * j] + l[2 * j + 1]) + (r[2 * j] + r[2 * j + 1]));
 

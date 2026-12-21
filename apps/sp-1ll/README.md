@@ -487,7 +487,7 @@ that defines none plays these:
 | fader | default macro |
 |---|---|
 | 1 | **playhead**: where in the window the grains read. Top: at the write head (now); bottom: a window back |
-| 2 | **granulate**: the bottom 2 % is dry and nothing runs; above it granular latches on the master (20 ms in) over the window as it is. The travel goes from a light echo to the wash: the mix over the lower half (dry .. grains, equal power); over the whole travel the size (40 ms .. 570 ms), the scan (the song's speed .. 0.18 of it), the spread (spray, pan, detune) and the density (4 .. 8 grains at once); over the upper half feedback (0 .. 0.64), the echo-verb (0 .. 0.55), reversed grains (0 .. 1 in 4), drift and grains at another note (0 .. 1 in 7) |
+| 2 | **granulate**: the bottom 2 % is dry and nothing runs; above it granular latches on the master (20 ms in) over the window as it is. The travel goes from a light echo to the wash, 4 grains at once all the way: the mix over the lower half (dry .. grains only, equal power); over the whole travel the size (40 ms .. 0.79 s: from 100 new grains a second to about 5), the scan (the song's speed .. 0.18 of it) and the spread (spray, pan, a detune of up to 0.4 semitones; it stops below the shimmer, so no grain jumps up a note); from 3/8 of the travel keep (0 .. 0.91 of it a turn: the window holds what it held and the new audio comes in under it); over the upper half feedback (0 .. 0.49), the echo-verb (0 .. 0.65, its tone down from 2.0 to 1.2 kHz), reversed grains (0 .. 1 in 4) and drift |
 | 3 | **tone**: rests at its center; below it a resonant low-pass on what feeds back, above it a high-pass |
 | 4 | **ring**: the band bank. Its wet over the lower half (0 .. 0.9), its decay over the whole travel (0.3 .. 0.95), its waves over the upper half |
 
@@ -518,11 +518,15 @@ is where they read it and how many overlap:
   another note (2 in 4 of those an octave down, 1 in 4 a fifth up, 1 in 4 an octave up).
   **drift**: the read point wanders, smoothly and at random (a new place to head for every
   256 ms), up to a quarter of the window either way.
+- **keep**: sound on sound. What the window held a turn (1.02 s) ago stays under the new
+  audio, at equal power (0: none; 255: 0.975 of it a turn, the new audio at 0.22), low-passed
+  at 4.6 kHz a turn, so what stays gets darker as it gets older. With the song stopped or cut
+  the window fades to silence (from full scale at the top of keep: about 100 s).
+  It costs one more table read a window sample (48 a block).
 - the spread, as before: position spray, timing jitter, pan, a detune of up to +-0.6
   semitones from 0.4, an octave-up shimmer from 0.8.
 Not in this round: a grain rate or size locked to the beat (the size is a time, the rate is
-size / density), an envelope skew, feedback as sound on sound, and the wet as a send (the mix
-is a crossfade).
+size / density), an envelope skew, and the wet as a send (the mix is a crossfade).
 
 **The map** (set bytes 192-478, 287 B a set): 7 records of 41 B, faders 1-4 then Track 1-3. A
 record is a flags byte (bit 0: this record is set, else the default above; bit 1: a fader is
@@ -533,8 +537,8 @@ mirror of it at the bottom (pitch from 128 to 192: an octave either way). An act
 jump to their to while the Track is held and return at the release, both on the snap grid like
 punch pads (a gesture loop keeps them as it keeps punches); a latched action is toggled by the
 press. With no grains running an action is the double flash. The params, each 0-255: playhead,
-mix, size, pitch, spread, feedback, tone, scan, reverse, intervals, drift, density (the
-grains; the last five above, their param numbers 24-28); bank pitch, bank decay, bank tone, bank
+mix, size, pitch, spread, feedback, tone, scan, reverse, intervals, drift, density, keep (the
+grains; the last six above, their param numbers 24-29); bank pitch, bank decay, bank tone, bank
 wet, bank waves, bank wave rate, bank noise, bank noise rate (the band bank, below); color
 drive, color wow, color crush, color tone (tape color on the master after the grains: on while
 drive, wow or crush is above 0); echo-verb mix, decay, tone, smear, time (the echo-verb on the

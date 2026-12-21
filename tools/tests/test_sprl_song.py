@@ -134,6 +134,7 @@ class Formats(unittest.TestCase):
         b = ss.set_record(settings={"pads": "fx throws", "rocker_tap": "cue",
                                     "rocker_armed_tap": "octave"})
         self.assertEqual(b[164:169], bytes([5, 2, 3, 0, 0]))
+        self.assertEqual((ss.set_record()[172], ss.set_record(settings={"fn_brake": "brake"})[172]), (0, 2))
         self.assertEqual(ss.set_record(settings={"pads": "punch pads"})[164], 5)
         # bytes 169-171: packed now = the new default (2); 0 is a set from before them
         self.assertEqual(ss.set_record()[170], 2)

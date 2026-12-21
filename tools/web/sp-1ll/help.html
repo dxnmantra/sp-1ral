@@ -81,11 +81,10 @@
       <h3 class="sub">how to</h3>
       <p>performance drawer, set settings, key routing: <code>vol+ out</code> or <code>vol- out</code> (default <code>stock</code>), then upload the set.
         a <strong>tap</strong> of the working key is its own action; a <strong>hold</strong> (from 250 ms) is the broken key's. so master volume: tap steps its way, hold steps the other way.
-        cue, loop length, the chord's quality picks and a track's setup work the same: tap its own, hold the other.</p>
+        cue and the chord's quality picks work the same: tap its own, hold the other.</p>
       <ul><li>restart: <kbd>track 2</kbd> + <kbd>track 3</kbd> + the working vol key, held 2 s.</li>
         <li>stop stays <kbd>function</kbd> + <kbd>play</kbd> 1 s (the restart keys cut slots 2 and 3 while held, so they are no stop).</li>
-        <li>in draw with <code>vol+ out</code>, taps are tap tempo and a hold is the morph.</li>
-        <li>track held + the working key 3 times toggles half speed / full speed for the whole mix.</li></ul>
+        <li>in draw with <code>vol+ out</code>, taps are tap tempo and a hold is the morph.</li></ul>
       <h3 class="sub">why</h3>
       <p>taps act when you let go, up to 250 ms later than stock: nothing rhythmic sits on the vol keys. a jam records the routed keys, so it replays the same on any routing.</p>
     </section>
@@ -116,13 +115,11 @@
           <tr><td>faders</td><td>slot volume</td><td>slot volume</td></tr>
           <tr><td><kbd>track</kbd> tap</td><td>cut on / off</td><td>cut on / off (latched)</td></tr>
           <tr><td><kbd>track</kbd> hold</td><td>momentary cut</td><td>momentary cut; 3 tracks held: solo the 4th</td></tr>
-          <tr><td><kbd>track</kbd> held + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">reverse / half speed, applied when the track is let go</td></tr>
-          <tr><td><kbd>track</kbd> held + <kbd>vol-</kbd> / <kbd>vol+</kbd> triple tap</td><td></td><td>the whole mix to half speed / back to full speed, on the next beat</td></tr>
+          <tr><td><kbd>track</kbd> held + <kbd>rwd</kbd> / <kbd>fwd</kbd></td><td colspan="2">half speed / reverse (each a toggle), applied when the track is let go</td></tr>
           <tr><td><kbd>track</kbd> held + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nothing: the double flash (the granular freeze moved to the granular mode: <kbd>function</kbd> + <kbd>track 4</kbd>)</td></tr>
           <tr><td><kbd>track</kbd> held + <kbd>fwd</kbd> tap</td><td></td><td>granular: release the freeze when the track is let go</td></tr>
           <tr><td><kbd>play</kbd></td><td>start</td><td>loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases</td></tr>
           <tr><td><kbd>play</kbd> triple tap</td><td></td><td>reset on the next beat: loop off, full speed, forward; cuts, effects and macros stay</td></tr>
-          <tr><td><kbd>play</kbd> held + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td></td><td>loop length x2 / /2 (1/32 beat .. 4 bars)</td></tr>
           <tr><td><kbd>play</kbd> held + rocker</td><td></td><td>move the loop back / forward by its length</td></tr>
           <tr><td><kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">master volume (16 steps, repeats when held)</td></tr>
           <tr><td><kbd>function</kbd> + fader</td><td colspan="2">the slot's <a href="#macros">flavor macro</a></td></tr>
@@ -132,9 +129,10 @@
           <tr><td><kbd>fwd</kbd> held, then <kbd>function</kbd></td><td></td><td>a <a href="#gesture-loops">gesture loop</a>: the take begins on the bar line; again: it closes on the bar line and loops</td></tr>
           <tr><td><kbd>rwd</kbd> held, then <kbd>function</kbd></td><td></td><td>the <a href="#gesture-loops">gesture loop</a> goes, on the snap grid</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td><a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td>where the set has it (<a href="#rocker-settings">rocker settings</a>; a granular set always): <a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>the song speed one step down / up on the next beat (an octave, a fifth, a fourth below .. above; the pitch moves with it). a chord set: the chords' rocker instead</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td>nothing</td></tr>
-          <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nudge the phase 5 ms back / forward, or cue the previous / next set-list item (<a href="#rocker-settings">rocker settings</a>)</td></tr>
+          <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>the <kbd>play</kbd> loop on: its length /2 / x2 (1/32 beat .. 4 bars). no loop: nothing, or cue the previous / next set-list item (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike a chord of the song's key: tracks 1 .. 4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting <code>chord layout</code> steps: chord n, pairs 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, a punch (<a href="#pad-modes">pad modes</a>)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum the next chord of the <a href="#chords">phrase</a> (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain, arpeggiate or ratchet</td></tr>
@@ -146,7 +144,7 @@
       </table>
       <h3 class="sub">triple taps</h3>
       <p>taps 1 and 2 act at once as always; a 3rd tap inside a short window (about an eighth note at 120 bpm) swaps its own
-        action for the reset or the whole-mix speed change, on the next beat. so you hear taps 1 and 2 before the 3rd lands.</p>
+        action for the reset, on the next beat. so you hear taps 1 and 2 before the 3rd lands.</p>
     </section>
 
     <section class="plate" id="layers">
@@ -154,7 +152,7 @@
       <p>the same keys do different things depending on what you hold. let go and you are home again.</p>
       <dl class="kv">
         <dt>home</dt><dd>nothing held: faders are volumes, tracks cut, play loops.</dd>
-        <dt><kbd>function</kbd> held</dt><dd>faders play the flavor macros; tracks strike chords; vol cues songs; rocker brakes or echoes out.</dd>
+        <dt><kbd>function</kbd> held</dt><dd>faders play the flavor macros; tracks strike chords; vol cues songs; rocker taps step the song speed, <kbd>rwd</kbd> held brakes where the set has it.</dd>
         <dt><kbd>function</kbd> tap + hold</dt><dd>draw: the faders draw a lane's 4 points.</dd>
         <dt>rocker held</dt><dd>mix-in: the faders become crossfaders to the cued song.</dd>
         <dt><kbd>play</kbd> held</dt><dd>loop length and loop position.</dd>
@@ -207,7 +205,7 @@
       <h2>play and cut</h2>
       <h3 class="sub">how to</h3>
       <p><kbd>play</kbd> starts. <kbd>function</kbd> + <kbd>play</kbd> held 1 s stops. a <kbd>track</kbd> tap cuts that slot on or off, a hold cuts it only while held, and 3 tracks held solo the 4th.
-        <kbd>rwd</kbd> / <kbd>fwd</kbd> taps nudge the beat 5 ms to line up with another player.</p>
+        the vol keys only ever change the volume; the rocker is the time control.</p>
       <h3 class="sub">why</h3>
       <p>a cut is immediate, with a 2 ms ramp so it does not click. there is no fade-out cut on purpose: fade with the fader, then cut.
         a cut slot keeps its place and comes back exactly in time. the song's end stops and rewinds to its start.</p>
@@ -217,10 +215,10 @@
       <h2>loops and speed</h2>
       <h3 class="sub">how to</h3>
       <ul><li><kbd>play</kbd> while playing: a 1-beat loop from the press. tap to latch, hold for a momentary loop, <kbd>play</kbd> again to release.</li>
-        <li><kbd>play</kbd> held + <kbd>vol+</kbd> / <kbd>vol-</kbd>: loop twice as long / half as long (1/32 beat .. 4 bars).</li>
+        <li><kbd>fwd</kbd> / <kbd>rwd</kbd> tap with the loop on: twice as long / half as long (1/32 beat .. 4 bars). shorter, the loop is the part the song is in: no jump.</li>
         <li><kbd>play</kbd> held + rocker: move the loop back or forward by its own length.</li>
-        <li><kbd>track n</kbd> held + <kbd>vol+</kbd>: reverse that slot; + <kbd>vol-</kbd>: half speed. both apply when you let go of the track.</li>
-        <li><kbd>track</kbd> held + <kbd>vol-</kbd> triple tap: the whole mix to half speed; <kbd>vol+</kbd> triple tap: back to full speed.</li>
+        <li><kbd>track n</kbd> held + <kbd>fwd</kbd>: reverse that slot; + <kbd>rwd</kbd>: half speed. both apply when you let go of the track.</li>
+        <li><kbd>function</kbd> + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap: the whole mix one speed step down / up, on the next beat (not in a chord set).</li>
         <li><kbd>play</kbd> triple tap: reset on the next beat (loop off, full speed, forward). cuts, effects and macros stay.</li></ul>
       <h3 class="sub">why</h3>
       <p>the loop is on the master: all slots loop together, on the beat. half speed drops the pitch an octave, like a slowed tape.</p>
@@ -237,7 +235,7 @@
         <li>it lets go by itself 25 s after the last key you pressed inside it (a fader move does not count), or 100 s after <kbd>function</kbd> went down: the play row blinks through the last 2 s. let <kbd>function</kbd> go then.</li></ul>
       <h3 class="sub">what it leaves alone</h3>
       <p>macros, chords, pads, cue and the brake are function's: not reachable inside the hold, and a macro or punch depth set before it stays as it was.
-        <kbd>track</kbd> held + rocker, the rocker alone and the triple-tap reset are left out (they cannot be undone): a nack, or nothing. the master volume stays where you put it.</p>
+        the rocker alone and the triple-tap reset are left out (they cannot be undone): nothing, or a nack. the master volume stays where you put it.</p>
       <h3 class="sub">why</h3>
       <p>a breakdown you can always get out of: cut the drums, loop a beat, pull the bass down, and one finger up brings the whole mix back on the grid.
         <kbd>function</kbd> let go within 400 ms of the tap is still the <a href="#jams">jam</a> tap.</p>
@@ -327,9 +325,10 @@
 
     <section class="plate" id="rocker-settings">
       <h2>rocker settings</h2>
-      <p>set settings, two choices for a rocker tap. the rocker hold stays <a href="#mix-in">mix-in</a>.</p>
+      <p>set settings, the choices for the rocker. the rocker hold stays <a href="#mix-in">mix-in</a>.</p>
       <dl class="kv">
-        <dt>rocker tap</dt><dd>phase nudge (the default: 5 ms back / forward), or cue: <kbd>fwd</kbd> = the next set-list item, <kbd>rwd</kbd> = the previous.</dd>
+        <dt>rocker tap</dt><dd>with no <kbd>play</kbd> loop on: nothing (the default), or cue: <kbd>fwd</kbd> = the next set-list item, <kbd>rwd</kbd> = the previous. with the loop on a tap is its length.</dd>
+        <dt>function + rwd held</dt><dd>nothing (the default), or the <a href="#brake">brake</a>. a granular set brakes either way, and the grains go with it (the brake lift); a chord set's rocker stays the chords'.</dd>
         <dt>rocker after a chord</dt><dd>with <kbd>function</kbd> held after a strike: strum (the default), voicing walk (<kbd>fwd</kbd>: the lowest tone an octave up, <kbd>rwd</kbd>: the highest an octave down) or octave (up / down).
           a walk retunes the sounding chord at once, and later strikes start from it.</dd>
         <dt>rocker hold</dt><dd>after a strike: sustain the chord (the default), arpeggiate it, or ratchet: the whole chord struck again every step.
@@ -338,7 +337,7 @@
           the two faders' macros hold meanwhile and wait for a move afterwards.</dd>
       </dl>
       <h3 class="sub">why</h3>
-      <p>a player who never nudges can cue with one thumb; a walk plays a chord's voicings without a strum. a jam keeps the settings it was recorded with.</p>
+      <p>a player who cues often can do it with one thumb; a walk plays a chord's voicings without a strum. a jam keeps the settings it was recorded with.</p>
     </section>
   </div>
 
@@ -432,7 +431,7 @@
       <h2>brake</h2>
       <p>stops the whole mix over 2 beats, like pulling the plug on a turntable or a tape.</p>
       <h3 class="sub">how to</h3>
-      <p><kbd>function</kbd> + <kbd>rwd</kbd> held while playing. let go and it comes back over half a beat, landing on the beat as if the song had run on. three sounds, picked in <a href="#tuning">device tuning</a> (brake style: 0 tape, 1 crush, 2 wash), so one style for every song:</p>
+      <p><kbd>function</kbd> + <kbd>rwd</kbd> held while playing, in a set that has the brake on (<a href="#rocker-settings">rocker settings</a>) and in every granular set. let go and it comes back over half a beat, landing on the beat as if the song had run on. three sounds, picked in <a href="#tuning">device tuning</a> (brake style: 0 tape, 1 crush, 2 wash), so one style for every song:</p>
       <dl class="kv">
         <dt>tape</dt><dd>the default: slows down, the pitch falling with the speed, to silence.</dd>
         <dt>crush</dt><dd>keeps time; its bits and sample rate fall away, then it fades out.</dd>
@@ -722,6 +721,7 @@
       <dl class="kv">
         <dt>snap, grid, late window</dt><dd>on: actions wait for the next grid point; a press just after one (within the late window) fires at once. loose: a press just before one stays where you played it too, so only a press far off is moved. off: every press as played. turn it down as your timing improves.</dd>
         <dt>swing</dt><dd>moves the 1/16 grid's off points later (54% .. 66%, 66% = a triplet feel), so snapped chords, loops and cues sit with a swung song. other grids stay straight.</dd>
+        <dt>function + rwd held</dt><dd>nothing, or the brake (<a href="#rocker-settings">rocker settings</a>).</dd>
         <dt>rocker hold</dt><dd>a held strum sustains the chord, arpeggiates, or ratchets (<a href="#rocker-settings">rocker settings</a>).</dd>
         <dt>chord source</dt><dd>which stem the harmonizer and arpeggio use.</dd>
         <dt>pickup hint</dt><dd>the soft track blink when a fader is away from its value.</dd>

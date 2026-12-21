@@ -107,21 +107,20 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | faders | slot volume (absolute) | slot volume |
 | track tap | cut on / off | cut on / off (latched) |
 | track hold | momentary cut | momentary cut; 3 tracks held: solo the 4th |
-| track held + vol+ / vol- | reverse / half speed, applied when the track is let go | same |
-| track held + vol- / vol+ triple tap | | the whole mix to half speed / back to full speed, on the next beat |
-| track held + rwd / fwd tap | | nothing: the double flash (the granular freeze of earlier versions is the granular mode's function + track 4) |
+| track held + rwd / fwd | half speed / reverse (each a toggle), applied when the track is let go | same |
+| track held + vol+ / vol- | master volume, as anywhere (the vol keys only change the volume) | same |
 | play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases |
 | play triple tap | | reset on the next beat: loop off, full speed, forward; cuts, effects and macros stay |
-| play held + vol+ / vol- | | loop length x2 / /2 (1/32 beat .. 4 bars) |
 | play held + rocker | | move the loop back / forward by its length |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
 | function + fader | the slot's flavor macro (absolute) | same |
 | function + play 1 s | | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |
 | function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
 | function + vol+ / vol- | cue the next / previous song, around past either end (the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
-| function + rwd held | | brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock |
-| function + fwd held | | nothing (echo out is gone) |
-| rwd / fwd tap | | nudge the phase 5 ms back / forward |
+| function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a tap tempo is x 1 again). A chord set: the chords' rocker instead |
+| function + rwd held | | where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock. In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
+| function + fwd held | | nothing |
+| rwd / fwd tap | | the Play loop on: its length /2 / x2 (1/32 beat .. 4 bars; shorter: the loop is the part the song is in, no jump). No loop: nothing, or cue previous / next where the set says so |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
 | fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
 | rwd held, then function | | the gesture loop goes, on the snap grid (a take: at once) |
@@ -138,16 +137,15 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 came up with Function still down (and nothing else held), the hold begins: the engine treats
 Function as let go (macros keep their values, the faders wait for a move) and the controls are
 the home layer's: faders = slot volumes, Track tap / hold = cuts and the 3-key solo, Track held
-+ vol = reverse / half speed (the triple tap: the whole mix), Play = loops (tap, hold, Play
-held + vol / rocker). When Function comes up, everything those controls changed returns to
++ rocker = half speed / reverse, Play = loops (tap, hold, Play
+held + rocker). When Function comes up, everything those controls changed returns to
 where it was when the hold began: volumes (a 20 ms glide; the faders then wait for a move, as
 after any layer), cuts, reverse and half speed, the loop (a loop made inside goes; a latched
 loop that was on comes back with its length and place, the songs back inside it in phase). The
 return lands on the snap grid like any action (inside the late window, with snap off, or
 stopped: at the release). The Play row shows Function's look (dim, the beat lit) while it
 holds. Not reachable inside it: macros, chords, pads, cue and the brake (they are
-Function's). Left out, because they are not undone: Track held + rocker
-(a nack, as anywhere), the rocker alone (nudge, cue, mix-in: nothing), the triple-tap reset (a nack). Not
+Function's). Left out, because they are not undone: the rocker alone (loop length, cue, mix-in: nothing), the triple-tap reset (a nack). Not
 part of it: the master volume (it stays where you put it), macros and punch depths (as they
 were), a chord source picked by touch. It lets go by itself, as if Function came up, 25 s
 after the last key press inside it (the Play tap that began it counts; a fader move does not)
@@ -217,23 +215,19 @@ ignored, and the working one does both keys' jobs in every row above: a **tap** 
 within 250 ms) is its own action, at the release; a **hold** is the broken key's action from
 250 ms, held until the release (so master volume: tap = a step its way, hold = steps the other
 way, repeating; cue: tap = its direction, hold = the other; the quality picks: tap latches its
-own pick, a hold is the other pick, momentary past 500 ms, latched when let go sooner; loop
-length: tap its own, hold the other; track setup: tap its own toggle, hold the other's, both
-at the drop as before). Exceptions: in draw with `vol+ out` the taps are tap tempo (timed by
-their releases) and a hold is the morph; the whole-mix triple tap (track held + the working key
-x3) toggles: half speed, or back to full when every slot is at half (play triple tap's reset
-also brings full speed back). Restart: track 2 + track 3 + the working key held 2 s (way out,
+own pick, a hold is the other pick, momentary past 500 ms, latched when let go sooner; nothing else sits on the vol keys). Exceptions: in draw with `vol+ out` the taps are tap tempo (timed by
+their releases) and a hold is the morph. Restart: track 2 + track 3 + the working key held 2 s (way out,
 above). Taps act at their release, up to 250 ms later than stock; nothing rhythmic sits on the
 vol keys. What a recording logs is the routed keys, so a jam replays the same on any routing.
 
 **Triple taps** delay nothing: the 1st and 2nd tap act at once as always (play: the loop,
-then its release; track + vol: half / reverse, then back), and a 3rd tap inside the window
-replaces its own action with the reset or the whole-mix speed change, on the next beat. The
+then its release), and a 3rd tap inside the window
+replaces its own action with the reset, on the next beat. The
 window is musical: the note value nearest 250 ms at the current tempo (1/8 at ~120 bpm, 1/4 at
-~60), 250 ms with no tempo, and never longer than the master loop (play held + vol- shortens
+~60), 250 ms with no tempo, and never longer than the master loop (a rwd tap shortens
 it). The tradeoff: a single tap sounds exactly as before (the loop starts at the press, 1 beat
 long, so the window runs inside it), but taps 1 and 2 of a triple are heard (a loop that is
-released again, a half speed that is undone) before the 3rd lands.
+released again) before the 3rd lands.
 
 A cut is immediate (a 2 ms ramp, no click). There is no fade-mute option, by design: fade with
 the fader, then cut.
@@ -315,8 +309,8 @@ admitted like a latch.
 
 **Granular** plays in the granular mode only (a set's Function + Track mode, below): it left
 the stem chains, the flavor macros and the studio's chain editor, and the freeze gesture (Track
-held + rwd / fwd) is gone, the mode's Function + Track 4 in its place; Track held + a rocker tap
-is the double flash. A chain record's node type 3 (granular, in songs packed before) reads as an
+held + rwd / fwd) is gone, the mode's Function + Track 4 in its place; Track held + the rocker
+is the slot's half speed / reverse. A chain record's node type 3 (granular, in songs packed before) reads as an
 empty node, off; the default chain is filter > color > (empty) > space; the other role's wash
 macro is the blend, the send to the echo-verb and wow, with no grains under it; the studio's
 macro preset full rip is replaced by throw (the echo send alone, bottom to top).
@@ -635,11 +629,10 @@ cap has room: what the master chain holds beside the grains lets go first, then 
 The CPU guard taking the grains ends the mode's hold on the master the same way, with the
 double flash: fader 2 then does nothing until it has been at its bottom (pushed up from where
 it stands it brings nothing in; the first time, before any refusal or fade, a move of the
-pickup up or down from wherever it stands takes it). In a granular set the wash brake plays as crush, and the
-Track held + rocker is the double flash (as in any set).
+pickup up or down from wherever it stands takes it). In a granular set the wash brake plays as crush.
 
-The home rocker tap (byte 165): **phase nudge** (default) or **cue**: fwd = next set-list item,
-rwd = previous (the rocker hold stays mix-in). The rocker tap after a chord strike (byte 166):
+The home rocker tap with no Play loop on (byte 165): **nothing** (default) or **cue**: fwd = next set-list item,
+rwd = previous (the rocker hold stays mix-in; with the loop on the tap is its length). Function + rwd held (byte 172): **nothing** (default) or the **brake**; a granular set brakes either way (the brake lift), and a chord set's Function + rocker stays the chords'. The rocker tap after a chord strike (byte 166):
 **strum** (default), **voicing walk** (fwd = the lowest tone an octave up, rwd = the highest an
 octave down) or **octave** (up / down); in the two walks the press moves the voicing at once (the
 sounding chord retunes, later strikes lead from it) and the rocker does not strum or arpeggiate.

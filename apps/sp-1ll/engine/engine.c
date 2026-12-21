@@ -1,6 +1,6 @@
 /*
  * sp-1ll engine core (engine.h): the master beat clock (lead song, tempo glide on a lead
- * change, phase nudge), song timelines, 8 voices streaming IMA-ADPCM from per-voice block
+ * change), song timelines, 8 voices streaming IMA-ADPCM from per-voice block
  * caches with an earliest-deadline read scheduler and admission, the 4 slots with their
  * transitions (switch on the bar, equal-power crossfades, mix-in faders with entry pickup by
  * crossing, swap, roll, take all, parked / doubled slots), the set-list cue, brake, echo
@@ -23,7 +23,8 @@
 
 enum { C_HOME, C_FN, C_PLAY, C_TRACK, C_MIX };
 enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A_STRUM, A_SCENE,
-       A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK, A_GDROP, A_GBACK };
+       A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK, A_GDROP, A_GBACK,
+       A_LENH /* A_LEN from the rocker's tap: a shorter loop is the part the song is in */ };
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK }; /* who moves a slot's crossfade */
@@ -149,8 +150,6 @@ uint32_t eng_prof_dec, eng_prof_blk; /* host cycle model: frames decoded, blocks
 #define PROF_BLK()  ((void)0)
 #endif
 #define BLK_PER_S_Q16  (95u * 65536u + 3277u) /* 48000 / 505 blocks/s at 1.0x, Q16 */
-#define NUDGE_FRAMES   240           /* phase nudge 5 ms ... */
-#define NUDGE_BLOCKS   10            /* ... over a 20 ms ramp (x 1.25 / x 0.75) */
 #define RD_HDR         0xFF
 #define RD_DROP        0xFE
 #define RD_NTH         0xFD          /* a note track's header block (rd.item = timeline) */
@@ -381,6 +380,17 @@ static uint64_t beat_of(uint32_t bpm)
 	return q1 << 16 | (q2 & 0xFFFFu);
 }
 
+/* The song speed's steps (Function + rwd / fwd), Q16: a fourth, a fifth and an octave down and
+ * up; step 0 is the song as it is (x 1, exactly).
+ */
+#define SPD_N 3
+static const uint32_t spd_tab[2 * SPD_N + 1] = {32768u, 43691u, 49152u, 65536u, 87381u, 98304u, 131072u};
+
+static uint32_t spd_mul(const struct eng *e, uint32_t x)
+{
+	return e->spd_i ? (uint32_t)((uint64_t)x * spd_tab[e->spd_i + SPD_N] >> 16) : x;
+}
+
 /* Song frames per output frame (Q32.32): gridded songs follow the master tempo, others
  * play at their native tempo; x the bench speed either way (in the master BPM).
  */
@@ -389,7 +399,7 @@ static uint64_t ratio(const struct eng *e, const struct eng_song *s)
 	if (e->bpm && s->bpm && (s->tflags & T_GRID)) {
 		return ((uint64_t)e->bpm << 32) / s->bpm;
 	}
-	return (uint64_t)e->cfg.speed_q16 << 16;
+	return (uint64_t)spd_mul(e, e->cfg.speed_q16) << 16;
 }
 
 static void retempo(struct eng *e)
@@ -536,6 +546,8 @@ static void set_lead(struct eng *e, int j, bool glide)
 	uint32_t want = (uint32_t)((uint64_t)(e->proj ? e->proj : s->bpm) * e->cfg.speed_q16 >> 16);
 
 	want = e->tap_bpm && want ? e->tap_bpm : want; /* a tapped, a project tempo hold over it */
+	e->spd_base = want;
+	want = spd_mul(e, want); /* the song speed's step holds over a lead change */
 	e->lead = (int8_t)j;
 	if (want && glide && e->bpm && e->playing && e->started) {
 		grid_rebase(e);
@@ -630,7 +642,7 @@ static void tl_start(struct eng *e, int j, int64_t at)
 	t->lp = false;
 }
 
-/* Predicted song frame of a timeline at master frame `at` (no loop, nudge). */
+/* Predicted song frame of a timeline at master frame `at` (no loop). */
 static int64_t tl_pos(const struct eng *e, int j, int64_t at)
 {
 	const struct eng_tl *t = &e->tl[j];
@@ -732,12 +744,11 @@ static bool aligned(const struct eng *e, int n)
 	return !e->slot[v->slot].rev && !e->slot[v->slot].half && !v->det && !v->br;
 }
 
-/* Song frames per output frame of a timeline in this block (with a nudge ramp). */
+/* Song frames per output frame of a timeline in this block. */
 static uint64_t tl_inc(const struct eng *e, const struct eng_tl *t)
 {
-	uint64_t inc = t->inc_q;
-
-	return !e->nudge_left ? inc : e->nudge_dir > 0 ? inc + (inc >> 2) : inc - (inc >> 2);
+	(void)e;
+	return t->inc_q;
 }
 
 static uint64_t voice_inc0(const struct eng *e, int n)
@@ -752,9 +763,7 @@ static uint64_t voice_inc0(const struct eng *e, int n)
 		return (inc >> 16) * (uint64_t)(a * 65536.0f);
 	}
 	if (e->slot[v->slot].half) {
-		uint64_t inc = t->inc_q >> 1;
-
-		return !e->nudge_left ? inc : e->nudge_dir > 0 ? inc + (inc >> 2) : inc - (inc >> 2);
+		return t->inc_q >> 1;
 	}
 	return tl_inc(e, t);
 }
@@ -2246,7 +2255,7 @@ static void scene_apply(struct eng *e, int64_t anchor, int off)
 	}
 }
 
-/* ---- brake, nudge ---- */
+/* ---- brake ---- */
 
 /* Tape stop / start time, frames: a beat x 2^(knob / 64 - 1), 1/2 beat .. ~8 beats. */
 static uint32_t tape_time(const struct eng *e, uint8_t k)
@@ -2444,16 +2453,6 @@ static void on_beat(struct eng *e, uint8_t a, int8_t arg)
 
 	pend_add(e, a, arg, at, e->M);
 	e->rejoin = a == A_RESET || (a == A_SPEED && !arg) ? at : e->rejoin;
-}
-
-static void nudge(struct eng *e, int dir)
-{
-	if (!e->playing || e->nudge_left) {
-		return;
-	}
-	e->nudge_left = NUDGE_BLOCKS;
-	e->nudge_dir = (int8_t)dir;
-	e->g0_q -= (int64_t)dir * ((int64_t)NUDGE_FRAMES << 32); /* the grid moves with the songs */
 }
 
 /* ---- beat repeat: a slot's voice loops a window from a grid point ---- */
@@ -2813,7 +2812,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		e->flash_fire = e->blk + ENG_MS(40);
 		return;
 	}
-	if (a == A_LEN) {
+	if (a == A_LEN || a == A_LENH) {
 		int ex = e->loop_e + arg;
 
 		if (ex < -5 || ex > loop_emax(e)) {
@@ -2827,6 +2826,13 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 
 			if (!t->used || !t->lp) {
 				continue;
+			}
+			if (a == A_LENH && t->S >= t->la + len) {
+				/* shorter, the song past its new end: the loop is the part the song is
+				 * in (it plays on without a jump; a jump back to the start would wait
+				 * for blocks that are not read yet)
+				 */
+				t->la += (t->S - t->la) / len * len;
 			}
 			t->lz = t->la + len;
 			if (t->S >= t->lz) {
@@ -2867,7 +2873,7 @@ static void trigger(struct eng *e, uint8_t a, int8_t arg, int64_t raw)
 	int64_t anchor, at;
 
 	if (!e->playing) {
-		if (a == A_LEN || a == A_CHORD || a == A_STRUM) {
+		if (a == A_LEN || a == A_LENH || a == A_CHORD || a == A_STRUM) {
 			act(e, a, arg, raw, 0);
 		}
 		return;
@@ -3003,6 +3009,57 @@ static void master_step(struct eng *e, int d)
 	e->show_vol = e->blk + ENG_MS(1000);
 }
 
+/* Function + rwd / fwd tapped: the whole song a step slower / faster (spd_tab; the pitch goes
+ * with it, as a tape's). Gridded songs follow the master tempo, so the tempo takes the step on
+ * the next beat point and the grid keeps its place; the others turn at once. Admitted like any
+ * start: the reads and the resampling voices at the new speed must fit, else a nack and the
+ * speed stays. Not under a MIDI clock (it holds the tempo).
+ */
+static void speed_step(struct eng *e, int dir)
+{
+	int was = e->spd_i, to = was + dir;
+	uint32_t bpm = e->bpm;
+
+	if (to < -SPD_N || to > SPD_N || e->ck.on) {
+		nack(e);
+		return;
+	}
+	if (!was) {
+		e->spd_base = e->bpm_steps ? e->bpm_tgt : e->bpm; /* the tempo the steps scale */
+	}
+	e->spd_i = (int8_t)to;
+	uint32_t want = spd_mul(e, e->spd_base);
+
+	e->bpm = bpm ? want : 0; /* as it would be: the admission's numbers */
+	retempo(e);
+	bool ok = admit(e, -1, false, 0) && cpu_ok(e);
+
+	e->bpm = bpm;
+	if (!ok) {
+		e->spd_i = (int8_t)was;
+		retempo(e);
+		e->refusals++;
+		nack(e);
+		return;
+	}
+	e->flash_fire = e->blk + ENG_MS(40);
+	if (!bpm) {
+		return; /* no master tempo: the songs' own, turned already */
+	}
+	if (e->playing && e->started) {
+		e->spd_i = (int8_t)was; /* the songs keep their speed until the beat point */
+		retempo(e);
+		e->spd_i = (int8_t)to;
+		grid_rebase(e);
+		e->bpm_tgt = want;
+		e->bpm_steps = 1;
+	} else {
+		e->bpm = want;
+		e->bpm_steps = 0;
+		retempo(e);
+	}
+}
+
 /* A single vol press, after the pair window (raw = its press block). */
 static void vol_fire(struct eng *e, int up, uint32_t raw)
 {
@@ -3019,35 +3076,8 @@ static void vol_fire(struct eng *e, int up, uint32_t raw)
 		draw_edit(e);
 	} else if (e->ctx == C_FN) {
 		cue_step(e, up ? 1 : -1); /* Function + vol: cue the next / previous item */
-	} else if (e->ctx == C_PLAY) {
-		trigger(e, A_LEN, up ? 1 : -1, e->M - (int64_t)(e->blk - raw) * ENG_BLOCK);
-	} else if (e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
-		struct eng_slot *s = &e->slot[__builtin_ctz(e->keys & TRACKS)];
-		uint8_t n = e->vtap[up] && raw - e->vtap_at[up] <= tap_win(e) ? e->vtap[up] + 1 : 1;
-
-		e->vtap[up] = n;
-		e->vtap_at[up] = raw;
-		if (n == 3) { /* a triple tap: the whole mix, on the beat (taps 1-2 toggled twice) */
-			bool half = !up; /* vol-: half speed, vol+: full speed */
-
-			if (e->cfg.vroute) { /* one vol key: it toggles (half unless all are at half) */
-				half = false;
-				for (int k = 0; k < ENG_SLOTS; k++) {
-					half |= !e->slot[k].half;
-				}
-			}
-			e->vtap[up] = 0;
-			on_beat(e, A_SPEED, half);
-			return;
-		}
-		if (up) {
-			s->prev = !s->prev;
-		} else {
-			s->phalf = !s->phalf;
-		}
-		s->setup = true;
-		update_mutes(e);
 	}
+	/* (Play or a Track held: the vol keys do nothing, they are volume only) */
 }
 
 static void vol_key(struct eng *e, int up, bool dn)
@@ -3190,10 +3220,11 @@ static void mix_leave(struct eng *e)
 	int k = e->kdown[ENG_FWD] > e->kdown[ENG_RWD] ? ENG_FWD : ENG_RWD;
 
 	if (!e->mix_touched && e->blk - e->kdown[k] < TAP_BLOCKS) {
-		if (e->cfg.rk_tap == ENG_RT_CUE) {
+		if (e->loop_on || pending_on(e, A_LOOP, -1)) {
+			/* a clean rocker tap with the Play loop on: its length, rwd half, fwd double */
+			trigger(e, A_LENH, k == ENG_FWD ? 1 : -1, e->M);
+		} else if (e->cfg.rk_tap == ENG_RT_CUE) {
 			cue_step(e, k == ENG_FWD ? 1 : -1); /* a clean rocker tap: cue next / previous */
-		} else {
-			nudge(e, e->mixdir); /* a clean rocker tap: phase nudge at the release */
 		}
 	}
 	if (e->roll == ROLL_HOLD) {
@@ -3205,7 +3236,7 @@ static void mix_leave(struct eng *e)
  * The engine sees Function come up SB_BLOCKS after Play did (the home layer: volumes, cuts,
  * loops, reverse / half speed) and keeps what those controls can change; the real release (or
  * the limit) puts it all back on the snap grid. Left out, never half-undone: the granular
- * freeze, the rocker alone (mix-in, nudge, cue) and the triple-tap reset. The master volume,
+ * freeze, the rocker alone (mix-in, cue) and the triple-tap reset. The master volume,
  * the macros and the punch depths are not part of it.
  */
 
@@ -3216,6 +3247,7 @@ static void sb_restore(struct eng *e)
 	unqueue(e, A_BACK, -1);
 	unqueue(e, A_LOOP, -1);
 	unqueue(e, A_LEN, -1);
+	unqueue(e, A_LENH, -1);
 	unqueue(e, A_LROLL, -1);
 	unqueue(e, A_SPEED, -1);
 	e->rejoin = 0;
@@ -3420,7 +3452,18 @@ static void on_key(struct eng *e, int k, bool dn)
 		}
 	} else if (k == ENG_RWD || k == ENG_FWD) {
 		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {
-			nack(e); /* (the freeze gesture is gone: the granular mode's Function + Track 4) */
+			/* Track held + rwd: that stem at half speed; + fwd: reversed; a second press
+			 * takes it back. Applied when the Track is let go
+			 */
+			struct eng_slot *s = &e->slot[__builtin_ctz(e->keys & TRACKS)];
+
+			if (k == ENG_FWD) {
+				s->prev = !s->prev;
+			} else {
+				s->phalf = !s->phalf;
+			}
+			s->setup = true;
+			update_mutes(e);
 		} else if (dn && e->ctx == C_PLAY) {
 			trigger(e, A_LROLL, k == ENG_FWD ? 1 : -1, e->M); /* loop roll */
 		} else if (e->ctx == C_FN && e->draw.on) {
@@ -3436,12 +3479,22 @@ static void on_key(struct eng *e, int k, bool dn)
 			if (!dn && !(e->keys & ROCKER)) {
 				tape_off(e);
 			}
+		} else if (e->ctx == C_FN && e->cfg.pads == ENG_PAD_CHORDS) {
+			; /* a chord set: the rocker is the chords' */
 		} else if (dn && e->ctx == C_FN && !(e->keys & ROCKER & ~bit)) {
-			if (k == ENG_RWD) {
-				tape_on(e); /* rwd: brake (fwd: nothing) */
+			/* rwd held past a tap: the brake, where the set has it, and in a granular set
+			 * always (the brake lift: the grains go with it); fwd: nothing
+			 */
+			e->brk_arm = k == ENG_RWD && (e->cfg.fn_brake || e->cfg.pads == ENG_PAD_GRAIN)
+					     ? e->blk + TAP_BLOCKS : 0;
+		} else if (!dn && e->ctx == C_FN) {
+			if (e->blk - e->kdown[k] < TAP_BLOCKS && e->tape == TAPE_OFF) {
+				speed_step(e, k == ENG_FWD ? 1 : -1); /* a tap: the song speed */
 			}
-		} else if (!dn && e->ctx == C_FN && !(e->keys & ROCKER)) {
-			tape_off(e);
+			e->brk_arm = 0;
+			if (!(e->keys & ROCKER)) {
+				tape_off(e);
+			}
 		}
 	}
 	if (!(e->keys & CTX_KEYS) && e->ctx != C_HOME) {
@@ -3967,6 +4020,22 @@ static void tick(struct eng *e)
 	if (e->stop_at && e->blk >= e->stop_at) {
 		e->stop_at = 0;
 		transport(e, false);
+	}
+	if (e->brk_arm && (e->ctx != C_FN || !down(e, ENG_RWD))) {
+		e->brk_arm = 0;
+	}
+	if (e->brk_arm && e->blk >= e->brk_arm) { /* Function + rwd held: the brake */
+		e->brk_arm = 0;
+		tape_on(e);
+		if (e->tape != TAPE_OFF && e->cfg.pads == ENG_PAD_GRAIN) {
+			/* the brake lift: the grains and what the layer turned on end with it, a
+			 * held loop lets go; the release comes back to the dry mix
+			 */
+			if (e->gr.lp) {
+				loop_off(e);
+			}
+			gr_out(e, false);
+		}
 	}
 	/* The guard's cuts come back by themselves, a slot each GBACK the guard stayed quiet, when
 	 * the cap has room for it (an un-cut's admission, without the flash); a slot the hand cut
@@ -5058,7 +5127,7 @@ static void gl_step(struct eng *e)
 		return;
 	}
 	uint32_t bt = (uint32_t)e->bpb * ENG_GL_TPB, cur = gl_clock(e);
-	bool line = cur + bt / 2 < g->cur; /* (a nudge back is not a bar line) */
+	bool line = cur + bt / 2 < g->cur; /* (a step back is not a bar line) */
 
 	g->cur = (uint16_t)cur;
 	if (line && g->st == ENG_GL_ARM) {
@@ -5799,7 +5868,7 @@ static void leds(struct eng *e)
 	}
 	/* global states, lowest first */
 	if (e->npend) { /* snap pending: the action's LED inverts until the fire flash */
-		bool row = pending_on(e, A_LOOP, -1) || pending_on(e, A_LEN, -1) ||
+		bool row = pending_on(e, A_LOOP, -1) || pending_on(e, A_LEN, -1) || pending_on(e, A_LENH, -1) ||
 			   pending_on(e, A_LROLL, -1);
 
 		for (int i = 0; row && i < 4; i++) {
@@ -8118,7 +8187,8 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 		c->ghold = set[176] == 2;
 		c->gbars = set[177] >= 2 && set[177] <= 3 ? (uint8_t)(set[177] - 1) : 0;
 		memcpy(c->gmac, set + 192, sizeof(c->gmac));
-		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_NUDGE;
+		c->rk_tap = set[165] == 2 ? ENG_RT_CUE : ENG_RT_LEN;
+		c->fn_brake = set[172] == 2; /* 0 and 1: off */
 		c->rk_atap = set[166] >= 1 && set[166] <= 1 + ENG_RA_OCT ? (uint8_t)(set[166] - 1) : ENG_RA_STRUM;
 		c->rocker_hold = set[167] == 2 ? ENG_HOLD_RATCHET : c->rocker_hold;
 		c->ch_wide = set[169] == 2; /* 0 (a set from before it) and 1: steps */
@@ -8490,6 +8560,7 @@ static void tap_tempo(struct eng *e, uint32_t raw)
 
 	bpm = bpm < 40u << 16 ? 40u << 16 : bpm > 300u << 16 ? 300u << 16 : bpm;
 	e->tap_bpm = (uint32_t)bpm;
+	e->spd_i = 0; /* a tapped tempo is the tempo: the song speed's step ends */
 	if (e->playing && e->started && e->bpm) {
 		grid_rebase(e);
 		e->bpm_tgt = e->tap_bpm;
@@ -9863,9 +9934,6 @@ void eng_render(struct eng *e, int16_t *out)
 	if (e->playing) {
 		e->M += ENG_BLOCK;
 	}
-	if (e->nudge_left) {
-		e->nudge_left--;
-	}
 	if (e->jam.ar == 2 && jam_rec(e)) {
 		mrec_block(e, out); /* the master record: what was heard */
 	}
@@ -10247,19 +10315,22 @@ static void jam_capture(const struct eng *e, uint8_t *b)
 	b[JST_EXT + 47] = (uint8_t)(e->playing | e->started << 1 | (e->jam.ar != 0) << 2 | e->ck.on << 3);
 	b[JST_EXT + 48] = (uint8_t)e->ch.src;
 	b[JST_EXT + 49] = e->cfg.pads; /* the pad and rocker settings: 0 = the defaults (older jams) */
-	b[JST_EXT + 50] = (uint8_t)(e->cfg.rk_tap | e->cfg.rk_atap << 1 | e->cfg.ghold << 3 | e->cfg.gbars << 4);
+	b[JST_EXT + 50] = (uint8_t)(e->cfg.rk_tap | e->cfg.rk_atap << 1 | e->cfg.ghold << 3 | e->cfg.gbars << 4 |
+				    e->cfg.fn_brake << 6);
 	/* the chord settings: 0 = steps, off, bend (older jams) */
 	b[JST_EXT + 51] = (uint8_t)(e->cfg.ch_wide | e->cfg.ch_cut << 1 | e->cfg.ch_f3 << 2);
+	b[500] = (uint8_t)(e->spd_i + SPD_N + 1); /* the song speed's step (0: an older jam, x 1) */
+	wr32(b + 501, e->spd_base); /* and the tempo it scales */
 	wr32(b + 508, eng_crc32(b, 508));
 }
 
 /* Nothing in flight a start state does not hold: no key down, no transition, roll, pending
- * action, loop, tape, repeat, tempo glide, nudge, draw, chord or granular move.
+ * action, loop, tape, repeat, tempo glide, draw, chord or granular move.
  */
 static bool jam_quiet(const struct eng *e)
 {
 	if (e->keys || e->snb.st || e->snb.at || e->ctx != C_HOME || e->npend || e->roll != ROLL_OFF || e->tape != TAPE_OFF ||
-	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->nudge_left || e->draw.on ||
+	    e->brp.slot >= 0 || e->loop_on || e->bpm_steps || e->draw.on ||
 	    e->gr.in || e->gr.hold || e->gr.lp || e->scn.fire || e->ch.on || e->ch.armed || e->mixdir || e->gl.st || e->gcut) {
 		return false;
 	}
@@ -10554,6 +10625,9 @@ static void jam_recall(struct eng *e)
 	e->ch.src = (int8_t)b[JST_EXT + 48];
 	e->cfg.pads = b[JST_EXT + 49] <= ENG_PAD_GRAIN ? b[JST_EXT + 49] : ENG_PAD_CHORDS;
 	e->cfg.rk_tap = b[JST_EXT + 50] & 1u;
+	e->cfg.fn_brake = b[JST_EXT + 50] >> 6 & 1u;
+	e->spd_i = b[500] && b[500] <= 2 * SPD_N + 1 ? (int8_t)(b[500] - SPD_N - 1) : 0;
+	e->spd_base = rd32(b + 501);
 	e->cfg.ch_wide = b[JST_EXT + 51] & 1u;
 	e->cfg.ch_cut = b[JST_EXT + 51] >> 1 & 1u;
 	e->cfg.ch_f3 = b[JST_EXT + 51] >> 2 & 1u;

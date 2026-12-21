@@ -1111,13 +1111,14 @@ Block 0:
 | 96 | 8 saved shapes, 8 B each: p1-p4, morph, rate (bit 3 triplet), 0, 0 (the studio's; the device reads lane records only) |
 | 160 | u32 crc32 of the items (count x 16 B, from block 1) |
 | 164 | u8 Function + Track pad mode (sp-1ll 0.20.0), 0 default (chords): 1 chords, 2 hot cues, 3 loop-roll pads, 4 stem stabs, 5 punch pads (the fx throws of 0.20.0), 6 key pads. sp-1ll 0.20.0 plays 1, 2, 3, 5; 4, 6 and others: chords; 7 granular on the master mix |
-| 165 | u8 home rocker tap: 0 default (phase nudge), 1 phase nudge, 2 cue next (fwd) / previous (rwd) item |
+| 165 | u8 home rocker tap with no Play loop on: 0 default (nothing), 1 nothing, 2 cue next (fwd) / previous (rwd) item. With the Play loop on the tap is the loop's length (rwd half, fwd double) |
 | 166 | u8 rocker tap after a chord strike: 0 default (strum), 1 strum, 2 voicing walk (inversion up fwd / down rwd), 3 octave up / down, 4 bass walk (not played yet: strum) |
 | 167 | u8 rocker hold after a chord strike: 0 default (the rocker hold setting, 77), 1 the same, 2 ratchet (the chord struck again every step; over 77) |
 | 168 | u8 snap swing, the 1/16 grid's off points later: 0 default (straight), 1 straight, 2-5 = 1-4 twelfths of a step (54, 58, 62, 66 % of the 1/8) |
 | 169 | u8 chord layout: 0 steps (a set from before this byte), 1 steps (Function + Track n = degree n, pairs 1+2 / 3+4 / 2+3 = 5 / 6 / 7), 2 wide (Tracks 1-4 = degrees 1, 4, 5, 6, the pairs 2 / 3 / 7). The packers write 2 unless the set says steps |
 | 170 | u8 chord replaces: 0 off (a set from before this byte), 1 off, 2 other: while a chord sounds, the slot playing the lead song's "other" stem (none: the chord source slot, else slot 4) is cut and comes back when the chord ends. The packers write 2 unless the set says off |
 | 171 | u8 chord fader 3, fader 3 with Function held after a strike: 0 bend (a set from before this byte), 1 bend, 2 filter (a resonant low-pass on the chord alone, top = open). The packers write 2 unless the set says bend |
+| 172 | u8 Function + rwd held: 0 default (nothing), 1 nothing, 2 the brake (a granular set brakes whatever this says: the brake lift; a chord set's Function + rocker is the chords'). Function + rwd / fwd tapped is the song speed either way |
 | 176 | u8 granular hold (the granular pad mode's Track 4): 0 default (hold the song), 1 hold the song (the songs loop from the next bar line), 2 leave the song (freeze: the window holds, the stems stop, the return is to the bar it began in) |
 | 177 | u8 the held loop's length: 0 default (4 bars), 1 = 4 bars, 2 = 2 bars, 3 = 1 bar |
 | 192 | the granular mode's map, 7 records of 41 B (faders 1-4, then Track 1-3), to 478. A record: u8 flags (bit 0 this record is set, else the device's default for that control; bit 1 a fader: bipolar, an action: latched), then 10 targets of 4 B: u8 param (0 playhead, 1 mix, 2 size, 3 pitch, 4 spread, 5 feedback, 6 tone; the band bank: 7 pitch, 8 decay, 9 tone, 10 wet, 11 waves, 12 wave rate, 13 noise, 14 noise rate; tape color on the master: 15 drive, 16 wow, 17 crush, 18 tone; the echo-verb on the master: 19 mix, 20 decay, 21 tone, 22 smear, 23 time; the cloud: 24 scan (255 = the song's speed, the read point a fixed way behind; below it falls behind and bounces between the window's ends), 25 reverse (a grain's chance), 26 intervals (a grain's chance of an octave or a fifth), 27 drift, 28 density (1 .. 8 grains at once, 109 = 4), 29 keep (sound on sound: the share of the window's last turn that stays under the input, 255 = 0.975); 30 and up: no target), u8 zone index << 4 | curve (as a v2 macro target), u8 from, u8 to (sp-1ll README "granular mode") |
@@ -1187,11 +1188,11 @@ Data from block 66, jams back to back (a full pool takes no more). A jam:
   and CPU room reserved, the replay admits under the same reserve; 8 a USB-MIDI clock holds the
   tempo: its taps nack and its CPU is reserved); u8 chord source; u8 pad mode (0-5: chords, hot
   cues, loop rolls, stabs, punch pads, key pads; the set's at the start, so a replay plays the mode it
-  was recorded in; 0 in older jams); u8 rocker settings (bit 0 tap: 1 cue; bits 1-2 armed tap:
+  was recorded in; 0 in older jams); u8 rocker settings (bit 6: 1 Function + rwd held is the brake; bit 0 tap: 1 cue; bits 1-2 armed tap:
   0 strum, 1 voicing walk, 2 octave); u8 chord settings (bit 0 layout: 1 wide; bit 1 chord
   replaces: 1 other; bit 2 chord fader 3: 1 filter; 0 in older jams: steps, off, bend); from 388, per slot 28 B:
   i64 song position, u32 its fraction, f32 volume, f32 macro, u16 fader, u16 its pickup
-  reference, u16 last touch, u8 punch depth (of 255; 0 = never set: full, and older jams), 1 × 0; 508 u32 crc32 of bytes 0-507.
+  reference, u16 last touch, u8 punch depth (of 255; 0 = never set: full, and older jams), 1 × 0; 500 u8 the song speed's step + 4 (1-7: an octave, a fifth, a fourth down, x 1, a fourth, a fifth, an octave up; 0 in older jams: x 1), 501 u32 the master tempo the steps scale (Q16.16); 508 u32 crc32 of bytes 0-507.
 - blocks 2.., the log: an 8 B head (u16 jam id, u16 block seq from 0, u16 crc16 of the 504 B
   payload, u16: bits 0-8 bytes used, bits 9-15 the master audio blocks that follow this block,
   0-127) and up to 504 B of events. The next log block is the one after those audio blocks. The

@@ -102,8 +102,9 @@ test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker s
   assert.deepEqual([js[36], js[37]], [1, 0]); // cue 1: beat 0 + 1 in bits 0-12
   assert.deepEqual(G.parseSongHeader(G.packSong(pcm)).hot_cues, Array(7).fill(null));
   assert.throws(() => G.packSong(pcm, { hot_cues: [8191] }), /hot cue/);
-  const r = SETM.setRecord({ settings: { pads: "loop rolls", rocker_tap: "nudge", rocker_armed_tap: "voicing walk", rocker_armed_hold: "ratchet" } });
+  const r = SETM.setRecord({ settings: { pads: "loop rolls", rocker_tap: "nothing", fn_brake: "brake", rocker_armed_tap: "voicing walk", rocker_armed_hold: "ratchet" } });
   assert.deepEqual([...r.subarray(164, 168)], [3, 1, 2, 2]);
+  assert.deepEqual([r[172], SETM.setRecord({})[172]], [2, 0]); // Function + rwd held: the brake; default off
   assert.deepEqual([...SETM.setRecord({}).subarray(164, 169)], [0, 0, 0, 0, 0]);
   // bytes 169-171: a set packed now carries the new default (2); 0 is a set from before them
   assert.equal(SETM.setRecord({})[170], 2);

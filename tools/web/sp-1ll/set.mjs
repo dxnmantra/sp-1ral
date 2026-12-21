@@ -63,7 +63,8 @@ export function grainMapBytes(map = []) {
 export const GRAIN_BARS = ["4 bars", "2 bars", "1 bar"];
 /** The pad mode of a saved set: the fx throws of 0.20.0 are punch pads. */
 export const padMode = (v) => (v === "fx throws" ? "punch pads" : v);
-export const ROCKER_TAPS = ["nudge", "cue"];
+export const ROCKER_TAPS = ["nothing", "cue"];
+export const FN_BRAKES = ["off", "brake"]; // Function + rwd held (byte 172)
 export const ROCKER_ARMED_TAPS = ["strum", "voicing walk", "octave", "bass walk"];
 export const ROCKER_ARMED_HOLDS = ["sustain", "ratchet"];
 // byte 168: the 1/16 snap grid's off points, as the share of the 1/8 before them (straight = 50 %)
@@ -158,6 +159,7 @@ export function setRecord(j) {
     opt(ROCKER_ARMED_TAPS, st.rocker_armed_tap, "rocker_armed_tap"), opt(ROCKER_ARMED_HOLDS, st.rocker_armed_hold, "rocker_armed_hold"),
     opt(SWINGS, st.swing, "swing")], 164);
   out.set([opt(GRAIN_HOLDS, st.grain_hold, "grain_hold"), opt(GRAIN_BARS, st.grain_bars, "grain_bars")], 176);
+  out[172] = opt(FN_BRAKES, st.fn_brake, "fn_brake");
   out[169] = optNew(CHORD_LAYOUTS, st.chord_layout, "chord_layout");
   out[170] = optNew(CHORD_REPLACES, st.chord_replaces, "chord_replaces");
   out[171] = optNew(CHORD_FADERS, st.chord_fader3, "chord_fader3");

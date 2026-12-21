@@ -118,7 +118,7 @@ enum { ENG_SRC_SONG, ENG_SRC_TRACK, ENG_SRC_TOUCH };
  * momentary 1/4, 1/8, 1/16, 1/32 roll while held, slip: the song goes on where it would have
  * been); punch pads (slot n's flavor macro at its stored depth while held, or out to the bottom
  * when it is up; value 4 was the fx throws of 0.20.0). The home rocker
- * tap (byte 165): phase nudge, or cue next / previous item. The armed rocker tap (byte 166):
+ * tap (byte 165): nothing, or cue next / previous item (with the Play loop on: its length). The armed rocker tap (byte 166):
  * strum, voicing walk (inversion up / down), octave up / down.
  */
 enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_PUNCH, ENG_PAD_PITCH,
@@ -159,7 +159,7 @@ enum { ENG_GP_HEAD, ENG_GP_MIX, ENG_GP_SIZE, ENG_GP_PITCH, ENG_GP_SPREAD, ENG_GP
 #define ENG_GM_T   10
 #define ENG_GM_REC (1 + 4 * ENG_GM_T)
 #define ENG_GM_N   7
-enum { ENG_RT_NUDGE, ENG_RT_CUE };
+enum { ENG_RT_LEN, ENG_RT_CUE };
 enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
 enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP, ENG_HOLD_RATCHET };
 /* Fader 3 after a strike (set byte 171): bend, or the chord filter (a resonant low-pass on the
@@ -363,7 +363,8 @@ struct eng_cfg {
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
 	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
-	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap (default phase nudge) */
+	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap with no Play loop on (default nothing) */
+	bool fn_brake;        /* set setting: Function + rwd held is the brake (default off) */
 	uint8_t rk_atap;      /* set setting: ENG_RA_* the rocker tap after a chord strike (strum) */
 	bool ch_wide;         /* set setting `chord layout` (byte 169): Tracks 1-4 strike degrees 1, 4, 5, 6
 			       * and the pairs 2 / 3 / 7; off (default: a set from before it) = steps */
@@ -723,7 +724,7 @@ uint32_t eng_stage_now(void);
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  21u
+#define ENG_PLAY_VER  22u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -912,8 +913,9 @@ struct eng {
 	uint8_t roll;   /* ROLL_* in engine.c */
 	int8_t rolldir;
 	uint32_t roll_idle; /* block the roll's idle bar counts from */
-	uint32_t nudge_left; /* frames of the 20 ms nudge ramp left */
-	int8_t nudge_dir;
+	int8_t spd_i;        /* the song speed's step, -3 .. 3 (engine.c spd_tab), 0 = x 1 */
+	uint32_t spd_base;   /* the master tempo the steps scale (Q16.16) */
+	uint32_t brk_arm;    /* block a held Function + rwd starts the brake at (0: none) */
 	uint8_t tape;   /* TAPE_* in engine.c: the brake and its start */
 	uint32_t tape_t, tape_T; /* frames into the ramp, ramp length */
 	float tape_v, tape_v0;   /* tape speed (0 .. 1) */
@@ -934,13 +936,13 @@ struct eng {
 		uint16_t w;          /* the write index */
 		uint16_t fill;       /* stored samples written since granular last held the window */
 	} line;
-	uint8_t ptap, vtap[2];   /* triple taps: Play, Track + vol- / vol+ (taps so far) */
+	uint8_t ptap;            /* triple taps: Play (taps so far) */
 	struct {                 /* key routing (cfg.vroute): the live vol key's press in flight */
 		uint8_t st;          /* 0 up, 1 down (tap or hold not known yet), 2 held: k sent down */
 		uint8_t t, k;        /* the key a tap sends, the key a hold sends (ENG_VDN / ENG_VUP) */
 		uint32_t at;         /* the press block */
 	} vr;
-	uint32_t ptap_at, vtap_at[2];
+	uint32_t ptap_at;
 	float hbn;               /* the lo-fi tape bed's brown noise state */
 	int64_t rejoin;          /* a speed return / reset due at this master frame (prefetch), 0 */
 

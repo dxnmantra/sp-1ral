@@ -596,6 +596,33 @@ class Sp1llTest(unittest.TestCase):
                 self.assertEqual(s.exit_code(), EXIT_EXIT)
                 self.assertTrue(s.now() >= 10500, s.now())
 
+    def test_fn_rwd_held(self):
+        """Function + rwd held 2.5 s (a hot cue set): with the set's brake option the mix brakes
+        to silence and comes back at the release; without it (the default) the mix plays on."""
+        script = [{"at": 0, "fader": 1, "v": 1.0}, key(500, "play", True), key(600, "play", False),
+                  key(2000, "fn", True), key(2100, "rwd", True), key(4600, "rwd", False),
+                  key(4700, "fn", False)]
+        for opt, braked in (("brake", True), (None, False)):
+            with self.subTest(fn_brake=opt):
+                d = tempfile.mkdtemp(prefix="sprl-sim-")
+                self.addCleanup(shutil.rmtree, d, True)
+                sprl_song.sim_put(d, self.song)
+                st = {"pads": "hot cues"}
+                if opt:
+                    st["fn_brake"] = opt
+                sprl_song.sim_put_set(d, sprl_song.set_record(settings=st))
+                s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script + self.stop_and_exit(7000))
+                self.addCleanup(s.stop)
+                self.assertEqual(s.exit_code(), EXIT_EXIT)
+                a = wav(d)
+                self.assertGreater(rms(a, 1000 * 48, 1900 * 48), 100.0)
+                held = rms(a, 4000 * 48, 4500 * 48)
+                if braked:
+                    self.assertLess(held, 1.0)
+                else:
+                    self.assertGreater(held, 100.0)
+                self.assertGreater(rms(a, 5600 * 48, 6800 * 48), 100.0)  # back, or never gone
+
     def solo(self, n, script, end):
         """Slot n alone at full, playing from 1 s, stopped and exited at end; returns the
         render and the frame of song frame 0."""

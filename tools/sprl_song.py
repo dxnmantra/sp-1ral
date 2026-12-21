@@ -460,7 +460,8 @@ def grain_map_bytes(gmap=None) -> bytes:
             out[o:o + 4] = bytes([GRAIN_PARAMS.index(t["param"]),
                                   zone << 4 | GRAIN_CURVES.index(curve), t["from"], t["to"]])
     return bytes(out)
-ROCKER_TAPS = ("nudge", "cue")
+ROCKER_TAPS = ("nothing", "cue")
+FN_BRAKES = ("off", "brake")  # Function + rwd held (byte 172)
 ROCKER_ARMED_TAPS = ("strum", "voicing walk", "octave", "bass walk")
 ROCKER_ARMED_HOLDS = ("sustain", "ratchet")
 # set byte 168: the 1/16 snap grid's off points, as the share of the 1/8 before them
@@ -507,6 +508,7 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
                         _opt(SWINGS, st.get("swing"), "swing")])
     b[176:178] = bytes([_opt(GRAIN_HOLDS, st.get("grain_hold"), "grain_hold"),
                         _opt(GRAIN_BARS, st.get("grain_bars"), "grain_bars")])
+    b[172] = _opt(FN_BRAKES, st.get("fn_brake"), "fn_brake")
     b[169] = _opt_new(CHORD_LAYOUTS, st.get("chord_layout"), "chord_layout")
     b[170] = _opt_new(CHORD_REPLACES, st.get("chord_replaces"), "chord_replaces")
     b[171] = _opt_new(CHORD_FADERS, st.get("chord_fader3"), "chord_fader3")

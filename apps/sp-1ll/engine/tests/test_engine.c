@@ -5,7 +5,7 @@
  * window, cut latency in blocks, the vol pair window, stop / exit gate, admission, the beat
  * clock (tempo ratio, lead change glide), switches landing on the bar sample-exact, take all
  * in roll order, the roll pausing and resuming, mix-in entry pickup by crossing, swap park /
- * resume, 8 voices crossfading, nudge, brake and backspin, random fader traces,
+ * resume, 8 voices crossfading, brake and backspin, random fader traces,
  * bit-identical determinism; effects: the macro bottom zone bit-identical to dry, the role
  * default macros, the macro layer glide, admission (fits / refused + nack, dearer filter
  * modes), the CPU guard, the tape stop curve, beat repeat / stutter, role sweeps on sines;
@@ -202,6 +202,7 @@ static void setup(int lat, uint32_t speed_q16)
 	c.rd_req_us = c.rd_blk_us = 0;
 	c.capacity = 1300; /* 8 voices at 1.0x fit the read rate */
 	c.half = lofi_half;
+	c.fn_brake = true;
 	setup_cfg(lat, &c);
 }
 
@@ -456,11 +457,11 @@ static void test_snap(void)
 	key(ENG_PLAY, true);
 	run(200);
 	CHECK(E.loop_on && !E.loop_latch);
-	key(ENG_VUP, true);
+	key(ENG_VUP, true); /* Play held + a vol key: nothing (the length is the rocker's tap) */
 	run(30);
 	key(ENG_VUP, false);
 	run(100);
-	CHECK(E.loop_e == 1 && E.tl[0].lz - E.tl[0].la == 48000);
+	CHECK(E.loop_e == 0 && E.tl[0].lz - E.tl[0].la == 24000);
 	key(ENG_PLAY, false); /* hold: momentary */
 	step();
 	CHECK(!E.loop_on);
@@ -635,18 +636,18 @@ static void test_admission(void)
 	run(10);
 	eng_post_io(&E, (struct eng_ev){.type = ENG_EV_RATE, .v = 400});
 	key(ENG_T1, true);
-	key(ENG_VDN, true);
+	key(ENG_RWD, true);
 	run(30);
-	key(ENG_VDN, false);
+	key(ENG_RWD, false);
 	run(5);
 	key(ENG_T1, false);
 	run(5);
 	CHECK(E.nacks == 1 && !E.slot[0].half);
 	eng_post_io(&E, (struct eng_ev){.type = ENG_EV_RATE, .v = 1300});
 	key(ENG_T1, true);
-	key(ENG_VDN, true);
+	key(ENG_RWD, true);
 	run(30);
-	key(ENG_VDN, false);
+	key(ENG_RWD, false);
 	run(5);
 	key(ENG_T1, false);
 	run(5);
@@ -665,9 +666,9 @@ static void test_setup_speed(void)
 	run(1000);
 	for (int k = 0; k < 2; k++) {
 		key(ENG_T3, true);
-		key(ENG_VUP, true);
+		key(ENG_FWD, true);
 		run(30);
-		key(ENG_VUP, false);
+		key(ENG_FWD, false);
 		run(50); /* setup held 160 ms in all */
 		key(ENG_T3, false);
 		run(500);
@@ -735,6 +736,17 @@ static void tap(int k)
 	step();
 	key(k, false);
 	step();
+}
+
+/* Function held: rwd down and held until the brake starts at the next block (a set with the
+ * brake; a chord set's rocker is the chords', so the pads become hot cues).
+ */
+static void brk_press(void)
+{
+	E.cfg.fn_brake = true;
+	E.cfg.pads = E.cfg.pads == ENG_PAD_CHORDS ? ENG_PAD_HCUE : E.cfg.pads;
+	key(ENG_RWD, true);
+	run(125);
 }
 
 static void play_from_start(void)
@@ -1138,29 +1150,149 @@ static void test_eight(void)
 	CHECK(E.underruns == 0);
 }
 
-/* Rocker tap at home: the master grid and the songs move 5 ms over 20 ms; a hold does not. */
-static void test_nudge(void)
+/* Rocker tap at home: nothing moves (the phase nudge is gone); with the Play loop on it sets
+ * the loop's length, rwd half and fwd double, within 1/32 beat .. the longest; a hold is the
+ * mix-in, not a length.
+ */
+static void test_rocker_len(void)
 {
-	setup(1, 65536);
+	setup(0, 65536);
 	play_from_start();
 	run(500);
 	int64_t d0 = E.tl[0].S - E.M, g0 = E.g0_q;
 
 	tap(ENG_FWD);
 	run(20);
-	CHECK(E.tl[0].S - E.M == d0 + 240 && E.g0_q == g0 - (240ll << 32));
-	CHECK(E.voice[0].ipos == E.tl[0].S && E.voice[3].ipos == E.tl[0].S);
 	tap(ENG_RWD);
 	run(20);
+	CHECK(E.tl[0].S - E.M == d0 && E.g0_q == g0 && !E.loop_on && E.nacks == 0);
+	tap(ENG_PLAY); /* a loop, latched */
+	run(600);
+	CHECK(E.loop_on);
+	int e0 = E.loop_e;
+	int64_t len = E.tl[0].lz - E.tl[0].la;
+
 	tap(ENG_RWD);
-	run(20);
-	CHECK(E.tl[0].S - E.M == d0 - 240 && E.g0_q == g0 + (240ll << 32));
+	run(300);
+	CHECK(E.loop_on && E.loop_e == e0 - 1 && E.tl[0].lz - E.tl[0].la == len / 2);
+	CHECK(E.tl[0].S >= E.tl[0].la && E.tl[0].S < E.tl[0].lz && E.underruns == 0); /* no jump, no gap */
+	tap(ENG_FWD);
+	run(300);
+	tap(ENG_FWD);
+	run(300);
+	CHECK(E.loop_e == e0 + 1 && E.tl[0].lz - E.tl[0].la == len * 2);
+	for (int i = 0; i < 12; i++) { /* the shortest: 1/32 beat, and no further */
+		tap(ENG_RWD);
+		run(40);
+	}
+	CHECK(E.loop_e == -5 && E.loop_on);
 	key(ENG_FWD, true);
-	run(150); /* a hold: mix-in, no nudge */
+	run(150); /* a hold: the mix-in layer, the length stays */
 	key(ENG_FWD, false);
 	run(20);
-	CHECK(E.tl[0].S - E.M == d0 - 240);
+	CHECK(E.loop_e == -5);
+	key(ENG_PLAY, true); /* Play held + a vol key: nothing (it was the length) */
+	run(5);
+	tap(ENG_VUP);
+	run(40);
+	CHECK(E.loop_e == -5);
+	key(ENG_PLAY, false);
+	run(5);
 	CHECK(E.underruns == 0);
+}
+
+/* Function + rwd / fwd tapped: the song speed a step down / up on the next beat, the tempo and
+ * the songs together, and back to exactly x 1; past the last step a nack; with the brake a set
+ * option, rwd held past a tap is the brake and a tap is still the speed.
+ */
+static void test_speed_steps(void)
+{
+	setup(1, 65536);
+	E.cfg.pads = ENG_PAD_HCUE; /* (a chord set's Function + rocker is the chords') */
+	E.cfg.fn_brake = false;
+	play_from_start();
+	run(500);
+	uint32_t bpm = E.bpm;
+	uint64_t inc = E.tl[0].inc_q;
+
+	key(ENG_FN, true);
+	run(5);
+	tap(ENG_RWD);
+	run(400); /* a beat point passed */
+	CHECK(E.spd_i == -1 && E.bpm == (uint32_t)((uint64_t)bpm * 49152u >> 16) && E.tl[0].inc_q < inc);
+	CHECK(E.tape == 0); /* no brake: the set has none */
+	tap(ENG_RWD);
+	run(400);
+	tap(ENG_RWD);
+	run(400);
+	CHECK(E.spd_i == -3 && E.bpm == bpm / 2);
+	int nk = (int)E.nacks;
+
+	tap(ENG_RWD); /* no step below */
+	run(50);
+	CHECK(E.spd_i == -3 && (int)E.nacks == nk + 1);
+	for (int i = 0; i < 3; i++) {
+		tap(ENG_FWD);
+		run(600);
+	}
+	CHECK(E.spd_i == 0 && E.bpm == bpm && E.tl[0].inc_q == inc); /* x 1, exactly */
+	tap(ENG_FWD);
+	run(400);
+	CHECK(E.spd_i == 1 && E.bpm == (uint32_t)((uint64_t)bpm * 87381u >> 16));
+	tap(ENG_RWD);
+	run(400);
+	CHECK(E.spd_i == 0 && E.bpm == bpm);
+	key(ENG_RWD, true); /* held: nothing without the option */
+	run(200);
+	CHECK(E.tape == 0);
+	key(ENG_RWD, false);
+	run(20);
+	CHECK(E.spd_i == 0);
+	E.cfg.fn_brake = true;
+	key(ENG_RWD, true);
+	run(100);
+	CHECK(E.tape == 0); /* not yet: a tap's time */
+	run(60);
+	CHECK(E.tape != 0); /* the brake */
+	key(ENG_RWD, false);
+	run(400);
+	CHECK(E.tape == 0 && E.spd_i == 0); /* let go: back, and no speed step */
+	tap(ENG_RWD);
+	run(400);
+	CHECK(E.spd_i == -1 && E.tape == 0);
+	tap(ENG_FWD);
+	run(400);
+	key(ENG_FN, false);
+	run(20);
+	CHECK(E.spd_i == 0 && E.underruns == 0);
+}
+
+/* Track held + rwd: that stem at half speed when the Track is let go; + fwd: reversed; the vol
+ * keys under a held Track do nothing.
+ */
+static void test_track_rocker(void)
+{
+	setup(1, 65536);
+	play_from_start();
+	run(300);
+	key(ENG_T2, true);
+	run(5);
+	tap(ENG_VDN);
+	tap(ENG_VUP);
+	run(40);
+	CHECK(!E.slot[1].phalf && !E.slot[1].prev);
+	tap(ENG_RWD);
+	CHECK(E.slot[1].phalf && !E.slot[1].half);
+	key(ENG_T2, false);
+	run(600);
+	CHECK(E.slot[1].half && !E.slot[1].rev && !E.slot[1].cut && !E.slot[0].half);
+	key(ENG_T2, true);
+	run(5);
+	tap(ENG_RWD);
+	tap(ENG_FWD);
+	key(ENG_T2, false);
+	run(600);
+	CHECK(!E.slot[1].half && E.slot[1].rev && E.nacks == 0);
 }
 
 /* Function + rwd: brake to a stop over 2 beats, release = tape start, the voices rejoin the
@@ -1189,7 +1321,7 @@ static void test_brake(void)
 	run(1000);
 	key(ENG_FN, true);
 	step();
-	key(ENG_RWD, true);
+	brk_press();
 	run(400);
 	CHECK(E.tape_v > 0.0f && E.tape == 1); /* 2 beats: still slowing after 1.6 */
 	run(200);
@@ -1277,27 +1409,6 @@ static void test_vroute(void)
 		key(live, false);
 		run(2);
 		CHECK(!E.keys);
-		/* Track 1 held: tap = the live key's toggle, hold = the dead key's; both at the drop */
-		key(ENG_T1, true);
-		run(2);
-		vr_press(live, 100);
-		vr_press(live, 400);
-		key(ENG_T1, false);
-		run(300);
-		CHECK(E.slot[0].half && E.slot[0].rev);
-		/* the triple tap toggles the whole mix: half, then full again */
-		for (int t = 0; t < 2; t++) {
-			key(ENG_T1, true);
-			run(2);
-			for (int i = 0; i < 3; i++) {
-				vr_press(live, 40);
-			}
-			key(ENG_T1, false);
-			run(600);
-			for (int n = 0; n < ENG_SLOTS; n++) {
-				CHECK(E.slot[n].half == !t);
-			}
-		}
 		/* draw: tap tempo (vol+) on taps, the morph (vol-) on a hold, whichever key lives */
 		uint8_t m0 = E.lane[0].rec[11];
 
@@ -1353,7 +1464,7 @@ static void test_brake_refused(void)
 
 		key(ENG_FN, true);
 		step();
-		key(k, true);
+		brk_press();
 		run(100);
 		CHECK(!E.tape && E.nacks == nk + 1 && E.tape_v == 1.0f);
 		key(k, false);
@@ -2135,7 +2246,7 @@ static void test_fx_tape(void)
 	run(500);
 	key(ENG_FN, true);
 	step();
-	key(ENG_RWD, true);
+	brk_press();
 	step();
 	CHECK(E.tape_T == 48000);
 	for (int b = 0; b < 600 && E.tape_v > 0.0f; b++) {
@@ -2986,7 +3097,7 @@ static void setup_tap(int k)
 
 /* Granular left the chains and the freeze gesture is gone (the granular mode has both): a chain
  * record's type 3 reads as an empty node and latches nothing, the default chain has no granular
- * node, Track held + rwd / fwd is a nack that latches and cuts nothing, and the wash macro
+ * node, Track held + rwd / fwd latches and cuts nothing, and the wash macro
  * (role other) is the send to the echo-verb with no grains under it.
  */
 static void test_grain_gone(void)
@@ -3005,15 +3116,13 @@ static void test_grain_gone(void)
 	play_from_start();
 	run(20);
 	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && E.slot[0].ninst[1] < 0);
-	uint32_t nk = E.nacks;
-
-	key(ENG_T1, true);
+	key(ENG_T1, true); /* Track held + rwd / fwd: the stem's half speed / reverse, no freeze */
 	step();
 	setup_tap(ENG_RWD);
-	setup_tap(ENG_FWD);
+	setup_tap(ENG_RWD);
 	key(ENG_T1, false);
 	run(20);
-	CHECK(E.nacks == nk + 2 && E.fx[ENG_FX_GRAIN].tgt < 0 && !E.grain.frozen);
+	CHECK(E.fx[ENG_FX_GRAIN].tgt < 0 && !E.grain.frozen && !E.slot[0].cut);
 	songs_plain();
 	setup(0, 65536);
 	play_from_start();
@@ -4199,41 +4308,6 @@ static void test_chord_revoice_release(void)
 	printf("  a re-voice leaves a releasing chord releasing: silent after the keys\n");
 }
 
-/* A brake (Function + rwd) held when a chord is armed under it: the other rocker key strums,
- * and the brake lets go with the last rocker key. Through 0.23.0 the chord layer took both
- * releases and the brake never let go.
- */
-static void test_chord_brake_under(void)
-{
-	{
-		int held = ENG_RWD, other = ENG_FWD;
-
-		songs_plain();
-		song_chord(0, (const uint8_t[16]){CH_PLUCK}, 0);
-		setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
-		chord_start();
-		key(ENG_FN, true);
-		step();
-		key(held, true);
-		run(20);
-		CHECK(E.tape != 0);
-		key(ENG_T1, true); /* the arm */
-		run(20);
-		key(other, true); /* the chord's strum */
-		run(20);
-		CHECK(E.ch.armed && E.ch.rk == other);
-		key(held, false);
-		run(5);
-		key(other, false);
-		run(5);
-		key(ENG_T1, false);
-		key(ENG_FN, false);
-		run(3000);
-		CHECK(!E.tape && !E.ch.on);
-	}
-	printf("  a brake held under a chord arm lets go with the last rocker key\n");
-}
-
 /* The keys let go while a strum's tones are still to come (a strum waiting on a coarse grid
  * past the tap's gate, the rocker and Function up as it fires): every tone gets its release.
  * Through 0.23.0 only the tones already sounding did, and the rest rang on (seen with a
@@ -4628,11 +4702,11 @@ static void notes_mode(int mode)
 	setup_cfg(0, &c);
 	chord_start();
 	run(1000); /* 2 s in: the notes run to 4 s */
-	if (mode >= 2) { /* Track 4 setup: vol- half speed, vol+ reverse */
+	if (mode >= 2) { /* Track 4 setup: rwd half speed, fwd reverse */
 		key(ENG_T4, true);
-		key(mode == 2 ? ENG_VDN : ENG_VUP, true);
+		key(mode == 2 ? ENG_RWD : ENG_FWD, true);
 		run(30);
-		key(mode == 2 ? ENG_VDN : ENG_VUP, false);
+		key(mode == 2 ? ENG_RWD : ENG_FWD, false);
 		run(50);
 		key(ENG_T4, false);
 		run(100);
@@ -4736,7 +4810,7 @@ static void test_studio_song(const char *dir)
 /* A jam: strikes, pairs, strums, holds, bends, color, quality and source changes on the stem
  * harmonizer: the same samples every run and at -O3 (pinned: update with the DSP on purpose).
  */
-#define CHORD_HASH 0x8677faf3u /* echo out gone (the script's Function + fwd) */
+#define CHORD_HASH 0x52d2a1b7u /* echo out gone (the script's Function + fwd) */
 
 static uint32_t script_chords(void)
 {
@@ -5406,36 +5480,28 @@ static void test_snapback(void)
 		fader(0, 300);
 		run(150);
 		CHECK(fabsf(E.slot[0].vol.v - 300.0f / 1023.0f) < 0.01f && E.slot[1].mac.v == mac);
-		uint32_t n0 = E.nacks;
-
-		key(ENG_T2, true); /* (a tap: slot 2 cut) with rwd: the freeze is left out, a nack */
-		step();
-		key(ENG_RWD, true);
-		step();
-		CHECK(E.nacks == n0 + 1 && E.fx[ENG_FX_GRAIN].tgt < 0);
-		key(ENG_RWD, false);
-		key(ENG_T2, false);
+		tap(ENG_T2); /* slot 2 cut */
 		run(60);
 		tap(ENG_T3); /* slot 3 back in */
 		run(60);
 		key(ENG_T4, true);
 		step();
-		key(ENG_VDN, true);
+		key(ENG_RWD, true);
 		run(30);
-		key(ENG_VDN, false);
+		key(ENG_RWD, false);
 		step();
 		key(ENG_T4, false);
 		run(60);
 		key(ENG_T1, true);
 		step();
-		key(ENG_VUP, true);
+		key(ENG_FWD, true);
 		run(30);
-		key(ENG_VUP, false);
+		key(ENG_FWD, false);
 		step();
 		key(ENG_T1, false);
 		run(60);
 		tap(ENG_FWD); /* the rocker alone: left out (no nudge, no mix-in) */
-		CHECK(!E.nudge_left && !E.mixdir);
+		CHECK(!E.mixdir);
 		tap(ENG_PLAY); /* a loop, latched */
 		run(300);
 		CHECK(E.snb.st == 1 && E.loop_on && E.loop_latch && E.slot[1].cut && !E.slot[2].cut);
@@ -5501,19 +5567,13 @@ static void test_snapback(void)
 	CHECK((E.tl[0].S - la) % (lz - la) == (ph + adv + ENG_BLOCK) % (lz - la));
 	run(300);
 	CHECK(E.loop_on && E.tl[0].S >= la && E.tl[0].S < lz && E.underruns == 0 && P.bad == 0);
-	/* again: released, then another loop latched further on, half as long: the first is back */
+	/* again: released, then another loop latched further on: the first is back */
 	sb_enter();
 	tap(ENG_PLAY);
 	run(700);
-	key(ENG_PLAY, true);
-	step();
-	key(ENG_VDN, true); /* Play held + vol-: half the length */
-	step();
-	key(ENG_VDN, false);
-	step();
-	key(ENG_PLAY, false);
+	tap(ENG_PLAY);
 	run(200);
-	CHECK(E.snb.st == 1 && E.loop_on && E.loop_latch && E.tl[0].la >= lz && E.loop_e == le - 1);
+	CHECK(E.snb.st == 1 && E.loop_on && E.loop_latch && E.tl[0].la >= lz && E.loop_e == le);
 	key(ENG_FN, false);
 	run(70);
 	CHECK(!E.snb.st && E.loop_on && E.loop_latch && E.loop_e == le);
@@ -6235,21 +6295,6 @@ static uint32_t script_ptap(int taps, int gap)
 	return h;
 }
 
-/* Track n held, vol (up) tapped 3 times inside the window. */
-static void track_vol3(int n, int k)
-{
-	key(n, true);
-	step();
-	for (int i = 0; i < 3; i++) {
-		key(k, true);
-		run(3);
-		key(k, false); /* inside the pair window: acts at the release */
-		run(5);
-	}
-	key(n, false);
-	step();
-}
-
 static void run_to_beat(void)
 {
 	int64_t beat = (E.M / 24000 + 1) * 24000, m0 = E.M;
@@ -6273,17 +6318,17 @@ static void test_triple_taps(void)
 	/* setup: slot 1 half, slot 2 reversed, slot 4 cut, a latched loop */
 	key(ENG_T1, true);
 	step();
-	key(ENG_VDN, true);
+	key(ENG_RWD, true);
 	run(3);
-	key(ENG_VDN, false);
+	key(ENG_RWD, false);
 	run(3);
 	key(ENG_T1, false);
 	step();
 	key(ENG_T2, true);
 	step();
-	key(ENG_VUP, true);
+	key(ENG_FWD, true);
 	run(3);
-	key(ENG_VUP, false);
+	key(ENG_FWD, false);
 	run(3);
 	key(ENG_T2, false);
 	step();
@@ -6326,22 +6371,9 @@ static void test_triple_taps(void)
 	for (int n = 0; n < 3; n++) {
 		CHECK(E.voice[E.slot[n].va].dir == 1 && E.voice[E.slot[n].va].ipos == E.tl[0].S);
 	}
-	/* Track held + vol- x3: every slot half speed on the beat; vol+ x3: full speed again */
-	track_vol3(ENG_T2, ENG_VDN);
-	CHECK(E.npend == 1 && !E.slot[1].half);
-	run_to_beat();
-	for (int n = 0; n < 4; n++) {
-		CHECK(E.slot[n].half && !E.slot[n].rev);
-	}
-	track_vol3(ENG_T3, ENG_VUP);
-	run_to_beat();
-	for (int n = 0; n < 4; n++) {
-		CHECK(!E.slot[n].half && !E.slot[n].rev);
-	}
 	run(500);
 	CHECK(E.underruns == 0 && P.bad == 0);
-	printf("  triple taps: Play = reset, Track + vol- / vol+ = whole-mix half / full speed, "
-	       "on the beat; single taps unchanged (pinned)\n");
+	printf("  triple taps: Play = reset on the beat; single taps unchanged (pinned)\n");
 }
 
 /* ---- feedback 1: lo-fi songs, the tape bed ---- */
@@ -7307,6 +7339,37 @@ static void test_grain_acts_lofi(void)
 	memset(setrec, 0, sizeof(setrec));
 }
 
+/* The brake lift: in a granular set Function + rwd held brakes the song whatever the set's
+ * brake option says, the grains and what the layer turned on end with it, and at the release
+ * the dry mix is back at the song's place; a tap is the song speed, not a brake.
+ */
+static void test_grain_brake_lift(void)
+{
+	gr_setup();
+	E.cfg.fn_brake = false; /* (the set's option is off: a granular set brakes all the same) */
+	no_thaw();
+	fader(1, 100);
+	run(2);
+	fader(1, 1023);
+	run(600);
+	CHECK(E.gr.in && E.fx[ENG_FX_GRAIN].tgt == ENG_TGT_MASTER);
+	key(ENG_RWD, true);
+	run(100);
+	CHECK(!E.tape); /* a tap's time: no brake yet */
+	run(700);
+	CHECK(E.tape && E.tape_v == 0.0f);
+	key(ENG_RWD, false);
+	run(600);
+	key(ENG_FN, false);
+	run(600);
+	CHECK(!E.tape && E.tape_v == 1.0f && E.spd_i == 0);
+	CHECK(!E.gr.in && E.fx[ENG_FX_GRAIN].tgt < 0 && !E.loop_on);
+	for (int n = 0; n < 4; n++) {
+		CHECK(!E.slot[n].cut && E.slot[n].mute.tgt == 1.0f && E.voice[E.slot[n].va].ipos == E.tl[0].S);
+	}
+	CHECK(E.underruns == 0);
+}
+
 /* The mode's layer latched: two clean Function taps and the faders and the Track keys are the
  * mode's with no Function held (the Play row lit, the beat a dark step), until two more. The
  * home layer's volumes wait for their faders. Function held still does what it does (Function
@@ -7884,7 +7947,9 @@ static void test_grain_soup(void)
 			gr_tap(ENG_T4);
 		}
 		key(ENG_FN, false);
-		run(4500); /* past a 1-bar loop's end and every fade */
+		run(4700); /* past a 1-bar loop's end and every fade (and off the bar line at every song
+			    * speed: a gesture loop left running plays its bar's moves there)
+			    */
 		for (int n = 0; n < 4; n++) {
 			bad += !E.slot[n].cut && E.slot[n].mute.tgt != 1.0f;
 		}
@@ -7919,7 +7984,7 @@ static void test_pads(void)
 		setrec[165] = v == 2 ? 2 : 1;
 		setrec[166] = (uint8_t)(v < 4 ? v : 0);
 		eng_lanes_set(&E, set_seal());
-		CHECK(E.cfg.pads == want[v] && E.cfg.rk_tap == (v == 2 ? ENG_RT_CUE : ENG_RT_NUDGE));
+		CHECK(E.cfg.pads == want[v] && E.cfg.rk_tap == (v == 2 ? ENG_RT_CUE : ENG_RT_LEN));
 		CHECK(E.cfg.rk_atap == (v >= 1 && v <= 3 ? v - 1 : ENG_RA_STRUM));
 	}
 	/* the granular map, bytes 192-478: a set record (fader 4 = pitch) is the set's, the rest the
@@ -8310,7 +8375,6 @@ static void test_gloop(void)
 	off = E.M - ENG_BLOCK;
 	CHECK(!E.slot[0].cut && E.gl.n == 2);
 	gl_take_end();
-	CHECK(E.nudge_left == 0); /* the rocker's tap did not nudge */
 	for (int bar = 3; bar < 6; bar++) {
 		bool was = false;
 		int64_t a = 0, z = 0;
@@ -8882,7 +8946,7 @@ static void brake_style(int st)
 	(void)max_step(last);
 	uint32_t nk = E.nacks;
 
-	key(ENG_RWD, true);
+	brk_press();
 	for (int b = 0; b < 700; b++) { /* the stop (2 beats: 500 blocks), then held */
 		step();
 		int m = max_step(last);
@@ -8932,7 +8996,7 @@ static void test_lofi_brake(void)
 	run(200);
 	key(ENG_FN, true);
 	step();
-	key(ENG_RWD, true);
+	brk_press();
 	run(5);
 	CHECK(E.tape && E.brk.st == ENG_BRAKE_TAPE);
 	key(ENG_RWD, false);
@@ -8982,7 +9046,7 @@ static void test_guard_tape(void)
 	run(1000);
 	key(ENG_FN, true);
 	step();
-	key(ENG_RWD, true);
+	brk_press();
 	run(50);
 	CHECK(E.tape);
 	uint32_t f = E.cpu_fades;
@@ -10289,7 +10353,9 @@ int main(int argc, char **argv)
 	test_swap();
 	test_roll();
 	test_eight();
-	test_nudge();
+	test_rocker_len();
+	test_speed_steps();
+	test_track_rocker();
 	test_brake();
 	test_fwd_nothing();
 	test_vroute();
@@ -10343,6 +10409,7 @@ int main(int argc, char **argv)
 	test_grain_bank();
 	test_grain_first();
 	test_grain_acts_lofi();
+	test_grain_brake_lift();
 	test_grain_latch();
 	test_grain_up();
 	test_grain_cloud();
@@ -10365,7 +10432,6 @@ int main(int argc, char **argv)
 	test_chord_guard();
 	test_guard_chord_tail();
 	test_chord_revoice_release();
-	test_chord_brake_under();
 	test_chord_release_queued();
 	test_chord_pad_cap();
 	test_rest_skip();

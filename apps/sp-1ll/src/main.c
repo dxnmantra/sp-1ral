@@ -1513,6 +1513,7 @@ static struct {
 } rep_s;
 #ifdef CONFIG_SP1LL_STAGE_PROF
 static uint16_t rep_st[ENG_ST_N]; /* the stage profile: cycles a frame over the last second */
+static uint16_t rep_sw[ENG_ST_N]; /* and of its dearest block */
 
 uint32_t eng_stage_now(void)
 {
@@ -1637,7 +1638,9 @@ static void rep_block(uint32_t cyc, uint32_t sw)
 	for (int i = 0; i < ENG_ST_N; i++) {
 		rep_st[i] = (uint16_t)MIN(eng_stage[i] / rep_acc.n / ENG_BLOCK, UINT16_MAX);
 		eng_stage[i] = 0;
+		rep_sw[i] = (uint16_t)MIN(eng_stage_worst[i] / ENG_BLOCK, UINT16_MAX);
 	}
+	eng_stage_worst_sum = 0;
 #endif
 	rep_acc.sum = rep_acc.peak = rep_acc.over = rep_acc.sw = rep_acc.n = 0;
 	rep_acc.t0 = now;
@@ -1806,6 +1809,20 @@ static void rep_main(void *a, void *b, void *c)
 				rep_st[ENG_ST_FX + 6], rep_st[ENG_ST_FX + 7], rep_st[ENG_ST_FX + 8],
 				rep_st[ENG_ST_FX + 9], rep_st[ENG_ST_FX + 10], rep_st[ENG_ST_FX + 11],
 				rep_st[ENG_ST_FX + 12], rep_st[ENG_ST_FX + 13]);
+			(void)con_end();
+			/* the second's dearest block by stage (fx = its effects together) */
+			uint32_t wfx = 0;
+
+			for (int i = ENG_ST_FX; i < ENG_ST_N; i++) {
+				wfx += rep_sw[i];
+			}
+			con_add("worst ctl=%u voices=%u dec=%u chord=%u slots=%u send=%u master=%u "
+				"gwrite=%u bank=%u wash=%u bed=%u up=%u out=%u tail=%u fx=%u",
+				rep_sw[ENG_ST_CTL], rep_sw[ENG_ST_VOICE], rep_sw[ENG_ST_DEC],
+				rep_sw[ENG_ST_CHORD], rep_sw[ENG_ST_SLOTS], rep_sw[ENG_ST_SEND],
+				rep_sw[ENG_ST_MASTER], rep_sw[ENG_ST_GWRITE], rep_sw[ENG_ST_BANK],
+				rep_sw[ENG_ST_WASH], rep_sw[ENG_ST_BED], rep_sw[ENG_ST_UP],
+				rep_sw[ENG_ST_OUT], rep_sw[ENG_ST_TAIL], (unsigned int)wfx);
 			(void)con_end();
 #endif
 #ifdef CONFIG_SP1LL_USB_AUDIO

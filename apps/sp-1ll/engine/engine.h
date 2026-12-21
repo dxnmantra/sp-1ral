@@ -714,6 +714,8 @@ enum { ENG_ST_CTL, ENG_ST_VOICE, ENG_ST_DEC, ENG_ST_CHORD, ENG_ST_SLOTS, ENG_ST_
        ENG_ST_FX, ENG_ST_N = ENG_ST_FX + ENG_FX_N };
 #ifdef CONFIG_SP1LL_STAGE_PROF
 extern uint32_t eng_stage[ENG_ST_N];
+/* the stages of the dearest block since the app set the sum to 0 (cycles a block) */
+extern uint32_t eng_stage_worst[ENG_ST_N], eng_stage_worst_sum;
 uint32_t eng_stage_now(void);
 #endif
 /* The playback version a jam is keyed to (its header and index entry): + 1 with every change

@@ -103,9 +103,22 @@ enum { TH_MOVE, TH_LEFT, TH_TAKE };  /* follow(): a read; left under the keys; t
 /* ST(k): the time since the last ST (less the brackets inside) to stage k. ST_IN / ST_OUT(k):
  * a bracket, its own time to stage k and taken out of what encloses it.
  */
-uint32_t eng_stage[ENG_ST_N];
-static uint32_t st_lap, st_nest;
-#define ST_BEGIN() (st_lap = eng_stage_now(), st_nest = 0)
+uint32_t eng_stage[ENG_ST_N], eng_stage_worst[ENG_ST_N], eng_stage_worst_sum;
+static uint32_t st_lap, st_nest, st_at[ENG_ST_N];
+#define ST_BEGIN() (memcpy(st_at, eng_stage, sizeof(st_at)), st_lap = eng_stage_now(), st_nest = 0)
+/* the block's own stages, kept if it is the dearest block since the app cleared the sum */
+#define ST_END()                                                      \
+	do {                                                          \
+		uint32_t sum_ = 0;                                    \
+		for (int k_ = 0; k_ < ENG_ST_N; k_++) {               \
+			st_at[k_] = eng_stage[k_] - st_at[k_];        \
+			sum_ += st_at[k_];                            \
+		}                                                     \
+		if (sum_ > eng_stage_worst_sum) {                     \
+			eng_stage_worst_sum = sum_;                   \
+			memcpy(eng_stage_worst, st_at, sizeof(st_at)); \
+		}                                                     \
+	} while (0)
 #define ST(k)                                                 \
 	do {                                                  \
 		uint32_t t_ = eng_stage_now();                \
@@ -122,6 +135,7 @@ static uint32_t st_lap, st_nest;
 	} while (0)
 #else
 #define ST_BEGIN() ((void)0)
+#define ST_END()   ((void)0)
 #define ST(k)      ((void)0)
 #define ST_IN()    ((void)0)
 #define ST_OUT(k)  ((void)0)
@@ -9864,6 +9878,7 @@ void eng_render(struct eng *e, int16_t *out)
 	leds(e);
 	jam_tail(e);
 	ST(ENG_ST_TAIL);
+	ST_END();
 	e->blk++;
 	e->T += ENG_BLOCK;
 }

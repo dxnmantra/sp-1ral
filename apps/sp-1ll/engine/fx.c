@@ -1343,7 +1343,20 @@ void fx_grain_run(struct fx_grain *g, float *l, float *r, int n)
 	float de = (g->e1 - g->e0) / (float)n, e = g->e0, gn = g->norm, x = g->xg;
 	float dx = 1.0f / (0.005f * FX_FS), dry = g->dry, wet = g->wet;
 
-	for (int i = 0; i < n; i++) {
+	int i0 = 0;
+
+	if (x >= 1.0f && e == 1.0f && de == 0.0f && !g->tap) {
+		/* steady (no recapture fading in, fully engaged, no tap): the same sums, less work */
+		for (int i = 0; i < n; i++) {
+			float yl = gn * wl[i], yr = gn * wr[i];
+
+			wl[i] = yl + yr;
+			l[i] += dry * l[i] + wet * yl - l[i];
+			r[i] += dry * r[i] + wet * yr - r[i];
+		}
+		i0 = n;
+	}
+	for (int i = i0; i < n; i++) {
 		x = x + dx < 1.0f ? x + dx : 1.0f; /* the recapture's fade-in */
 		float yl = gn * x * wl[i], yr = gn * x * wr[i];
 
@@ -1363,6 +1376,10 @@ void fx_grain_run(struct fx_grain *g, float *l, float *r, int n)
 	float f0 = fg * g->fm[0], f1 = fg * g->fm[1], f2 = fg * g->fm[2];
 
 	m = m > FX_GRAIN_BLK ? FX_GRAIN_BLK : m;
+	if (fg == 0.0f) { /* no feedback: nothing to filter (the filter starts from rest when it comes) */
+		ic1 = ic2 = 0.0f;
+		m = 0; /* (nfb 0: the write adds nothing) */
+	}
 	for (int j = 0; j < m; j++) {
 		float s = fx_hs ? 0.5f * wl[j] : 0.25f * (wl[2 * j] + wl[2 * j + 1]);
 		float v3 = s - ic2, v1 = a1 * ic1 + a2 * v3, v2 = ic2 + a2 * ic1 + a3 * v3;

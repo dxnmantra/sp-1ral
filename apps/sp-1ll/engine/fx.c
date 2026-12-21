@@ -552,7 +552,8 @@ static inline float verb_step(struct fx_verb *s, float in, float *side)
 	float out = fx_mu_dec[b[p]]; /* the line clips at full scale: a loud loop saturates */
 
 	s->lp += s->lpc * (out - s->lp);
-	float x = in + s->fb * s->lp;
+	/* (the line holds +-32768: an input far past it, a ringing band bank's, is kept in range) */
+	float x = clampf(in, -131072.0f, 131072.0f) + s->fb * s->lp;
 
 	w = w ? w - 1u : FX_VERB_LEN - 1u;
 	uint32_t at = w;
@@ -998,11 +999,21 @@ void fx_grain_set(struct fx_grain *g, float engage)
 	g->rate = (g->speed * 255.0f - 128.0f) * (1.0f / 64.0f) * wr;
 	g->inc = (uint32_t)(clampf(r, 0.0625f, 8.0f) * wr * 65536.0f + 0.5f);
 	g->len = (uint32_t)(FX_FS * 0.01f * fx_exp2(6.643856f * clampf(g->size, 0.0f, 1.0f)));
-	g->iv = g->len / GRAIN_OV;
+	uint32_t ov = !g->ov ? GRAIN_OV : g->ov > FX_GRAIN_N ? FX_GRAIN_N : g->ov;
+
+	g->iv = g->len / ov;
 	/* the overlap's gain: 2 / overlap for grains in phase (spread 0), 1 / sqrt(3 overlap / 8)
 	 * once sprayed apart (their powers add), from spread 0.05 on
 	 */
-	g->norm = 0.5f + 0.316f * (sp < 0.05f ? 20.0f * sp : 1.0f);
+	if (ov == GRAIN_OV) {
+		g->norm = 0.5f + 0.316f * (sp < 0.05f ? 20.0f * sp : 1.0f);
+	} else { /* (one grain alone: its own Hann, no gain) */
+		static const float spr[FX_GRAIN_N + 1] = {1.0f, 1.0f, 1.0f, 0.9428f, 0.8165f, 0.7303f, 0.6667f,
+							  0.6172f, 0.5774f}; /* 1 / sqrt(3 ov / 8), 1 at most */
+		float in = ov > 1 ? 2.0f / (float)ov : 1.0f, out = spr[ov];
+
+		g->norm = in + (out - in) * (sp < 0.05f ? 20.0f * sp : 1.0f);
+	}
 	g->hold = g->fb >= 0.97f;
 	g->fbg = g->hold ? 0.0f : 0.98f * clampf(g->fb, 0.0f, 1.0f);
 	if (absf(t) < 0.004f) { /* 128: open */
@@ -1139,6 +1150,15 @@ static void grain_spawn(struct fx_grain *g, float cn)
 		uint32_t rl = g->tex >> 6;
 
 		rev = rl == 3 || fx_rng(&g->rng) >> 30 < rl;
+	}
+	if (g->poct > 0.0f && (float)(fx_rng(&g->rng) >> 8) < g->poct * 16777216.0f) {
+		uint32_t q = fx_rng(&g->rng) >> 30; /* an octave down, a fifth up, an octave up */
+
+		vi = q < 2 ? vi >> 1 : q == 2 ? (uint32_t)(((uint64_t)vi * 98193u) >> 16) : vi << 1;
+		vi = vi < 2048u ? 2048u : vi > 524288u ? 524288u : vi;
+	}
+	if (g->prev > 0.0f && (float)(fx_rng(&g->rng) >> 8) < g->prev * 16777216.0f) {
+		rev = true;
 	}
 	float wr = 24000.0f / FX_FS, step = (float)vi * (1.0f / 65536.0f);
 	float k = rev ? step + wr : step > wr ? step : wr;

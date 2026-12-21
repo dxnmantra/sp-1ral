@@ -1359,6 +1359,8 @@ static void gr_out(struct eng *e, bool back);
 static void gr_key(struct eng *e);
 static void gr_act(struct eng *e, int n, bool on);
 static void gr_fader(struct eng *e, int n, uint16_t val, int thaw);
+static void gr_latch(struct eng *e, bool on);
+static void punch_key(struct eng *e, int k, bool dn);
 static int cpu_shed(struct eng *e, bool live);
 
 static int voice_alloc(struct eng *e, int slot, int j, int k)
@@ -3237,6 +3239,14 @@ static void layer_home(struct eng *e)
 	}
 }
 
+/* The granular mode's layer latched, and no key holds another layer: the faders and the Track
+ * keys are the mode's, as under Function.
+ */
+static bool gr_lay(const struct eng *e)
+{
+	return e->gr.layer && e->cfg.pads == ENG_PAD_GRAIN && e->ctx == C_HOME;
+}
+
 /* Function: the faders become the flavor macros, each held until its fader moves. */
 static void fn_enter(struct eng *e)
 {
@@ -3414,6 +3424,7 @@ static void on_key(struct eng *e, int k, bool dn)
 		if (k != ENG_FN) {
 			e->draw.arm = 0; /* draw enters only from a clean tap and a press, nothing between */
 		}
+		e->gr.tap2 = false;
 		if (e->ctx == C_FN && k != ENG_FN) {
 			e->fn_touched = true;
 		}
@@ -3424,7 +3435,8 @@ static void on_key(struct eng *e, int k, bool dn)
 	if (dn && (bit & VOLS) && (e->keys & VOLS) == VOLS && e->playing) {
 		e->stop_at = e->blk + STOP_BLOCKS; /* the vol pair held 1 s: stop */
 	}
-	if (dn && e->ctx == C_HOME && (bit & CTX_KEYS) && !(e->snb.st && (bit & ROCKER))) {
+	if (dn && e->ctx == C_HOME && (bit & CTX_KEYS) && !(e->snb.st && (bit & ROCKER)) &&
+	    !(k <= ENG_T4 && gr_lay(e))) { /* (the latched layer's Track keys hold no layer) */
 		e->ctx = k == ENG_FN     ? C_FN
 			 : k == ENG_PLAY ? C_PLAY
 			 : k <= ENG_T4   ? C_TRACK
@@ -3435,6 +3447,7 @@ static void on_key(struct eng *e, int k, bool dn)
 			fn_enter(e);
 			if (e->draw.arm && e->blk <= e->draw.arm) {
 				draw_enter(e); /* a clean Function tap, then this press: draw */
+				e->gr.tap2 = e->cfg.pads == ENG_PAD_GRAIN;
 			}
 			e->draw.arm = 0;
 		}
@@ -3459,7 +3472,9 @@ static void on_key(struct eng *e, int k, bool dn)
 				roll_pad_end(e);
 			}
 			for (int n = 0; n < ENG_SLOTS; n++) {
-				punch_key(e, n, false);
+				if (!(e->gr.layer && e->cfg.pads == ENG_PAD_GRAIN && e->keys >> n & 1u)) {
+					punch_key(e, n, false); /* (the latched layer's held action stays) */
+				}
 			}
 			e->pad.first = 0;
 		}
@@ -3468,7 +3483,7 @@ static void on_key(struct eng *e, int k, bool dn)
 			if (dn) {
 				draw_key(e, k); /* select lane n */
 			}
-		} else if (e->ctx == C_FN && e->cfg.pads != ENG_PAD_CHORDS) {
+		} else if ((e->ctx == C_FN && e->cfg.pads != ENG_PAD_CHORDS) || gr_lay(e)) {
 			pad_key(e, k, dn);
 		} else if (e->ctx == C_FN) {
 			chord_key(e, k, dn);
@@ -3543,7 +3558,12 @@ static void on_key(struct eng *e, int k, bool dn)
 		if (e->ctx == C_FN) {
 			fn_leave(e);
 			if (e->draw.on) {
+				bool edit = e->draw.edit;
+
 				draw_leave(e);
+				if (k == ENG_FN && e->gr.tap2 && !edit && e->blk - e->fn_at < TAP_BLOCKS) {
+					gr_latch(e, !e->gr.layer); /* the second clean tap */
+				}
 			} else if (k == ENG_FN && e->blk - e->fn_at < TAP_BLOCKS && !e->fn_touched) {
 				e->draw.arm = e->blk + ENG_MS(300); /* a clean tap: a press by then draws */
 			}
@@ -3647,7 +3667,7 @@ static bool fader_route(struct eng *e, int n, uint16_t prev, uint16_t val, int t
 		return follow(e, &e->draw.p[n], &e->draw.pw[n], &e->draw.pg[n], &e->draw.pend[n],
 			      &e->draw.pref[n], val, ENG_BLOCK, DEADBAND, thaw);
 	}
-	if (e->ctx == C_FN && e->cfg.pads == ENG_PAD_GRAIN) {
+	if ((e->ctx == C_FN || gr_lay(e)) && e->cfg.pads == ENG_PAD_GRAIN) {
 		gr_fader(e, n, val, thaw);
 		return false;
 	}
@@ -3701,12 +3721,13 @@ static void on_fader(struct eng *e, int n, uint16_t val)
 		s->ftouch = val; /* not a touch */
 	} else if (val >= s->ftouch + DEADBAND || val + DEADBAND <= s->ftouch) {
 		s->ftouch = val; /* a move, not drift: counts as a touch */
-		if (e->ctx == C_HOME) {
+		if (e->ctx == C_HOME && !gr_lay(e)) {
 			chord_pick(e, n, ENG_SRC_TOUCH);
 		}
 		e->touched_at = e->blk;
 		e->fn_touched |= e->ctx == C_FN;
 		e->draw.arm = 0; /* a macro move: never draw */
+		e->gr.tap2 = false;
 		if (e->ctx == C_MIX) {
 			e->mix_touched = true;
 			s->noroll = true; /* moved by hand: off the roll queue */
@@ -5782,9 +5803,11 @@ static void leds(struct eng *e)
 				L[i] = (uint32_t)(i < 4 ? 4 + i : 7 - i) < (up + 1) * 8 / ENG_MS(150) ? 1023 : 0;
 			}
 		}
-	} else if (e->ctx == C_FN && e->cfg.pads == ENG_PAD_GRAIN) {
+	} else if ((e->ctx == C_FN || gr_lay(e)) && e->cfg.pads == ENG_PAD_GRAIN) {
 		for (int i = 0; i < 4; i++) { /* Track 1-3 the actions held, 4 the freeze */
-			L[4 + i] = e->playing && beat % 4 == i ? 1023 : duty(0.15f);
+			/* the layer latched: the Play row lit, the beat a dark step across it */
+			L[4 + i] = e->ctx != C_FN ? (e->playing && beat % 4 == i ? 0 : duty(0.5f))
+						  : e->playing && beat % 4 == i ? 1023 : duty(0.15f);
 			L[i] = e->gr.act >> i & 1u ? 1023 : e->gr.in ? duty(0.15f) : 0;
 		}
 		/* the freeze lit; the interlude without it dim; the cue-back waiting for its bar: a blink */
@@ -6636,21 +6659,32 @@ static void gr_reset(struct eng *e)
 }
 
 /* The default map (engine.h ENG_GM_*; the studio's GRAIN_MAP_DEF). Faders: the playhead; the
- * granulate macro (mix and spread); size, with feedback over the upper half; ring (the band
+ * granulate macro (from a light echo of short grains at the song's speed to the wash: the mix
+ * over the lower half, the size up, the scan down to a sixth of the song's speed, spread, and
+ * the density from 4 grains at once to all 8, and over the upper half feedback, the echo-verb,
+ * 1 grain in 4 reversed, drift and 1 grain in 7 at another note); tone (rests at its center: low-pass below,
+ * high-pass above); ring (the band
  * bank: its wet over the lower half, decay, waves over the upper half). Actions: stutter (20 ms
  * grains, no spread, fed back, all wet), ring swell (the bank all wet at a long decay), crush
  * (tape color's drive and bit crush).
  */
 #define GM_NO 0xFF, 0, 0, 0
 static const uint8_t gm_def[ENG_GM_N][ENG_GM_REC] = {
-	{1, ENG_GP_HEAD, 0x00, 0, 255, GM_NO, GM_NO, GM_NO},
-	{1, ENG_GP_MIX, 0x00, 0, 255, ENG_GP_SPREAD, 0x00, 0, 255, GM_NO, GM_NO},
-	{1, ENG_GP_SIZE, 0x00, 0, 255, ENG_GP_FEEDBACK, 0x20, 0, 204, GM_NO, GM_NO},
+	{1, ENG_GP_HEAD, 0x00, 0, 255, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO},
+	{1, ENG_GP_MIX, 0x10, 0, 255, ENG_GP_SIZE, 0x00, 77, 224, ENG_GP_SCAN, 0x00, 255, 46,
+	 ENG_GP_SPREAD, 0x00, 0, 230, ENG_GP_FEEDBACK, 0x20, 0, 166, ENG_GP_VERB, 0x20, 0, 140,
+	 ENG_GP_REV, 0x20, 0, 64, ENG_GP_DRIFT, 0x20, 0, 128, ENG_GP_DENS, 0x00, 109, 255,
+	 ENG_GP_OCT, 0x20, 0, 38},
+	{3, ENG_GP_TONE, 0x00, 128, 255, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO},
 	{1, ENG_GP_BANK + ENG_BK_WET, 0x10, 0, 230, ENG_GP_BANK + ENG_BK_DECAY, 0x00, 77, 242,
-	 ENG_GP_BANK + ENG_BK_WAVES, 0x20, 0, 204, GM_NO},
-	{1, ENG_GP_SIZE, 0, 0, 38, ENG_GP_SPREAD, 0, 0, 0, ENG_GP_FEEDBACK, 0, 0, 217, ENG_GP_MIX, 0, 0, 255},
-	{1, ENG_GP_BANK + ENG_BK_WET, 0, 0, 255, ENG_GP_BANK + ENG_BK_DECAY, 0, 0, 250, GM_NO, GM_NO},
-	{1, ENG_GP_COLOR, 0, 0, 204, ENG_GP_COLOR + 2, 0, 0, 153, GM_NO, GM_NO},
+	 ENG_GP_BANK + ENG_BK_WAVES, 0x20, 0, 204, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO},
+	{1, ENG_GP_SIZE, 0, 0, 38, ENG_GP_SPREAD, 0, 0, 0, ENG_GP_FEEDBACK, 0, 0, 217, ENG_GP_MIX, 0, 0, 255,
+	 ENG_GP_SCAN, 0, 0, 255, ENG_GP_REV, 0, 0, 0, ENG_GP_DRIFT, 0, 0, 0, ENG_GP_DENS, 0, 0, 109,
+	 ENG_GP_OCT, 0, 0, 0, GM_NO},
+	{1, ENG_GP_BANK + ENG_BK_WET, 0, 0, 255, ENG_GP_BANK + ENG_BK_DECAY, 0, 0, 250, GM_NO, GM_NO, GM_NO, GM_NO,
+	 GM_NO, GM_NO, GM_NO, GM_NO},
+	{1, ENG_GP_COLOR, 0, 0, 204, ENG_GP_COLOR + 2, 0, 0, 153, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO, GM_NO,
+	 GM_NO, GM_NO},
 };
 
 static const uint8_t *gm_rec(const struct eng *e, int i)
@@ -6666,7 +6700,7 @@ static float mvalue(const struct eng_mt *m, float v);
 static void gm_values(struct eng *e)
 {
 	static const uint8_t def[ENG_GP_N] = {255, 0, 128, 128, 0, 0, 128, 128, 153, 128, 0, 0, 64, 0, 64,
-					      0, 0, 0, 255, 0, 170, 149, 128, 160};
+					      0, 0, 0, 255, 0, 170, 149, 128, 160, 255, 0, 0, 0, 109};
 	/* as mac_load's Z8: a zone in 1/8 of the travel */
 	static const uint8_t z8[16][2] = {{0, 8}, {0, 4}, {4, 8}, {0, 2}, {2, 4}, {4, 6}, {6, 8}, {0, 6},
 					  {2, 8}, {2, 6}, {0, 1}, {1, 8}, {4, 7}, {6, 7}, {7, 8}, {3, 8}};
@@ -6795,6 +6829,8 @@ static void gr_apply(struct eng *e)
 			return;
 		}
 		e->gr.in = true;
+		e->gr.lag = 0.0f;
+		e->gr.lback = false;
 	}
 	if (e->gr.in && !e->gr.frz && !up) {
 		gr_out(e, false);
@@ -6852,6 +6888,23 @@ static void gr_apply(struct eng *e)
 	x->kleft = 0;
 }
 
+/* The mode's layer latched or let go (two clean Function taps). On: the faders wait for a
+ * move, as at a Function press. Off: the actions held end, as at a Function release; the
+ * volumes wait for their faders (the home pickup, set where the Function layer ends).
+ */
+static void gr_latch(struct eng *e, bool on)
+{
+	e->gr.layer = on;
+	e->flash_fire = e->blk + ENG_MS(40);
+	if (on) {
+		fn_enter(e);
+		return;
+	}
+	for (int n = 0; n < ENG_GM_N - 4; n++) {
+		punch_key(e, n, false);
+	}
+}
+
 /* An action on the interlude (from punch(): the press and the release on the snap grid, a
  * gesture loop's too): its targets jump to their to while it is held; a latched one (its
  * record's flags bit 1) is toggled by the press. Outside an interlude: the double flash. What
@@ -6875,7 +6928,10 @@ static void gr_act(struct eng *e, int n, bool on)
 		e->gr.act = (uint8_t)(on ? e->gr.act | bit : e->gr.act & ~bit);
 	}
 	e->flash_fire = e->blk + ENG_MS(40);
-	gr_apply(e);
+	/* applied in gr_step, before the block's effects are set: an action that lands on the snap
+	 * grid comes from inside the mix, and what it latches there would run a block unset
+	 */
+	e->gr.wait = true;
 }
 
 /* Granular lets go of the master (20 ms): the actions off, the freeze and its marker gone; a
@@ -7777,12 +7833,46 @@ static void fx_set(struct eng *e, int id)
 		g->tone = k[5];
 		g->mix = k[8];
 		g->vs = x->tgt < ENG_SLOTS && e->slot[x->tgt].half ? 0.5f : 1.0f;
+		g->prev = g->poct = 0.0f;
+		g->ov = e->cfg.pads == ENG_PAD_GRAIN && x->tgt == ENG_TGT_MASTER
+				? (uint8_t)(1 + (e->gr.p[ENG_GP_DENS] * 7 + 127) / 255) : 0;
 		fx_grain_set(g, eg);
 		if (e->cfg.pads == ENG_PAD_GRAIN && x->tgt == ENG_TGT_MASTER) {
 			/* the mode: f1 is the playhead (top: at the write head, bottom: a window back) */
-			float c = (float)g->w - (1.0f - k[0]) * (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK);
+			float max = (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK), base = (1.0f - k[0]) * max;
 
-			g->rate = 0.0f;
+			/* the scan: below 1x the read point falls behind the playhead, a 2 ms block's
+			 * share each block the window is written; at the window's oldest audio it
+			 * turns around and comes back as fast, and turns again at the playhead: it
+			 * never jumps (the grains playing go on; the next spawn on the way back) and
+			 * stays behind the write head, the window rolling on under it
+			 */
+			if (!g->frozen && !g->hold) {
+				float d = (float)(255 - e->gr.p[ENG_GP_SCAN]) * (FX_GRAIN_BLK / 255.0f);
+
+				e->gr.lag += e->gr.lback ? -d : d;
+			}
+			if (e->gr.lag >= max - base) {
+				e->gr.lag = max - base;
+				e->gr.lback = true;
+			} else if (e->gr.lag <= 0.0f) {
+				e->gr.lag = 0.0f;
+				e->gr.lback = false;
+			}
+			/* the drift: a new place to head for every 256 ms, approached over ~200 ms */
+			if (!(e->blk & 127u)) {
+				e->gr.drt = (float)(int32_t)fx_rng(&g->rng) * (1.0f / 2147483648.0f);
+			}
+			e->gr.dr += 0.01f * (e->gr.drt - e->gr.dr);
+			float c = (float)g->w - clampf(base + e->gr.lag + e->gr.dr * (float)e->gr.p[ENG_GP_DRIFT] *
+						       (0.25f / 255.0f) * max, 0.0f, max);
+
+			g->prev = (float)e->gr.p[ENG_GP_REV] * (1.0f / 255.0f);
+			g->poct = (float)e->gr.p[ENG_GP_OCT] * (1.0f / 255.0f);
+			/* within the block the center rides with the write head: grains spawned
+			 * mid-block stay in phase with the others
+			 */
+			g->rate = !g->frozen && !g->hold ? 24000.0f / FX_FS : 0.0f;
 			g->c = c < 0.0f ? c + (float)FX_GRAIN_LEN : c;
 		}
 	} else { /* beat repeat: its low-pass closes an octave per repeat at full */

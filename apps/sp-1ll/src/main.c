@@ -581,6 +581,22 @@ static void scan(struct k_work *w)
 		int raw = MIN(MAX((int)((float)raws[i] * gain + 0.5f) - off, 0), full - off);
 		uint16_t v = (uint16_t)(raw * 1023 / (full - off));
 		int d = (int)v - (int)sent[i], db = tune.v[SP1LL_T_DEADBAND];
+		/* a fader ridden under Function: the layer is in use, as a key press under it is.
+		 * A move counts from where the fader stood at the Function press (or at its last
+		 * counted move) and only past the macros' pickup, so a still fader's noise never
+		 * does; the hold's cap (the SDK's, 120 s) is not ours to restart
+		 */
+		static uint16_t rode[4] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+		int pk = MAX(tune.v[SP1LL_T_MAC_PICKUP], db), m = (int)v - (int)rode[i];
+
+		if (!atomic_get(&fn_down)) {
+			rode[i] = 0xFFFF;
+		} else if (rode[i] == 0xFFFF) {
+			rode[i] = v;
+		} else if (m >= pk || m <= -pk) {
+			rode[i] = v;
+			sprl_deadman_defer();
+		}
 
 		if (sent[i] == 0xFFFF || d >= db || d <= -db ||
 		    (d != 0 && now - sent_at[i] >= tune.v[SP1LL_T_FLUSH_MS])) {

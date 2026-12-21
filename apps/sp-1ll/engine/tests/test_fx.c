@@ -1078,6 +1078,76 @@ static void tex_setup(uint8_t tex, float size, float spread)
  * equal power within spread; texture 0 and spread 0: centered, exact steps; texture pitch
  * scatter and reversed grains at their rates; reversed grains click-free.
  */
+/* The scan, as the granular mode drives it (the read center set a block at a time): at the
+ * song's speed the grains are the input a fixed time late, an echo (one delay explains the
+ * output); below it the read point falls behind and turns at the window's ends, and no single
+ * delay explains more than a little of the output: a cloud, not a delayed copy. Bounded.
+ */
+#define SC_N 36000 /* 1.5 s at 24 kHz */
+static float sc_in[SC_N + FX_GRAIN_LEN], sc_out[SC_N];
+
+static double scan_corr(float scan)
+{
+	float l[N], r[N], lag = 2400.0f, max = (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK), peak = 0.0f;
+	uint32_t rng = 77u;
+	bool back = false;
+	double best = 0.0, eo = 0.0;
+
+	fx_hs = 1;
+	fx_grain_init(&G, 11u);
+	G.mix = 1.0f;
+	G.size = 0.3f;
+	G.pitch = G.tone = 0.5f;
+	G.spread = G.fb = 0.0f;
+	G.vs = 1.0f;
+	for (int f = 0; f < SC_N + FX_GRAIN_LEN; f += gn()) {
+		for (int i = 0; i < gn(); i++) {
+			sc_in[f + i] = l[i] = r[i] = 9000.0f * ((float)(fx_rng(&rng) >> 8) * (1.0f / 8388608.0f) - 1.0f);
+		}
+		fx_grain_set(&G, 1.0f);
+		lag += (back ? -1.0f : 1.0f) * (1.0f - scan) * FX_GRAIN_BLK;
+		back = lag >= max ? true : lag <= 0.0f ? false : back;
+		lag = lag > max ? max : lag < 0.0f ? 0.0f : lag;
+		G.rate = 24000.0f / FX_FS; /* within the block the center rides with the write head */
+		G.c = (float)G.w - lag;
+		G.c += G.c < 0.0f ? (float)FX_GRAIN_LEN : 0.0f;
+		fx_grain_write(&G, l, r, gn());
+		fx_grain_run(&G, l, r, gn());
+		for (int i = 0; i < gn() && f >= FX_GRAIN_LEN; i++) {
+			sc_out[f - FX_GRAIN_LEN + i] = l[i];
+			peak = fabsf(l[i]) > peak ? fabsf(l[i]) : peak;
+		}
+	}
+	fx_hs = 0;
+	CHECK(peak > 1000.0f && peak < 40000.0f);
+	for (int t = 0; t < SC_N; t++) {
+		eo += (double)sc_out[t] * sc_out[t];
+	}
+	for (int d = 0; d < FX_GRAIN_LEN; d += 1) {
+		double c = 0.0, ei = 0.0;
+
+		for (int t = 0; t < SC_N; t += 3) { /* (white noise: a third of the samples do) */
+			float x = sc_in[FX_GRAIN_LEN + t - d];
+
+			c += (double)sc_out[t] * x;
+			ei += (double)x * x;
+		}
+		c = fabs(c) / sqrt(ei * eo / 3.0 + 1e-9);
+		best = c > best ? c : best;
+	}
+	return best;
+}
+
+static void test_grain_scan(void)
+{
+	double echo = scan_corr(1.0f), slow = scan_corr(0.25f), still = scan_corr(0.0f);
+
+	printf("  grain scan: the output against the input at its best single delay: 1x %.2f, 0.25x %.2f, 0x %.2f\n",
+	       echo, slow, still);
+	CHECK(echo > 0.6);
+	CHECK(slow < 0.3 && still < 0.3);
+}
+
 static void test_grain_texture(void)
 {
 	/* safety */
@@ -1509,6 +1579,7 @@ int main(void)
 	test_grain();
 	test_grain_cloud();
 	test_grain_texture();
+	test_grain_scan();
 	test_cycles();
 	printf("test_fx: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

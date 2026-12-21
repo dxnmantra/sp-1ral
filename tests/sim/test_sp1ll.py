@@ -390,10 +390,16 @@ class Sp1llTest(unittest.TestCase):
 
     def test_deadman_layer(self):
         """Function held while playing (from 1000 ms). Alone: the dead-man, WDT exit 30 s +
-        ~5 s later. With a Track press under it every 10 s: nothing for 120 s, then the cap."""
-        play = [key(500, "play", True), key(600, "play", False), key(1000, "fn", True)]
+        ~5 s later. With a Track press under it every 10 s: nothing for 120 s, then the cap. A
+        fader ridden under it every 10 s (a real move) does the same; a still fader's noise
+        (a count or two of 1023, every second) does not: 30 s."""
+        play = [{"at": 0, "fader": 2, "v": 0.5}, key(500, "play", True), key(600, "play", False),
+                key(1000, "fn", True)]
         taps = [key(1000 + 10000 * i + d, "track_2", not d) for i in range(1, 14) for d in (0, 100)]
-        for script, base in ((play, 30000), (play + taps, 120000)):
+        ride = [{"at": 1000 + 10000 * i, "fader": 2, "v": 0.3 + 0.4 * (i & 1)} for i in range(1, 14)]
+        noise = [{"at": 1000 + 1000 * i, "fader": 2, "v": 0.5 + 0.002 * (i & 1)} for i in range(1, 40)]
+        for script, base in ((play, 30000), (play + taps, 120000), (play + ride, 120000),
+                             (play + noise, 30000)):
             s, _ = self.sim(script, args=(), song=False)
             self.assertEqual(s.exit_code(), EXIT_WDT, base)
             t = [e["t"] for e in s.events if "exit" in e][0]

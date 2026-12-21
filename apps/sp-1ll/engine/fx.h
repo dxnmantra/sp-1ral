@@ -245,6 +245,11 @@ struct fx_grain {
 	float speed, pitch, size, spread, fb, tone, mix;
 	float vs;   /* the voice speed (0.5 at half speed) */
 	uint8_t tex;                   /* texture (above) */
+	uint8_t ov;                    /* grains sounding at once, 1..8 (0: 4): a new one every size / ov */
+	float prev, poct;              /* per grain: the chance it plays reversed; that it plays
+					* another note (2 in 4 an octave down, 1 in 4 a fifth up,
+					* 1 in 4 an octave up)
+					*/
 	bool frozen;
 	bool hold;                     /* feedback at its top: no input written */
 	bool wrote;                    /* the writer ran since the last run */

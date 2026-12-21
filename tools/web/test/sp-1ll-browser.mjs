@@ -435,14 +435,14 @@ try {
     }
   });
 
-  await check("the granular map: a control set here shows its default targets to edit, and packs into set bytes 192-310", async () => {
+  await check("the granular map: a control set here shows its default targets to edit, and packs into set bytes 192-478", async () => {
     const lab = (t) => `[...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === ${JSON.stringify(t)})`;
     const put = (t, v) => js(`(() => { const s = document.getElementById(${lab(t)}.htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change")); })()`);
     const packed = `(async () => { const d = await new Promise((res, rej) => { const r = indexedDB.open("sp-1ll"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       const set = await new Promise((res, rej) => { const r = d.transaction("settings").objectStore("settings").get("set"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       d.close();
       const rec = (await import(new URL("set.mjs", location.href).href)).setRecord({ settings: set.settings });
-      return [...rec.subarray(192 + 51, 192 + 60)].join(","); })()`;
+      return [...rec.subarray(192 + 123, 192 + 132)].join(","); })()`;
     assert.equal(await js(`document.getElementById(${lab("granular fader 4")}.htmlFor).selectedOptions[0].textContent`), "default: ring");
     assert.equal(await js(`${lab("fader 4 target 1")} === undefined`), true);
     await put("granular fader 4", "own");

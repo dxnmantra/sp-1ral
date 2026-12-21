@@ -126,7 +126,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
 | rwd held, then function | | the gesture loop goes, on the snap grid (a take: at once) |
 | function + track n | strike a chord of the song's key: Tracks 1-4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting `chord layout` steps, and a set from before it: chord n, pairs 5 / 6 / 7) | same, snapped to 1/16 |
-| granular set: function + fader 1 / 2 / 3 / 4 | | the set's macros; default: the playhead / granulate (dry .. grains) / size + feedback / ring (the band bank) |
+| granular set: function + fader 1 / 2 / 3 / 4 | | the set's macros; default: the playhead / granulate (a light echo .. the wash) / tone / ring (the band bank) |
 | granular set: function + track 1 / 2 / 3 held | | the set's actions on the grains; default: stutter / ring swell / crush (snapped) |
 | granular set: function + track 4 | | the hold: the songs loop from the next bar line, again lets the loop go at its end (or, by the set: the freeze) |
 | function held, after a strike: rocker | tap: strum the phrase's next chord (fwd up, rwd down; one strike: that chord); hold: sustain, arpeggiate or ratchet it | same |
@@ -483,26 +483,54 @@ that defines none plays these:
 | fader | default macro |
 |---|---|
 | 1 | **playhead**: where in the window the grains read. Top: at the write head (now); bottom: a window back |
-| 2 | **granulate**: the bottom 2 % is dry and nothing runs; above it granular latches on the master (20 ms in) over the window as it is, and the travel is the mix (dry .. grains, equal power) and the spread (spray, pan, shimmer at the top) |
-| 3 | **size + feedback**: grain size, 10 ms .. 1 s; over the upper half the grains feed back into the window (0 .. 0.8) |
+| 2 | **granulate**: the bottom 2 % is dry and nothing runs; above it granular latches on the master (20 ms in) over the window as it is. The travel goes from a light echo to the wash: the mix over the lower half (dry .. grains, equal power); over the whole travel the size (40 ms .. 570 ms), the scan (the song's speed .. 0.18 of it), the spread (spray, pan, detune) and the density (4 .. 8 grains at once); over the upper half feedback (0 .. 0.64), the echo-verb (0 .. 0.55), reversed grains (0 .. 1 in 4), drift and grains at another note (0 .. 1 in 7) |
+| 3 | **tone**: rests at its center; below it a resonant low-pass on what feeds back, above it a high-pass |
 | 4 | **ring**: the band bank. Its wet over the lower half (0 .. 0.9), its decay over the whole travel (0.3 .. 0.95), its waves over the upper half |
 
 | Track held | default action |
 |---|---|
-| 1 | **stutter**: 20 ms grains, no spread, all wet, fed back at 0.85 |
+| 1 | **stutter**: 20 ms grains at the song's speed, no spread, all wet, fed back at 0.85 |
 | 2 | **ring swell**: the band bank all wet at a long decay |
 | 3 | **crush**: tape color on the master after the grains, drive 0.8, crush 0.6 |
 
-**The map** (set bytes 192-310, 119 B a set): 7 records of 17 B, faders 1-4 then Track 1-3. A
+**The cloud.** The grains read a rolling 1.02 s of the mix. What makes them an echo or a wash
+is where they read it and how many overlap:
+- **scan**: the read point's speed against the song's. At 255 (1x) it stays where the playhead
+  put it, a fixed time behind the newest audio: every grain is the same delay, which is an
+  echo. Below, it falls behind, so the grains stretch the audio out (0: it stands still while
+  the window rolls under it). At the window's oldest audio it turns around and comes back at
+  the same speed, and turns again at the playhead: a bounce, never a jump (the grains playing
+  end under their own envelopes, the next spawn on the way back) and never past the write
+  head. The window keeps rolling under it, so the material follows the song (or the held
+  loop). The window is the limit: one pass is at most 1.02 s of audio, lasting 1.02 s / (1 -
+  scan) (5.7 s at 0.18x), then the way back; with scan 0 the audio under the read point is
+  replaced every 1.02 s. Leave the song (Track 4's freeze) holds one window for as long as it
+  is held.
+- **density**: the grains sounding at once, 1 .. 8 (a new one every size / that many; 4 is
+  what a set without it plays). At 8 with the spread's timing jitter about 6.6 sound on
+  average, 8 at most; the cost is the granular's own (`cy_grain` is 8 grains), so nothing is
+  added to the model.
+- **reverse**: the chance a grain plays backward. **intervals**: the chance a grain plays
+  another note (2 in 4 of those an octave down, 1 in 4 a fifth up, 1 in 4 an octave up).
+  **drift**: the read point wanders, smoothly and at random (a new place to head for every
+  256 ms), up to a quarter of the window either way.
+- the spread, as before: position spray, timing jitter, pan, a detune of up to +-0.6
+  semitones from 0.4, an octave-up shimmer from 0.8.
+Not in this round: a grain rate or size locked to the beat (the size is a time, the rate is
+size / density), an envelope skew, feedback as sound on sound, and the wet as a send (the mix
+is a crossfade).
+
+**The map** (set bytes 192-478, 287 B a set): 7 records of 41 B, faders 1-4 then Track 1-3. A
 record is a flags byte (bit 0: this record is set, else the default above; bit 1: a fader is
-bipolar, an action is latched) and up to 4 targets of 4 B in the flavor macros' layout: the
+bipolar, an action is latched) and up to 10 targets of 4 B in the flavor macros' layout: the
 param, the zone of the fader's travel and the curve, from, to. A fader's target runs from ..
 to over its zone; a bipolar fader rests at from in its center, reaches to at the top and the
 mirror of it at the bottom (pitch from 128 to 192: an octave either way). An action's targets
 jump to their to while the Track is held and return at the release, both on the snap grid like
 punch pads (a gesture loop keeps them as it keeps punches); a latched action is toggled by the
 press. With no grains running an action is the double flash. The params, each 0-255: playhead,
-mix, size, pitch, spread, feedback, tone (the grains); bank pitch, bank decay, bank tone, bank
+mix, size, pitch, spread, feedback, tone, scan, reverse, intervals, drift, density (the
+grains; the last five above, their param numbers 24-28); bank pitch, bank decay, bank tone, bank
 wet, bank waves, bank wave rate, bank noise, bank noise rate (the band bank, below); color
 drive, color wow, color crush, color tone (tape color on the master after the grains: on while
 drive, wow or crush is above 0); echo-verb mix, decay, tone, smear, time (the echo-verb on the
@@ -528,6 +556,25 @@ Function + Track 4 is the hold, by the set's `granular hold` (byte 176):
   pressed once more before it, or without a tempo: at once. Frozen, the grains are all wet
   whatever the macro says. A stop clears the freeze and its marker. After the return the
   macro stays out until its fader has been at the bottom.
+
+**The layer latched.** Two clean Function taps (each under 250 ms, nothing else touched, the
+second within 300 ms of the first) latch the mode's layer: the faders are the mode's macros
+and Track 1-3 its actions, Track 4 the hold, with no Function held, so a long wash needs no
+held key. The same two taps let it go: the actions held end, the macros keep their values,
+and the volumes wait for their faders (the usual pickup); coming in, the macros wait the same
+way. Latched, the Play row is lit with the beat as a dark step across it. Function held still
+does what it does (Function + Play held 1 s stops, the rocker, the jam tap), a Track key held
+under a Function tap keeps its action, and Track 1 + Track 4 and the Function-alone reset are
+the device's as ever. The stems cannot be cut by their Track keys while it is latched. The
+gesture is the draw context's first half (a tap, then a press): the second press still opens
+the draw context, and let go as a clean tap it closes it and toggles the latch; held, it
+draws as before. A jam's start lets the layer go, so a jam replays from the home layer.
+
+**The dead-man under Function.** Function held with nothing else touched resets after 30 s
+(the device's rule). A key press under it restarts that count, and so does a fader ridden
+under it: a move of the macros' pickup (20 of 1023) or more from where the fader stood at the
+Function press or at its last counted move. A still fader's noise never counts. Whatever is
+pressed or moved, one Function hold ends at 120 s.
 
 LEDs under Function: Track 1-3 lit while their action is held, dim while grains run; Track 4
 lit while the hold is on, blinking while its release (or the freeze's return) waits for its

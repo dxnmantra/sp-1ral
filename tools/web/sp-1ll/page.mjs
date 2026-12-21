@@ -606,8 +606,8 @@ function grainMapFields(s) {
   SET.GRAIN_CONTROLS.forEach((name, i) => {
     const m = map[i], def = SET.GRAIN_MAP_DEF[i], act = i >= 4;
     out.push(field(`granular ${name}`, sel([["", `default: ${def.name}`], ["own", "set here"]], m ? "own" : "",
-      (v) => { map[i] = v ? { flag: false, targets: def.targets.map((t) => ({ ...t })) } : null; put(); showSet(); }),
-      i === 0 ? "granular mode, under function: what each fader moves and what track 1-3 do while held. a target runs from .. to over its part of the fader; a track's target jumps to its to" : ""));
+      (v) => { map[i] = v ? { flag: !!def.flag, targets: def.targets.map((t) => ({ ...t })) } : null; put(); showSet(); }),
+      i === 0 ? "granular mode, under function (or latched: two function taps): what each fader moves and what track 1-3 do while held. a target runs from .. to over its part of the fader; a track's target jumps to its to" : ""));
     if (!m) return;
     out.push(field(`${name} ${act ? "latched" : "bipolar"}`, Object.assign(document.createElement("input"), { type: "checkbox", checked: !!m.flag,
       onchange: (e) => { m.flag = e.target.checked; put(); } }), act ? "a press turns it on, the next one off" : "from at the center, to at the top, mirrored below"));

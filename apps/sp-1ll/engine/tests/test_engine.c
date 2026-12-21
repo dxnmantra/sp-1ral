@@ -6762,10 +6762,22 @@ static void hc_put(int k, int beat)
 
 /* Function + Track pad modes (set byte 164) and the rocker settings (165, 166). */
 /* The granular mode (set byte 164 = 7): granular on the master mix under Function. */
+#define GM_X 0xFF, 0, 0, 0
+/* a plain map for the tests of the mode's mechanics: fader 2 = mix and spread, fader 3 = size
+ * with feedback over the upper half (the default map: test_grain_cloud)
+ */
+static void gr_plain(void)
+{
+	memset(E.cfg.gmac, 0, sizeof(E.cfg.gmac));
+	memcpy(E.cfg.gmac[1], (uint8_t[ENG_GM_REC]){1, ENG_GP_MIX, 0, 0, 255, ENG_GP_SPREAD, 0, 0, 255, GM_X, GM_X, GM_X, GM_X, GM_X, GM_X, GM_X, GM_X}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[2], (uint8_t[ENG_GM_REC]){1, ENG_GP_SIZE, 0, 0, 255, ENG_GP_FEEDBACK, 0x20, 0, 204, GM_X, GM_X, GM_X, GM_X, GM_X, GM_X, GM_X, GM_X}, ENG_GM_REC);
+}
+
 static void gr_setup(void)
 {
 	setup(0, 65536);
 	E.cfg.pads = ENG_PAD_GRAIN;
+	gr_plain();
 	E.cfg.ghold = 1; /* Track 4 = the freeze (leave the song) */
 	play_from_start();
 	run_to(60000); /* 1.25 s: the window has rolled once */
@@ -6814,7 +6826,7 @@ static void test_grain_mode(void)
 	}
 	CHECK(x->tgt == ENG_TGT_MASTER && x->on && x->egn == 10 && E.gr.in && nz > FX_GRAIN_LEN / 2);
 	CHECK(E.gr.v[ENG_GR_MACRO] == 150 && E.slot[1].mac.tgt == 0.0f && E.grain.wet > 0.5f);
-	CHECK(!E.grain.frozen && E.grain.rate == 0.0f && E.gr.mark < 0 && E.slot[0].mute.tgt == 1.0f);
+	CHECK(!E.grain.frozen && E.grain.rate == 0.5f && E.gr.mark < 0 && E.slot[0].mute.tgt == 1.0f);
 	int live = 0;
 
 	for (int k = 0; k < FX_GRAIN_N; k++) {
@@ -6831,7 +6843,7 @@ static void test_grain_mode(void)
 	back += back < 0.0f ? (float)FX_GRAIN_LEN : 0.0f;
 	CHECK(E.gr.v[ENG_GR_HEAD] == 0 && back > FX_GRAIN_LEN - 300.0f && back < (float)FX_GRAIN_LEN);
 	/* fader 3: size (10 ms at the bottom); fader 4 by a set's map: pitch (+24 semitones at the top) */
-	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){1, ENG_GP_PITCH, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){1, ENG_GP_PITCH, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
 	fader(2, 0);
 	fader(3, 900);
 	fader(3, 1023);
@@ -6882,8 +6894,8 @@ static void test_grain_mode(void)
 	/* a set's action, latched: Track 1 toggles the echo-verb on the master; a bipolar fader 4:
 	 * pitch level at its center, an octave down at the bottom
 	 */
-	memcpy(E.cfg.gmac[4], (uint8_t[ENG_GM_REC]){3, ENG_GP_VERB, 0, 0, 200, ENG_GP_VERB + 1, 0, 0, 230, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
-	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){3, ENG_GP_PITCH, 0, 128, 192, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[4], (uint8_t[ENG_GM_REC]){3, ENG_GP_VERB, 0, 0, 200, ENG_GP_VERB + 1, 0, 0, 230, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){3, ENG_GP_PITCH, 0, 128, 192, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
 	gr_tap(ENG_T1);
 	run(2);
 	CHECK(E.gr.lat == 1 && !E.gr.act && E.gr.von && E.fx[ENG_FX_VERB].tgt == ENG_TGT_MASTER && E.verb.decay > 0.89f);
@@ -6901,7 +6913,7 @@ static void test_grain_mode(void)
 	gr_tap(ENG_T1);
 	run(14);
 	CHECK(!E.gr.lat && !E.gr.von && E.fx[ENG_FX_VERB].tgt < 0 && E.nacks == n0 + 1);
-	memset(E.cfg.gmac, 0, sizeof(E.cfg.gmac));
+	gr_plain();
 	no_thaw();
 	no_thaw();
 	/* the macro back at its bottom: 20 ms out, bypassed, the window rolls on; the song never moved */
@@ -6967,8 +6979,8 @@ static void test_grain_bank(void)
 
 	gr_setup();
 	/* a set's map: fader 3 the waves' rate, fader 4 the bank's wet */
-	memcpy(E.cfg.gmac[2], (uint8_t[ENG_GM_REC]){1, ENG_GP_BANK + ENG_BK_WRATE, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
-	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){1, ENG_GP_BANK + ENG_BK_WET, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[2], (uint8_t[ENG_GM_REC]){1, ENG_GP_BANK + ENG_BK_WRATE, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[3], (uint8_t[ENG_GM_REC]){1, ENG_GP_BANK + ENG_BK_WET, 0, 0, 255, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
 	fader(3, 800); /* no grains yet: nothing runs, nothing is charged */
 	run(1);
 	CHECK(!E.gr.bon && E.gr.v[3] == 200);
@@ -7096,8 +7108,8 @@ static void test_grain_first(void)
 	/* the guard's order */
 	gr_setup();
 	E.cfg.snap_on = ENG_SNAP_OFF;
-	memcpy(E.cfg.gmac[4], (uint8_t[ENG_GM_REC]){3, ENG_GP_VERB, 0, 0, 200, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
-	memcpy(E.cfg.gmac[5], (uint8_t[ENG_GM_REC]){3, ENG_GP_COLOR, 0, 0, 200, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[4], (uint8_t[ENG_GM_REC]){3, ENG_GP_VERB, 0, 0, 200, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[5], (uint8_t[ENG_GM_REC]){3, ENG_GP_COLOR, 0, 0, 200, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
 	E.cfg.cost[ENG_CY_OVERHEAD] = 0; /* room for all of it */
 	E.cfg.cost[ENG_CY_VERB] = 100;
 	fader(1, 600);
@@ -7129,6 +7141,246 @@ static void test_grain_first(void)
 	CHECK(E.nacks == n0 && E.slot[0].mute.tgt == 1.0f); /* nothing asks again by itself; no slot was cut */
 	key(ENG_FN, false);
 	run(2);
+	/* an action that lands on the snap grid (from inside the mix): tape color is set before it
+	 * runs, its state stays numbers
+	 */
+	gr_setup();
+	fader(1, 600);
+	run(30);
+	run_to((E.M / 6000 + 1) * 6000 + 2000);
+	key(ENG_T3, true);
+	step();
+	CHECK(!E.gr.act && E.npend == 1);
+	run_to((E.M / 6000 + 1) * 6000 + 4 * ENG_BLOCK);
+	CHECK(E.gr.act == 4 && E.gr.con && E.color[0].slope > 0.0f && E.color[0].dc[0] == E.color[0].dc[0]);
+	key(ENG_T3, false);
+	key(ENG_FN, false);
+	run(100);
+}
+
+/* The default map's granulate macro, fader 2: from a light echo (the read point a fixed way
+ * behind the newest audio) to the wash: the scan slows, so the read point falls behind, turns
+ * around at the window's oldest audio and comes back, never past the write head; the grains
+ * grow, spread, feed back, the echo-verb comes in. The mix stays in the model and unclipped.
+ */
+static void test_grain_cloud(void)
+{
+	float max = (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK), lo = 1e9f, hi = -1.0f, was, jump = 0.0f;
+	int turns = 0, clip = 0, over = 0, most = 0;
+	double sum = 0.0;
+	bool back = false;
+
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_GRAIN;
+	play_from_start();
+	run_to(60000);
+	key(ENG_FN, true);
+	run(5);
+	no_thaw();
+	fader(1, 100);
+	run(2);
+	fader(1, 200); /* the light end: short grains at the song's speed, a fixed way behind */
+	run(100);
+	CHECK(E.gr.in && E.gr.p[ENG_GP_SCAN] > 200 && E.gr.p[ENG_GP_SIZE] < 110 && !E.gr.von && !E.gr.p[ENG_GP_REV]);
+	CHECK(E.grain.ov >= 4 && E.grain.ov <= 5);
+	fader(1, 1023);
+	run(2);
+	CHECK(E.gr.p[ENG_GP_SCAN] == 46 && E.gr.p[ENG_GP_SIZE] == 224 && E.gr.p[ENG_GP_SPREAD] == 230 &&
+	      E.gr.p[ENG_GP_FEEDBACK] == 166 && E.gr.p[ENG_GP_REV] == 64 && E.gr.p[ENG_GP_DRIFT] == 128 && E.gr.von);
+	CHECK(E.gr.p[ENG_GP_DENS] == 255 && E.grain.ov == 8 && E.grain.iv == E.grain.len / 8 && E.gr.p[ENG_GP_OCT] == 38);
+	CHECK(E.grain.prev > 0.24f && E.grain.prev < 0.26f && E.grain.len > 25000);
+	was = E.gr.lag;
+	for (int i = 0; i < 4000; i++) { /* 8 s: the window is 1.02 s, the scan 0.18x */
+		step();
+		float d = (float)E.grain.w - E.grain.c;
+
+		d += d < 0.0f ? (float)FX_GRAIN_LEN : 0.0f;
+		lo = d < lo ? d : lo;
+		hi = d > hi ? d : hi;
+		turns += E.gr.lback != back;
+		back = E.gr.lback;
+		jump = fabsf(E.gr.lag - was) > jump ? fabsf(E.gr.lag - was) : jump;
+		was = E.gr.lag;
+		over += eng_fx_cycles(&E) > eng_fx_budget(&E);
+		for (int k = 0; k < 2 * ENG_BLOCK; k++) {
+			clip += out[k] == 32767 || out[k] == -32768;
+		}
+		int live = 0;
+
+		for (int k = 0; k < FX_GRAIN_N; k++) {
+			live += E.grain.g[k].left > 0;
+		}
+		most = live > most ? live : most;
+		sum += live;
+	}
+	printf("  grain cloud: at the wash end %.1f grains sound at once on average, %d at most\n", sum / 4000.0, most);
+	CHECK(most == FX_GRAIN_N && sum / 4000.0 > 6.0);
+	/* (0.82 x 48 samples a block: an end every ~1.2 s) */
+	CHECK(turns >= 5 && turns <= 8 && jump < 48.0f && lo >= 0.0f && hi <= max + FX_GRAIN_BLK && hi > 0.9f * max); /* (the block just written: + 48) */
+	CHECK(clip == 0 && over == 0 && E.playing);
+	fader(1, 0);
+	run(30);
+	CHECK(!E.gr.in && !E.gr.von);
+	key(ENG_FN, false);
+	run(2);
+}
+
+/* The owner's hands-on case: a lo-fi song (4 stems at 24 kHz), a granular set from its record,
+ * the default map, the grains up on fader 2 under Function, then Function + Track 1, 2, 3, in
+ * the normal state, after Function was let go and pressed again, and with the song held (the
+ * loop): each action is taken (no double flash) and what it turns on is in the model.
+ */
+static void test_grain_acts_lofi(void)
+{
+	for (int var = 0; var < 3; var++) {
+		uint32_t n0;
+
+		lofi_sh = 1;
+		lofi_half = true; /* the mix at 24 kHz, as the device runs it */
+		make_song(0, 120, 0);
+		setup(0, 65536);
+		memset(setrec, 0, sizeof(setrec));
+		setrec[164] = 7;
+		eng_lanes_set(&E, set_seal());
+		E.cfg.snap_on = ENG_SNAP_OFF;
+		play_from_start();
+		run_to(60000);
+		key(ENG_FN, true);
+		run(5);
+		no_thaw();
+		fader(1, 300);
+		run(2);
+		fader(1, 500);
+		run(50);
+		CHECK(E.gr.in && eng_hs(&E));
+		if (var == 1) {
+			key(ENG_FN, false);
+			run(100);
+			key(ENG_FN, true);
+			run(20);
+		} else if (var == 2) {
+			gr_tap(ENG_T4);
+			run(1500);
+			CHECK(E.gr.lp && E.loop_on);
+		}
+		n0 = E.nacks;
+		for (int k = 0; k < 3; k++) {
+			key(ENG_T1 + k, true);
+			run(20);
+			CHECK(E.gr.act == 1u << k && E.nacks == n0 && eng_fx_cycles(&E) <= eng_fx_budget(&E));
+			CHECK(k != 1 || E.gr.bon);
+			CHECK(k != 2 || E.gr.con);
+			key(ENG_T1 + k, false);
+			run(20);
+			CHECK(!E.gr.act && E.gr.in);
+		}
+		key(ENG_FN, false);
+		run(5);
+	}
+	lofi_sh = 0;
+	lofi_half = false;
+	make_song(0, 120, 0);
+	memset(setrec, 0, sizeof(setrec));
+}
+
+/* The mode's layer latched: two clean Function taps and the faders and the Track keys are the
+ * mode's with no Function held (the Play row lit, the beat a dark step), until two more. The
+ * home layer's volumes wait for their faders. Function held still does what it does (Function
+ * + Play held 1 s: the stop); one tap, a tap with a key or a fader ride between, or a set that
+ * is not granular: no latch. A jam's start lets the layer go.
+ */
+static void fn_tap(void)
+{
+	key(ENG_FN, true);
+	run(20);
+	key(ENG_FN, false);
+	run(20);
+}
+
+static void test_grain_latch(void)
+{
+	uint32_t n0;
+
+	gr_setup();
+	key(ENG_FN, false);
+	run(200);
+	CHECK(!E.gr.layer);
+	fn_tap(); /* one tap: nothing */
+	run(200);
+	CHECK(!E.gr.layer && !E.draw.on);
+	fn_tap();
+	fn_tap();
+	CHECK(E.gr.layer && !E.draw.on && E.ctx == 0);
+	CHECK(E.led[4] + E.led[5] + E.led[6] + E.led[7] > 1000); /* the Play row lit */
+	/* the faders: a move past the pickup is the mode's; the volume does not move */
+	float vol = E.slot[1].vol.tgt;
+
+	no_thaw();
+	fader(1, 900);
+	run(2);
+	fader(1, 600);
+	run(30);
+	CHECK(E.gr.in && E.gr.v[ENG_GR_MACRO] == 150 && E.slot[1].vol.tgt == vol && E.slot[1].mac.tgt == 0.0f);
+	/* the Track keys: 1 the action (held), 4 the hold; no stem is cut, no layer taken */
+	E.cfg.snap_on = ENG_SNAP_OFF;
+	n0 = E.nacks;
+	key(ENG_T1, true);
+	run(5);
+	CHECK(E.gr.act == 1 && E.ctx == 0 && !E.slot[0].cut && E.nacks == n0);
+	fn_tap(); /* a Function tap under a held action: neither ends it nor is a clean tap */
+	CHECK(E.gr.act == 1 && E.gr.layer);
+	key(ENG_T1, false);
+	run(5);
+	CHECK(!E.gr.act && E.gr.in);
+	gr_tap(ENG_T4);
+	run(20);
+	CHECK(E.gr.frz && E.slot[0].mute.tgt == 0.0f);
+	gr_tap(ENG_T4);
+	run(3000);
+	CHECK(!E.gr.frz && !E.gr.in && E.slot[0].mute.tgt == 1.0f); /* (the return ends the interlude) */
+	/* a tap, a fader ride, a tap: no latch change (and no draw) */
+	fn_tap();
+	run(200);
+	fn_tap();
+	fn_tap();
+	CHECK(!E.gr.layer && !E.draw.on);
+	/* let go: the macro keeps its value, the faders are the volumes again, waiting for a move;
+	 * the Track keys cut
+	 */
+	CHECK(E.slot[1].wait);
+	no_thaw();
+	fader(1, 500);
+	run(2);
+	fader(1, 400);
+	run(30);
+	CHECK(E.gr.v[ENG_GR_MACRO] == 150 && E.slot[1].vol.tgt != vol);
+	tap(ENG_T1);
+	run(30);
+	CHECK(E.slot[0].cut);
+	tap(ENG_T1);
+	run(30);
+	/* latched, Function + Play held 1 s still stops */
+	fn_tap();
+	fn_tap();
+	CHECK(E.gr.layer && E.playing);
+	key(ENG_FN, true);
+	run(5);
+	key(ENG_PLAY, true);
+	run(600);
+	key(ENG_PLAY, false);
+	key(ENG_FN, false);
+	run(5);
+	CHECK(!E.playing && E.gr.layer);
+	fn_tap();
+	fn_tap();
+	CHECK(!E.gr.layer);
+	/* a set that is not granular: two taps are a tap and a draw, as before */
+	setup(0, 65536);
+	play_from_start();
+	run(100);
+	fn_tap();
+	fn_tap();
+	CHECK(!E.gr.layer);
 }
 
 static void test_grain_cue(void)
@@ -7416,7 +7668,7 @@ static void test_grain_soup(void)
 		run_to(30000);
 		if (seed % 4u == 2) { /* the default map has no echo-verb: Track 2 throws it here */
 			memcpy(E.cfg.gmac[5], (uint8_t[ENG_GM_REC]){(uint8_t)(seed & 8u ? 3 : 1), ENG_GP_VERB, 0, 0, 200,
-				0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+				0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
 		}
 		if (seed & 2u) { /* half begin in the grains: Function held, the granulate macro up */
 			key(ENG_FN, true);
@@ -7449,6 +7701,7 @@ static void test_grain_soup(void)
 			/* the admit model holds whatever was asked for; the bank's states stay numbers */
 			over += eng_fx_cycles(&E) > eng_fx_budget(&E);
 			nan += E.bank.peak != E.bank.peak || E.bank.ox[0] != E.bank.ox[0];
+			nan += E.color[0].dc[0] != E.color[0].dc[0] || E.verb.lp != E.verb.lp;
 			bank += E.gr.bon;
 			col += E.gr.con;
 			verb += E.gr.von;
@@ -7512,8 +7765,9 @@ static void test_pads(void)
 		CHECK(E.cfg.pads == want[v] && E.cfg.rk_tap == (v == 2 ? ENG_RT_CUE : ENG_RT_NUDGE));
 		CHECK(E.cfg.rk_atap == (v >= 1 && v <= 3 ? v - 1 : ENG_RA_STRUM));
 	}
-	/* the granular map, bytes 192-310: a set record (fader 4 = pitch) is the set's, the rest the
-	 * defaults; a target that is not valid (param 24 and up, curve 6) is no target
+	/* the granular map, bytes 192-478: a set record (fader 4 = pitch) is the set's, the rest the
+	 * defaults (fader 3: tone, resting at its center); a target that is not valid (a param past
+	 * the last, curve 6) is no target
 	 */
 	setup(0, 65536);
 	setrec[164] = 7;
@@ -7530,7 +7784,8 @@ static void test_pads(void)
 	fader(3, 1023);
 	fader(2, 400);
 	run(2);
-	CHECK(E.gr.p[ENG_GP_PITCH] == 255 && E.gr.p[ENG_GP_SIZE] == 100 && E.gr.p[ENG_GP_BANK + ENG_BK_WET] == 0);
+	CHECK(E.gr.p[ENG_GP_PITCH] == 255 && E.gr.p[ENG_GP_SIZE] == 77 && E.gr.p[ENG_GP_BANK + ENG_BK_WET] == 0);
+	CHECK(E.gr.p[ENG_GP_TONE] > 95 && E.gr.p[ENG_GP_TONE] < 110);
 	key(ENG_FN, false);
 	run(2);
 	memset(setrec, 0, sizeof(setrec));
@@ -9949,6 +10204,9 @@ int main(int argc, char **argv)
 	test_grain_mode();
 	test_grain_bank();
 	test_grain_first();
+	test_grain_acts_lofi();
+	test_grain_latch();
+	test_grain_cloud();
 	test_grain_cue();
 	test_grain_stems();
 	test_grain_hold();

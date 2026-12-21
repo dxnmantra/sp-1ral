@@ -134,19 +134,27 @@ enum { ENG_BK_PITCH, ENG_BK_DECAY, ENG_BK_TONE, ENG_BK_WET, ENG_BK_WAVES, ENG_BK
  * (the playhead, the mix dry .. grains: off its bottom it latches granular on the master, size,
  * pitch, spread, feedback, tone), the band bank (ENG_GP_BANK + ENG_BK_*), tape color on the
  * master after the grains (drive, wow, crush, tone: on while drive, wow or crush is above 0)
- * and the echo-verb on the master (mix, decay, tone, smear, time: on while its mix is above 0).
+ * and the echo-verb on the master (mix, decay, tone, smear, time: on while its mix is above 0);
+ * then the cloud: scan (the read point's speed against the song's: 255 = 1x, it stays where
+ * the playhead put it, a fixed way behind the newest audio; below, it falls behind, so the
+ * grains stretch the audio out, down to 0 = it stands still; at the window's oldest audio it
+ * turns around and comes back, and turns again at the playhead), reverse (the chance a grain plays backward, 255 = all),
+ * intervals (the chance a grain plays another note: of those 2 in 4 an octave down, 1 in 4 a
+ * fifth up, 1 in 4 an octave up) and drift (the read point wanders, smoothly and at random, up
+ * to a quarter of the window either way at 255) and density (the grains sounding at once, 1 at 0
+ * to all 8 at 255, a new one every size / that many; 109: the 4 of a set without it).
  */
 enum { ENG_GP_HEAD, ENG_GP_MIX, ENG_GP_SIZE, ENG_GP_PITCH, ENG_GP_SPREAD, ENG_GP_FEEDBACK,
        ENG_GP_TONE, ENG_GP_BANK, ENG_GP_COLOR = ENG_GP_BANK + ENG_BK_N, ENG_GP_VERB = ENG_GP_COLOR + 4,
-       ENG_GP_N = ENG_GP_VERB + 5 };
-/* The granular mode's map (set bytes 192-310): 7 records of ENG_GM_REC bytes, faders 1-4 then
+       ENG_GP_SCAN = ENG_GP_VERB + 5, ENG_GP_REV, ENG_GP_OCT, ENG_GP_DRIFT, ENG_GP_DENS, ENG_GP_N };
+/* The granular mode's map (set bytes 192-478): 7 records of ENG_GM_REC bytes, faders 1-4 then
  * Track 1-3. A record: flags (bit 0 set: this record, else the default one; bit 1 a fader:
  * bipolar, from at the fader's center, to at its top, mirrored below; an action: latched, a
  * press toggles it), then ENG_GM_T targets of 4 B in the flavor macros' v2 layout: param
  * (ENG_GP_*; ENG_GP_N and up: no target), zone index << 4 | curve, from, to. A fader's target
  * moves from .. to over its zone of the travel; an action's jumps to its to while held.
  */
-#define ENG_GM_T   4
+#define ENG_GM_T   10
 #define ENG_GM_REC (1 + 4 * ENG_GM_T)
 #define ENG_GM_N   7
 enum { ENG_RT_NUDGE, ENG_RT_CUE };
@@ -704,7 +712,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  16u
+#define ENG_PLAY_VER  17u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -1014,7 +1022,17 @@ struct eng {
 		uint8_t lat;    /* latched actions on (bits) */
 		bool con, cref; /* tape color on the master is the mode's; refused: out until its values are 0 */
 		bool von, vref; /* the echo-verb, the same */
-		bool wait;      /* a request waits for a stem effect it took back to fade out: asked again a block */
+		float dr, drt;  /* the drift now and where it heads, -1..1 */
+		float lag;      /* the scan: window samples the read point fell behind the playhead */
+		bool lback;     /* ... and is on its way back */
+		bool layer;     /* the mode's layer is latched: the faders and the Track keys are the
+				 * mode's with no Function held (two clean Function taps, the same to
+				 * let go; a jam's start lets it go)
+				 */
+		bool tap2;      /* a clean Function tap, then this press: let go as a tap, the latch */
+		bool wait;      /* the map is applied in the next gr_step: an action taken, or a request that
+				 * waits for a stem effect it took back to fade out
+				 */
 		bool bon;       /* the band bank runs on the grains (wet above 0, admitted at ENG_BANK_CY) */
 		bool bref;      /* ... was refused: out until its wet has been back at 0 */
 		uint8_t bkey;   /* the key its bands are on: the lead's key byte, + 0x40 none; 0xFF unset */

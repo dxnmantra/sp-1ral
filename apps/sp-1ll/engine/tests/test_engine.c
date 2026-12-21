@@ -4629,7 +4629,8 @@ static void test_chord_pad_cap(void)
 
 /* Set setting `chord replaces` = other: the pad over four 1.0x stems of a 48 kHz song (the
  * default table: refused without it, test_chord_pad_cap) is admitted, because the "other"
- * stem's slot is cut first and a cut slot's voice is skipped (CUT in the cost table); the slot
+ * stem's slot is cut for it (on the strike's grid point, as the chord sounds; counted cut from
+ * the admission) and a cut slot's voice is skipped (CUT in the cost table); the slot
  * comes back in phase when the chord ends. A hand's cut is the hand's; a chord refused anyway
  * leaves nothing cut; a harmonizer on that stem cuts nothing; an old set (byte 170 = 0): off.
  */
@@ -4661,6 +4662,25 @@ static void test_chord_replaces(void)
 	run(4);
 	CHECK(!E.voice[E.slot[2].va].stale && E.voice[E.slot[2].va].ipos == E.voice[E.slot[0].va].ipos &&
 	      E.voice[E.slot[2].va].frac == E.voice[E.slot[0].va].frac); /* in phase */
+	/* the slot drops on the strike's grid point, with the chord's first tone, not at the
+	 * press: until then it plays, and the model has it cut already (the chord is silent)
+	 */
+	while (E.M % 6000 < 1500 || E.M % 6000 > 1700) { /* just past a 1/16 and its late window */
+		step();
+	}
+	strike(ENG_T1, 1);
+	int waited = 0;
+
+	CHECK(E.ch.on && E.ch.xs == 2 && !E.slot[2].cut && E.slot[2].mute.v == 1.0f && E.npend == 1 &&
+	      ch_silent(&E.ch.dsp) && eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	while (!E.slot[2].cut && waited++ < 100) {
+		CHECK(!E.ch.dsp.t[0].stage && E.slot[2].mute.v == 1.0f);
+		step();
+	}
+	CHECK(waited > 15 && E.slot[2].cut && E.ch.dsp.t[0].stage && !E.npend &&
+	      eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	let_go(ENG_T1, 1500);
+	CHECK(!E.ch.on && !E.slot[2].cut && E.nacks == n);
 	/* the hand cut that slot: the chord fits, the cut stays the hand's */
 	tap(ENG_T3);
 	run(10);

@@ -672,10 +672,11 @@ arpeggio 78 (the pluck and the arpeggio still the static model's, to be measured
 With four 1.0x stems of a 48 kHz song playing (the model: 820 of 1,133) the pad does not fit
 and the strike is refused; with one slot cut, or on a lo-fi song, it does. The set setting
 `chord replaces` (studio: set settings; set byte 170; `other` in a set packed now, off in one
-from before it) makes that cut itself: at the strike that admits the chord, the slot playing
-the lead song's "other" stem (no such slot: the chord source slot, else slot 4) is cut like a
-Track key's cut, first, and then the chord is admitted against the cap (refused anyway: the
-slot is not left cut). A cut slot's voice is skipped (no decode, no render; its reads and its
+from before it) makes that cut itself: the strike that admits the chord is admitted against
+the cap as if the slot playing the lead song's "other" stem (no such slot: the chord source
+slot, else slot 4) were cut, and that slot is cut, like a Track key's cut, on the strike's grid
+point, as the chord sounds (the model counts it cut from the admission: until the grid point
+the chord sounds nothing; refused anyway: nothing is cut). A cut slot's voice is skipped (no decode, no render; its reads and its
 position run on), 10 cycles in the model against 95 for a 1.0x voice (225 resampling), so the
 pad over four stems is 820 - 85 + 320 = 1,055 of 1,133 and fits. On U1 a playing mix measured
 831 mean with no slot cut and 734 / 655 / 504 / 415 with 1 / 2 / 3 / 4 cut: about 100 a slot,

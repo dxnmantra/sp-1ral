@@ -4325,19 +4325,21 @@ static bool chord_admit(struct eng *e)
 		c->lok = false;
 		c->dsp.par = true;
 		c->csrc = (int8_t)src;
-		/* the slot the chord replaces is cut first: its voices' cycles are the chord's room */
+		/* the slot the chord replaces: its voices' cycles are the chord's room. Admitted as
+		 * if cut; the cut itself is the strike's, on its grid point (refused: nothing is cut)
+		 */
 		int xs = c->xs < 0 ? chord_cut_slot(e, type) : -1;
+		float m = xs >= 0 ? e->slot[xs].mute.tgt : 0.0f;
 
 		if (xs >= 0) {
-			e->slot[xs].cut = true;
-			update_mutes(e);
+			e->slot[xs].mute.tgt = 0.0f;
 		}
-		if (!cpu_ok(e)) {
-			c->on = false; /* refused anyway: the slot is not left cut */
-			if (xs >= 0) {
-				e->slot[xs].cut = false;
-				update_mutes(e);
-			}
+		bool ok = cpu_ok(e);
+
+		if (xs >= 0) {
+			e->slot[xs].mute.tgt = m;
+		}
+		if (!ok) {
 			chord_off(e);
 			return false;
 		}
@@ -4449,6 +4451,10 @@ static void chord_strike(struct eng *e, int deg, int off)
 
 	if (!c->on) {
 		return;
+	}
+	if (c->xs >= 0 && !e->slot[c->xs].cut) { /* the slot the chord replaces drops as it sounds */
+		e->slot[c->xs].cut = true;
+		update_mutes(e);
 	}
 	c->deg = (uint8_t)deg;
 	c->ql[0] = c->ql[1] = false; /* a latched quality lasts until the next degree */
@@ -6184,7 +6190,12 @@ static int voice_cost(const struct eng *e, int n, int h)
 	if (v->tl < 0 || v->hold) {
 		return 0;
 	}
-	if (s->mute.tgt == 0.0f && !v->br && !(e->ch.on && ch_stem(e->ch.type) && e->ch.csrc == v->slot)) {
+	/* the slot an admitted chord replaces counts as cut from the admission: the strike that
+	 * cuts it waits on its grid point, and until then the chord sounds nothing
+	 */
+	bool cut = s->mute.tgt == 0.0f || (e->ch.xs == v->slot && !s->cut && pending_on(e, A_CHORD, -1));
+
+	if (cut && !v->br && !(e->ch.on && ch_stem(e->ch.type) && e->ch.csrc == v->slot)) {
 		return rc(cy[ENG_CY_CUT], h); /* (a stem chord's source renders: its tap is before the cut) */
 	}
 	uint64_t inc = s->half ? e->tl[v->tl].inc_q >> 1 : e->tl[v->tl].inc_q;

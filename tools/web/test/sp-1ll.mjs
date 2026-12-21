@@ -154,44 +154,88 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   eqBytes(WA.levelRecord({ ...WA.levelDef(1), layers: 9 }).subarray(12, 13), [4], "layers clamp");
 });
 
-test("w: the sand view: three values; a device at its minimum leaves the grain as it was through its window, a control raised changes it from its window on", () => {
+test("w: the wash never runs to its rail: a full-length song (4.4 min), every level, the top of every knob, both scenes: no block of the bakes or the mix stuck at one value, and it sounds at the end", async () => {
+  const wasm = fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url));
+  const F = 24000 * 264, group = new Int16Array(2 * F);
+  for (let i = 0, x = 1; i < F; i++) {
+    const t = i / 24000, b = t * 1.95 % 1; x = (x * 1103515245 + 12345) >>> 0;
+    const v = 9000 * Math.sin(2 * Math.PI * 110 * t) + 12000 * Math.exp(-b * 9) * Math.sin(2 * Math.PI * 180 * b) + (x / 4294967296 - 0.5) * 3000;
+    group[2 * i] = v; group[2 * i + 1] = v * (0.6 + 0.4 * Math.sin(t));
+  }
+  const top = (l) => { for (const k of WA.LEVEL_KEYS) l[k] = k === "layers" ? 4 : 255; };
+  const cases = [["the defaults", () => {}, 0], ["the defaults, scene 2", () => {}, 1], ["every knob at its top", top, 0], ["every knob at its top, scene 2", top, 1],
+    ["feedback, keep and density at their tops, no spread", (l) => { l.feedback = l.keep = l.density = 255; l.spread = 0; }, 0]];
+  for (const [name, f, sc] of cases) {
+    const w = WA.washDef(8); w.levels.forEach(f);
+    for (const d of Object.values(w.devices)) { d.amount = 255; d.scene = sc; }
+    const p = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1), end = Array(9).fill(0);
+    p.set(WA.washPar(w, 0x40, 255));
+    while (p.pos < F) {
+      const at = p.pos, o = p.run();
+      for (let k = 0; k <= 8; k++) {
+        const b = k < 8 ? p.bake(k) : o; let mn = b[0], mx = b[0];
+        for (let i = 2; i < b.length; i += 2) { if (b[i] < mn) mn = b[i]; if (b[i] > mx) mx = b[i]; }
+        assert.ok(mx - mn >= 8 || Math.abs(mx) < 2000, `${name}: ${k < 8 ? `bake ${k + 1}` : "the mix"} is stuck at ${mx}, ${(at / 24000).toFixed(1)} s in`);
+        if (at > F - 48000 && mx - mn > end[k]) end[k] = mx - mn;
+      }
+    }
+    assert.ok(end.every((v) => v > 500), `${name}: it sounds at the end (${end})`);
+  }
+});
+
+test("w: the sand view: three values; everything at its minimum one pixel falls straight through; a device at its minimum is its window doing nothing; a control raised changes the picture from its window down; the same settings, the same pictures", () => {
   const { W, H, FUNNEL, CLEAR, WIN, PERIOD } = WA.SAND, wash = WA.washDef(4);
   const set = (f) => { const w = structuredClone(wash); f(w); return WA.sandOf(w); };
   const rows = (px, y0, y1) => px.subarray(y0 * W, y1 * W).join("");
   const inner = (px) => { const o = []; for (let y = 0; y < H; y++) for (let x = 5; x < W - 5; x++) o.push(px[y * W + x]); return o.join(""); };
-  // everything at its minimum (the fader at the bottom, the amounts 0): one full pixel all the way down
-  const min = set((w) => { w.fader = 0; });
-  for (let t = 0; t < 6 * PERIOD; t += 7) {
-    const ps = WA.sandPieces(min, t);
-    assert.ok(ps.length >= 1 && ps.every((p) => p.sz === 1 && p.b === 2 && p.trail === 0 && p.x === W / 2), `t ${t}`);
-    assert.equal(new Set(ps.map((p) => p.g)).size, ps.length);
-    assert.ok(WA.sandFrame(min, t, "ring").every((v) => v <= 2));
+  const T = 12 * PERIOD; // (a grain is through the view in about 6 periods)
+  // everything at its minimum (the fader at the bottom, the amounts 0): one full pixel a grain, on the center line
+  const min = set((w) => { w.fader = 0; }), s0 = new WA.Sand();
+  for (let t = 0; t < T; t++) {
+    s0.step(min);
+    if (t % 37) continue;
+    const px = s0.frame("ring");
+    assert.ok(s0.ps.length >= 1 && s0.ps.every((p) => p.sz === 1 && !p.cloud && !p.blk && !p.trail && p.x === W / 2), `t ${t}`);
+    for (let y = FUNNEL; y < H; y++) for (let x = 5; x < W - 5; x++) assert.ok(px[y * W + x] === (x === W / 2 && px[y * W + x] ? 2 : 0), `t ${t}: (${x}, ${y})`);
+    assert.ok(px.every((v) => v <= 2));
   }
+  assert.ok(s0.ps.length >= 5, "several grains in the view at once");
   const full = (w) => { w.fader = 255; for (const d of Object.values(w.devices)) d.amount = 255; };
   for (const [k, d] of WA.ORDER.entries()) {
     const y0 = FUNNEL + CLEAR + WIN * k;
-    for (let t = 200; t < 520; t += 13) {
-      // d at its minimum, the others up: the picture is the one with d's window doing nothing
-      const off = set((w) => { full(w); if (d === "wash") w.fader = 0; else w.devices[d].amount = 0; });
-      assert.equal(inner(WA.sandFrame(off, t)), inner(WA.sandFrame(set(full), t, "", d)), `${d} at its minimum, t ${t}`);
-    }
+    // d at its minimum, the others up: the picture is the one with d's window doing nothing
+    const off = set((w) => { full(w); if (d === "wash") w.fader = 0; else w.devices[d].amount = 0; }), a = new WA.Sand(), b = new WA.Sand();
     // d alone raised: nothing above its window changes, something in or below it does
-    const one = set((w) => { w.fader = 0; if (d === "wash") w.fader = 255; else w.devices[d].amount = 255; });
+    const one = set((w) => { w.fader = 0; if (d === "wash") w.fader = 255; else w.devices[d].amount = 255; }), c = new WA.Sand(), m = new WA.Sand();
     let changed = 0;
-    for (let t = 200; t < 520; t += 13) {
-      const a = WA.sandFrame(min, t), b = WA.sandFrame(one, t);
-      assert.equal(rows(a, 0, y0), rows(b, 0, y0), `${d} raised: above its window, t ${t}`);
-      changed += rows(a, y0, H) !== rows(b, y0, H);
+    for (let t = 0; t < T; t++) {
+      a.step(off); b.step(set(full), d); c.step(one); m.step(min);
+      if (t % 29) continue;
+      assert.equal(inner(a.frame()), inner(b.frame()), `${d} at its minimum, t ${t}`);
+      const x = m.frame(), y = c.frame();
+      assert.equal(rows(x, 0, y0), rows(y, 0, y0), `${d} raised: above its window, t ${t}`);
+      changed += rows(x, y0, H) !== rows(y, y0, H);
     }
-    assert.ok(changed > 5, `${d} raised changes the grain (${changed})`);
+    assert.ok(changed > 20, `${d} raised changes the grain (${changed})`);
   }
+  // which device it is, in a still: the wash a cloud (many pieces), the ring pieces off the center line, the color blocks (3 x 3 and more), the space trails (dim above full)
+  const still = (f) => { const s = new WA.Sand(); for (let t = 0; t < T; t++) s.step(set(f)); return s; };
+  const wa = still((w) => { w.fader = 255; }), ri = still((w) => { w.fader = 0; w.devices.ring.amount = 255; }), co = still((w) => { w.fader = 0; w.devices.color.amount = 255; }), sp = still((w) => { w.fader = 0; w.devices.space.amount = 255; });
+  assert.ok(wa.ps.length > 6 * s0.ps.length && wa.ps.some((p) => Math.abs(p.x - W / 2) > 6), `the wash: a cloud (${wa.ps.length} pieces)`);
+  assert.ok(wa.band >= 0 && ri.front >= 0 && s0.band < 0 && s0.front < 0, "one band, one front; none at the minimum");
+  assert.ok(co.ps.some((p) => p.blk >= 2) && co.ps.every((p) => p.x === W / 2), "the color: blocks");
+  assert.ok(sp.ps.some((p) => p.trail >= 4) && sp.ps.every((p) => !p.blk && p.sz === 1), "the space: trails");
+  let swung = 0; { const s = new WA.Sand(), v = set((w) => { w.fader = 0; w.devices.ring.amount = 255; }); for (let t = 0; t < T; t++) { s.step(v); swung += s.ps.some((p) => Math.abs(p.nx) > 1 && p.lit > 0); } }
+  assert.ok(swung > 20, `the ring: pieces lit and pushed by the front (${swung} frames)`);
   // the marked window: its sides full
-  const m = WA.sandFrame(min, 0, "color"), yc = FUNNEL + CLEAR + WIN * 2 + 5;
-  assert.deepEqual([m[yc * W], m[(yc - WIN) * W]], [2, 1]);
+  const mk = s0.frame("color"), yc = FUNNEL + CLEAR + WIN * 2 + 5;
+  assert.deepEqual([mk[yc * W], mk[(yc - WIN) * W]], [2, 1]);
+  // the same settings: the same pictures
+  const again = still((w) => { w.fader = 255; });
+  assert.equal(again.frame().join(""), wa.frame().join(""));
   // the scene that is on is the one drawn
-  const sc = structuredClone(wash); sc.fader = 255; sc.devices.space.amount = 255;
-  const s0 = WA.sandFrame(WA.sandOf(sc), 400); sc.devices.space.scene = 1; sc.devices.space.scenes[1].decay = 10;
-  assert.notEqual(s0.join(""), WA.sandFrame(WA.sandOf(sc), 400).join(""));
+  const sc = (n) => still((w) => { w.fader = 255; w.devices.space.amount = 255; w.devices.space.scene = n; w.devices.space.scenes[1].decay = 10; });
+  assert.notEqual(sc(0).frame().join(""), sc(1).frame().join(""));
 });
 
 test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker settings -> set 164-167", () => {

@@ -413,7 +413,7 @@ static int16_t wash_i16(float v)
 {
 	float a = v < 0.0f ? v - 0.5f : v + 0.5f;
 
-	return (int16_t)(a > 32767.0f ? 32767 : a < -32768.0f ? -32768 : (int)a);
+	return (int16_t)(a != a ? 0 : a > 32767.0f ? 32767 : a < -32768.0f ? -32768 : (int)a);
 }
 
 static void wash_block(int o, int nb)

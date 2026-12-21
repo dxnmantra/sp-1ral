@@ -45,6 +45,13 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 		g->prev = (float)rec[WASH_REV] * u;
 		g->poct = (float)rec[WASH_OCT] * u;
 		fx_grain_set(g, 1.0f);
+		/* the window's loop stays below 1: what is kept (kg a turn) and what is fed back
+		 * (the grains in phase are norm x overlap / 2 of one) together; over it the window
+		 * runs to its rail and stays there
+		 */
+		float co = g->norm * 0.5f * (float)g->ov, lim = 0.9f * (1.0f - g->kg) / (co > 1.0f ? co : 1.0f);
+
+		g->fbg = g->fbg > lim ? lim : g->fbg;
 		/* the scan, as the granular mode's: below the song's speed the read point falls
 		 * behind the playhead, turns at the window's oldest audio and comes back
 		 */

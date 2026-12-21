@@ -97,6 +97,19 @@ function wavOf(file, secs, bpm) {
 }
 const wav = path.join(tmp, "groove-drums.wav"), vox = path.join(tmp, "groove-vocals.wav");
 wavOf(wav, 12, BPM); wavOf(vox, 12, 0);
+// a full-length song: 4 stereo 44.1 kHz stems of 4.4 min (drums a click track, the others tones with a slow beat between the channels)
+const LONG = ["drums", "bass", "other", "vocals"].map((name, k) => {
+  const f = path.join(tmp, "long", `${name}.wav`), secs = 264, n = SR * secs, pcm = Buffer.alloc(4 * n), h = Buffer.alloc(44);
+  for (let i = 0; i < n; i++) {
+    const t = i / SR, b = t * BPM / 60 % 1, v = k ? 7000 * Math.sin(2 * Math.PI * 110 * (k + 1) * t) : 16000 * Math.exp(-b * 9) * Math.sin(2 * Math.PI * 180 * b);
+    pcm.writeInt16LE(Math.round(v), 4 * i); pcm.writeInt16LE(Math.round(v * (0.6 + 0.4 * Math.sin(t * (k + 1)))), 4 * i + 2);
+  }
+  h.write("RIFF", 0); h.writeUInt32LE(36 + pcm.length, 4); h.write("WAVEfmt ", 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(2, 22);
+  h.writeUInt32LE(SR, 24); h.writeUInt32LE(4 * SR, 28); h.writeUInt16LE(4, 32); h.writeUInt16LE(16, 34); h.write("data", 36); h.writeUInt32LE(pcm.length, 40);
+  fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.concat([h, pcm]));
+  return f;
+});
+
 // the folder: 4 stem songs (3 subfolders, 1 by name prefix), 5 loose mixes, 1 that won't decode = 10 songs
 const FOLDER = path.join(tmp, "drive");
 for (const [i, d] of ["01 alpha", "02 beta", "03 gamma"].entries()) { wavOf(path.join(FOLDER, d, "drums.wav"), 3, 100 + 10 * i); wavOf(path.join(FOLDER, d, "bass.wav"), 3, 0); }
@@ -683,7 +696,7 @@ try {
         const k = Math.floor((y - 20) / 18); if (k >= 0 && k < 4 && x >= 5 && x < 59 && d[i] + d[i + 1] + d[i + 2]) { win[k][0]++; win[k][1] += x !== 32; } }
       return { col: [...col], win, led: getComputedStyle(document.getElementById("wash-sand")).getPropertyValue("--led-rgb").trim() }; })()`);
     await setv("wash-fader", 0);
-    await sleep(2500); // the cloud of before has left the view
+    await sleep(21000); // the cloud of before has left the view (a grain is through it in about 19 s)
     for (let i = 0; i < 25; i++, await sleep(60)) {
       const s = await sand(), led = s.led.split(/\s+/).map(Number), ok = ["0 0 0", led.join(" "), led.map((v) => Math.round(v * 0.5)).join(" ")];
       assert.ok(s.col.every((c) => ok.includes(c)), `three values: ${s.col}`);
@@ -693,13 +706,13 @@ try {
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["amount", "decay", "tone", "smear", "time", "wet"]);
     await setv("wash-amount", 255);
     let seen = 0;
-    for (let i = 0; i < 100 && !seen; i++, await sleep(50)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 2 && off === 0), "space raised: the windows above it as before"); seen = s.win[3][0] >= 4; }
+    for (let i = 0; i < 500 && !seen; i++, await sleep(50)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 2 && off === 0), "space raised: the windows above it as before"); seen = s.win[3][0] >= 4; }
     assert.ok(seen, "space raised: a trail in its window");
     await setv("wash-amount", 0);
     await page("wash");
     assert.ok((await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`)).includes("density"));
     await setv("wash-fader", 255);
-    await until(`(() => { const d = document.getElementById("wash-sand").getContext("2d").getImageData(5, 20, 54, 72).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += d[i] > 0; return n > 12; })()`, "the wash raised: a cloud", 10000);
+    await until(`(() => { const d = document.getElementById("wash-sand").getContext("2d").getImageData(5, 20, 54, 72).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += d[i] > 0; return n > 12; })()`, "the wash raised: a cloud", 30000);
     // the audition: the group's stems through the wash's code, live
     assert.equal(await js(`document.getElementById("wash-play").disabled`), false);
     await js(`document.getElementById("wash-g0").click()`);
@@ -737,6 +750,54 @@ try {
     await js(`document.getElementById("wash-on").click()`);
     await js(`document.getElementById("wash-g0").click()`);
     assert.equal(await js(`document.getElementById("wash-info").textContent`), "not baked");
+  });
+
+  await check("the wash under a storm: a full-length song (4 stereo stems, 4.4 min), every wash control and the level selector moved many times a second for over a minute of audio: frames still flow, it still sounds, no error", async () => {
+    while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
+    const { root } = await cdp("DOM.getDocument");
+    const { nodeId } = await cdp("DOM.querySelector", { nodeId: root.nodeId, selector: "#files" });
+    await cdp("DOM.setFileInputFiles", { nodeId, files: LONG });
+    await until(`/^4 stems, 4:2/.test(document.getElementById("stem-status").textContent)`, "the long song's 4 stems", 180000);
+    await js(`[...document.querySelectorAll("#lofi + .hw-sel button")].find((b) => b.textContent === "24k").click()`);
+    for (const g of [1, 2, 3]) await js(`document.getElementById("wash-g${g}").click()`);
+    await js(`document.getElementById("wash-play").click()`);
+    await until(`window.__wp().on && window.__wp().runs > 5`, "the audition of the long song", 240000);
+    // the storm, in the page: a change every few ms, on a random knob, selector or page, for 65 s
+    await js(`window.__storm = (async () => { let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296, t0 = performance.now(); let n = 0;
+      while (performance.now() - t0 < 65000) {
+        for (let k = 0; k < 4; k++) { const r = rnd();
+          if (r < 0.06) { const b = [...document.querySelectorAll("#wash-pages button")]; b[Math.floor(rnd() * b.length)].click(); }
+          else if (r < 0.2) { const x = [...document.querySelectorAll("#wash-fields select")]; if (x.length) { const e = x[Math.floor(rnd() * x.length)]; e.selectedIndex = Math.floor(rnd() * e.options.length); e.dispatchEvent(new Event("change")); } }
+          else if (r < 0.24) { const e = document.getElementById("wash-scene"); if (e) { e.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, bubbles: true })); e.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, bubbles: true })); } }
+          else { const x = [...document.querySelectorAll("#wash input[data-knob]")], e = x[Math.floor(rnd() * x.length)]; e.value = Math.floor(rnd() * 256); e.dispatchEvent(new Event("change")); }
+          n++; }
+        await new Promise((r) => setTimeout(r, 4));
+      }
+      return n; })()`);
+    const n = await js(`window.__storm`);
+    assert.ok(n > 5000, `${n} changes`);
+    assert.equal(await js(`window.__wp().error || ""`), "");
+    assert.ok(!(await js(`document.getElementById("wash-status").classList.contains("error")`)), await js(`document.getElementById("wash-status").textContent`));
+    assert.ok(await js(`window.__wp().on`), "still playing");
+    const r0 = await js(`window.__wp().runs`), p0 = await js(`window.__wp().pos`);
+    await js(`document.getElementById("wash-fader").value = 255; document.getElementById("wash-fader").dispatchEvent(new Event("change"))`);
+    await sleep(1500);
+    const r1 = await js(`window.__wp().runs`);
+    assert.ok(r1 - r0 > 10 && r1 - r0 < 25, `frames flow at the song's speed: ${r1 - r0} reports in 1.5 s`); // 12.5 a second
+    assert.ok(p0 > 24000 * 60, `over a minute played: ${p0}`);
+    assert.ok(await js(`window.__wp().peak.some((p) => p > 0)`), "it sounds");
+    // the number of bakes changed while it plays: it starts again where it was, and plays
+    await js(`(() => { const e = document.querySelector("#wash-top select"); e.value = "6"; e.dispatchEvent(new Event("change")); })()`);
+    await until(`window.__wp().on && !window.__wp().busy && window.__wp().runs > 3 && window.__wp().runs < ${r1}`, "it plays again with 6 bakes", 240000);
+    assert.equal(await js(`window.__wp().error || ""`), "");
+    await js(`document.getElementById("wash-play").click()`);
+    await until(`!window.__wp().on`, "stopped");
+    for (const g of [1, 2, 3]) await js(`document.getElementById("wash-g${g}").click()`);
+    await js(`(() => { const e = document.querySelector("#wash-top select"); e.value = "4"; e.dispatchEvent(new Event("change")); })()`);
+    // the short song back, for the checks below
+    while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
+    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, vox] });
+    await until(`/^2 stems/.test(document.getElementById("stem-status").textContent)`, "the short song back", 60000);
   });
 
   await check("panels: no native select or file input shows, each drawn as ours; every control reachable; lit selectors work", async () => {
@@ -826,5 +887,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`note: ${e.message}`); }
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (22 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (23 checks)");
 process.exit(fail ? 1 : 0);

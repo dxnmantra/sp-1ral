@@ -10,17 +10,27 @@ const HOLD_MS = 300; // a scene key held past this is momentary
 const TRACK = { 1: "space", 3: "color", 4: "ring" }; // a device's fader is its Track key's: the keyboard's 1, 3, 4 while the audition plays
 
 let ctx = null, ac = null, node = null, wasm = null;
-const pv = { on: false, busy: false, page: "wash", level: 0, pos: 0, frames: 0, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {} };
+const pv = { on: false, busy: false, page: "wash", level: 0, pos: 0, frames: 0, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {}, key: 0x40, error: "" };
 export const state = () => pv;
 const W = () => ctx.get();
 const say = (t, error = false) => { const s = $("wash-status"); s.textContent = t; s.classList.toggle("error", error); };
-const par = () => WA.washPar(W(), ctx.key());
+const par = () => WA.washPar(W(), pv.key); // (the key: the song's, as it was when the audition began)
 const tell = () => { if (pv.on) node.port.postMessage({ op: "par", par: par() }); };
-const changed = () => { ctx.changed(); tell(); info(); };
+// a change: heard at once (a few bytes to the audio thread, nothing made or reset there); kept a moment later
+let keep = 0;
+const changed = () => { tell(); info(); clearTimeout(keep); keep = setTimeout(ctx.changed, 400); };
 
 function info() {
   const w = W(), n = w.levels.length, f = ctx.frames() >> pv.hs;
   $("wash-info").textContent = !w.on ? "not baked" : !(w.group & ctx.mask()) ? "no stem in the group" : `${n} bake${n > 1 ? "s" : ""} · ${(Math.ceil(f / 505) * n * 512 / 1048576).toFixed(1)} mib`;
+}
+
+/** The audition's audio died: said on the plate, and the next audition starts on a new one. */
+function failed(why) {
+  pv.error = String(why); pv.on = false;
+  node?.disconnect(); node = null;
+  show();
+  say(`the audition stopped: ${pv.error}`.toLowerCase(), true);
 }
 
 export async function stop() {
@@ -49,11 +59,12 @@ export async function play(at = 0) {
     const first = !node;
     if (first) {
       node = new AudioWorkletNode(ac, "sp1ll-wash", { numberOfInputs: 0, outputChannelCount: [2] });
-      node.port.onmessage = ({ data: m }) => { pv.pos = m.pos; pv.peak = m.peak; pv.runs++; };
+      node.port.onmessage = ({ data: m }) => { if (m.error) return failed(m.error); pv.pos = m.pos; pv.peak = m.peak; pv.runs++; };
+      node.onprocessorerror = (e) => failed(e.message || "the audio thread stopped");
       node.connect(ac.destination);
     }
     const { group, rest } = WA.sums(pcm, W().group);
-    pv.hs = hs; pv.frames = group.length >> 1; pv.runs = 0;
+    pv.hs = hs; pv.frames = group.length >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
     node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, group, rest, hs, par: par(), at }, [group.buffer, rest.buffer]);
     await ac.resume();
     pv.on = true;
@@ -131,10 +142,12 @@ export function show() {
   if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(ctx.ready() ? "audition plays the wash live, before anything is baked." : "load stems first.");
 }
 
+const sand = new WA.Sand();
 function draw() {
   const c = $("wash-sand"), g = c.getContext("2d"), { W: w, H: h } = WA.SAND;
   const led = getComputedStyle(c).getPropertyValue("--led-rgb").trim().split(/\s+/).map(Number);
-  const px = WA.sandFrame(WA.sandOf(W()), pv.t++, pv.page), img = g.createImageData(w, h);
+  sand.step(WA.sandOf(W())); pv.t++;
+  const px = sand.frame(pv.page), img = g.createImageData(w, h);
   for (let i = 0; i < px.length; i++) {
     const k = px[i] === 2 ? 1 : px[i] === 1 ? 0.5 : 0; // black, the LED dim (the theme's dim lamp: half), the LED full
     img.data.set([Math.round(led[0] * k), Math.round(led[1] * k), Math.round(led[2] * k), 255], 4 * i);

@@ -118,12 +118,13 @@ export function renderBakes(w, wash, group, hs, key = 0x40, progress) {
   return out;
 }
 
-// ---- the sand view: a grain falls from a funnel through the four devices' windows, each changing how it looks by its
-// settings (not by the audio); what a window did stays on the grain below it. Three values a pixel: 0 black, 1 the
-// LED dim, 2 the LED full.
-export const SAND = { W: 64, H: 96, FUNNEL: 10, CLEAR: 10, WIN: 18, PERIOD: 44, SPEED: 0.5 };
+// ---- the sand view: grains fall slowly from a funnel through the four devices' windows. A grain is a particle
+// (position, velocity, a slow gravity, a little drag, soft side walls); each window is a rule on the particles
+// inside it, by its device's settings (not by the audio), and what it did stays on the particle below it. Three
+// values a pixel: 0 black, 1 the LED dim, 2 the LED full. Everything random is a hash of the grain and the piece:
+// the same settings give the same pictures.
+export const SAND = { W: 64, H: 96, FUNNEL: 10, CLEAR: 10, WIN: 18, PERIOD: 150, G: 0.0012, DRAG: 0.012 }; // a fall of 0.1 pixel a frame
 const hash = (a, b) => { let x = (a * 374761393 + b * 668265263) >>> 0; x = ((x ^ (x >>> 13)) * 1274126177) >>> 0; return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
-const fract = (x) => x - Math.floor(x);
 /** What the picture needs of a wash (0..1 each): the wash by the fader (its amount: 0 at the bottom, the level it
  *  picks), the devices by their amounts and the scenes that are on. */
 export function sandOf(w, fader = w.fader) {
@@ -134,59 +135,58 @@ export function sandOf(w, fader = w.fader) {
     space: { a: s.a * s.s.wet / 255, decay: s.s.decay / 255 } };
 }
 const top = (k) => SAND.FUNNEL + SAND.CLEAR + SAND.WIN * k; // window k's first row
-/** The grains in the view at frame t: [{ x, y, sz, b, trail }] pieces (x, y a piece's top-left; sz its side; b 1 dim,
- *  2 full; trail: dim pixels above it). skip: a device name whose window does nothing (the tests' identity). */
-export function sandPieces(v, t, skip = "") {
-  const { W, H, WIN, PERIOD, SPEED } = SAND, out = [];
-  const on = (d) => d !== skip && v[d].a > 0;
-  const slow = on("wash") ? 1 - 0.6 * v.wash.a * v.wash.size : 1;
-  for (let i = Math.floor(t / PERIOD); i >= 0; i--) {
-    const age = t - i * PERIOD;
-    // the fall: the funnel's neck to the wash's window, slowed inside it, then on
-    let y = SAND.FUNNEL - 1 + age * SPEED;
-    const w0 = top(0);
-    if (y > w0) { const inw = (y - w0) * slow; y = inw <= WIN ? w0 + inw : w0 + WIN + (y - w0 - WIN / slow); }
-    if (y >= H + 14) break;
-    const prog = (k) => Math.max(0, Math.min(1, (y - top(k)) / WIN)); // through window k
-    let ps = [{ dx: 0, dy: 0, sz: 1, b: 2, j: 0 }];
-    const uw = prog(0);
-    if (on("wash") && uw > 0) { // the grain becomes a cloud; its pieces are dim until the scan passes over them
-      const n = 1 + Math.round(v.wash.a * v.wash.dens * 23), sp = v.wash.spread * v.wash.a * 26 * uw, sz = 1 + Math.round(v.wash.a * v.wash.size * 2 * uw);
-      const s = fract(t * (0.004 + 0.03 * v.wash.scan));
-      ps = [...Array(n)].map((_, j) => {
-        const ph = hash(i, 3 * j + 1), d = Math.abs(ph - s);
-        return { dx: j ? (2 * hash(i, 3 * j + 2) - 1) * sp : 0, dy: j ? (2 * hash(i, 3 * j + 3) - 1) * 4 * uw * v.wash.a : 0, sz, b: Math.min(d, 1 - d) < 0.12 ? 2 : 1, lit: Math.min(d, 1 - d) < 0.12, j };
-      });
+/** The view's state: step(v) moves it a frame on under the settings v (sandOf), frame(sel) is its picture. */
+export class Sand {
+  constructor() { this.t = 0; this.ps = []; this.v = null; }
+  /** skip: a device name whose window does nothing (the tests' identity). */
+  step(v, skip = "") {
+    const { W, H, WIN, PERIOD, G, DRAG } = SAND, on = (d) => d !== skip && v[d].a > 0, t = this.t++, born = [];
+    this.v = v; this.skip = skip;
+    if (t % PERIOD === 0) this.ps.push({ g: t / PERIOD, j: 0, x: W / 2, y: SAND.FUNNEL - 1, vx: 0, vy: 0.1, sz: 1, cloud: false, lit: 0, nx: 0, nv: 0, blk: 0, hot: false, trail: 0 });
+    // the wash's band (rows, top to bottom over the view at the scan's speed), the ring's front (columns, left to right)
+    this.band = on("wash") ? (t * (0.05 + 0.5 * v.wash.scan)) % H : -1;
+    this.front = on("ring") ? (t * (0.08 + 0.5 * v.ring.waves)) % W : -1;
+    for (const p of this.ps) {
+      const k = Math.floor((p.y - top(0)) / WIN), d = k >= 0 && k < 4 ? ORDER[k] : "";
+      if (d === "wash" && on(d) && !p.cloud) { // the grain bursts: pieces by the density, their speed apart by the spread, their size by the size
+        const n = Math.round(v.wash.a * v.wash.dens * 15);
+        p.cloud = true; p.sz = 1 + Math.round(v.wash.a * v.wash.size * 1.4);
+        for (let j = 1; j <= n; j++) born.push({ ...p, j, vx: (2 * hash(p.g, 3 * j) - 1) * (0.02 + 0.14 * v.wash.spread) * v.wash.a, vy: p.vy * (0.6 + 0.8 * hash(p.g, 3 * j + 1)) });
+      }
+      if (d === "ring" && on(d) && hash(p.g, 97 + p.j) < v.ring.a) { // the front passes: lit, and pushed along; then it swings back
+        const dx = this.front - p.x;
+        if (dx >= 0 && dx < 1.5) { p.lit = Math.round(8 + 110 * v.ring.decay); p.nv += 0.25; }
+      }
+      if (d === "color" && on(d)) { // blocky: on a coarser grid, bigger, more of them full
+        const c = v.color.a * Math.max(v.color.drive, v.color.crush);
+        p.blk = Math.max(p.blk, Math.round(1 + 2.4 * c)); p.hot = p.hot || hash(p.g, 197 + p.j) < 0.3 + 0.7 * c;
+      }
+      if (d === "space" && on(d)) { p.vy *= 1 - 0.05 * v.space.a; p.trail = Math.max(p.trail, Math.round(2 + 12 * v.space.a * v.space.decay)); } // it floats, and leaves a trail
+      p.nv += -0.02 * p.nx - 0.06 * p.nv; p.nx += p.nv; p.lit -= p.lit > 0;
+      if (p.cloud && p.j) p.vx += (hash(p.g * 131 + p.j, t >> 5) - 0.5) * 0.004; // a small drift
+      p.vy = Math.max(0.02, (p.vy + G) * (1 - DRAG)); p.vx *= 1 - DRAG / 4;
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < 5) { p.x = 5; p.vx = Math.abs(p.vx) * 0.6; } else if (p.x > W - 6) { p.x = W - 6; p.vx = -Math.abs(p.vx) * 0.6; } // soft walls
     }
-    const cx = W / 2;
-    if (on("ring") && prog(1) > 0) { // a wave of light travels left to right over the cloud and lingers behind its front
-      const xf = fract(t * (0.003 + 0.02 * v.ring.waves)) * W, linger = 2 + v.ring.decay * 20;
-      // (a piece that takes part is full in the wave and dim outside it, unless the scan has it lit)
-      for (const p of ps) if (hash(i, 97 + p.j) < v.ring.a) p.b = ((xf - (cx + p.dx)) % W + W) % W < linger || p.lit ? 2 : 1;
-    }
-    const uc = prog(2);
-    if (on("color") && uc > 0) { // blockier and more of it full, with the drive and the crush
-      const k = v.color.a * Math.max(v.color.drive, v.color.crush);
-
-      for (const p of ps) { p.sz += Math.round(2 * k); if (hash(i, 197 + p.j) < k) p.b = 2; }
-    }
-    const us = prog(3), trail = on("space") ? Math.round(v.space.a * v.space.decay * 10 * us) : 0;
-    for (const p of ps) out.push({ x: Math.round(cx + p.dx - (p.sz - 1) / 2), y: Math.round(y + p.dy) - (p.sz - 1), sz: p.sz, b: p.b, trail, g: i });
+    this.ps = [...this.ps, ...born].filter((p) => p.y < H + 16);
   }
-  return out;
-}
-/** The picture at frame t: W x H values (0, 1, 2). sel: the device whose window is marked. */
-export function sandFrame(v, t, sel = "", skip = "") {
-  const { W, H, FUNNEL, WIN } = SAND, px = new Uint8Array(W * H), put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
-  for (let y = 0; y < FUNNEL; y++) { const h = Math.max(1, Math.round((FUNNEL - 1 - y) * 1.6)); put(W / 2 - h, y, 1); put(W / 2 + h, y, 1); } // the funnel
-  ORDER.forEach((d, k) => { // the windows: their sides, the marked one's full
-    const b = d === sel ? 2 : 1, y0 = top(k);
-    for (let y = y0 + 1; y < y0 + WIN - 1; y++) { put(0, y, b); put(W - 1, y, b); }
-    for (let x = 0; x < 4; x++) { put(x, y0, b); put(W - 1 - x, y0, b); put(x, y0 + WIN - 1, b); put(W - 1 - x, y0 + WIN - 1, b); }
-  });
-  for (const p of sandPieces(v, t, skip)) {
-    for (let k = 1; k <= p.trail; k++) for (let a = 0; a < p.sz; a++) put(p.x + a, p.y - k, 1);
-    for (let a = 0; a < p.sz; a++) for (let c = 0; c < p.sz; c++) put(p.x + a, p.y + c, p.b);
+  /** The picture: W x H values (0, 1, 2). sel: the device whose window is marked. */
+  frame(sel = "") {
+    const { W, H, FUNNEL, WIN } = SAND, px = new Uint8Array(W * H), put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
+    for (let y = 0; y < FUNNEL; y++) { const h = Math.max(1, Math.round((FUNNEL - 1 - y) * 1.6)); put(W / 2 - h, y, 1); put(W / 2 + h, y, 1); } // the funnel
+    ORDER.forEach((d, k) => { // the windows: their sides, the marked one's full
+      const b = d === sel ? 2 : 1, y0 = top(k);
+      for (let y = y0 + 1; y < y0 + WIN - 1; y++) { put(0, y, b); put(W - 1, y, b); }
+      for (let x = 0; x < 4; x++) { put(x, y0, b); put(W - 1 - x, y0, b); put(x, y0 + WIN - 1, b); put(W - 1 - x, y0 + WIN - 1, b); }
+    });
+    if (this.front >= 0) for (let y = top(1) + 1; y < top(1) + WIN - 1; y += 2) put(Math.round(this.front), y, 1); // the ring's front, in its window
+    for (const p of this.ps) {
+      const sz = p.sz + p.blk, g = p.blk ? p.blk + 1 : 1, y0 = p.blk ? top(2) : 0; // a blocky piece sits on its grid (never above the color window)
+      const x = Math.floor(Math.round(p.x + p.nx - (sz - 1) / 2) / g) * g, y = Math.max(y0, Math.floor(Math.round(p.y) / g) * g);
+      const b = !p.cloud || p.hot || p.lit > 0 || Math.abs(p.y - this.band) < 2.5 ? 2 : 1; // a cloud's piece is dim but under the band
+      for (let k = 1; k <= p.trail && y - k >= top(3); k++) for (let a = 0; a < sz; a++) put(x + a, y - k, 1);
+      for (let a = 0; a < sz; a++) for (let c = 0; c < sz; c++) put(x + a, y + c, b);
+    }
+    return px;
   }
-  return px;
 }

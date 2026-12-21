@@ -12,7 +12,7 @@ class Wash extends AudioWorkletProcessor {
     super();
     this.mod = null; this.p = null; this.on = false;
     this.q = [new Float32Array(2 * N), new Float32Array(2 * N)]; this.qn = 0;
-    this.peak = [0, 0]; this.k = 0;
+    this.peak = [0, 0]; this.k = 0; this.stuck = 0;
     this.port.onmessage = ({ data: m }) => this.msg(m);
   }
 
@@ -30,6 +30,9 @@ class Wash extends AudioWorkletProcessor {
   }
 
   process(_, outputs) {
+    try { return this.play(outputs); } catch (e) { this.on = false; this.port.postMessage({ error: String(e.message || e) }); return true; }
+  }
+  play(outputs) {
     const out = outputs[0], n = out[0].length, [l, r] = this.q;
     if (!this.on) return true;
     while (this.qn < n) {
@@ -41,6 +44,9 @@ class Wash extends AudioWorkletProcessor {
         if (Math.abs(b) > this.peak[1]) this.peak[1] = Math.abs(b);
       }
       this.qn += N;
+      // a fault: the mix one value, off zero, for half a second (a window at its rail): said, not played on
+      this.stuck = o[0] && o.every((v) => v === o[0]) ? this.stuck + 1 : 0;
+      if (this.stuck > 25) { this.on = false; this.port.postMessage({ error: "the wash ran to its limit and went silent" }); return true; }
       if (this.p.pos >= this.p.frames) this.p.seek(0);
       if (++this.k % 2 === 0) { this.port.postMessage({ pos: this.p.pos, peak: this.peak }); this.peak = [0, 0]; }
     }

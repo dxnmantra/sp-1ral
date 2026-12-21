@@ -7611,21 +7611,23 @@ static void test_grain_latch(void)
 #define BK_H ((SBLK + 1) >> 1)
 static void bake_songs(int nb)
 {
-	uint8_t *h = img;
-
 	lofi_sh = 1;
 	make_songs();
 	lofi_sh = 0;
-	for (int n = 1; n < 4; n++) {
-		memmove(h + 512 * (1 + n * BK_H), h + 512 * (1 + n * SBLK), 512 * BK_H);
-		le32(h + 48 + 16 * n, 1 + (uint32_t)n * BK_H);
+	for (int i = 0; i < 2; i++) { /* songs 0 and 1 */
+		uint8_t *h = img + 512 * (size_t)i * SLEN;
+
+		for (int n = 1; n < 4; n++) {
+			memmove(h + 512 * (1 + n * BK_H), h + 512 * (1 + n * SBLK), 512 * BK_H);
+			le32(h + 48 + 16 * n, 1 + (uint32_t)n * BK_H);
+		}
+		for (int k = 0; k < nb; k++) {
+			memcpy(h + 512 * (1 + (4 + k) * BK_H), h + 512 * (1 + (k % 4) * BK_H), 512 * BK_H);
+		}
+		h[499] = (uint8_t)(nb | 3 << 4);
+		le32(h + 508, eng_crc32(h, 508));
+		items[i].blocks = 1 + (4 + (uint32_t)nb) * BK_H + 1;
 	}
-	for (int k = 0; k < nb; k++) {
-		memcpy(h + 512 * (1 + (4 + k) * BK_H), h + 512 * (1 + (k % 4) * BK_H), 512 * BK_H);
-	}
-	h[499] = (uint8_t)(nb | 3 << 4);
-	le32(h + 508, eng_crc32(h, 508));
-	items[0].blocks = 1 + (4 + (uint32_t)nb) * BK_H + 1;
 }
 
 static void bk_setup(int nb, bool grain)
@@ -7850,6 +7852,59 @@ static void test_bake_layer(void)
 		CHECK(E.voice[E.slot[n].va].ipos == E.tl[0].S);
 	}
 	CHECK(E.underruns == 0);
+	bk_done();
+}
+
+/* A song change under a bake: when the lead becomes the next song (3 of its stems in), its bake at
+ * the same level comes in over 2 bars; neither song's group is read or heard; the lift lands in
+ * the new song.
+ */
+static void test_bake_song_change(void)
+{
+	bk_setup(3, true);
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 170);
+	run(400);
+	key(ENG_FN, false);
+	run(5);
+	CHECK(E.bk.cur == 2 && E.bk.park && E.bk.tl == 0 && E.bk.tl0 < 0);
+	cue_next(1);
+	int j = E.cue, old = E.bk.va;
+
+	CHECK(j > 0 && E.tl[j].song.nbake == 3);
+	take_all(ENG_FWD);
+	for (int b = 0; b < 8000 && E.lead != j; b++) {
+		step();
+	}
+	CHECK(E.lead == j);
+	run(2);
+	CHECK(E.bk.tl == j && E.bk.tl0 == 0 && E.bk.to == 2 && E.bk.vb >= 0 && E.voice[E.bk.vb].tl == j && E.bk.va == old &&
+	      E.bk.len == 2000); /* 2 bars at 120 */
+	P.lo = LBA(0) + 1; /* the old song's group, the new one's: unread from here on */
+	P.hi = LBA(0) + 1 + 2 * BK_H;
+	P.hits = 0;
+	run(1000);
+	CHECK(E.bk.st == 2 && E.bk.x > 0.3f && E.bk.x < 0.7f && E.bk.d1 == 0.0f);
+	run(1200);
+	CHECK(E.bk.cur == 2 && !E.bk.st && E.bk.park && E.bk.vb < 0 && E.voice[E.bk.va].tl == j && E.voice[E.bk.va].ipos == E.tl[j].S);
+	CHECK(P.hits == 0 && E.underruns == 0);
+	P.lo = LBA(1) + 1;
+	P.hi = LBA(1) + 1 + 2 * BK_H;
+	run(300);
+	CHECK(P.hits == 0);
+	P.hi = 0;
+	/* the fader's bottom: the new song's group comes back */
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 0);
+	run(400);
+	CHECK(!E.bk.cur && E.bk.va < 0 && E.bk.d1 == 1.0f && E.bk.tl0 < 0 && E.underruns == 0);
+	for (int n = 0; n < 4; n++) {
+		const struct eng_voice *v = &E.voice[E.slot[n].va];
+
+		CHECK(!v->under && v->ipos == E.tl[v->tl].S);
+	}
 	bk_done();
 }
 
@@ -10771,6 +10826,7 @@ int main(int argc, char **argv)
 	test_bake();
 	test_bake_layer();
 	test_bake_fwd();
+	test_bake_song_change();
 	test_grain_latch();
 	test_grain_up();
 	test_grain_cloud();

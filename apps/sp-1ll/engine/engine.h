@@ -1068,6 +1068,7 @@ struct eng {
 	 */
 	struct {
 		int8_t tl;       /* the lead the state is of */
+		int8_t tl0;      /* the song before it, whose group stays the wash's after a song change under a bake; -1 none */
 		int8_t cur, to;  /* the level sounding (0: the dry group), the one coming in (-1: none) */
 		int8_t va, vb;   /* their voices, -1 = none (the dry group's are the slots') */
 		int8_t vf;       /* the freeze: va's partner on the loop */

@@ -749,7 +749,8 @@ static int bk_n(const struct eng *e)
 /* Voice v plays a stem of the wash's group (its dry signal: what a bake replaces). */
 static bool bk_vg(const struct eng *e, const struct eng_voice *v)
 {
-	return v->tl >= 0 && v->tl == e->bk.tl && v->stem < ENG_SLOTS && e->tl[v->tl].song.bgrp >> v->stem & 1u;
+	return v->tl >= 0 && (v->tl == e->bk.tl || v->tl == e->bk.tl0) && v->stem < ENG_SLOTS &&
+	       e->tl[v->tl].song.bgrp >> v->stem & 1u;
 }
 
 /* The slot a voice plays in: a bake's voice is in none (never reversed, at half speed or cut). */
@@ -7102,7 +7103,7 @@ static const uint8_t wsc_def[2][16] = {
 static void bk_reset(struct eng *e)
 {
 	memset(&e->bk, 0, sizeof(e->bk));
-	e->bk.tl = e->bk.to = e->bk.va = e->bk.vb = e->bk.vf = -1;
+	e->bk.tl = e->bk.tl0 = e->bk.to = e->bk.va = e->bk.vb = e->bk.vf = -1;
 	e->bk.d0 = e->bk.d1 = e->bk.gl = 1.0f;
 }
 
@@ -7429,10 +7430,28 @@ static void bk_step(struct eng *e)
 	int n = bk_n(e);
 
 	if (e->bk.tl != (n ? e->lead : -1)) {
-		if (e->bk.tl >= 0) {
-			bk_drop(e);
+		int old = e->bk.tl;
+
+		/* the song changes under a bake: the new song's bake at the same level comes in
+		 * over 2 bars, the old song's group stays unread and unheard with it (its slots
+		 * still on the old song are the wash's until the lift)
+		 */
+		if (old >= 0 && n && e->bk.cur > 0 && !e->bk.st && !e->bk.frz && e->bk.va >= 0) {
+			uint64_t len = (beat_or_nominal(e) >> 32) * (uint64_t)(2u * e->bpb) / ENG_BLOCK;
+
+			e->bk.tl0 = (int8_t)old;
+			e->bk.tl = e->lead;
+			if (!bk_go(e, e->bk.cur > n ? n : e->bk.cur, (int)(len > 8000 ? 8000 : len), false)) {
+				e->bk.tl = (int8_t)old;
+				e->bk.tl0 = -1;
+			}
 		}
-		e->bk.tl = (int8_t)(n ? e->lead : -1);
+		if (e->bk.tl != (n ? e->lead : -1)) {
+			if (old >= 0) {
+				bk_drop(e);
+			}
+			e->bk.tl = (int8_t)(n ? e->lead : -1);
+		}
 	}
 	if (!n) {
 		return;
@@ -7452,6 +7471,9 @@ static void bk_step(struct eng *e)
 		e->bk.x = 0.0f;
 		e->bk.len = 0;
 		e->bk.park = e->bk.cur > 0;
+		if (!e->bk.cur) { /* the dry group again: the song before is no part of the wash */
+			e->bk.tl0 = -1;
+		}
 	}
 	e->bk.x0 = e->bk.x;
 	e->bk.d0 = e->bk.d1;

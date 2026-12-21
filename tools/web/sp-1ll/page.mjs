@@ -689,6 +689,9 @@ function showSet() {
     field("wash devices", sel([["", "device default"], ["plate", "the wash plate's"]], s.settings.wash?.plate ? "plate" : "",
       (v) => { washOpt("plate", v ? true : undefined); }),
       "the two scenes of space, color and ring in the wash's layer: the device's own, or the ones on the wash plate as they are when the set is uploaded"),
+    field("wash devices on", sel([["", "device default"], ["mix", "the whole mix"], ["group", "the wash only"]], s.settings.wash?.on || "",
+      (v) => { washOpt("on", v || undefined); }),
+      "what color and space act on in the wash's layer: everything that plays (default), or the wash alone, the other stems left as they are (the ring is always on the wash alone)"),
     field("granular loop", sel([["", "device default"], ...SET.GRAIN_BARS.map((t) => [t, t])], s.settings.grain_bars || "",
       (v) => { s.settings.grain_bars = v || undefined; saveSet(); }),
       "the held loop's length: 4 bars (default), 2 or 1"),
@@ -1563,6 +1566,8 @@ PV.init({
     return { image, key, frames: G.parseSongHeader(image).frames };
   },
   audioKey, header: previewHeader, tune: () => T.pack(costTable()), faders: RK.liveFaders,
+  // the wash's layer as the set has it: the entry, the song change, what the devices are on, and the plate's scenes when the set says so
+  wash: () => { try { return SET.setRecord({ settings: { wash: washSet(st.set.settings.wash) } }).slice(0, 512); } catch { return null; } },
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   barFrames: () => (st.match && st.bpm ? 60 / st.bpm * RATE * st.bpb : 0),
   ready: () => st.stems.length > 0 && !stemError(),

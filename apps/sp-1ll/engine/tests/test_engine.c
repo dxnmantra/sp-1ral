@@ -7910,6 +7910,45 @@ static void test_bake_song_change(void)
 	bk_done();
 }
 
+/* The layer's color and space on the wash only (set byte 500 = 2): with the wash at its bottom
+ * they have nothing to act on (the mix is the one with them down); with a bake in they are on it
+ * alone, another sound than on the whole mix.
+ */
+static uint32_t bake_own_run(bool grp, bool wash, bool dev)
+{
+	uint32_t h = 0;
+
+	bk_setup(3, true);
+	E.cfg.w_grp = grp;
+	key(ENG_FN, true);
+	step();
+	if (wash) {
+		bk_fader(1, 170);
+	}
+	if (dev) {
+		bk_fader(2, 255);
+		bk_fader(0, 255);
+	}
+	run_to(140000); /* (the same place in the song whatever was moved) */
+	CHECK(E.gr.con == dev && E.gr.von == dev && E.bk.cur == (wash ? 2 : 0));
+	for (int b = 0; b < 200; b++) {
+		step();
+		h = eng_crc32((const uint8_t *)out, sizeof(out)) ^ (h << 1 | h >> 31);
+	}
+	CHECK(E.underruns == 0 && E.nacks == 0);
+	bk_done();
+	return h;
+}
+
+static void test_bake_own(void)
+{
+	uint32_t dry = bake_own_run(true, false, false);
+
+	CHECK(bake_own_run(true, false, true) == dry);  /* the wash only, and no wash: nothing */
+	CHECK(bake_own_run(false, false, true) != dry); /* the whole mix: the stems through them */
+	CHECK(bake_own_run(true, true, true) != bake_own_run(false, true, true));
+}
+
 /* A slot mixed in by hand: fwd held, its fader to the bottom and to the top. */
 static void mix_in(int n)
 {
@@ -11027,6 +11066,7 @@ int main(int argc, char **argv)
 	test_bake_mix_in();
 	test_bake_scene();
 	test_bake_keep();
+	test_bake_own();
 	test_grain_latch();
 	test_grain_up();
 	test_grain_cloud();

@@ -57,7 +57,7 @@ async function load(at) {
     await audio();
     pv.image = image; pv.key = key; pv.frames = frames;
     const first = !node.loaded; node.loaded = true;
-    post({ op: "load", wasm: first ? wasm.slice(0) : undefined, image: image.slice(0), tune: ctx.tune(), at, frames, faders: ctx.faders(), loop: pv.looping ? pv.loop : null });
+    post({ op: "load", wasm: first ? wasm.slice(0) : undefined, image: image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), at, frames, faders: ctx.faders(), loop: pv.looping ? pv.loop : null });
     pv.on = true; pv.pos = at;
     tell("playing");
     ctx.onState(true);
@@ -82,7 +82,7 @@ export function stop() {
 /** Move to song frame f (playing: the engine starts there, unless `only` the strip moves; else the next play does). */
 export function seek(f, only = false) {
   pv.pos = Math.max(0, Math.min(F() - 1, Math.round(f)));
-  if (pv.on && !pv.busy && !only) post({ op: "load", image: pv.image.slice(0), tune: ctx.tune(), at: pv.pos, frames: pv.frames, loop: pv.looping ? pv.loop : null });
+  if (pv.on && !pv.busy && !only) post({ op: "load", image: pv.image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), at: pv.pos, frames: pv.frames, loop: pv.looping ? pv.loop : null });
   draw();
 }
 export function setLoop(a, b) {
@@ -143,7 +143,7 @@ function strip() {
   });
 }
 
-/** c: { pack() -> { image, key, frames }, audioKey(), header(image) -> 512 B, tune() -> record bytes,
+/** c: { pack() -> { image, key, frames }, audioKey(), header(image) -> 512 B, tune() -> record bytes, wash() -> the set's wash layer (a set record's first block) or null,
  *  faders() -> 4 x 0..1023, frames(), barFrames(), ready(), onStat(stat), onState(on) } */
 export function init(c) {
   ctx = c;

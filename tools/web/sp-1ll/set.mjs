@@ -61,10 +61,11 @@ export function grainMapBytes(map = []) {
   return out;
 }
 export const GRAIN_BARS = ["4 bars", "2 bars", "1 bar"];
-// the baked wash's layer (settings.wash, bytes 173-175, 178-191, 479-499): entry (0 the deepest bake, 1-8 that level), ramp (the
+// the baked wash's layer (settings.wash, bytes 173-175, 178-191, 479-500): entry (0 the deepest bake, 1-8 that level), ramp (the
 // entry's length in quarter beats, 1-64; none: a beat), stems (a song change in the wash), scenes ({ ring, color, space }: two scenes
 // each, the values in WASH_KEYS' order; none: the device's own)
 export const WASH_STEMS = ["stay", "fade"];
+export const WASH_ON = ["mix", "group"]; // what the layer's color and space are on (byte 500): the whole mix, or the wash only
 export const WASH_KEYS = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone", "noise"], space: ["decay", "tone", "smear", "time", "wet"] };
 const u8of = (v, what, hi = 255) => { if (!Number.isInteger(v) || v < 0 || v > hi) throw new Error(`${what}: 0-${hi}`); return v; };
 const washBytes = (w) => [w?.scenes ? 1 : 0, w?.ramp == null ? 0 : u8of(w.ramp, "wash.ramp", 64), w?.entry == null ? 0 : u8of(w.entry, "wash.entry", 8)];
@@ -185,6 +186,7 @@ export function setRecord(j) {
   out.set(grainMapBytes(st.grain_map), 192);
   out.set(washBytes(st.wash), 173); out.set(washScenes(st.wash, 0), 178); out.set(washScenes(st.wash, 1), 479); out[498] = opt(WASH_STEMS, st.wash?.stems, "wash.stems");
   { const nz = washScenes(st.wash, 2); out[497] = nz[0]; out[499] = nz[1]; }
+  out[500] = opt(WASH_ON, st.wash?.on, "wash.on");
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

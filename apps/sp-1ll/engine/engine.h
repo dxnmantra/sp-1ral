@@ -372,6 +372,7 @@ struct eng_cfg {
 	uint8_t w_entry;      /* set byte 175: the level Function + fwd held enters at, 0 = the deepest */
 	uint8_t w_ramp;       /* set byte 174: that entry's ramp in quarter beats, 0 = 4 (a beat) */
 	bool w_xstems;        /* set byte 498 = 2: a song change in the wash takes the old stems out with it */
+	bool w_grp;           /* set byte 500 = 2: the wash layer's color and space are on the wash only (default: the whole mix) */
 	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap with no Play loop on (default the cue) */
 	bool fn_brake;        /* set setting: Function + rwd held is the brake (default off) */
 	uint8_t rk_atap;      /* set setting: ENG_RA_* the rocker tap after a chord strike (strum) */
@@ -1301,6 +1302,8 @@ bool eng_midi_put(struct eng *e, uint8_t st, uint16_t pos, uint32_t now);
  * echo-verb on the send bus, a master node binding that effect on the master.
  */
 void eng_lanes_set(struct eng *e, const uint8_t *set);
+/* The baked wash's layer from a set record's first block (bytes 173-175, 178-191, 479-500). */
+void eng_wash_cfg(struct eng_cfg *c, const uint8_t *set);
 /* The device draws (points, morph, rate of the lanes drawn) <-> ENG_DRAWS bytes. load: only
  * a record of this set (its id) applies; false = none applied.
  */

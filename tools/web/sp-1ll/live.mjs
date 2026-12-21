@@ -26,6 +26,7 @@ export class Live {
     if (t) new Uint8Array(x.memory.buffer, buf, 512).set(t);
     const rc = x.sp1ll_live_begin(0, this.image.length / 512, Math.max(0, Math.floor(at)), t ? buf : 0, t ? t.length : 0);
     if (rc) return rc;
+    if (this.wash?.length === 512) { new Uint8Array(x.memory.buffer, buf, 512).set(this.wash); x.sp1ll_live_wash(buf); } // the wash's layer as the set has it
     this.faders.forEach((v, i) => x.sp1ll_live_ev(2, i, v));
     for (let i = 0; i < PREROLL; i++) x.sp1ll_live_next();
     this.held = this.stat().refused; // the preroll out of the cycle mean; the load's refusals kept for the next stat

@@ -491,8 +491,9 @@ with the set's song change setting at fade goes out with the old wash and is bac
 Slots mixed in by hand leave the lead where it is: the wash stays the song before's, the slots
 mixed in play dry. A next song without bakes: the wash of the song before plays on over it (the
 fader still picks its levels) until the lift, and from then on that song has the live granular
-layer below. Set settings: the entry's level and length, the song change, the devices' scenes
-(CONTRACTS, set bytes 173-175, 178-191, 479-499).
+layer below. Set settings: the entry's level and length, the song change, the devices' scenes,
+and whether color and space are on the whole mix or on the wash only (CONTRACTS, set bytes
+173-175, 178-191, 479-500).
 
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
 before the rest of the master chain: cut a stem and it stays out of the grains. While the set

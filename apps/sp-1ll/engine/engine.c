@@ -7591,16 +7591,27 @@ static void bk_seg(struct eng *e, int s0, int s1, const float *tgm, bool run, co
 	}
 }
 
-/* The wash into the mix: the ring (the band bank) on it, and only on it, first. */
+/* The layer's color or space is on the wash only (the set's choice), not on the whole mix. */
+static bool bk_own(const struct eng *e, int id)
+{
+	return e->cfg.w_grp && e->bk.tl >= 0 && e->fx[id].tgt == ENG_TGT_MASTER &&
+	       (id == ENG_FX_COLOR ? e->gr.con : id == ENG_FX_VERB && e->gr.von);
+}
+
+/* The wash into the mix: the ring (the band bank) on it, and only on it, first; then, when the
+ * set says so, the layer's color and space on it alone.
+ */
 static void gr_bank(struct eng *e, float *l, float *r, int nb);
+static void fx_run(struct eng *e, int id, float *l, float *r);
 
 static void bk_mix(struct eng *e, float *L, float *R)
 {
 	float *l = e->rs[3], *r = e->rs[4];
 	int nb = ENG_BLOCK >> e->hs;
 	bool any = e->bk.va >= 0 || e->bk.vb >= 0, bank = e->gr.bon || e->bank.w1 > 0.0f;
+	bool co = bk_own(e, ENG_FX_COLOR), ve = bk_own(e, ENG_FX_VERB);
 
-	if (e->bk.tl < 0 || !(any || bank)) {
+	if (e->bk.tl < 0 || !(any || bank || co || ve)) {
 		return;
 	}
 	if (!any) { /* the ring's tail */
@@ -7614,6 +7625,12 @@ static void bk_mix(struct eng *e, float *L, float *R)
 		ST_IN();
 		gr_bank(e, l, r, nb);
 		ST_OUT(ENG_ST_BANK);
+	}
+	if (co) {
+		fx_run(e, ENG_FX_COLOR, l, r);
+	}
+	if (ve) {
+		fx_run(e, ENG_FX_VERB, l, r);
 	}
 	for (int i = 0; i < nb; i++) {
 		L[i] += l[i];
@@ -8758,6 +8775,20 @@ static void lane_reset(struct eng *e, int i)
 	L->k = INT64_MIN;
 }
 
+void eng_wash_cfg(struct eng_cfg *c, const uint8_t *set)
+{
+	c->wsc_on = set[173] == 1;
+	c->w_ramp = set[174] <= 64 ? set[174] : 0;
+	c->w_entry = set[175] <= 8 ? set[175] : 0;
+	c->w_xstems = set[498] == 2;
+	c->w_grp = set[500] == 2;
+	for (int i = 0; i < 2; i++) { /* ring at 178 (7 + 7), then color and space at 479 (9 + 9) */
+		memcpy(c->wsc[i], set + 178 + 7 * i, 7);
+		memcpy(c->wsc[i] + 7, set + 479 + 9 * i, 9);
+		c->wsc[i][16] = set[497 + 2 * i]; /* the color's noise */
+	}
+}
+
 /* What a binding needs latched: the slots' DJ filters, the echo-verb on the send bus. */
 static bool lane_latch(struct eng *e, const uint8_t *r)
 {
@@ -8811,15 +8842,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 				  set[164] - 1 != ENG_PAD_PITCH ? (uint8_t)(set[164] - 1) : ENG_PAD_CHORDS;
 		c->ghold = set[176] == 2;
 		c->gbars = set[177] >= 2 && set[177] <= 3 ? (uint8_t)(set[177] - 1) : 0;
-		c->wsc_on = set[173] == 1;
-		c->w_ramp = set[174] <= 64 ? set[174] : 0;
-		c->w_entry = set[175] <= 8 ? set[175] : 0;
-		c->w_xstems = set[498] == 2;
-		for (int i = 0; i < 2; i++) { /* ring at 178 (7 + 7), then color and space at 479 (9 + 9) */
-			memcpy(c->wsc[i], set + 178 + 7 * i, 7);
-			memcpy(c->wsc[i] + 7, set + 479 + 9 * i, 9);
-			c->wsc[i][16] = set[497 + 2 * i]; /* the color's noise */
-		}
+		eng_wash_cfg(c, set);
 		memcpy(c->gmac, set + 192, sizeof(c->gmac));
 		c->rk_tap = set[165] == 1 ? ENG_RT_LEN : ENG_RT_CUE;
 		c->fn_brake = set[172] == 2; /* 0 and 1: off */
@@ -9441,7 +9464,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 		fx_run(e, ENG_FX_GRAIN, L, R);
 	}
 	for (size_t k = 0; k < sizeof(fixed); k++) {
-		if (e->fx[fixed[k]].tgt == ENG_TGT_MASTER && fixed[k] != ENG_FX_GRAIN) {
+		if (e->fx[fixed[k]].tgt == ENG_TGT_MASTER && fixed[k] != ENG_FX_GRAIN && !bk_own(e, fixed[k])) {
 			fx_run(e, fixed[k], L, R);
 		}
 	}

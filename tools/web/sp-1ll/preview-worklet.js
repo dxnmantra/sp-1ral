@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The studio's preview: an AudioWorklet that runs the device's engine (render.wasm through live.mjs) block by
 // block in real time. The page (preview.mjs) talks to it over the port:
-//   { op: "load", wasm (bytes, the first time), image, tune, at, faders, loop: [a, b] | null } start at frame at
+//   { op: "load", wasm (bytes, the first time), image, tune, wash (a set record's first block: the wash's layer, or none), at, faders, loop: [a, b] | null } start at frame at
 //   { op: "key", k, down } { op: "fader", n, v } { op: "header", h } (chains, macros: playback runs on)
 //   { op: "loop", loop } { op: "stop" }
 // and hears back, every ~50 ms: { stat (live.mjs stat()), peak: [l, r] (0..1) } and { ended } once the song is over. The engine's 2 ms blocks are queued into the
@@ -25,6 +25,7 @@ class Preview extends AudioWorkletProcessor {
       if (m.wasm) this.mod = new WebAssembly.Module(m.wasm);
       const faders = this.live?.faders;
       this.live = new Live(this.mod, m.image, m.tune);
+      this.live.wash = m.wash || null;
       if (m.faders || faders) this.live.faders = [...(m.faders || faders)];
       this.loop = m.loop || null; this.frames = m.frames;
       this.qn = 0; this.ph = 0;

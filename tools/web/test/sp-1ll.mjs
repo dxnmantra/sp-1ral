@@ -1199,11 +1199,11 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   assert.equal(setRecord({}).length, 512);
   eqBytes(setRecord({}), pySet({}), "empty");
   // the baked wash's layer: entry, ramp, a song change's stems, the devices' two scenes
-  const ws = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, stems: "fade", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24, 51], [25, 26, 27, 28, 52]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
+  const ws = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, stems: "fade", on: "group", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24, 51], [25, 26, 27, 28, 52]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
   const wr = setRecord(ws);
   eqBytes(wr, pySet(ws), "wash settings");
-  assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498], wr[497], wr[499]],
-    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 2, 51, 52]);
+  assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498], wr[497], wr[499], wr[500]],
+    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 2, 51, 52, 2]);
   assert.deepEqual([...setRecord({ settings: { wash: { entry: 0 } } }).subarray(173, 176)], [0, 0, 0]);
   assert.throws(() => setRecord({ settings: { wash: { scenes: { ring: [[1], [2]] } } } }), /two scenes of 7/);
   // a set of songs with and without a baked wash is told; all with, all without, none: nothing to tell
@@ -1558,7 +1558,7 @@ function previewSong(o = {}) { // 4 stems, 6 s, 120 bpm on the grid; chains on s
   });
   const ch = (types) => { const c = C.fromRecord(new Uint8Array(48)); types.forEach((t, k) => { c.nodes[k] = C.node(t, true); }); return G.chainRecord(c); };
   const chains = o.dry ? [] : [ch(["filter", "color"]), ch(["space"]), ch(["whammy"]), null];
-  return G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, chains, lofi: o.lofi || 0, wash: o.wash ? { group: 15, shift: 0, tracks: [new Int16Array(2 * F)] } : undefined });
+  return G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, chains, lofi: o.lofi || 0, wash: o.wash === "tone" ? { group: 3, shift: 0, tracks: [stems[0]] } : o.wash ? { group: 15, shift: 0, tracks: [new Int16Array(2 * F)] } : undefined });
 }
 /** The live API through events [block, type (1 key, 2 fader, 3 header hdrs[a]), a, v]: n blocks of int16 stereo. */
 function liveRun(L, ev, n, at = 0, hdrs = []) {
@@ -1654,6 +1654,15 @@ test("p: a fader event changes the output from its block on; a new header's chai
   const evs = [[100, 1, 9, 1], [110, 2, 1, 0], [112, 2, 1, 1023]], wet = liveRun(new LV.Live(mod, wimg), evs, 700), dr = liveRun(new LV.Live(mod, dimg), evs, 700);
   assert.ok(rms(wet, 0, 100) > 1000 && rms(wet, 550, 700) < 0.05 * rms(wet, 0, 100), `the preview plays the bake: ${rms(wet, 0, 100)} -> ${rms(wet, 550, 700)}`);
   assert.ok(rms(dr, 550, 700) > 500, "the same keys on a song with no bakes: the granular layer is not there, the stems play");
+  // the wash's layer as the set has it (a set record's first block): the scenes, and color and space on the wash only
+  { const timg = previewSong({ dry: true, wash: "tone" }), ev2 = [[100, 1, 9, 1], [110, 2, 1, 0], [112, 2, 1, 1023], [300, 2, 2, 0], [302, 2, 2, 1023]];
+    const run = (wash) => { const l = new LV.Live(mod, timg.slice(0)); l.wash = wash ? SETM.setRecord({ settings: { wash } }).slice(0, 512) : null; return liveRun(l, ev2, 700); };
+    const diff = (a, b, x, y) => { let s = 0; for (let i = x * 192; i < y * 192; i++) s += (a[i] - b[i]) ** 2; return Math.sqrt(s / ((y - x) * 192)); };
+    const def = run(null), same = run({}), grp = run({ on: "group" });
+    const sc = run({ scenes: { ring: [[128, 150, 128, 180, 80, 0, 128], [128, 230, 160, 255, 200, 60, 100]], color: [[255, 0, 255, 60, 0], [200, 0, 140, 128, 90]], space: [[150, 128, 128, 128, 160], [230, 90, 200, 180, 200]] } });
+    eqBytes(new Uint8Array(def.buffer), new Uint8Array(same.buffer), "a set with no wash settings: the device's own");
+    assert.ok(rms(def, 500, 700) > 500 && diff(def, grp, 0, 290) === 0 && diff(def, grp, 500, 700) > 100, `color on the wash only is another sound once color is up: ${diff(def, grp, 500, 700)}`);
+    assert.ok(diff(def, sc, 0, 290) === 0 && diff(def, sc, 500, 700) > 100, `the set's color scene is the one played: ${diff(def, sc, 500, 700)}`); }
   const lo = new LV.Live(mod, previewSong({ lofi: 1 }));
   liveRun(lo, [], 50);
   assert.equal(lo.stat().hs, 1, "a lo-fi song: the 24 kHz mix");

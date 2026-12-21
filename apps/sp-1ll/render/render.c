@@ -526,6 +526,14 @@ static void p_trace(void *ctx, uint32_t block, const struct eng_ev *ev)
 	}
 }
 
+/* The baked wash's layer as a set has it (a set record's first block: engine.h eng_wash_cfg), for
+ * the song begun: after sp1ll_live_begin, before its first event.
+ */
+void sp1ll_live_wash(const uint8_t *set)
+{
+	eng_wash_cfg(&R.E.cfg, set);
+}
+
 int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t *tune, uint32_t tlen)
 {
 	struct eng_cfg c;

@@ -1534,7 +1534,7 @@ function previewSong(o = {}) { // 4 stems, 6 s, 120 bpm on the grid; chains on s
   });
   const ch = (types) => { const c = C.fromRecord(new Uint8Array(48)); types.forEach((t, k) => { c.nodes[k] = C.node(t, true); }); return G.chainRecord(c); };
   const chains = o.dry ? [] : [ch(["filter", "color"]), ch(["space"]), ch(["whammy"]), null];
-  return G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, chains, lofi: o.lofi || 0 });
+  return G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, chains, lofi: o.lofi || 0, wash: o.wash ? { group: 15, shift: 0, tracks: [new Int16Array(2 * F)] } : undefined });
 }
 /** The live API through events [block, type (1 key, 2 fader, 3 header hdrs[a]), a, v]: n blocks of int16 stereo. */
 function liveRun(L, ev, n, at = 0, hdrs = []) {
@@ -1624,6 +1624,12 @@ test("p: a fader event changes the output from its block on; a new header's chai
   const s = L.stat();
   assert.ok(s.playing && s.pos >= (n - 2) * 96 && s.pos <= n * 96, `playback ran on: ${JSON.stringify(s.pos)}`);
   assert.ok(s.model > 0 && s.model <= s.cap, `model ${s.model} / ${s.cap}`);
+  // a song with a baked wash: Function held, fader 2 up: the bake plays (here a silent track for all four stems) and the stems do not
+  const wimg = previewSong({ dry: true, wash: true }), dimg = previewSong({ dry: true });
+  assert.equal(G.parseSongHeader(wimg).bakes, 1);
+  const evs = [[100, 1, 9, 1], [110, 2, 1, 0], [112, 2, 1, 1023]], wet = liveRun(new LV.Live(mod, wimg), evs, 700), dr = liveRun(new LV.Live(mod, dimg), evs, 700);
+  assert.ok(rms(wet, 0, 100) > 1000 && rms(wet, 550, 700) < 0.05 * rms(wet, 0, 100), `the preview plays the bake: ${rms(wet, 0, 100)} -> ${rms(wet, 550, 700)}`);
+  assert.ok(rms(dr, 550, 700) > 500, "the same keys on a song with no bakes: the granular layer is not there, the stems play");
   const lo = new LV.Live(mod, previewSong({ lofi: 1 }));
   liveRun(lo, [], 50);
   assert.equal(lo.stat().hs, 1, "a lo-fi song: the 24 kHz mix");

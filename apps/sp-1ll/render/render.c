@@ -575,6 +575,9 @@ int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t
 		s.cue = 0;
 	}
 	R.item = (struct eng_item){.lba = lba, .blocks = blocks, .kind = ENG_IT_SONG};
+	if (s.nbake) { /* a song with a baked wash is played as a granular set plays it: Function's layer is the wash's */
+		R.E.cfg.pads = ENG_PAD_GRAIN;
+	}
 	eng_load(&R.E, &s);
 	eng_set_list(&R.E, &R.item, 1, 0);
 	return 0;

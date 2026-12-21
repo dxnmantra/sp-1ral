@@ -81,12 +81,13 @@ export function washImports(mod) {
  *  or after seek. bakes: also keep every level's track of the last run. */
 export class WashPlayer {
   constructor(w, group, rest, hs) {
-    Object.assign(this, { w, group, rest: rest || new Int16Array(group.length), hs, frames: group.length >> 1, pos: 0 });
+    Object.assign(this, { w, group, rest: rest || new Int16Array(group.length), hs, frames: group.length >> 1, pos: 0, fresh: true });
     w.sp1ll_wash_begin(hs);
   }
   set(par) { new Uint8Array(this.w.memory.buffer, this.w.sp1ll_wash_par(), PAR).set(par); }
   /** The next n (<= N) frames from pos: an Int16Array view of the mix (valid until the next run). Past the end: silence in. */
   run(n = N) {
+    if (this.fresh) this.fill();
     const w = this.w, a = 2 * this.pos, i16 = (p) => new Int16Array(w.memory.buffer, p, 2 * N);
     const fill = (dst, src) => { dst.fill(0, 0, 2 * n); if (a < src.length) dst.set(src.subarray(a, Math.min(src.length, a + 2 * n))); };
     fill(i16(w.sp1ll_wash_in()), this.group); fill(i16(w.sp1ll_wash_rest()), this.rest);
@@ -96,11 +97,16 @@ export class WashPlayer {
   }
   bake(k, n = N) { return new Int16Array(this.w.memory.buffer, this.w.sp1ll_wash_bake(k), 2 * n); }
   /** Start again at frame f: the grains' windows filled from the second before it. */
-  seek(f) {
-    const pre = Math.min(f, Math.ceil((48000 >> this.hs) * 1.1 / N) * N);
+  seek(f) { this.pos = f; this.fresh = true; }
+  /** The grains' windows filled (with the settings as they are at the first run) from the 1.1 s before pos; at the
+   *  song's start, where there is none, from its first 1.1 s: a wash starts with sound, a bake as the audition. */
+  fill() {
+    const f = this.pos, pre = Math.ceil((48000 >> this.hs) * 1.1 / N) * N;
+    this.fresh = false;
     this.w.sp1ll_wash_begin(this.hs);
-    this.pos = f - pre;
-    while (this.pos < f) this.run(Math.min(N, f - this.pos));
+    this.pos = Math.max(0, f - pre);
+    for (const end = this.pos + pre; this.pos < end;) this.run(Math.min(N, end - this.pos));
+    this.pos = f;
   }
 }
 

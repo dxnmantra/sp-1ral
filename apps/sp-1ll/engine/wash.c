@@ -45,11 +45,13 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 		g->prev = (float)rec[WASH_REV] * u;
 		g->poct = (float)rec[WASH_OCT] * u;
 		fx_grain_set(g, 1.0f);
-		/* the window's loop stays below 1: what is kept (kg a turn) and what is fed back
-		 * (the grains in phase are norm x overlap / 2 of one) together; over it the window
-		 * runs to its rail and stays there
+		/* the feedback's DC is taken out in the grains' own loop; what can still fill the
+		 * window to its rail is feedback over a kept window with the grains in phase (no
+		 * spread, 4 layers): the feedback stays under 4 x what the kept part and the grains
+		 * in phase (norm x overlap / 2 of one) leave. 6 x is the most that kept 270 settings
+		 * off the rail; the levels' defaults are all below it
 		 */
-		float co = g->norm * 0.5f * (float)g->ov, lim = 0.9f * (1.0f - g->kg) / (co > 1.0f ? co : 1.0f);
+		float co = g->norm * 0.5f * (float)g->ov, lim = 4.0f * (1.0f - g->kg) / (co > 1.0f ? co : 1.0f);
 
 		g->fbg = g->fbg > lim ? lim : g->fbg;
 		/* the scan, as the granular mode's: below the song's speed the read point falls
@@ -78,6 +80,14 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 			ol[i] += gain * l[i];
 			orr[i] += gain * r[i];
 		}
+	}
+	for (int i = 0; i < nb; i++) { /* the level's sum bends into full scale (1.5 x - 0.5 x^3, unity until it does) */
+		float x = ol[i] * (1.0f / 49152.0f), y = orr[i] * (1.0f / 49152.0f);
+
+		x = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x;
+		y = y > 1.0f ? 1.0f : y < -1.0f ? -1.0f : y;
+		ol[i] = 32767.0f * x * (1.5f - 0.5f * x * x);
+		orr[i] = 32767.0f * y * (1.5f - 0.5f * y * y);
 	}
 	w->on = true;
 	w->blk++;

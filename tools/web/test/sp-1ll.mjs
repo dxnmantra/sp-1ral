@@ -124,6 +124,7 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   assert.equal(bakes.length, 3);
   bakes.forEach((b, k) => { eqBytes(new Uint8Array(b.buffer), new Uint8Array(again[k].buffer), `bake ${k + 1} twice`); assert.ok(b.subarray(2 * 24000).some((v) => Math.abs(v) > 500), `bake ${k + 1} sounds`); });
   assert.ok(bakes[0].some((v, i) => v !== bakes[2][i]), "the levels differ");
+  bakes.forEach((b, k) => assert.ok(b.subarray(0, 2 * 960).some((v) => Math.abs(v) > 200), `bake ${k + 1} starts with sound (its windows filled from the song's first second)`));
   // the audition: the player at the fader's top, nothing else, is the last bake's track, sample for sample
   const play = async (fader, r, dev = {}) => {
     const p = new WA.WashPlayer(await WA.washEngine(wasm), group, r, 1), out = new Int16Array(2 * F), w = { ...wash, devices: { ...wash.devices, ...dev } };

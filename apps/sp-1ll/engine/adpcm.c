@@ -40,6 +40,31 @@ static const uint8_t n_tab[89][8] = {NROW10(0) NROW10(10) NROW10(20) NROW10(30) 
 				     NROW10(50) NROW10(60) NROW10(70) NROW(80) NROW(81) NROW(82)
 				     NROW(83) NROW(84) NROW(85) NROW(86) NROW(87) NROW(88)};
 
+/* The decoder's one table: for (step index, code) the step d with the code's sign, x 256, + the
+ * next step index: a load a nibble gives both.
+ */
+#define ISTEPS(X) \
+	X(0, 7) X(1, 8) X(2, 9) X(3, 10) X(4, 11) X(5, 12) X(6, 13) X(7, 14) \
+	X(8, 16) X(9, 17) X(10, 19) X(11, 21) X(12, 23) X(13, 25) X(14, 28) X(15, 31) \
+	X(16, 34) X(17, 37) X(18, 41) X(19, 45) X(20, 50) X(21, 55) X(22, 60) X(23, 66) \
+	X(24, 73) X(25, 80) X(26, 88) X(27, 97) X(28, 107) X(29, 118) X(30, 130) X(31, 143) \
+	X(32, 157) X(33, 173) X(34, 190) X(35, 209) X(36, 230) X(37, 253) X(38, 279) X(39, 307) \
+	X(40, 337) X(41, 371) X(42, 408) X(43, 449) X(44, 494) X(45, 544) X(46, 598) X(47, 658) \
+	X(48, 724) X(49, 796) X(50, 876) X(51, 963) X(52, 1060) X(53, 1166) X(54, 1282) X(55, 1411) \
+	X(56, 1552) X(57, 1707) X(58, 1878) X(59, 2066) X(60, 2272) X(61, 2499) X(62, 2749) X(63, 3024) \
+	X(64, 3327) X(65, 3660) X(66, 4026) X(67, 4428) X(68, 4871) X(69, 5358) X(70, 5894) X(71, 6484) \
+	X(72, 7132) X(73, 7845) X(74, 8630) X(75, 9493) X(76, 10442) X(77, 11487) X(78, 12635) X(79, 13899) \
+	X(80, 15289) X(81, 16818) X(82, 18500) X(83, 20350) X(84, 22385) X(85, 24623) X(86, 27086) X(87, 29794) \
+	X(88, 32767)
+#define QD(s, c) (((s) >> 3) + ((c) & 4 ? (s) : 0) + ((c) & 2 ? (s) >> 1 : 0) + ((c) & 1 ? (s) >> 2 : 0))
+#define QE(i, s, c) \
+	(((c) & 8 ? -QD(s, c) : QD(s, c)) * 256 + CL((i) + ((c) & 4 ? 2 * ((c) & 3) + 2 : -1)))
+#define QROW(i, s) \
+	{QE(i, s, 0), QE(i, s, 1), QE(i, s, 2), QE(i, s, 3), QE(i, s, 4), QE(i, s, 5), QE(i, s, 6),   \
+	 QE(i, s, 7), QE(i, s, 8), QE(i, s, 9), QE(i, s, 10), QE(i, s, 11), QE(i, s, 12),             \
+	 QE(i, s, 13), QE(i, s, 14), QE(i, s, 15)},
+static const int32_t q_tab[89][16] = {ISTEPS(QROW)};
+
 static const int8_t idx_tab[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
 
 /* one nibble applied to (pred, idx) */
@@ -79,32 +104,29 @@ int adpcm_dec_start(struct adpcm_dec *s, const uint8_t *blk, int16_t *out)
 void adpcm_dec_run(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int upto)
 {
 	int p0 = s->p[0], p1 = s->p[1];
-	const uint16_t *d0 = d_tab[s->i[0]], *d1 = d_tab[s->i[1]];
-	const uint8_t *n0 = n_tab[s->i[0]], *n1 = n_tab[s->i[1]];
+	const int32_t *r0 = q_tab[s->i[0]], *r1 = q_tab[s->i[1]];
 	int k = s->k - 1;
 
 	upto = upto > ADPCM_FRAMES ? ADPCM_FRAMES : upto;
-	/* step() by table: the same d and index, a load each */
+	/* step() by table: the same d and index, one load a nibble */
 	for (; k < upto - 1; k++) {
-		unsigned b = blk[8 + k], c0 = b & 7u, c1 = b >> 4 & 7u;
-		int a = d0[c0], z = d1[c1];
+		unsigned b = blk[8 + k];
+		int32_t a = r0[b & 15u], z = r1[b >> 4];
 
-		p0 += b & 8u ? -a : a;
-		p1 += b & 0x80u ? -z : z;
+		p0 += a >> 8;
+		p1 += z >> 8;
 		p0 = SAT16(p0);
 		p1 = SAT16(p1);
-		d0 = d_tab[n0[c0]];
-		n0 = n_tab[n0[c0]];
-		d1 = d_tab[n1[c1]];
-		n1 = n_tab[n1[c1]];
+		r0 = q_tab[a & 0xFF];
+		r1 = q_tab[z & 0xFF];
 		out[2 * (k + 1)] = (int16_t)p0;
 		out[2 * (k + 1) + 1] = (int16_t)p1;
 	}
 	if (k + 1 > s->k) {
 		s->p[0] = (int16_t)p0;
 		s->p[1] = (int16_t)p1;
-		s->i[0] = (uint8_t)((n0 - n_tab[0]) / 8);
-		s->i[1] = (uint8_t)((n1 - n_tab[0]) / 8);
+		s->i[0] = (uint8_t)((r0 - q_tab[0]) / 16);
+		s->i[1] = (uint8_t)((r1 - q_tab[0]) / 16);
 		s->k = (uint16_t)(k + 1);
 	}
 }
@@ -112,8 +134,7 @@ void adpcm_dec_run(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int up
 void adpcm_dec_run1(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int upto)
 {
 	int p0 = s->p[0];
-	const uint16_t *d0 = d_tab[s->i[0]];
-	const uint8_t *n0 = n_tab[s->i[0]];
+	const int32_t *r0 = q_tab[s->i[0]];
 	int k = s->k - 1;
 
 	upto = upto > ADPCM_FRAMES ? ADPCM_FRAMES : upto;
@@ -121,18 +142,16 @@ void adpcm_dec_run1(struct adpcm_dec *s, const uint8_t *blk, int16_t *out, int u
 		out[1] = out[0]; /* frame 0 (the header's): the left */
 	}
 	for (; k < upto - 1; k++) {
-		unsigned b = blk[8 + k], c0 = b & 7u;
-		int a = d0[c0];
+		int32_t a = r0[blk[8 + k] & 15u];
 
-		p0 += b & 8u ? -a : a;
+		p0 += a >> 8;
 		p0 = SAT16(p0);
-		d0 = d_tab[n0[c0]];
-		n0 = n_tab[n0[c0]];
+		r0 = q_tab[a & 0xFF];
 		out[2 * (k + 1)] = out[2 * (k + 1) + 1] = (int16_t)p0;
 	}
 	if (k + 1 > s->k) {
 		s->p[0] = s->p[1] = (int16_t)p0;
-		s->i[0] = s->i[1] = (uint8_t)((n0 - n_tab[0]) / 8);
+		s->i[0] = s->i[1] = (uint8_t)((r0 - q_tab[0]) / 16);
 		s->k = (uint16_t)(k + 1);
 	}
 }

@@ -483,10 +483,16 @@ Function tap in a latched layer, or by itself 2 bars on: every device at its bot
 first scene, the wash back to the dry group, the loop let go. The brake (Function + rwd held)
 lifts too. Function + fwd held with the wash off brings it in over a beat, at the fader's level or
 with the fader at its bottom at the deepest bake (the fader takes over when it reaches it); with
-the wash on it freezes the bake while held. When the next song becomes the lead under a bake, its
-bake at the same level comes in over 2 bars. Set settings: the entry's level and length, the
-devices' scenes (CONTRACTS, set bytes 173-175, 178-191, 479-499). A song without bakes in the same
-set has the live granular layer below.
+the wash on it freezes the bake while held. When the next song becomes the lead under a bake (at
+the end of a take, or with a scene), its bake at the same level comes in over 2 bars: the new
+song's group, dry until then, fades out under it, and the song before's group stays the wash's
+until the lift; a stem of the song before outside the group plays on until it is mixed out, or
+with the set's song change setting at fade goes out with the old wash and is back at the lift.
+Slots mixed in by hand leave the lead where it is: the wash stays the song before's, the slots
+mixed in play dry. A next song without bakes: the wash of the song before plays on over it (the
+fader still picks its levels) until the lift, and from then on that song has the live granular
+layer below. Set settings: the entry's level and length, the song change, the devices' scenes
+(CONTRACTS, set bytes 173-175, 178-191, 479-499).
 
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
 before the rest of the master chain: cut a stem and it stays out of the grains. While the set

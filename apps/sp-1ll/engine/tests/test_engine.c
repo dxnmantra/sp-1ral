@@ -7910,6 +7910,201 @@ static void test_bake_song_change(void)
 	bk_done();
 }
 
+/* A slot mixed in by hand: fwd held, its fader to the bottom and to the top. */
+static void mix_in(int n)
+{
+	key(ENG_FWD, true);
+	step();
+	fader(n, 0);
+	step();
+	fader(n, 1023);
+	run(2);
+	key(ENG_FWD, false);
+	step();
+}
+
+/* The fade a song change under a bake makes: the new song's group, dry until now, goes down all
+ * the way under its bake, never up, no step, and is read until the bake is in, then not.
+ */
+static void bake_fade(int j)
+{
+	float o = 1.0f;
+	int up = 0;
+
+	P.lo = LBA(1) + 1;
+	P.hi = LBA(1) + 1 + 2 * BK_H;
+	P.hits = 0;
+	for (int b = 0; b < 2300; b++) {
+		step();
+		up += E.bk.sw && (E.bk.o1 > o || o - E.bk.o1 > 0.01f);
+		o = E.bk.sw ? E.bk.o1 : o;
+		CHECK(b != 1000 || (E.bk.st == 2 && o > 0.3f && o < 0.9f && !E.voice[E.slot[0].va].under));
+	}
+	CHECK(up == 0 && o < 0.02f && E.bk.o1 == (E.bk.xs ? 0.0f : 1.0f) && !E.bk.sw && E.bk.cur == 2 && !E.bk.st && E.bk.tl == j && P.hits > 30);
+	P.hits = 0;
+	run(300);
+	CHECK(P.hits == 0 && E.underruns == 0);
+	P.hi = 0;
+}
+
+/* The same by hand, slot by slot: the lead stays the song before (it changes at a take's end, or
+ * with a scene), so its wash plays on and the slots mixed in play the next song dry, the group's
+ * too. The take of the last slot makes the next song the lead: its group fades out under its bake.
+ */
+static void test_bake_mix_in(void)
+{
+	bk_setup(3, true);
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 170);
+	run(400);
+	key(ENG_FN, false);
+	run(5);
+	CHECK(E.bk.cur == 2 && E.bk.park);
+	cue_next(1);
+	int j = E.cue, va = E.bk.va;
+
+	CHECK(j > 0 && E.tl[j].song.nbake == 3);
+	for (int n = 0; n < 3; n++) {
+		mix_in(n);
+		run(50);
+		CHECK(E.lead == 0 && E.slot[n].vb < 0 && E.voice[E.slot[n].va].tl == j && !E.voice[E.slot[n].va].under);
+		CHECK(E.bk.tl == 0 && E.bk.cur == 2 && E.bk.va == va && !E.bk.sw && !E.bk.st && E.bk.o1 == 1.0f && E.bk.park);
+	}
+	CHECK(E.voice[E.slot[3].va].tl == 0 && E.underruns == 0);
+	take_all(ENG_FWD);
+	for (int b = 0; b < 8000 && E.lead != j; b++) {
+		step();
+	}
+	run(2);
+	CHECK(E.lead == j && E.bk.tl == j && E.bk.tl0 == 0 && E.bk.sw && !E.bk.xs && E.bk.to == 2 && E.bk.o1 == 1.0f);
+	bake_fade(j);
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 0);
+	run(400);
+	key(ENG_FN, false);
+	run(5);
+	CHECK(!E.bk.cur && E.bk.va < 0 && E.bk.d1 == 1.0f && E.bk.o1 == 1.0f && E.bk.tl0 < 0 && E.underruns == 0);
+	bk_done();
+}
+
+static void scene_make(int k, const int *song, const int *stem, const uint8_t *fl,
+		       const uint8_t *mac, uint32_t bpm, uint8_t lead, uint8_t loop, uint8_t lmask,
+		       const uint8_t *lanes, const uint8_t *chains);
+static void scene_list(int n);
+static void cue_scene(void);
+
+/* A scene makes the next song the lead with a slot left on the song before (its fourth: no stem
+ * of the wash's group): that stem plays on, or with set byte 498 = fade goes out with the old
+ * wash and is back at the lift.
+ */
+static void bake_scene(bool fade)
+{
+	static const int song[4] = {1, 1, 1, -1}, stem[4] = {0, 1, 2, 0};
+
+	bk_setup(3, true);
+	E.cfg.w_xstems = fade;
+	scene_make(0, song, stem, NULL, NULL, 0, 0, 0, 0, NULL, NULL);
+	scene_list(1);
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 170);
+	run(400);
+	key(ENG_FN, false);
+	run(5);
+	CHECK(E.bk.cur == 2 && E.bk.park);
+	cue_scene();
+	take_all(ENG_FWD);
+	for (int b = 0; b < 8000 && E.lead == 0; b++) {
+		step();
+	}
+	int j = E.lead;
+
+	run(2);
+	CHECK(j > 0 && E.tl[j].song.lba == LBA(1) && E.bk.tl == j && E.bk.tl0 == 0 && E.bk.sw && E.bk.xs == fade);
+	bake_fade(j);
+	CHECK(E.voice[E.slot[3].va].tl == 0 && E.voice[E.slot[3].va].stem == 3 && !E.voice[E.slot[3].va].under && E.bk.xs == fade);
+	int pk = 0;
+
+	for (int n = 0; n < 3; n++) { /* the others cut (the first is the wash's cut): it alone is heard */
+		tap(ENG_T1 + n);
+	}
+	run(100);
+	for (int b = 0; b < 100; b++) {
+		step();
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			pk = abs(out[i]) > pk ? abs(out[i]) : pk;
+		}
+	}
+	CHECK(fade ? pk == 0 : pk > 100);
+	for (int n = 0; n < 3; n++) {
+		tap(ENG_T1 + n);
+	}
+	run(100);
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 0);
+	run(400);
+	key(ENG_FN, false);
+	run(5);
+	CHECK(!E.bk.cur && E.bk.va < 0 && E.bk.d1 == 1.0f && E.bk.o1 == 1.0f && !E.bk.xs && E.bk.tl0 < 0 && E.underruns == 0);
+	bk_done();
+}
+
+static void test_bake_scene(void)
+{
+	bake_scene(false);
+	bake_scene(true);
+}
+
+/* The next song has no bakes: the wash of the song before plays on over it (its track read on its
+ * own timeline, the fader still picks its levels) until the lift; then the layer is the plain one.
+ */
+static void test_bake_keep(void)
+{
+	if (NSONG < 3) {
+		return;
+	}
+	bk_setup(3, true);
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 170);
+	run(400);
+	key(ENG_FN, false);
+	run(5);
+	CHECK(E.bk.cur == 2 && E.bk.park);
+	cue_next(1);
+	run(20);
+	cue_next(1);
+	int j = E.cue, va = E.bk.va;
+
+	CHECK(j > 0 && E.tl[j].song.nbake == 0);
+	take_all(ENG_FWD);
+	for (int b = 0; b < 8000 && E.lead != j; b++) {
+		step();
+	}
+	run(2500);
+	CHECK(E.lead == j && E.bk.keep && E.bk.tl == 0 && E.bk.cur == 2 && E.bk.va == va && E.voice[va].tl == 0 && E.tl[0].used);
+	CHECK(!E.voice[va].under && E.voice[va].ipos == E.tl[0].S && E.underruns == 0);
+	for (int n = 0; n < 4; n++) { /* the new song's stems all play (it has no group) */
+		CHECK(E.voice[E.slot[n].va].tl == j && !E.voice[E.slot[n].va].under);
+	}
+	/* the fader still picks the song before's levels */
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 255);
+	run(400);
+	CHECK(E.bk.keep && E.bk.cur == 3 && E.voice[E.bk.va].tl == 0);
+	/* the lift: the wash goes, and the layer with it */
+	bk_fader(1, 0);
+	run(400);
+	key(ENG_FN, false);
+	run(5);
+	CHECK(!E.bk.keep && E.bk.tl < 0 && !E.bk.cur && E.bk.va < 0 && E.underruns == 0 && E.nacks == 0);
+	bk_done();
+}
+
 /* Function + fwd held. The wash off: it comes in over a beat at the fader's level, or with the
  * fader at its bottom at the deepest bake, which the fader takes over when it reaches it. The wash
  * on: the freeze while held (the bake loops where it is, the other stems play on); let go, the
@@ -10829,6 +11024,9 @@ int main(int argc, char **argv)
 	test_bake_layer();
 	test_bake_fwd();
 	test_bake_song_change();
+	test_bake_mix_in();
+	test_bake_scene();
+	test_bake_keep();
 	test_grain_latch();
 	test_grain_up();
 	test_grain_cloud();

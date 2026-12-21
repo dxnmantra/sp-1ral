@@ -685,7 +685,7 @@ function showSet() {
       "how long that entry takes (default 1 beat)"),
     field("wash song change", sel([["", "device default"], ...SET.WASH_STEMS.map((t) => [t, t])], s.settings.wash?.stems || "",
       (v) => { washOpt("stems", v || undefined); }),
-      "a song change while a bake plays: the old song's other stems stay until you pull them down or lift (default), or fade out with its wash"),
+      "the next song takes over while a bake plays: a stem still on the song before plays on until you mix it out (default), or fades out with the old wash"),
     field("wash devices", sel([["", "device default"], ["plate", "the wash plate's"]], s.settings.wash?.plate ? "plate" : "",
       (v) => { washOpt("plate", v ? true : undefined); }),
       "the two scenes of space, color and ring in the wash's layer: the device's own, or the ones on the wash plate as they are when the set is uploaded"),
@@ -725,8 +725,15 @@ async function setUpload() {
   st.busy = "set upload"; update();
   try {
     const rec = SET.setRecord(setJson());
+    // a granular set of songs with and without a baked wash: said with the result (each song's header is read for it)
+    let mix = "";
+    if (SET.padMode(st.set.settings.pads) === "granular") {
+      const es = [...new Set(st.set.items.filter((it) => it.kind === "song").map((it) => it.uid))].map((uid) => songs().find((x) => x.uid === uid)).filter(Boolean), bakes = [];
+      for (const x of es) bakes.push((await S.regionRead(st.link, x.start, 1))[499] & 15);
+      mix = SET.washMixNote(bakes);
+    }
     const e = await G.upload(S, st.link, rec, (stage) => say("set-status", stage === "catalog" ? "updating the catalog…" : `${stage === "write" ? "writing" : "verifying"}…`), true);
-    say("set-status", `set uploaded (${e.len} blocks): sp-1ll reads it at its next start.`);
+    say("set-status", `set uploaded (${e.len} blocks): sp-1ll reads it at its next start.${mix ? ` ${mix}` : ""}`);
     await refresh();
   } catch (e) {
     say("set-status", `set upload stopped: ${e.message}. ${e.catalogKept ? "the set on the device is unchanged." : ""}`.toLowerCase(), true);

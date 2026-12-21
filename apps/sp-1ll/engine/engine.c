@@ -743,7 +743,9 @@ static int loop_emax(const struct eng *e)
 /* The baked wash (engine.h struct eng bk): the lead's bakes, in a granular set; 0 = none. */
 static int bk_n(const struct eng *e)
 {
-	return e->cfg.pads == ENG_PAD_GRAIN && e->lead >= 0 && e->tl[e->lead].used ? e->tl[e->lead].song.nbake : 0;
+	int t = e->bk.keep ? e->bk.tl : e->lead; /* (kept: the song before's, whose wash plays on) */
+
+	return e->cfg.pads == ENG_PAD_GRAIN && t >= 0 && e->tl[t].used ? e->tl[t].song.nbake : 0;
 }
 
 /* Voice v plays a stem of the wash's group (its dry signal: what a bake replaces). */
@@ -751,6 +753,14 @@ static bool bk_vg(const struct eng *e, const struct eng_voice *v)
 {
 	return v->tl >= 0 && (v->tl == e->bk.tl || v->tl == e->bk.tl0) && v->stem < ENG_SLOTS &&
 	       e->tl[v->tl].song.bgrp >> v->stem & 1u;
+}
+
+/* Voice v is not read: a bake plays alone, and v is a stem of its group (during a song change's
+ * move the new song's group is read on: it fades out under its bake).
+ */
+static bool bk_pk(const struct eng *e, const struct eng_voice *v)
+{
+	return e->bk.park && bk_vg(e, v) && !(e->bk.sw && v->tl == e->bk.tl);
 }
 
 /* The slot a voice plays in: a bake's voice is in none (never reversed, at half speed or cut). */
@@ -1218,7 +1228,7 @@ static void schedule(struct eng *e)
 		struct eng_voice *v = &e->voice[n];
 
 		cnt[n] = 0;
-		if (v->tl < 0 || !v->blocks || (e->bk.park && bk_vg(e, v))) {
+		if (v->tl < 0 || !v->blocks || bk_pk(e, v)) {
 			continue; /* (a bake plays alone: its group's stems are not read) */
 		}
 		npath[n] = cnt[n] = path(e, n, pb[n], v->npath);
@@ -1406,7 +1416,7 @@ static uint64_t read_rate(const struct eng *e, int n, bool half, bool held)
 	for (int i = 0; i < ENG_VOICES; i++) {
 		const struct eng_voice *v = &e->voice[i];
 
-		if (v->tl < 0 || !v->blocks || (v->hold && !held) || (e->bk.park && bk_vg(e, v))) {
+		if (v->tl < 0 || !v->blocks || (v->hold && !held) || bk_pk(e, v)) {
 			continue;
 		}
 		bool h = v->slot == n && v->stem < ENG_SLOTS ? half : vslot(e, v)->half;
@@ -6246,7 +6256,7 @@ static int voice_cost(const struct eng *e, int n, int h)
 	 * cuts it waits on its grid point, and until then the chord sounds nothing
 	 */
 	bool cut = s->mute.tgt == 0.0f || (e->ch.xs == v->slot && !s->cut && pending_on(e, A_CHORD, -1)) ||
-		   (e->bk.park && bk_vg(e, v)); /* (a bake plays alone: its group's stems skip as a cut slot's) */
+		   bk_pk(e, v); /* (a bake plays alone: its group's stems skip as a cut slot's) */
 
 	if (cut && !v->br && !(e->ch.on && ch_stem(e->ch.type) && e->ch.csrc == v->slot)) {
 		return rc(cy[ENG_CY_CUT], h); /* (a stem chord's source renders: its tap is before the cut) */
@@ -7108,7 +7118,7 @@ static void bk_reset(struct eng *e)
 {
 	memset(&e->bk, 0, sizeof(e->bk));
 	e->bk.tl = e->bk.tl0 = e->bk.to = e->bk.va = e->bk.vb = e->bk.vf = -1;
-	e->bk.d0 = e->bk.d1 = e->bk.gl = 1.0f;
+	e->bk.d0 = e->bk.d1 = e->bk.o0 = e->bk.o1 = e->bk.gl = 1.0f;
 }
 
 /* The group's stems are read again: silent until their rings are full. */
@@ -7151,11 +7161,14 @@ static void bk_drop(struct eng *e)
 	bk_reset(e);
 }
 
-/* A voice on the lead's bake k (0 ..): a stem's voice in every way, in no slot; -1 = none free. */
+/* A voice on the lead's bake k (0 ..; kept: the song before's): a stem's voice in every way, in
+ * no slot; -1 = none free.
+ */
 static int bk_alloc(struct eng *e, int k)
 {
-	const struct eng_song *s = &e->tl[e->lead].song;
-	int n = voice_alloc(e, 0, e->lead, 0), sh = 1;
+	int t = e->bk.keep ? e->bk.tl : e->lead;
+	const struct eng_song *s = &e->tl[t].song;
+	int n = voice_alloc(e, 0, t, 0), sh = 1;
 
 	if (n < 0) {
 		return -1;
@@ -7432,14 +7445,17 @@ static void bk_tick(struct eng *e)
  */
 static void bk_step(struct eng *e)
 {
+	/* kept until the lift (the dry group again), or until its song is gone */
+	e->bk.keep = e->bk.keep && (e->bk.cur > 0 || e->bk.st) && e->bk.tl >= 0 && e->tl[e->bk.tl].used;
 	int n = bk_n(e);
 
-	if (e->bk.tl != (n ? e->lead : -1)) {
+	if (!e->bk.keep && e->bk.tl != (n ? e->lead : -1)) {
 		int old = e->bk.tl;
 
 		/* the song changes under a bake: the new song's bake at the same level comes in
 		 * over 2 bars, the old song's group stays unread and unheard with it (its slots
-		 * still on the old song are the wash's until the lift)
+		 * still on the old song are the wash's until the lift); with set byte 498 = fade
+		 * the old song's other stems fade out with its wash, and are back at the lift
 		 */
 		if (old >= 0 && n && e->bk.cur > 0 && !e->bk.st && !e->bk.frz && e->bk.va >= 0) {
 			uint64_t len = (beat_or_nominal(e) >> 32) * (uint64_t)(2u * e->bpb) / ENG_BLOCK;
@@ -7449,8 +7465,19 @@ static void bk_step(struct eng *e)
 			if (!bk_go(e, e->bk.cur > n ? n : e->bk.cur, (int)(len > 8000 ? 8000 : len), false)) {
 				e->bk.tl = (int8_t)old;
 				e->bk.tl0 = -1;
+			} else {
+				e->bk.sw = true;
+				e->bk.xs = e->cfg.w_xstems;
 			}
+		} else if (old >= 0 && !n && e->bk.cur > 0 && e->lead >= 0 && e->tl[old].used) {
+			/* the next song has no bakes: the wash plays on over it until the lift */
+			e->bk.keep = true;
+			n = bk_n(e);
 		}
+	}
+	if (!e->bk.keep && e->bk.tl != (n ? e->lead : -1)) {
+		int old = e->bk.tl;
+
 		if (e->bk.tl != (n ? e->lead : -1)) {
 			if (old >= 0) {
 				bk_drop(e);
@@ -7476,12 +7503,15 @@ static void bk_step(struct eng *e)
 		e->bk.x = 0.0f;
 		e->bk.len = 0;
 		e->bk.park = e->bk.cur > 0;
+		e->bk.sw = false;
 		if (!e->bk.cur) { /* the dry group again: the song before is no part of the wash */
 			e->bk.tl0 = -1;
+			e->bk.xs = false;
 		}
 	}
 	e->bk.x0 = e->bk.x;
 	e->bk.d0 = e->bk.d1;
+	e->bk.o0 = e->bk.o1;
 	if (e->bk.swc) { /* a scene swapped a block ago: the old scene's tail is cut */
 		if (e->bk.swc & 1u) {
 			memset(e->verb.line, fx_mu_enc(0.0f), sizeof(e->verb.line));
@@ -7513,6 +7543,8 @@ static void bk_step(struct eng *e)
 	}
 	e->bk.d1 = e->bk.cur == 0 ? (e->bk.st == 2 ? eqp(1.0f - e->bk.x) : 1.0f)
 				  : e->bk.to == 0 && e->bk.st == 2 ? eqp(e->bk.x) : 0.0f;
+	e->bk.o1 = e->bk.sw ? (e->bk.st == 2 ? eqp(1.0f - e->bk.x) : 1.0f)
+		 : e->bk.xs ? (e->bk.to == 0 && e->bk.st == 2 ? eqp(e->bk.x) : 0.0f) : 1.0f;
 }
 
 /* The bakes' voices over a segment, into the wash's own buffer (rs[3], rs[4]: the slots' scratch,
@@ -9962,9 +9994,16 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 				}
 			}
 		}
-		if (e->bk.tl >= 0 && (e->bk.d0 < 1.0f || e->bk.d1 < 1.0f) && s->va >= 0 && bk_vg(e, &e->voice[s->va])) {
+		/* a song change under a bake fades out the new song's group (dry until its bake is
+		 * in), and with set byte 498 the song before's other stems
+		 */
+		bool oth = s->va >= 0 && (bk_vg(e, &e->voice[s->va]) ? e->bk.sw && e->voice[s->va].tl == e->bk.tl
+								       : e->bk.xs && e->voice[s->va].tl == e->bk.tl0);
+
+		if (oth ? e->bk.o0 < 1.0f || e->bk.o1 < 1.0f
+			: e->bk.tl >= 0 && (e->bk.d0 < 1.0f || e->bk.d1 < 1.0f) && s->va >= 0 && bk_vg(e, &e->voice[s->va])) {
 			/* in the wash's group: under the dry group's gain (0: as a cut slot) */
-			float d = e->bk.d0, dd = (e->bk.d1 - d) / (float)(ENG_BLOCK >> hs);
+			float d = oth ? e->bk.o0 : e->bk.d0, dd = ((oth ? e->bk.o1 : e->bk.d1) - d) / (float)(ENG_BLOCK >> hs);
 
 			for (int i = s0; i < s1; i++) {
 				float w = d + dd * (float)(i + 1);
@@ -9973,7 +10012,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 				fv[i] *= w;
 			}
 			flat = gz = false;
-			skip = skip || (e->bk.d0 == 0.0f && e->bk.d1 == 0.0f && !tap);
+			skip = skip || (!oth && e->bk.d0 == 0.0f && e->bk.d1 == 0.0f && !tap);
 		}
 		key |= tap; /* both render pre-fader into kl / kr */
 		int64_t pa = s->va >= 0 ? e->voice[s->va].ipos : 0, pb = s->vb >= 0 ? e->voice[s->vb].ipos : 0;

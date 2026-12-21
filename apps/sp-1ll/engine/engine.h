@@ -1083,6 +1083,9 @@ struct eng {
 		uint8_t sc;      /* devices in their second scene (bit n: fader n's) */
 		uint8_t swc;     /* a scene swapped: the device's tail is cut after this block (bits) */
 		uint8_t cn;      /* the color's noise, of 255 (its scene's, by the amount) */
+		bool sw;         /* the move is a song change's: the new song's group (dry until now) fades out under its bake */
+		bool xs;         /* the song before's other stems go with its wash (set byte 498 = fade): out until the lift */
+		bool keep;       /* the lead is a song without bakes now: the wash of the song before (tl) plays on until the lift */
 		uint8_t lift;    /* the lift: 1 armed */
 		uint8_t fwd;     /* Function + fwd: 1 down, 2 held past a tap (the entry or the freeze fired) */
 		uint8_t mom;     /* scene keys down in the layer (bits) */
@@ -1092,6 +1095,9 @@ struct eng {
 		uint16_t len;    /* the move's crossfade, blocks */
 		float x, x0;     /* the crossfade 0 .. 1 at this block's end and start */
 		float d0, d1;    /* the dry group's gain at this block's start and end */
+		float o0, o1;    /* the same of what a song change fades out (sw: the new song's group; xs: the song
+				  * before's other stems, which stay out)
+				  */
 		float gl;        /* the bakes' level (the group's first slot's fader and cut) at the last sample */
 	} bk;
 	union ch_buf chb;                  /* the chord buffer: shifter line + note windows, or strings */

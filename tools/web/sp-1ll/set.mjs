@@ -76,6 +76,10 @@ function washScenes(w, part) {
   if (part === 2) return Uint8Array.from([0, 1].map((i) => row("color", i)[4]));
   return Uint8Array.from(part ? [0, 1].flatMap((i) => [...row("color", i).slice(0, 4), ...row("space", i)]) : [0, 1].flatMap((i) => row("ring", i)));
 }
+/** A granular set whose songs are some with a baked wash and some without (bakes: a count a song, its header's byte
+ *  499 & 15): what to tell, or "". */
+export const washMixNote = (bakes) => { const w = bakes.filter((n) => n > 0).length;
+  return w && w < bakes.length ? `${w} of ${bakes.length} songs have a baked wash: into a song without one the wash before plays on until the lift, and that song has the live granular layer.` : ""; };
 /** The pad mode of a saved set: the fx throws of 0.20.0 are punch pads. */
 export const padMode = (v) => (v === "fx throws" ? "punch pads" : v);
 export const ROCKER_TAPS = ["nothing", "cue"];

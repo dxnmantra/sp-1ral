@@ -65,9 +65,9 @@ export function levelRecord(l) {
   return b;
 }
 /** The renderer's params (render.h): the levels, the fader (0..255), the song's key byte, the devices as they are now. */
-export function washPar(w, key = 0x40, fader = w.fader) {
+export function washPar(w, key = 0x40, fader = w.fader, only = false) {
   const b = new Uint8Array(PAR), n = Math.max(1, Math.min(LEVELS, w.levels.length));
-  b[0] = n; b[1] = u8(fader); b[2] = key;
+  b[0] = n; b[1] = u8(fader); b[2] = key; b[4] = only ? 1 : 0; // (only: the audition's "wash only", no dry part in the mix)
   w.levels.slice(0, n).forEach((l, k) => b.set(levelRecord(l), 8 + 16 * k));
   for (const [d, keys] of Object.entries(DEVICES)) {
     const x = w.devices?.[d];
@@ -108,8 +108,14 @@ export function washImports(mod) {
  *  or after seek. bakes: also keep every level's track of the last run. */
 export class WashPlayer {
   constructor(w, group, rest, hs) {
-    Object.assign(this, { w, group, rest: rest || new Int16Array(group.length), hs, frames: group.length >> 1, pos: 0, fresh: true });
+    Object.assign(this, { w, group, rest: rest || (group && new Int16Array(group.length)), hs, frames: group ? group.length >> 1 : 0, pos: 0, fresh: true, stems: null });
     w.sp1ll_wash_begin(hs);
+  }
+  /** In place of the two sums: the stems themselves, summed as they play (sums()' sums): those of the mask group into
+   *  the wash, the others beside it, a muted one (mask mute) in neither. Changed while it plays: heard from the next run. */
+  mix(stems, group, mute = 0) {
+    Object.assign(this, { stems, gm: group, mute, frames: Math.max(...stems.map((x) => x.length)) >> 1 });
+    this.acc ||= [new Int32Array(2 * N), new Int32Array(2 * N)];
   }
   set(par) { new Uint8Array(this.w.memory.buffer, this.w.sp1ll_wash_par(), PAR).set(par); }
   /** The next n (<= N) frames from pos: an Int16Array view of the mix (valid until the next run). Past the end: silence in. */
@@ -117,7 +123,12 @@ export class WashPlayer {
     if (this.fresh) this.fill();
     const w = this.w, a = 2 * this.pos, i16 = (p) => new Int16Array(w.memory.buffer, p, 2 * N);
     const fill = (dst, src) => { dst.fill(0, 0, 2 * n); if (a < src.length) dst.set(src.subarray(a, Math.min(src.length, a + 2 * n))); };
-    fill(i16(w.sp1ll_wash_in()), this.group); fill(i16(w.sp1ll_wash_rest()), this.rest);
+    if (this.stems) {
+      const acc = this.acc, dst = [i16(w.sp1ll_wash_in()), i16(w.sp1ll_wash_rest())];
+      acc[0].fill(0, 0, 2 * n); acc[1].fill(0, 0, 2 * n);
+      this.stems.forEach((x, k) => { if (this.mute >> k & 1) return; const c = acc[this.gm >> k & 1 ? 0 : 1], m = Math.min(2 * n, x.length - a); for (let j = 0; j < m; j++) c[j] += x[a + j]; });
+      for (let c = 0; c < 2; c++) for (let j = 0; j < 2 * n; j++) dst[c][j] = Math.max(-32768, Math.min(32767, acc[c][j]));
+    } else { fill(i16(w.sp1ll_wash_in()), this.group); fill(i16(w.sp1ll_wash_rest()), this.rest); }
     w.sp1ll_wash_run(n);
     this.pos += n;
     return new Int16Array(w.memory.buffer, w.sp1ll_wash_out(), 2 * n);

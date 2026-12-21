@@ -2,19 +2,27 @@
 // The wash plate: a song's baked wash, heard before it is baked. The audition runs the wash's own code live on the
 // group's stems (wash-worklet.js), the other stems and the devices on top, one device's controls on the plate at a
 // time; the sand view shows what the chain does to a grain (wash.mjs sandFrame). The page (page.mjs) owns the state.
+// The plate's rows: the audition's transport (play, stop, a bar back / on, the position on the song's grid, the speed's
+// steps) over its position strip; the presets, bake into the upload, the levels; the group (a column a stem: in the
+// wash, muted for the listener); the wash fader over its stops, which are the level picker; the pages over the knobs.
 import * as WA from "./wash.mjs";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const HOLD_MS = 300; // a scene key held past this is momentary
 const TRACK = { 1: "space", 3: "color", 4: "ring" }; // a device's fader is its Track key's: the keyboard's 1, 3, 4 while the audition plays
+const SPEEDS = [[0.5, "0.5"], [2 / 3, "0.67"], [0.75, "0.75"], [1, "1"], [4 / 3, "1.33"], [1.5, "1.5"], [2, "2"]]; // the device's steps (engine.c spd_tab)
+const KNOBS = [["size", "density", "spread", "scan"], ["feedback", "keep", "reverse", "drift"], ["octaves", "pitch", "tone"], ["layers", "head", "gain"]];
 
 let ctx = null, ac = null, node = null, wasm = null;
-const pv = { on: false, busy: false, page: "wash", level: 0, pos: 0, frames: 0, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {}, key: 0x40, error: "" };
+/** at: the position, 0..1 of the song (kept while stopped); spd: the speed's step (SPEEDS); mute: the stems muted for the
+ *  listener (a mask); only: "wash only", no dry part. The last three are the audition's alone: nothing of them is baked. */
+const pv = { on: false, busy: false, page: "wash", level: 0, pos: 0, frames: 0, at: 0, spd: 3, mute: 0, only: false, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {}, key: 0x40, error: "" };
 export const state = () => pv;
 const W = () => ctx.get();
 const say = (t, error = false) => { const s = $("wash-status"); s.textContent = t; s.classList.toggle("error", error); };
-const par = () => WA.washPar(W(), pv.key); // (the key: the song's, as it was when the audition began)
+const par = () => WA.washPar(W(), pv.key, undefined, pv.only); // (the key: the song's, as it was when the audition began)
+const post = (m) => { if (pv.on) node.port.postMessage(m); };
 const tell = () => { if (pv.on) node.port.postMessage({ op: "par", par: par() }); };
 // a change: heard at once (a few bytes to the audio thread, nothing made or reset there); kept a moment later
 let keep = 0;
@@ -22,7 +30,7 @@ const changed = () => { tell(); info(); clearTimeout(keep); keep = setTimeout(ct
 
 function info() {
   const w = W(), n = w.levels.length, f = ctx.frames() >> pv.hs;
-  $("wash-info").textContent = !w.on ? "not baked" : !(w.group & ctx.mask()) ? "no stem in the group" : `${n} bake${n > 1 ? "s" : ""} · ${(Math.ceil(f / 505) * n * 512 / 1048576).toFixed(1)} mib`;
+  $("wash-info").textContent = !w.on ? "not baked" : !(w.group & ctx.mask()) ? "no stem in the group" : `${n} level${n > 1 ? "s" : ""} · ${(Math.ceil(f / 505) * n * 512 / 1048576).toFixed(1)} mib`;
 }
 
 /** The audition's audio died: said on the plate, and the next audition starts on a new one. */
@@ -49,8 +57,8 @@ export async function stop(why = "") {
   show();
 }
 
-/** Play from frame at (engine rate): the stems as the upload packs them, the group through the wash. */
-export async function play(at = 0) {
+/** Play from the position: the stems as the upload packs them, the group through the wash. */
+export async function play() {
   if (pv.busy || !ctx.ready()) return;
   pv.busy = true; pv.note = ""; show();
   try {
@@ -67,13 +75,14 @@ export async function play(at = 0) {
     const first = !node;
     if (first) {
       node = new AudioWorkletNode(ac, "sp1ll-wash", { numberOfInputs: 0, outputChannelCount: [2] });
-      node.port.onmessage = ({ data: m }) => { if (m.error) return failed(m.error); pv.pos = m.pos; pv.peak = m.peak; pv.runs++; };
+      node.port.onmessage = ({ data: m }) => { if (m.error) return failed(m.error); pv.peak = m.peak; pv.runs++; if (!moving && pv.on) { pv.pos = m.pos; pv.at = m.pos / pv.frames; where(); } };
       node.onprocessorerror = (e) => failed(e.message || "the audio thread stopped");
       node.connect(ac.destination);
     }
-    const { group, rest } = WA.sums(pcm, W().group);
-    pv.hs = hs; pv.frames = group.length >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
-    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, group, rest, hs, par: par(), at }, [group.buffer, rest.buffer]);
+    pv.hs = hs; pv.frames = Math.max(...pcm.map((x) => x.length)) >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
+    pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
+    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, mute: pv.mute, hs, par: par(), at: pv.pos }, pcm.map((x) => x.buffer));
+    node.port.postMessage({ op: "speed", r: SPEEDS[pv.spd][0] });
     await ac.resume();
     pv.on = true;
     say("playing: the group through the wash, the other stems and the devices on top.");
@@ -107,7 +116,7 @@ const edited = () => { const w = W(); if (!w.edited) { w.edited = true; const o 
 const presets = () => ({ ...Object.fromEntries(Object.entries(WA.PRESETS).map(([k, f]) => [k, f()])), ...(ctx.presets?.() || {}) });
 function presetRow() {
   const w = W(), all = presets(), own = ctx.presets?.() || {}, cur = w.preset in all ? w.preset : "";
-  const again = (stopped) => { changed(); if (pv.on && stopped) play(pv.pos); show(); };
+  const again = (levels) => { changed(); if (levels) refill(); show(); };
   const menu = ctx.sel([...(cur ? [] : [["", "no preset"]]), ...Object.keys(all).map((k) => [k, k === cur && w.edited ? `${k} · edited` : k])], cur,
     (k) => { if (!all[k]) return; const n = w.levels.length; WA.applyPreset(w, all[k], k); again(w.levels.length !== n); });
   menu.id = "wash-preset"; menu.ariaLabel = "wash preset";
@@ -125,34 +134,116 @@ function presetRow() {
     onclick: () => { WA.resetPage(w, pv.page, pv.level); again(false); } });
   const all0 = el("button", { type: "button", id: "wash-reset-all", textContent: "reset all", ariaLabel: "reset the whole wash: levels, scenes, group",
     onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); pv.level = 0; again(n !== 4); } });
-  return el("div", { className: "keys", id: "wash-presets" }, el("span", { className: "engr", textContent: "preset" }), menu, tape, save, del, reset, all0);
+  return [el("span", { className: "engr", textContent: "preset" }), menu, tape, save, del, reset, all0];
 }
 
+// ---- the transport: the position on the song's grid (ctx.grid(), in the loaded song's 48 kHz frames, as ctx.frames()) ----
+let moving = false; // the strip is in the hand: the head is the pointer's, not the audio's
+const bar = (g) => g.beat * g.bpb;
+/** The audio thread starts again where it is, the grains' windows filled (a level more, a preset): a short fade, no new stems. */
+const refill = () => post({ op: "seek", at: pv.pos });
+/** The readouts: bar.beat (no grid: the time), the strip's head, the grid plate's marker, the speed's step. */
+function where() {
+  const g = ctx.grid(), L = ctx.frames(), o = pv.at * L, k = g ? Math.floor((o - g.down) / g.beat + 1e-6) : 0, s = o / 48000;
+  $("wash-pos").textContent = !L ? "--" : g ? `bar ${Math.floor(k / g.bpb) + 1}.${((k % g.bpb) + g.bpb) % g.bpb + 1}` : `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+  const st = $("wash-strip");
+  st.style.setProperty("--at", pv.at); st.setAttribute("aria-valuenow", Math.round(1000 * pv.at)); st.setAttribute("aria-valuetext", $("wash-pos").textContent);
+  $("wash-play").setAttribute("aria-pressed", String(pv.on || pv.busy));
+  for (const id of ["wash-play", "wash-stop", "wash-back", "wash-fwd"]) $(id).disabled = !ctx.ready() || (id === "wash-play" && pv.busy);
+  $("wash-speed").textContent = `speed x ${SPEEDS[pv.spd][1]}${pv.spd === 3 ? "" : " · listening only"}`;
+  $("wash-slower").disabled = pv.spd === 0; $("wash-faster").disabled = pv.spd === SPEEDS.length - 1;
+  ctx.mark?.(L ? pv.at : -1);
+}
+/** To x (0..1 of the song), on the bar nearest to it where the song has a grid (snap); playing: a short fade, the move, the wash there at once. */
+export function seek(x, snap = true, tell = true) {
+  const g = ctx.grid(), L = ctx.frames();
+  if (!L) return;
+  let o = Math.max(0, Math.min(1, x)) * L;
+  if (g && snap) { o = g.down + Math.round((o - g.down) / bar(g)) * bar(g); while (o < 0) o += bar(g); while (o > L - 1 && o >= bar(g)) o -= bar(g); }
+  pv.at = Math.max(0, Math.min(L - 1, o)) / L;
+  if (pv.frames) pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
+  if (tell) refill();
+  where();
+}
+/** A bar back (from past a bar's first beat: to that bar's start) or on; with no grid, 4 s. */
+function step(d) {
+  const g = ctx.grid(), L = ctx.frames(), o = pv.at * L;
+  if (!g) return seek((o + d * 4 * 48000) / L, false);
+  const b = Math.floor((o - g.down) / bar(g) + 1e-6), into = o - g.down - b * bar(g);
+  seek((g.down + (d > 0 ? b + 1 : into > g.beat ? b : b - 1) * bar(g)) / L);
+}
+function speed(d) {
+  pv.spd = Math.max(0, Math.min(SPEEDS.length - 1, pv.spd + d));
+  post({ op: "speed", r: SPEEDS[pv.spd][0] });
+  where();
+}
+/** A strip under the pointer: on(x 0..1, the last) as it is dragged; the arrow keys call key(d). */
+function strip(s, on, key) {
+  const at = (e) => { const r = s.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+  s.addEventListener("pointerdown", (e) => { if (e.button) return; s.setPointerCapture(e.pointerId); on(at(e), false); });
+  s.addEventListener("pointermove", (e) => { if (s.hasPointerCapture(e.pointerId)) on(at(e), false); });
+  for (const ev of ["pointerup", "pointercancel"]) s.addEventListener(ev, (e) => { if (s.hasPointerCapture(e.pointerId)) { s.releasePointerCapture(e.pointerId); on(at(e), true); } });
+  s.addEventListener("keydown", (e) => { const d = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]; if (d) { key(d); e.preventDefault(); } });
+}
+
+// ---- the wash fader and its stops: dry at the bottom, level k at k / n (wash.h wash_xf); the stops are the level picker ----
+/** The fader's place among the stops: [lower, upper] (0: dry), the same twice on a stop. */
+function stops(w) {
+  const n = w.levels.length, x = w.fader / 255 * n, near = Math.round(x);
+  return Math.abs(x - near) < 0.02 ? [near, near] : [Math.floor(x), Math.ceil(x)];
+}
+/** The fader drawn: the strip's head, the stops lit (between two: the upper full, the lower dim), the level on the plate the upper one. */
+function fader() {
+  const w = W(), n = w.levels.length, [lo, hi] = stops(w), s = $("wash-fstrip"), box = $("wash-stops");
+  s.style.setProperty("--at", w.fader / 255); s.setAttribute("aria-valuenow", w.fader);
+  s.setAttribute("aria-valuetext", lo === hi ? (hi ? `level ${hi}` : "dry") : `${lo ? `level ${lo}` : "dry"} into level ${hi}`);
+  if ($("wash-fader").value !== String(w.fader)) $("wash-fader").value = w.fader;
+  if (box.childElementCount !== n + 1) box.replaceChildren(...[...Array(n + 1).keys()].map((k) => {
+    const b = el("button", { type: "button", textContent: k ? String(k) : "dry", ariaLabel: k ? `level ${k}: the fader to it` : "dry: the fader to its bottom",
+      onclick: () => { W().fader = Math.round(255 * k / W().levels.length); changed(); fader(); } });
+    b.style.setProperty("--k", k / n);
+    return b;
+  }));
+  [...box.children].forEach((b, k) => b.setAttribute("aria-pressed", k === hi ? "true" : k === lo ? "mixed" : "false"));
+  const lv = Math.max(0, hi - 1);
+  if (lv !== pv.level) { pv.level = lv; if (pv.page === "wash" && !drag) fields(); }
+}
+function setFader(v) { W().fader = Math.max(0, Math.min(255, Math.round(v))); changed(); fader(); }
+
+
 const knob = (label, v, on, id) => { const x = ctx.num(v, 255, on); if (id) x.id = id; return ctx.field(label, x); };
+/** The layers picker, laid out as the level picker: a dot a choice, its number under it; a cell of two columns, its name under it as a knob's. */
+function layers(l, put) {
+  const pick = el("span", { className: "choice dots", id: "wash-layers", role: "group", ariaLabel: "layers" }, ...[1, 2, 3, 4].map((n) => {
+    const b = el("button", { type: "button", textContent: String(n), ariaLabel: `${n} layer${n > 1 ? "s" : ""}`, onclick: () => { put(n); fields(); } });
+    b.setAttribute("aria-pressed", String(l.layers === n));
+    return b;
+  }));
+  return el("div", { className: "row w2" }, el("label", { textContent: "layers" }), pick);
+}
+const kg = (...rows) => el("div", { className: "kg" }, ...rows);
 function fields() {
   const w = W(), box = $("wash-fields"), d = pv.page;
   box.replaceChildren(); live = [];
   if (d === "wash") {
     pv.level = Math.min(pv.level, w.levels.length - 1);
-    const l = w.levels[pv.level];
-    box.append(ctx.field("level", ctx.sel(w.levels.map((_, k) => [k, String(k + 1)]), pv.level, (v) => { pv.level = v; fields(); })));
-    for (const k of WA.LEVEL_KEYS) {
-      if (k === "texture") continue;
-      if (k === "layers") box.append(ctx.field("layers", ctx.sel([1, 2, 3, 4].map((n) => [n, String(n)]), l.layers, (v) => { l.layers = v; l.ed = true; edited(); changed(); })));
-      else box.append(knob(k, l[k], (v) => { l[k] = v; l.ed = true; edited(); changed(); }));
-    }
+    const l = w.levels[pv.level], put = (k) => (v) => { l[k] = v; l.ed = true; edited(); changed(); };
+    box.setAttribute("aria-label", `level ${pv.level + 1}`);
+    box.append(...KNOBS.map((ks) => kg(...ks.map((k) => (k === "layers" ? layers(l, put(k)) : knob(k, l[k], put(k)))))));
     return;
   }
   const x = w.devices[d], sc = x.scenes[x.scene ? 1 : 0];
+  box.setAttribute("aria-label", d);
   const key = el("button", { type: "button", id: "wash-scene", textContent: "scene 2", ariaLabel: `${d}: scene 2 (hold: only while held)` });
   key.setAttribute("aria-pressed", String(!!x.scene));
   key.addEventListener("pointerdown", (e) => { key.setPointerCapture(e.pointerId); sceneKey(d, true); });
   for (const ev of ["pointerup", "pointercancel"]) key.addEventListener(ev, () => sceneKey(d, false));
   key.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { sceneKey(d, true); e.preventDefault(); } });
   key.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { sceneKey(d, false); e.preventDefault(); } });
-  box.append(el("div", { className: "keys" }, key), knob("amount", x.amount, (v) => { x.amount = v; changed(); }, "wash-amount"));
+  const sk = el("div", { className: "row w2" }, el("label", { textContent: "tap: swap · hold: while held" }), el("div", { className: "keys" }, key));
   // (a knob writes the scene that sounds: a scene key in the middle of a drag moves the knobs to the other scene's values)
-  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { x.scenes[x.scene ? 1 : 0][k] = v; edited(); changed(); }); box.append(f); return [f.querySelector("input"), d, k]; });
+  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { x.scenes[x.scene ? 1 : 0][k] = v; edited(); changed(); }); return [f.querySelector("input"), d, k, f]; });
+  box.append(kg(knob("amount", x.amount, (v) => { x.amount = v; changed(); }, "wash-amount"), sk), kg(...live.map((r) => r[3])));
 }
 
 /** Draw the plate from the state. */
@@ -160,25 +251,30 @@ export function show() {
   if (!ctx) return;
   if (drag) { late = true; return; } // a knob is held: the plate is drawn when it is let go (the control in the hand is not rebuilt)
   const w = W(), names = ctx.names(), top = $("wash-top");
+  if (pv.len !== ctx.frames()) { pv.len = ctx.frames(); pv.at = 0; pv.pos = 0; } // another song: from its start
   const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed(); } });
-  const group = el("span", { className: "grp" }, ...names.flatMap((n, i) => {
-    const c = el("input", { type: "checkbox", id: `wash-g${i}`, checked: !!(w.group >> i & 1), onchange: (e) => { w.group = (w.group & ~(1 << i)) | (e.target.checked ? 1 << i : 0); changed(); if (pv.on) play(pv.pos); } });
-    return [c, el("label", { htmlFor: c.id, textContent: n })];
-  }));
-  const go = el("button", { type: "button", id: "wash-play", textContent: pv.on ? "stop" : "audition", disabled: pv.busy || !ctx.ready(), onclick: () => (pv.on ? stop() : play(0)) });
-  top.replaceChildren(el("div", { className: "keys" }, on, el("label", { htmlFor: "wash-on", textContent: "bake into the upload" }), el("span", { className: "engr", textContent: "group" }), group),
-    el("div", { className: "fields" },
-      ctx.field("bakes", ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); edited(); changed(); if (pv.on) play(pv.pos); show(); })),
-      knob("wash fader", w.fader, (v) => { w.fader = v; changed(); }, "wash-fader")),
-    el("div", { className: "keys" }, go), presetRow());
+  const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); edited(); changed(); refill(); show(); });
+  lv.id = "wash-levels";
+  top.replaceChildren(el("div", { className: "keys" }, ...presetRow(), el("span", { className: "grp" }, on, el("label", { htmlFor: "wash-on", textContent: "bake into the upload" })),
+    el("span", { className: "grp" }, el("label", { htmlFor: "wash-levels", textContent: "levels" }), lv)));
+  // the group: a column a stem, named once; in the wash (baked so), muted for the listener (the audition's alone), and "wash only"
+  const tick = (id, label, checked, f) => el("input", { type: "checkbox", id, ariaLabel: label, checked, onchange: (e) => f(e.target.checked) });
+  const bit = (m, i, v) => (m & ~(1 << i)) | (v ? 1 << i : 0);
+  const mix = () => post({ op: "mix", group: W().group, mute: pv.mute });
+  const grp = $("wash-group");
+  grp.style.setProperty("--n", names.length);
+  grp.replaceChildren(el("span"), ...names.map((n) => el("span", { className: "engr", textContent: n })),
+    el("span", { className: "engr rl", textContent: "in the wash" }), ...names.map((n, i) => tick(`wash-g${i}`, `${n}: in the wash`, !!(w.group >> i & 1), (v) => { w.group = bit(w.group, i, v); changed(); mix(); })),
+    el("span", { className: "engr rl", textContent: "mute · listening only" }), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })),
+    el("span", { className: "keys ro" }, tick("wash-only", "wash only: no dry part in the audition (listening only, not baked)", pv.only, (v) => { pv.only = v; tell(); }), el("label", { htmlFor: "wash-only", textContent: "wash only · listening only" })));
   const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
     const b = el("button", { type: "button", textContent: d, onclick: () => { pv.page = d; show(); } });
     b.setAttribute("aria-pressed", String(d === pv.page));
     return b;
   }));
   $("wash-pages").replaceChildren(pages);
-  fields(); info();
-  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (ctx.ready() ? "audition plays the wash live, before anything is baked." : "load stems first."));
+  fader(); fields(); info(); where();
+  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (ctx.ready() ? "play hears the wash live, before anything is baked." : "load stems first."));
 }
 
 let drag = false, late = false, live = [];
@@ -206,13 +302,21 @@ function draw() {
   requestAnimationFrame(draw);
 }
 
-/** c: { get (the wash), changed (it was edited: keep it), key (the song's key byte), frames, mask (bits of the stems
+/** c: { get (the wash), changed (it was edited: keep it), key (the song's key byte), frames (the loaded song's, 48 kHz), grid: -> { beat, down (frames,
+ *  as frames), bpb } or null, mark(x 0..1 or -1: the position, for the grid plate's marker), mask (bits of the stems
  *  there are), names (the stems in the upload's order), ready, stopOther, presets: -> the owner's presets { name: preset }, savePresets(them), inputs: async -> { pcm (the stems at the
  *  engine's rate), hs }, field, num, sel (the page's controls) }. */
 export function init(c) {
   ctx = c;
   document.addEventListener("keydown", (e) => trackKey(e, true));
   document.addEventListener("keyup", (e) => trackKey(e, false));
+  $("wash-play").onclick = () => (pv.on ? stop() : play());
+  $("wash-stop").onclick = async () => { await stop(); pv.at = 0; pv.pos = 0; where(); };
+  $("wash-back").onclick = () => step(-1); $("wash-fwd").onclick = () => step(1);
+  $("wash-slower").onclick = () => speed(-1); $("wash-faster").onclick = () => speed(1);
+  strip($("wash-strip"), (x, last) => { moving = !last; seek(x, true, last); }, step); // the head follows the pointer bar by bar; the audio moves once, at the drop
+  strip($("wash-fstrip"), (x) => setFader(255 * x), (d) => setFader(W().fader + 8 * d));
+  $("wash-fader").onchange = (e) => setFader(+e.target.value || 0);
   show();
   requestAnimationFrame(draw);
 }

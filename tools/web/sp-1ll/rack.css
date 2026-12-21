@@ -412,5 +412,23 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 
 /* the wash plate: the sand view over the plate's width (a cell a pixel, hard), the device on screen under it */
 #wash-sand { display: block; width: 100%; image-rendering: pixelated; background: #000; }
-#wash :is(#wash-fields, #wash-top .fields) .row { flex: 0 1 auto; max-width: 100%; }
-#wash .grp { flex-wrap: wrap; }
+/* its rows: the transport and its strip, the presets, the group (a column a stem), the fader over its stops, the pages over a
+   knob grid of one pitch (a group of knobs a block, a column between two) */
+.studio .choice button[aria-pressed=mixed]::before { background: rgb(var(--led-rgb) / .5); }
+#wash-group { display: grid; grid-template-columns: minmax(0, max-content) repeat(var(--n, 4), minmax(30px, 68px)); justify-content: start; align-items: center; justify-items: center; gap: 6px 10px; margin-top: 12px; }
+#wash-group > :is(.rl, .ro) { justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+#wash-group > .ro { grid-column: 1 / -1; flex-wrap: nowrap; }
+#wash-fad { max-width: 620px; margin-top: 14px; }
+#wash-fad .strip { margin: 6px 14px 0; height: 16px; }
+#wash-stops { position: relative; display: block; height: 28px; margin: 5px 14px 0; }
+.studio #wash-stops button { position: absolute; left: calc(var(--k) * 100%); top: 0; transform: translateX(-50%); flex-direction: column; gap: 5px; white-space: nowrap; }
+#wash-pages { margin-top: 14px; }
+#wash-fields { column-gap: 68px; row-gap: 0; margin-top: 10px; }
+#wash-fields .kg { display: flex; align-items: flex-start; min-width: 0; }
+.studio #wash #wash-fields .row { flex: 0 0 auto; width: 68px; max-width: 100%; }
+.studio #wash #wash-fields .row.w2 { width: 136px; flex-direction: column-reverse; align-items: center; gap: 3px; margin-bottom: 12px; }
+.studio #wash #wash-fields .row.w2 > label:first-child { flex: none; font-size: 9px; }
+.studio .choice.dots { gap: 16px; flex-wrap: nowrap; }
+.studio .plate .choice.dots button:is(*, :hover, :active) { flex-direction: column; gap: 5px; padding: 0 4px; min-height: 0; }
+.studio #wash #wash-fields .row.w2 > :is(.choice, .keys) { min-height: 34px; margin: 0; align-items: center; justify-content: center; flex-wrap: nowrap; }
+.studio #wave { cursor: pointer; }

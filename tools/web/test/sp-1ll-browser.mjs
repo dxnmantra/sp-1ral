@@ -203,7 +203,10 @@ try {
     await js(`document.querySelector("#view [data-v=advanced]").focus()`);
     for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined });
     assert.deepEqual(await state(), ["advanced", "false", "true", true]);
-    assert.equal(await shown("#set-settings, #tune-fields, #mac-edit, #cpu-stems, [aria-label='lanes'], [aria-label='scenes']"), 6);
+    // (each counted on its own, and waited for: one of them is drawn after the page's first async step)
+    const six = () => js(`["#set-settings", "#tune-fields", "#mac-edit", "#cpu-stems", "[aria-label='lanes']", "[aria-label='scenes']"].map((s) => [...document.querySelectorAll(s)].filter((e) => e.checkVisibility() && !e.closest("[hidden]")).length)`);
+    for (const t0 = Date.now(); (await six()).reduce((a, b) => a + b) < 6 && Date.now() - t0 < 20000;) await sleep(50);
+    assert.deepEqual(await six(), [1, 1, 0, 1, 2, 1], "set settings, tuning, macro editor (empty with no stem: not displayed), cpu per stem, lanes (2), scenes");
     await cdp("Page.reload");
     await until(`document.readyState === "complete" && document.getElementById("key").options.length === 25 && !!document.getElementById("cpu-stems")`, "page ready again");
     assert.deepEqual(await state(), ["advanced", "false", "true", true]); // and the checks below run in advanced
@@ -658,7 +661,9 @@ try {
     assert.ok(tops.every((t) => t.length === 2 && t[0] === tops[0][0] && t[1] === tops[0][1]), `key caps and labels in line: ${JSON.stringify(tops)}`);
     const mids = await js(`["play", "stop", "loop", "rec"].map((id) => { const r = document.getElementById(id).querySelector("b").getBoundingClientRect(); return r.left + r.width / 2; })`);
     assert.ok(mids.slice(2).every((m, i) => Math.abs(m - mids[i + 1] - (mids[1] - mids[0])) < 0.5), `the keys at one pitch: ${mids}`);
-    assert.equal(new Set(await js(`[...document.querySelectorAll("#wash-pages button, #wash-play")].map((x) => x.querySelectorAll("i").length)`)).size, 1, "the wash plate's keys are built alike");
+    const wtops = await js(`["wash-play", "wash-stop", "wash-back", "wash-fwd", "wash-slower", "wash-faster"].map((id) => [...document.getElementById(id).querySelectorAll("b, span")].map((x) => Math.round(x.getBoundingClientRect().top * 10)))`);
+    assert.ok(wtops.every((t) => t.length === 2 && t[0] === wtops[0][0] && t[1] === wtops[0][1]), `the wash plate's transport: keys as the song plate's, caps and labels in line: ${JSON.stringify(wtops)}`);
+    assert.equal(await js(`getComputedStyle(document.querySelector("#wash-play b")).width === getComputedStyle(document.querySelector("#play b")).width && document.getElementById("wash-play").className === document.getElementById("play").className`), true);
     assert.equal(new Set(await js(`[...document.querySelectorAll("#wash-pages button")].map((x) => Math.round(x.getBoundingClientRect().top * 10))`)).size, 1);
     await js(`document.getElementById("play").click()`);
     await until(`window.__pv().on && window.__pv().stat?.blocks > 200`, "engine blocks flowing", 60000);
@@ -708,7 +713,7 @@ try {
   });
 
   await check("the wash: the sand view in three values, a device at its minimum leaves the stream alone and a raised one changes it, the funnel at any width; one device a page; the audition plays across pages, scene keys; the upload carries the bakes", async () => {
-    await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; window.__wd = m.devices; window.__wf = m.fast; })`);
+    await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; window.__wd = m.devices; window.__wf = m.fast; window.__ww0 = m.wash; })`);
     const setv = (id, v) => js(`(() => { const x = document.getElementById("${id}"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
     const page = (d) => js(`[...document.querySelectorAll("#wash-pages button")].find((b) => b.textContent === "${d}").click()`);
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-pages button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["washtrue", "ringfalse", "colorfalse", "spacefalse"]);
@@ -723,10 +728,42 @@ try {
     const lay = () => js(`(() => { const r = (id) => document.getElementById(id).getBoundingClientRect(), c = r("wash-sand"), p = r("wash");
       return { cw: c.width, ch: c.height, cells: [document.getElementById("wash-sand").width, document.getElementById("wash-sand").height], pw: p.width, above: c.bottom <= r("wash-pages").top && c.bottom <= r("wash-top").top,
         over: document.documentElement.scrollWidth - document.documentElement.clientWidth, out: [...document.querySelectorAll("#wash *")].filter((e) => e.getBoundingClientRect().right > p.right + 0.5 && e.getBoundingClientRect().width).length,
-        rows: new Set([...document.querySelectorAll("#wash-fields > .row")].map((e) => Math.round(e.getBoundingClientRect().top))).size,
+        rows: new Set([...document.querySelectorAll("#wash-fields .row")].map((e) => Math.round(e.getBoundingClientRect().top))).size,
+        cols: [...document.querySelectorAll("#wash-fields .row")].map((e) => +(e.getBoundingClientRect().left - document.querySelector("#wash-fields .row").getBoundingClientRect().left).toFixed(1)),
         wide: [...document.querySelectorAll("#wash *")].filter((e) => e.getBoundingClientRect().right > p.right + 0.5 && e.getBoundingClientRect().width).slice(0, 8).map((e) => e.tagName + "#" + e.id + "." + e.className + " " + Math.round(e.getBoundingClientRect().right) + "/" + Math.round(p.right)) }; })()`);
-    const l0 = await lay();
-    assert.ok(l0.above && l0.cw > l0.pw - 40 && l0.cells[0] === Math.round(l0.cw) && l0.cells[1] === l0.ch && l0.over <= 0 && l0.out === 0 && l0.rows <= 2, `the wash plate's layout: ${JSON.stringify(l0)}`);
+    const l0 = await lay(), WASH0 = await js(`window.__ww0()`);
+    assert.ok(l0.above && l0.cw > l0.pw - 40 && l0.cells[0] === Math.round(l0.cw) && l0.cells[1] === l0.ch && l0.over <= 0 && l0.out === 0 && l0.rows === 1, `the wash plate's layout: ${JSON.stringify(l0)}`);
+    // the knobs: the order given, on one grid of 68 px (a group a block, a column between two), the layers picker a cell of two
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["size", "density", "spread", "scan", "feedback", "keep", "reverse", "drift", "octaves", "pitch", "tone", "layers", "head", "gain"]);
+    assert.deepEqual(l0.cols, [0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 14, 16, 17].map((k) => 68 * k), "one pitch");
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-layers button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), [1, 2, 3, 4].map((n) => `${n}${n === WASH0.levels[3].layers}`), "the layers picker: a dot a choice, the level's lit");
+    // the header: the transport, then the presets, bake into the upload and the levels in one row; the group a column a stem, named once
+    assert.equal(await js(`document.querySelector("#wash-top .keys").firstElementChild.textContent`), "preset");
+    assert.equal(await js(`document.querySelector("label[for=wash-levels]").textContent`), "levels");
+    assert.equal(new Set(await js(`["wash-preset-save", "wash-reset", "wash-reset-all"].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().top))`)).size, 1);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-group > .engr")].map((e) => e.textContent)`), ["drums", "vocals", "in the wash", "mute · listening only"]);
+    assert.deepEqual(await js(`[0, 1].map((i) => Math.round(document.getElementById("wash-g" + i).getBoundingClientRect().left - document.getElementById("wash-m" + i).getBoundingClientRect().left))`), [0, 0], "a column a stem");
+    // the wash fader: the device's fader 2, its stops under it (dry, then the levels at k / n), which are the level picker
+    assert.match(await js(`document.getElementById("wash-fad-name").textContent`), /fader 2 with function held/);
+    const stops = () => js(`[...document.querySelectorAll("#wash-stops button")].map((b) => b.textContent + ":" + b.getAttribute("aria-pressed"))`);
+    await setv("wash-fader", 255);
+    assert.deepEqual(await stops(), ["dry:false", "1:false", "2:false", "3:false", "4:true"]);
+    assert.equal(await js(`document.getElementById("wash-fields").getAttribute("aria-label")`), "level 4");
+    await setv("wash-fader", 96); // between 1 and 2: the upper is shown and full, the lower dim
+    assert.deepEqual(await stops(), ["dry:false", "1:mixed", "2:true", "3:false", "4:false"]);
+    assert.equal(await js(`document.getElementById("wash-fields").getAttribute("aria-label")`), "level 2");
+    assert.notEqual(await js(`getComputedStyle(document.querySelectorAll("#wash-stops button")[1], "::before").backgroundColor`), await js(`getComputedStyle(document.querySelectorAll("#wash-stops button")[2], "::before").backgroundColor`));
+    await js(`document.querySelectorAll("#wash-stops button")[3].click()`); // a stop pressed: the fader goes there
+    assert.deepEqual([await js(`+document.getElementById("wash-fader").value`), await js(`+document.getElementById("wash-fstrip").getAttribute("aria-valuenow")`), await stops()], [191, 191, ["dry:false", "1:false", "2:false", "3:true", "4:false"]]);
+    const geo = await js(`(() => { const s = document.getElementById("wash-fstrip").getBoundingClientRect(), h = document.querySelector("#wash-fstrip .sh").getBoundingClientRect();
+      return { dots: [...document.querySelectorAll("#wash-stops button")].map((b) => { const r = b.getBoundingClientRect(); return (r.left + r.width / 2 - s.left) / s.width; }), head: (h.left + h.width / 2 - s.left) / s.width, under: document.getElementById("wash-stops").getBoundingClientRect().top - s.bottom }; })()`);
+    assert.ok(geo.dots.every((x, k) => Math.abs(x - k / 4) < 0.004) && Math.abs(geo.head - 191 / 255) < 0.004 && geo.under >= 0 && geo.under < 12, `the stops under the fader, each at its place: ${JSON.stringify(geo)}`);
+    { const r = await js(`(() => { const s = document.getElementById("wash-fstrip"); s.scrollIntoView({ block: "center" }); const b = s.getBoundingClientRect(); return [b.left, b.top + b.height / 2, b.width]; })()`); // the fader under the pointer
+      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: r[0] + 0.3 * r[2], y: r[1], button: "left", buttons: 1, clickCount: 1 });
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: r[0] + 0.5 * r[2], y: r[1], button: "left", buttons: 1 });
+      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: r[0] + 0.5 * r[2], y: r[1], button: "left", buttons: 0, clickCount: 1 });
+      assert.ok(Math.abs(await js(`window.__ww0().fader`) - 128) <= 2 && (await stops())[2] === "2:true", "dragged to the middle: level 2"); }
+    await setv("wash-fader", 255);
     for (const w of [900, 901, 700, 420]) {
       await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: 1000, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
@@ -746,7 +783,7 @@ try {
       base = s.win[3][0];
     }
     await page("space");
-    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["amount", "decay", "tone", "smear", "time", "wet"]);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["amount", "tap: swap · hold: while held", "decay", "tone", "smear", "time", "wet"]);
     await setv("wash-amount", 255);
     let seen = 0;
     for (let i = 0; i < 30 && !seen; i++, await js(`window.__wf(200)`), await sleep(60)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 80 && off === 0), "space raised: the windows above it as before"); seen = s.win[3][0] >= 2 * base + 20; }
@@ -769,7 +806,7 @@ try {
     assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["default", "deep"]);
     await knobv("pitch", 39);
     assert.equal(await shown(), "default · edited");
-    assert.equal(await js(`window.__ww().levels[0].pitch`), 39);
+    assert.equal(await js(`window.__ww().levels[3].pitch`), 39, "the knobs are the level's the fader is on");
     await js(`document.getElementById("wash-reset").click()`);
     assert.equal(await js(now), await js(fresh), "reset: the shown level back at its default");
     await knobv("pitch", 39); await knobv("octaves", 155);
@@ -795,8 +832,43 @@ try {
     await js(`document.getElementById("wash-g0").click()`);
     await js(`document.getElementById("wash-play").click()`);
     await until(`window.__wp().on && window.__wp().runs > 5`, "the audition's frames flowing", 60000);
-    assert.equal(await js(`document.getElementById("wash-play").textContent`), "stop");
+    assert.equal(await js(`document.getElementById("wash-play").getAttribute("aria-pressed")`), "true");
     await until(`window.__wp().peak.some((p) => p > 0)`, "it sounds", 5000);
+    // the transport: the position as bar.beat, moving, on the strip and as the grid plate's marker; a bar on / back, the strip and the
+    // grid plate's waveform move it to a bar, the audio thread going on (no new stems, no restart)
+    await until(`/^bar \\d+\\.[1-4]$/.test(document.getElementById("wash-pos").textContent) && +document.getElementById("wave").dataset.at > 0`, "the position shown");
+    assert.ok(Math.abs(await js(`+document.getElementById("wave").dataset.at - window.__wp().at`)) < 0.02 && Math.abs(await js(`+getComputedStyle(document.getElementById("wash-strip")).getPropertyValue("--at") - window.__wp().at`)) < 0.02);
+    const L = 12 * 48000, barF = 4 * 60 / (await js(`+document.getElementById("bpm").value`)) * 48000, runs0 = await js(`window.__wp().runs`);
+    const hop = await js(`(() => { const p = window.__wp(), f = document.getElementById("wash-fwd"); f.click(); const a = p.at; f.click(); const b = p.at; document.getElementById("wash-back").click(); return [a, b, p.at]; })()`);
+    assert.ok(Math.abs((hop[1] - hop[0]) * L - barF) < 2 && Math.abs(hop[2] - hop[0]) < 1e-9, `a bar on, a bar on, a bar back: ${hop.map((x) => (x * L / barF).toFixed(3))} bars`);
+    await js(`(() => { const c = document.getElementById("wave"), r = c.getBoundingClientRect(); c.dispatchEvent(new PointerEvent("pointerdown", { clientX: r.left + 0.6 * r.width, clientY: r.top + 5, bubbles: true })); })()`);
+    const at1 = await js(`window.__wp().at`);
+    assert.ok(Math.abs(at1 - 0.6) < barF / L / 2 + 1e-6 && Math.abs(((at1 - hop[0]) * L / barF) - Math.round((at1 - hop[0]) * L / barF)) < 1e-4, `a press on the grid plate's waveform: to the bar nearest (${at1})`);
+    await until(`window.__wp().runs > ${runs0} + 8 && window.__wp().at > ${at1}`, "it plays on from there", 5000);
+    assert.ok(await js(`window.__wp().on && !window.__wp().busy`));
+    // the speed's steps, the device's; listening only
+    await js(`document.getElementById("wash-slower").click()`);
+    assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.75 · listening only");
+    { const a = await js(`window.__wp().runs`); await sleep(1600); const b = await js(`window.__wp().runs`), one = 1.6 * (48000 >> await js(`window.__wp().hs`)) / 1920; // (a report: 2 runs of 960 frames)
+      assert.ok(b - a > 0.6 * one && b - a < 0.9 * one, `x 0.75: ${b - a} reports in 1.6 s (${one} at x 1)`); }
+    for (let k = 0; k < 6; k++) await js(`document.getElementById("wash-faster").click()`);
+    assert.deepEqual([await js(`document.getElementById("wash-speed").textContent`), await js(`document.getElementById("wash-faster").disabled`)], ["speed x 2 · listening only", true]);
+    for (let k = 0; k < 3; k++) await js(`document.getElementById("wash-slower").click()`);
+    assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 1");
+    // a mute and "wash only" (listening only): heard at once, no restart, nothing of them in the wash's settings
+    const w0 = await js(`JSON.stringify(window.__ww0())`), runs1 = await js(`window.__wp().runs`);
+    await setv("wash-fader", 0); // (the dry mix: what a mute takes out is gone at once)
+    await js(`document.getElementById("wash-m0").click(); document.getElementById("wash-m1").click()`);
+    await until(`window.__wp().peak.every((p) => p === 0)`, "every stem muted: silence", 5000);
+    await js(`document.getElementById("wash-m0").click()`);
+    await until(`window.__wp().peak.some((p) => p > 0)`, "a stem back: it sounds", 5000);
+    await js(`document.getElementById("wash-m1").click(); document.getElementById("wash-only").click()`);
+    await until(`window.__wp().peak.every((p) => p === 0)`, "wash only at the bottom: no dry part, so nothing", 5000);
+    await setv("wash-fader", 255);
+    await until(`window.__wp().peak.some((p) => p > 0)`, "wash only at the top: the bake", 5000);
+    await js(`document.getElementById("wash-only").click()`);
+    assert.ok(await js(`window.__wp().runs`) > runs1 && await js(`window.__wp().on`));
+    assert.equal(await js(`JSON.stringify(window.__ww0())`), w0, "the wash is as it was");
     await page("ring");
     const r0 = await js(`window.__wp().runs`);
     assert.equal(await js(`document.getElementById("wash-scene").getAttribute("aria-pressed")`), "false");
@@ -812,13 +884,16 @@ try {
     await page("color");
     await until(`window.__wp().runs > ${r0} + 5`, "it plays on across the pages", 5000);
     assert.ok(await js(`window.__wp().on`));
-    await js(`document.getElementById("wash-play").click()`);
+    await js(`document.getElementById("wash-play").click()`); // the play key again: a pause, the position kept
     await until(`!window.__wp().on`, "stopped");
     const r1 = await js(`window.__wp().runs`); await sleep(300);
     assert.equal(await js(`window.__wp().runs`), r1);
+    assert.ok(await js(`window.__wp().at`) > 0 && await js(`document.getElementById("wash-play").getAttribute("aria-pressed")`) === "false");
+    await js(`document.getElementById("wash-stop").click()`); // stop: back to the start
+    await until(`window.__wp().at === 0 && /^bar [01]\\.[1-4]$/.test(document.getElementById("wash-pos").textContent) && +document.getElementById("wave").dataset.at === 0`, "stop is the start (bar 0: before the downbeat)");
     // baked into the upload: header byte 499 = the count
     await js(`document.getElementById("wash-on").click()`);
-    assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 bakes · /);
+    assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 levels · /);
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
@@ -916,9 +991,9 @@ try {
       while (performance.now() - t0 < 65000) {
         for (let k = 0; k < 4; k++) { const r = rnd();
           if (r < 0.06) { const b = [...document.querySelectorAll("#wash-pages button")]; b[Math.floor(rnd() * b.length)].click(); }
-          else if (r < 0.2) { const x = [...document.querySelectorAll("#wash-fields select")]; if (x.length) { const e = x[Math.floor(rnd() * x.length)]; e.selectedIndex = Math.floor(rnd() * e.options.length); e.dispatchEvent(new Event("change")); } }
+          else if (r < 0.2) { const x = [...document.querySelectorAll("#wash-stops button, #wash-layers button, #wash-group input")]; x[Math.floor(rnd() * x.length)].click(); }
           else if (r < 0.24) { const e = document.getElementById("wash-scene"); if (e) { e.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, bubbles: true })); e.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, bubbles: true })); } }
-          else { const x = [...document.querySelectorAll("#wash input[data-knob]")], e = x[Math.floor(rnd() * x.length)]; e.value = Math.floor(rnd() * 256); e.dispatchEvent(new Event("change")); }
+          else { const x = [...document.querySelectorAll("#wash input[data-knob], #wash-fader")], e = x[Math.floor(rnd() * x.length)]; e.value = Math.floor(rnd() * 256); e.dispatchEvent(new Event("change")); }
           n++; }
         await new Promise((r) => setTimeout(r, 4));
       }
@@ -928,6 +1003,7 @@ try {
     assert.equal(await js(`window.__wp().error || ""`), "");
     assert.ok(!(await js(`document.getElementById("wash-status").classList.contains("error")`)), await js(`document.getElementById("wash-status").textContent`));
     assert.ok(await js(`window.__wp().on`), "still playing");
+    await js(`for (const e of document.querySelectorAll("#wash-group input")) if (e.checked !== (/^wash-g[123]$/.test(e.id))) e.click()`); // the group as before the storm, no mute
     const r0 = await js(`window.__wp().runs`), p0 = await js(`window.__wp().pos`);
     await js(`document.getElementById("wash-fader").value = 255; document.getElementById("wash-fader").dispatchEvent(new Event("change"))`);
     await sleep(1500);
@@ -935,14 +1011,18 @@ try {
     assert.ok(r1 - r0 > 10 && r1 - r0 < 25, `frames flow at the song's speed: ${r1 - r0} reports in 1.5 s`); // 12.5 a second
     assert.ok(p0 > 24000 * 60, `over a minute played: ${p0}`);
     assert.ok(await js(`window.__wp().peak.some((p) => p > 0)`), "it sounds");
-    // the number of bakes changed while it plays: it starts again where it was, and plays
-    await js(`(() => { const e = document.querySelector("#wash-top select"); e.value = "6"; e.dispatchEvent(new Event("change")); })()`);
-    await until(`window.__wp().on && !window.__wp().busy && window.__wp().runs > 3 && window.__wp().runs < ${r1}`, "it plays again with 6 bakes", 240000);
+    // the number of levels changed while it plays: it goes on where it is (a short fade, the windows filled), the stems not fetched again
+    await js(`(() => { const e = document.getElementById("wash-levels"); e.value = "6"; e.dispatchEvent(new Event("change")); })()`);
+    await until(`window.__wp().on && !window.__wp().busy && window.__wp().runs > ${r1} + 10 && window.__wp().pos > ${p0}`, "it plays on with 6 levels", 20000);
+    assert.equal(await js(`document.querySelectorAll("#wash-stops button").length`), 7);
     assert.equal(await js(`window.__wp().error || ""`), "");
+    // a seek far into the long song while it plays: there within a second, and it sounds
+    await js(`import("/sp-1ll/washpanel.mjs").then((m) => m.seek(0.8))`);
+    await until(`window.__wp().pos > 0.79 * window.__wp().frames && window.__wp().peak.some((p) => p > 0)`, "a seek to 80 %", 5000);
     await js(`document.getElementById("wash-play").click()`);
     await until(`!window.__wp().on`, "stopped");
     for (const g of [1, 2, 3]) await js(`document.getElementById("wash-g${g}").click()`);
-    await js(`(() => { const e = document.querySelector("#wash-top select"); e.value = "4"; e.dispatchEvent(new Event("change")); })()`);
+    await js(`(() => { const e = document.getElementById("wash-levels"); e.value = "4"; e.dispatchEvent(new Event("change")); })()`);
     // the short song back, for the checks below
     while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
     await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, vox] });

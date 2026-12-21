@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // The wash's audition: an AudioWorklet that runs the wash player (wash.mjs WashPlayer -> render.wasm) on a song's
 // stems in real time, at the engine's rate (the context's). The page (washpanel.mjs) talks to it over the port:
-//   { op: "load", wasm (bytes, the first time), group, rest (Int16Array, interleaved), hs, par, at } start at frame at
+//   { op: "load", wasm (bytes, the first time), stems ([Int16Array], interleaved), group, mute (masks), hs, par, at } start at frame at
 //   { op: "par", par } the settings as they are now (levels, fader, devices: heard from the next run on)
-//   { op: "seek", at } { op: "stop" }
+//   { op: "mix", group, mute } the stems in the wash and the muted ones, as they are now
+//   { op: "seek", at } a short fade out, the move, a fade in   { op: "speed", r } the read rate (the pitch goes with it, as a tape's)
+//   { op: "stop" }
 // and hears back about 12 times a second: { pos, peak: [l, r] }. The song loops.
 import { WashPlayer, washImports, N } from "./wash.mjs";
+
+const QN = 2 * N + 4096, FADE = 1 / 160; // the queue (a run and the most a quantum reads at x 2); a seek's fade, a step a frame
 
 class Wash extends AudioWorkletProcessor {
   constructor() {
     super();
     this.mod = null; this.p = null; this.on = false;
-    this.q = [new Float32Array(2 * N), new Float32Array(2 * N)]; this.qn = 0;
+    this.q = [new Float32Array(QN), new Float32Array(QN)]; this.qn = 0;
+    this.ph = 0; this.r = 1; this.g = 1; this.gd = 0; this.to = null;
     this.peak = [0, 0]; this.k = 0; this.stuck = 0;
     this.port.onmessage = ({ data: m }) => this.msg(m);
   }
@@ -19,13 +24,16 @@ class Wash extends AudioWorkletProcessor {
   msg(m) {
     if (m.op === "load") {
       if (m.wasm) this.mod = new WebAssembly.Module(m.wasm);
-      this.p = new WashPlayer(new WebAssembly.Instance(this.mod, washImports(this.mod)).exports, m.group, m.rest, m.hs);
+      this.p = new WashPlayer(new WebAssembly.Instance(this.mod, washImports(this.mod)).exports, null, null, m.hs);
+      this.p.mix(m.stems, m.group, m.mute);
       this.p.set(m.par);
       if (m.at) this.p.seek(Math.min(m.at, this.p.frames - 1));
-      this.qn = 0; this.on = true;
+      this.qn = 0; this.ph = 0; this.g = 0; this.gd = FADE; this.to = null; this.on = true;
     } else if (!this.p) return;
     else if (m.op === "par") this.p.set(m.par);
-    else if (m.op === "seek") { this.p.seek(Math.min(m.at, this.p.frames - 1)); this.qn = 0; }
+    else if (m.op === "mix") this.p.mix(this.p.stems, m.group, m.mute);
+    else if (m.op === "seek") { this.to = Math.max(0, Math.min(m.at, this.p.frames - 1)); this.gd = -FADE; }
+    else if (m.op === "speed") this.r = Math.max(0.25, Math.min(2, +m.r || 1));
     else if (m.op === "stop") this.on = false;
   }
 
@@ -35,7 +43,9 @@ class Wash extends AudioWorkletProcessor {
   play(outputs) {
     const out = outputs[0], n = out[0].length, [l, r] = this.q;
     if (!this.on) return true;
-    while (this.qn < n) {
+    if (this.to !== null && this.g <= 0) { this.p.seek(this.to); this.to = null; this.qn = 0; this.ph = 0; this.gd = FADE; } // silent: the move
+    const need = Math.min(QN - N, Math.floor(this.ph + n * this.r) + 2);
+    while (this.qn < need) {
       const o = this.p.run();
       for (let i = 0; i < N; i++) {
         const a = o[2 * i] / 32768, b = o[2 * i + 1] / 32768;
@@ -50,10 +60,16 @@ class Wash extends AudioWorkletProcessor {
       if (this.p.pos >= this.p.frames) this.p.seek(0);
       if (++this.k % 2 === 0) { this.port.postMessage({ pos: this.p.pos, peak: this.peak }); this.peak = [0, 0]; }
     }
-    out[0].set(l.subarray(0, n));
-    if (out[1]) out[1].set(r.subarray(0, n));
-    this.qn -= n;
-    l.copyWithin(0, n, n + this.qn); r.copyWithin(0, n, n + this.qn);
+    for (let i = 0; i < n; i++) { // the queue read at the speed (between two frames: a line), under the fade
+      const j = Math.floor(this.ph), f = this.ph - j;
+      out[0][i] = this.g * (l[j] + f * (l[j + 1] - l[j]));
+      if (out[1]) out[1][i] = this.g * (r[j] + f * (r[j + 1] - r[j]));
+      this.ph += this.r;
+      this.g = Math.max(0, Math.min(1, this.g + this.gd));
+    }
+    const used = Math.min(this.qn, Math.floor(this.ph));
+    this.ph -= used; this.qn -= used;
+    l.copyWithin(0, used, used + this.qn); r.copyWithin(0, used, used + this.qn);
     return true;
   }
 }

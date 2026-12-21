@@ -237,7 +237,25 @@ function tap() {
   if (st.taps.length >= 3) setBpm(60000 * (st.taps.length - 1) / (st.taps.at(-1) - st.taps[0]));
 }
 
+// the grid plate's picture is kept, and the wash audition's position drawn over it as a line (waveMark: 0..1, -1 none);
+// a click on it moves the audition there (washpanel.mjs seek: to the bar nearest)
+let waveImg = null, waveAt = -1;
+function waveMark(x = waveAt) {
+  const c = $("wave"), g = c.getContext("2d");
+  waveAt = x; c.dataset.at = x < 0 ? "" : x.toFixed(4);
+  if (!waveImg) return;
+  g.putImageData(waveImg, 0, 0);
+  if (x < 0) return;
+  g.fillStyle = `rgb(${getComputedStyle(c).getPropertyValue("--led-rgb")})`;
+  g.fillRect(Math.round(x * (c.width - 3)), 0, 3, c.height);
+}
 function draw() {
+  drawWave();
+  const c = $("wave");
+  waveImg = st.stems.length ? c.getContext("2d").getImageData(0, 0, c.width, c.height) : null;
+  waveMark();
+}
+function drawWave() {
   const c = $("wave"), g = c.getContext("2d"), w = c.width, h = c.height;
   g.clearRect(0, 0, w, h);
   if (!st.stems.length) return;
@@ -1577,12 +1595,14 @@ PV.init({
 WP.init({
   get: () => st.wash, changed: () => setting("wash", st.wash).catch(() => {}), key: washKey, mask: washMask,
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
+  grid: () => (st.match && st.bpm ? { beat: 60 / st.bpm * RATE, down: st.downbeat, bpb: st.bpb } : null), mark: (x) => { if (x !== waveAt) waveMark(x); },
   names: () => slots().map((x) => x.name), ready: () => st.stems.length > 0 && !stemError(),
   stopOther: () => PV.stop(),
   presets: () => st.washPresets, savePresets: (p) => { st.washPresets = p; setting("washPresets", p).catch(() => {}); },
   inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },
   field, num, sel,
 });
+$("wave").addEventListener("pointerdown", (e) => { const r = e.currentTarget.getBoundingClientRect(); if (!e.button && st.stems.length) WP.seek((e.clientX - r.left) / r.width); });
 setting("wash").then((w) => { if (w?.levels?.length && w.devices) { st.wash = w; WP.show(); } }).catch(() => {});
 setting("washPresets").then((p) => { if (p && typeof p === "object") { st.washPresets = p; WP.show(); } }).catch(() => {});
 chordFields();

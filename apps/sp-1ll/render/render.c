@@ -423,10 +423,13 @@ static void wash_block(int o, int nb)
 	int n = p[0] < 1 ? 1 : p[0] > WASH_LEVELS ? WASH_LEVELS : p[0];
 	float il[96], ir[96], l[96], r[96], bl[WASH_LEVELS + 1][96], br[WASH_LEVELS + 1][96], ga, gb;
 	int lo = wash_xf((float)p[1] * u, n, &ga, &gb), hi = lo < n ? lo + 1 : lo;
+	bool only = p[4] & 1u; /* the audition's "wash only": no dry part (the dry group, the rest) */
 
 	for (int i = 0; i < nb; i++) { /* [0]: the dry group */
-		il[i] = bl[0][i] = (float)W.in[2 * (o + i)];
-		ir[i] = br[0][i] = (float)W.in[2 * (o + i) + 1];
+		il[i] = (float)W.in[2 * (o + i)];
+		ir[i] = (float)W.in[2 * (o + i) + 1];
+		bl[0][i] = only ? 0.0f : il[i];
+		br[0][i] = only ? 0.0f : ir[i];
 	}
 	for (int k = 0; k < n; k++) { /* every level runs: a bake is its track from the song's start */
 		wash_lv_run(&W.lv[k], p + 8 + WASH_REC * k, il, ir, l, r, nb);
@@ -464,7 +467,7 @@ static void wash_block(int o, int nb)
 		fx_bank_set(&W.b, 1.0f);
 		fx_bank_run(&W.b, l, r, nb);
 	}
-	for (int i = 0; i < nb; i++) {
+	for (int i = 0; i < nb && !only; i++) {
 		l[i] += (float)W.rest[2 * (o + i)];
 		r[i] += (float)W.rest[2 * (o + i) + 1];
 	}

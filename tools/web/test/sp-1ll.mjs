@@ -142,6 +142,24 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   // a device at an amount changes the mix; at 0 it is not run
   const ring = await play(255, null, { ring: { ...wash.devices.ring, amount: 255 } }), space = await play(255, null, { space: { ...wash.devices.space, amount: 200 } });
   assert.ok(ring.some((v, i) => v !== bakes[2][i]) && space.some((v, i) => v !== bakes[2][i]));
+  // the audition's own switches (listening only): the stems themselves in place of the two sums are the same mix; "wash only"
+  // is the bake track at the sounding level, sample for sample, the dry group and the rest left out (devices at their minimum);
+  // a muted stem is in neither sum
+  const live = async (mask, mute, fader, only) => {
+    const q = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1), out = new Int16Array(2 * F);
+    q.mix(pcm, mask, mute); q.set(WA.washPar(wash, 0, fader, only));
+    assert.equal(q.frames, F);
+    while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); }
+    return out;
+  };
+  const both = await play(170, rest);
+  eqBytes(new Uint8Array((await live(0b011, 0, 170, false)).buffer), new Uint8Array(both.buffer), "the stems summed as they play == the two sums");
+  eqBytes(new Uint8Array((await live(0b011, 0, 255, true)).buffer), new Uint8Array(bakes[2].buffer), "wash only at the top == bake 3");
+  assert.ok((await live(0b011, 0, 170, true)).every((v, i) => Math.abs(v - bakes[1][i]) <= 1), "wash only at 2/3 == bake 2, the rest not in it");
+  assert.ok((await live(0b011, 0, 0, true)).every((v) => v === 0), "wash only at the bottom: nothing (the dry group is a dry part)");
+  { const m = await live(0b011, 0b100, 0, false), g1 = await live(0b011, 0b010, 0, false);
+    assert.ok(m.every((v, i) => v === group[i]), "a muted stem outside the group: the group alone");
+    assert.ok(g1.every((v, i) => v === Math.max(-32768, Math.min(32767, pcm[0][i] + pcm[2][i]))), "a muted stem of the group: not in the wash's input either"); }
   // a seek: the windows are filled from the second before, so the wash is there at once
   const p = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1);
   p.set(WA.washPar(wash, 0, 255)); p.seek(48000);
@@ -161,6 +179,41 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   const e8 = WA.relevel(l4, 8), e2 = WA.relevel(l4, 2);
   assert.deepEqual([e8[7].size, e8[2].scan, e8.filter((l) => l.ed).length, e8[0], e8[4]], [77, 9, 2, WA.levelsDef(8)[0], WA.levelsDef(8)[4]]);
   assert.deepEqual([e2[1].size, e2[0].scan], [77, 9]);
+});
+
+test("w: the audition's audio thread: at speed 1 the player's own samples; a seek fades out, moves and fades in (no step, no restart); the speed's steps read the song slower / faster; a mute and the group change as it plays", async () => {
+  const wasm = fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url));
+  let Proc = null; const posts = [];
+  globalThis.AudioWorkletProcessor = class { constructor() { this.port = { postMessage: (m) => posts.push(m), onmessage: null }; } };
+  globalThis.registerProcessor = (_, c) => { Proc = c; };
+  await import("../sp-1ll/wash-worklet.js");
+  const F = 24000 * 4, sig = (seed) => Int16Array.from({ length: 2 * F }, (_, i) => Math.round(9000 * Math.sin(i * 0.011 * seed) * (0.6 + 0.4 * Math.sin(i * 0.00021 * seed))));
+  const pcm = [sig(1), sig(2)], wash = WA.washDef(2), par = WA.washPar(wash, 0, 255), w = new Proc(), Q = 128;
+  const run = (n) => { const l = new Float32Array(n * Q), r = new Float32Array(n * Q); for (let k = 0; k < n; k++) { const o = [new Float32Array(Q), new Float32Array(Q)]; w.process([], [o]); l.set(o[0], k * Q); r.set(o[1], k * Q); } return [l, r]; };
+  const step = (x) => { let m = 0; for (let i = 1; i < x.length; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1])); return m; };
+  w.port.onmessage({ data: { op: "load", wasm, stems: pcm.map((x) => x.slice()), group: 0b01, mute: 0, hs: 1, par, at: 0 } });
+  const ref = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1), want = new Float32Array(2 * F);
+  ref.mix(pcm, 0b01, 0); ref.set(par);
+  while (ref.pos < 24000) { const at = ref.pos, o = ref.run(); for (let i = 0; i < o.length; i++) want[2 * at + i] = o[i] / 32768; }
+  const [l] = run(100); // 12800 frames
+  assert.ok(l[0] === 0 && Math.abs(l[400] - want[800]) < 1e-6, "it comes in under a short fade");
+  for (let i = 200; i < 12800; i++) assert.ok(Math.abs(l[i] - want[2 * i]) < 1e-6, `frame ${i}`);
+  const natural = step(l.subarray(200));
+  // a seek while it plays: silence is reached by a fade, the move is made in it, the sound is back within 30 ms, at the new place
+  w.port.onmessage({ data: { op: "seek", at: 48000 } });
+  const [s] = run(12), z = s.findIndex((v, i) => i > 0 && v === 0 && s[i + 1] === 0);
+  assert.ok(z > 100 && z < 200 && step(s) <= natural * 1.5, `the fade: silent after ${z} frames, the largest step ${step(s).toFixed(4)} of ${natural.toFixed(4)}`);
+  assert.ok(s.subarray(700).some((v) => Math.abs(v) > 0.01), "and the sound is back");
+  assert.ok(w.p.pos >= 48000 && w.p.pos < 48000 + 3 * WA.N, `at the new place (${w.p.pos})`);
+  // the speed: half reads half the frames a quantum, 2 twice (the pitch goes with it)
+  const at = (r) => { w.port.onmessage({ data: { op: "speed", r } }); run(8); const a = w.p.pos - w.qn; run(40); return (w.p.pos - w.qn - a) / (40 * Q); };
+  assert.deepEqual([at(0.5), at(2), at(4 / 3), at(1)].map((x) => +x.toFixed(2)), [0.5, 2, 1.33, 1]);
+  // a mute and the group, live: stem 1 muted and stem 2 out of the group at the fader's bottom is silence beside nothing; back, it sounds
+  w.port.onmessage({ data: { op: "par", par: WA.washPar(wash, 0, 0) } }); w.port.onmessage({ data: { op: "mix", group: 0b01, mute: 0b11 } }); run(20);
+  assert.ok(run(10)[0].every((v) => v === 0), "every stem muted: silence");
+  w.port.onmessage({ data: { op: "mix", group: 0b01, mute: 0 } }); run(20);
+  assert.ok(run(10)[0].some((v) => Math.abs(v) > 0.01));
+  assert.ok(posts.length > 5 && posts.every((m) => !m.error && m.pos >= 0));
 });
 
 test("w: the wash never runs to its rail: a full-length song (4.4 min), every level, the top of every knob, both scenes: no block of the bakes or the mix stuck at one value, and it sounds at the end", async () => {

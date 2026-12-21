@@ -1138,9 +1138,15 @@ Block 0:
 | 170 | u8 chord replaces: 0 off (a set from before this byte), 1 off, 2 other: while a chord sounds, the slot playing the lead song's "other" stem (none: the chord source slot, else slot 4) is cut and comes back when the chord ends. The packers write 2 unless the set says off |
 | 171 | u8 chord fader 3, fader 3 with Function held after a strike: 0 bend (a set from before this byte), 1 bend, 2 filter (a resonant low-pass on the chord alone, top = open). The packers write 2 unless the set says bend |
 | 172 | u8 Function + rwd held: 0 default (nothing), 1 nothing, 2 the brake (a granular set brakes whatever this says: the brake lift; a chord set's Function + rocker is the chords'). Function + rwd / fwd tapped is the song speed either way |
+| 173 | u8 the baked wash's layer (a granular set playing a song with bakes, §12.2): 1 = the devices' scenes below are set, else the device's own |
+| 174 | u8 the wash's entry (Function + fwd held, the wash off) in quarter beats, 1-64; 0 default (4: a beat) |
+| 175 | u8 the entry's level with fader 2 at its bottom: 0 default (the deepest bake), 1-8 that bake (the song's last when it has fewer) |
 | 176 | u8 granular hold (the granular pad mode's Track 4): 0 default (hold the song), 1 hold the song (the songs loop from the next bar line), 2 leave the song (freeze: the window holds, the stems stop, the return is to the bar it began in) |
 | 177 | u8 the held loop's length: 0 default (4 bars), 1 = 4 bars, 2 = 2 bars, 3 = 1 bar |
+| 178 | the ring's two scenes in the wash's layer, 7 B each: pitch, decay, tone, wet, waves, noise, rate (read when 173 = 1) |
 | 192 | the granular mode's map, 7 records of 41 B (faders 1-4, then Track 1-3), to 478. A record: u8 flags (bit 0 this record is set, else the device's default for that control; bit 1 a fader: bipolar, an action: latched), then 10 targets of 4 B: u8 param (0 playhead, 1 mix, 2 size, 3 pitch, 4 spread, 5 feedback, 6 tone; the band bank: 7 pitch, 8 decay, 9 tone, 10 wet, 11 waves, 12 wave rate, 13 noise, 14 noise rate; tape color on the master: 15 drive, 16 wow, 17 crush, 18 tone; the echo-verb on the master: 19 mix, 20 decay, 21 tone, 22 smear, 23 time; the cloud: 24 scan (255 = the song's speed, the read point a fixed way behind; below it falls behind and bounces between the window's ends), 25 reverse (a grain's chance), 26 intervals (a grain's chance of an octave or a fifth), 27 drift, 28 density (1 .. 8 grains at once, 109 = 4), 29 keep (sound on sound: the share of the window's last turn that stays under the input, 255 = 0.975); 30 and up: no target), u8 zone index << 4 | curve (as a v2 macro target), u8 from, u8 to (sp-1ll README "granular mode") |
+| 479 | the color's and the space's two scenes in the wash's layer, 9 B a scene: color drive, wow, crush, tone, then space decay, tone, smear, time, wet (read when 173 = 1) |
+| 498 | u8 a song change while a bake plays: 0 default (the old song's other stems stay), 1 stay, 2 they fade out with its wash |
 | 508 | u32 crc32 of bytes 0-507 |
 
 Lane record (16 B): u8 source (0 off, 1 shape, 2 follow, 3 random, 4 envelope); u8 rate (0-7 =

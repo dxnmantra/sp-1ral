@@ -478,6 +478,13 @@ const saveSet = () => setting("set", st.set).catch(() => {});
 const setChanged = () => { saveSet(); showSet(); };
 
 /** The editor's set -> the set json (set.mjs): songs resolved on the device's catalog, presets to chain bytes. */
+/** The set's wash settings as the record takes them: "the wash plate's" scenes are the plate's devices as they are now. */
+function washSet(w) {
+  if (!w) return undefined;
+  const { plate, ...o } = w;
+  if (plate) o.scenes = Object.fromEntries(Object.entries(SET.WASH_KEYS).map(([d, ks]) => [d, st.wash.devices[d].scenes.map((sc) => ks.map((k) => sc[k]))]));
+  return o;
+}
 function setJson() {
   const ref = (uid) => {
     const e = songs().find((x) => x.uid === uid);
@@ -490,7 +497,7 @@ function setJson() {
   };
   const s = st.set;
   return {
-    settings: { ...s.settings, project_bpm: st.project },
+    settings: { ...s.settings, project_bpm: st.project, wash: washSet(s.settings.wash) },
     lanes: s.lanes, shapes: s.shapes,
     scenes: s.scenes.map((sc) => ({
       slots: sc.slots.map((x) => ({ ...(x.uid && !x.keep ? ref(x.uid) : {}), stem: x.stem, reverse: x.reverse, half: x.half, keep: x.keep,
@@ -631,6 +638,12 @@ function grainMapFields(s) {
   return out;
 }
 
+function washOpt(k, v) {
+  const w = { ...(st.set.settings.wash || {}), [k]: v };
+  if (v === undefined) delete w[k];
+  st.set.settings.wash = Object.keys(w).length ? w : undefined;
+  saveSet();
+}
 function showSet() {
   const s = st.set, box = $("set-settings");
   box.replaceChildren(
@@ -663,6 +676,18 @@ function showSet() {
     field("granular hold", sel([["", "device default"], ...SET.GRAIN_HOLDS.map((t) => [t, t])], s.settings.grain_hold || "",
       (v) => { s.settings.grain_hold = v || undefined; saveSet(); }),
       "granular mode, track 4: hold the song (default) = the songs loop from the next bar line, again lets the loop go at its end; leave the song = freeze: the window holds, the stems stop, off returns to the bar it began in"),
+    field("wash entry", sel([["", "device default"], [0, "deepest"], ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, `level ${n}`])], s.settings.wash?.entry ?? "",
+      (v) => { washOpt("entry", v === "" ? undefined : +v); }),
+      "a song with a baked wash, function + fwd held with fader 2 at its bottom: the bake that comes in (default the deepest); the fader takes over when it reaches it"),
+    field("wash ramp", sel([["", "device default"], [1, "1/4 beat"], [2, "1/2 beat"], [4, "1 beat"], [8, "2 beats"], [16, "1 bar"]], s.settings.wash?.ramp ?? "",
+      (v) => { washOpt("ramp", v === "" ? undefined : +v); }),
+      "how long that entry takes (default 1 beat)"),
+    field("wash song change", sel([["", "device default"], ...SET.WASH_STEMS.map((t) => [t, t])], s.settings.wash?.stems || "",
+      (v) => { washOpt("stems", v || undefined); }),
+      "a song change while a bake plays: the old song's other stems stay until you pull them down or lift (default), or fade out with its wash"),
+    field("wash devices", sel([["", "device default"], ["plate", "the wash plate's"]], s.settings.wash?.plate ? "plate" : "",
+      (v) => { washOpt("plate", v ? true : undefined); }),
+      "the two scenes of space, color and ring in the wash's layer: the device's own, or the ones on the wash plate as they are when the set is uploaded"),
     field("granular loop", sel([["", "device default"], ...SET.GRAIN_BARS.map((t) => [t, t])], s.settings.grain_bars || "",
       (v) => { s.settings.grain_bars = v || undefined; saveSet(); }),
       "the held loop's length: 4 bars (default), 2 or 1"),

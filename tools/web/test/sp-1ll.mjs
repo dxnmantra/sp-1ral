@@ -1177,6 +1177,14 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   eqBytes(setRecord(few), pySet(few), "items, no scenes");
   assert.equal(setRecord({}).length, 512);
   eqBytes(setRecord({}), pySet({}), "empty");
+  // the baked wash's layer: entry, ramp, a song change's stems, the devices' two scenes
+  const ws = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, stems: "fade", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24], [25, 26, 27, 28]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
+  const wr = setRecord(ws);
+  eqBytes(wr, pySet(ws), "wash settings");
+  assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498]],
+    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 2]);
+  assert.deepEqual([...setRecord({ settings: { wash: { entry: 0 } } }).subarray(173, 176)], [0, 0, 0]);
+  assert.throws(() => setRecord({ settings: { wash: { scenes: { ring: [[1], [2]] } } } }), /two scenes of 7/);
   assert.throws(() => setRecord({ scenes: [...Array(17)].map(() => SET.scenes[0]) }), /16 scenes/);
 });
 

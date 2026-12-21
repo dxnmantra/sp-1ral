@@ -418,6 +418,16 @@ PAD_MODES = ("chords", "hot cues", "loop rolls", "stem stabs", "punch pads", "ke
 # set bytes 176, 177: the granular mode's Track 4 and its held loop (README "granular mode")
 GRAIN_HOLDS = ("hold the song", "leave the song")
 GRAIN_BARS = ("4 bars", "2 bars", "1 bar")
+# the baked wash's layer (settings["wash"], bytes 173-175, 178-191, 479-496, 498)
+WASH_STEMS = ("stay", "fade")
+WASH_KEYS = {"ring": ("pitch", "decay", "tone", "wet", "waves", "noise", "rate"),
+             "color": ("drive", "wow", "crush", "tone"), "space": ("decay", "tone", "smear", "time", "wet")}
+
+
+def _u8(v, what, hi=255):
+    if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= hi:
+        raise ValueError(f"{what}: 0-{hi}")
+    return v
 # set bytes 192-478: the granular mode's map, 7 records of 41 B (faders 1-4, Track 1-3): flags
 # (bit 0 set, bit 1 a fader: bipolar / an action: latched), then 10 targets of 4 B: param
 # (255 none), zone << 4 | curve, from, to (README "granular mode")
@@ -514,6 +524,18 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
     b[170] = _opt_new(CHORD_REPLACES, st.get("chord_replaces"), "chord_replaces")
     b[171] = _opt_new(CHORD_FADERS, st.get("chord_fader3"), "chord_fader3")
     b[192:479] = grain_map_bytes(st.get("grain_map"))
+    w = st.get("wash") or {}
+    b[173:176] = bytes([1 if w.get("scenes") else 0, _u8(w.get("ramp", 0), "wash.ramp", 64),
+                        _u8(w.get("entry", 0), "wash.entry", 8)])
+    if w.get("scenes"):
+        def row(d, i):
+            r = (w["scenes"].get(d) or [None, None])[i]
+            if not isinstance(r, list) or len(r) != len(WASH_KEYS[d]):
+                raise ValueError(f"wash.scenes.{d}: two scenes of {len(WASH_KEYS[d])} values")
+            return [_u8(v, f"wash.scenes.{d}") for v in r]
+        b[178:192] = bytes(row("ring", 0) + row("ring", 1))
+        b[479:497] = bytes(row("color", 0) + row("space", 0) + row("color", 1) + row("space", 1))
+    b[498] = _opt(WASH_STEMS, w.get("stems"), "wash.stems")
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))

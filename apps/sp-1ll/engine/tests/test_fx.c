@@ -35,6 +35,8 @@ static int fails, checks;
 	} while (0)
 
 #define N 96
+
+static struct fx_bank BK;
 #define PI2 6.283185307179586
 
 static double db(double x)
@@ -1231,6 +1233,20 @@ static void test_cycles(void)
 		/* the admission costs (M4 estimates) are the engine's one table, eng_cycles */
 		printf("  cpu %-13s %6.1f %s per frame\n", name[e], per, TICK_UNIT);
 	}
+	for (fx_hs = 0; fx_hs < 2; fx_hs++) { /* the band bank runs at 24 kHz at either rate */
+		fx_bank_init(&BK);
+		BK.wet = BK.waves = BK.noise = 1.0f;
+		unsigned long long t0 = TICKS();
+
+		for (int b = 0; b < blocks; b++) {
+			memcpy(BK.in, l, sizeof(BK.in));
+			BK.ph += 0.001f;
+			fx_bank_set(&BK, 1.0f);
+			fx_bank_run(&BK, l, r, N >> fx_hs);
+		}
+		printf("  cpu %-13s %6.1f %s per frame\n", fx_hs ? "band bank 24k" : "band bank",
+		       (double)(TICKS() - t0) / ((double)blocks * (N >> fx_hs)), TICK_UNIT);
+	}
 	fx_hs = 1; /* the echo-verb's line is 12 kHz at either rate: per engine frame at 24 kHz */
 	{
 		unsigned long long t0 = TICKS();
@@ -1328,6 +1344,154 @@ static void test_mulaw(void)
 	       snr[0], snr[1], snr[2], snr[3], snr[4]);
 }
 
+/* Band bank: a click into it (the grains' tap), the bands alone out (wet 1). ms of output from
+ * t0 ms on; returns its power at hz (a single-bin DFT), *all the total power.
+ */
+
+static double bank_ring(double hz, int t0, int ms, double *all)
+{
+	static float l[N], r[N];
+	int nb = N >> fx_hs;
+	double fs = 48000.0 / (double)(1 << fx_hs), re = 0.0, im = 0.0, tot = 0.0;
+	long t = 0;
+
+	memset(BK.y, 0, sizeof(BK.y));
+	for (int b = 0; b < (t0 + ms) / 2; b++) {
+		memset(l, 0, sizeof(l));
+		memset(r, 0, sizeof(r));
+		memset(BK.in, 0, sizeof(BK.in));
+		BK.in[0] = BK.in[1] = b == 0 ? 20000.0f : 0.0f;
+		fx_bank_set(&BK, 1.0f);
+		fx_bank_run(&BK, l, r, nb);
+		for (int i = 0; i < nb && b >= t0 / 2 && b > 0; i++, t++) {
+			double v = 0.5 * ((double)l[i] + (double)r[i]), p = 2.0 * M_PI * hz * (double)t / fs;
+
+			re += v * cos(p);
+			im += v * sin(p);
+			tot += v * v;
+		}
+	}
+	if (all) {
+		*all = tot;
+	}
+	return 2.0 * (re * re + im * im) / (double)(t ? t : 1);
+}
+
+static void test_bank(void)
+{
+	static float l[N], r[N];
+	double all, on, off;
+
+	for (fx_hs = 0; fx_hs < 2; fx_hs++) {
+		/* no key: root, fourth, fifth from A2. It rings on its notes, not between them */
+		fx_bank_init(&BK);
+		BK.wet = 1.0f;
+		BK.decay = 0.8f;
+		on = bank_ring(110.0, 20, 400, &all);
+		off = bank_ring(123.47, 20, 400, NULL);
+		CHECK(on > 30.0 * off && on > 0.02 * all);
+		CHECK(bank_ring(220.0, 20, 400, NULL) > 30.0 * bank_ring(185.0, 20, 400, NULL));
+		/* pitch: an octave up, in semitone steps (37 / 48 is +13) */
+		BK.pitch = 0.75f;
+		CHECK(bank_ring(220.0, 20, 400, NULL) > 30.0 * bank_ring(110.0, 20, 400, NULL));
+		BK.pitch = 37.0f / 48.0f;
+		CHECK(bank_ring(233.08, 20, 400, NULL) > 30.0 * bank_ring(220.0, 20, 400, NULL));
+		BK.pitch = 0.5f;
+		/* the song's tuning: + 50 cents moves the bands off A */
+		BK.base = 50.0f;
+		CHECK(bank_ring(113.22, 20, 400, NULL) > 5.0 * bank_ring(110.0, 20, 400, NULL));
+		BK.base = 0.0f;
+		/* decay: the ring 300 ms on, long against short */
+		(void)bank_ring(110.0, 300, 100, &on);
+		BK.decay = 0.3f;
+		(void)bank_ring(110.0, 300, 100, &off);
+		CHECK(on > 1.0 && off < 1e-6 * on);
+		/* tone: the tilt, low bands against high ones */
+		BK.decay = 0.8f;
+		BK.tone = 0.0f;
+		on = bank_ring(110.0, 20, 400, NULL);
+		off = bank_ring(880.0, 20, 400, NULL);
+		BK.tone = 1.0f;
+		CHECK(on > 100.0 * bank_ring(110.0, 20, 400, NULL) && bank_ring(880.0, 20, 400, NULL) > 100.0 * off);
+		BK.tone = 0.5f;
+		/* a key: stacked thirds of its scale */
+		fx_bank_key(&BK, 0, false, false);
+		CHECK(BK.root == 48 && BK.st[0] == 0 && BK.st[1] == 4 && BK.st[2] == 7 && BK.st[3] == 11 &&
+		      BK.st[4] == 14 && BK.st[9] == 31);
+		fx_bank_key(&BK, 9, true, false);
+		CHECK(BK.root == 45 && BK.st[1] == 3 && BK.st[2] == 7 && BK.st[3] == 10 && BK.st[9] == 31);
+		CHECK(bank_ring(130.81, 20, 400, NULL) > 30.0 * bank_ring(138.59, 20, 400, NULL)); /* C3, not C#3 */
+		/* waves: a band's level swings from nothing to full with the phase, each band at its own */
+		BK.waves = 1.0f;
+		float lo = 1e9f, hi = 0.0f, lo1 = 1e9f;
+		float full = 0.0f;
+
+		for (int i = 0; i < 100; i++) {
+			BK.ph = (float)i * 0.01f;
+			fx_bank_set(&BK, 1.0f);
+			lo = BK.lv[0] < lo ? BK.lv[0] : lo;
+			hi = BK.lv[0] > hi ? BK.lv[0] : hi;
+			lo1 = i == 75 ? BK.lv[1] : lo1; /* band 1 where band 0 is at its bottom */
+		}
+		BK.waves = 0.0f;
+		fx_bank_set(&BK, 1.0f);
+		full = BK.lv[0];
+		CHECK(lo < 0.01f * full && hi > 0.99f * full && lo1 > 0.2f * full);
+		/* noise: the levels wander, each band its own, never above the plain level */
+		BK.noise = 1.0f;
+		BK.nrate = 1.0f;
+		bool differ = false, moved = false, bound = true;
+		float was = 0.0f;
+
+		for (int i = 0; i < 500; i++) {
+			fx_bank_set(&BK, 1.0f);
+			differ |= BK.lv[0] != BK.lv[5];
+			moved |= i > 100 && BK.lv[0] != was;
+			bound &= BK.lv[0] >= 0.0f && BK.lv[0] <= full;
+			was = BK.lv[0];
+		}
+		CHECK(differ && moved && bound);
+		BK.noise = 0.0f;
+		/* full scale on a band at the longest ring: finite, under the ceiling */
+		BK.decay = 1.0f;
+		bool ok = true;
+
+		for (int b = 0; b < 1000; b++) {
+			for (int i = 0; i < (N >> fx_hs); i++) {
+				BK.in[i] = 32767.0f * (float)sin(2.0 * M_PI * 110.0 * (double)(b * (N >> fx_hs) + i) /
+								  (48000.0 / (double)(1 << fx_hs)));
+				l[i] = r[i] = BK.in[i];
+			}
+			fx_bank_set(&BK, 1.0f);
+			fx_bank_run(&BK, l, r, N >> fx_hs);
+			for (int i = 0; i < (N >> fx_hs); i++) {
+				ok &= l[i] == l[i] && fabsf(l[i]) <= 24001.0f && fabsf(r[i]) <= 24001.0f;
+			}
+		}
+		CHECK(ok);
+		/* the input gone: the ring ends in exact zeros */
+		BK.decay = 0.5f;
+		for (int b = 0; b < 4000; b++) {
+			memset(BK.in, 0, sizeof(BK.in));
+			memset(l, 0, sizeof(l));
+			memset(r, 0, sizeof(r));
+			fx_bank_set(&BK, 1.0f);
+			fx_bank_run(&BK, l, r, N >> fx_hs);
+		}
+		CHECK(BK.peak == 0.0f && l[0] == 0.0f && r[(N >> fx_hs) - 1] == 0.0f);
+		/* wet 0: nothing of it */
+		BK.wet = 0.0f;
+		fx_bank_set(&BK, 1.0f);
+		for (int i = 0; i < N; i++) {
+			l[i] = r[i] = BK.in[i] = 1000.0f;
+		}
+		fx_bank_set(&BK, 1.0f);
+		fx_bank_run(&BK, l, r, N >> fx_hs);
+		CHECK(l[0] == 1000.0f && r[(N >> fx_hs) - 1] == 1000.0f);
+	}
+	fx_hs = 0;
+}
+
 int main(void)
 {
 	test_mulaw();
@@ -1336,6 +1500,7 @@ int main(void)
 	test_mids();
 	test_clicks();
 	test_verb();
+	test_bank();
 	test_duck();
 	test_pow();
 	test_extremes();

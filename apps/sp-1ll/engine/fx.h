@@ -262,6 +262,7 @@ struct fx_grain {
 	float fbk[FX_GRAIN_BLK];       /* the last block's feedback, written with the next input */
 	float dry, wet;
 	float e0, e1;
+	float *tap;                    /* NULL, or n frames: the grains alone as they went out, mono */
 };
 
 /* A clean state (init: + the rng seed). */
@@ -273,6 +274,45 @@ void fx_grain_set(struct fx_grain *g, float engage);
  */
 void fx_grain_write(struct fx_grain *g, const float *l, const float *r, int n);
 void fx_grain_run(struct fx_grain *g, float *l, float *r, int n);
+
+/* ---- band bank ----
+ * Resonant bands on the grains: FX_BANK_N two-pole band-pass resonators (2 state values each)
+ * on notes of the song's scale, run at 24 kHz at either engine rate on the grains' mono sum
+ * (fx_grain's tap), even bands left, odd right. Knobs 0..1: pitch (the whole bank -24..+24
+ * semitones, in semitone steps), decay (the ring: 3 ms .. 2 s), tone (a tilt across the bands:
+ * 0.5 level, below it the low bands, above it the high ones), wet (the grains .. the bands),
+ * waves (each band's level moved by a sine, each band 0.3 of a turn after the one below; ph is
+ * its phase in turns, the caller's to step or lock to the bar), noise (each band's level
+ * wandering at random, smoothly) and nrate (new random levels 0.1 .. 20 times a second).
+ * Coefficients and levels move once a block; the pole radius is capped below 1 and the states
+ * flushed, the sum soft-clipped. in[] is the input, filled by the caller before run.
+ */
+#define FX_BANK_N    10
+#define FX_BANK_RATE 24000.0f
+
+struct fx_bank {
+	float pitch, decay, tone, wet, waves, noise, nrate;
+	float ph;                 /* the waves' phase, turns */
+	float base;               /* cents on every band: the song's tuning and play ratio */
+	uint8_t root;             /* band 1's note (MIDI) */
+	int8_t st[FX_BANK_N];     /* the bands: semitones above root */
+	float y[FX_BANK_N][2];
+	float c1[FX_BANK_N], lv[FX_BANK_N], nz[FX_BANK_N], nt[FX_BANK_N];
+	float c2, np, w0, w1, ox[2];
+	float kp, kd, kb;         /* what c1 / c2 were made from: semitones, decay, base */
+	uint32_t rng;
+	float peak;               /* |state| of the loudest band, for the tail's end */
+	float in[96];
+};
+
+void fx_bank_init(struct fx_bank *b);
+/* The bands on a key: stacked thirds of its scale (major or minor) over 2.6 octaves from the
+ * tonic between F#2 and F3; none: no key known, root, fourth and fifth of each of 3 octaves
+ * from A2 (the pitch knob then walks them chromatically).
+ */
+void fx_bank_key(struct fx_bank *b, int tonic, bool minor, bool none);
+void fx_bank_set(struct fx_bank *b, float engage);
+void fx_bank_run(struct fx_bank *b, float *l, float *r, int n);
 void fx_grain_recap(struct fx_grain *g);
 
 /* ---- split: clean / dirty paths, optional LR2 / LR4 crossover, clean-path alignment ----

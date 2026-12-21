@@ -6155,6 +6155,7 @@ int eng_fx_cycles(const struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		c += e->slot[n].pan != 0.0f ? rc(ENG_PAN_CY, h) : 0;
 	}
+	c += e->gr.bon ? ENG_BANK_CY : 0; /* 24 kHz at either rate */
 	/* the chord sound and the lanes run at 48 kHz / per block at either rate */
 	return c + chord_cost(e) + lane_cost(e) + hist_cost(e) +
 	       (e->echo.st != ECHO_OFF ? rc(ENG_ECHO_CY, h) : 0) +
@@ -6611,10 +6612,14 @@ enum { GR_STUTTER, GR_OCTAVE, GR_CRUSH }; /* the actions: Track 1-3 held */
 static void gr_reset(struct eng *e)
 {
 	static const uint8_t def[4] = {255, 0, 153, 128};
+	static const uint8_t bk[ENG_BK_N] = {128, 153, 128, 0, 0, 64, 0, 64}; /* off; no shift, level */
 
 	memset(&e->gr, 0, sizeof(e->gr));
 	memcpy(e->gr.v, def, sizeof(def)); /* the newest audio, dry, 160 ms grains, no shift */
+	memcpy(e->gr.bk, bk, sizeof(bk));
+	e->gr.bkey = 0xFF;
 	e->gr.mark = -1;
+	fx_bank_init(&e->bank);
 }
 
 /* The fader values and the actions held to the sound. The macro leaving its bottom, or the
@@ -6657,6 +6662,18 @@ static void gr_apply(struct eng *e)
 	}
 	if (!e->gr.in) {
 		return;
+	}
+	/* the band bank: on with its wet, while the grains are; admitted on its own */
+	e->gr.bref = e->gr.bref && e->gr.bk[ENG_BK_WET];
+	if (!e->gr.bon && e->gr.bk[ENG_BK_WET] && !e->gr.bref) {
+		e->gr.bon = true;
+		if (!cpu_ok(e)) {
+			e->gr.bon = false;
+			e->gr.bref = true;
+			nack(e);
+		}
+	} else if (e->gr.bon && !e->gr.bk[ENG_BK_WET]) {
+		e->gr.bon = false;
 	}
 	e->grain.frozen = e->gr.frz;
 	if (e->gr.frz && !e->gr.hold) {
@@ -6732,6 +6749,7 @@ static void gr_out(struct eng *e, bool back)
 	x->on = e->gr.in && x->tgt == ENG_TGT_MASTER ? false : x->on;
 	e->gr.ref |= e->gr.v[ENG_GR_MACRO] >= GR_BOTTOM ? 1u << ENG_GR_MACRO : 0;
 	e->gr.in = e->gr.frz = e->grain.frozen = false;
+	e->gr.bon = false;
 	e->gr.act = 0;
 	e->gr.mark = -1;
 }
@@ -6791,6 +6809,14 @@ static void gr_key(struct eng *e)
 /* Fader n under Function in the mode: its control, once it has moved the pickup from where
  * the layer found it.
  */
+void eng_gr_bank(struct eng *e, int p, uint8_t v)
+{
+	if (p >= 0 && p < ENG_BK_N) {
+		e->gr.bk[p] = v;
+		gr_apply(e);
+	}
+}
+
 static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 {
 	struct eng_slot *s = &e->slot[n];
@@ -7567,6 +7593,40 @@ static void fx_set(struct eng *e, int id)
 	}
 }
 
+/* The band bank's block, after the grains on the master (their tap its input): the bands on the
+ * lead's key and tuning, the waves stepped or locked to the bar. Its wet falls over one more
+ * block when the bank or the grains go.
+ */
+static void gr_bank(struct eng *e, float *l, float *r, int nb)
+{
+	struct fx_bank *b = &e->bank;
+	const struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
+	const uint8_t *v = e->gr.bk;
+	uint8_t key = t && t->used ? (uint8_t)(t->song.key | (t->song.nokey ? 0x40u : 0u)) : 0x40u;
+
+	if (key != e->gr.bkey) {
+		fx_bank_key(b, key & 15u, key >> 7, key >> 6 & 1u);
+		e->gr.bkey = key;
+	}
+	b->base = t && t->used ? 1200.0f * fx_log2((float)t->inc_q * (1.0f / 4294967296.0f)) +
+				 (t->nt.st == 2 ? (float)t->nt.tune : 0.0f) : 0.0f;
+	b->pitch = (float)v[ENG_BK_PITCH] * (1.0f / 255.0f);
+	b->decay = (float)v[ENG_BK_DECAY] * (1.0f / 255.0f);
+	b->tone = (float)v[ENG_BK_TONE] * (1.0f / 255.0f);
+	b->waves = (float)v[ENG_BK_WAVES] * (1.0f / 255.0f);
+	b->noise = (float)v[ENG_BK_NOISE] * (1.0f / 255.0f);
+	b->nrate = (float)v[ENG_BK_NRATE] * (1.0f / 255.0f);
+	b->wet = e->gr.bon && e->fx[ENG_FX_GRAIN].on ? (float)v[ENG_BK_WET] * (1.0f / 255.0f) : 0.0f;
+	if (v[ENG_BK_WRATE] >= 128) {
+		b->ph = clock_phase(e, e->M, beat_or_nominal(e) * 16u >> ((v[ENG_BK_WRATE] - 128) >> 4));
+	} else {
+		b->ph += 0.002f * 0.05f * fx_exp2(7.64f * (float)v[ENG_BK_WRATE] * (1.0f / 127.0f));
+		b->ph -= b->ph >= 1.0f ? 1.0f : 0.0f;
+	}
+	fx_bank_set(b, 1.0f);
+	fx_bank_run(b, l, r, nb);
+}
+
 static void fx_run(struct eng *e, int id, float *l, float *r)
 {
 	const struct eng_inst *x = &e->fx[id];
@@ -7595,7 +7655,13 @@ static void fx_run(struct eng *e, int id, float *l, float *r)
 		if (e->gwr && !e->gcap) { /* its own input, at the node */
 			fx_grain_write(&e->grain, l, r, nb);
 		}
+		bool bank = x->tgt == ENG_TGT_MASTER && (e->gr.bon || e->bank.w1 > 0.0f);
+
+		e->grain.tap = bank ? e->bank.in : NULL;
 		fx_grain_run(&e->grain, l, r, nb);
+		if (bank) {
+			gr_bank(e, l, r, nb);
+		}
 	} else {
 		float a = e->brp.lpc, w = 0.1f * (float)x->egn;
 

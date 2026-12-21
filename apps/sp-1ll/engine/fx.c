@@ -1302,6 +1302,9 @@ void fx_grain_run(struct fx_grain *g, float *l, float *r, int n)
 
 		wl[i] = yl + yr; /* twice the mono sum, for the feedback */
 		e += de;
+		if (g->tap) {
+			g->tap[i] = 0.5f * e * wet * wl[i];
+		}
 		l[i] += e * (dry * l[i] + wet * yl - l[i]);
 		r[i] += e * (dry * r[i] + wet * yr - r[i]);
 	}
@@ -1329,6 +1332,134 @@ void fx_grain_run(struct fx_grain *g, float *l, float *r, int n)
 	g->wrote = false;
 	g->c += g->rate * (float)n;
 	g->c = g->c >= (float)FX_GRAIN_LEN ? g->c - (float)FX_GRAIN_LEN : g->c < 0.0f ? g->c + (float)FX_GRAIN_LEN : g->c;
+}
+
+/* ---- band bank ---- */
+
+void fx_bank_init(struct fx_bank *b)
+{
+	memset(b, 0, sizeof(*b));
+	b->pitch = b->tone = 0.5f;
+	b->decay = 0.6f;
+	b->rng = 0x9E3779B9u;
+	b->kd = -1.0f; /* coefficients at the first set */
+	fx_bank_key(b, 0, false, true);
+}
+
+void fx_bank_key(struct fx_bank *b, int tonic, bool minor, bool none)
+{
+	static const int8_t sc[2][7] = {{0, 2, 4, 5, 7, 9, 11}, {0, 2, 3, 5, 7, 8, 10}};
+	static const int8_t open[3] = {0, 5, 7};
+
+	b->root = none ? 45 : (uint8_t)((tonic < 6 ? 48 : 36) + tonic);
+	for (int k = 0; k < FX_BANK_N; k++) {
+		b->st[k] = none ? (int8_t)(open[k % 3] + 12 * (k / 3))
+				: (int8_t)(sc[minor][2 * k % 7] + 12 * (2 * k / 7));
+	}
+	b->kd = -1.0f;
+}
+
+void fx_bank_set(struct fx_bank *b, float engage)
+{
+	float sh = (float)(int)(48.0f * clampf(b->pitch, 0.0f, 1.0f) + 0.5f) - 24.0f;
+	float a = 6.0f + 9.5f * clampf(b->decay, 0.0f, 1.0f); /* 1 - r = 2^-a: Q capped at a 2 s ring */
+	float r = 1.0f - fx_exp2(-a), g = 0.5f * fx_exp2(-0.5f * a);
+	float tilt = 2.0f * clampf(b->tone, 0.0f, 1.0f) - 1.0f;
+	float nr = 0.1f * fx_exp2(7.64f * clampf(b->nrate, 0.0f, 1.0f)) * 0.002f; /* a 2 ms block */
+	float na = 3.0f * nr > 1.0f ? 1.0f : 3.0f * nr;
+
+	if (sh != b->kp || b->decay != b->kd || b->base != b->kb) {
+		for (int k = 0; k < FX_BANK_N; k++) {
+			float f = 440.0f * fx_exp2(((float)(b->root + b->st[k]) + sh - 69.0f) * (1.0f / 12.0f) +
+						    b->base * (1.0f / 1200.0f));
+			float s = fx_sin1(0.5f * clampf(f, 30.0f, 10000.0f) / FX_BANK_RATE);
+
+			b->c1[k] = 2.0f * r * (1.0f - 2.0f * s * s); /* 2 r cos w */
+		}
+		b->c2 = r * r;
+		b->kp = sh;
+		b->kd = b->decay;
+		b->kb = b->base;
+	}
+	b->np += nr;
+	if (b->np >= 1.0f) {
+		b->np -= 1.0f;
+		for (int k = 0; k < FX_BANK_N; k++) {
+			b->rng = b->rng * 1664525u + 1013904223u;
+			b->nt[k] = (float)(b->rng >> 8) * (1.0f / 16777216.0f);
+		}
+	}
+	for (int k = 0; k < FX_BANK_N; k++) {
+		float lv = clampf(1.0f + tilt * ((float)(2 * k) / (float)(FX_BANK_N - 1) - 1.0f), 0.0f, 2.0f);
+
+		b->nz[k] += na * (b->nt[k] - b->nz[k]);
+		lv *= 1.0f - b->waves * (0.5f - 0.5f * fx_sin1(b->ph + 0.3f * (float)k));
+		lv *= 1.0f - b->noise * b->nz[k];
+		b->lv[k] = g * lv;
+	}
+	b->w0 = b->w1;
+	b->w1 = clampf(b->wet, 0.0f, 1.0f) * engage;
+}
+
+/* the sum's ceiling: a cubic knee to full scale at 1.5 times it */
+static inline float bank_clip(float x)
+{
+	x = clampf(x * (1.0f / 24000.0f), -1.5f, 1.5f);
+	return 24000.0f * (x - x * x * x * (1.0f / 6.75f));
+}
+
+void fx_bank_run(struct fx_bank *b, float *l, float *r, int n)
+{
+	float x[48], acc[2][48] = {{0}};
+	int m = fx_hs ? n : n / 2;
+	float pk = 0.0f;
+
+	m = m > 48 ? 48 : m;
+	for (int j = 0; j < m; j++) {
+		x[j] = fx_hs ? b->in[j] : 0.5f * (b->in[2 * j] + b->in[2 * j + 1]);
+	}
+	for (int k = 0; k < FX_BANK_N; k++) {
+		float y1 = b->y[k][0], y2 = b->y[k][1], c1 = b->c1[k], c2 = b->c2, lv = b->lv[k];
+		float *o = acc[k & 1];
+
+		for (int j = 0; j < m; j++) {
+			float y = x[j] + c1 * y1 - c2 * y2;
+
+			o[j] += lv * (y - y2);
+			y2 = y1;
+			y1 = y;
+		}
+		if (absf(y1) < TINY && absf(y2) < TINY) { /* both, or neither: one alone is a kick */
+			y1 = y2 = 0.0f;
+		}
+		b->y[k][0] = y1;
+		b->y[k][1] = y2;
+		pk = absf(y1) > pk ? absf(y1) : pk;
+		pk = absf(y2) > pk ? absf(y2) : pk;
+	}
+	b->peak = pk;
+	float w = b->w0, dw = (b->w1 - b->w0) / (float)n, pl = b->ox[0], pr = b->ox[1];
+
+	for (int j = 0; j < m; j++) {
+		float bl = bank_clip(acc[0][j] + 0.4f * acc[1][j]), br = bank_clip(acc[1][j] + 0.4f * acc[0][j]);
+
+		if (fx_hs) {
+			w += dw;
+			l[j] += w * (bl - b->in[j]);
+			r[j] += w * (br - b->in[j]);
+		} else { /* 48 kHz: the 24 kHz sum, straight lines between its samples */
+			w += dw;
+			l[2 * j] += w * (0.5f * (pl + bl) - b->in[2 * j]);
+			r[2 * j] += w * (0.5f * (pr + br) - b->in[2 * j]);
+			w += dw;
+			l[2 * j + 1] += w * (bl - b->in[2 * j + 1]);
+			r[2 * j + 1] += w * (br - b->in[2 * j + 1]);
+		}
+		pl = bl;
+		pr = br;
+	}
+	b->ox[0] = pl;
+	b->ox[1] = pr;
 }
 
 /* ---- split ---- */

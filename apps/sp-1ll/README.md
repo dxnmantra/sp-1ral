@@ -509,6 +509,23 @@ LEDs under Function: Track 1-3 lit while their action is held, dim while grains 
 lit while the hold is on, blinking while its release (or the freeze's return) waits for its
 line.
 
+**Band bank.** Ten resonant bands on the grains: two-pole band-pass resonators, run at 24 kHz
+on the grains' mono sum at either engine rate, even bands to the left, odd to the right. The
+bands sit on the lead song's key: stacked thirds of its scale (major or minor) over 2.6 octaves
+from the tonic between F#2 and F3, tuned with the song (its play ratio and its note track's
+tuning); a song with no key (key confidence 0) gets root, fourth and fifth of three octaves
+from A2. Its values: pitch (the whole bank -24 .. +24 semitones, in semitone steps), decay
+(the ring, 3 ms .. 2 s), tone (a tilt across the bands: level in the middle, the low bands
+below it, the high ones above), wet (the grains .. the bands), waves (each band's level moved
+by a sine, each band 0.3 of a turn after the one below) with its rate (free 0.05 .. 10 Hz, or
+a turn every 16, 8, 4, 2, 1, 1/2, 1/4, 1/8 beats, locked to the bar), noise (each band's
+level wandering at random, smoothly) with its rate (0.1 .. 20 new levels a second). Levels
+and coefficients move once a block (2 ms), the sum has a soft ceiling, and it is lo-fi by
+design. It runs while its wet is above 0 and the grains are on, admitted on its own at
+`ENG_BANK_CY` (110 cycles a frame at 48 kHz and at 24: an estimate, not halved at 24 kHz
+since its rate does not change); refused, the double flash, and it stays out until its wet
+has been back at 0. It goes with the grains.
+
 The CPU: granular is admitted at `cy_grain` (270) like any latch; refused, the double flash
 once, and the macro stays out until it has been back at its bottom. Rolling over four 48 kHz
 stems the model says 1,076 of 1,133 (820 - the history's 14 + 270): nothing else fits. Frozen

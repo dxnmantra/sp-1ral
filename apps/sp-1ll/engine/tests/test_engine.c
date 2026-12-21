@@ -6897,6 +6897,69 @@ static void test_grain_mode(void)
 /* The freeze (Track 4) marks the song at its bar; off, the song resumes from the marker on the
  * next bar line, grains off.
  */
+/* The band bank on the grains: its wet off 0 admits it at ENG_BANK_CY (not halved: it runs at
+ * 24 kHz at either rate), on the lead's key; refused, the double flash and out until the wet was
+ * back at 0; it goes with the grains.
+ */
+static void test_grain_bank(void)
+{
+	uint32_t n0;
+	int c0;
+
+	gr_setup();
+	eng_gr_bank(&E, ENG_BK_WET, 200); /* no grains yet: nothing runs, nothing is charged */
+	CHECK(!E.gr.bon && E.gr.bk[ENG_BK_WET] == 200);
+	eng_gr_bank(&E, ENG_BK_WET, 0);
+	fader(1, 600);
+	run(30);
+	c0 = eng_fx_cycles(&E);
+	n0 = E.nacks;
+	CHECK(E.gr.in && !E.gr.bon && E.bank.w1 == 0.0f && E.grain.tap == NULL);
+	eng_gr_bank(&E, ENG_BK_WET, 200);
+	eng_gr_bank(&E, ENG_BK_DECAY, 230);
+	CHECK(E.gr.bon && eng_fx_cycles(&E) == c0 + ENG_BANK_CY && E.nacks == n0);
+	run(100);
+	CHECK(E.bank.w1 > 0.78f && E.bank.peak > 0.0f && E.bank.peak == E.bank.peak && E.grain.tap == E.bank.in);
+	CHECK(E.gr.bkey == (uint8_t)(E.tl[0].song.key | (E.tl[0].song.nokey ? 0x40 : 0)) && E.bank.decay > 0.9f);
+	/* the waves: free below 128, locked to the bar from it (a turn a beat at 192) */
+	eng_gr_bank(&E, ENG_BK_WRATE, 192);
+	run(1);
+	float p0 = E.bank.ph;
+
+	run(6000 / ENG_BLOCK); /* a quarter of the song's beat (24000 frames) */
+	float d = E.bank.ph - p0;
+
+	d += d < 0.0f ? 1.0f : 0.0f;
+	CHECK(d > 0.2f && d < 0.3f);
+	/* the wet back at 0: off, its cycles back; one block on its wet is gone */
+	eng_gr_bank(&E, ENG_BK_WET, 0);
+	CHECK(!E.gr.bon && eng_fx_cycles(&E) == c0);
+	run(2);
+	CHECK(E.bank.w1 == 0.0f && E.grain.tap == NULL);
+	/* no room: refused with the double flash, the grains play on; out until back at 0 */
+	uint16_t lim = E.cfg.cost[ENG_CY_LIMIT];
+
+	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(lim + eng_fx_budget(&E) - c0 - ENG_BANK_CY + 1);
+	eng_gr_bank(&E, ENG_BK_WET, 200);
+	CHECK(!E.gr.bon && E.gr.bref && E.nacks == n0 + 1 && E.gr.in);
+	E.cfg.cost[ENG_CY_LIMIT] = lim;
+	eng_gr_bank(&E, ENG_BK_WET, 210);
+	CHECK(!E.gr.bon && E.nacks == n0 + 1);
+	eng_gr_bank(&E, ENG_BK_WET, 0);
+	eng_gr_bank(&E, ENG_BK_WET, 210);
+	CHECK(E.gr.bon && !E.gr.bref && E.nacks == n0 + 1);
+	/* the grains go (the macro at its bottom): the bank with them */
+	run(5);
+	fader(1, 0);
+	run(2);
+	CHECK(!E.gr.in && !E.gr.bon);
+	run(30);
+	CHECK(E.bank.w1 == 0.0f && E.fx[ENG_FX_GRAIN].tgt < 0 && eng_fx_cycles(&E) < c0);
+	fader(1, 600); /* ... and back with them: its wet is still up */
+	run(2);
+	CHECK(E.gr.in && E.gr.bon);
+}
+
 static void test_grain_cue(void)
 {
 	const struct eng_inst *x = &E.fx[ENG_FX_GRAIN];
@@ -9628,6 +9691,7 @@ int main(int argc, char **argv)
 	test_chord_walk();
 	test_pads();
 	test_grain_mode();
+	test_grain_bank();
 	test_grain_cue();
 	test_grain_stems();
 	test_grain_hold();

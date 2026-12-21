@@ -125,6 +125,11 @@ enum { ENG_PAD_CHORDS, ENG_PAD_HCUE, ENG_PAD_ROLL, ENG_PAD_STAB, ENG_PAD_PUNCH, 
        ENG_PAD_GRAIN }; /* granular on the master mix (struct eng gr) */
 /* The granular mode's faders under Function, 1 to 4. */
 enum { ENG_GR_HEAD, ENG_GR_MACRO, ENG_GR_SIZE, ENG_GR_PITCH };
+/* the band bank's values (fx.h), of 255. WRATE: below 128 free, 0.05 .. 10 Hz; from 128 a turn
+ * every 16, 8, 4, 2, 1, 1/2, 1/4, 1/8 beats (16 values each), locked to the bar
+ */
+enum { ENG_BK_PITCH, ENG_BK_DECAY, ENG_BK_TONE, ENG_BK_WET, ENG_BK_WAVES, ENG_BK_WRATE,
+       ENG_BK_NOISE, ENG_BK_NRATE, ENG_BK_N };
 enum { ENG_RT_NUDGE, ENG_RT_CUE };
 enum { ENG_RA_STRUM, ENG_RA_INV, ENG_RA_OCT };
 enum { ENG_HOLD_CHORDS, ENG_HOLD_ARP, ENG_HOLD_RATCHET };
@@ -367,6 +372,7 @@ struct eng_song {
 	uint8_t mono;                        /* stems stored mono: bit n stem n (header byte 197) */
 	uint8_t hiss;                        /* lo-fi: tape bed level on the "other" stem, 0 off */
 	uint8_t key;                         /* tonic 0-11, bit 7 minor */
+	bool nokey;                          /* no key known (header byte 30, its confidence, 0) */
 	uint8_t chord[16];                   /* chord sound: type, params[15] */
 	uint32_t notes;                      /* note track: first block (from the song), 0 = none */
 	uint16_t notes_len;
@@ -656,6 +662,12 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * the mu-law encode, 1 byte store), an estimate. Re-baseline from the device's cycle meter.
  */
 #define ENG_HIST_CY   14
+/* the band bank on the grains: 10 bands at 24 kHz at either engine rate, so the same share of
+ * the CPU at both and not halved at 24 kHz. ~16 instructions a band a 24 kHz sample, the
+ * levels' 10 sines a block, the ceiling and the mix: an estimate (the host is no guide: the
+ * recursion is latency-bound there). Re-baseline from the device's cycle meter.
+ */
+#define ENG_BANK_CY   110
 /* a slot panned off center (song header 505, a macro or lane target): 2 multiplies and the
  * gain ramp a frame, an estimate. Re-baseline from the device's cycle meter.
  */
@@ -910,6 +922,7 @@ struct eng {
 	struct fx_duck duck;
 	struct fx_shift shift[2];
 	struct fx_grain grain;
+	struct fx_bank bank;
 	uint8_t gcap;      /* granular capture source: 0 its input, 1-4 slot, 5 master */
 	bool gwr;          /* the granular window is written this block */
 	struct {
@@ -971,6 +984,10 @@ struct eng {
 		bool hold;      /* the stems are stopped (the freeze; until the cap has room again) */
 		bool lp, rel;   /* hold the song: its loop is queued or on; it lets go at its end */
 		uint8_t ref;    /* the macro was refused or taken (bit ENG_GR_MACRO): out until at its bottom */
+		uint8_t bk[ENG_BK_N]; /* the band bank's values */
+		bool bon;       /* the band bank runs on the grains (wet above 0, admitted at ENG_BANK_CY) */
+		bool bref;      /* ... was refused: out until its wet has been back at 0 */
+		uint8_t bkey;   /* the key its bands are on: the lead's key byte, + 0x40 none; 0xFF unset */
 		int32_t mark;   /* the freeze's marker: the lead's song frame at its bar line, -1 none */
 	} gr;
 	union ch_buf chb;                  /* the chord buffer: shifter line + note windows, or strings */
@@ -1103,6 +1120,10 @@ void eng_render(struct eng *e, int16_t *out);
  * Call between blocks.
  */
 bool eng_fx_latch(struct eng *e, int id, int tgt);
+/* A band bank value (ENG_BK_*, of 255) in the granular mode. The wet off 0 with the grains on
+ * admits the bank (refused: the double flash, and it stays out until the wet was back at 0).
+ */
+void eng_gr_bank(struct eng *e, int p, uint8_t v);
 /* A knob (0..255) of a latched instance; a latch loads the knobs, so set them after it.
  * false = a filter's dearer mode over the budget (nack).
  */

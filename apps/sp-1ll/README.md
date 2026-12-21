@@ -506,7 +506,7 @@ mix, size, pitch, spread, feedback, tone (the grains); bank pitch, bank decay, b
 wet, bank waves, bank wave rate, bank noise, bank noise rate (the band bank, below); color
 drive, color wow, color crush, color tone (tape color on the master after the grains: on while
 drive, wow or crush is above 0); echo-verb mix, decay, tone, smear, time (the echo-verb on the
-master: on while its mix is above 0; refused while stems send to it). What a target turns on
+master: on while its mix is above 0; a stem's send to it is taken back for it, below). What a target turns on
 is admitted like any latch; refused, the double flash, and it stays out until its values are
 back at 0. Values come in this order: the defaults (bank, color and echo-verb off), the four
 faders' macros, the actions held; a later one wins a param both move. A gesture loop keeps a
@@ -532,6 +532,23 @@ Function + Track 4 is the hold, by the set's `granular hold` (byte 176):
 LEDs under Function: Track 1-3 lit while their action is held, dim while grains run; Track 4
 lit while the hold is on, blinking while its release (or the freeze's return) waits for its
 line.
+
+**The grains come first.** In a granular set, when the CPU is short the grains win over the
+stems' effects (in any other set the newest effect goes first, as before).
+- Asked for with no room, the grains (and what the map turns on: the band bank, the echo-verb,
+  tape color on the master) take back the stems' effects: a chain effect or a macro's effect on
+  a slot, or the send bus, the dearest first, one at a time. Each fades out as the guard's
+  does (20 ms) and the request comes in when the fade is over, with no flash. Only with every
+  stem dry and still no room is it refused with the double flash (and stays out until its
+  value has been back at its bottom).
+- A stem effect taken back does not return by itself: a macro's stays out until the macro has
+  been back at its bottom and is raised again, exactly as after the guard.
+- The guard (a measured overload) sheds in this order: the stems' effects (the dearest first)
+  until the stems are dry, then the band bank, then the echo-verb, then tape color on the
+  master, then the grains; a slot is cut only after that, as in any set.
+- A stem cut by hand frees its cycles at once: with a 48 kHz song and 4 stems playing the
+  band bank does not fit beside the grains (the double flash); cut two stems, bring fader 4
+  back to its bottom and up again, and it does.
 
 **Band bank.** Ten resonant bands on the grains: two-pole band-pass resonators, run at 24 kHz
 on the grains' mono sum at either engine rate, even bands to the left, odd to the right. The

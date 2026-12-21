@@ -6700,6 +6700,37 @@ static void gm_values(struct eng *e)
 	}
 }
 
+/* No room for what the mode asks: the dearest stem effect is taken back (it fades out as the
+ * guard's does, and comes back as the guard's does: its macro's when the macro has been at its
+ * bottom, never by itself) and the request waits for the fade, asked again every block. false:
+ * every stem is dry, the request is refused.
+ */
+static int gr_stem_fx(const struct eng *e, bool *fading);
+static int mt_inst(const struct eng *e, int n, const struct eng_mt *m, int *tgt);
+
+static bool gr_take(struct eng *e)
+{
+	bool fading = false;
+	int id = gr_stem_fx(e, &fading);
+
+	if (id >= 0 && !fading) { /* one at a time: the next when this one's fade is over */
+		e->fx[id].on = false;
+		e->fx[id].guard = true;
+		e->cpu_fades++;
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			struct eng_slot *s = &e->slot[n];
+
+			for (int i = 0; s->mout && i < s->nmt; i++) {
+				int tgt, h = s->mt[i].kind == MT_BREP ? ENG_FX_BREP : mt_inst(e, n, &s->mt[i], &tgt);
+
+				s->mno |= h == id ? (uint8_t)(1u << i) : 0u;
+			}
+		}
+	}
+	e->gr.wait = id >= 0 || fading;
+	return e->gr.wait;
+}
+
 /* One of the master's effects the mode plays (tape color, the echo-verb): latched like any
  * latch while wanted, refused = the double flash and out until it is no longer wanted; let go
  * when not. Returns whether it is the mode's now.
@@ -6715,8 +6746,8 @@ static bool gm_fx(struct eng *e, int id, bool want, bool *on, bool *ref)
 		*on = *ref = false;
 	} else if (!*on && !*ref) {
 		*on = (x->tgt < 0 || x->tgt == ENG_TGT_MASTER) && latch(e, id, ENG_TGT_MASTER, -1, -1);
-		*ref = !*on;
-		if (*ref) {
+		if (!*on && !gr_take(e)) { /* the stems are dry and it does not fit (or the guard holds it) */
+			*ref = true;
 			nack(e);
 		}
 	}
@@ -6752,11 +6783,15 @@ static void gr_apply(struct eng *e)
 			update_mutes(e);
 		}
 		if (!latch(e, ENG_FX_GRAIN, ENG_TGT_MASTER, -1, -1)) {
-			e->gr.ref |= p[ENG_GP_MIX] >= GR_BOTTOM ? mb : 0;
+			bool wait = !e->fx[ENG_FX_GRAIN].guard && !win_busy(e) && up && gr_take(e);
+
 			e->gr.frz = false;
 			e->gr.hold = hold;
 			update_mutes(e);
-			nack(e);
+			if (!wait) {
+				e->gr.ref |= p[ENG_GP_MIX] >= GR_BOTTOM ? mb : 0;
+				nack(e);
+			}
 			return;
 		}
 		e->gr.in = true;
@@ -6773,8 +6808,10 @@ static void gr_apply(struct eng *e)
 		e->gr.bon = true;
 		if (!cpu_ok(e)) {
 			e->gr.bon = false;
-			e->gr.bref = true;
-			nack(e);
+			if (!gr_take(e)) {
+				e->gr.bref = true;
+				nack(e);
+			}
 		}
 	} else if (e->gr.bon && !p[ENG_GP_BANK + ENG_BK_WET]) {
 		e->gr.bon = false;
@@ -6953,6 +6990,10 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
  */
 static void gr_step(struct eng *e)
 {
+	if (e->gr.wait && e->cfg.pads == ENG_PAD_GRAIN) { /* a request that waits for a fade: again */
+		e->gr.wait = false;
+		gr_apply(e);
+	}
 	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
 	static const uint8_t chain[] = {ENG_FX_VERB, ENG_FX_COLOR, ENG_FX_COLOR2, ENG_FX_FM};
 
@@ -7047,6 +7088,29 @@ static int mt_inst(const struct eng *e, int n, const struct eng_mt *m, int *tgt)
  * latches it again while it fades, and a macro that drives it (its node, its send, its beat repeat) leaves it
  * alone until the macro is back at the bottom: the guard is never undone the next block.
  */
+/* A granular set puts the grains first. The stems' effect to take back for them: the dearest
+ * one that is on a slot or on the send bus; -1: none is on (*fading: one is still fading out).
+ */
+static int gr_stem_fx(const struct eng *e, bool *fading)
+{
+	int best = -1, bc = -1;
+
+	for (int id = 0; id < ENG_FX_N; id++) {
+		const struct eng_inst *x = &e->fx[id];
+
+		if (id == ENG_FX_GRAIN || x->tgt < 0 || (x->tgt >= ENG_SLOTS && x->tgt != ENG_TGT_SEND)) {
+			continue;
+		}
+		if (!x->on) {
+			*fading = true;
+		} else if (fx_cost(e, id, x->k) > bc) {
+			best = id;
+			bc = fx_cost(e, id, x->k);
+		}
+	}
+	return best;
+}
+
 static int cpu_shed(struct eng *e, bool live)
 {
 	int best = -1, c;
@@ -7054,6 +7118,31 @@ static int cpu_shed(struct eng *e, bool live)
 	for (int id = 0; id < ENG_FX_N; id++) {
 		if (e->fx[id].tgt >= 0 && e->fx[id].on && (best < 0 || e->fx[id].seq > e->fx[best].seq)) {
 			best = id;
+		}
+	}
+	if (e->cfg.pads == ENG_PAD_GRAIN) {
+		/* a granular set's order: the stems' effects until the stems are dry, then the band
+		 * bank, the echo-verb and tape color the mode put on the master, then the newest of
+		 * what is left (the grains); the voices last (shed_voice), as in any set
+		 */
+		bool fading = false;
+		int g = gr_stem_fx(e, &fading);
+
+		if (g >= 0) {
+			best = g;
+		} else if (e->gr.bon) {
+			e->gr.bon = false;
+			e->gr.bref = true;
+			e->cpu_fades++;
+			return ENG_BANK_CY;
+		} else if (e->gr.von && e->fx[ENG_FX_VERB].on) {
+			best = ENG_FX_VERB;
+			e->gr.vref = true;
+			e->gr.von = false;
+		} else if (e->gr.con && e->fx[ENG_FX_COLOR].on) {
+			best = ENG_FX_COLOR;
+			e->gr.cref = true;
+			e->gr.con = false;
 		}
 	}
 	/* a chord already releasing frees nothing more: the next item goes instead */

@@ -325,7 +325,7 @@ try {
     assert.deepEqual(await js(`[...document.querySelectorAll(".mod .menu .entry b")].filter((b) => { const r = document.createRange(); r.selectNodeContents(b);
       return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size > b.textContent.split(/[ -]/).length; }).map((b) => b.textContent)`), []);
     assert.deepEqual(ty[1], ["tape color", `${C.admit([G.chainRecord({ ...(() => { const c = C.fromRecord(new Uint8Array(48)); c.nodes[0].on = c.nodes[1].on = true; return c; })(), tag: 0 })],
-      TUNE.defaults(), { lofi: 0, mono: 1 }).nodes[0][1].cost} cy`, "led on"]);
+      TUNE.defaults(), { lofi: 1, mono: 1 }).nodes[0][1].cost} cy`, "led on"]); // a new upload is lo-fi, 24 kHz: the default
     await js(`[...document.querySelectorAll(".mod .menu .entry")].find((e) => e.textContent.startsWith("whammy")).click()`);
     assert.equal(await js(sum), "chain · filter > whammy > space");
     assert.equal(await js(`document.activeElement.ariaLabel`), "drums node 2 type"); // the focus back on the readout
@@ -362,12 +362,15 @@ try {
     // the stem's lo-fi selector; one stem: the upload's lo-fi row follows it, and the row sets the stem
     const lofiSel = (t) => `[...document.querySelectorAll("[aria-label='drums lo-fi'] button")].find((b) => b.textContent === "${t}")`;
     const m0 = +(await js(`document.getElementById("cpu-num").dataset.model`));
-    await js(`${lofiSel("24k")}.click()`);
-    assert.equal(await js(`document.getElementById("lofi").value`), "1");
+    // a new upload is lo-fi: 24 kHz at 12 bits, the stem with it
+    assert.deepEqual(await js(`[document.getElementById("lofi").value, document.getElementById("bits").value]`), ["1", "12"]);
     assert.equal(await js(`${lofiSel("24k")}.getAttribute("aria-pressed")`), "true");
-    assert.notEqual(+(await js(`document.getElementById("cpu-num").dataset.model`)), m0, "lo-fi moves the meter");
-    await js(`[...document.querySelectorAll("#lofi + .hw-sel button")].find((b) => b.textContent === "off").click()`);
+    await js(`${lofiSel("off")}.click()`);
+    assert.equal(await js(`document.getElementById("lofi").value`), "0");
     assert.equal(await js(`${lofiSel("off")}.getAttribute("aria-pressed")`), "true");
+    assert.notEqual(+(await js(`document.getElementById("cpu-num").dataset.model`)), m0, "lo-fi moves the meter");
+    await js(`[...document.querySelectorAll("#lofi + .hw-sel button")].find((b) => b.textContent === "24k").click()`);
+    assert.equal(await js(`${lofiSel("24k")}.getAttribute("aria-pressed")`), "true");
     assert.equal(+(await js(`document.getElementById("cpu-num").dataset.model`)), m0);
     assert.equal(await js(`document.querySelector(".sw .soon")`), null);
     assert.equal(await js(`[...document.querySelectorAll("#brake button")].every((b) => b.disabled)`), true);
@@ -505,6 +508,9 @@ try {
     await cdp("DOM.setFileInputFiles", { nodeId, files: [wav, vox] });
     await until(`/^2 stems/.test(document.getElementById("stem-status").textContent) && document.querySelectorAll("[aria-label='vocals filter on at start']").length`, "2 stems in the rack");
     const model = async () => +(await js(`document.getElementById("cpu-num").dataset.model`));
+    // a new upload is lo-fi (24 kHz); this check costs the song at 48 kHz: the lo-fi row off, both stems with it
+    assert.equal(await js(`document.getElementById("lofi").value`), "1");
+    await js(`[...document.querySelectorAll("#lofi + .hw-sel button")].find((b) => b.textContent === "off").click()`);
     const want = (recs) => C.admit(recs, TUNE.defaults(), { lofi: 0, resample: false, mono: 3 }); // both wavs mono: mono on
     const zero = new Uint8Array(48);
     assert.equal(await model(), want([zero, zero]).model);
@@ -747,5 +753,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`note: ${e.message}`); }
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (19 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (21 checks)");
 process.exit(fail ? 1 : 0);

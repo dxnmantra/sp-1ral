@@ -704,7 +704,7 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  15u
+#define ENG_PLAY_VER  16u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -1014,6 +1014,7 @@ struct eng {
 		uint8_t lat;    /* latched actions on (bits) */
 		bool con, cref; /* tape color on the master is the mode's; refused: out until its values are 0 */
 		bool von, vref; /* the echo-verb, the same */
+		bool wait;      /* a request waits for a stem effect it took back to fade out: asked again a block */
 		bool bon;       /* the band bank runs on the grains (wet above 0, admitted at ENG_BANK_CY) */
 		bool bref;      /* ... was refused: out until its wet has been back at 0 */
 		uint8_t bkey;   /* the key its bands are on: the lead's key byte, + 0x40 none; 0xFF unset */

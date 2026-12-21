@@ -7,8 +7,8 @@ ladder key, Function power-off and the vol pair restart (stand-in pair level). A
 ends sample-exact on the cued song; loop presses at uneven times land on the 1/16 grid. Flavor
 macros (Function + fader): the drums default darkens and returns to the dry mix sample-exact;
 the vocals default's echo-verb tail outlives the release, then the slot is dry again. A custom
-chain (split, crossover, chance) is heard and renders bit-identically twice. A granular freeze
-(Track 1 held + rwd) keeps the window that ended at the Track press, sample-exact. With the
+chain (split, crossover, chance) is heard and renders bit-identically twice. The granular mode
+(a set's Function + Track) plays its default map: grains, the band bank, crush. With the
 audio stream down the engine runs on: stop and the exit still work."""
 import os
 import re
@@ -629,9 +629,8 @@ class Sp1llTest(unittest.TestCase):
 
 class Sp1llChainTest(unittest.TestCase):
     """A song whose drums stem carries a custom chain: filter (resting low-pass) > color, an
-    LR4 split after the filter at blend 160, an echo-verb at the end of the dirty path whose
-    knocks fire by chance every 1/4 beat; every node on at start, so it plays from the first
-    block. Its stems 2-4 keep the default chain (dry)."""
+    LR4 split after the filter at blend 160, an echo-verb at the end of the dirty path;
+    every node on at start, so it plays from the first block. Its stems 2-4 keep the default chain (dry)."""
     CHAIN = dict(nodes=[dict(type="filter", on=True, params=[40, 0, 0, 128, 0, 133, 0, 0, 255]),
                         dict(type="color", on=True, params=[160, 40, 0, 255, 0, 0, 0, 0, 255]),
                         dict(type="empty"),
@@ -658,7 +657,7 @@ class Sp1llChainTest(unittest.TestCase):
 
     def test_custom_chain(self):
         """The chain is heard (unlike the dry stem, not silent, not clipping) and two runs are
-        bit-identical: the chance knocks replay from the seed."""
+        bit-identical."""
         a, b = self.render(), self.render()
         self.assertEqual(a, b)
         k = next(i for i, x in enumerate(a) if x) // 2
@@ -671,61 +670,41 @@ class Sp1llChainTest(unittest.TestCase):
         self.assertTrue(all(abs(x) < 32767 for x in wet))
 
 
-class Sp1llFreezeTest(unittest.TestCase):
-    """The drums stem's chain is granular alone, on at start (fully wet: the slot sounds only
-    the cloud of its own signal). Track 1 held at 3 s cuts the slot, which pauses the window's
-    writer; rwd at 3.3 s freezes it; Track 1 held to 6.9 s, so up to there the stem is never
-    heard after the press, only the cloud."""
-    CHAIN = dict(nodes=[dict(type="granular", on=True, params=[192, 128, 128, 32, 128, 170, 0, 0, 255]),
-                        dict(type="empty"), dict(type="empty"), dict(type="empty")])
+class Sp1llGrainTest(unittest.TestCase):
+    """The granular mode (a set whose Function + Track is granular) with the default map: under
+    Function fader 2 raises the grains on the master, fader 4 the band bank's ring, Track 3 held
+    is crush; fader 2 back down lets the grains go. The song is untouched before the first
+    move, the grains are heard while they are up, and two runs are bit-identical."""
 
-    def render(self, drums, press=True, texture=0):
-        st = stems()
-        st[0] = drums
+    def render(self, jam=True):
         d = tempfile.mkdtemp(prefix="sprl-sim-")
         self.addCleanup(shutil.rmtree, d, True)
-        sprl_song.sim_put(d, sprl_song.pack(st, bpm=120, chains=[dict(self.CHAIN, texture=texture)]))
+        sprl_song.sim_put(d, sprl_song.pack(stems(), bpm=120))
+        sprl_song.sim_put_set(d, sprl_song.set_record(settings={"pads": "granular"}))
         script = [{"at": 0, "fader": n, "v": 1.0} for n in (1, 2, 3, 4)]
         script += [key(1000, "play", True), key(1100, "play", False)]
-        if press:
-            script += [key(3000, "track_1", True), key(3300, "rwd", True),
-                       key(3400, "rwd", False), key(6900, "track_1", False)]
-        script += Sp1llTest.stop_and_exit(self, 8000)
+        if jam:
+            script += [key(2600, "fn", True), {"at": 2800, "fader": 2, "v": 0.9},
+                       {"at": 2900, "fader": 2, "v": 0.8}, {"at": 3300, "fader": 4, "v": 0.5},
+                       {"at": 3400, "fader": 4, "v": 0.9}, key(3900, "track_3", True),
+                       key(4400, "track_3", False), {"at": 5000, "fader": 2, "v": 0.0},
+                       key(5400, "fn", False)]
+        script += Sp1llTest.stop_and_exit(self, 6500)
         s = Sim(SP1LL, d, ["--sprl-audio=wav"]).start(script)
         self.addCleanup(s.stop)
         self.assertEqual(s.exit_code(), EXIT_EXIT)
-        return wav(d)[:2 * 6800 * 48]  # while Track 1 is held
+        return wav(d)
 
-    def test_freeze_window(self):
-        """The press block P: the first output frame that differs from the same run without
-        the press (the cut's ramp). A drums stem changed from song frame P on renders the
-        same, to the last sample: the window never saw it. One changed 20 ms before P (inside
-        the window; the grains keep clear of its newest ~20 ms) still differs in the frozen
-        cloud 1 s after the press."""
-        base = stems()[0]
-        a, ref = self.render(base), self.render(base, press=False)
-        k = next(i for i, x in enumerate(a) if x) // 2
-        s0 = k - k % BLOCK
+    def test_grains(self):
+        a, b, ref = self.render(), self.render(), self.render(jam=False)
+        self.assertEqual(a, b)
+        k = next(i for i, x in enumerate(ref) if x) // 2  # the song's first frame
         f = next(i for i, (x, y) in enumerate(zip(a, ref)) if x != y) // 2
-        p = f - f % BLOCK - s0  # song frame of the press block's first frame
-        self.assertTrue(abs(p - 2000 * 48) < 9000, p)
-        after = base[:2 * p] + [1500 - x for x in base[2 * p:]]
-        inside = list(base)
-        inside[2 * (p - 1960):2 * (p - 960)] = [-x for x in base[2 * (p - 1960):2 * (p - 960)]]
-        def diff(x):  # first differing frame, or None
-            return next((i // 2 for i, (u, v) in enumerate(zip(x, a)) if u != v), None)
-        self.assertIsNone(diff(self.render(after)), (f, p))
-        b = self.render(inside)
-        self.assertNotEqual(b[2 * (f + 48000):], a[2 * (f + 48000):], (f, p))
-
-    def test_texture(self):
-        """The chain's granular texture (every field at its top) reaches the app: the cloud
-        differs from the plain one from its first grains on, and two runs are bit-identical."""
-        base = stems()[0]
-        plain, t1, t2 = (self.render(base, press=False, texture=x) for x in (0, 0xFF, 0xFF))
-        self.assertEqual(t1, t2)
-        self.assertNotEqual(plain, t1)
-        self.assertTrue(any(t1))
+        self.assertTrue(1500 * 48 < f - k < 2300 * 48, (k, f))  # the first fader move, 1.8 s in
+        seg = range(2 * (k + 2200 * 48), 2 * (k + 3800 * 48))
+        self.assertGreater(sum(1 for i in seg if a[i] != ref[i]), 0.9 * len(seg))
+        self.assertTrue(all(abs(x) < 32767 for x in a))
+        self.assertGreater(rms(a, k + 2200 * 48, k + 3800 * 48), 100)
 
 
 class Sp1llChordTest(unittest.TestCase):

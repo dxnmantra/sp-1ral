@@ -6935,7 +6935,13 @@ static void test_grain_mode(void)
 	fader(1, 800);
 	run(2);
 	CHECK(E.nacks == n0 + 1 && x->tgt == ENG_TGT_MASTER && E.gr.in);
-	/* the CPU guard takes the grains: the mode lets go, the macro waits at its bottom */
+	/* the CPU guard takes the band bank (fader 4 has it up), then the grains: the mode lets go,
+	 * the macro waits at its bottom
+	 */
+	CHECK(E.gr.bon);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(14);
+	CHECK(!E.gr.bon && E.gr.bref && E.gr.in && x->tgt == ENG_TGT_MASTER);
 	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
 	run(14);
 	CHECK(x->tgt < 0 && !E.gr.in);
@@ -7020,6 +7026,109 @@ static void test_grain_bank(void)
 	fader(1, 600); /* ... and back with them: its wet is still up */
 	run(2);
 	CHECK(E.gr.in && E.gr.bon);
+}
+
+/* A granular set puts the grains first when the CPU is short. Asked for with no room, the
+ * grains (and what the map turns on) take back the stems' effects, the dearest first, and come
+ * in when its fade is over; with every stem dry and still no room: the double flash. A stem
+ * the hand cuts frees its cycles: the bank refused with 4 stems playing fits with two cut. The
+ * guard's order: the stems' effects, the band bank, the echo-verb, tape color, the grains.
+ */
+static void test_grain_first(void)
+{
+	const struct eng_inst *x = &E.fx[ENG_FX_GRAIN], *c = &E.fx[ENG_FX_COLOR], *w = &E.fx[ENG_FX_WAH];
+	uint32_t n0, f0;
+
+	/* admission: tape color on slot 1 is taken back for the grains */
+	gr_setup();
+	CHECK(eng_fx_latch(&E, ENG_FX_COLOR, 0) && eng_fx_latch(&E, ENG_FX_WAH, 1));
+	run(15);
+	E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) - 200;
+	n0 = E.nacks;
+	f0 = E.cpu_fades;
+	fader(1, 600);
+	run(2);
+	CHECK(!E.gr.in && x->tgt < 0 && !c->on && c->guard && w->on && E.nacks == n0 && E.cpu_fades == f0 + 1);
+	run(20);
+	CHECK(E.gr.in && x->tgt == ENG_TGT_MASTER && c->tgt < 0 && w->on && E.nacks == n0 && E.cpu_fades == f0 + 1);
+	CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	/* it does not come back by itself */
+	fader(1, 0);
+	run(30);
+	CHECK(!E.gr.in && c->tgt < 0);
+	/* every stem dry (the wah goes first) and still no room: the double flash, once */
+	E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) - 100;
+	fader(1, 600);
+	run(30);
+	CHECK(!E.gr.in && w->tgt < 0 && E.nacks == n0 + 1 && (E.gr.ref & 2u));
+	fader(1, 700);
+	run(2);
+	CHECK(E.nacks == n0 + 1);
+	/* 4 stems playing, room for the grains and 50 more (the 48 kHz song on the device): the
+	 * band bank is refused; two slots cut by hand and it fits
+	 */
+	gr_setup();
+	E.cfg.cost[ENG_CY_VOICE] = E.cfg.cost[ENG_CY_RESAMPLE] = 95; /* the device's table */
+	E.cfg.cost[ENG_CY_CUT] = 10;
+	fader(1, 600);
+	run(30);
+	E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) - 50;
+	n0 = E.nacks;
+	fader(3, 300);
+	run(2);
+	CHECK(E.gr.in && !E.gr.bon && E.gr.bref && E.nacks == n0 + 1);
+	fader(3, 0);
+	run(2);
+	key(ENG_FN, false);
+	run(2);
+	tap(ENG_T1);
+	tap(ENG_T2);
+	run(30);
+	CHECK(E.slot[0].cut && E.slot[1].cut && E.gr.in);
+	key(ENG_FN, true);
+	run(5);
+	no_thaw();
+	fader(3, 200);
+	run(2);
+	fader(3, 300);
+	run(2);
+	CHECK(E.gr.bon && !E.gr.bref && E.nacks == n0 + 1 && eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	/* the guard's order */
+	gr_setup();
+	E.cfg.snap_on = ENG_SNAP_OFF;
+	memcpy(E.cfg.gmac[4], (uint8_t[ENG_GM_REC]){3, ENG_GP_VERB, 0, 0, 200, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	memcpy(E.cfg.gmac[5], (uint8_t[ENG_GM_REC]){3, ENG_GP_COLOR, 0, 0, 200, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+	E.cfg.cost[ENG_CY_OVERHEAD] = 0; /* room for all of it */
+	E.cfg.cost[ENG_CY_VERB] = 100;
+	fader(1, 600);
+	run(30);
+	fader(3, 300);
+	run(2);
+	gr_tap(ENG_T1);
+	gr_tap(ENG_T2);
+	CHECK(eng_fx_latch(&E, ENG_FX_WAH, 1));
+	run(15);
+	CHECK(E.gr.in && E.gr.bon && E.gr.von && E.gr.con && w->on);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(14);
+	CHECK(w->tgt < 0 && E.gr.bon && E.gr.von && E.gr.con && E.gr.in);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(14);
+	CHECK(!E.gr.bon && E.gr.von && E.gr.con && E.gr.in);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(14);
+	CHECK(!E.gr.von && E.fx[ENG_FX_VERB].tgt < 0 && E.gr.con && E.gr.in);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(14);
+	CHECK(!E.gr.con && c->tgt < 0 && E.gr.in && x->on);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(14);
+	CHECK(!E.gr.in && x->tgt < 0);
+	n0 = E.nacks;
+	run(30);
+	CHECK(E.nacks == n0 && E.slot[0].mute.tgt == 1.0f); /* nothing asks again by itself; no slot was cut */
+	key(ENG_FN, false);
+	run(2);
 }
 
 static void test_grain_cue(void)
@@ -7290,18 +7399,35 @@ static void test_grain_chords_inert(void)
 static void test_grain_soup(void)
 {
 	static const uint8_t keys[] = {ENG_T1, ENG_T2, ENG_T3, ENG_T4, ENG_FN, ENG_PLAY, ENG_RWD, ENG_FWD};
-	int bad = 0;
+	int bad = 0, over = 0, nan = 0, bank = 0, col = 0, verb = 0;
 
 	for (uint32_t seed = 1; seed <= 60; seed++) {
 		uint32_t r = seed * 2654435761u;
 		uint16_t dn = 0;
 
+		lofi_sh = seed % 3u == 0; /* every third: a lo-fi song at 24 kHz, with its tape bed */
+		lofi_hiss = (uint8_t)lofi_sh;
+		make_song(0, 120, 0);
 		setup(0, 65536);
 		E.cfg.pads = ENG_PAD_GRAIN;
 		E.cfg.ghold = seed & 1u;
 		E.cfg.gbars = 2;
 		play_from_start();
 		run_to(30000);
+		if (seed % 4u == 2) { /* the default map has no echo-verb: Track 2 throws it here */
+			memcpy(E.cfg.gmac[5], (uint8_t[ENG_GM_REC]){(uint8_t)(seed & 8u ? 3 : 1), ENG_GP_VERB, 0, 0, 200,
+				0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF}, ENG_GM_REC);
+		}
+		if (seed & 2u) { /* half begin in the grains: Function held, the granulate macro up */
+			key(ENG_FN, true);
+			dn |= 1u << ENG_FN;
+			run(5);
+			no_thaw();
+			fader(1, 300);
+			step();
+			fader(1, 700);
+			step();
+		}
 		for (int i = 0; i < 1500; i++) {
 			r = r * 1664525u + 1013904223u;
 			if ((r >> 8) % 7u == 0) {
@@ -7311,12 +7437,21 @@ static void test_grain_soup(void)
 				if (k == ENG_PLAY && (dn >> ENG_FN & 1u)) {
 					k = ENG_T4;
 				}
+				if (k == ENG_FN && (dn >> ENG_FN & 1u) && (seed & 2u) && (r >> 24) % 4u) {
+					k = ENG_T1 + (int)((r >> 26) % 3u); /* ... and stay under Function longer */
+				}
 				dn ^= (uint16_t)(1u << k);
 				key(k, dn >> k & 1u);
 			} else if ((r >> 8) % 7u == 1) {
 				fader((int)((r >> 16) % 4u), (int)((r >> 20) % 1024u));
 			}
 			step();
+			/* the admit model holds whatever was asked for; the bank's states stay numbers */
+			over += eng_fx_cycles(&E) > eng_fx_budget(&E);
+			nan += E.bank.peak != E.bank.peak || E.bank.ox[0] != E.bank.ox[0];
+			bank += E.gr.bon;
+			col += E.gr.con;
+			verb += E.gr.von;
 		}
 		for (size_t i = 0; i < sizeof(keys); i++) {
 			key(keys[i], false);
@@ -7344,9 +7479,15 @@ static void test_grain_soup(void)
 			bad += !E.slot[n].cut && E.slot[n].mute.tgt != 1.0f;
 		}
 		bad += E.gr.in || E.gr.frz || E.gr.hold || E.gr.lp || E.gr.act || E.fx[ENG_FX_GRAIN].tgt >= 0;
+		bad += E.gr.bon || E.gr.con || E.gr.von || E.gr.lat || E.fx[ENG_FX_COLOR].tgt >= 0 || E.fx[ENG_FX_VERB].tgt >= 0;
 		bad += E.gr.lp || (E.cfg.ghold == 0 && E.loop_on && !E.loop_latch);
 	}
+	lofi_sh = 0;
+	lofi_hiss = 0;
+	make_song(0, 120, 0);
 	CHECK(bad == 0);
+	CHECK(over == 0 && nan == 0 && bank > 100 && col > 100 && verb > 100);
+	printf("  grain soup: blocks over the model %d; with the band bank %d, tape color %d, the echo-verb %d\n", over, bank, col, verb);
 	if (bad) {
 		printf("  grain soup: %d left held\n", bad);
 	}
@@ -9807,6 +9948,7 @@ int main(int argc, char **argv)
 	test_pads();
 	test_grain_mode();
 	test_grain_bank();
+	test_grain_first();
 	test_grain_cue();
 	test_grain_stems();
 	test_grain_hold();

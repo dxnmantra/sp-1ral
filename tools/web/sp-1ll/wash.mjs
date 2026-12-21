@@ -139,7 +139,7 @@ export function relevel(levels, n) {
 // and what it did stays on the particle below it: a device shows only in what it does to the sand. Three values a
 // cell: 0 black, 1 the LED dim, 2 the LED full. Everything random is a hash of the grain and the piece: the same
 // settings and size give the same pictures.
-export const SAND = { PERIOD: 300, MAX: 4096, PIECES: 110, FALL: 40 * 60 }; // (frames a grain takes through the view)
+export const SAND = { PERIOD: 18, MAX: 8192, PIECES: 7, FALL: 40 * 60 }; // (frames between two grains; pieces a grain at the densest; frames through the view)
 const hash = (a, b) => { let x = (a * 374761393 + b * 668265263) >>> 0; x = ((x ^ (x >>> 13)) * 1274126177) >>> 0; return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
 /** What the picture needs of a wash (0..1 each): the wash by the fader (its amount: 0 at the bottom, the level it
  *  picks), the devices by their amounts and the scenes that are on. */
@@ -150,16 +150,21 @@ export function sandOf(w, fader = w.fader) {
     ring: { a: r.a * r.s.wet / 255, decay: r.s.decay / 255, waves: r.s.waves / 255 }, color: { a: c.a, drive: c.s.drive / 255, crush: c.s.crush / 255, noise: (c.s.noise || 0) / 255 },
     space: { a: s.a * s.s.wet / 255, decay: s.s.decay / 255 } };
 }
-const F_CLOUD = 1, F_HOT = 2, F_TRAIL = 4, F_NOISE = 8, F_FINE = 16;
+const F_CLOUD = 1, F_HOT = 2, F_TRAIL = 4, F_NOISE = 8, F_FINE = 16, F_ECHO = 32;
 /** The view's state at W x H cells: step(v) moves it a frame on under the settings v (sandOf), frame(sel) is its
- *  picture. The particles are typed arrays (n of them): x, y, vx, vy, nx / nv (the ring's push and its swing back),
- *  g (the grain), j (the piece), sz, blk (the color's block), trail, lit (frames), fl (F_CLOUD, F_HOT, F_TRAIL; F_NOISE: it has shed its noise, F_FINE: it is a speck of it). */
+ *  picture. The funnel lets out a thin steady stream of grains (one every PERIOD frames, each a cell or two off the
+ *  center line): that is the picture with everything at its minimum, and what every device acts on. What a device
+ *  does to a particle is by the settings as they are now, for every particle in or under its window: a change shows
+ *  in the whole view at once. The particles are typed arrays (n of them): x, y, vx, vy, nx / nv (the ring's push and
+ *  its swing back), g (the grain), j (the piece: 0 the grain itself), pc (a grain's pieces out), sz, blk (the color's
+ *  block), trail, lit (frames), fl (F_CLOUD a wash's piece, F_HOT, F_TRAIL, F_NOISE: it has shed its noise, F_FINE: a
+ *  speck of it, F_ECHO: a ring's echo). */
 export class Sand {
   constructor(W = 256, H = 448) {
     const M = SAND.MAX, f = () => new Float32Array(M), b = () => new Uint8Array(M);
-    Object.assign(this, { W, H, t: 0, n: 0, band: -1, front: -1, v: null, skip: "",
+    Object.assign(this, { W, H, cx: W >> 1, t: 0, n: 0, band: -1, front: -1, v: null, skip: "", s0: 0, nz0: 0,
       FUNNEL: Math.round(H * 0.06), CLEAR: Math.round(H * 0.06), x: f(), y: f(), vx: f(), vy: f(), nx: f(), nv: f(), tv: f(),
-      g: new Uint16Array(M), j: new Uint16Array(M), lit: new Uint16Array(M), sz: b(), blk: b(), trail: b(), fl: b(), px: new Uint8Array(W * H) });
+      g: new Uint16Array(M), j: new Uint16Array(M), lit: new Uint16Array(M), pc: b(), sz: b(), blk: b(), trail: b(), fl: b(), px: new Uint8Array(W * H) });
     this.WIN = Math.floor((H - this.FUNNEL - this.CLEAR) / 4);
     this.GAP = Math.max(2, Math.round(this.WIN / 16)); // a window's rules stand this far inside it: between two windows, twice that of black
     this.fall = H / SAND.FALL;
@@ -167,50 +172,60 @@ export class Sand {
   top(k) { return this.FUNNEL + this.CLEAR + this.WIN * k; } // window k's first row
   add(g, j, x, y, vx, vy, sz, fl) {
     const i = this.n; if (i >= SAND.MAX) return;
-    this.n++; this.tv[i] = j ? this.fall * (0.55 + 0.9 * hash(g, 7 * j + 5)) : this.fall; /* (a piece's own speed of fall: a burst becomes a cloud, not a row) */ this.x[i] = x; this.y[i] = y; this.vx[i] = vx; this.vy[i] = vy; this.nx[i] = this.nv[i] = 0;
-    this.g[i] = g; this.j[i] = j; this.sz[i] = sz; this.fl[i] = fl; this.blk[i] = this.trail[i] = this.lit[i] = 0;
+    this.n++; this.tv[i] = j ? this.fall * (0.55 + 0.9 * hash(g, 7 * j + 5)) : this.fall; /* (a piece's own speed of fall: a burst becomes a cloud, not a row) */ this.x[i] = Math.min(this.W - 5, Math.max(4, x)); this.y[i] = y; this.vx[i] = vx; this.vy[i] = vy; this.nx[i] = this.nv[i] = 0;
+    this.g[i] = g; this.j[i] = j; this.sz[i] = sz; this.fl[i] = fl; this.blk[i] = this.trail[i] = this.lit[i] = this.pc[i] = 0;
   }
   /** skip: a device name whose window does nothing (the tests' identity). */
   step(v, skip = "") {
-    const { W, H, WIN, fall } = this, on = (d) => d !== skip && v[d].a > 0, t = this.t++, n0 = this.n, t0 = this.top(0), drag = 0.012;
+    const { W, H, WIN, fall } = this, on = (d) => d !== skip && v[d].a > 0, t = this.t++, n0 = this.n, t0 = this.top(0), t2 = this.top(2), t3 = this.top(3), drag = 0.012;
     const wa = on("wash"), ri = on("ring"), co = on("color"), sp = on("space"), cc = v.color.a * Math.max(v.color.drive, v.color.crush);
-    this.v = v; this.skip = skip;
-    if (t % SAND.PERIOD === 0) this.add(t / SAND.PERIOD & 65535, 0, W / 2, this.FUNNEL - 1, 0, fall, 1, 0);
+    // the wash: pieces a grain by the density, their speed apart by the spread, some of 2 cells by the size
+    const want = wa ? Math.max(1, Math.round(v.wash.a * v.wash.dens * SAND.PIECES)) : 0, s = wa ? (0.15 + v.wash.spread) * v.wash.a * W / 3600 : 0, big = wa ? v.wash.size * v.wash.a * 0.6 : 0;
+    const re = this.s0 > 0 && s > 0 ? s / this.s0 : 1, nz = co ? v.color.a * (v.color.noise || 0) : 0, renz = nz !== this.nz0, bl = cc > 0.5 ? 3 : 2, tr = sp ? Math.round(4 + 28 * v.space.a * v.space.decay) : 0;
+    this.v = v; this.skip = skip; this.s0 = s; this.nz0 = nz;
+    if (t % SAND.PERIOD === 0) { const g = t / SAND.PERIOD & 65535; this.add(g, 0, this.cx + Math.round(3 * hash(g, 11) - 1.5), this.FUNNEL - 1, 0, fall, 1, 0); }
     // the wash's band (rows, down the view at the scan's speed), the ring's front (columns, left to right in 3 to 8 s)
     this.band = wa ? (t * H / 600 * (0.2 + v.wash.scan)) % H : -1;
     const f0 = this.front, f1 = ri ? (t * W / (480 - 300 * v.ring.waves)) % W : -1;
     this.front = f1;
     for (let i = 0; i < n0; i++) {
-      const k = Math.floor((this.y[i] - t0) / WIN), g = this.g[i], j = this.j[i];
-      if (k === 0 && wa) {
-        if (!(this.fl[i] & F_CLOUD)) { // the grain bursts: pieces by the density, their speed apart by the spread, some of 2 cells by the size
-          const m = Math.round(v.wash.a * v.wash.dens * SAND.PIECES), s = (0.15 + v.wash.spread) * v.wash.a * W / 3600;
-          this.fl[i] |= F_CLOUD;
-          for (let q = 1; q <= m; q++) this.add(g, q, this.x[i], this.y[i], (2 * hash(g, 3 * q) - 1) * s, this.vy[i] * (0.5 + hash(g, 3 * q + 1)), hash(g, 3 * q + 2) < v.wash.size * v.wash.a * 0.6 ? 2 : 1, F_CLOUD);
-        } else if (j) this.vx[i] *= 1.0015; // and they keep drifting apart in it
+      const y = this.y[i], k = Math.floor((y - t0) / WIN), g = this.g[i], j = this.j[i];
+      let fl = this.fl[i];
+      if (!j && y >= t0) { // a grain in or under the wash's window: its pieces, as many as the density says now (a later one where it would be by now)
+        for (; this.pc[i] < want; this.pc[i]++) { const q = this.pc[i] + 1, age = (y - t0) / fall, vx = (2 * hash(g, 3 * q) - 1) * s;
+          this.add(g, q, this.x[i] + vx * age, y + (0.9 * hash(g, 7 * q + 5) - 0.45) * (y - t0), vx, fall * (0.5 + hash(g, 3 * q + 1)), 1, F_CLOUD); }
+        this.pc[i] = want;
       }
+      if (fl & F_CLOUD && !(fl & (F_FINE | F_ECHO))) { // a piece: gone when the density has no place for it; its spread and size the settings'
+        if (j > want) { this.y[i] = H + 99; continue; }
+        this.vx[i] *= re * (k === 0 ? 1.0015 : 1); this.sz[i] = hash(g, 3 * j + 2) < big ? 2 : 1;
+      }
+      if (fl & F_ECHO && !ri || fl & F_FINE && (!nz || renz)) { this.y[i] = H + 99; continue; }
+      if (renz) fl &= ~F_NOISE;
+      if (!ri) this.lit[i] = 0;
       if (k === 1 && ri) { // the front passes a piece: it is lit, and pushed along; then it swings back and forth
-        const x = this.x[i];
-        if (f0 >= 0 && (f0 <= f1 ? x > f0 && x <= f1 : x > f0 || x <= f1)) { this.lit[i] = Math.round(30 + 200 * v.ring.decay); this.nv[i] += (0.25 + 0.75 * v.ring.a) * W / 500;
+        const x = this.x[i], xs = (x + 1.5 * (y - t0 - WIN)) % W; // (the front leans: it reaches a piece further down later, so a column bends as a wave)
+        if (f0 >= 0 && (f0 <= f1 ? xs > f0 && xs <= f1 : xs > f0 || xs <= f1)) { this.lit[i] = Math.round((480 - 300 * v.ring.waves) * (0.3 + 0.7 * v.ring.decay)); /* (lit for a part of the front's round, by the decay) */ this.nv[i] += (0.25 + 0.75 * v.ring.a) * W / 250;
           // a grain leaves echoes of itself, carried on by the wave
-          if (!j) for (let q = 1; q <= 6; q++) this.add(g, 1000 + 8 * (t & 4095) + q, x, this.y[i], W / (480 - 300 * v.ring.waves) * q / 9, this.vy[i], 1, F_CLOUD); }
+          if (!j) for (let q = 1; q <= 3; q++) this.add(g, 1000 + 8 * (t & 4095) + q, x, y, W / (480 - 300 * v.ring.waves) * q / 5, this.vy[i], 1, F_CLOUD | F_ECHO); }
       }
-      if (k === 2 && co && !(this.fl[i] & F_FINE)) { // chunkier: a block of 2 or 3 cells on a coarser grid, more of them full
-        const b = cc > 0.5 ? 3 : 2; if (b > this.blk[i]) this.blk[i] = b;
-        if (hash(g, 197 + j) < 0.3 + 0.7 * cc) this.fl[i] |= F_HOT;
-        if (!(this.fl[i] & F_NOISE)) { // the noise: a second, finer cloud around it, of single dim cells (a lone grain sheds the most)
-          const nz = v.color.a * v.color.noise, m = j ? Math.floor(2 * nz + hash(g, 419 + j)) : Math.round(10 * nz), jj = (j * 13 + 40000) & 65535;
-          this.fl[i] |= F_NOISE;
-          for (let q = 1; q <= m; q++) this.add(g, (jj + q) & 65535 || 1, this.x[i] + (2 * hash(g, jj + 5 * q) - 1) * W / 24, this.y[i] + hash(g, jj + 5 * q + 1) * WIN / 4,
+      // the color, from its window down: chunkier (a block of 2 or 3 cells on a coarser grid, more of them full), and
+      // its noise: a second, finer cloud around each, of single dim cells (a lone grain sheds the most)
+      if (y >= t2 && co && !(fl & F_FINE)) {
+        this.blk[i] = bl; fl = hash(g, 197 + j) < 0.3 + 0.7 * cc ? fl | F_HOT : fl & ~F_HOT;
+        if (nz && !(fl & F_NOISE)) {
+          const m = j ? Math.floor(1.2 * nz + hash(g, 419 + j)) : Math.round(6 * nz), jj = (j * 13 + 40000) & 65535;
+          fl |= F_NOISE;
+          for (let q = 1; q <= m; q++) this.add(g, (jj + q) & 65535 || 1, this.x[i] + (2 * hash(g, jj + 5 * q) - 1) * W / 24, y + hash(g, jj + 5 * q + 1) * WIN / 4,
             (2 * hash(g, jj + 5 * q + 2) - 1) * W / 9000, this.vy[i], 1, F_CLOUD | F_FINE);
         }
-      }
-      if (k === 3 && sp) { // it floats, and some leave a thin trail
-        const tr = Math.round(4 + 28 * v.space.a * v.space.decay);
-        this.vy[i] *= 1 - 0.03 * v.space.a; if (tr > this.trail[i]) this.trail[i] = tr;
-        if (!j || hash(g, 311 + j) < 0.3) this.fl[i] |= F_TRAIL;
-      }
-      this.nv[i] += -0.004 * this.nx[i] - 0.012 * this.nv[i]; this.nx[i] += this.nv[i]; if (this.lit[i]) this.lit[i]--;
+      } else { this.blk[i] = 0; fl &= ~F_HOT; }
+      if (y >= t3 && sp) { // the space: it floats, and leaves a thin trail (every grain, some of a cloud's pieces)
+        this.vy[i] *= 1 - 0.03 * v.space.a; this.trail[i] = tr;
+        fl = !j || hash(g, 311 + j) < 0.3 ? fl | F_TRAIL : fl & ~F_TRAIL;
+      } else { this.trail[i] = 0; fl &= ~F_TRAIL; }
+      this.fl[i] = fl;
+      this.nv[i] += -0.004 * this.nx[i] - 0.004 * this.nv[i]; this.nx[i] += this.nv[i]; if (this.lit[i]) this.lit[i]--;
       if (j) this.vx[i] += (hash(g * 131 + j, t >> 5) - 0.5) * 0.0015 * W / 256; // a small drift
       this.vy[i] = Math.max(fall / 5, (this.vy[i] + this.tv[i] * drag) * (1 - drag)); this.vx[i] *= 1 - drag / 12;
       this.x[i] += this.vx[i]; this.y[i] += this.vy[i];
@@ -219,25 +234,25 @@ export class Sand {
     let m = 0; // the ones past the view go
     for (let i = 0; i < this.n; i++) {
       if (this.y[i] >= H + 40) continue;
-      if (m !== i) for (const a of [this.x, this.y, this.vx, this.vy, this.nx, this.nv, this.tv, this.g, this.j, this.lit, this.sz, this.blk, this.trail, this.fl]) a[m] = a[i];
+      if (m !== i) for (const a of [this.x, this.y, this.vx, this.vy, this.nx, this.nv, this.tv, this.g, this.j, this.lit, this.pc, this.sz, this.blk, this.trail, this.fl]) a[m] = a[i];
       m++;
     }
     this.n = m;
   }
   /** The picture: W x H values (0, 1, 2), valid until the next frame(). sel: the device whose window is marked. */
   frame(sel = "") {
-    const { W, H, FUNNEL, WIN, GAP, px } = this;
+    const { W, H, FUNNEL, WIN, GAP, cx, px } = this;
     const put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
     px.fill(0);
-    for (let y = 0; y < FUNNEL; y++) { const h = Math.max(1, Math.round((FUNNEL - 1 - y) * 1.6)); put(W / 2 - h, y, 1); put(W / 2 + h, y, 1); } // the funnel
-    ORDER.forEach((d, k) => { // a window: a rule along its top and its bottom, the marked one's full
-      const b = d === sel ? 2 : 1, y0 = this.top(k);
-      px.fill(b, (y0 + GAP) * W, (y0 + GAP) * W + W); px.fill(b, (y0 + WIN - 1 - GAP) * W, (y0 + WIN - 1 - GAP) * W + W);
+    for (let y = 0; y < FUNNEL; y++) { const h = Math.max(1, Math.round((FUNNEL - 1 - y) * 1.6)); put(cx - h, y, 1); put(cx + h, y, 1); } // the funnel
+    ORDER.forEach((d, k) => { // a window: a rule along its top and its bottom: the marked one's full and two rows, the others' dim and one
+      const y0 = this.top(k) + GAP, y1 = this.top(k) + WIN - 1 - GAP;
+      if (d === sel) { px.fill(2, y0 * W, (y0 + 2) * W); px.fill(2, (y1 - 1) * W, (y1 + 1) * W); } else { px.fill(1, y0 * W, y0 * W + W); px.fill(1, y1 * W, y1 * W + W); }
     });
     for (let i = 0; i < this.n; i++) {
-      const blk = this.blk[i], sz = blk || this.sz[i], g = blk ? 2 * blk : 1, y0 = blk ? this.top(2) : 0; // a block sits on a grid twice its size (never above the color window)
+      const blk = this.blk[i], sz = blk || (this.lit[i] ? 2 : this.sz[i]), g = blk ? 2 * blk : 1, y0 = blk ? this.top(2) : 0; // a block sits on a grid twice its size (never above the color window)
       const x = Math.floor(Math.round(this.x[i] + this.nx[i]) / g) * g, y = Math.max(y0, Math.floor(Math.round(this.y[i]) / g) * g), lit = this.lit[i];
-      const b = !(this.fl[i] & F_CLOUD) || this.fl[i] & F_HOT || lit || Math.abs(this.y[i] - this.band) < H / 60 ? 2 : 1; // a cloud's piece is dim but under the band
+      const b = !(this.fl[i] & F_CLOUD) || this.fl[i] & (F_HOT | F_ECHO) || lit || Math.abs(this.y[i] - this.band) < H / 60 ? 2 : 1; // a cloud's piece is dim but under the band; a grain, an echo, a lit or hot one full
       if (this.fl[i] & F_TRAIL) for (let q = 1, tr = this.trail[i]; q <= tr && y - q >= this.top(3); q += q < tr / 3 ? 1 : q < 2 * tr / 3 ? 2 : 3) put(x, y - q, 1); // one cell wide, thinning out
       for (let a = 0; a < sz; a++) for (let c = 0; c < sz; c++) put(x + a, y + c, b);
     }

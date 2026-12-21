@@ -391,7 +391,7 @@ const num = (v, max, on, knob = "") => { // shown as a knob (panel.mjs), named b
 const sel = (opts, v, on) => {
   const el = document.createElement("select");
   for (const [k, t] of opts) el.add(new Option(t, k, false, k === v));
-  el.onchange = () => on(isNaN(+el.value) ? el.value : +el.value);
+  el.onchange = () => on(el.value === "" || isNaN(+el.value) ? el.value : +el.value); // ("": the empty default, not 0)
   return el;
 };
 
@@ -529,6 +529,7 @@ function laneRow(l, i) {
       : num(l.node, 3, (v) => { l.node = v; redo(); })),
     field("param", l.bind === "chord" ? sel([[0, "level"], [1, "tone"]], l.param & 1, (v) => { l.param = v; redo(); }) : num(l.param, 8, (v) => { l.param = v; redo(); })));
   if (l.src === "shape") li.append(field("shape", sel([["", "shape…"], ...st.set.shapes.map((_, k) => [k, `shape ${k + 1}`])], "", (k) => {
+    if (k === "") return;
     Object.assign(l, { points: [...st.set.shapes[k].points], morph: st.set.shapes[k].morph }); redo(); }), `points ${l.points.join(" ")}, morph ${l.morph}`));
   return li;
 }

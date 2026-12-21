@@ -469,6 +469,14 @@ try {
     await put("granular fader 4", "");
     await until(`${packed}.then((x) => x === "0,0,0,0,0,0,0,0,0")`, "back to the default", 5000);
     assert.equal(await js(`${lab("fader 4 target 1")} === undefined`), true);
+    // a menu with an empty default: back on it, it is the default again when the settings are drawn anew (not its first numbered choice)
+    await put("wash entry", "2");
+    await put("wash entry", "");
+    await put("wash ramp", "8");
+    await put("wash ramp", "");
+    await put("granular fader 4", "own");
+    await put("granular fader 4", "");
+    for (const t of ["wash entry", "wash ramp"]) assert.equal(await js(`document.getElementById(${lab(t)}.htmlFor).selectedOptions[0].textContent`), "device default", t);
   });
 
   await check("jams: the panel; making the pool and adding a jam need a link and a pool", async () => {
@@ -670,6 +678,18 @@ try {
     assert.equal(await js(`document.querySelectorAll("#dev .fhit")[1].ariaLabel`), "fader 2, live");
     assert.ok(+(await js(`document.querySelectorAll("#dev .fhit")[1].getAttribute("aria-valuenow")`)) < 400);
     assert.equal(await js(`[...document.querySelectorAll("#dev .khit")].filter((b) => !b.hidden).length`), 5);
+    // the rocker's two sides, printed by the play key while previewing (clear of the brake, the meter and the keys); the keyboard plays them and the keys
+    const rk = await js(`(() => { const r = (e) => e.getBoundingClientRect(), k = document.getElementById("rocker"), a = r(k), hit = (b) => !(b.right <= a.left || b.left >= a.right || b.bottom <= a.top || b.top >= a.bottom);
+      return { shown: !k.hidden && a.width > 0, keys: [...k.querySelectorAll("button")].map((b) => b.textContent), over: [document.getElementById("brake"), document.getElementById("meter"), ...document.querySelectorAll("#dev .khit, #dev .fhit, #dev .glow")].filter((e) => hit(r(e))).map((e) => e.id || e.className) }; })()`);
+    assert.deepEqual(rk, { shown: true, keys: ["rwd", "fwd"], over: [] });
+    const kbd = (type, key) => js(`document.body.dispatchEvent(new KeyboardEvent("${type}", { key: "${key}", bubbles: true }))`);
+    const pressed = () => js(`[...document.querySelectorAll("#rocker button")].map((b) => b.getAttribute("aria-pressed")).join(" ") + " " + document.querySelector('#dev .khit[data-key="track_2"]').classList.contains("down")`);
+    await kbd("keydown", "."); await kbd("keydown", "2");
+    assert.equal(await pressed(), "false true true");
+    await kbd("keyup", "."); await kbd("keyup", "2"); await kbd("keydown", ","); 
+    assert.equal(await pressed(), "true false false");
+    await kbd("keyup", ",");
+    assert.equal(await pressed(), "false false false");
     // a knob on vocals' first module: the chain goes to the engine as a new header, playback runs on
     const h0 = await js(`window.__pv().headers || 0`);
     await js(`(() => { const k = document.querySelector('.col4[data-i="1"] .mod .knob'); k.focus(); k.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })); })()`);
@@ -683,21 +703,22 @@ try {
     assert.equal(await js(`window.__pv().stat.blocks`), st, "stopped: no more blocks");
     assert.equal(await js(`document.getElementById("fader-legend").textContent`), "level · stem trim");
     assert.equal(await js(`[...document.querySelectorAll("#dev .khit")].filter((b) => !b.hidden).length`), 0);
+    assert.equal(await js(`document.getElementById("rocker").hidden`), true);
     assert.equal(await js(`document.getElementById("pv-time").textContent.split(" / ")[0]`), "0:00.0");
   });
 
-  await check("the wash: the sand view in three values, a device at its minimum leaves the grain alone and a raised one changes it; one device a page; the audition plays across pages, scene keys; the upload carries the bakes", async () => {
+  await check("the wash: the sand view in three values, a device at its minimum leaves the stream alone and a raised one changes it, the funnel at any width; one device a page; the audition plays across pages, scene keys; the upload carries the bakes", async () => {
     await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; window.__wd = m.devices; window.__wf = m.fast; })`);
     const setv = (id, v) => js(`(() => { const x = document.getElementById("${id}"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
     const page = (d) => js(`[...document.querySelectorAll("#wash-pages button")].find((b) => b.textContent === "${d}").click()`);
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-pages button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["washtrue", "ringfalse", "colorfalse", "spacefalse"]);
     assert.equal(await js(`getComputedStyle(document.getElementById("wash-sand")).imageRendering`), "pixelated");
-    // the picture: per window (wash, ring, color, space) the lit cells inside the frame: [count, those off the center column]; the colors in it
+    // the picture: per window (wash, ring, color, space) the lit cells inside the frame: [count, those over 2 cells off the center column]; the colors in it; fun: lit cells in the funnel's rows
     const sand = () => js(`(() => { const c = document.getElementById("wash-sand"), W = c.width, H = c.height, d = c.getContext("2d").getImageData(0, 0, W, H).data, col = new Set(), win = [0, 1, 2, 3].map(() => [0, 0]);
-      const f = Math.round(H * 0.06), wn = Math.floor((H - 2 * f) / 4), gap = Math.max(2, Math.round(wn / 16)), mid = Math.round(W / 2); let all = 0;
-      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = 4 * (y * W + x); col.add(d[i] + " " + d[i + 1] + " " + d[i + 2]);
-        const k = Math.floor((y - 2 * f) / wn), yy = y - 2 * f - k * wn; if (k >= 0 && k < 4 && yy !== gap && yy !== wn - 1 - gap && x >= 4 && x < W - 4 && d[i] + d[i + 1] + d[i + 2]) { win[k][0]++; win[k][1] += x !== mid; all++; } }
-      return { col: [...col], win, all, W, H, led: getComputedStyle(c).getPropertyValue("--led-rgb").trim() }; })()`);
+      const f = Math.round(H * 0.06), wn = Math.floor((H - 2 * f) / 4), gap = Math.max(2, Math.round(wn / 16)), mid = W >> 1; let all = 0, fun = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = 4 * (y * W + x); fun += y < f && d[i] + d[i + 1] + d[i + 2] > 0; col.add(d[i] + " " + d[i + 1] + " " + d[i + 2]);
+        const k = Math.floor((y - 2 * f) / wn), yy = y - 2 * f - k * wn; if (k >= 0 && k < 4 && yy !== gap && yy !== gap + 1 && yy !== wn - 1 - gap && yy !== wn - 2 - gap && x >= 4 && x < W - 4 && d[i] + d[i + 1] + d[i + 2]) { win[k][0]++; win[k][1] += Math.abs(x - mid) > 2; all++; } }
+      return { col: [...col], win, all, fun, f, W, H, led: getComputedStyle(c).getPropertyValue("--led-rgb").trim() }; })()`);
     // the view is the plate's width, a cell a pixel, over the device's pages; the page does not run over sideways, wide or narrow
     const lay = () => js(`(() => { const r = (id) => document.getElementById(id).getBoundingClientRect(), c = r("wash-sand"), p = r("wash");
       return { cw: c.width, ch: c.height, cells: [document.getElementById("wash-sand").width, document.getElementById("wash-sand").height], pw: p.width, above: c.bottom <= r("wash-pages").top && c.bottom <= r("wash-top").top,
@@ -706,27 +727,30 @@ try {
         wide: [...document.querySelectorAll("#wash *")].filter((e) => e.getBoundingClientRect().right > p.right + 0.5 && e.getBoundingClientRect().width).slice(0, 8).map((e) => e.tagName + "#" + e.id + "." + e.className + " " + Math.round(e.getBoundingClientRect().right) + "/" + Math.round(p.right)) }; })()`);
     const l0 = await lay();
     assert.ok(l0.above && l0.cw > l0.pw - 40 && l0.cells[0] === Math.round(l0.cw) && l0.cells[1] === l0.ch && l0.over <= 0 && l0.out === 0 && l0.rows <= 2, `the wash plate's layout: ${JSON.stringify(l0)}`);
-    for (const w of [700, 420]) {
+    for (const w of [900, 901, 700, 420]) {
       await cdp("Emulation.setDeviceMetricsOverride", { width: w, height: 1000, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
-      const l = await lay();
+      const l = await lay(), sf = await sand();
+      assert.ok(sf.fun >= sf.f, `the funnel is drawn at ${w} px (${sf.W} cells: ${sf.fun} lit)`);
       assert.ok(l.above && (l.over <= 0 || w < 540) && l.out === 0 && Math.abs(l.cw - l.cells[0] * (l.ch / l.cells[1])) <= 1, `the wash plate at ${w} px: ${JSON.stringify(l)}`);
     }
     await cdp("Emulation.clearDeviceMetricsOverride");
     await sleep(300);
+    let base = 0;
     await setv("wash-fader", 0);
     await js(`window.__wf(3200)`); await sleep(100); // the cloud of before has left the view (a grain is through it in 40 s: stepped on)
     for (let i = 0; i < 25; i++, await sleep(60)) {
       const s = await sand(), led = s.led.split(/\s+/).map(Number), ok = ["0 0 0", led.join(" "), led.map((v) => Math.round(v * 0.5)).join(" ")];
       assert.ok(s.col.every((c) => ok.includes(c)), `three values: ${s.col}`);
-      assert.ok(s.win.every(([n, off]) => n <= 2 && off === 0), `at the minimum the grain is one pixel through every window: ${JSON.stringify(s.win)}`);
+      assert.ok(s.win.every(([n, off]) => n >= 5 && n <= 80 && off === 0), `at the minimum a thin stream of grains through every window: ${JSON.stringify(s.win)}`);
+      base = s.win[3][0];
     }
     await page("space");
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["amount", "decay", "tone", "smear", "time", "wet"]);
     await setv("wash-amount", 255);
     let seen = 0;
-    for (let i = 0; i < 30 && !seen; i++, await js(`window.__wf(200)`), await sleep(60)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 2 && off === 0), "space raised: the windows above it as before"); seen = s.win[3][0] >= 4; }
-    assert.ok(seen, "space raised: a trail in its window");
+    for (let i = 0; i < 30 && !seen; i++, await js(`window.__wf(200)`), await sleep(60)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 80 && off === 0), "space raised: the windows above it as before"); seen = s.win[3][0] >= 2 * base + 20; }
+    assert.ok(seen, "space raised: every grain's trail in its window");
     await setv("wash-amount", 0);
     await page("wash");
     assert.ok((await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`)).includes("density"));

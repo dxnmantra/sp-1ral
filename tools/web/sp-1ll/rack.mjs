@@ -145,8 +145,31 @@ async function mountDevice() {
     b.addEventListener("pointercancel", () => down(false));
     b.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { down(true); e.preventDefault(); } });
     b.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { down(false); e.preventDefault(); } });
-    keyHits.push(b);
+    b.kd = down; keyHits.push(b);
   }
+  { // the rocker is on the far side, out of this view: its two sides printed beside the play key while previewing
+    const rk = el("div", "o ink brake", dev); rk.id = "rocker"; rk.hidden = true;
+    place(rk, 704, 495); rk.style.transform = "translateY(-100%)"; // (it ends just above the brake)
+    el("span", "", rk, "rocker");
+    for (const id of ["rwd", "fwd"]) {
+      const b = el("button", "", rk, id); b.type = "button"; b.dataset.key = id; b.style.cursor = "pointer"; b.style.touchAction = "none"; b.setAttribute("aria-pressed", "false");
+      const down = (v) => { if ((b.getAttribute("aria-pressed") === "true") === v) return; b.setAttribute("aria-pressed", v); PV.key(K[id], v); };
+      b.addEventListener("pointerdown", (e) => { if (e.isPrimary) b.setPointerCapture(e.pointerId); down(true); });
+      b.addEventListener("pointerup", () => down(false));
+      b.addEventListener("pointercancel", () => down(false));
+      b.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { down(true); e.preventDefault(); } });
+      b.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { down(false); e.preventDefault(); } });
+      b.kd = down; keyHits.push(b);
+    }
+  }
+  // previewing, the keyboard plays the keys too: 1-4 the track keys, f function (as a click: it latches), , and . the rocker's rwd and fwd
+  const kb = (e, v) => {
+    const id = { 1: "track_1", 2: "track_2", 3: "track_3", 4: "track_4", f: "fn", ",": "rwd", ".": "fwd" }[e.key], b = id && keyHits.find((x) => x.dataset.key === id);
+    if (!live || !b || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, select, textarea, [contenteditable]")) return;
+    b.kd(v); e.preventDefault();
+  };
+  document.addEventListener("keydown", (e) => kb(e, true));
+  document.addEventListener("keyup", (e) => kb(e, false));
   el("div", "o readout", dev).id = "readout";
 }
 
@@ -550,7 +573,8 @@ export const admission = () => adm;
 export function preview(on) {
   if (!R || live === on) return;
   live = on;
-  for (const b of keyHits) { b.hidden = !on; if (b.getAttribute("aria-pressed") === "true") { b.setAttribute("aria-pressed", "false"); PV.key(K.fn, false); } }
+  for (const b of keyHits) { if (b.classList.contains("khit")) b.hidden = !on; if (b.getAttribute("aria-pressed") === "true") { b.setAttribute("aria-pressed", "false"); PV.key(K[b.dataset.key] ?? K.fn, false); } }
+  if ($("rocker")) $("rocker").hidden = !on;
   for (const l of [...trackLeds, ...playLeds]) l.style.opacity = "";
   $("fader-legend").textContent = on ? "level · live, as on the device" : "level · stem trim";
   $("meter").classList.toggle("live", on);

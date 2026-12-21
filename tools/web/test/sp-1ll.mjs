@@ -207,25 +207,26 @@ test("w: the wash never runs to its rail: a full-length song (4.4 min), every le
   }
 });
 
-test("w: the sand view: three values; everything at its minimum one cell falls straight through; a device at its minimum is its window doing nothing; a control raised changes the picture from its window down, and a still shows which device it is; the wash is hundreds of pieces; the same settings, the same pictures", () => {
+test("w: the sand view: three values; everything at its minimum a thin stream of single cells falls straight through; a device at its minimum is its window doing nothing; a control raised changes the picture from its window down, and a still shows which device it is; the wash is hundreds of pieces; the same settings, the same pictures; a change shows in the whole view within 2 s; an odd width", () => {
   const W = 256, H = 448, wash = WA.washDef(4), mk = () => new WA.Sand(W, H), { PERIOD } = WA.SAND;
   const set = (f) => { const w = structuredClone(wash); f(w); return WA.sandOf(w); };
   const rows = (px, y0, y1) => px.subarray(y0 * W, y1 * W).join("");
   const inner = (px) => { const o = []; for (let y = 0; y < H; y++) o.push(px.subarray(y * W + 4, y * W + W - 4).join("")); return o.join(""); };
   const count = (px, y0, y1, f = (v) => v > 0) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = 4; x < W - 4; x++) n += f(px[y * W + x]); return n; };
-  const T = 12 * PERIOD; // (a grain is through the view in 8 periods)
-  const rule = (y) => [0, 1, 2, 3].some((k) => y === s0.top(k) + s0.GAP || y === s0.top(k) + s0.WIN - 1 - s0.GAP); // a window's two rules
-  // everything at its minimum (the fader at the bottom, the amounts 0): one full cell a grain, on the center line
+  const T = 3600; // (a grain is through the view in 2400 frames)
+  const rule = (y) => [0, 1, 2, 3].some((k) => [0, 1].some((a) => y === s0.top(k) + s0.GAP + a || y === s0.top(k) + s0.WIN - 1 - s0.GAP - a)); // a window's two rules (the marked one's of two rows)
+  // everything at its minimum (the fader at the bottom, the amounts 0): a stream of grains, one full cell each, within 2 cells of the center line
   const min = set((w) => { w.fader = 0; }), s0 = mk();
   for (let t = 0; t < T; t++) {
     s0.step(min);
     if (t % 37) continue;
     const px = s0.frame("ring");
-    for (let i = 0; i < s0.n; i++) assert.ok(s0.sz[i] === 1 && !s0.fl[i] && !s0.blk[i] && !s0.trail[i] && s0.x[i] === W / 2, `t ${t}`);
-    for (let y = s0.FUNNEL; y < H; y++) if (!rule(y)) for (let x = 4; x < W - 4; x++) assert.ok(px[y * W + x] === (x === W / 2 && px[y * W + x] ? 2 : 0), `t ${t}: (${x}, ${y})`);
+    for (let i = 0; i < s0.n; i++) assert.ok(s0.sz[i] === 1 && !s0.fl[i] && !s0.blk[i] && !s0.trail[i] && Math.abs(s0.x[i] - W / 2) <= 2, `t ${t}`);
+    for (let y = s0.FUNNEL; y < H; y++) if (!rule(y)) for (let x = 4; x < W - 4; x++) assert.ok(px[y * W + x] === (Math.abs(x - W / 2) <= 2 && px[y * W + x] ? 2 : 0), `t ${t}: (${x}, ${y})`);
     assert.ok(px.every((v) => v <= 2));
   }
-  assert.ok(s0.n >= 5 && s0.n <= 10, `several grains in the view at once (${s0.n})`);
+  assert.ok(s0.n >= 100 && s0.n <= 160, `a stream: over a hundred grains in the view at once (${s0.n})`);
+  assert.equal(PERIOD, 18); // a grain every 0.3 s
   const full = (w) => { w.fader = 255; for (const d of Object.values(w.devices)) d.amount = 255; };
   const lit = {}; // cells a device alone lights in its own window, at the last frame
   for (const [k, d] of WA.ORDER.entries()) {
@@ -265,6 +266,20 @@ test("w: the sand view: three values; everything at its minimum one cell falls s
   // the marked window: its sides full
   const f = s0.frame("color"), yc = s0.top(2) + s0.GAP;
   assert.deepEqual([f[yc * W + 9], f[(yc - s0.WIN) * W + 9], f[(yc + s0.WIN - 1 - 2 * s0.GAP) * W + 9]], [2, 1, 2], "the marked window's rules are full, the others' dim");
+  assert.deepEqual([f[(yc + 1) * W + 9], f[(yc - s0.WIN + 1) * W + 9], f[(yc + s0.WIN - 2 - 2 * s0.GAP) * W + 9]], [2, 0, 2], "and of two rows, the others' of one");
+  // a change shows in the whole view within 2 s: everything back at its minimum is the stream alone again; the color raised is on every grain under its rule at once
+  { const s = mk(); for (let t = 0; t < T; t++) s.step(set(full)); assert.ok(s.n > 1000);
+    for (let t = 0; t < 120; t++) s.step(min);
+    for (let i = 0; i < s.n; i++) assert.ok(!s.j[i] && !s.fl[i] && !s.blk[i] && !s.trail[i] && !s.lit[i], "back at the minimum: grains only, plain");
+    assert.ok(s.n >= 100 && s.n <= 300, `the stream alone, with the grains the space had slowed (${s.n})`);
+    s.step(set((w) => { w.fader = 0; w.devices.color.amount = 255; })); let under = 0;
+    for (let i = 0; i < s.n; i++) if (s.y[i] >= s.top(2) + 1) { under++; assert.ok(s.blk[i] >= 2); } else if (s.y[i] < s.top(2)) assert.ok(!s.blk[i]);
+    assert.ok(under > 30);
+    for (let t = 0; t < 60; t++) s.step(set((w) => { w.fader = 255; })); // the wash raised: pieces for the grains already under its window too
+    let low = 0; for (let i = 0; i < s.n; i++) low += s.j[i] > 0 && s.y[i] > s.top(3); assert.ok(low > 100, `pieces in the last window within a second (${low})`); }
+  // an odd width: the funnel is drawn, the stream on a whole cell
+  { const s = new WA.Sand(257, H); for (let t = 0; t < 200; t++) s.step(min); const px = s.frame(); let fun = 0; for (let i = 0; i < s.FUNNEL * 257; i++) fun += px[i] > 0;
+    assert.ok(fun >= 2 * s.FUNNEL - 2 && s.cx === 128, `the funnel at 257 cells (${fun})`); for (let i = 0; i < s.n; i++) assert.ok(Number.isInteger(s.x[i])); }
   // the same settings: the same pictures; another size is another view
   const still = (g, w = W, h = H) => { const s = new WA.Sand(w, h); for (let t = 0; t < T; t++) s.step(set(g)); return s; };
   assert.equal(still(full).frame().join(""), still(full).frame().join(""));

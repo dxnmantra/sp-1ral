@@ -96,7 +96,12 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 	pout /= gain * gain * (float)nb;
 	w->ein += (pin > w->ein ? 0.02f : 0.0002f) * (pin - w->ein);
 	w->eout += 0.002f * (pout - w->eout);
-	for (int i = 0; i < nb; i++) { /* the level's sum: as it is up to half of full scale, over it bent toward full scale, which it nears and does not reach */
+	/* the level's sum: as it is up to half of full scale, over it bent toward full scale, which
+	 * it nears and does not reach. The default levels pass half scale in a few samples of a
+	 * hundred, so this curve is in their sound (a bake's level moves by 0.1-0.2 dB when the curve
+	 * does); the level control above leaves them alone (ctl stays 1).
+	 */
+	for (int i = 0; i < nb; i++) {
 		float v[2] = {ol[i] * (1.0f / 32768.0f), orr[i] * (1.0f / 32768.0f)};
 
 		for (int c = 0; c < 2; c++) {

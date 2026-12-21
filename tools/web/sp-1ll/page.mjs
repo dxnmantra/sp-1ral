@@ -14,6 +14,8 @@ import * as B from "./batch.mjs";
 import * as RK from "./rack.mjs";
 import * as ME from "./macedit.mjs";
 import * as PV from "./preview.mjs";
+import * as WA from "./wash.mjs";
+import * as WP from "./washpanel.mjs";
 import { hardware } from "./panel.mjs";
 
 const S = globalThis.SPRL;
@@ -67,6 +69,7 @@ const st = {
   chord: 0, cp: new Uint8Array(15), // chord sound type (the header has no "none": 0 = pad), its params
   ntMode: "pitched", presets: [],
   queue: [],             // the folder queue (batch.mjs songs)
+  wash: WA.washDef(4),   // the baked wash (wash.mjs), kept in this browser: the same for the next song
 };
 
 // ---- stems -------------------------------------------------------------------------------------
@@ -135,6 +138,7 @@ function stemsChanged() {
   const detected = !err && st.stems.length ? runDetect() : (st.det = null, draw());
   st.stretch = st.project && st.match ? "stretched" : "original";
   showChains();
+  WP.stop(); WP.show();
   const notes = runNotes();
   update();
   return Promise.all([detected, notes]);
@@ -776,8 +780,31 @@ function pcmOf(buf, frames) {
   return out;
 }
 
+/** The wash's inputs: the stems as the device plays them, at the engine's rate (wash.mjs atRate). */
+function washStems(pcm, po) {
+  const hs = C.songCost(po.chains, costTable(), { lofi: po.lofi }).hs; // the engine's rate for this song
+  return { hs, pcm: pcm.map((x, i) => WA.atRate(G.lofi(po.mono >> i & 1 ? G.toMono(x) : x, G.lofiList(po.lofi)[i], po.bits), G.lofiList(po.lofi)[i], hs)) };
+}
+const washMask = () => (1 << slots().length) - 1;
+const washKey = () => { const { opts } = packOptions(); return opts.tflags & G.T_KEYHAND || st.det ? opts.key & 0x8F : 0x40; };
+
 /** The loaded song, packed (pre-stretched to the project tempo where it says so): progress 0..0.4; tell(status). */
 async function packImage(p, tell = (t) => say("up-status", t)) {
+  const { pcm, po } = await songPcm(p, tell);
+  if (st.wash.on && st.wash.group & washMask()) { // the baked wash: every level's track of the group, by the wash's own code
+    const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(pcm, po);
+    tell(`baking the wash: ${st.wash.levels.length} track${st.wash.levels.length > 1 ? "s" : ""}…`);
+    const { tracks } = await work({ op: "wash", wasm, pcm: w.pcm, mask: st.wash.group, levels: st.wash.levels, hs: w.hs, key: washKey() }, w.pcm.map((x) => x.buffer));
+    po.wash = { group: st.wash.group & washMask(), shift: w.hs, tracks };
+  }
+  tell("encoding…");
+  const p0 = p.value;
+  const { image } = await work({ op: "pack", pcm, opts: po }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
+  return image;
+}
+
+/** The loaded song's stems as the packer gets them (stretched, the static nodes baked in): { pcm, po (its options) }. */
+async function songPcm(p, tell) {
   const { order, opts } = packOptions();
   let bufs = order.map((s) => s.buf);
   if (st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID) { // pre-stretch to the project tempo
@@ -807,10 +834,7 @@ async function packImage(p, tell = (t) => say("up-status", t)) {
       if (!(r.mono & 1)) po.mono &= ~(1 << i);
     }
   }
-  tell("encoding…");
-  const p0 = p.value;
-  const { image } = await work({ op: "pack", pcm, opts: po }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
-  return image;
+  return { pcm, po };
 }
 
 /** Write a packed song to the card: progress 0.4..1. -> its catalog entry. */
@@ -1484,6 +1508,7 @@ RK.init({ slots, cost: costTable, opts: costOpts, played, setStemLofi, set: () =
 function audioKey() {
   const { order, opts } = packOptions(), { chains, macros, ...rest } = opts;
   return JSON.stringify({ ...rest, notes: (rest.notes || []).map((t) => (t ? [...t] : null)), stems: order.map((s) => [s.buf.length, s.buf.numberOfChannels, s.name]),
+    wash: st.wash.on && st.wash.group & washMask() ? [st.wash.group, st.wash.levels] : null,
     stretch: st.stretch, project: st.project, baked: rest.bake.map((m, i) => (m ? [[...chains[i]], macros[i] ? [...macros[i]] : null] : null)) });
 }
 /** The image's header with the unbaked stems' chains and macros as they are now (a baked stem's are the bake's). */
@@ -1506,8 +1531,17 @@ PV.init({
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   barFrames: () => (st.match && st.bpm ? 60 / st.bpm * RATE * st.bpb : 0),
   ready: () => st.stems.length > 0 && !stemError(),
-  onStat: RK.liveStat, onState: RK.preview,
+  onStat: RK.liveStat, onState: (on) => { if (on) WP.stop(); RK.preview(on); },
 });
+WP.init({
+  get: () => st.wash, changed: () => setting("wash", st.wash).catch(() => {}), key: washKey, mask: washMask,
+  frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
+  names: () => slots().map((x) => x.name), ready: () => st.stems.length > 0 && !stemError(),
+  stopOther: () => PV.stop(),
+  inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },
+  field, num, sel,
+});
+setting("wash").then((w) => { if (w?.levels?.length && w.devices) { st.wash = w; WP.show(); } }).catch(() => {});
 chordFields();
 loadPresets();
 Promise.all([setting("tempoMatch"), setting("projectTempo")]).then(([v, pt]) => {

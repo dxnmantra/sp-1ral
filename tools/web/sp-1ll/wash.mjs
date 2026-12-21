@@ -2,8 +2,8 @@
 // The baked wash (apps/sp-1ll/engine/wash.h, render.h sp1ll_wash_*): a song's wash is rendered before the upload as
 // up to 8 tracks ("bakes") of the stems in its group, each the grains at one level's settings; the player's wash fader
 // picks among them. This file: the settings and their records, the renderer of the bakes, the player the audition's
-// worklet runs (the same calls: what it plays at a level is that level's track), and the sand view's picture. No DOM.
-import { lofi as down } from "./song.mjs";
+// worklet runs (the same calls: what it plays at a level is that level's track), and the sand view's picture. No DOM,
+// no imports (the worklet loads it).
 
 export const LEVELS = 8, LAYERS = 4, N = 960, PAR = 160; // render.h
 /** A level's params in its record's order (wash.h), each 0..255. */
@@ -49,10 +49,10 @@ export function washPar(w, key = 0x40, fader = w.fader) {
   return b;
 }
 
-/** A stem's 48 kHz frames (interleaved stereo Int16Array) at the engine's rate (48 kHz >> hs), as the device plays
- *  it: stored at its own rate (lofi 0-2, bits), each stored frame held where that rate is below the engine's. */
-export function atRate(x, lofi, bits, hs) {
-  const y = down(x, lofi, bits), rep = 1 << Math.max(0, lofi - hs);
+/** A stem as stored (y: song.mjs lofi(x, lofi, bits), interleaved stereo at 48 kHz >> lofi) at the engine's rate
+ *  (48 kHz >> hs), as the device plays it: each stored frame held where its rate is below the engine's. */
+export function atRate(y, lofi, hs) {
+  const rep = 1 << Math.max(0, lofi - hs);
   if (rep === 1) return y;
   const z = new Int16Array(y.length * rep);
   for (let k = 0; k < y.length >> 1; k++) for (let j = 0; j < rep; j++) { z[2 * (k * rep + j)] = y[2 * k]; z[2 * (k * rep + j) + 1] = y[2 * k + 1]; }

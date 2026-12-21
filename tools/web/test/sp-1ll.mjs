@@ -147,10 +147,10 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   assert.equal(p.pos, 48000);
   assert.ok(p.run().some((v) => Math.abs(v) > 500));
   // a stem at the engine's rate: stored at 24 kHz and held in a 48 kHz song
-  const x = Int16Array.from({ length: 16 }, (_, i) => i * 100), y = WA.atRate(x, 1, 16, 0);
+  const x = Int16Array.from({ length: 16 }, (_, i) => i * 100), y = WA.atRate(G.lofi(x, 1, 16), 1, 0);
   assert.equal(y.length, 16);
   assert.deepEqual([y[0], y[1], y[2], y[3]], [y[0], y[1], y[0], y[1]]);
-  assert.equal(WA.atRate(x, 1, 16, 1).length, 8);
+  assert.equal(WA.atRate(G.lofi(x, 1, 16), 1, 1).length, 8);
   eqBytes(WA.levelRecord({ ...WA.levelDef(1), layers: 9 }).subarray(12, 13), [4], "layers clamp");
 });
 

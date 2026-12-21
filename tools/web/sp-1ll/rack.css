@@ -406,3 +406,8 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 .meter.nack .holes i { background: rgb(var(--led-rgb)); animation: nack .32s steps(1, end) 1; }
 .mod.nack .mh .k > i, .joint.nack { animation: nack .32s steps(1, end) 2; }
 .mod.nack .mh .k > i { background: rgb(var(--led-rgb)); }
+
+/* the wash plate: the sand view (64 x 96, hard pixels) beside the controls of the device on screen */
+.washrow { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.washside { flex: 1 1 320px; min-width: 0; }
+#wash-sand { flex: none; width: 192px; height: 288px; image-rendering: pixelated; background: #000; }

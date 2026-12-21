@@ -666,6 +666,74 @@ try {
     assert.equal(await js(`document.getElementById("pv-time").textContent.split(" / ")[0]`), "0:00.0");
   });
 
+  await check("the wash: the sand view in three values, a device at its minimum leaves the grain alone and a raised one changes it; one device a page; the audition plays across pages, scene keys; the upload carries the bakes", async () => {
+    await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; })`);
+    const setv = (id, v) => js(`(() => { const x = document.getElementById("${id}"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
+    const page = (d) => js(`[...document.querySelectorAll("#wash-pages button")].find((b) => b.textContent === "${d}").click()`);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-pages button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["washtrue", "ringfalse", "colorfalse", "spacefalse"]);
+    assert.equal(await js(`getComputedStyle(document.getElementById("wash-sand")).imageRendering`), "pixelated");
+    // the picture: per window (wash, ring, color, space) the lit pixels inside the frame: [count, those off the center column]; the colors in it
+    const sand = () => js(`(() => { const d = document.getElementById("wash-sand").getContext("2d").getImageData(0, 0, 64, 96).data, col = new Set(), win = [0, 1, 2, 3].map(() => [0, 0]);
+      for (let y = 0; y < 96; y++) for (let x = 0; x < 64; x++) { const i = 4 * (y * 64 + x); col.add(d[i] + " " + d[i + 1] + " " + d[i + 2]);
+        const k = Math.floor((y - 20) / 18); if (k >= 0 && k < 4 && x >= 5 && x < 59 && d[i] + d[i + 1] + d[i + 2]) { win[k][0]++; win[k][1] += x !== 32; } }
+      return { col: [...col], win, led: getComputedStyle(document.getElementById("wash-sand")).getPropertyValue("--led-rgb").trim() }; })()`);
+    await setv("wash-fader", 0);
+    await sleep(2500); // the cloud of before has left the view
+    for (let i = 0; i < 25; i++, await sleep(60)) {
+      const s = await sand(), led = s.led.split(/\s+/).map(Number), ok = ["0 0 0", led.join(" "), led.map((v) => Math.round(v * 0.5)).join(" ")];
+      assert.ok(s.col.every((c) => ok.includes(c)), `three values: ${s.col}`);
+      assert.ok(s.win.every(([n, off]) => n <= 2 && off === 0), `at the minimum the grain is one pixel through every window: ${JSON.stringify(s.win)}`);
+    }
+    await page("space");
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["amount", "decay", "tone", "smear", "time", "wet"]);
+    await setv("wash-amount", 255);
+    let seen = 0;
+    for (let i = 0; i < 100 && !seen; i++, await sleep(50)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 2 && off === 0), "space raised: the windows above it as before"); seen = s.win[3][0] >= 4; }
+    assert.ok(seen, "space raised: a trail in its window");
+    await setv("wash-amount", 0);
+    await page("wash");
+    assert.ok((await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`)).includes("density"));
+    await setv("wash-fader", 255);
+    await until(`(() => { const d = document.getElementById("wash-sand").getContext("2d").getImageData(5, 20, 54, 72).data; let n = 0; for (let i = 0; i < d.length; i += 4) n += d[i] > 0; return n > 12; })()`, "the wash raised: a cloud", 10000);
+    // the audition: the group's stems through the wash's code, live
+    assert.equal(await js(`document.getElementById("wash-play").disabled`), false);
+    await js(`document.getElementById("wash-g0").click()`);
+    await js(`document.getElementById("wash-play").click()`);
+    await until(`window.__wp().on && window.__wp().runs > 5`, "the audition's frames flowing", 60000);
+    assert.equal(await js(`document.getElementById("wash-play").textContent`), "stop");
+    await until(`window.__wp().peak.some((p) => p > 0)`, "it sounds", 5000);
+    await page("ring");
+    const r0 = await js(`window.__wp().runs`);
+    assert.equal(await js(`document.getElementById("wash-scene").getAttribute("aria-pressed")`), "false");
+    const pe = (t) => js(`document.getElementById("wash-scene").dispatchEvent(new PointerEvent("${t}", { pointerId: 1, bubbles: true }))`);
+    await pe("pointerdown"); await pe("pointerup"); // a tap stays
+    assert.equal(await js(`document.getElementById("wash-scene").getAttribute("aria-pressed")`), "true");
+    const kb = (t) => js(`document.dispatchEvent(new KeyboardEvent("${t}", { key: "4", bubbles: true }))`); // track 4 = the ring's: held, only while held
+    await kb("keydown");
+    assert.equal(await js(`document.getElementById("wash-scene").getAttribute("aria-pressed")`), "false");
+    await sleep(450); await kb("keyup");
+    assert.equal(await js(`document.getElementById("wash-scene").getAttribute("aria-pressed")`), "true");
+    await pe("pointerdown"); await pe("pointerup");
+    await page("color");
+    await until(`window.__wp().runs > ${r0} + 5`, "it plays on across the pages", 5000);
+    assert.ok(await js(`window.__wp().on`));
+    await js(`document.getElementById("wash-play").click()`);
+    await until(`!window.__wp().on`, "stopped");
+    const r1 = await js(`window.__wp().runs`); await sleep(300);
+    assert.equal(await js(`window.__wp().runs`), r1);
+    // baked into the upload: header byte 499 = the count
+    await js(`document.getElementById("wash-on").click()`);
+    assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 bakes · /);
+    await until(`!document.getElementById("upload").disabled`, "upload ready");
+    const n0 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded with its wash", 90000);
+    assert.equal(G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))).bakes, 4);
+    await js(`document.getElementById("wash-on").click()`);
+    await js(`document.getElementById("wash-g0").click()`);
+    assert.equal(await js(`document.getElementById("wash-info").textContent`), "not baked");
+  });
+
   await check("panels: no native select or file input shows, each drawn as ours; every control reachable; lit selectors work", async () => {
     const bad = await js(`[...document.querySelectorAll("select, input[type=file], input[data-knob]")].filter((e) => { const r = e.getBoundingClientRect();
       return e.checkVisibility() && (r.width > 1 || r.height > 1); }).map((e) => e.id || e.ariaLabel)`);
@@ -753,5 +821,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`note: ${e.message}`); }
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (21 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (22 checks)");
 process.exit(fail ? 1 : 0);

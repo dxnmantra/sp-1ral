@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+// The wash plate: a song's baked wash, heard before it is baked. The audition runs the wash's own code live on the
+// group's stems (wash-worklet.js), the other stems and the devices on top, one device's controls on the plate at a
+// time; the sand view shows what the chain does to a grain (wash.mjs sandFrame). The page (page.mjs) owns the state.
+import * as WA from "./wash.mjs";
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const HOLD_MS = 300; // a scene key held past this is momentary
+const TRACK = { 1: "space", 3: "color", 4: "ring" }; // a device's fader is its Track key's: the keyboard's 1, 3, 4 while the audition plays
+
+let ctx = null, ac = null, node = null, wasm = null;
+const pv = { on: false, busy: false, page: "wash", level: 0, pos: 0, frames: 0, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {} };
+export const state = () => pv;
+const W = () => ctx.get();
+const say = (t, error = false) => { const s = $("wash-status"); s.textContent = t; s.classList.toggle("error", error); };
+const par = () => WA.washPar(W(), ctx.key());
+const tell = () => { if (pv.on) node.port.postMessage({ op: "par", par: par() }); };
+const changed = () => { ctx.changed(); tell(); info(); };
+
+function info() {
+  const w = W(), n = w.levels.length, f = ctx.frames() >> pv.hs;
+  $("wash-info").textContent = !w.on ? "not baked" : !(w.group & ctx.mask()) ? "no stem in the group" : `${n} bake${n > 1 ? "s" : ""} · ${(Math.ceil(f / 505) * n * 512 / 1048576).toFixed(1)} mib`;
+}
+
+export async function stop() {
+  if (!pv.on) return;
+  pv.on = false;
+  node?.port.postMessage({ op: "stop" });
+  await ac?.suspend();
+  show();
+}
+
+/** Play from frame at (engine rate): the stems as the upload packs them, the group through the wash. */
+export async function play(at = 0) {
+  if (pv.busy || !ctx.ready()) return;
+  pv.busy = true; show();
+  try {
+    ctx.stopOther();
+    say("getting the stems as the device plays them…");
+    const { pcm, hs } = await ctx.inputs(), rate = 48000 >> hs;
+    if (!ac || ac.sampleRate !== rate) {
+      await ac?.close();
+      ac = new AudioContext({ sampleRate: rate, latencyHint: "interactive" }); // the engine's rate: the browser brings it to the output's
+      await ac.audioWorklet.addModule(new URL("./wash-worklet.js", import.meta.url));
+      node = null;
+    }
+    wasm ||= await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer();
+    const first = !node;
+    if (first) {
+      node = new AudioWorkletNode(ac, "sp1ll-wash", { numberOfInputs: 0, outputChannelCount: [2] });
+      node.port.onmessage = ({ data: m }) => { pv.pos = m.pos; pv.peak = m.peak; pv.runs++; };
+      node.connect(ac.destination);
+    }
+    const { group, rest } = WA.sums(pcm, W().group);
+    pv.hs = hs; pv.frames = group.length >> 1; pv.runs = 0;
+    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, group, rest, hs, par: par(), at }, [group.buffer, rest.buffer]);
+    await ac.resume();
+    pv.on = true;
+    say("playing: the group through the wash, the other stems and the devices on top.");
+  } catch (e) {
+    say(`can't play: ${e.message}`.toLowerCase(), true);
+  } finally {
+    pv.busy = false; show();
+  }
+}
+
+/** A device's scene key: down swaps the scene at once; let go after a hold, it swaps back. */
+function sceneKey(d, down) {
+  const x = W().devices[d];
+  if (down) { if (pv.held[d]) return; pv.held[d] = performance.now(); x.scene = x.scene ? 0 : 1; } else {
+    const t0 = pv.held[d]; pv.held[d] = 0;
+    if (!t0) return;
+    if (performance.now() - t0 >= HOLD_MS) x.scene = x.scene ? 0 : 1;
+  }
+  changed(); show();
+}
+function trackKey(e, down) {
+  if (!pv.on || !TRACK[e.key] || e.repeat || e.target.closest?.("input, select, textarea, [contenteditable]")) return;
+  sceneKey(TRACK[e.key], down); e.preventDefault();
+}
+
+const knob = (label, v, on, id) => { const x = ctx.num(v, 255, on); if (id) x.id = id; return ctx.field(label, x); };
+function fields() {
+  const w = W(), box = $("wash-fields"), d = pv.page;
+  box.replaceChildren();
+  if (d === "wash") {
+    pv.level = Math.min(pv.level, w.levels.length - 1);
+    const l = w.levels[pv.level];
+    box.append(ctx.field("level", ctx.sel(w.levels.map((_, k) => [k, String(k + 1)]), pv.level, (v) => { pv.level = v; fields(); })));
+    for (const k of WA.LEVEL_KEYS) {
+      if (k === "texture") continue;
+      if (k === "layers") box.append(ctx.field("layers", ctx.sel([1, 2, 3, 4].map((n) => [n, String(n)]), l.layers, (v) => { l.layers = v; changed(); })));
+      else box.append(knob(k, l[k], (v) => { l[k] = v; changed(); }));
+    }
+    return;
+  }
+  const x = w.devices[d], sc = x.scenes[x.scene ? 1 : 0];
+  const key = el("button", { type: "button", id: "wash-scene", textContent: "scene 2", ariaLabel: `${d}: scene 2 (hold: only while held)` });
+  key.setAttribute("aria-pressed", String(!!x.scene));
+  key.addEventListener("pointerdown", (e) => { key.setPointerCapture(e.pointerId); sceneKey(d, true); });
+  for (const ev of ["pointerup", "pointercancel"]) key.addEventListener(ev, () => sceneKey(d, false));
+  key.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { sceneKey(d, true); e.preventDefault(); } });
+  key.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { sceneKey(d, false); e.preventDefault(); } });
+  box.append(el("div", { className: "keys" }, key), knob("amount", x.amount, (v) => { x.amount = v; changed(); }, "wash-amount"));
+  for (const k of WA.DEVICES[d]) box.append(knob(k, sc[k], (v) => { sc[k] = v; changed(); }));
+}
+
+/** Draw the plate from the state. */
+export function show() {
+  if (!ctx) return;
+  const w = W(), names = ctx.names(), top = $("wash-top");
+  const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed(); } });
+  const group = el("span", { className: "grp" }, ...names.flatMap((n, i) => {
+    const c = el("input", { type: "checkbox", id: `wash-g${i}`, checked: !!(w.group >> i & 1), onchange: (e) => { w.group = (w.group & ~(1 << i)) | (e.target.checked ? 1 << i : 0); changed(); if (pv.on) play(pv.pos); } });
+    return [c, el("label", { htmlFor: c.id, textContent: n })];
+  }));
+  const go = el("button", { type: "button", id: "wash-play", textContent: pv.on ? "stop" : "audition", disabled: pv.busy || !ctx.ready(), onclick: () => (pv.on ? stop() : play(0)) });
+  top.replaceChildren(el("div", { className: "keys" }, on, el("label", { htmlFor: "wash-on", textContent: "bake into the upload" }), el("span", { className: "engr", textContent: "group" }), group),
+    el("div", { className: "fields" },
+      ctx.field("bakes", ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = n > w.levels.length ? [...w.levels, ...WA.levelsDef(n).slice(w.levels.length)] : w.levels.slice(0, n); changed(); if (pv.on) play(pv.pos); show(); })),
+      knob("wash fader", w.fader, (v) => { w.fader = v; changed(); }, "wash-fader")),
+    el("div", { className: "keys" }, go));
+  const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
+    const b = el("button", { type: "button", textContent: d, onclick: () => { pv.page = d; show(); } });
+    b.setAttribute("aria-pressed", String(d === pv.page));
+    return b;
+  }));
+  $("wash-pages").replaceChildren(pages);
+  fields(); info();
+  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(ctx.ready() ? "audition plays the wash live, before anything is baked." : "load stems first.");
+}
+
+function draw() {
+  const c = $("wash-sand"), g = c.getContext("2d"), { W: w, H: h } = WA.SAND;
+  const led = getComputedStyle(c).getPropertyValue("--led-rgb").trim().split(/\s+/).map(Number);
+  const px = WA.sandFrame(WA.sandOf(W()), pv.t++, pv.page), img = g.createImageData(w, h);
+  for (let i = 0; i < px.length; i++) {
+    const k = px[i] === 2 ? 1 : px[i] === 1 ? 0.5 : 0; // black, the LED dim (the theme's dim lamp: half), the LED full
+    img.data.set([Math.round(led[0] * k), Math.round(led[1] * k), Math.round(led[2] * k), 255], 4 * i);
+  }
+  g.putImageData(img, 0, 0);
+  requestAnimationFrame(draw);
+}
+
+/** c: { get (the wash), changed (it was edited: keep it), key (the song's key byte), frames, mask (bits of the stems
+ *  there are), names (the stems in the upload's order), ready, stopOther, inputs: async -> { pcm (the stems at the
+ *  engine's rate), hs }, field, num, sel (the page's controls) }. */
+export function init(c) {
+  ctx = c;
+  document.addEventListener("keydown", (e) => trackKey(e, true));
+  document.addEventListener("keyup", (e) => trackKey(e, false));
+  show();
+  requestAnimationFrame(draw);
+}

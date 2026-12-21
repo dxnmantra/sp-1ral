@@ -138,7 +138,7 @@ function stemsChanged() {
   const detected = !err && st.stems.length ? runDetect() : (st.det = null, draw());
   st.stretch = st.project && st.match ? "stretched" : "original";
   showChains();
-  WP.stop(); WP.show();
+  WP.stop("the stems changed"); WP.show();
   const notes = runNotes();
   update();
   return Promise.all([detected, notes]);
@@ -794,7 +794,8 @@ async function packImage(p, tell = (t) => say("up-status", t)) {
   if (st.wash.on && st.wash.group & washMask()) { // the baked wash: every level's track of the group, by the wash's own code
     const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(pcm, po);
     tell(`baking the wash: ${st.wash.levels.length} track${st.wash.levels.length > 1 ? "s" : ""}…`);
-    const { tracks } = await work({ op: "wash", wasm, pcm: w.pcm, mask: st.wash.group, levels: st.wash.levels, hs: w.hs, key: washKey() }, w.pcm.map((x) => x.buffer));
+    const wp = w.pcm.map((x, i) => (x.buffer === pcm[i].buffer ? x.slice() : x)); // (a stem the packer gets as it is goes to both workers: a copy to this one)
+    const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: st.wash.group, levels: st.wash.levels, hs: w.hs, key: washKey() }, wp.map((x) => x.buffer));
     po.wash = { group: st.wash.group & washMask(), shift: w.hs, tracks };
   }
   tell("encoding…");
@@ -1424,6 +1425,7 @@ drop.addEventListener("drop", async (e) => {
   e.preventDefault();
   drop.classList.remove("dragging");
   const dirs = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry?.()).filter((x) => x?.isDirectory);
+  if (!dirs.length && !e.dataTransfer.files.length) return; // a drop that carries no file is not a load
   if (!dirs.length) {
     if (queueBusy()) return;
     const col = e.target.closest?.("#rack .col4"), x = col && !$("mix").checked && slots()[+col.dataset.i];
@@ -1531,7 +1533,7 @@ PV.init({
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   barFrames: () => (st.match && st.bpm ? 60 / st.bpm * RATE * st.bpb : 0),
   ready: () => st.stems.length > 0 && !stemError(),
-  onStat: RK.liveStat, onState: (on) => { if (on) WP.stop(); RK.preview(on); },
+  onStat: RK.liveStat, onState: (on) => { if (on) WP.stop("the engine preview plays"); RK.preview(on); },
 });
 WP.init({
   get: () => st.wash, changed: () => setting("wash", st.wash).catch(() => {}), key: washKey, mask: washMask,

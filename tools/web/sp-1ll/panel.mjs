@@ -42,6 +42,8 @@ export function keepOpen() {
   cur.m.remove(); cur = null;
   focusPick(l, true);
 }
+// nothing on the page is dragged away: a press that the browser turns into a drag would take the pointer from its control
+addEventListener("dragstart", (e) => e.preventDefault());
 addEventListener("pointerdown", (e) => { if (cur && !cur.m.contains(e.target) && !cur.b.contains(e.target)) closeMenu(); }, true);
 
 /** Lay the menu spec() out for readout b in host (a positioned box; o.fill: the menu spans it, o.up: opens above).

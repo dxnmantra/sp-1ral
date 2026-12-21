@@ -33,9 +33,10 @@ function failed(why) {
   say(`the audition stopped: ${pv.error}`.toLowerCase(), true);
 }
 
-export async function stop() {
+/** why: said on the plate when the audition was playing and something else stopped it. */
+export async function stop(why = "") {
   if (!pv.on) return;
-  pv.on = false;
+  pv.on = false; pv.note = why ? `the audition stopped: ${why}.` : "";
   node?.port.postMessage({ op: "stop" });
   await ac?.suspend();
   show();
@@ -44,7 +45,7 @@ export async function stop() {
 /** Play from frame at (engine rate): the stems as the upload packs them, the group through the wash. */
 export async function play(at = 0) {
   if (pv.busy || !ctx.ready()) return;
-  pv.busy = true; show();
+  pv.busy = true; pv.note = ""; show();
   try {
     ctx.stopOther();
     say("getting the stems as the device plays them…");
@@ -120,6 +121,7 @@ function fields() {
 /** Draw the plate from the state. */
 export function show() {
   if (!ctx) return;
+  if (drag) { late = true; return; } // a knob is held: the plate is drawn when it is let go (the control in the hand is not rebuilt)
   const w = W(), names = ctx.names(), top = $("wash-top");
   const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed(); } });
   const group = el("span", { className: "grp" }, ...names.flatMap((n, i) => {
@@ -139,8 +141,12 @@ export function show() {
   }));
   $("wash-pages").replaceChildren(pages);
   fields(); info();
-  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(ctx.ready() ? "audition plays the wash live, before anything is baked." : "load stems first.");
+  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (ctx.ready() ? "audition plays the wash live, before anything is baked." : "load stems first."));
 }
+
+let drag = false, late = false;
+addEventListener("pointerdown", (e) => { drag = !!e.target.closest?.("#wash .knob"); }, true);
+for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { drag = false; if (late) { late = false; show(); } }, true);
 
 const sand = new WA.Sand();
 function draw() {

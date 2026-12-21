@@ -750,6 +750,60 @@ try {
     await js(`document.getElementById("wash-on").click()`);
     await js(`document.getElementById("wash-g0").click()`);
     assert.equal(await js(`document.getElementById("wash-info").textContent`), "not baked");
+
+    // real pointer events on a knob: drag, let go, press the same knob and drag again; a scene key while it is held
+    await js(`document.getElementById("wash-g0").click()`);
+    await js(`document.getElementById("wash-play").click()`);
+    await until(`window.__wp().on && window.__wp().runs > 5`, "the audition again", 60000);
+    await page("ring");
+    await js(`document.querySelector("#wash-fields .knob").scrollIntoView({ block: "center" })`);
+    const kn = async () => js(`(() => { const r = document.querySelectorAll("#wash-fields .knob")[1].getBoundingClientRect(); return [r.left + r.width / 2, r.top + 16]; })()`);
+    const kv = () => js(`+document.querySelectorAll("#wash-fields .knob")[1].getAttribute("aria-valuenow")`);
+    const mouse = (type, x, y, buttons) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+    const pull = async (dy, mid) => {
+      const [x, y] = await kn();
+      await mouse("mousePressed", x, y, 1);
+      for (let k = 1; k <= 8; k++) { await mouse("mouseMoved", x + k, y - dy * k / 8, 1); if (k === 4) await mid?.(); }
+      await mouse("mouseReleased", x + 8, y - dy, 0);
+    };
+    await setv("wash-amount", 255);
+    const v0 = await kv();
+    await pull(40);
+    const v1 = await kv();
+    assert.ok(v1 > v0 + 40, `the first drag: ${v0} -> ${v1}`);
+    assert.equal(await js(`String(getSelection())`), "", "a drag selects no text");
+    await pull(-60);
+    const v2 = await kv();
+    assert.ok(v2 < v1 - 60, `the second drag on the same knob: ${v1} -> ${v2}`);
+    assert.ok(await js(`window.__wp().on`), "the audition plays on");
+    await pull(30, async () => { await kb("keydown"); await kb("keyup"); }); // the ring's scene key in the middle of a drag
+    assert.equal(await js(`document.getElementById("wash-scene").getAttribute("aria-pressed")`), "true", "the plate is drawn at the release");
+    await pe("pointerdown"); await pe("pointerup"); // back in the scene the knob was held in
+    const v3 = await kv();
+    assert.ok(v3 >= v2 + 40 || v3 === 255, `a scene key in a drag: the knob follows on (${v2} -> ${v3})`);
+    // a drop that carries no file changes nothing; something else stopping the audition is said
+    await js(`document.body.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }))`);
+    await sleep(200);
+    assert.ok(await js(`window.__wp().on`), "an empty drop is not a load");
+    await js(`document.getElementById("play").click()`);
+    await until(`!window.__wp().on`, "stopped by the engine preview", 60000);
+    await until(`/^the audition stopped: the engine preview plays/.test(document.getElementById("wash-status").textContent)`, "it says why");
+    await js(`document.getElementById("stop").click()`);
+    await js(`document.getElementById("wash-g0").click()`);
+    // full quality (lo-fi off, 16 bits): the bakes and the upload
+    const pick = (id, t) => js(`[...document.querySelectorAll("#${id} + .hw-sel button")].find((b) => b.textContent === "${t}").click()`);
+    await js(`document.getElementById("wash-g0").click()`);
+    await pick("lofi", "off"); await pick("bits", "16");
+    await js(`document.getElementById("wash-on").click()`);
+    await until(`!document.getElementById("upload").disabled`, "upload ready");
+    const n1 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent) || document.getElementById("up-status").classList.contains("error")`, "uploaded at full quality with its wash", 120000);
+    assert.match(await js(`document.getElementById("up-status").textContent`), /^uploaded/);
+    assert.equal(G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n1}]]`))).bakes, 4);
+    await pick("lofi", "24k"); await pick("bits", "12");
+    await js(`document.getElementById("wash-on").click()`);
+    await js(`document.getElementById("wash-g0").click()`);
   });
 
   await check("the wash under a storm: a full-length song (4 stereo stems, 4.4 min), every wash control and the level selector moved many times a second for over a minute of audio: frames still flow, it still sounds, no error", async () => {

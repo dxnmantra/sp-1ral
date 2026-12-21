@@ -515,6 +515,8 @@ struct eng_slot {
 	bool mout;            /* out of the bottom zone: its nodes are engaged */
 	bool mbr;             /* inside the beat repeat target's zone */
 	uint8_t mno;          /* targets refused this excursion (bits) */
+	uint32_t mkey;        /* the macro at rest: what its targets gave (engine.c mac_step), 0 none */
+	float rdj, rpan;
 	int8_t mtl;           /* the source the macro / chain below came from */
 	uint8_t mstem;
 	struct eng_mt {

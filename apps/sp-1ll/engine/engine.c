@@ -7208,6 +7208,7 @@ static void mac_load(struct eng *e, int n)
 	const uint8_t *rec = NULL;
 
 	s->nmt = 0;
+	s->mkey = 0;
 	if (s->mtl >= 0) {
 		const struct eng_song *g = &e->tl[s->mtl].song;
 		uint8_t role = g->stem[s->mstem].role;
@@ -7503,6 +7504,7 @@ static void mac_step(struct eng *e, int n)
 		s->mtl = src;
 		s->mstem = stem;
 		s->nmt = 0; /* inert until the chain is in */
+		s->mkey = 0;
 		/* a scene's stem: its chain override and macro position */
 		bool sc = e->scn.pend >> n & 1u && e->scn.s[n].tl == src && e->scn.s[n].stem == stem;
 
@@ -7524,6 +7526,19 @@ static void mac_step(struct eng *e, int n)
 			mac_release(e, n);
 		}
 		s->mout = out;
+	}
+	/* At rest (the macro in its bottom zone, nothing refused or loaded since): the targets
+	 * give what they gave last block, no instance is touched: the values are kept.
+	 */
+	int8_t pn = src >= 0 ? e->tl[src].song.stem[stem].pan : 0;
+	uint32_t key = 0x80000000u | (uint32_t)(uint8_t)pn << 16 | (uint32_t)s->mno << 8 | s->nmt;
+
+	if (!out && !s->mbr && !s->mblend && s->mkey == key) {
+		s->send = 0.0f;
+		s->dj = s->rdj;
+		s->pan = s->rpan;
+		s->blend = s->rblend;
+		return;
 	}
 	s->send = 0.0f;
 	s->dj = 0.0f;
@@ -7588,6 +7603,12 @@ static void mac_step(struct eng *e, int n)
 		}
 		s->mbr = brz;
 	}
+	s->mkey = 0;
+	if (!out && !s->mbr && !s->mblend && s->send == 0.0f && s->mno == (uint8_t)(key >> 8)) {
+		s->mkey = key; /* (a send above 0 at rest asks for its bus every block: not kept) */
+		s->rdj = s->dj;
+		s->rpan = s->pan;
+	}
 }
 
 void eng_chain_set(struct eng *e, int n, const uint8_t *rec)
@@ -7603,6 +7624,7 @@ void eng_chain_set(struct eng *e, int n, const uint8_t *rec)
 		s->mout = false;
 	}
 	s->nmt = 0;
+	s->mkey = 0;
 	chain_load(e, n, rec);
 }
 

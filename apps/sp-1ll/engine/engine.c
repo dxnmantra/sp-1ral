@@ -101,6 +101,33 @@ enum { TH_MOVE, TH_LEFT, TH_TAKE };  /* follow(): a read; left under the keys; t
 #define DEC_AHEAD      128
 /* 1 / the samples of this block (a 24 kHz block has half) */
 #define INV_NB(e)      ((e)->hs ? 1.0f / (ENG_BLOCK / 2) : 1.0f / ENG_BLOCK)
+#ifdef CONFIG_SP1LL_STAGE_PROF
+/* ST(k): the time since the last ST (less the brackets inside) to stage k. ST_IN / ST_OUT(k):
+ * a bracket, its own time to stage k and taken out of what encloses it.
+ */
+uint32_t eng_stage[ENG_ST_N];
+static uint32_t st_lap, st_nest;
+#define ST_BEGIN() (st_lap = eng_stage_now(), st_nest = 0)
+#define ST(k)                                                 \
+	do {                                                  \
+		uint32_t t_ = eng_stage_now();                \
+		eng_stage[k] += t_ - st_lap - st_nest;        \
+		st_lap = t_;                                  \
+		st_nest = 0;                                  \
+	} while (0)
+#define ST_IN() uint32_t st_t0_ = eng_stage_now(), st_n0_ = st_nest
+#define ST_OUT(k)                                             \
+	do {                                                  \
+		uint32_t d_ = eng_stage_now() - st_t0_;       \
+		eng_stage[k] += d_ - (st_nest - st_n0_);      \
+		st_nest = st_n0_ + d_;                        \
+	} while (0)
+#else
+#define ST_BEGIN() ((void)0)
+#define ST(k)      ((void)0)
+#define ST_IN()    ((void)0)
+#define ST_OUT(k)  ((void)0)
+#endif
 #ifdef ENG_PROF
 uint32_t eng_prof_dec, eng_prof_blk; /* host cycle model: frames decoded, blocks entered */
 #define PROF_DEC(n) (eng_prof_dec += (uint32_t)(n))
@@ -753,10 +780,12 @@ static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 		if (s < 0 || v->st[s] != ST_READY) {
 			return false;
 		}
+		ST_IN();
 		if (adpcm_dec_start(&v->ds, v->blk[s], v->dec) != 0) {
 			memset(v->dec, 0, sizeof(v->dec));
 			v->ds.k = ENG_FPB;
 		}
+		ST_OUT(ENG_ST_DEC);
 		v->dec[1] = v->mono ? v->dec[0] : v->dec[1]; /* a mono stem: its header's left */
 		v->dec_id = b;
 		v->dsl = (uint8_t)s;
@@ -770,8 +799,10 @@ static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 		/* a lo-fi stored frame plays 2^sh frames: as far ahead in time, not 2^sh x (the
 		 * 4 stems cross their blocks together: one block's decode peak)
 		 */
+		ST_IN();
 		(v->mono ? adpcm_dec_run1 : adpcm_dec_run)(&v->ds, v->blk[v->dsl], v->dec,
 			      v->dir > 0 ? k + 1 + (DEC_AHEAD >> v->sh) : ENG_FPB);
+		ST_OUT(ENG_ST_DEC);
 		PROF_DEC(v->ds.k - k0);
 	}
 	x[0] = (float)v->dec[2 * k];
@@ -7955,14 +7986,18 @@ static void fx_run(struct eng *e, int id, float *l, float *r)
 		fx_shift_run(&e->shift[id - ENG_FX_SHIFT], l, r, nb);
 	} else if (id == ENG_FX_GRAIN) {
 		if (e->gwr && !e->gcap) { /* its own input, at the node */
+			ST_IN();
 			fx_grain_write(&e->grain, l, r, nb);
+			ST_OUT(ENG_ST_GWRITE);
 		}
 		bool bank = x->tgt == ENG_TGT_MASTER && (e->gr.bon || e->bank.w1 > 0.0f);
 
 		e->grain.tap = bank ? e->bank.in : NULL;
 		fx_grain_run(&e->grain, l, r, nb);
 		if (bank) {
+			ST_IN();
 			gr_bank(e, l, r, nb);
+			ST_OUT(ENG_ST_BANK);
 		}
 	} else {
 		float a = e->brp.lpc, w = 0.1f * (float)x->egn;
@@ -7975,6 +8010,17 @@ static void fx_run(struct eng *e, int id, float *l, float *r)
 		}
 	}
 }
+
+#ifdef CONFIG_SP1LL_STAGE_PROF
+/* the stage profile: each instance's own run */
+static void fx_run_st(struct eng *e, int id, float *l, float *r)
+{
+	ST_IN();
+	fx_run(e, id, l, r);
+	ST_OUT(ENG_ST_FX + id);
+}
+#define fx_run fx_run_st
+#endif
 
 /* The split path runs: a split cost charged, a blend off 1 (or gliding back) or a fade. */
 static bool split_on(const struct eng_slot *s)
@@ -8804,6 +8850,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 		}
 	}
 	TAP(ENG_TAP_SEND, L, R, 0, nb);
+	ST(ENG_ST_SLOTS);
 	if (e->fx[ENG_FX_VERB].tgt == ENG_TGT_SEND) { /* the return, wet only */
 		fx_run(e, ENG_FX_VERB, e->sb[0], e->sb[1]);
 		for (int i = 0; i < nb; i++) {
@@ -8812,9 +8859,11 @@ static void fx_post(struct eng *e, float *L, float *R)
 		}
 	}
 	TAP(ENG_TAP_PRE, L, R, 0, nb);
+	ST(ENG_ST_SEND);
 	if (e->gwr && e->gcap == 5) { /* the master sum before the master chain: read from next block */
 		fx_grain_write(&e->grain, L, R, nb);
 	}
+	ST(ENG_ST_GWRITE);
 	if (gt == ENG_TGT_MASTER) { /* granular first: the rest of the master chain plays the grains */
 		fx_run(e, ENG_FX_GRAIN, L, R);
 	}
@@ -9599,7 +9648,9 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	int s0 = rt && run ? pend_run(e, L, R, mg, true) : 0;
 
 	render_seg(e, s0, nb, L, R, mg, run);
+	ST(ENG_ST_VOICE);
 	chord_mix(e, L, R);
+	ST(ENG_ST_CHORD);
 	fx_post(e, L, R);
 	for (int i = 0; e->fmask & 16u && i < nb; i++) { /* the master follower's peak */
 		float a = L[i] < 0.0f ? -L[i] : L[i], b = R[i] < 0.0f ? -R[i] : R[i];
@@ -9607,10 +9658,12 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 		a = a > b ? a : b;
 		e->fol[4].pk = a > e->fol[4].pk ? a : e->fol[4].pk;
 	}
+	ST(ENG_ST_MASTER);
 	echo_run(e, L, R);
 	if (rt && e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_WASH) {
 		wash_run(e, L, R);
 	}
+	ST(ENG_ST_ECHO);
 	if (bed_on(e) && e->playing) {
 		/* The lo-fi tape bed: brown noise on top of the finished mix, whatever is cut or turned
 		 * down, after the master chain, the grains, the band bank and the echoes (none of them
@@ -9632,6 +9685,7 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 			R[i] += lvl * e->hbn;
 		}
 	}
+	ST(ENG_ST_BED);
 	if (e->hs) { /* to 48 kHz: the master gain held over each pair */
 		float u[2][ENG_BLOCK / 2];
 
@@ -9657,6 +9711,7 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 		}
 #endif
 	}
+	ST(ENG_ST_UP);
 	for (int i = 0; i < ENG_BLOCK; i++) {
 		float l = L[i] * mg[i] * (1.0f / 32768.0f), r = R[i] * mg[i] * (1.0f / 32768.0f);
 
@@ -9675,6 +9730,7 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	if (rt && e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_CRUSH) {
 		crush_run(e, out);
 	}
+	ST(ENG_ST_OUT);
 }
 
 /* tape: the output plays the source blocks at tape_v (Q32 steps through brk.hold; a block is
@@ -9784,6 +9840,7 @@ void eng_render(struct eng *e, int16_t *out)
 {
 	struct eng_ev ev;
 
+	ST_BEGIN();
 	gl_step(e); /* before the inputs, a replay's too: the hand comes after the loop */
 	jam_pre(e); /* a record start sees the state this block begins with; a replay's events */
 	route_tick(e);
@@ -9806,6 +9863,7 @@ void eng_render(struct eng *e, int16_t *out)
 	br_step(e);
 	rate_step(e);
 	fx_control(e);
+	ST(ENG_ST_CTL);
 	if (e->tape != TAPE_OFF && e->brk.st == ENG_BRAKE_TAPE) {
 		tape_bus(e, out);
 	} else {
@@ -9829,6 +9887,7 @@ void eng_render(struct eng *e, int16_t *out)
 	}
 	leds(e);
 	jam_tail(e);
+	ST(ENG_ST_TAIL);
 	e->blk++;
 	e->T += ENG_BLOCK;
 }

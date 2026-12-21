@@ -9,6 +9,16 @@ config SP1LL_SPEED_PCT
 	  Varispeed for bench and CPU checks: song and beat clock run at this
 	  speed. 100 for normal use.
 
+config SP1LL_STAGE_PROF
+	bool "Bench: the render's cycles by stage on the console"
+	default n
+	depends on !ARCH_POSIX
+	help
+	  A profiling build, not for release: the engine brackets the render's
+	  stages with the cycle counter and the console prints their means
+	  (cycles a frame) once a second after the cpu line, as a "stage" and
+	  a "stagefx" line. The brackets cost about 30 counter reads a block.
+
 config SP1LL_ROCKER_FADERS
 	bool "Read the faders while rwd / fwd is held (mix-in)"
 	default y

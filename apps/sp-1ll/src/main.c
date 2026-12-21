@@ -1512,6 +1512,14 @@ static struct {
 	uint32_t fx, sw;
 	uint8_t voices, mac[4], down, lost, gl;
 } rep_s;
+#ifdef CONFIG_SP1LL_STAGE_PROF
+static uint16_t rep_st[ENG_ST_N]; /* the stage profile: cycles a frame over the last second */
+
+uint32_t eng_stage_now(void)
+{
+	return DWT->CYCCNT;
+}
+#endif
 static struct {
 	uint32_t sum, peak, over, t0, sw;
 	uint16_t n;
@@ -1627,6 +1635,12 @@ static void rep_block(uint32_t cyc, uint32_t sw)
 	rep_s.down = stream_down;
 	rep_s.lost = rep_acc.lost;
 	rep_s.gl = eng.gr.layer; /* the granular mode's layer latched (two Function taps) */
+#ifdef CONFIG_SP1LL_STAGE_PROF
+	for (int i = 0; i < ENG_ST_N; i++) {
+		rep_st[i] = (uint16_t)MIN(eng_stage[i] / rep_acc.n / ENG_BLOCK, UINT16_MAX);
+		eng_stage[i] = 0;
+	}
+#endif
 	rep_acc.sum = rep_acc.peak = rep_acc.over = rep_acc.sw = rep_acc.n = 0;
 	rep_acc.t0 = now;
 	atomic_set(&rep_mark, 1);
@@ -1776,6 +1790,25 @@ static void rep_main(void *a, void *b, void *c)
 			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost, rep_s.sw,
 			       rep_s.gl);
 			reps = con_end() ? reps + 1 : 0; /* nobody read it: the next reader's first */
+#ifdef CONFIG_SP1LL_STAGE_PROF
+			/* the render by stage, cycles a frame (they add up to mean, less the brackets) */
+			con_add("stage ctl=%u voices=%u dec=%u chord=%u slots=%u send=%u master=%u "
+				"gwrite=%u bank=%u echo=%u bed=%u up=%u out=%u tail=%u",
+				rep_st[ENG_ST_CTL], rep_st[ENG_ST_VOICE], rep_st[ENG_ST_DEC],
+				rep_st[ENG_ST_CHORD], rep_st[ENG_ST_SLOTS], rep_st[ENG_ST_SEND],
+				rep_st[ENG_ST_MASTER], rep_st[ENG_ST_GWRITE], rep_st[ENG_ST_BANK],
+				rep_st[ENG_ST_ECHO], rep_st[ENG_ST_BED], rep_st[ENG_ST_UP],
+				rep_st[ENG_ST_OUT], rep_st[ENG_ST_TAIL]);
+			(void)con_end();
+			con_add("stagefx f1=%u f2=%u f3=%u f4=%u fm=%u color=%u color2=%u verb=%u wah=%u "
+				"duck=%u brep=%u shift=%u shift2=%u grain=%u",
+				rep_st[ENG_ST_FX + 0], rep_st[ENG_ST_FX + 1], rep_st[ENG_ST_FX + 2],
+				rep_st[ENG_ST_FX + 3], rep_st[ENG_ST_FX + 4], rep_st[ENG_ST_FX + 5],
+				rep_st[ENG_ST_FX + 6], rep_st[ENG_ST_FX + 7], rep_st[ENG_ST_FX + 8],
+				rep_st[ENG_ST_FX + 9], rep_st[ENG_ST_FX + 10], rep_st[ENG_ST_FX + 11],
+				rep_st[ENG_ST_FX + 12], rep_st[ENG_ST_FX + 13]);
+			(void)con_end();
+#endif
 #ifdef CONFIG_SP1LL_USB_AUDIO
 			/* while a host's audio stream is open: its own line (the cpu line unchanged) */
 			const struct eng_live *L = &eng.lv;

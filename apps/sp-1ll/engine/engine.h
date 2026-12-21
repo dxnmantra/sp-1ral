@@ -709,6 +709,18 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 #define ENG_PAN_CY    4
 #define ENG_JAM_CK    512  /* blocks between checkpoints (~1 s) */
 #define ENG_JST_MAGIC "SP1LJST1"
+/* The stage profile (the app's CONFIG_SP1LL_STAGE_PROF build only, not a release image): the
+ * render's cycles by stage, summed per block into eng_stage[] by the engine; the app supplies
+ * the counter (eng_stage_now) and reads and clears the sums. A stage's own time excludes the
+ * brackets inside it (the decode inside the voices, an effect inside its bus).
+ */
+enum { ENG_ST_CTL, ENG_ST_VOICE, ENG_ST_DEC, ENG_ST_CHORD, ENG_ST_SLOTS, ENG_ST_SEND, ENG_ST_MASTER,
+       ENG_ST_GWRITE, ENG_ST_BANK, ENG_ST_ECHO, ENG_ST_BED, ENG_ST_UP, ENG_ST_OUT, ENG_ST_TAIL,
+       ENG_ST_FX, ENG_ST_N = ENG_ST_FX + ENG_FX_N };
+#ifdef CONFIG_SP1LL_STAGE_PROF
+extern uint32_t eng_stage[ENG_ST_N];
+uint32_t eng_stage_now(void);
+#endif
 /* The playback version a jam is keyed to (its header and index entry): + 1 with every change
  * that makes a recorded log replay differently (a gesture's meaning, a transition's timing, an
  * effect's sound). A jam of another version still plays: it may sound different. Before this

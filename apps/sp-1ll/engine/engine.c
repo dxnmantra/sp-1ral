@@ -9534,7 +9534,7 @@ static const float hb[ENG_DN_K] = {0.63184326f, -0.19629739f, 0.10200048f, -0.05
  * odd ones the half-band between (Kaiser 4, 4 taps a side: +-0.06 dB to 8 kHz, -0.9 dB at
  * 9.6 kHz, images -20 dB at 14.4 kHz and -43 dB from 16 kHz); h = the last 2 UP_K - 1 inputs.
  * Written out tap by tap (a loop over the taps cost twice the cycles on the device). A silent
- * block on a silent history is zeros and nothing runs: true.
+ * block on a silent history is zeros and nothing runs: true. x is copied first: y may be x.
  */
 static bool upsample(float *h, const float *x, float *y, int n)
 {
@@ -9600,10 +9600,15 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	memset(e->sb[1], 0, zb);
 	memset(e->key, 0, zb);
 	memset(e->csig, 0, zb);
-	bool run = e->playing || e->tg.left || e->tg.v > 0.0f;
+	bool run = e->playing || e->tg.left || e->tg.v > 0.0f, mflat = !e->master.left;
 	int s0 = rt && run ? pend_run(e, L, R, mg, true) : 0;
 
 	render_seg(e, s0, nb, L, R, mg, run);
+	/* the master gain rested over the block: one value (x 2^-15: the same products) */
+	mflat = mflat && !e->master.left && mg[0] == mg[nb - 1];
+#ifdef SP1LL_TAPS
+	mflat = false; /* (the gain's tap reads every frame) */
+#endif
 	ST(ENG_ST_VOICE);
 	chord_mix(e, L, R);
 	ST(ENG_ST_CHORD);
@@ -9643,13 +9648,9 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	}
 	ST(ENG_ST_BED);
 	if (e->hs) { /* to 48 kHz: the master gain held over each pair */
-		float u[2][ENG_BLOCK / 2];
-
-		memcpy(u[0], L, sizeof(u[0]));
-		memcpy(u[1], R, sizeof(u[1]));
-		sil = upsample(e->up[0], u[0], L, nb);
-		sil = upsample(e->up[1], u[1], R, nb) && sil;
-		for (int i = ENG_BLOCK - 1; i >= 0; i--) {
+		sil = upsample(e->up[0], L, L, nb);
+		sil = upsample(e->up[1], R, R, nb) && sil;
+		for (int i = ENG_BLOCK - 1; !mflat && i >= 0; i--) {
 			mg[i] = mg[i >> 1];
 		}
 #ifdef SP1LL_TAPS
@@ -9685,8 +9686,11 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	if (sil) {
 		memset(out, 0, sizeof(int16_t) * 2 * ENG_BLOCK);
 	}
+	float mk = mg[0] * (1.0f / 32768.0f);
+
 	for (int i = 0; !sil && i < ENG_BLOCK; i++) {
-		float l = L[i] * mg[i] * (1.0f / 32768.0f), r = R[i] * mg[i] * (1.0f / 32768.0f);
+		float l = mflat ? L[i] * mk : L[i] * mg[i] * (1.0f / 32768.0f);
+		float r = mflat ? R[i] * mk : R[i] * mg[i] * (1.0f / 32768.0f);
 
 		soft_limit(&l);
 		soft_limit(&r);

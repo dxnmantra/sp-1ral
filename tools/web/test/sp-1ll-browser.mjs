@@ -765,8 +765,9 @@ try {
     // the set's function + track mode reaches the engine: hot cues (none set) refuse where a chord set would strike a chord
     const mode = (v) => js(`(() => { const l = [...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track"), s = document.getElementById(l.htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); return s.value; })()`);
     assert.equal(await mode("hot cues"), "hot cues");
+    const told = await js(`window.__pv().since`); // (the reports so far: the last one is the play before's)
     await js(`document.getElementById("play").click()`);
-    await until(`window.__pv().on && window.__pv().stat?.blocks > 100`, "the engine plays the hot cue set", 60000);
+    await until(`window.__pv().on && window.__pv().since > ${told} && window.__pv().stat.blocks > 100`, "the engine plays the hot cue set", 60000);
     const m0 = await js(`({ model: window.__pv().stat.model, nacks: window.__pv().stat.nacks })`);
     await kbd("keydown", "f"); await kbd("keyup", "f"); await kbd("keydown", "1"); await sleep(300);
     const m1 = await js(`({ model: window.__pv().stat.model, nacks: window.__pv().stat.nacks, why: window.__pv().stat.nack.why })`);

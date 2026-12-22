@@ -368,14 +368,14 @@ static const float wash_tap[3] = {1.9f, 3.7f, 5.3f};
 
 static struct {
 	uint8_t par[SP1LL_WASH_PAR], hs, key;
-	struct wash_lv lv[WASH_LEVELS];
+	struct wash_lv lv[SP1LL_WASH_STEMS][WASH_LEVELS];
 	struct fx_verb s;
 	struct fx_color c;
 	struct fx_bank b;
-	int16_t in[2 * SP1LL_WASH_N], rest[2 * SP1LL_WASH_N], out[2 * SP1LL_WASH_N];
+	int16_t in[SP1LL_WASH_STEMS][2 * SP1LL_WASH_N], rest[2 * SP1LL_WASH_N], out[2 * SP1LL_WASH_N];
 	int16_t bake[WASH_LEVELS][2 * SP1LL_WASH_N];
-	float lc[2][4]; /* the low cut: a channel's two stages, each its last input and output */
-	int16_t mem[2 * WASH_MEMN]; /* the memory: what the grains got, the last 5.5 s of it */
+	float lc[SP1LL_WASH_STEMS][2][4]; /* the low cut: a channel's two stages, each its last input and output */
+	int16_t mem[SP1LL_WASH_STEMS][2 * WASH_MEMN]; /* the memory: what the grains got, the last 5.5 s of it */
 	uint32_t mw;
 } W;
 
@@ -386,7 +386,12 @@ uint8_t *sp1ll_wash_par(void)
 
 int16_t *sp1ll_wash_in(void)
 {
-	return W.in;
+	return W.in[0];
+}
+
+int16_t *sp1ll_wash_stem(int s)
+{
+	return W.in[s < 0 || s >= SP1LL_WASH_STEMS ? 0 : s];
 }
 
 int16_t *sp1ll_wash_rest(void)
@@ -409,8 +414,10 @@ void sp1ll_wash_begin(int hs)
 	W.hs = (uint8_t)(hs ? 1 : 0);
 	W.key = 0xFF;
 	fx_hs = W.hs;
-	for (uint32_t k = 0; k < WASH_LEVELS; k++) {
-		wash_lv_init(&W.lv[k], k);
+	for (int s = 0; s < SP1LL_WASH_STEMS; s++) {
+		for (uint32_t k = 0; k < WASH_LEVELS; k++) {
+			wash_lv_init(&W.lv[s][k], k); /* (a level's grains fall alike on every stem) */
+		}
 	}
 	fx_verb_init(&W.s);
 	fx_color_init(&W.c, 0x9E3779B9u);
@@ -433,68 +440,86 @@ static void wash_block(int o, int nb)
 	const uint8_t *p = W.par, *sp = p + 136, *co = p + 144, *ri = p + 152;
 	const float u = 1.0f / 255.0f;
 	int n = p[0] < 1 ? 1 : p[0] > WASH_LEVELS ? WASH_LEVELS : p[0];
+	int ns = p[5] < 1 ? 1 : p[5] > SP1LL_WASH_STEMS ? SP1LL_WASH_STEMS : p[5];
 	float il[96], ir[96], l[96], r[96], bl[WASH_LEVELS + 1][96], br[WASH_LEVELS + 1][96], ga, gb;
 	int lo = wash_xf((float)p[1] * u, n, &ga, &gb), hi = lo < n ? lo + 1 : lo;
-	bool only = p[4] & 1u; /* the audition's "wash only": no dry part (the dry group, the rest) */
+	bool only = p[4] & 1u; /* the audition's "wash only": no dry part (the stems' dry shares, the rest) */
 
-	for (int i = 0; i < nb; i++) { /* [0]: the dry group */
-		il[i] = (float)W.in[2 * (o + i)];
-		ir[i] = (float)W.in[2 * (o + i) + 1];
-		bl[0][i] = only ? 0.0f : il[i];
-		br[0][i] = only ? 0.0f : ir[i];
-	}
-	if (p[3]) { /* the low cut: what the grains get (not the dry group), 12 dB an octave below 20 Hz .. 400 Hz (153: 120 Hz) */
-		float fc = 20.0f * fx_exp2(4.321928f * (float)p[3] * u), k = fx_tan(3.1415927f * fc / (float)(48000 >> W.hs));
-		float a = 1.0f / (1.0f + k), b = (1.0f - k) * a;
+	memset(bl, 0, sizeof(bl));
+	memset(br, 0, sizeof(br));
+	/* a washed stem at a time, as its tracks are made: its levels of its share alone. The mix
+	 * has the stems that are not muted (par 6: a muted one's levels run on, so it is whole
+	 * when it is back, as the device's track under a cut)
+	 */
+	for (int s = 0; s < ns; s++) {
+		bool mute = p[6] >> s & 1u;
+		float pd = 0.0f;
 
-		for (int c = 0; c < 2; c++) {
-			float *x = c ? ir : il, *z = W.lc[c];
-
-			for (int i = 0; i < nb; i++) {
-				float y = a * (x[i] - z[0]) + b * z[1];
-
-				z[0] = x[i];
-				z[1] = y;
-				x[i] = a * (y - z[2]) + b * z[3];
-				z[2] = y;
-				z[3] = x[i];
-			}
+		for (int i = 0; i < nb; i++) { /* [0]: the stems' dry shares */
+			il[i] = (float)W.in[s][2 * (o + i)];
+			ir[i] = (float)W.in[s][2 * (o + i) + 1];
+			pd += il[i] * il[i] + ir[i] * ir[i];
+			bl[0][i] += only || mute ? 0.0f : il[i];
+			br[0][i] += only || mute ? 0.0f : ir[i];
 		}
-	}
-	for (int i = 0; i < nb; i++) { /* (as the tracks hold sound: 16 bits) */
-		W.mem[2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u))] = wash_i16(il[i]);
-		W.mem[2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u)) + 1] = wash_i16(ir[i]);
-	}
-	for (int k = 0; k < n; k++) { /* every level runs: a bake is its track from the song's start */
-		const uint8_t *rec = p + 8 + WASH_REC * k;
-		float ml[96], mr[96];
+		pd /= (float)nb;
+		if (p[3]) { /* the low cut: what the grains get (not the dry share), 12 dB an octave below 20 Hz .. 400 Hz (153: 120 Hz) */
+			float fc = 20.0f * fx_exp2(4.321928f * (float)p[3] * u), k = fx_tan(3.1415927f * fc / (float)(48000 >> W.hs));
+			float a = 1.0f / (1.0f + k), b = (1.0f - k) * a;
 
-		if (rec[WASH_MEM]) {
-			float c = (float)rec[WASH_MEM] * u, q = 1.0f + 3.0f * c * c, g = 0.75f;
+			for (int c = 0; c < 2; c++) {
+				float *x = c ? ir : il, *z = W.lc[s][c];
 
-			for (int it = 0; it < 6; it++) { /* 1 / sqrt(q), q in 1 .. 4 */
-				g *= 1.5f - 0.5f * q * g * g;
-			}
+				for (int i = 0; i < nb; i++) {
+					float y = a * (x[i] - z[0]) + b * z[1];
 
-			for (int i = 0; i < nb; i++) {
-				float sl = 0.0f, sr = 0.0f;
-
-				for (int t = 0; t < 3; t++) {
-					uint32_t at = (W.mw + (uint32_t)i - (uint32_t)(wash_tap[t] * (float)(48000 >> W.hs))) & (WASH_MEMN - 1u);
-
-					sl += (float)W.mem[2 * at];
-					sr += (float)W.mem[2 * at + 1];
+					z[0] = x[i];
+					z[1] = y;
+					x[i] = a * (y - z[2]) + b * z[3];
+					z[2] = y;
+					z[3] = x[i];
 				}
-				ml[i] = g * (il[i] + c * sl);
-				mr[i] = g * (ir[i] + c * sr);
 			}
 		}
-		wash_lv_run(&W.lv[k], rec, rec[WASH_MEM] ? ml : il, rec[WASH_MEM] ? mr : ir, l, r, nb);
-		for (int i = 0; i < nb; i++) { /* as its track holds it */
-			W.bake[k][2 * (o + i)] = wash_i16(l[i]);
-			W.bake[k][2 * (o + i) + 1] = wash_i16(r[i]);
-			bl[k + 1][i] = (float)W.bake[k][2 * (o + i)];
-			br[k + 1][i] = (float)W.bake[k][2 * (o + i) + 1];
+		for (int i = 0; i < nb; i++) { /* (as the tracks hold sound: 16 bits) */
+			W.mem[s][2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u))] = wash_i16(il[i]);
+			W.mem[s][2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u)) + 1] = wash_i16(ir[i]);
+		}
+		for (int k = 0; k < n; k++) { /* every level runs: a bake is its track from the song's start */
+			const uint8_t *rec = p + 8 + WASH_REC * k;
+			float ml[96], mr[96];
+
+			if (rec[WASH_MEM]) {
+				float c = (float)rec[WASH_MEM] * u, q = 1.0f + 3.0f * c * c, g = 0.75f;
+
+				for (int it = 0; it < 6; it++) { /* 1 / sqrt(q), q in 1 .. 4 */
+					g *= 1.5f - 0.5f * q * g * g;
+				}
+
+				for (int i = 0; i < nb; i++) {
+					float sl = 0.0f, sr = 0.0f;
+
+					for (int t = 0; t < 3; t++) {
+						uint32_t at = (W.mw + (uint32_t)i - (uint32_t)(wash_tap[t] * (float)(48000 >> W.hs))) & (WASH_MEMN - 1u);
+
+						sl += (float)W.mem[s][2 * at];
+						sr += (float)W.mem[s][2 * at + 1];
+					}
+					ml[i] = g * (il[i] + c * sl);
+					mr[i] = g * (ir[i] + c * sr);
+				}
+			}
+			wash_lv_run(&W.lv[s][k], rec, rec[WASH_MEM] ? ml : il, rec[WASH_MEM] ? mr : ir, l, r, nb, pd);
+			for (int i = 0; i < nb; i++) { /* as its track holds it */
+				int16_t a = wash_i16(l[i]), b = wash_i16(r[i]);
+
+				if (!s) {
+					W.bake[k][2 * (o + i)] = a;
+					W.bake[k][2 * (o + i) + 1] = b;
+				}
+				bl[k + 1][i] += mute ? 0.0f : (float)a;
+				br[k + 1][i] += mute ? 0.0f : (float)b;
+			}
 		}
 	}
 	W.mw += (uint32_t)nb;
@@ -719,7 +744,7 @@ int sp1ll_live_step(int16_t *out)
  * last call, nacks, refusals, playing, hs, the 8 LEDs (0..1023), blocks, the refused nodes since
  * the last call (bit 5 x slot + node, 4 = the split).
  */
-void sp1ll_live_stats(uint32_t s[18])
+void sp1ll_live_stats(uint32_t s[19])
 {
 	const struct eng *e = &R.E;
 	int cap = ENG_CPU_FRAME * e->cfg.budget_pct / 100;
@@ -744,6 +769,17 @@ void sp1ll_live_stats(uint32_t s[18])
 	}
 	s[16] = R.blocks;
 	s[17] = LV.refused;
+	/* the baked wash: a nibble a slot, the level its voice reads (0: its stem; 15: none, or in
+	 * a freeze's loop), and from bit 16 the same of the voice it crossfades to (15: none)
+	 */
+	s[18] = 0;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *sl = &e->slot[n];
+		uint32_t a = sl->va >= 0 && e->voice[sl->va].bk < 15 ? e->voice[sl->va].bk : 15u;
+		uint32_t b = sl->vb >= 0 && !e->voice[sl->vb].hold && e->voice[sl->vb].bk < 15 ? e->voice[sl->vb].bk : 15u;
+
+		s[18] |= a << (4 * n) | b << (16 + 4 * n);
+	}
 	LV.mean = 0;
 	LV.n = 0;
 	LV.refused = 0;
@@ -831,7 +867,7 @@ float *sp1ll_render_taps(void)
 
 /* live: a 512 B buffer for the tune record and headers going in; one block out (wout) */
 static uint8_t wbuf[512];
-static uint32_t wlive[18];
+static uint32_t wlive[19];
 
 uint8_t *sp1ll_live_buf(void)
 {

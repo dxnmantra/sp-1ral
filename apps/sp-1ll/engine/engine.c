@@ -356,6 +356,9 @@ static int64_t floordiv(int64_t x, int64_t d)
 
 static void nack_(struct eng *e)
 {
+	if (e->bk.shh) { /* a washed stem's move tried again: shown once */
+		return;
+	}
 	e->nacks++;
 	e->flash_nack = e->blk + ENG_MS(320);
 	jam_out(e, ENG_JE_NACK, NULL, 0); /* an outcome: the jam's timeline marks it */
@@ -7126,6 +7129,7 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 #define BK_GLIDE ENG_MS(60)   /* the fader rests this long on a level before it is opened */
 #define BK_XF    ENG_MS(250)  /* a move, shared out among the washed stems */
 #define BK_XMIN  ENG_MS(12)   /* a stem's crossfade at least */
+#define BK_QUIT  ENG_MS(2000) /* a move refused on its way for this long is given up */
 #define BK_MOM   ENG_MS(300)  /* a scene key held this long swaps back when let go */
 #define BK_ARM   ENG_MS(2000) /* Track 2 held this long arms the lift */
 #define BK_FZ    12           /* the freeze's loop, stored blocks (252 ms at 24 kHz), played there and back */
@@ -7505,6 +7509,7 @@ static void bk_step(struct eng *e)
 			e->bk.to = -1;
 			e->bk.st = 0;
 		}
+		e->bk.rf = 0;
 		e->bk.len = e->bk.want == e->bk.cur ? 0 : e->bk.len;
 		return;
 	}
@@ -7518,7 +7523,12 @@ static void bk_step(struct eng *e)
 	uint32_t fr = v->frac;
 	int8_t dir = v->dir;
 
-	if (sched_switch(e, m, v->tl, v->stem, e->M, ((uint32_t)len < BK_XMIN ? BK_XMIN : (uint32_t)len) * ENG_BLOCK, X_BAKE, false)) {
+	e->bk.shh = e->bk.rf != 0;
+	bool ok = sched_switch(e, m, v->tl, v->stem, e->M,
+			       ((uint32_t)len < BK_XMIN ? BK_XMIN : (uint32_t)len) * ENG_BLOCK, X_BAKE, false);
+
+	e->bk.shh = false;
+	if (ok) {
 		struct eng_voice *nv = &e->voice[e->slot[m].vb];
 
 		if (own) {
@@ -7534,7 +7544,17 @@ static void bk_step(struct eng *e)
 		e->bk.len = 0;
 		e->bk.ref = true;
 		e->refusals++;
-	} else { /* refused on its way: again in a while */
+	} else { /* refused on its way: shown once, then again in a while without */
+		if (!e->bk.rf) {
+			e->bk.rf = e->blk ? e->blk : 1;
+		} else if (e->bk.st && e->bk.lvl != e->bk.cur && e->blk - e->bk.rf >= BK_QUIT) {
+			/* no room for the rest in 2 s: the stems that went come back to the others' level */
+			e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
+			e->bk.to = -1;
+			e->bk.len = 0;
+			e->bk.ref = true;
+			e->refusals++;
+		}
 		e->bk.retry = e->blk + BK_XF;
 	}
 }
@@ -7546,28 +7566,42 @@ static bool bk_own(const struct eng *e, int id)
 	       (id == ENG_FX_COLOR ? e->gr.con : id == ENG_FX_VERB && e->gr.von);
 }
 
+/* The wash's bus has something of its own on it (the ring; the layer's color or space, when the
+ * set says so). Only then does a washed stem's slot go there: with nothing on it the slot goes
+ * into the mix as any other.
+ */
+static bool bk_bus(const struct eng *e)
+{
+	return e->gr.bon || e->bank.w1 > 0.0f || bk_own(e, ENG_FX_COLOR) || bk_own(e, ENG_FX_VERB);
+}
+
+/* A slot's share on the wash's bus: what of it reads a bake (a crossfade's two voices by its
+ * position).
+ */
+static float bk_w(const struct eng *e, const struct eng_slot *s)
+{
+	bool xf = s->vb >= 0 && !e->voice[s->vb].hold;
+	float a = s->va >= 0 && e->voice[s->va].bk ? 1.0f : 0.0f;
+
+	return xf ? a + ((e->voice[s->vb].bk ? 1.0f : 0.0f) - a) * s->x.v : a;
+}
+
 /* The wash into the mix: the ring (the band bank) on it, and only on it, first; then, when the
- * set says so, the layer's color and space on it alone.
+ * set says so, the layer's color and space on it alone. A washed stem's voice renders into its
+ * slot as its stem does (the slot's chain, pan and send on it); the slot's output comes here.
  */
 static void gr_bank(struct eng *e, float *l, float *r, int nb);
 static void fx_run(struct eng *e, int id, float *l, float *r);
 
-static void bk_mix(struct eng *e, float *L, float *R)
+static void bk_mix(struct eng *e, float *L, float *R, bool any)
 {
-	float *l = e->cy[0], *r = e->cy[1]; /* the wash's bus: what the voices reading a bake rendered */
+	float *l = e->cy[0], *r = e->cy[1]; /* the wash's bus: the washed stems' slots, after their chains */
 	int nb = ENG_BLOCK >> e->hs;
-	bool any = false, bank = e->gr.bon || e->bank.w1 > 0.0f;
+	bool bank = e->gr.bon || e->bank.w1 > 0.0f;
 	bool co = bk_own(e, ENG_FX_COLOR), ve = bk_own(e, ENG_FX_VERB);
 
-	for (int i = 0; i < ENG_VOICES; i++) {
-		any = any || (e->voice[i].tl >= 0 && e->voice[i].bk && !e->voice[i].hold);
-	}
 	if (!any && (e->bk.tl < 0 || !(bank || co || ve))) {
-		return;
-	}
-	if (!any) { /* the ring's tail */
-		memset(l, 0, sizeof(float) * (size_t)nb);
-		memset(r, 0, sizeof(float) * (size_t)nb);
+		return; /* (nothing on it: the ring's tail, the devices' tails) */
 	}
 	if (bank) {
 		for (int i = 0; i < nb; i++) {
@@ -8731,7 +8765,6 @@ void eng_wash_cfg(struct eng_cfg *c, const uint8_t *set)
 	c->wsc_on = set[173] == 1;
 	c->w_ramp = set[174] <= 64 ? set[174] : 0;
 	c->w_entry = set[175] <= 8 ? set[175] : 0;
-	c->w_xstems = set[498] == 2;
 	c->w_grp = set[500] == 2;
 	for (int i = 0; i < 2; i++) { /* ring at 178 (7 + 7), then color and space at 479 (9 + 9) */
 		memcpy(c->wsc[i], set + 178 + 7 * i, 7);
@@ -9264,6 +9297,18 @@ static void fx_control(struct eng *e)
 	if (e->fx[ENG_FX_GRAIN].tgt >= 0 && e->gcap >= 1 && e->gcap <= 4) {
 		e->fxs |= (uint8_t)(1u << (e->gcap - 1)); /* the source slot apart: its signal is read */
 	}
+	bool bus = bk_bus(e);
+
+	e->bk.dir = 0;
+	for (int n = 0; n < ENG_SLOTS; n++) { /* a washed stem's slot goes to the wash's bus */
+		float w = bus ? bk_w(e, &e->slot[n]) : 0.0f;
+
+		if (w == 1.0f && e->bk.bw[n] == 1.0f && !(e->fxs >> n & 1u)) {
+			e->bk.dir |= (uint8_t)(1u << n); /* all of it, and nothing of its own on it: straight there */
+		} else if (e->bk.bw[n] > 0.0f || w > 0.0f) {
+			e->fxs |= (uint8_t)(1u << n); /* apart: its chain first, or a share of it only */
+		}
+	}
 	if (e->fx[ENG_FX_DUCK].tgt >= 0 && e->duck.mode < 0.5f) {
 		int z = (int)(e->duck.key * 4.0f);
 
@@ -9317,6 +9362,7 @@ static void fx_post(struct eng *e, float *L, float *R)
 					ENG_FX_VERB};
 	int gt = e->fx[ENG_FX_GRAIN].tgt, nb = ENG_BLOCK >> e->hs;
 	int src = e->gcap == 5 ? -1 : e->gcap ? e->gcap - 1 : gt < ENG_SLOTS ? gt : -1;
+	bool bus = bk_bus(e), any = e->bk.dir != 0;
 
 	/* the window is written (live, or a fill started by an action this block) unless its source
 	 * slot is cut: writing silence is never useful
@@ -9340,8 +9386,8 @@ static void fx_post(struct eng *e, float *L, float *R)
 			fx_run(e, ENG_FX_BREP, l, r);
 		}
 		if (fd) {
-			memcpy(e->cy[0], l, sizeof(e->cy[0]));
-			memcpy(e->cy[1], r, sizeof(e->cy[1]));
+			memcpy(e->rs[0], l, sizeof(e->rs[0]));
+			memcpy(e->rs[1], r, sizeof(e->rs[1]));
 		}
 		for (int k = 0; k <= 4; k++) {
 			if (k == s->split && spl) {
@@ -9373,8 +9419,8 @@ static void fx_post(struct eng *e, float *L, float *R)
 
 			for (int i = 0; i < nb; i++) {
 				g += dg;
-				l[i] = e->cy[0][i] + g * (l[i] - e->cy[0][i]);
-				r[i] = e->cy[1][i] + g * (r[i] - e->cy[1][i]);
+				l[i] = e->rs[0][i] + g * (l[i] - e->rs[0][i]);
+				r[i] = e->rs[1][i] + g * (r[i] - e->rs[1][i]);
 			}
 			s->fg0 = s->fg1 = 1.0f;
 		}
@@ -9391,11 +9437,32 @@ static void fx_post(struct eng *e, float *L, float *R)
 			}
 			s->sendv = s->send;
 		}
+		float w0 = e->bk.bw[n], w1 = bus ? bk_w(e, s) : 0.0f;
+
+		e->bk.bw[n] = w1;
+		if (w0 > 0.0f || w1 > 0.0f) { /* its share on the wash's bus, ramped over the block */
+			float dw = (w1 - w0) * INV_NB(e);
+
+			for (int i = 0; i < nb; i++) {
+				float a, b;
+
+				w0 += dw;
+				a = w0 * l[i];
+				b = w0 * r[i];
+				e->cy[0][i] += a;
+				e->cy[1][i] += b;
+				L[i] += l[i] - a;
+				R[i] += r[i] - b;
+			}
+			any = true;
+			continue;
+		}
 		for (int i = 0; i < nb; i++) {
 			L[i] += l[i];
 			R[i] += r[i];
 		}
 	}
+	bk_mix(e, L, R, any);
 	TAP(ENG_TAP_SEND, L, R, 0, nb);
 	ST(ENG_ST_SLOTS);
 	if (e->fx[ENG_FX_VERB].tgt == ENG_TGT_SEND) { /* the return, wet only */
@@ -9907,8 +9974,8 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		bool live = e->lv.vn >= 0 && e->lv.slot == n;
 		const float *tg = live ? live_one : tgm; /* a live slot sounds without the transport */
 		/* a slot with effects renders apart; the duck's key is its slot pre-fader */
-		float *l = e->fxs >> n & 1u ? e->sl[n][0] : L;
-		float *r = e->fxs >> n & 1u ? e->sl[n][1] : R;
+		float *l = e->fxs >> n & 1u ? e->sl[n][0] : e->bk.dir >> n & 1u ? e->cy[0] : L;
+		float *r = e->fxs >> n & 1u ? e->sl[n][1] : e->bk.dir >> n & 1u ? e->cy[1] : R;
 		bool key = n == e->dkey, xf = s->vb >= 0 && !e->voice[s->vb].hold, tap = n == e->ctap;
 		/* cut, ramp done: all gains 0 (a chord source renders on: its tap is before the cut) */
 		bool quiet = s->mute.v == 0.0f && !s->mute.left && !tap, skip = quiet, flat = false, gz = false;
@@ -9968,16 +10035,6 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 				}
 			}
 		}
-		/* a voice reading a bake goes to the wash's bus, not to its slot's chain (with the
-		 * duck's key or a chord's tap on the slot: both its voices where the incoming one goes)
-		 */
-		bool wa = s->va >= 0 && e->voice[s->va].bk, wb = s->vb >= 0 && e->voice[s->vb].bk;
-		float *al = wa ? e->cy[0] : l, *ar = wa ? e->cy[1] : r, *bl = wb ? e->cy[0] : l, *br = wb ? e->cy[1] : r;
-
-		if (key || tap) {
-			l = al = bl = (xf ? wb : wa) ? e->cy[0] : l;
-			r = ar = br = (xf ? wb : wa) ? e->cy[1] : r;
-		}
 		key |= tap; /* both render pre-fader into kl / kr */
 		int64_t pa = s->va >= 0 ? e->voice[s->va].ipos : 0, pb = s->vb >= 0 ? e->voice[s->vb].ipos : 0;
 		if (key) {
@@ -9986,18 +10043,18 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 		}
 		/* the slot's voices, a then b */
 		if (xf && s->va >= 0 && !(skip && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
-			voice_seg(e, s->va, s0, s1, g, x, 1, key ? kl : al, key ? kr : ar, run, vinc[s->va],
+			voice_seg(e, s->va, s0, s1, g, x, 1, key ? kl : l, key ? kr : r, run, vinc[s->va],
 				  false);
 		}
 		if (xf && !(skip && voice_skip(e, s->vb, s1 - s0, run, vinc[s->vb]))) {
-			voice_seg(e, s->vb, s0, s1, g, x, 2, key ? kl : bl, key ? kr : br, run, vinc[s->vb],
+			voice_seg(e, s->vb, s0, s1, g, x, 2, key ? kl : l, key ? kr : r, run, vinc[s->vb],
 				  false);
 		} else if (!xf && s->va >= 0 &&
 			   !(skip && voice_skip(e, s->va, s1 - s0, run, vinc[s->va]))) {
 			if (gz) {
 				memset(&g[s0], 0, sizeof(float) * (size_t)(s1 - s0));
 			}
-			voice_seg(e, s->va, s0, s1, g, x, 0, key ? kl : al, key ? kr : ar, run, vinc[s->va],
+			voice_seg(e, s->va, s0, s1, g, x, 0, key ? kl : l, key ? kr : r, run, vinc[s->va],
 				  flat);
 		}
 		if (live) {
@@ -10309,7 +10366,7 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 	}
 	memset(e->sb[0], 0, zb);
 	memset(e->sb[1], 0, zb);
-	memset(e->cy[0], 0, zb); /* the wash's bus (bk_mix; the slots' chains use it after) */
+	memset(e->cy[0], 0, zb); /* the wash's bus (the slots' outputs, bk_mix) */
 	memset(e->cy[1], 0, zb);
 	memset(e->key, 0, zb);
 	memset(e->csig, 0, zb);
@@ -10321,7 +10378,6 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 #ifdef SP1LL_TAPS
 	mflat = false; /* (the gain's tap reads every frame) */
 #endif
-	bk_mix(e, L, R);
 	ST(ENG_ST_VOICE);
 	chord_mix(e, L, R);
 	ST(ENG_ST_CHORD);

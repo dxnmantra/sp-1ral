@@ -7915,10 +7915,166 @@ static void test_bake_four(void)
 	bk_fader(1, 0);
 	run(600);
 	CHECK(!E.bk.cur && !E.bk.st && !E.bk.ref && bk_at(0) == 0 && bk_at(3) == 0 && E.underruns == 0);
+	/* refused on its way (a stem has gone, no voice for the next): shown once, tried again without;
+	 * after 2 s the move is given up and the stems that went come back to the others' level
+	 */
+	int moved = 0;
+
+	bk_fader(1, 255);
+	for (int b = 0; b < 400 && !(bk_at(0) == 2 && bk_voices() == 4); b++) {
+		step();
+	}
+	CHECK(E.bk.st == 2 && bk_at(0) == 2 && bk_at(3) == 0 && bk_voices() == 4);
+	n0 = E.nacks;
+	r0 = E.refusals;
+	nh = 0;
+	for (int i = 0; i < ENG_VOICES; i++) {
+		if (E.voice[i].tl < 0) {
+			E.voice[i].tl = 0;
+			held[nh++] = i;
+		}
+	}
+	run(900);
+	for (int n = 0; n < 4; n++) {
+		moved += bk_at(n) == 2;
+	}
+	CHECK(E.nacks == n0 + 1 && E.refusals == r0 && E.bk.lvl == 2 && E.bk.st == 2 && moved >= 1 && moved < 4);
+	run(150); /* 2 s after the first refusal */
+	CHECK(E.nacks == n0 + 1 && E.refusals == r0 + 1 && E.bk.lvl == 0 && E.bk.want == 0 && E.bk.ref && E.bk.to < 0);
+	for (int i = 0; i < nh; i++) {
+		E.voice[held[i]].tl = -1;
+	}
+	run(400);
+	CHECK(!E.bk.cur && !E.bk.st && E.nacks == n0 + 1 && bk_voices() == 4 && E.underruns == 0);
+	for (int n = 0; n < 4; n++) {
+		CHECK(bk_at(n) == 0 && E.voice[E.slot[n].va].ipos == E.tl[0].S);
+	}
+	printf("  baked wash: a move refused on its way nacks once, tries again in silence, is given up after 2 s (%d of 4 stems came back)\n", moved);
+	bk_fader(1, 0); /* the fader back at its bottom: in again */
+	bk_fader(1, 255);
+	run(700);
+	CHECK(E.bk.cur == 2 && !E.bk.st && !E.bk.ref && bk_at(3) == 2);
 	key(ENG_FN, false);
 	run(5);
 	bk_done();
 	bake_grp = 3;
+}
+
+/* A washed stem's bake goes where its stem goes: its slot's chain, pan and send. A slot panned
+ * left plays its bake as it would the stem the track was made of, sample for sample; a wah on
+ * the slot is heard on the bake. With something on the wash's bus (the layer's color and space on
+ * the wash only) the slot's output goes there by the share of it that reads a bake: over a move
+ * from the stem that share rises with the crossfade, the duck's key on the slot or not. A roll
+ * begun inside a stem's move takes every slot to the next song at the wash's level.
+ */
+static void test_bake_route(void)
+{
+	static int16_t want[50][ENG_BLOCK * 2];
+	int same = 0, pl = 0, pr = 0;
+	uint32_t h[2] = {0, 0};
+
+	bk_setup(3, false);
+	faders(0, 0, 0, 1023);
+	run(100);
+	E.tl[0].song.stem[3].pan = -31; /* (the song's pan of the stem) */
+	run_to(200000);
+	for (int i = 0; i < 50; i++) {
+		step();
+		memcpy(want[i], out, sizeof(out));
+		for (int k = 0; k < ENG_BLOCK; k++) {
+			pl = abs(out[2 * k]) > pl ? abs(out[2 * k]) : pl;
+			pr = abs(out[2 * k + 1]) > pr ? abs(out[2 * k + 1]) : pr;
+		}
+	}
+	CHECK(pl > 100 && pr == 0);
+	for (int f = 0; f < 2; f++) {
+		bk_setup(3, true);
+		faders(1023, 0, 0, 0);
+		run(10);
+		key(ENG_FN, true);
+		step();
+		bk_fader(1, 170);
+		run(600);
+		CHECK(E.bk.cur == 2 && bk_at(0) == 2);
+		if (f) {
+			CHECK(eng_fx_latch(&E, ENG_FX_WAH, 0));
+		}
+		E.tl[0].song.stem[0].pan = -31;
+		run_to(200000);
+		for (int i = 0; i < 50; i++) {
+			step();
+			same += !f && !memcmp(want[i], out, sizeof(out));
+			h[f] = eng_crc32((const uint8_t *)out, sizeof(out)) ^ (h[f] << 1 | h[f] >> 31);
+		}
+		CHECK(same == 50 && E.fx[ENG_FX_WAH].tgt == (f ? 0 : -1) && E.underruns == 0 && E.nacks == 0);
+	}
+	CHECK(h[0] != h[1]); /* the slot's wah is on its bake */
+	/* the bus: the slot's share on it follows the crossfade */
+	for (int dk = 0; dk < 2; dk++) {
+		int up = 0;
+		float w = 0.0f, big = 0.0f;
+		bool mono = true;
+
+		bk_setup(3, true);
+		E.cfg.w_grp = true;
+		key(ENG_FN, true);
+		step();
+		bk_fader(2, 255);
+		bk_fader(0, 255);
+		if (dk) {
+			CHECK(eng_fx_latch(&E, ENG_FX_DUCK, ENG_TGT_MASTER));
+			eng_fx_knob(&E, ENG_FX_DUCK, 2, 0);
+			eng_fx_knob(&E, ENG_FX_DUCK, 3, 0);
+		}
+		run(100);
+		CHECK(E.gr.con && E.gr.von && E.dkey == (dk ? 0 : -1) && E.bk.bw[0] == 0.0f && !(E.fxs & 1u));
+		bk_fader(1, 170);
+		for (int b = 0; b < 600; b++) {
+			step();
+			mono = mono && E.bk.bw[0] >= w;
+			big = E.bk.bw[0] - w > big ? E.bk.bw[0] - w : big;
+			up += E.bk.bw[0] > w;
+			w = E.bk.bw[0];
+			CHECK(w == 0.0f || E.fxs & 1u || E.bk.dir & 1u);
+		}
+		CHECK(mono && up > 20 && big < 0.05f && w == 1.0f && E.bk.bw[1] == 1.0f && E.bk.bw[2] == 0.0f);
+		CHECK(E.bk.cur == 2 && E.underruns == 0 && E.nacks == 0);
+		if (dk) {
+			printf("  baked wash: a slot's share on the wash's bus rises with its crossfade (%d blocks, %.3f a block at most), the duck's key on it or not\n",
+			       up, (double)big);
+		}
+	}
+	/* a roll begun inside a stem's move */
+	bk_setup(3, true);
+	cue_next(1);
+	int j = E.cue;
+
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 170);
+	for (int b = 0; b < 200 && !(E.slot[0].vb >= 0 && E.slot[0].x.v > 0.1f); b++) {
+		step();
+	}
+	CHECK(E.slot[0].vb >= 0 && E.voice[E.slot[0].vb].bk == 2 && E.slot[0].x.v < 0.9f);
+	key(ENG_FN, false);
+	step();
+	key(ENG_FWD, true);
+	step();
+	CHECK(E.slot[0].vb >= 0 && E.slot[0].x.v < 1.0f && E.bk.st);
+	for (int b = 0; b < 12000 && E.lead != j; b++) {
+		step();
+	}
+	CHECK(E.lead == j);
+	run(2500);
+	key(ENG_FWD, false);
+	run(600);
+	CHECK(E.bk.tl == j && E.bk.cur == 2 && !E.bk.st && bk_all(2) && bk_voices() == 4);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.voice[E.slot[n].va].tl == j);
+	}
+	CHECK(E.underruns == 0 && E.nacks == 0);
+	printf("  baked wash: a washed stem's bake through its slot's pan and wah; a roll begun inside a stem's move ends on the next song at the level\n");
+	bk_done();
 }
 
 /* The CPU model with the wash up, ring, color and space on it: at rest what the song costs dry
@@ -11255,6 +11411,7 @@ int main(int argc, char **argv)
 	test_bake_model();
 	test_bake_layer();
 	test_bake_fwd();
+	test_bake_route();
 	test_bake_song_change();
 	test_bake_mix_in();
 	test_bake_scene();

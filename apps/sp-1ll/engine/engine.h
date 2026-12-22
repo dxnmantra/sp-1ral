@@ -371,7 +371,6 @@ struct eng_cfg {
 	bool wsc_on;          /* set byte 173 = 1: the set's scenes, else the defaults */
 	uint8_t w_entry;      /* set byte 175: the level Function + fwd held enters at, 0 = the deepest */
 	uint8_t w_ramp;       /* set byte 174: that entry's ramp in quarter beats, 0 = 4 (a beat) */
-	bool w_xstems;        /* set byte 498 = 2: a song change in the wash takes the old stems out with it */
 	bool w_grp;           /* set byte 500 = 2: the wash layer's color and space are on the wash only (default: the whole mix) */
 	uint8_t rk_tap;       /* set setting: ENG_RT_* the home rocker tap with no Play loop on (default the cue) */
 	bool fn_brake;        /* set setting: Function + rwd held is the brake (default off) */
@@ -1001,10 +1000,10 @@ struct eng {
 	uint32_t fires, refusals;
 	float sl[ENG_SLOTS][2][ENG_BLOCK];
 	float sb[2][ENG_BLOCK], key[ENG_BLOCK];
-	float cy[2][ENG_BLOCK];            /* a structural fade: the slot's input */
+	float cy[2][ENG_BLOCK];            /* the wash's bus */
 	float cc[2][FX_ALIGN + ENG_BLOCK]; /* a split's clean path, its taps' room before it */
 	/* render scratch: a slot's gains, crossfade, fader, key pair; tg, mute (one segment) */
-	float rs[7][ENG_BLOCK];
+	float rs[7][ENG_BLOCK]; /* the voices' render; after it, a structural fade's copy of the slot's input */
 	/* chords */
 	struct eng_chord ch;
 	struct {             /* Function + Track in a pad mode other than chords */
@@ -1095,6 +1094,10 @@ struct eng {
 		uint32_t at;     /* the block the fader came to want */
 		uint32_t lift_at; /* the master frame the armed lift fires by itself (2 bars) */
 		uint32_t retry;  /* a stem's switch was refused in a move: not again before this block */
+		uint32_t rf;     /* ... first at this block (0: none): one refusal is shown, the tries after are not */
+		bool shh;        /* a try after the first: its refusal is not shown */
+		float bw[ENG_SLOTS]; /* each slot's share on the wash's bus at the last block's end */
+		uint8_t dir;     /* slots that render straight to the wash's bus this block (bits) */
 		uint16_t len;    /* the move's length, blocks (shared out among the washed stems; 0: BK_XF) */
 		int32_t fz[ENG_SLOTS]; /* the freeze: where each slot's loop starts, song frames */
 	} bk;

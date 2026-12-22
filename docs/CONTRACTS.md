@@ -1159,7 +1159,7 @@ Block 0:
 | 479 | the color's and the space's two scenes in the wash's layer, 9 B a scene: color drive, wow, crush, tone, then space decay, tone, smear, time, wet (read when 173 = 1) |
 | 497, 499 | u8 the color's noise in its first and its second scene in the wash's layer (read when 173 = 1) |
 | 500 | u8 what the color and the space of the wash's layer are on: 0 default (the whole mix), 1 the whole mix, 2 the wash only (the bake, after its ring) |
-| 498 | u8 was: a song change while a bake plays, what a slot still on the song before does. No effect now (a washed stem's bake is in its slot and changes song with it; every other stem plays on); written as set, not read |
+| 498 | reserved: 0, not read (was a song change setting of the wash; a washed stem's bake is in its slot and changes song with it) |
 | 508 | u32 crc32 of bytes 0-507 |
 
 Lane record (16 B): u8 source (0 off, 1 shape, 2 follow, 3 random, 4 envelope); u8 rate (0-7 =

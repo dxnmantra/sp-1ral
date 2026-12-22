@@ -57,7 +57,7 @@ int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t
 int sp1ll_live_ev(int type, int a, int v);
 int sp1ll_live_hdr(const uint8_t *hdr);
 int sp1ll_live_step(int16_t *out);
-void sp1ll_live_stats(uint32_t s[18]);
+void sp1ll_live_stats(uint32_t s[19]);
 
 /* The studio's bake (render.c): node types as the chain record's (1 filter .. 6 whammy). */
 enum { SP1LL_BAKE_FILTER = 1, SP1LL_BAKE_COLOR, SP1LL_BAKE_GRAIN, SP1LL_BAKE_SPACE, SP1LL_BAKE_WAH,
@@ -81,8 +81,10 @@ void sp1ll_bake_run(int n);
  */
 #define SP1LL_WASH_N   960
 #define SP1LL_WASH_PAR 160
+#define SP1LL_WASH_STEMS 4 /* the player: a wash a washed stem (par 5: how many, 0 = 1; par 6: the muted ones, a bit each); sp1ll_wash_stem(s): stem s's share in, sp1ll_wash_in = stem 0's; bake k is stem 0's level k */
 uint8_t *sp1ll_wash_par(void);
 int16_t *sp1ll_wash_in(void);
+int16_t *sp1ll_wash_stem(int s);
 int16_t *sp1ll_wash_rest(void);
 int16_t *sp1ll_wash_out(void);
 int16_t *sp1ll_wash_bake(int k);

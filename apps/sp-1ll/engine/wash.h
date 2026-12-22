@@ -13,6 +13,7 @@
 #define WASH_LEVELS 8
 #define WASH_LAYERS 4
 #define WASH_REC    16 /* a level's record */
+#define WASH_MK_S   6.0f /* the make-up's time, seconds */
 
 /* A level's record, u8 each (WASH_REC bytes; the rest 0). */
 enum { WASH_SIZE,    /* grain size, 10 ms .. 1 s */
@@ -40,6 +41,8 @@ struct wash_lv {
 	bool back[WASH_LAYERS], on;
 	uint32_t blk;
 	float ein, eout; /* the level control: the source's power (fast up, 10 s down), the grains' (1 s) */
+	uint32_t act;    /* blocks the source has sounded */
+	float ed, ew, mk; /* the make-up: the dry share's power and the grains', over the same time; the gain */
 };
 
 /* idx: the level's place (its grains' seeds). */
@@ -48,7 +51,7 @@ void wash_lv_init(struct wash_lv *w, uint32_t idx);
  * grains out (wet only; ol / or are set, not added to).
  */
 void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const float *ir, float *ol,
-		 float *orr, int nb);
+		 float *orr, int nb, float pd);
 
 /* Fader 2 (f, 0..1) over n bakes: the bottom is the dry group, bake k sits at k / n, and
  * between two neighbors the lower one fades out as the upper comes in, at equal power.

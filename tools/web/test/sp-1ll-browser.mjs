@@ -910,6 +910,11 @@ try {
     await until(`window.__wp().peak.every((p) => p === 0)`, "wash only at the bottom: no dry part, so nothing", 5000);
     await setv("wash-fader", 255);
     await until(`window.__wp().peak.some((p) => p > 0)`, "wash only at the top: the bake", 5000);
+    // a washed stem muted under "wash only": cut at once as the device cuts its bake (no tail of its wash), and back at once
+    await js(`[0, 1, 2, 3].forEach((i) => { const x = document.getElementById("wash-m" + i), g = document.getElementById("wash-g" + i); if (x && g && +g.value > 0 && !x.checked) x.click(); })`);
+    await until(`window.__wp().peak.every((p) => p === 0)`, "the washed stems muted under wash only: silence at once (no tail)", 700);
+    await js(`[0, 1, 2, 3].forEach((i) => { const x = document.getElementById("wash-m" + i); if (x && x.checked) x.click(); })`);
+    await until(`window.__wp().peak.some((p) => p > 0)`, "back: the wash at once", 700);
     await js(`document.getElementById("wash-only").click()`);
     assert.ok(await js(`window.__wp().runs`) > runs1 && await js(`window.__wp().on`));
     assert.equal(await js(`JSON.stringify(window.__ww0())`), w0, "the wash is as it was");
@@ -949,11 +954,31 @@ try {
     await js(`document.getElementById("wash-on").click()`);
     assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 levels x 1 stem · bakes [\d.]+ mib · song [\d.]+ mib · (set|an empty card) [\d.]+ of [\d.]+ mib · \d+ min left at this rate$/);
     assert.ok(!(await js(`document.getElementById("wash-info").classList.contains("error")`)), "the set fits");
+    // the size line follows a lo-fi change at once (the bakes at 24 kHz when every stem is lo-fi), and says when the card's song region is too small
+    { const mibs = async () => (await js(`document.getElementById("wash-info").textContent`)).match(/bakes ([\d.]+) mib · song ([\d.]+) mib/).slice(1).map(Number);
+      const lo0 = await js(`document.getElementById("lofi").value`), a = await mibs();
+      await js(`(() => { const x = document.getElementById("lofi"); x.value = ${JSON.stringify("__LO__")} === "0" ? "1" : "0"; x.dispatchEvent(new Event("change")); })()`.replace("__LO__", lo0));
+      const b = await mibs();
+      assert.ok(lo0 === "0" ? b[0] < 0.6 * a[0] && b[1] < 0.6 * a[1] : b[0] > 1.6 * a[0] && b[1] > 1.6 * a[1], `a lo-fi change: the size line at once (bakes, song ${a} -> ${b} mib)`);
+      await js(`(() => { const x = document.getElementById("lofi"); x.value = ${JSON.stringify(lo0)}; x.dispatchEvent(new Event("change")); })()`);
+      assert.deepEqual(await mibs(), a, "and back");
+      await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const z = m.state().size; m.state().was = { ...z }; z.used = z.total - 1048576; z.known = true; const x = document.getElementById("wash-lowcut"); x.dispatchEvent(new Event("input")); x.dispatchEvent(new Event("change")); })`);
+      assert.match(await js(`document.getElementById("wash-info").textContent`), /· set [\d.]+ of [\d.]+ mib · more than the card's song region holds/);
+      assert.ok(await js(`document.getElementById("wash-info").classList.contains("error")`), "a set that does not fit: the size line warns");
+      await js(`import("/sp-1ll/washpanel.mjs").then((m) => { Object.assign(m.state().size, m.state().was); delete m.state().was; m.sized(); })`);
+      assert.ok(!(await js(`document.getElementById("wash-info").classList.contains("error")`)), "and fits again"); }
+    // a knob turned just before the page goes is kept: the settings are written at pagehide, not 400 ms later
+    { const lc0 = await js(`+document.getElementById("wash-lowcut").value`), v = lc0 === 77 ? 78 : 77;
+      const kept = (x) => js(`(async () => { document.getElementById("wash-lowcut").value = ${x}; document.getElementById("wash-lowcut").dispatchEvent(new Event("change")); window.dispatchEvent(new Event("pagehide")); return new Promise((res) => { const r = indexedDB.open("sp-1ll", 2); r.onsuccess = () => { const q = r.result.transaction("settings").objectStore("settings").get("wash"); q.onsuccess = () => res(q.result?.lowcut); }; }); })()`);
+      assert.equal(await kept(v), v, "the low cut as turned, in the kept settings at once");
+      assert.equal(await kept(lc0), lc0); }
     await until(`!document.getElementById("upload").disabled`, "upload ready");
-    const n0 = await js(`window.__packed.length`);
+    const n0 = await js(`window.__packed.length`), lineMib = +(await js(`document.getElementById("wash-info").textContent`)).match(/song ([\d.]+) mib/)[1];
     await js(`document.getElementById("upload").click()`);
     await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded with its wash", 90000);
     assert.equal(G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))).bakes, 4);
+    { const mib = +(await js(`document.getElementById("up-status").textContent`)).match(/\(([\d.]+) mib\)/i)[1];
+      assert.ok(Math.abs(mib - lineMib) <= 0.1 + 0.01 * mib, `the size line's song (${lineMib} mib) is the upload's (${mib.toFixed(2)} mib)`); }
     await js(`document.getElementById("wash-on").click()`);
     await js(`(() => { const x = document.getElementById("wash-g0"); x.value = +x.value ? 0 : 255; x.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`document.getElementById("wash-info").textContent`), "not baked");

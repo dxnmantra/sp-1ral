@@ -161,10 +161,13 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); }
     return out;
   };
-  const both = await play(170, rest);
-  eqBytes(new Uint8Array((await live(0b011, 0, 170, false)).buffer), new Uint8Array(both.buffer), "the stems summed as they play == the two sums");
-  eqBytes(new Uint8Array((await live(0b011, 0, 255, true)).buffer), new Uint8Array(bakes[2].buffer), "wash only at the top == bake 3");
-  assert.ok((await live(0b011, 0, 170, true)).every((v, i) => Math.abs(v - bakes[1][i]) <= 1), "wash only at 2/3 == bake 2, the rest not in it");
+  // (a wash a washed stem, as the device has a track a stem: the mix at a level is the sum of the stems' tracks there)
+  const both = await play(170, rest), tr = WA.renderStemBakes(await WA.washEngine(wasm), wash, pcm, 0b011, null, 1), c16 = (v) => Math.max(-32768, Math.min(32767, v));
+  assert.equal(tr.length, 6);
+  { const a = await live(0b011, 0, 170, false), d = a.reduce((m, v, i) => Math.max(m, Math.abs(v - c16(tr[1][i] + tr[4][i] + pcm[2][i]))), 0);
+    assert.ok(d <= 2, `the stems as they play == the stems' tracks at the level and the rest (${d})`); }
+  eqBytes(new Uint8Array((await live(0b011, 0, 255, true)).buffer), new Uint8Array(Int16Array.from(tr[2], (v, i) => c16(v + tr[5][i])).buffer), "wash only at the top == the stems' top tracks summed");
+  assert.ok((await live(0b011, 0, 170, true)).every((v, i) => Math.abs(v - c16(tr[1][i] + tr[4][i])) <= 2), "wash only at 2/3 == the stems' second tracks, the rest not in it");
   assert.ok((await live(0b011, 0, 0, true)).every((v) => v === 0), "wash only at the bottom: nothing (the dry group is a dry part)");
   { const m = await live(0b011, 0b100, 0, false), g1 = await live(0b011, 0b010, 0, false);
     assert.ok(m.every((v, i) => v === group[i]), "a muted stem outside the group: the group alone");
@@ -175,17 +178,28 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     assert.ok(sm.group.every((v, i) => Math.abs(v - (a * pcm[0][i] + pcm[1][i])) <= 0.5) && sm.rest.every((v, i) => Math.abs(v - ((1 - a) * pcm[0][i] + pcm[2][i])) <= 0.5), "the two sums by the amounts (a stem outside the group: all beside)");
     assert.deepEqual([WA.groupOf([0, 3, 255, 0]), WA.share(0b01, null, 0), WA.share(0b01, [128], 1)], [0b0110, 1, 0]);
     const run = async (f, mk) => { const q = mk(await WA.washEngine(wasm)), out = new Int16Array(2 * F); q.set(WA.washPar(wash, 0, f)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); } return out; };
-    const viaSums = await run(170, (w) => new WA.WashPlayer(w, sm.group, sm.rest, 1)), viaStems = await run(170, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
-    eqBytes(new Uint8Array(viaStems.buffer), new Uint8Array(viaSums.buffer), "amounts: the stems summed as they play == the two sums");
-    assert.ok(viaSums.some((v, i) => v !== both[i]), "an amount under full: another mix");
+    const viaStems = await run(170, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
+    const ta = WA.renderStemBakes(await WA.washEngine(wasm), wash, pcm, 0b011, amt, 1, 0), da = viaStems.reduce((m, v, i) => Math.max(m, Math.abs(v - c16(ta[1][i] + ta[4][i] + pcm[2][i]))), 0);
+    assert.ok(da <= 3, `amounts: the stems as they play == the stems' tracks (dry share and wash) at the level, and the stem beside (${da})`);
+    assert.ok(viaStems.some((v, i) => v !== both[i]), "an amount under full: another mix");
     const dry0 = await run(0, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
     assert.ok(dry0.every((v, i) => Math.abs(v - (pcm[0][i] + pcm[1][i] + pcm[2][i])) <= 1), "at the bottom the whole mix, whatever the amounts"); }
+  // a washed stem muted while it plays: cut at once, tail and all (its wash runs on unheard), and whole at once when it
+  // is back, as the device's track under a cut
+  { const mk = async () => { const q = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1); q.mix(pcm, 0b001, 0, null); q.set(WA.washPar(wash, 0, 255, true)); while (q.pos < F / 2) q.run(); return q; };
+    const q = await mk(), ref = await mk(), pk = (x) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    q.mix(pcm, 0b001, 0b100, null);
+    assert.ok(pk(q.run()) > 100, "a muted stem beside the wash: the wash plays on");
+    q.mix(pcm, 0b001, 0b101, null);
+    assert.equal(pk(q.run()), 0, "the washed stem muted: nothing of its wash from the next run (wash only)");
+    q.mix(pcm, 0b001, 0, null); ref.run(); ref.run();
+    eqBytes(new Uint8Array(Int16Array.from(q.run()).buffer), new Uint8Array(Int16Array.from(ref.run()).buffer), "back: its wash as if it had never been muted"); }
   // the low cut: on what the grains get (12 dB an octave), not on the dry group; baked so
   { const sine = (hz) => { const x = new Int16Array(2 * F); for (let i = 0; i < F; i++) x[2 * i] = x[2 * i + 1] = Math.round(8000 * Math.sin(2 * Math.PI * hz * i / 24000)); return x; };
     const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), eng = await WA.washEngine(wasm);
     const bk = (hz, lowcut) => rms(WA.renderBakes(eng, { levels: wash.levels, lowcut }, sine(hz), 1)[2]);
     const lo = [bk(60, 0), bk(60, 128), bk(60, 255)], hi = [bk(5000, 0), bk(5000, 255)];
-    assert.ok(lo[0] > 1000 && lo[1] < lo[0] / 2 && lo[2] < lo[0] / 20, `60 Hz through the wash: ${lo.map((v) => v.toFixed(0))} (the cut at 0, 128 (88 Hz), 255 (400 Hz))`);
+    assert.ok(lo[0] > 1000 && lo[1] < 0.8 * lo[0] && lo[2] < lo[0] / 10, `60 Hz through the wash (the make-up gives back 12 dB at most of what the cut takes): ${lo.map((v) => v.toFixed(0))} (the cut at 0, 128 (88 Hz), 255 (400 Hz))`);
     assert.equal(WA.washDef().lowcut, 153, "a fresh wash: 120 Hz");
     assert.ok(Math.abs(hi[1] / hi[0] - 1) < 0.1, `5 kHz: ${hi.map((v) => v.toFixed(0))}`);
     const q = new WA.WashPlayer(eng, sine(60), null, 1), dry = new Int16Array(2 * F); q.set(WA.washPar({ ...wash, lowcut: 255 }, 0, 0)); while (q.pos < F) { const at = q.pos; dry.set(q.run(), 2 * at); }
@@ -1319,12 +1333,12 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   eqBytes(setRecord(few), pySet(few), "items, no scenes");
   assert.equal(setRecord({}).length, 512);
   eqBytes(setRecord({}), pySet({}), "empty");
-  // the baked wash's layer: entry, ramp, a song change's stems, the devices' two scenes
+  // the baked wash's layer: entry, ramp, the devices' two scenes (byte 498 is not written: a set's old "stems" choice is no setting any more)
   const ws = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, stems: "fade", on: "group", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24, 51], [25, 26, 27, 28, 52]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
   const wr = setRecord(ws);
   eqBytes(wr, pySet(ws), "wash settings");
   assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498], wr[497], wr[499], wr[500]],
-    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 2, 51, 52, 2]);
+    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 0, 51, 52, 2]);
   assert.deepEqual([...setRecord({ settings: { wash: { entry: 0 } } }).subarray(173, 176)], [0, 0, 0]);
   assert.throws(() => setRecord({ settings: { wash: { scenes: { ring: [[1], [2]] } } } }), /two scenes of 7/);
   // a set of songs with and without a baked wash is told; all with, all without, none: nothing to tell
@@ -1718,7 +1732,7 @@ int sp1ll_card_read(uint32_t lba, uint32_t n, uint8_t *dst) {
 int main(int argc, char **argv) {
 	static int ev[4096][4];
 	static int16_t out[192];
-	uint32_t s[18], at = (uint32_t)strtoul(argv[2], 0, 0), n = (uint32_t)strtoul(argv[3], 0, 0);
+	uint32_t s[19], at = (uint32_t)strtoul(argv[2], 0, 0), n = (uint32_t)strtoul(argv[3], 0, 0);
 	int ne = 0;
 	FILE *f = fopen(argv[1], "rb");
 	fseek(f, 0, SEEK_END); len = ftell(f); rewind(f); img = malloc((size_t)len);
@@ -1797,6 +1811,16 @@ test("p: a fader event changes the output from its block on; a new header's chai
   const evs = [[100, 1, 9, 1], [110, 2, 1, 0], [112, 2, 1, 1023]], wet = liveRun(new LV.Live(mod, wimg), evs, 700), dr = liveRun(new LV.Live(mod, dimg), evs, 700);
   assert.ok(rms(wet, 0, 100) > 1000 && rms(wet, 550, 700) < 0.05 * rms(wet, 0, 100), `the preview plays the bake: ${rms(wet, 0, 100)} -> ${rms(wet, 550, 700)}`);
   assert.ok(rms(dr, 550, 700) > 500, "the same keys on a song with no bakes: the granular layer is not there, the stems play");
+  // the readout (stat().wash, washTo; the page shows it beside the cycle counts): the level each slot plays, and a move
+  // seen a stem at a time: slots on two levels on the way, one crossfading, all on the level at the end
+  { const L = new LV.Live(mod, wimg.slice(0)), seen = new Set(); let mixed = 0, to = 0, st = null;
+    assert.equal(L.begin(0), 0);
+    for (let b = 0; b < 700; b++) {
+      for (const [bb, t, k, v] of evs) if (bb === b) { if (t === 1) L.key(k, v); else L.fader(k, v); }
+      L.step(); st = L.stat(); seen.add(st.wash.join(" ")); mixed += new Set(st.wash).size > 1; to += st.washTo.filter((v) => v >= 0).length === 1;
+    }
+    assert.deepEqual([st.wash, st.washTo, seen.has("0 0 0 0"), seen.size], [[1, 1, 1, 1], [-1, -1, -1, -1], true, 5], `the levels the slots play: ${[...seen].join(" | ")}`);
+    assert.ok(mixed > 20 && to > 20, `the move a stem at a time: ${mixed} blocks on two levels, ${to} with one stem crossfading`); }
   // the wash's layer as the set has it (a set record's first block): the scenes, and color and space on the wash only
   { const timg = previewSong({ dry: true, wash: "tone" }), ev2 = [[100, 1, 9, 1], [110, 2, 1, 0], [112, 2, 1, 1023], [300, 2, 2, 0], [302, 2, 2, 1023]];
     const run = (wash) => { const l = new LV.Live(mod, timg.slice(0)); l.wash = wash ? SETM.setRecord({ settings: { wash } }).slice(0, 512) : null; return liveRun(l, ev2, 700); };

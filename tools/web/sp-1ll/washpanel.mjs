@@ -27,12 +27,16 @@ const tell = () => { if (pv.on) node.port.postMessage({ op: "par", par: par() })
 // a change: heard at once (a few bytes to the audio thread, nothing made or reset there); kept a moment later
 let keep = 0;
 const washed = () => { const m = W().group & ctx.mask(); return (m & 1) + (m >> 1 & 1) + (m >> 2 & 1) + (m >> 3 & 1); };
-const changed = () => { tell(); info(); clearTimeout(keep); keep = setTimeout(ctx.changed, 400); };
+const changed = () => { tell(); info(); clearTimeout(keep); keep = setTimeout(() => { keep = 0; ctx.changed(); }, 400); };
+// a change not yet kept when the page goes (a reload within the wait): kept now
+for (const ev of ["pagehide", "visibilitychange"]) addEventListener(ev, () => { if (keep && (ev === "pagehide" || document.visibilityState === "hidden")) { clearTimeout(keep); keep = 0; ctx.changed(); } });
 
+/** The song's size changed outside the plate (a stem's lo-fi, the card read): the size line again. */
+export function sized() { if ($("wash-info")) { pv.size = ctx.size?.(); info(); } }
 function info() {
-  const w = W(), n = w.levels.length, f = ctx.frames() >> pv.hs, ws = washed(), mib = (b) => (b / 1048576).toFixed(1), box = $("wash-info");
+  const w = W(), n = w.levels.length, fr = pv.size?.frames ?? ctx.frames(), f = fr >> (pv.size?.hs ?? pv.hs), ws = washed(), mib = (b) => (b / 1048576).toFixed(1), box = $("wash-info");
   // what the bakes cost: a track a washed stem and level; the song with them, the card's set with it, and what is left at this song's rate
-  const bakes = Math.ceil(f / 505) * n * ws * 512, z = pv.size, song = (z?.stems || 0) + bakes + 1024, min = ctx.frames() / 48000 / 60, left = z ? z.total - z.used - song : 0;
+  const bakes = Math.ceil(f / 505) * n * ws * 512, z = pv.size, song = (z?.stems || 0) + bakes + 1024, min = fr / 48000 / 60, left = z ? z.total - z.used - song : 0;
   const cap = n >= WA.maxLevels(ws) && n < WA.LEVELS ? ` · ${n} levels at most with ${ws} washed stems (${WA.TRACKS} tracks a song)` : "";
   box.classList.toggle("error", !!(w.on && ws && z && left < 0));
   box.textContent = !w.on ? "not baked" : !ws ? "no stem in the wash" : `${n} level${n > 1 ? "s" : ""} x ${ws} stem${ws > 1 ? "s" : ""} · bakes ${mib(bakes)} mib` +

@@ -139,10 +139,13 @@ export class WashPlayer {
     w.sp1ll_wash_begin(hs);
   }
   /** In place of the two sums: the stems themselves, summed as they play (sums()' sums): those of the mask group into
-   *  the wash, the others beside it, a muted one (mask mute) in neither. Changed while it plays: heard from the next run. */
+   *  the wash, the others beside it, a muted one (mask mute) in neither. Each washed stem has its own wash, as its
+   *  tracks are made (the mix at a level is the sum of the stems' tracks there, as the device's); a muted one's runs
+   *  on unheard, so it is cut at once, tail and all, and whole at once when it is back, as the device's track under a
+   *  cut. Changed while it plays: heard from the next run. */
   mix(stems, group, mute = 0, amt = null) {
     Object.assign(this, { stems, gm: group, mute, amt, frames: Math.max(...stems.map((x) => x.length)) >> 1 });
-    this.acc ||= [new Float64Array(2 * N), new Float64Array(2 * N)];
+    this.acc ||= new Float64Array(2 * N);
   }
   set(par) { new Uint8Array(this.w.memory.buffer, this.w.sp1ll_wash_par(), PAR).set(par); this.long = [...Array(par[0]).keys()].some((k) => par[8 + 16 * k + 15]); }
   /** The next n (<= N) frames from pos: an Int16Array view of the mix (valid until the next run). Past the end: silence in. */
@@ -151,10 +154,22 @@ export class WashPlayer {
     const w = this.w, a = 2 * this.pos, i16 = (p) => new Int16Array(w.memory.buffer, p, 2 * N);
     const fill = (dst, src) => { dst.fill(0, 0, 2 * n); if (a < src.length) dst.set(src.subarray(a, Math.min(src.length, a + 2 * n))); };
     if (this.stems) {
-      const acc = this.acc, dst = [i16(w.sp1ll_wash_in()), i16(w.sp1ll_wash_rest())];
-      acc[0].fill(0, 0, 2 * n); acc[1].fill(0, 0, 2 * n);
-      this.stems.forEach((x, k) => { if (this.mute >> k & 1) return; const s = share(this.gm, this.amt, k), m = Math.min(2 * n, x.length - a); for (let j = 0; j < m; j++) { acc[0][j] += s * x[a + j]; acc[1][j] += (1 - s) * x[a + j]; } });
-      for (let c = 0; c < 2; c++) for (let j = 0; j < 2 * n; j++) dst[c][j] = Math.max(-32768, Math.min(32767, Math.round(acc[c][j])));
+      const acc = this.acc, rest = i16(w.sp1ll_wash_rest()), par = new Uint8Array(w.memory.buffer, w.sp1ll_wash_par(), PAR);
+      let q = 0, mm = 0;
+      acc.fill(0, 0, 2 * n);
+      this.stems.forEach((x, k) => {
+        const s = share(this.gm, this.amt, k), m = Math.max(0, Math.min(2 * n, x.length - a)), mute = this.mute >> k & 1;
+        if (s > 0) { // its share into its own wash (as a bake's input), muted or not
+          const d = i16(w.sp1ll_wash_stem(q));
+          d.fill(0, 0, 2 * n);
+          for (let j = 0; j < m; j++) d[j] = Math.round(s * x[a + j]);
+          mm |= mute << q++;
+        }
+        if (!mute && s < 1) for (let j = 0; j < m; j++) acc[j] += (1 - s) * x[a + j];
+      });
+      if (!q) i16(w.sp1ll_wash_stem(0)).fill(0, 0, 2 * n);
+      for (let j = 0; j < 2 * n; j++) rest[j] = Math.max(-32768, Math.min(32767, Math.round(acc[j])));
+      par[5] = q; par[6] = mm;
     } else { fill(i16(w.sp1ll_wash_in()), this.group); fill(i16(w.sp1ll_wash_rest()), this.rest); }
     w.sp1ll_wash_run(n);
     this.pos += n;

@@ -473,7 +473,11 @@ lo-fi song (its rate check) rather than play it wrong.
 **Baked wash.** A song uploaded from the studio with a wash baked in (its wash plate, "bake into
 the upload") carries, for each stem that is in the wash, up to 8 tracks ("bakes") of that stem
 washed ever deeper: each is the stem's dry share and its wash together, so the device plays it in
-the stem's place, in the stem's slot. In a granular set such a song's Function layer is the
+the stem's place, in the stem's slot. The studio makes every level as loud as the share of the
+stem it stands for (a make-up in the bake: the share's power and the level's over the last 6 s of
+the stem sounding, 12 dB at most, a level's gain on top), so a deeper level is not a quieter one;
+the studio's audition makes a wash a stem the same way, so it is the sum of the tracks the device
+plays. In a granular set such a song's Function layer is the
 wash's, in place of the live grains: fader 2 picks the level (its bottom the stems themselves,
 then the nearest level), and a move goes to the level the fader rests on, the washed stems one at
 a time in the song's roll order: a stem's new track is opened in its slot, the two crossfade
@@ -483,9 +487,14 @@ with every stem at its level a washed song costs what the dry song costs; a wash
 not read while its bake plays. A level change of 4 washed stems takes about 0.3 s (286 ms on the
 host model, plus the card's time to fill four rings). A washed stem stays its own: at home its
 Track key cuts its bake, its fader levels it and its LED is its slot's; reverse and half speed act
-on it as on the stem. What reads a bake goes around its slot's chain to the wash's bus. Faders 1,
-3 and 4 are space, color and ring (the ring on the wash's bus only, so on the dry share of a stem
-that is partly in, too), each an amount on one of two scenes: the Track key under the fader swaps
+on it as on the stem, and so do its slot's chain, pan and send: the bake's voice renders into its
+slot as the stem's does, and a level change keeps the chain's state (both voices of the crossfade
+feed the one chain). Faders 1, 3 and 4 are space, color and ring. The ring is on the wash's bus
+only (so on the dry share of a stem that is partly in, too): while the bus has something of its
+own on it (the ring, or color and space when the set has them on the wash only) a washed stem's
+slot goes there after its chain, by the share of it that reads a bake (a move from the stem ramps
+it with the crossfade); with nothing on the bus the slot goes into the mix as any other. Each is
+an amount on one of two scenes: the Track key under the fader swaps
 the scene at the press (a tap stays, a hold is only while held; a second scene's LED blinks on the
 beat). In the layer, held or latched, the Track keys are these scene keys: a washed stem is cut at
 home. Track 2 tapped holds a bar loop (the bakes loop with the song); held 2 s it arms the lift
@@ -499,7 +508,10 @@ reaches it); with the wash on it freezes it while held: each washed stem's bake 
 quarter second, there and back (no seam, no second voice), the other stems play on, and at the
 release the stems come back onto the song one at a time (a reversed or half-speed slot is not
 frozen). A move with no voice or no read rate to be had is refused before any stem has gone (the
-nack; the fader has to go back to its bottom first); on its way it tries again every 250 ms. At a
+nack; the fader has to go back to its bottom first); refused on its way it nacks once and tries
+again every 250 ms without, and after 2 s it is given up: the stems that went come back to the
+level the others are on (the fader to its bottom first, as above), so the stems never rest on two
+levels. At a
 song change each stem's wash goes with its stem: a slot the roll, a take, a scene or the hand
 brings to the next song plays that song's bake of its stem at the level the wash is at (that
 song's top level at most), or the stem itself where that song has it not washed; slots still on
@@ -507,9 +519,9 @@ the song before keep their bakes. A next song without bakes: the washed stems st
 before play their bakes on, the layer stays and the fader still picks their levels, until they are
 mixed out or the wash is down; from then on that song has the live granular layer below. A song
 baked by an older studio (one track a level for all the washed stems together) plays dry: bake it
-again. Set settings: the entry's level and length, the song change, the devices' scenes,
+again. Set settings: the entry's level and length, the devices' scenes,
 and whether color and space are on the whole mix or on the wash only (CONTRACTS, set bytes
-173-175, 178-191, 479-500; the song change setting, byte 498, has no effect any more).
+173-175, 178-191, 479-500; byte 498 is reserved).
 
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
 before the rest of the master chain: cut a stem and it stays out of the grains. While the set

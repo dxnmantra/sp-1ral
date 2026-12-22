@@ -55,12 +55,14 @@ export class Live {
   }
 
   /** { pos (48 kHz song frame), model, cap, mean (cycles a frame since the last call), nacks, refusals, playing, hs,
-   *  leds (8 x 0..1023), blocks, refused (bit 5 x slot + node, 4 = the split) }. */
+   *  leds (8 x 0..1023), blocks, refused (bit 5 x slot + node, 4 = the split), wash, washTo (4 x a level) }. */
   stat() {
-    const s = new Uint32Array(this.x.memory.buffer, this.x.sp1ll_live_stat(), 18);
+    const s = new Uint32Array(this.x.memory.buffer, this.x.sp1ll_live_stat(), 19);
     const refused = s[17] | (this.held || 0);
     this.held = 0;
     return { pos: s[0], model: s[1], cap: s[2], mean: s[3], nacks: s[4], refusals: s[5], playing: !!s[6], hs: s[7],
-      leds: [...s.subarray(8, 16)], blocks: s[16], refused };
+      leds: [...s.subarray(8, 16)], blocks: s[16], refused,
+      // the baked wash: the level each slot's voice reads (0: its stem; -1: none), and the one it crossfades to (-1: none)
+      wash: [0, 1, 2, 3].map((n) => ((s[18] >>> (4 * n) & 15) + 1 & 15) - 1), washTo: [0, 1, 2, 3].map((n) => ((s[18] >>> (16 + 4 * n) & 15) + 1 & 15) - 1) };
   }
 }

@@ -467,7 +467,7 @@ function lofiRow() { // the upload's lo-fi row sets every stem; stems set apart 
   const sl = slots(), l = lofiOf(sl.map((x) => x.s));
   if (sl.length) $("lofi").value = Array.isArray(l) ? "mix" : l;
 }
-function setStemLofi(s, v) { s.lofi = v; lofiRow(); RK.draw(); update(); }
+function setStemLofi(s, v) { s.lofi = v; lofiRow(); RK.draw(); update(); WP.sized(); }
 const applyPreset = (p, stems) => { for (const x of stems) x.chain = C.apply(p); showChains(); };
 function songInfo() {
   const secs = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) / RATE : 0;
@@ -702,9 +702,6 @@ function showSet() {
     field("wash ramp", sel([["", "device default"], [1, "1/4 beat"], [2, "1/2 beat"], [4, "1 beat"], [8, "2 beats"], [16, "1 bar"]], s.settings.wash?.ramp ?? "",
       (v) => { washOpt("ramp", v === "" ? undefined : +v); }),
       "how long that entry takes (default 1 beat)"),
-    field("wash song change", sel([["", "device default"], ...SET.WASH_STEMS.map((t) => [t, t])], s.settings.wash?.stems || "",
-      (v) => { washOpt("stems", v || undefined); }),
-      "the next song takes over while a bake plays: a stem still on the song before plays on until you mix it out (default), or fades out with the old wash"),
     field("wash devices", sel([["", "device default"], ["plate", "the wash plate's"]], s.settings.wash?.plate ? "plate" : "",
       (v) => { washOpt("plate", v ? true : undefined); }),
       "the two scenes of space, color and ring in the wash's layer: the device's own, or the ones on the wash plate as they are when the set is uploaded"),
@@ -975,6 +972,7 @@ async function disconnect() {
   try { await Promise.race([st.transport?.close(), new Promise((r) => setTimeout(r, 1000))]); } catch { /* gone */ }
   st.link = st.transport = st.lib = null;
   st.tune = false;
+  WP.sized();
 }
 
 // ---- device tuning (tune.mjs) ---------------------------------------------------------------------
@@ -1054,6 +1052,7 @@ async function refresh() {
     say("lib-status", (e.status === 6 ? "no usable card or song region." : `can't read the library: ${e.message}`).toLowerCase(), true);
     if (e.status === undefined) await disconnect();
   }
+  WP.sized(); // (the card's song region, as read)
   await showLib();
 }
 
@@ -1527,13 +1526,13 @@ $("db-ms-").onclick = () => nudge(-RATE / 100);
 $("db-ms+").onclick = () => nudge(RATE / 100);
 $("bpb").onchange = () => { st.bpb = Math.max(1, Math.min(16, Math.round(+$("bpb").value) || 4)); show(); };
 $("key").onchange = () => { st.key = $("key").value; show(); };
-$("stretch").onchange = () => { st.stretch = $("stretch").value; show(); };
+$("stretch").onchange = () => { st.stretch = $("stretch").value; show(); WP.sized(); };
 $("project").onchange = () => {
   st.project = Math.max(0, Math.min(300, Math.round(+$("project").value * 100) / 100 || 0));
   $("project").value = st.project;
   st.stretch = st.project && st.match ? "stretched" : "original";
   setting("projectTempo", st.project).catch(() => {});
-  showStale(); show();
+  showStale(); show(); WP.sized();
 };
 $("chord-type").onchange = () => { st.chord = +$("chord-type").value; chordFields(); };
 $("nt-mode").onchange = () => { st.ntMode = $("nt-mode").value; chordShow(); runNotes(); };
@@ -1542,7 +1541,7 @@ $("nt-run").onclick = () => { for (const s of st.stems) s.an = null; runNotes();
 $("preset-export").onclick = presetExport;
 $("preset-import").onchange = (e) => { if (e.target.files[0]) presetImport(e.target.files[0]); e.target.value = ""; };
 $("first-ok").onchange = update;
-$("lofi").onchange = () => { if ($("lofi").value !== "mix") for (const s of st.stems) s.lofi = +$("lofi").value; RK.draw(); update(); }; // all stems
+$("lofi").onchange = () => { if ($("lofi").value !== "mix") for (const s of st.stems) s.lofi = +$("lofi").value; RK.draw(); update(); WP.sized(); }; // all stems
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
 $("refresh").onclick = () => task("lib-status", "library read", refresh);
@@ -1585,7 +1584,7 @@ PV.init({
     return { image, key, frames: G.parseSongHeader(image).frames };
   },
   audioKey, header: previewHeader, tune: () => T.pack(costTable()), faders: RK.liveFaders,
-  // the wash's layer as the set has it: the entry, the song change, what the devices are on, and the plate's scenes when the set says so
+  // the wash's layer as the set has it: the entry, what the devices are on, and the plate's scenes when the set says so
   wash: () => { try { return SET.setRecord({ settings: { wash: washSet(st.set.settings.wash) } }).slice(0, 512); } catch { return null; } },
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   barFrames: () => (st.match && st.bpm ? 60 / st.bpm * RATE * st.bpb : 0),
@@ -1598,8 +1597,11 @@ WP.init({
   grid: () => (st.match && st.bpm ? { beat: 60 / st.bpm * RATE, down: st.downbeat, bpb: st.bpb } : null), mark: (x) => { if (x !== waveAt) waveMark(x); },
   names: () => slots().map((x) => x.name), ready: () => st.stems.length > 0 && !stemError(),
   // the song's stems as packed (bytes), and the card's song region: what its catalog holds (read: known) of what it has room for
-  size: () => { const f = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0, lo = G.lofiList(packOptions().opts.lofi), sp = st.lib ? G.space(st.lib.entries, st.lib.info.data_end) : null;
-    return { stems: slots().reduce((a, _, i) => a + Math.ceil((f >> lo[i]) / 505) * 512, 512), used: sp ? sp.used : 0, total: sp ? sp.total : 3684 * 1048576, known: !!sp }; },
+  size: () => { const { opts } = packOptions(), lo = G.lofiList(opts.lofi), sp = st.lib ? G.space(st.lib.entries, st.lib.info.data_end) : null;
+    let f = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0;
+    if (st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID) f = Math.round(f * opts.bpm / st.project); // (as songPcm stretches them)
+    return { stems: slots().reduce((a, _, i) => a + Math.ceil((f >> lo[i]) / 505) * 512, 512), used: sp ? sp.used : 0, total: sp ? sp.total : 3684 * 1048576, known: !!sp, frames: f,
+      hs: slots().length && lo.slice(0, slots().length).every((s) => s) ? 1 : 0 }; }, // (hs: the bakes' rate, 24 kHz when every stem is lo-fi)
   stopOther: () => PV.stop(),
   presets: () => st.washPresets, savePresets: (p) => { st.washPresets = p; setting("washPresets", p).catch(() => {}); },
   inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },

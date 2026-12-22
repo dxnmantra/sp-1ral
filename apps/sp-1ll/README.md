@@ -765,7 +765,11 @@ each effect's wet within 2 dB). The cost model halves each rendered item, a voic
 decode share (`cy_vdec` 16): a voice 95 -> 56, resampling 225 -> 121, + `cy_up` 16; 4 lo-fi stems
 leave 516 cycles a frame for effects where 0.16.2 left 376. Existing lo-fi songs get it as they
 are (no re-upload); `lofi_24k` 0 in the tuning record turns it off. The output is 0.17 ms later
-than at 48 kHz, and a delay effect's tail glitches once where the mix changes rate.
+than at 48 kHz, and a delay effect's tail glitches once where the mix changes rate. An effect
+latched in a 24 kHz mix is admitted at what it costs there (its table cost halved, rounded up:
+the beat repeat 195 of its 390), and so are the send bus under the echo-verb, a filter's dearer
+mode and a chain's split and blend; before, admission asked for the 48 kHz cost while the model
+counted half of it once the effect ran, so a lo-fi mix refused what it had room for.
 
 **Bake (0.17.0, studio).** Static nodes a stem has on at its start (a filter without LFO, color,
 the echo-verb, auto-wah as a follower, whammy; before the split and not moved by
@@ -970,7 +974,9 @@ the pad is admitted at 320 (a jam that struck it over four playing stems replays
 a re-voice leaves a releasing tone alone (a jam where one rang on replays it ending). Version 24:
 a baked wash is a track a washed stem, moved to a stem at a time (a jam that raised a baked wash
 replays differently, and its song has to be baked again). Version 25: a chord set's Function +
-rocker plays chords with no strike before it (a jam that pressed it there replays with chords).
+rocker plays chords with no strike before it (a jam that pressed it there replays with chords);
+a 24 kHz mix admits an effect at its cost at that rate (a jam whose effect was refused in a lo-fi
+mix for its 48 kHz cost replays with it on).
 
 **Snap.** A snapped action (a loop, a chord or strum, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

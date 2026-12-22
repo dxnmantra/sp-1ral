@@ -10056,6 +10056,56 @@ static void test_half(void)
 	make_song(0, 120, 0);
 }
 
+/* A 24 kHz mix admits an effect at what it costs there (half, rounded up), not at its 48 kHz
+ * cost: with room for exactly that it latches and the model stands at the cap; with one cycle
+ * less it is refused, and the read-out asks for the cap + 1. The same for the send bus under the
+ * echo-verb, a filter's dearer mode, and a chain's split.
+ */
+static void test_lofi_admission(void)
+{
+	struct eng_cfg c;
+	const int cap = ENG_CPU_FRAME * 85 / 100;
+
+	lofi_sh = 1;
+	make_song(0, 120, 0);
+	for (int k = 0; k < 4; k++) {
+		static const uint8_t cy[4] = {ENG_CY_BREP, ENG_CY_VERB, ENG_CY_FILTER, ENG_CY_MIDS};
+		int id = k == 0 ? ENG_FX_BREP : k == 1 ? ENG_FX_VERB : ENG_FX_F1;
+		int tgt = k == 1 ? ENG_TGT_SEND : 0;
+
+		for (int tight = 0; tight < 2; tight++) {
+			eng_cfg_default(&c);
+			c.half = true;
+			setup_cfg(0, &c);
+			play_from_start();
+			faders(1023, 1023, 1023, 1023);
+			run(200);
+			if (k == 3) {
+				CHECK(eng_fx_latch(&E, ENG_FX_F1, 0));
+			}
+			int full = E.cfg.cost[cy[k]] + (k == 1 ? E.cfg.cost[ENG_CY_SEND] : 0) -
+				   (k == 3 ? E.cfg.cost[ENG_CY_FILTER] : 0);
+			int at24 = (E.cfg.cost[cy[k]] + 1) / 2 + (k == 1 ? (E.cfg.cost[ENG_CY_SEND] + 1) / 2 : 0) -
+				   (k == 3 ? (E.cfg.cost[ENG_CY_FILTER] + 1) / 2 : 0);
+
+			CHECK(eng_hs(&E) == 1 && at24 < full);
+			if (!k && !tight) {
+				printf("  24 kHz mix, the default table: four stems %d of %d, the beat repeat %d at 48 kHz, %d here\n",
+				       model_now(), cap, full, at24);
+			}
+			/* room for exactly its cost at this rate (tight: one cycle less) */
+			E.cfg.cost[ENG_CY_OVERHEAD] += eng_fx_budget(&E) - eng_fx_cycles(&E) - at24 + tight;
+			bool ok = k == 3 ? eng_fx_knob(&E, ENG_FX_F1, 4, FX_MIDS) : eng_fx_latch(&E, id, tgt);
+
+			CHECK(ok == !tight && model_now() == (tight ? cap + 1 - at24 : cap));
+			CHECK(tight ? E.nk.why == ENG_NK_CPU && E.nk.ask == cap + 1 : E.nacks == 0);
+		}
+	}
+	lofi_sh = 0;
+	make_songs();
+	printf("  24 kHz mix: an effect, the send bus and a dearer filter mode are admitted at their cost at that rate\n");
+}
+
 /* U1 (0.16.0), 4 lo-fi stems, then the brake: the per-voice brake measured 787 + 519
  * of 1,333 cycles a frame and the device reset; 0.16.1 refused it. On the master bus every style
  * fits there on the measured table (all three admitted next to 4 playing stems),
@@ -11530,6 +11580,7 @@ int main(int argc, char **argv)
 	test_mono();
 	test_pan();
 	test_lofi_brake();
+	test_lofi_admission();
 	test_guard_trigger();
 	test_guard_tape();
 	test_fx_admission();

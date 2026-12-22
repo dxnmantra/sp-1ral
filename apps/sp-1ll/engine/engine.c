@@ -6416,6 +6416,14 @@ static void nk_over(struct eng *e, int over)
 	e->nk.over = (uint16_t)(ask < 4095 ? ask : 4095);
 }
 
+/* What c cycles a frame of the cost table come to at the mix's rate (eng_fx_cycles counts an
+ * engaged effect, the send bus and a split so: admission asks for the same).
+ */
+static int at_rate(const struct eng *e, int c)
+{
+	return rc(c, eng_hs(e));
+}
+
 /* The CPU cap holds with `more` cycles a frame on top of the model: a request's check (a
  * refusal's number is kept for its nack).
  */
@@ -6656,7 +6664,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 		e->gcap = c <= 5 ? c : 0;
 		e->grain.tex = node >= 0 ? e->slot[tgt].ch[45] : 0;
 	}
-	if (!fits(e, fx_cost(e, id, k) + extra)) {
+	if (!fits(e, at_rate(e, fx_cost(e, id, k)) + at_rate(e, extra))) {
 		return false;
 	}
 	memcpy(x->k, k, sizeof(k));
@@ -6744,7 +6752,7 @@ static bool knob_set(struct eng *e, int id, int p, float v)
 
 		memcpy(k, x->k, sizeof(k));
 		k[p] = v;
-		int more = fx_cost(e, id, k) - fx_cost(e, id, x->k);
+		int more = at_rate(e, fx_cost(e, id, k)) - at_rate(e, fx_cost(e, id, x->k));
 
 		if (more > 0 && !fits(e, more)) {
 			return false;
@@ -8109,7 +8117,7 @@ static void chain_apply(struct eng *e, int n)
 	s->rblend = (float)c.blend / 255.0f;
 	for (int k = 0; k <= 4; k++) {
 		if (k == s->split && want) {
-			if (!fits(e, e->cfg.cost[want])) {
+			if (!fits(e, at_rate(e, e->cfg.cost[want]))) {
 				refuse(e, n, 4); /* the split stays off: all dirty, no crossover */
 				s->xo = FX_XO_OFF;
 				s->rblend = 1.0f;
@@ -8234,7 +8242,7 @@ static void mac_engage(struct eng *e, int n)
 		bool ok = true;
 
 		if (m->kind == MT_SLOT && m->param == SP_BLEND) {
-			if (!s->sc && !fits(e, e->cfg.cost[ENG_CY_BLEND])) {
+			if (!s->sc && !fits(e, at_rate(e, e->cfg.cost[ENG_CY_BLEND]))) {
 				ok = false;
 			} else {
 				s->sc = s->sc ? s->sc : ENG_CY_BLEND;

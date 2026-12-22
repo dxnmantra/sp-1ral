@@ -1498,18 +1498,29 @@ static void bk_key(struct eng *e, int k, bool dn);
 static void bk_fn_up(struct eng *e);
 static void bk_lift(struct eng *e, bool fast);
 static void bk_tick(struct eng *e);
+static bool bk_move(const struct eng *e);
+static bool bk_busy(struct eng *e);
 static void punch_key(struct eng *e, int k, bool dn);
 static int cpu_shed(struct eng *e, bool live);
+
+/* A free voice, -1: none. Voices 1-4 (long rings) first; 7-8 not while the master record holds
+ * their caches.
+ */
+static int voice_spare(const struct eng *e)
+{
+	for (int i = 0; i < (e->jam.ar ? ENG_VOICES - 2 : ENG_VOICES); i++) {
+		if (e->voice[i].tl < 0 && i != e->lv.vn) {
+			return i;
+		}
+	}
+	return -1;
+}
 
 static int voice_alloc(struct eng *e, int slot, int j, int k)
 {
 	const struct eng_song *s = &e->tl[j].song;
-	int n = -1;
+	int n = voice_spare(e);
 
-	/* voices 1-4 (long rings) first; 7-8 not while the master record holds their caches */
-	for (int i = 0; i < (e->jam.ar ? ENG_VOICES - 2 : ENG_VOICES) && n < 0; i++) {
-		n = e->voice[i].tl < 0 && i != e->lv.vn ? i : -1;
-	}
 	if (n < 0) {
 		return -1;
 	}
@@ -1675,7 +1686,7 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 {
 	struct eng_slot *s = &e->slot[n];
 
-	if (s->vb >= 0) {
+	if (s->vb >= 0 || (own != X_BAKE && bk_busy(e))) {
 		return false;
 	}
 	/* the new voice's blocks a second: a lo-fi stem's are 2^sh fewer, as read_rate counts them */
@@ -1801,6 +1812,10 @@ static void roll_step(struct eng *e, int64_t at)
 		lead_check(e);
 		return;
 	}
+	if (bk_move(e)) { /* a roll on its way waits for the wash's move: no refusal shown */
+		roll_retry(e, at);
+		return;
+	}
 	(void)target(e, n, e->rolldir, &j, &k);
 	if (!sched_switch(e, n, j, k, at, e->roll == ROLL_CUT ? 0 : beat_frames(e), X_AUTO, true)) {
 		roll_retry(e, at);
@@ -1847,6 +1862,9 @@ static void roll_begin(struct eng *e, uint8_t mode)
 {
 	bool pending = false;
 
+	if (bk_busy(e)) {
+		return;
+	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		pending |= e->slot[n].vb >= 0 && e->slot[n].xroll && e->voice[e->slot[n].vb].hold;
 	}
@@ -3033,6 +3051,9 @@ static void slot_play(struct eng *e, int n, bool rev, bool half)
 	if (half != s->half) {
 		bool h0 = s->half, ok;
 
+		if (!half && bk_busy(e)) { /* back to full speed: twice the reads */
+			return;
+		}
 		s->half = half; /* resampling or not: the cap */
 		ok = cpu_ok(e);
 		s->half = h0;
@@ -3126,6 +3147,9 @@ static void speed_step(struct eng *e, int dir)
 
 	if (to < -SPD_N || to > SPD_N || e->ck.on) {
 		nack(e, e->ck.on ? ENG_NK_STATE : ENG_NK_RANGE);
+		return;
+	}
+	if (dir > 0 && bk_busy(e)) {
 		return;
 	}
 	if (!was) {
@@ -7426,6 +7450,28 @@ static void bk_fn_up(struct eng *e)
 	}
 }
 
+/* A freeze's way back takes a second voice, a stem at a time. Its reads and a voice are asked
+ * before the freeze (nothing that asks for more is admitted while it is held, bk_busy): the
+ * dearest stem's, else the freeze is refused.
+ */
+static bool bk_back(struct eng *e)
+{
+	uint64_t rate = 0;
+
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		const struct eng_slot *s = &e->slot[i];
+		const struct eng_voice *v = s->va >= 0 ? &e->voice[s->va] : NULL;
+		uint64_t r = v && v->bk ? vrate(e->tl[v->tl].inc_q, s->half) >> v->sh : 0;
+
+		rate = r > rate ? r : rate;
+	}
+	if (voice_spare(e) >= 0 && admit(e, -1, false, rate)) {
+		return true;
+	}
+	nack(e, voice_spare(e) < 0 ? ENG_NK_VOICE : ENG_NK_READ);
+	return false;
+}
+
 /* Function + fwd held past a tap. The wash off: it comes in over the set's ramp (a beat), at the
  * fader's level, or with the fader at its bottom at the set's entry level (the deepest), which
  * the fader takes over when it reaches it. The wash on: the freeze, while held: each washed
@@ -7448,6 +7494,9 @@ static void bk_fwd(struct eng *e)
 		e->bk.want = (uint8_t)lv;
 		e->bk.at = e->blk - BK_GLIDE;
 		e->bk.len = (uint16_t)(len < 5 ? 5 : len > 4000 ? 4000 : len);
+		return;
+	}
+	if (!bk_back(e)) {
 		return;
 	}
 	for (int i = 0; !e->bk.st && !e->bk.frz && e->playing && e->tape == TAPE_OFF && e->brp.v < 0 && i < ENG_SLOTS; i++) {
@@ -7534,6 +7583,31 @@ static int bk_next(const struct eng *e)
 	return __builtin_ctz(mis);
 }
 
+/* A level move on its way: a stem between two levels, one whose turn or whose way back is still
+ * to come, a freeze. What would raise the read rate or take a voice is refused until it is over
+ * (bk_busy: the song speed up, a slot back from half speed, a mix-in, a swap, a roll or take, the
+ * master record's reserve), so the move's next stem finds the room its first one had.
+ */
+static bool bk_move(const struct eng *e)
+{
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (e->slot[n].vb >= 0 && e->slot[n].xown == X_BAKE) {
+			return true;
+		}
+	}
+	return e->bk.st || e->bk.frz || bk_next(e) >= 0;
+}
+
+static bool bk_busy(struct eng *e)
+{
+	if (!bk_move(e)) {
+		return false;
+	}
+	e->nk.over = 0; /* (busy as said: not the cap's, whatever number an earlier latch left) */
+	nack(e, ENG_NK_BUSY);
+	return true;
+}
+
 /* Per block, before the mix: the lead's bakes or none; the freeze's loops turn; a move that is
  * due begins; a stem whose new track's ring is full crossfades to it, and the next stem's is
  * opened when that is over.
@@ -7595,7 +7669,9 @@ static void bk_step(struct eng *e)
 			}
 		}
 	}
-	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && e->blk - e->bk.at >= BK_GLIDE) {
+	/* (a tempo on its way up, a speed step before its beat: the move begins at the speed it will have) */
+	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && e->blk - e->bk.at >= BK_GLIDE &&
+	    !(e->bpm_steps && e->bpm_tgt > e->bpm)) {
 		e->bk.lvl = e->bk.want;
 		e->bk.to = (int8_t)e->bk.want;
 		e->bk.st = 1;
@@ -11197,6 +11273,9 @@ static void jam_toggle(struct eng *e)
 			return;
 		}
 		if (e->cfg.mrec) { /* the master record is admitted like a latch */
+			if (bk_busy(e)) {
+				return;
+			}
 			J->ar = 1;
 			bool free2 = e->voice[ENG_VOICES - 2].tl < 0 && e->voice[ENG_VOICES - 1].tl < 0;
 			bool rd = admit(e, -1, false, 0);

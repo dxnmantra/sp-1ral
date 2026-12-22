@@ -529,12 +529,19 @@ reaches it); with the wash on it freezes it while held: each washed stem's bake 
 quarter second, there and back (no seam, no second voice), the other stems play on, and at the
 release the stems come back onto the song one at a time (a reversed or half-speed slot is not
 frozen). A move with no voice or no read rate to be had is refused before any stem has gone (the
-nack; the fader has to go back to its bottom first); refused on its way it nacks once and tries
-again every 250 ms without (a lo-fi stem's switch asks for a lo-fi voice's blocks a second, half a
-48 kHz voice's: it asked for the whole before, so a speed step up inside a move left the
-stems on two levels for good), and after 2 s it is given up: the stems that went come back to the
-level the others are on (the fader to its bottom first, as above), so the stems never rest on two
-levels. At a
+nack; the fader has to go back to its bottom first). While a move is on its way (a stem between two
+levels, a freeze held, the stems on their way back from one: about a second) what would raise the
+read rate or take a voice is refused as busy, the double flash: the song speed's step up, a slot back
+from half speed, a mix-in, a swap, a roll or take, the master record's arming. A roll already on its
+way waits for the move with no flash; a move begins once a speed step or a tempo glide on its way up
+has landed; a freeze is refused where its way back would have no voice or no read rate. So a move's
+later stems find the room its first one had (a lo-fi stem's switch asks for a lo-fi voice's blocks a
+second, half a 48 kHz voice's). Two things can still take that room inside a move: the card's
+measured read rate dropping, and an effect that takes the last of the processor's cap between two
+stems. Then the rest of the move is refused: it nacks once and tries again every 250 ms without,
+after 2 s it is given up and the stems that went come back to the level the others are on (the
+fader to its bottom first, as above), tried every 250 ms too until it lands. Until the rate (or the
+cap's room) is back the stems may rest on two levels; they are on one within 2.5 s of that. At a
 song change each stem's wash goes with its stem: a slot the roll, a take, a scene or the hand
 brings to the next song plays that song's bake of its stem at the level the wash is at (that
 song's top level at most), or the stem itself where that song has it not washed; slots still on
@@ -1005,7 +1012,10 @@ a 24 kHz mix admits an effect at its cost at that rate (a jam whose effect was r
 mix for its 48 kHz cost replays with it on). Version 26: a stem's switch asks the read rate for a
 lo-fi voice's blocks, as the rate counts them (a jam whose wash move or mix-in was refused in a lo-fi
 song at a raised speed replays with it); a Track held with the rocker leaves the cut as it found it
-(a jam that set a cut slot's speed that way replayed with the slot un-cut).
+(a jam that set a cut slot's speed that way replayed with the slot un-cut); inside a baked wash's
+level move the speed's step up, a slot back from half speed, a mix-in, a swap, a roll or take and the
+master record are refused, a move waits for a speed step on its way up, and a freeze with no room
+for its way back is refused (a jam that played one of these there replays without it).
 
 **Snap.** A snapped action (a loop, a chord or strum, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

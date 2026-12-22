@@ -8184,9 +8184,20 @@ static void test_bake_four(void)
 #define BK_SWEEP 60 /* (more: -DBK_SWEEP=n) */
 #endif
 
+/* No move open, and every slot's voice on the wash's level where its song has that stem washed (a
+ * slot mixed in from a song with no wash: on its stem).
+ */
 static bool bk_one_level(void)
 {
-	return !E.bk.st && bk_at(0) >= 0 && bk_at(1) == bk_at(0) && bk_at(2) == bk_at(0) && bk_at(3) == bk_at(0);
+	for (int n = 0; n < 4; n++) {
+		const struct eng_voice *v = E.slot[n].va >= 0 ? &E.voice[E.slot[n].va] : NULL;
+		const struct eng_song *s = v ? &E.tl[v->tl].song : NULL;
+
+		if (!v || v->bk != (s->nbake && s->bgrp >> v->stem & 1u ? (E.bk.cur > s->nbake ? s->nbake : E.bk.cur) : 0)) {
+			return false;
+		}
+	}
+	return !E.bk.st;
 }
 
 static void bk_tap(int k)
@@ -8197,30 +8208,151 @@ static void bk_tap(int k)
 	run(14);
 }
 
-static void test_bake_speed(void)
+/* A slot mixed in by hand: fwd held, its fader to the bottom and to the top. */
+static void mix_in(int n)
 {
-	bake_grp = 15;
+	key(ENG_FWD, true);
+	step();
+	fader(n, 0);
+	step();
+	fader(n, 1023);
+	run(2);
+	key(ENG_FWD, false);
+	step();
+}
+
+static void fn_to(bool dn)
+{
+	if (dn != (E.ctx == 1)) {
+		key(ENG_FN, dn);
+		step();
+	}
+}
+
+/* Track n held with rwd: its half speed toggled at the release. */
+static void bk_half(int n)
+{
+	key(n, true);
+	key(ENG_RWD, true);
+	run(30);
+	key(ENG_RWD, false);
+	run(50);
+	key(n, false);
+	run(4);
+}
+
+/* A granular set's song of 4 washed lo-fi stems at the device's read rate, the next song cued,
+ * the master record's pool there; Function + fader 2 to the top and the first stem at level 2:
+ * a move on its way.
+ */
+static void bk_moving(void)
+{
 	bk_setup(2, true);
 	E.capacity = 900; /* the device's: 5 lo-fi voices an octave up are 475 of its 540 blocks a second */
-	uint32_t n0 = E.nacks;
-
-	key(ENG_FN, true);
-	step();
+	E.cfg.mrec = true;
+	E.jam.blk = jst;
+	E.jam.room = true;
+	cue_next(1);
+	fn_to(true);
 	bk_fader(1, 255);
 	for (int b = 0; b < 400 && bk_at(0) != 2; b++) {
 		step();
 	}
 	CHECK(E.bk.st == 2 && bk_at(0) == 2 && bk_at(3) == 0);
+}
+
+/* The control just played inside the move was refused as busy, once; the move ends at level 2. */
+static void bk_refused(const char *what, uint32_t n0, bool untouched)
+{
+	bool ok = E.nacks == n0 + 1 && E.nk.why == ENG_NK_BUSY && untouched;
+
+	fn_to(false);
+	run(1250);
+	CHECK(ok && E.nacks == n0 + 1 && E.bk.cur == 2 && bk_one_level() && bk_at(0) == 2);
+	if (!ok) {
+		printf("    not refused as busy: %s (%u nacks, rule %u)\n", what, E.nacks - n0, E.nk.why);
+	}
+	bk_done();
+}
+
+static void test_bake_speed(void)
+{
+	uint32_t n0;
+
+	bake_grp = 15;
+	/* inside a move: what raises the read rate or takes a voice is refused as busy */
+	bk_moving();
+	n0 = E.nacks;
+	bk_tap(ENG_FWD);
+	bk_refused("the song speed a step up", n0, E.spd_i == 0 && !E.bpm_steps);
+
+	bk_setup(2, true);
+	bk_half(3);
+	CHECK(E.slot[3].half);
+	bk_done();
+	bk_moving();
+	E.slot[3].half = true;
+	fn_to(false);
+	n0 = E.nacks;
+	bk_half(3);
+	bk_refused("a slot back from half speed", n0, E.slot[3].half);
+
+	bk_moving();
+	fn_to(false);
+	n0 = E.nacks;
+	mix_in(2);
+	bk_refused("a mix-in", n0, E.slot[2].vb < 0);
+
+	bk_moving();
+	fn_to(false);
+	n0 = E.nacks;
+	key(ENG_FWD, true);
+	step();
+	tap(ENG_T3);
+	key(ENG_FWD, false);
+	bk_refused("a swap", n0, E.slot[2].vb < 0 && E.npend == 0);
+
+	bk_moving();
+	fn_to(false);
+	n0 = E.nacks;
+	take_all(ENG_FWD);
+	bk_refused("a take", n0, E.roll == 0 && E.npend == 0);
+
+	bk_moving();
+	n0 = E.nacks;
+	tap(ENG_PLAY);
+	fn_to(false);
+	for (int b = 0; b < 100 && E.nacks == n0; b++) { /* (the tap is taken once it is no snap-back hold) */
+		step();
+	}
+	CHECK(E.bk.st);
+	bk_refused("the master record", n0, E.jam.mode == ENG_JAM_IDLE && !E.jam.ar);
+
+	/* after the move the speed goes up, and a move at twice the speed fits (a lo-fi voice's reads) */
+	bk_moving();
+	run(1250);
+	n0 = E.nacks;
 	for (int i = 0; i < 3; i++) {
 		bk_tap(ENG_FWD);
+		run(300);
 	}
+	bk_fader(1, 128);
 	run(1250);
-	CHECK(E.spd_i == 3 && E.nacks == n0 && E.bk.cur == 2 && bk_one_level() && bk_at(0) == 2);
-	printf("  baked wash: 3 speed steps up inside a level move: nacks %u, the stems on levels %d %d %d %d\n",
-	       E.nacks - n0, bk_at(0), bk_at(1), bk_at(2), bk_at(3));
-	/* the freeze ends with its key, also when rwd goes down in the block fwd comes up */
+	CHECK(E.spd_i == 3 && E.nacks == n0 && E.bk.cur == 1 && bk_one_level() && bk_at(0) == 1);
+	/* a speed step before its beat: the move waits for it and begins at the speed it will have */
+	bk_tap(ENG_RWD);
+	run(600);
+	bk_tap(ENG_FWD);
+	CHECK(E.bpm_steps);
 	bk_fader(1, 255);
-	run(700);
+	int early = 0;
+
+	for (int b = 0; b < 1250; b++) {
+		step();
+		early += E.bk.st && E.bpm_steps;
+	}
+	CHECK(!early && E.spd_i == 3 && E.nacks == n0 && bk_one_level() && bk_at(0) == 2);
+	/* the freeze ends with its key, also when rwd goes down in the block fwd comes up */
 	key(ENG_FWD, true);
 	run(200);
 	CHECK(E.bk.frz && bk_at(0) == -1);
@@ -8231,6 +8363,66 @@ static void test_bake_speed(void)
 	run(1250);
 	CHECK(!E.bk.frz && bk_one_level() && bk_at(0) == 2);
 	bk_done();
+
+	/* a freeze whose way back has no room is refused: the master record's reserve on top of 4 voices at
+	 * x 1.5 leaves less than a voice's reads (it froze, and stayed frozen for good)
+	 */
+	bk_moving();
+	run(1250);
+	bk_tap(ENG_FWD);
+	run(300);
+	bk_tap(ENG_FWD);
+	run(300);
+	tap(ENG_PLAY);
+	fn_to(false);
+	run(100);
+	CHECK(E.spd_i == 2 && E.jam.ar && bk_one_level());
+	fn_to(true);
+	n0 = E.nacks;
+	key(ENG_FWD, true);
+	run(200);
+	CHECK(!E.bk.frz && E.nacks == n0 + 1 && E.nk.why == ENG_NK_READ && bk_one_level());
+	key(ENG_FWD, false);
+	run(20);
+	fn_to(false);
+	bk_done();
+
+	/* a roll on its way waits for a move, no refusal shown, and ends on the next song */
+	bk_setup(2, true);
+	E.capacity = 900;
+	cue_next(1);
+	int j = E.cue, met = 0;
+
+	take_all(ENG_FWD);
+	CHECK(E.roll && E.npend);
+	n0 = E.nacks;
+	run_to((E.M / 96000 + 1) * 96000 - 40 * ENG_BLOCK); /* 40 blocks before the next bar */
+	fn_to(true);
+	bk_fader(1, 255);
+	for (int b = 0; b < 6000 && (E.roll || b < 100); b++) {
+		step();
+		met += E.roll && E.bk.st;
+	}
+	fn_to(false);
+	run(1250);
+	CHECK(met > 20 && E.nacks == n0 && E.lead == j && bk_one_level() && bk_at(0) == 2);
+	bk_done();
+
+	/* the card's rate drops inside a move: the rest is refused (shown once), given up after 2 s, the way
+	 * back refused too (the stems on two levels: nothing fits), tried again every 250 ms without a
+	 * nack; the rate back: one level within 2.5 s
+	 */
+	bk_moving();
+	n0 = E.nacks;
+	E.capacity = 300;
+	run(4000);
+	CHECK(E.nacks == n0 + 1 && E.nk.why == ENG_NK_READ && !bk_one_level());
+	E.capacity = 900;
+	run(1250);
+	CHECK(E.nacks == n0 + 1 && bk_one_level());
+	fn_to(false);
+	bk_done();
+	printf("  baked wash: inside a level move the speed up, a slot back from half speed, a mix-in, a swap, a take and the master record are refused as busy; a roll on its way waits; the rate dropped and back: one level\n");
 	int bad = 0, first = -1;
 
 	for (int seed = 1; seed <= BK_SWEEP; seed++) {
@@ -8238,41 +8430,67 @@ static void test_bake_speed(void)
 
 		bk_setup(2, true);
 		E.capacity = 900;
-		key(ENG_FN, true);
-		step();
-		for (int i = 0; i < 12; i++) {
+		E.cfg.mrec = true;
+		E.jam.blk = jst;
+		E.jam.room = true;
+		for (int i = 0; i < 14; i++) {
 			r = r * 1664525u + 1013904223u;
-			switch (r >> 28 & 7u) {
-			case 0:
-			case 1:
-			case 2:
+			int a = (int)(r >> 27 & 31u), wait = (int)(r >> 16 & 127u);
+
+			fn_to(a < 16);
+			if (a < 6) {
 				bk_fader(1, (int)(r >> 8 & 3u) * 85);
-				break;
-			case 3:
-			case 4:
+			} else if (a < 10) {
 				bk_tap(ENG_FWD);
-				break;
-			case 5:
+			} else if (a < 12) {
 				bk_tap(ENG_RWD);
-				break;
-			default: /* the freeze: Function + fwd held */
+			} else if (a < 14) { /* the freeze: Function + fwd held */
 				key(ENG_FWD, true);
 				run(200 + (int)(r >> 12 & 255u));
 				key(ENG_FWD, false);
-				break;
+			} else if (a < 16) { /* the master record armed, or stopped */
+				tap(ENG_PLAY);
+				fn_to(false);
+			} else if (a < 20) {
+				bk_half((int)(r >> 8 & 3u));
+			} else if (a < 22) {
+				cue_next(1);
+			} else if (a < 24) {
+				mix_in((int)(r >> 8 & 3u));
+			} else if (a < 26) {
+				key(ENG_FWD, true);
+				step();
+				tap((int)(r >> 8 & 3u));
+				key(ENG_FWD, false);
+			} else if (a < 28) {
+				take_all(ENG_FWD);
+			} else { /* the card's rate drops for a while */
+				E.capacity = 300;
+				run(wait * 8);
+				E.capacity = 900;
 			}
-			run((int)(r >> 16 & 127u));
+			run(wait);
 		}
-		run(1250);
-		if (!bk_one_level()) {
+		for (int b = 0; b < 8000 && (E.roll || E.npend); b++) { /* a roll, a swap on its way: to its end */
+			jstep();
+		}
+		for (int b = 0; b < 1250; b++) {
+			jstep();
+		}
+		bool sw = false; /* a mix-in left open keeps its slot off the level: not at rest */
+
+		for (int n = 0; n < 4; n++) {
+			sw |= E.slot[n].vb >= 0;
+		}
+		if (!sw && !bk_one_level()) {
 			first = first < 0 ? seed : first;
 			bad++;
 		}
-		key(ENG_FN, false);
+		fn_to(false);
 		bk_done();
 	}
 	CHECK(!bad);
-	printf("  baked wash: %d runs of random speed steps, freezes and fader moves: %d left the stems on two levels%s\n",
+	printf("  baked wash: %d runs of random level moves, speed steps, freezes, half speeds, mix-ins, swaps, takes, master records and rate drops: %d left the stems on two levels%s\n",
 	       BK_SWEEP, bad, bad ? " (CHECK above)" : "");
 	if (bad) {
 		printf("    first seed %d\n", first);
@@ -8636,19 +8854,6 @@ static void test_bake_own(void)
 	CHECK(bake_own_run(true, false, true) == dry);  /* the wash only, and no wash: nothing */
 	CHECK(bake_own_run(false, false, true) != dry); /* the whole mix: the stems through them */
 	CHECK(bake_own_run(true, true, true) != bake_own_run(false, true, true));
-}
-
-/* A slot mixed in by hand: fwd held, its fader to the bottom and to the top. */
-static void mix_in(int n)
-{
-	key(ENG_FWD, true);
-	step();
-	fader(n, 0);
-	step();
-	fader(n, 1023);
-	run(2);
-	key(ENG_FWD, false);
-	step();
 }
 
 /* The same by hand, slot by slot: the lead stays the song before (it changes at a take's end, or

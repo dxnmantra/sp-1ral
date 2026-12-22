@@ -12,7 +12,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const HOLD_MS = 300; // a scene key held past this is momentary
 const TRACK = { 1: "space", 3: "color", 4: "ring" }; // a device's fader is its Track key's: the keyboard's 1, 3, 4 while the audition plays
 const SPEEDS = [[0.5, "0.5"], [2 / 3, "0.67"], [0.75, "0.75"], [1, "1"], [4 / 3, "1.33"], [1.5, "1.5"], [2, "2"]]; // the device's steps (engine.c spd_tab)
-const KNOBS = [["size", "density", "spread", "scan"], ["feedback", "keep", "reverse", "drift"], ["octaves", "pitch", "tone"], ["layers", "head", "gain"]];
+const KNOBS = [["size", "density", "spread", "scan"], ["feedback", "keep", "reverse", "drift"], ["octaves", "pitch", "tone", "memory"], ["layers", "head", "gain"]];
 
 let ctx = null, ac = null, node = null, wasm = null;
 /** at: the position, 0..1 of the song (kept while stopped); spd: the speed's step (SPEEDS); mute: the stems muted for the

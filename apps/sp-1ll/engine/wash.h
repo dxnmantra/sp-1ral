@@ -29,7 +29,10 @@ enum { WASH_SIZE,    /* grain size, 10 ms .. 1 s */
        WASH_TEX,     /* texture bits (fx_grain tex) */
        WASH_NLAYER,  /* layers, 1 .. WASH_LAYERS (0: 1) */
        WASH_HEAD,    /* the playhead: 255 the newest audio, 0 a window back */
-       WASH_GAIN };  /* 0: unity, else v / 128 */
+       WASH_GAIN,    /* 0: unity, else v / 128 */
+       WASH_MEM };   /* memory: how much of the song's earlier moments the grains get beside now (the
+		      * renderer's: render.c mixes them into the level's input)
+		      */
 
 struct wash_lv {
 	struct fx_grain g[WASH_LAYERS];

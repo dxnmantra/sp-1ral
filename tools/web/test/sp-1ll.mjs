@@ -184,6 +184,16 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     assert.ok(Math.abs(hi[1] / hi[0] - 1) < 0.1, `5 kHz: ${hi.map((v) => v.toFixed(0))}`);
     const q = new WA.WashPlayer(eng, sine(60), null, 1), dry = new Int16Array(2 * F); q.set(WA.washPar({ ...wash, lowcut: 255 }, 0, 0)); while (q.pos < F) { const at = q.pos; dry.set(q.run(), 2 * at); }
     assert.ok(Math.abs(rms(dry) / rms(sine(60)) - 1) < 0.01, "the dry group is not cut"); }
+  // a level's memory: the grains get the song's earlier moments too (1.9 s, 3.7 s, 5.3 s back); at 0 the bake is as without
+  // it; a seek fills the memory from the seconds before, as the bake has it there
+  { const n = 24000 * 9, burst = new Int16Array(2 * n); for (let i = 24000 * 3; i < 24000 * 3.5; i++) burst[2 * i] = burst[2 * i + 1] = Math.round(9000 * Math.sin(2 * Math.PI * 440 * i / 24000));
+    const lv = (m) => [{ ...WA.levelDef(0), memory: m }], eng = await WA.washEngine(wasm), en = (x, a, b) => { let e = 0; for (let i = 2 * 24000 * a; i < 2 * 24000 * b; i++) e += x[i] * x[i]; return Math.sqrt(e / (2 * 24000 * (b - a))); };
+    const plain = WA.renderBakes(eng, { levels: lv(0) }, burst, 1)[0], mem = WA.renderBakes(eng, { levels: lv(255) }, burst, 1)[0];
+    assert.ok(en(plain, 3, 3.6) > 500 && en(plain, 5.2, 5.6) < 2 && en(plain, 6.9, 7.3) < 2, `no memory: the burst and then nothing (${[en(plain, 3, 3.6), en(plain, 5.2, 5.6), en(plain, 6.9, 7.3)].map((v) => v.toFixed(1))})`);
+    assert.ok(en(mem, 5.2, 5.6) > 100 && en(mem, 6.9, 7.3) > 100 && en(mem, 8.5, 8.9) > 100, `memory: the burst again 1.9 s, 3.7 s and 5.3 s on (${[en(mem, 5.2, 5.6), en(mem, 6.9, 7.3), en(mem, 8.5, 8.9)].map((v) => v.toFixed(1))})`);
+    const q = new WA.WashPlayer(eng, burst, null, 1), out = new Int16Array(2 * n); q.set(WA.washPar({ levels: lv(255) }, 0x40, 255)); q.seek(24000 * 6.8);
+    while (q.pos < n) { const at = q.pos; out.set(q.run(Math.min(WA.N, n - at)), 2 * at); }
+    assert.ok(en(out, 6.9, 7.3) > 100, `a seek to 6.8 s: the burst of 3.3 s before is in the memory (${en(out, 6.9, 7.3).toFixed(1)})`); }
   // a seek: the windows are filled from the second before, so the wash is there at once
   const p = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1);
   p.set(WA.washPar(wash, 0, 255)); p.seek(48000);
@@ -349,7 +359,7 @@ test("w: the sand view: a function of the settings and the time; five values; at
     ["wash", "feedback", (s) => 1 + s.back, "grains back at the top (+ 1)", 20], ["wash", "feedback", (s) => (s.grains + s.back) / s.grains, "the window's population", 1.9], ["wash", "keep", (s) => 1 + s.kept, "kept tape cells (+ 1)", 50],
     ["wash", "reverse", (s) => 0.01 + s.left / s.grains, "the share leaning left", 50], ["wash", "octaves", (s) => 0.01 + s.other / s.grains, "the share on another note", 50], ["wash", "drift", (s) => 1 + s.band, "the band's lit cells a row (+ 1)", 20, straight],
     ["wash", "tone", (s) => 0.01 + s.dull / s.back, "the share of those come back that is dull (two wide)", 1 / 50, fbUp], ["wash", "tone", (s) => 0.01 + s.thin / s.back, "the share of those come back that is thin (dotted)", 50, fbUp], ["wash", "pitch", (s) => s.speed, "the fall, cells a frame", 3.9],
-    ["wash", "layers", (s) => 1 + s.planes, "grains on planes behind the first (+ 1)", 20], ["wash", "head", (s) => 1 + s.nowx - s.colx, "the column's distance from now, cells (+ 1)", 1 / 50, straight], ["wash", "gain", (s) => s.outSum / s.out, "the mean value of a grain leaving", 2],
+    ["wash", "layers", (s) => 1 + s.planes, "grains on planes behind the first (+ 1)", 20], ["wash", "head", (s) => 1 + s.nowx - s.colx, "the column's distance from now, cells (+ 1)", 1 / 50, straight], ["wash", "gain", (s) => s.outSum / s.out, "the mean value of a grain leaving", 2], ["wash", "memory", (s) => 1 + s.taps, "the columns of earlier moments (+ 1)", 4],
     ["ring", "pitch", (s) => s.stringRow, "the strings' mean row", (G.in1(1) - G.in0(1) - 2 * 9) / -400], ["ring", "decay", (s) => s.pluck, "plucked cells", 5], ["ring", "tone", (s) => s.stringTop / s.stringLow, "the upper strings' light over the lower ones'", 5],
     ["ring", "wet", (s) => 1 + s.stringSum, "the strings' light (+ 1)", 1000], ["ring", "waves", (s) => 1 + s.stringDark, "dark string cells (+ 1)", 200], ["ring", "noise", (s) => 1 + s.stringDark, "dark string cells (+ 1)", 200], ["ring", "rate", (s) => s.stringRuns, "changes of value along the strings", 4, noisy],
     ["color", "drive", (s) => s.hot / s.ccells, "the mean value of a grain's cell", 2.5], ["color", "wow", (s) => 0.1 + s.sway / s.ccells, "the mean sway, cells", 50], ["color", "crush", (s) => 0.01 + s.block / s.ccells, "the share in blocks", 50],

@@ -360,6 +360,12 @@ void sp1ll_bake_run(int n)
 }
 
 /* ---- the wash (render.h) ---- */
+#define WASH_MEMN 262144u /* frames: the oldest tap is 5.3 s back at 48 kHz */
+/* A level's memory (wash.h WASH_MEM): beside the song now, three earlier moments of it (1.9 s,
+ * 3.7 s and 5.3 s back), each at the knob's share, the sum's power kept.
+ */
+static const float wash_tap[3] = {1.9f, 3.7f, 5.3f};
+
 static struct {
 	uint8_t par[SP1LL_WASH_PAR], hs, key;
 	struct wash_lv lv[WASH_LEVELS];
@@ -369,6 +375,8 @@ static struct {
 	int16_t in[2 * SP1LL_WASH_N], rest[2 * SP1LL_WASH_N], out[2 * SP1LL_WASH_N];
 	int16_t bake[WASH_LEVELS][2 * SP1LL_WASH_N];
 	float lc[2][4]; /* the low cut: a channel's two stages, each its last input and output */
+	int16_t mem[2 * WASH_MEMN]; /* the memory: what the grains got, the last 5.5 s of it */
+	uint32_t mw;
 } W;
 
 uint8_t *sp1ll_wash_par(void)
@@ -408,6 +416,8 @@ void sp1ll_wash_begin(int hs)
 	fx_color_init(&W.c, 0x9E3779B9u);
 	fx_bank_init(&W.b);
 	memset(W.lc, 0, sizeof(W.lc));
+	memset(W.mem, 0, sizeof(W.mem));
+	W.mw = 0;
 	fx_hs = 0;
 }
 
@@ -451,8 +461,35 @@ static void wash_block(int o, int nb)
 			}
 		}
 	}
+	for (int i = 0; i < nb; i++) { /* (as the tracks hold sound: 16 bits) */
+		W.mem[2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u))] = wash_i16(il[i]);
+		W.mem[2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u)) + 1] = wash_i16(ir[i]);
+	}
 	for (int k = 0; k < n; k++) { /* every level runs: a bake is its track from the song's start */
-		wash_lv_run(&W.lv[k], p + 8 + WASH_REC * k, il, ir, l, r, nb);
+		const uint8_t *rec = p + 8 + WASH_REC * k;
+		float ml[96], mr[96];
+
+		if (rec[WASH_MEM]) {
+			float c = (float)rec[WASH_MEM] * u, q = 1.0f + 3.0f * c * c, g = 0.75f;
+
+			for (int it = 0; it < 6; it++) { /* 1 / sqrt(q), q in 1 .. 4 */
+				g *= 1.5f - 0.5f * q * g * g;
+			}
+
+			for (int i = 0; i < nb; i++) {
+				float sl = 0.0f, sr = 0.0f;
+
+				for (int t = 0; t < 3; t++) {
+					uint32_t at = (W.mw + (uint32_t)i - (uint32_t)(wash_tap[t] * (float)(48000 >> W.hs))) & (WASH_MEMN - 1u);
+
+					sl += (float)W.mem[2 * at];
+					sr += (float)W.mem[2 * at + 1];
+				}
+				ml[i] = g * (il[i] + c * sl);
+				mr[i] = g * (ir[i] + c * sr);
+			}
+		}
+		wash_lv_run(&W.lv[k], rec, rec[WASH_MEM] ? ml : il, rec[WASH_MEM] ? mr : ir, l, r, nb);
 		for (int i = 0; i < nb; i++) { /* as its track holds it */
 			W.bake[k][2 * (o + i)] = wash_i16(l[i]);
 			W.bake[k][2 * (o + i) + 1] = wash_i16(r[i]);
@@ -460,6 +497,7 @@ static void wash_block(int o, int nb)
 			br[k + 1][i] = (float)W.bake[k][2 * (o + i) + 1];
 		}
 	}
+	W.mw += (uint32_t)nb;
 	for (int i = 0; i < nb; i++) {
 		l[i] = ga * bl[lo][i] + gb * bl[hi][i];
 		r[i] = ga * br[lo][i] + gb * br[hi][i];

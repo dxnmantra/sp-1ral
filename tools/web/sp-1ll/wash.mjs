@@ -7,7 +7,7 @@
 
 export const LEVELS = 8, LAYERS = 4, N = 960, PAR = 160; // render.h
 /** A level's params in its record's order (wash.h), each 0..255. */
-export const LEVEL_KEYS = ["size", "density", "spread", "scan", "feedback", "keep", "reverse", "octaves", "drift", "tone", "pitch", "texture", "layers", "head", "gain"];
+export const LEVEL_KEYS = ["size", "density", "spread", "scan", "feedback", "keep", "reverse", "octaves", "drift", "tone", "pitch", "texture", "layers", "head", "gain", "memory"];
 /** The devices after the wash, in the engine's order (the ring on the grains, then color and space on the whole mix),
  *  and each one's scene params in its record's order after the amount. */
 export const DEVICES = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone", "noise"], space: ["decay", "tone", "smear", "time", "wet"] };
@@ -18,7 +18,7 @@ const lerp = (a, b, t) => Math.round(a + (b - a) * t);
 /** Level t (0 the lightest .. 1 the drown): from a few grains at the song's speed to four layers of long grains,
  *  sprayed over the window, scanning slowly, the window kept. */
 export const levelDef = (t) => ({ size: lerp(110, 215, t), density: lerp(110, 255, t), spread: lerp(40, 210, t), scan: lerp(255, 40, t), feedback: lerp(0, 90, t),
-  keep: lerp(0, 150, t), reverse: lerp(0, 70, t), octaves: 0, drift: lerp(0, 128, t), tone: 128, pitch: 128, texture: 0, layers: 1 + Math.round(3 * t), head: 255, gain: 0 });
+  keep: lerp(0, 150, t), reverse: lerp(0, 70, t), octaves: 0, drift: lerp(0, 128, t), tone: 128, pitch: 128, texture: 0, layers: 1 + Math.round(3 * t), head: 255, gain: 0, memory: 0 });
 export const levelsDef = (n) => [...Array(n)].map((_, k) => levelDef(n > 1 ? k / (n - 1) : 1));
 const SCENES = {
   ring: [{ pitch: 128, decay: 150, tone: 128, wet: 180, waves: 80, noise: 0, rate: 128 }, { pitch: 128, decay: 230, tone: 160, wet: 255, waves: 200, noise: 60, rate: 100 }],
@@ -36,7 +36,7 @@ export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, lowcut: LOW
 // fader or the amounts ----
 /** The deeper ladder's top: long grains in four layers, the scan nearly still, most of the window kept, a third of the
  *  grains reversed: the song is not followed any more. Its bottom is the default's. */
-const DEEP = { size: 240, density: 255, spread: 230, scan: 10, feedback: 100, keep: 200, reverse: 110, octaves: 0, drift: 180, tone: 128, pitch: 128, texture: 0, layers: 4, head: 255, gain: 0 };
+const DEEP = { size: 240, density: 255, spread: 230, scan: 10, feedback: 100, keep: 200, reverse: 110, octaves: 0, drift: 180, tone: 128, pitch: 128, texture: 0, layers: 4, head: 255, gain: 0, memory: 255 };
 const deepDef = (n) => [...Array(n)].map((_, k) => { const t = n > 1 ? k / (n - 1) : 1, a = levelDef(0); return Object.fromEntries(LEVEL_KEYS.map((key) => [key, lerp(a[key], DEEP[key], t)])); });
 const scenesDef = () => Object.fromEntries(Object.keys(DEVICES).map((d) => [d, SCENES[d].map((s) => ({ ...s }))]));
 /** The built-in presets, by name: { levels, scenes: { device: its two scenes } }. */
@@ -63,7 +63,7 @@ export function resetPage(w, page, level, preset = null) {
 const u8 = (v) => Math.max(0, Math.min(255, Math.round(+v || 0)));
 export function levelRecord(l) {
   const b = new Uint8Array(16);
-  LEVEL_KEYS.forEach((k, i) => { b[i] = u8(l[k]); });
+  LEVEL_KEYS.forEach((k, i) => { b[i] = u8(l[k] ?? 0); });
   b[12] = Math.max(1, Math.min(LAYERS, b[12]));
   return b;
 }
@@ -125,7 +125,7 @@ export class WashPlayer {
     Object.assign(this, { stems, gm: group, mute, amt, frames: Math.max(...stems.map((x) => x.length)) >> 1 });
     this.acc ||= [new Float64Array(2 * N), new Float64Array(2 * N)];
   }
-  set(par) { new Uint8Array(this.w.memory.buffer, this.w.sp1ll_wash_par(), PAR).set(par); }
+  set(par) { new Uint8Array(this.w.memory.buffer, this.w.sp1ll_wash_par(), PAR).set(par); this.long = [...Array(par[0]).keys()].some((k) => par[8 + 16 * k + 15]); }
   /** The next n (<= N) frames from pos: an Int16Array view of the mix (valid until the next run). Past the end: silence in. */
   run(n = N) {
     if (this.fresh) this.fill();
@@ -147,7 +147,7 @@ export class WashPlayer {
   /** The grains' windows filled (with the settings as they are at the first run) from the 1.1 s before pos; at the
    *  song's start, where there is none, from its first 1.1 s: a wash starts with sound, a bake as the audition. */
   fill() {
-    const f = this.pos, pre = Math.ceil((48000 >> this.hs) * 1.1 / N) * N;
+    const f = this.pos, pre = Math.ceil((48000 >> this.hs) * (this.long ? 6.5 : 1.1) / N) * N; // (a level with memory: its 5.3 s too)
     this.fresh = false;
     this.w.sp1ll_wash_begin(this.hs);
     this.pos = Math.max(0, f - pre);
@@ -220,7 +220,7 @@ export function sandOf(w, fader = w.fader) {
   const n = w.levels.length, x = fader / 255 * n, l = w.levels[Math.min(n - 1, Math.max(0, Math.ceil(x) - 1))], u = (k) => (l[k] ?? 0) / 255;
   const dev = (d) => { const v = w.devices[d], s = v.scenes[v.scene ? 1 : 0]; return { a: v.amount / 255, ...Object.fromEntries(DEVICES[d].map((k) => [k, (s[k] ?? 0) / 255])) }; };
   return { wash: { a: Math.min(1, x), size: u("size"), dens: Math.floor(l.density * 7 / 255) / 7, spread: u("spread"), scan: u("scan"), feedback: u("feedback"), keep: u("keep"), reverse: u("reverse"),
-    octaves: u("octaves"), drift: u("drift"), tone: u("tone"), pitch: u("pitch"), layers: Math.max(1, Math.min(LAYERS, l.layers || 1)), head: u("head"), gain: l.gain ? l.gain / 128 : 1, lowcut: (w.lowcut || 0) / 255 },
+    octaves: u("octaves"), drift: u("drift"), tone: u("tone"), pitch: u("pitch"), layers: Math.max(1, Math.min(LAYERS, l.layers || 1)), head: u("head"), gain: l.gain ? l.gain / 128 : 1, memory: u("memory"), lowcut: (w.lowcut || 0) / 255 },
   ring: dev("ring"), color: dev("color"), space: dev("space") };
 }
 /** The view's rows at W x H cells: the funnel's height F, a window's WIN and its rules' inset GAP, top(k), and the
@@ -240,7 +240,7 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
   const ghost = Object.fromEntries(ORDER.map((d) => [d, sel === d && !(v[d].a > 0)])), A = (d) => (ghost[d] ? 1 : v[d].a);
   const wa = v.wash, ri = v.ring, co = v.color, sp = v.space, aw = A("wash"), ar = A("ring") * ri.wet, ac = A("color"), as = A("space") * sp.wet;
   const cap = (d, b) => (ghost[d] ? (hot.startsWith(d + ".") ? 2 : 1) : clamp(b, 1, 4));
-  Object.assign(st, { stream: 0, grains: 0, dash: 0, left: 0, other: 0, dull: 0, thin: 0, back: 0, planes: 0, out: 0, outSum: 0, tape: 0, tapeCells: 0, kept: 0, colx: -1, headx: -1, nowx: -1, speed: 0,
+  Object.assign(st, { stream: 0, grains: 0, dash: 0, left: 0, other: 0, dull: 0, thin: 0, back: 0, planes: 0, out: 0, outSum: 0, tape: 0, tapeCells: 0, taps: 0, kept: 0, colx: -1, headx: -1, nowx: -1, speed: 0,
     lag: 0, band: 0, off: 0, stringSum: 0, stringDark: 0, copyParts: 0, strings: 0, stringRow: 0, stringTop: 0, stringLow: 0, stringVar: 0, stringRuns: 0, pluck: 0, block: 0, hot: 0, fat: 0, sway: 0, dullc: 0, specks: 0, copies: 0, copyGap: 0, copyCells: 0, copyWide: 0, copySum: 0, ccells: 0 });
   px.fill(0);
   const put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
@@ -374,6 +374,9 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
   for (let c = 0; c < st.kept; c++) for (let r = 0; r < 3; r++) put(M + c, G.tape + G.TAPE + 1 + r, gB(3 + (is("wash.keep") ? 1 : 0)));
   // the scan: a bright trail from the head's place back to where the column reads, as long as it lags
   for (let c = 0; c <= lag && lag > 0; c++) for (let r = 0; r < 2; r++) put(M + clamp(xHead - c, 0, nowX), G.tape + G.TAPE + 5 + r, gB(4));
+  // the memory: the columns of the song's earlier moments, left of the one read now, dimmer the older (one, two, three as the knob rises)
+  st.taps = Math.ceil(3 * wa.memory - 1e-9);
+  for (let k = 1; k <= st.taps; k++) for (let y = G.tape + G.TAPE + 8; y <= yB; y++) for (let i = 0; i < 2; i++) put(M + wrap(xCol - Math.round(k * 0.11 * Wt)) + i, y, gB(Math.max(1, 3 - k) + (is("wash.memory") ? 1 : 0)));
   // the drift: a dim band as wide as the column's swing; the column that is read: lit down the whole window, two cells wide
   const hotCol = is("wash.scan") || is("wash.drift") || is("wash.head") ? 1 : 0, bx = nowX - base - lagAt(t), sw = Math.round(swing);
   for (let y = G.tape + G.TAPE + 8; y <= yB; y++) {

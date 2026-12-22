@@ -26,6 +26,7 @@ class Preview extends AudioWorkletProcessor {
       const faders = this.live?.faders;
       this.live = new Live(this.mod, m.image, m.tune);
       this.live.wash = m.wash || null;
+      this.live.set = m.set || null;
       if (m.faders || faders) this.live.faders = [...(m.faders || faders)];
       this.loop = m.loop || null; this.frames = m.frames;
       this.qn = 0; this.ph = 0;

@@ -726,6 +726,18 @@ try {
     assert.ok(await js(`window.__pv().on`));
     await js(`document.getElementById("stop").click()`);
     assert.equal(await js(`window.__pv().on`), false);
+    // the set's function + track mode reaches the engine: hot cues (none set) refuse where a chord set would strike a chord
+    const mode = (v) => js(`(() => { const l = [...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track"), s = document.getElementById(l.htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); return s.value; })()`);
+    assert.equal(await mode("hot cues"), "hot cues");
+    await js(`document.getElementById("play").click()`);
+    await until(`window.__pv().on && window.__pv().stat?.blocks > 100`, "the engine plays the hot cue set", 60000);
+    const m0 = await js(`({ model: window.__pv().stat.model, nacks: window.__pv().stat.nacks })`);
+    await kbd("keydown", "f"); await kbd("keyup", "f"); await kbd("keydown", "1"); await sleep(300);
+    const m1 = await js(`({ model: window.__pv().stat.model, nacks: window.__pv().stat.nacks, why: window.__pv().stat.nack.why })`);
+    await kbd("keyup", "1"); await kbd("keydown", "f"); await kbd("keyup", "f");
+    assert.deepEqual(m1, { model: m0.model, nacks: m0.nacks + 1, why: 9 }, "function + track 1 with no hot cue: nothing there, no chord");
+    await js(`document.getElementById("stop").click()`);
+    assert.equal(await mode(""), "");
     const st = await js(`window.__pv().stat.blocks`);
     await sleep(400);
     assert.equal(await js(`window.__pv().stat.blocks`), st, "stopped: no more blocks");

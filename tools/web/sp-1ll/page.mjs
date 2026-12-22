@@ -1624,6 +1624,10 @@ PV.init({
   audioKey, header: previewHeader, tune: () => T.pack(costTable()), faders: RK.liveFaders,
   // the wash's layer as the set has it: the entry, what the devices are on, and the plate's scenes when the set says so
   wash: () => { try { return SET.setRecord({ settings: { wash: washSet(st.set.settings.wash) } }).slice(0, 512); } catch { return null; } },
+  // the set's settings as the device takes them (Function + Track's mode, the brake, the rocker); no lanes, and not the
+  // project tempo. A song with a baked wash stays a granular set here whatever the set says: its layer is what is auditioned
+  set: () => { try { const baked = st.wash.on && st.wash.group & washMask();
+    return SET.setRecord({ settings: { ...st.set.settings, wash: washSet(st.set.settings.wash), ...(baked ? { pads: "granular" } : {}) } }).slice(0, 512); } catch { return null; } },
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   barFrames: () => (st.match && st.bpm ? 60 / st.bpm * RATE * st.bpb : 0),
   ready: () => st.stems.length > 0 && !stemError(),

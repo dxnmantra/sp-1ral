@@ -2028,7 +2028,14 @@ test("s: the processor check: what it lists the engine at the device's cap refus
   pv.wash = SETM.setRecord({ settings: { wash: {} } }).slice(0, 512);
   { const d = SM.ask(pv, [move(/fader 1/)]); assert.ok(d.nacks > 0 && d.peak <= CAP && pv.stat().cap === CAP, `the preview, the set's wash layer passed as the page does, refuses the drums' macro: ${JSON.stringify(d)}`); }
   const worklet = fs.readFileSync(new URL("../sp-1ll/preview-worklet.js", import.meta.url), "utf8");
-  assert.ok(!/\.pct\b|sp1ll_live_set|\.set\s*=[^=]/.test(worklet), "the preview's worklet never lifts the cap");
+  assert.ok(!/\.pct\b|sp1ll_live_set/.test(worklet), "the preview's worklet never lifts the cap");
+  // the set's settings passed as the page does (no pct): the device's cap still, and function + track is the set's mode, not a chord
+  const chord = (settings) => { const l = new LV.Live(mod, previewSong({ dry: true })); if (settings) l.set = SETM.setRecord({ settings }).slice(0, 512);
+    assert.equal(l.begin(0), 0); for (let k = 0; k < 100; k++) l.step(); const rest = l.stat().model;
+    l.key(LV.K.fn, 1); l.step(); l.key(LV.K.t1, 1); let peak = 0; for (let k = 0; k < 60; k++) { l.step(); peak = Math.max(peak, l.stat().model); }
+    return { cap: l.stat().cap, up: peak > rest, why: l.stat().nack.why }; };
+  assert.deepEqual(chord(null), { cap: CAP, up: true, why: 0 }, "no set: a chord");
+  assert.deepEqual(chord({ pads: "hot cues" }), { cap: CAP, up: false, why: 9 }, "a hot cue set: its cue (none stored: nothing there), no chord");
 });
 
 // ==== set tempo (settempo.mjs): ratios, split the difference, the key check, the baked shift, the drum anchors ====

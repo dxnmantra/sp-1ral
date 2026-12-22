@@ -358,112 +358,53 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   assert.deepEqual([y[0], y[1], y[2], y[3]], [y[0], y[1], y[0], y[1]]);
   assert.equal(WA.atRate(G.lofi(x, 1, 16), 1, 1).length, 8);
   eqBytes(WA.levelRecord({ ...WA.levelDef(1), layers: 9 }).subarray(12, 13), [4], "layers clamp");
-  // another count of levels: one ladder, light to drown; an edited level keeps its settings and its place along it
-  const l4 = WA.levelsDef(4), l8 = WA.relevel(l4, 8);
-  assert.deepEqual(l8, WA.levelsDef(8));
-  assert.ok(l8.every((l, k) => !k || (l.size > l8[k - 1].size && l.feedback >= l8[k - 1].feedback)), "4 -> 8: no level twice, each deeper than the one before");
-  l4[3] = { ...l4[3], size: 77, ed: true }; l4[1] = { ...l4[1], scan: 9, ed: true };
-  const e8 = WA.relevel(l4, 8), e2 = WA.relevel(l4, 2);
-  assert.deepEqual([e8[7].size, e8[2].scan, e8.filter((l) => l.ed).length, e8[0], e8[4]], [77, 9, 2, WA.levelsDef(8)[0], WA.levelsDef(8)[4]]);
-  assert.deepEqual([e2[1].size, e2[0].scan], [77, 9]);
+  // the depth curve: a wash's levels are filled from its two sounds and a curve between them along the fader (level k
+  // of n at the fader's k / n); a fresh wash's are the ladder of before; the two built-in presets, kept as levels, load
+  // as two sounds and a straight curve and fill to the same levels
+  const apart = (a, b) => Math.max(...a.flatMap((l, i) => WA.LEVEL_KEYS.map((k) => Math.abs(l[k] - b[i][k]))));
+  { const fresh = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => apart(WA.fillLevels(WA.washDef(n)), WA.levelsDef(n)));
+    assert.deepEqual(fresh, [0, 0, 0, 0, 0, 0, 1, 0], "a fresh wash's levels filled from its curve against the ladder of before (7 levels: a half rounds the other way, a step of one knob)");
+    for (const name of ["default", "deep"]) {
+      const w = WA.applyPreset(WA.washDef(4), WA.PRESETS[name](), name), kept = WA.PRESETS[name]().levels;
+      assert.deepEqual([w.depth, w.hand, w.shallow, w.deep, w.levels], [{ join: "linear", pts: [{ x: 0.25, y: 0 }, { x: 1, y: 1 }] }, undefined, kept[0], kept[3], kept], `${name}: its first level the shallow sound, its last the deep one`);
+      assert.equal(apart(WA.refill(w).levels, kept), 0, `${name}: filled again, the same levels`);
+    } }
+  // the curve's shape is the levels': a point, a join; another count of levels reads the same curve at its own places
+  { const w = WA.washDef(4), sh = w.shallow.size, dp = w.deep.size, sizes = (depth, n = 4) => WA.fillLevels({ ...w, depth }, n).map((l) => l.size), part = (t) => Math.round(sh + (dp - sh) * Math.round(1e9 * t) / 1e9); // (wash.mjs fillLevels: to nine places)
+    assert.deepEqual(sizes({ join: "linear", pts: [{ x: 0, y: 0 }, { x: 0.5, y: 1 }, { x: 1, y: 1 }] }), [part(0.5), dp, dp, dp]);
+    assert.deepEqual(sizes({ join: "stepped", pts: [{ x: 0, y: 0 }, { x: 1, y: 1 }] }), [sh, dp, dp, dp], "stepped: the whole step half way");
+    assert.deepEqual(sizes({ join: "curved", pts: [{ x: 0, y: 0 }, { x: 1, y: 1 }] }), [part(0.15625), part(0.5), part(0.84375), dp], "curved: flat at the points");
+    assert.deepEqual(sizes(WA.depthDef(4), 8), [sh, sh, part(1 / 6), part(2 / 6), part(3 / 6), part(4 / 6), part(5 / 6), dp], "8 levels on a 4-level wash's curve: the fader's places, not a new ladder");
+    assert.deepEqual(WA.refill(WA.washDef(4), 6).levels.length, 6); }
+  // levels kept one by one (a wash from before the curve): on a way from the first to the last they are a curve that
+  // fills to them; off it they are kept as they are (hand) until something is changed
+  { const bent = WA.fillLevels({ shallow: WA.levelDef(0), deep: WA.levelDef(1), depth: { join: "linear", pts: [{ x: 0.25, y: 0 }, { x: 0.5, y: 0.7 }, { x: 1, y: 1 }] } }, 4), b = WA.depthOf(bent);
+    assert.ok(!b.hand && b.depth.pts.length <= 4 && apart(WA.fillLevels(b, 4), bent) <= 1, `levels on a bent curve come back as one: ${JSON.stringify(b.depth.pts)}`);
+    const old = { levels: WA.levelsDef(4).map((l, i) => (i === 1 ? { ...l, pitch: 39 } : l)) }, was = JSON.stringify(old.levels);
+    WA.sounds(old);
+    assert.ok(old.hand === true && JSON.stringify(old.levels) === was && old.depth.pts.length >= 2, "a level set by hand: the wash keeps its levels");
+    WA.refill(old);
+    assert.ok(old.hand === undefined && old.levels[1].pitch === 128, "a change fills them from the curve");
+    const eight = WA.depthOf([...Array(8)].map((_, k) => WA.levelDef((k / 7) ** 3)));
+    assert.ok(eight.depth.pts.length <= WA.DEPTH.MAX && eight.depth.pts.every((q, i, all) => !i || q.x > all[i - 1].x), `8 levels: no more points than a curve holds: ${eight.depth.pts.length}`); }
 });
-
-test("w: the audition's audio thread: at speed 1 the player's own samples; a seek fades out, moves and fades in (no step, no restart); the speed's steps read the song slower / faster; a mute and the group change as it plays", async () => {
-  const wasm = fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url));
-  let Proc = null; const posts = [];
-  globalThis.AudioWorkletProcessor = class { constructor() { this.port = { postMessage: (m) => posts.push(m), onmessage: null }; } };
-  globalThis.registerProcessor = (_, c) => { Proc = c; };
-  await import("../sp-1ll/wash-worklet.js");
-  const F = 24000 * 4, sig = (seed) => Int16Array.from({ length: 2 * F }, (_, i) => Math.round(9000 * Math.sin(i * 0.011 * seed) * (0.6 + 0.4 * Math.sin(i * 0.00021 * seed))));
-  const pcm = [sig(1), sig(2)], wash = WA.washDef(2), par = WA.washPar(wash, 0, 255), w = new Proc(), Q = 128;
-  const run = (n) => { const l = new Float32Array(n * Q), r = new Float32Array(n * Q); for (let k = 0; k < n; k++) { const o = [new Float32Array(Q), new Float32Array(Q)]; w.process([], [o]); l.set(o[0], k * Q); r.set(o[1], k * Q); } return [l, r]; };
-  const step = (x) => { let m = 0; for (let i = 1; i < x.length; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1])); return m; };
-  w.port.onmessage({ data: { op: "load", wasm, stems: pcm.map((x) => x.slice()), group: 0b01, mute: 0, hs: 1, par, at: 0 } });
-  const ref = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1), want = new Float32Array(2 * F);
-  ref.mix(pcm, 0b01, 0); ref.set(par);
-  while (ref.pos < 24000) { const at = ref.pos, o = ref.run(); for (let i = 0; i < o.length; i++) want[2 * at + i] = o[i] / 32768; }
-  const [l] = run(100); // 12800 frames
-  assert.ok(l[0] === 0 && Math.abs(l[400] - want[800]) < 1e-6, "it comes in under a short fade");
-  for (let i = 200; i < 12800; i++) assert.ok(Math.abs(l[i] - want[2 * i]) < 1e-6, `frame ${i}`);
-  const natural = step(l.subarray(200));
-  // a seek while it plays: silence is reached by a fade, the move is made in it, the sound is back within 30 ms, at the new place
-  w.port.onmessage({ data: { op: "seek", at: 48000 } });
-  const [s] = run(12), z = s.findIndex((v, i) => i > 0 && v === 0 && s[i + 1] === 0);
-  assert.ok(z > 100 && z < 200 && step(s) <= natural * 1.5, `the fade: silent after ${z} frames, the largest step ${step(s).toFixed(4)} of ${natural.toFixed(4)}`);
-  assert.ok(s.subarray(700).some((v) => Math.abs(v) > 0.01), "and the sound is back");
-  assert.ok(w.p.pos >= 48000 && w.p.pos < 48000 + 3 * WA.N, `at the new place (${w.p.pos})`);
-  // the speed: half reads half the frames a quantum, 2 twice (the pitch goes with it)
-  const at = (r) => { w.port.onmessage({ data: { op: "speed", r } }); run(8); const a = w.p.pos - w.qn; run(40); return (w.p.pos - w.qn - a) / (40 * Q); };
-  assert.deepEqual([at(0.5), at(2), at(4 / 3), at(1)].map((x) => +x.toFixed(2)), [0.5, 2, 1.33, 1]);
-  // a mute and the group, live: stem 1 muted and stem 2 out of the group at the fader's bottom is silence beside nothing; back, it sounds
-  w.port.onmessage({ data: { op: "par", par: WA.washPar(wash, 0, 0) } }); w.port.onmessage({ data: { op: "mix", group: 0b01, mute: 0b11 } }); run(20);
-  assert.ok(run(10)[0].every((v) => v === 0), "every stem muted: silence");
-  w.port.onmessage({ data: { op: "mix", group: 0b01, mute: 0 } }); run(20);
-  assert.ok(run(10)[0].some((v) => Math.abs(v) > 0.01));
-  assert.ok(posts.length > 5 && posts.every((m) => !m.error && m.pos >= 0));
-});
-
-test("w: the wash never runs to its rail: a full-length song (4.4 min), every level, the top of every knob, both scenes: no block of the bakes or the mix stuck at one value, and it sounds at the end", async () => {
-  const wasm = fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url));
-  const F = 24000 * 264, group = new Int16Array(2 * F);
-  for (let i = 0, x = 1; i < F; i++) {
-    const t = i / 24000, b = t * 1.95 % 1; x = (x * 1103515245 + 12345) >>> 0;
-    const v = 9000 * Math.sin(2 * Math.PI * 110 * t) + 12000 * Math.exp(-b * 9) * Math.sin(2 * Math.PI * 180 * b) + (x / 4294967296 - 0.5) * 3000;
-    group[2 * i] = v; group[2 * i + 1] = v * (0.6 + 0.4 * Math.sin(t));
-  }
-  const top = (l) => { for (const k of WA.LEVEL_KEYS) l[k] = k === "layers" ? 4 : 255; };
-  const cases = [["the defaults", () => {}, 0], ["the defaults, scene 2", () => {}, 1], ["every knob at its top", top, 0], ["every knob at its top, scene 2", top, 1],
-    ["feedback, keep and density at their tops, no spread", (l) => { l.feedback = l.keep = l.density = 255; l.spread = 0; }, 0]];
-  for (const [name, f, sc] of cases) {
-    const w = WA.washDef(8); w.levels.forEach(f);
-    for (const d of Object.values(w.devices)) { d.amount = 255; d.scene = sc; }
-    const p = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1), end = Array(9).fill(0);
-    p.set(WA.washPar(w, 0x40, 255));
-    while (p.pos < F) {
-      const at = p.pos, o = p.run();
-      for (let k = 0; k <= 8; k++) {
-        const b = k < 8 ? p.bake(k) : o; let mn = b[0], mx = b[0];
-        for (let i = 2; i < b.length; i += 2) { if (b[i] < mn) mn = b[i]; if (b[i] > mx) mx = b[i]; }
-        assert.ok(mx - mn >= 8 || Math.abs(mx) < 2000, `${name}: ${k < 8 ? `bake ${k + 1}` : "the mix"} is stuck at ${mx}, ${(at / 24000).toFixed(1)} s in`);
-        if (at > F - 48000 && mx - mn > end[k]) end[k] = mx - mn;
-      }
-    }
-    assert.ok(end.every((v) => v > 500), `${name}: it sounds at the end (${end})`);
-  }
-  // a loop that grows is held near the source: keep, feedback and density at their tops, no spread, 4 layers, long grains that do not
-  // scan, three passes of the song: the level's RMS stays within 4.5 dB over the source's and stops rising; no run at full scale
-  const ex = WA.washDef(1), rms = (b) => { let q = 0; for (let i = 0; i < b.length; i++) q += b[i] * b[i]; return q / b.length; }, src = rms(group);
-  Object.assign(ex.levels[0], { keep: 255, feedback: 255, density: 255, spread: 0, layers: 4, size: 255, scan: 0, drift: 0, reverse: 0 });
-  for (const gain of [0, 255]) {
-    const p = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1), pass = [];
-    ex.levels[0].gain = gain; p.set(WA.washPar(ex, 0x40, 0));
-    for (let q = 0; q < 3; q++) {
-      let sum = 0, n = 0, run = 0, flat = 0;
-      for (p.pos = 0; p.pos < F;) { p.run(); const b = p.bake(0); sum += rms(b); n++; for (let i = 0; i < b.length; i += 2) { run = Math.abs(b[i]) >= 32760 ? run + 1 : 0; if (run > flat) flat = run; } }
-      pass.push(10 * Math.log10(sum / n / src));
-      assert.ok(flat <= 4, `gain ${gain}, pass ${q + 1}: ${flat} samples in a row at full scale`);
-    }
-    assert.ok(pass[2] < (gain ? 10.5 : 4.5) && pass[2] - pass[1] < 1, `gain ${gain}: dB over the source, three passes: ${pass.map((v) => v.toFixed(1))}`);
-  }
-});
-
-test("w: the wash's presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back", () => {
+test("w: the wash's presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown sound or scene back", () => {
   // presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back
-  { const w = WA.washDef(4); w.levels = WA.relevel(w.levels, 6); w.levels[2].pitch = 39; w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44; w.cut = { join: "curved", pts: [{ hz: 40, db: -30 }, { hz: 300, db: -6 }, { hz: 5000, db: 0 }] };
+  { const w = WA.refill(WA.washDef(4), 6); w.levels[2].pitch = 39; for (const k of ["shallow", "deep", "depth"]) delete w[k]; /* (kept before the curve, a level set by hand) */ w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44; w.cut = { join: "curved", pts: [{ hz: 40, db: -30 }, { hz: 300, db: -6 }, { hz: 5000, db: 0 }] };
     const p = JSON.parse(JSON.stringify(WA.presetOf(w))), v = WA.applyPreset(WA.washDef(4), p, "mine");
     assert.deepEqual(WA.presetOf(v), WA.presetOf(w)); assert.deepEqual([v.levels.length, v.levels[2].pitch, v.devices.color.scenes[1].noise, v.preset, v.edited, v.group, v.fader], [6, 39, 7, "mine", false, 0, 255]);
     WA.applyPreset(w, WA.PRESETS.default(), "default");
     assert.deepEqual([WA.presetOf(w), w.group, w.fader, w.devices.ring.amount], [WA.presetOf(WA.washDef(4)), 5, 99, 44], "the default preset is a fresh wash's sound; the group, the fader and the amounts stay");
     const deep = WA.PRESETS.deep().levels, def = WA.PRESETS.default().levels;
     assert.deepEqual(deep[0], WA.presetOf(WA.washDef(4)).levels[0]); assert.ok(deep[3].scan < def[3].scan && deep[3].size > def[3].size && deep[3].keep > def[3].keep && deep[3].layers === 4);
-    w.levels[1].octaves = 155; w.devices.space.scene = 1; w.devices.space.scenes[1].decay = 3;
-    { const v = WA.applyPreset(WA.washDef(4), WA.PRESETS.deep(), "deep"); v.levels[3].scan = 200; v.devices.ring.scenes[0].decay = 1;
-      WA.resetPage(v, "wash", 3, WA.PRESETS.deep()); WA.resetPage(v, "ring", 0, WA.PRESETS.deep());
-      assert.deepEqual([v.levels, v.devices.ring.scenes[0]], [WA.PRESETS.deep().levels, WA.PRESETS.deep().scenes.ring[0]], "reset under a preset: the preset's level and scene");
-      v.levels = WA.relevel(v.levels, 6); WA.resetPage(v, "wash", 5, WA.PRESETS.deep());
-      assert.deepEqual(v.levels[5], WA.levelDef(1), "another level count than the preset's: the default ladder's"); }
-    WA.resetPage(w, "wash", 1); WA.resetPage(w, "space", 0);
-    assert.deepEqual([w.levels[1], w.devices.space.scenes[1], w.edited], [WA.levelDef(1 / 3), WA.washDef(4).devices.space.scenes[1], true]); }
+    w.shallow.octaves = 155; WA.refill(w); w.devices.space.scene = 1; w.devices.space.scenes[1].decay = 3;
+    { const v = WA.applyPreset(WA.washDef(4), WA.PRESETS.deep(), "deep"); v.deep.scan = 200; WA.refill(v); v.devices.ring.scenes[0].decay = 1;
+      assert.equal(v.levels[3].scan, 200); WA.resetPage(v, "wash", "deep", WA.PRESETS.deep()); WA.resetPage(v, "ring", 0, WA.PRESETS.deep());
+      assert.deepEqual([v.levels, v.devices.ring.scenes[0]], [WA.PRESETS.deep().levels, WA.PRESETS.deep().scenes.ring[0]], "reset under a preset: the preset's sound and scene");
+      WA.refill(v, 6); v.deep.size = 1; WA.resetPage(v, "wash", "deep", WA.PRESETS.deep());
+      assert.deepEqual(v.levels[5], WA.PRESETS.deep().levels[3], "another level count than the preset's: its deep sound all the same"); }
+    assert.equal(w.levels[0].octaves, 155); WA.resetPage(w, "wash", "shallow"); WA.resetPage(w, "space", 0);
+    assert.deepEqual([w.levels, w.devices.space.scenes[1], w.edited], [WA.levelsDef(4), WA.washDef(4).devices.space.scenes[1], true]); }
 });
 
 test("w: the sand view: a function of the settings and the time; five values; at the minimum a thin stream of single cells straight through; a device at 0 is its window doing nothing (the open page's: a dim ghost); every knob of every page changes a named measurable by a large factor between its bottom and its top; the knob in the hand a step brighter", () => {

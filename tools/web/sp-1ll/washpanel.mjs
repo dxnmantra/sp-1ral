@@ -19,7 +19,7 @@ const KNOBS = [["grains", ["size", "density", "spread"]], ["how it reads the son
 let ctx = null, ac = null, node = null, wasm = null;
 /** at: the position, 0..1 of the song (kept while stopped); spd: the speed's step (SPEEDS); mute: the stems muted for the
  *  listener (a mask); only: "wash only", no dry part. The last three are the audition's alone: nothing of them is baked. */
-const pv = { on: false, busy: false, page: "wash", level: 0, pos: 0, frames: 0, at: 0, spd: 3, mute: 0, only: false, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {}, key: 0x40, error: "" };
+const pv = { on: false, busy: false, page: "wash", end: "deep", pos: 0, frames: 0, at: 0, spd: 3, mute: 0, only: false, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {}, key: 0x40, error: "" };
 export const state = () => pv;
 const W = () => ctx.get();
 const say = (t, error = false) => { const s = $("wash-status"); s.textContent = t; s.classList.toggle("error", error); };
@@ -142,7 +142,6 @@ function fromOtherPage(e) {
   const mine = W();
   for (const k of Object.keys(mine)) delete mine[k];
   Object.assign(mine, theirs);
-  pv.level = Math.min(pv.level, mine.levels.length - 1);
   show();
   sendMix();
 }
@@ -267,10 +266,10 @@ function presetRow() {
   const del = el("button", { type: "button", id: "wash-preset-del", textContent: "delete", disabled: !Object.hasOwn(own, cur), onclick: () => {
     ctx.savePresets(Object.fromEntries(Object.entries(own).filter(([n]) => n !== cur))); w.preset = ""; again(false); say(`"${cur}" deleted: the wash stays as it is.`);
   } });
-  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "wash" ? "reset this level to the preset's" : `reset this ${pv.page} scene to the preset's`,
-    onclick: () => { WA.resetPage(w, pv.page, pv.level, all.get(cur)); again(false); } });
+  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "wash" ? `reset the ${pv.end} sound to the preset's` : `reset this ${pv.page} scene to the preset's`,
+    onclick: () => { WA.resetPage(w, pv.page, pv.end, all.get(cur)); again(false); } });
   const all0 = el("button", { type: "button", id: "wash-reset-all", textContent: "reset all", ariaLabel: "reset the whole wash: levels, scenes, group",
-    onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); pv.level = 0; again(n !== 4); } });
+    onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); again(n !== 4); } });
   return [el("span", { className: "engr", textContent: "preset" }), menu, tape, save, del, reset, all0];
 }
 
@@ -326,16 +325,16 @@ function strip(s, on, key) {
   s.addEventListener("keydown", (e) => { const d = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]; if (d) { key(d); e.preventDefault(); } });
 }
 
-// ---- the wash fader and its stops: dry at the bottom, level k at k / n (wash.h wash_xf); the stops are the level picker ----
+// ---- the wash fader and its stops: dry at the bottom, level k at k / n (wash.h wash_xf); the fader is the depth graph's bottom edge ----
 /** The fader's place among the stops: [lower, upper] (0: dry), the same twice on a stop. */
 function stops(w) {
   const n = w.levels.length, x = w.fader / 255 * n, near = Math.round(x);
   return Math.abs(x - near) < 0.02 ? [near, near] : [Math.floor(x), Math.ceil(x)];
 }
-/** The fader drawn: the strip's head, the stops lit (between two: the upper full, the lower dim), the level on the plate the upper one. */
+/** The fader drawn: its line through the depth graph, the stops lit (between two: the upper full, the lower dim). */
 function fader() {
   const w = W(), n = w.levels.length, [lo, hi] = stops(w), s = $("wash-fstrip"), box = $("wash-stops");
-  s.style.setProperty("--at", w.fader / 255); s.setAttribute("aria-valuenow", w.fader);
+  s.setAttribute("aria-valuenow", w.fader);
   s.setAttribute("aria-valuetext", lo === hi ? (hi ? `level ${hi}` : "dry") : `${lo ? `level ${lo}` : "dry"} into level ${hi}`);
   if ($("wash-fader").value !== String(w.fader)) $("wash-fader").value = w.fader;
   if (box.childElementCount !== n + 1) box.replaceChildren(...[...Array(n + 1).keys()].map((k) => {
@@ -345,8 +344,7 @@ function fader() {
     return b;
   }));
   [...box.children].forEach((b, k) => b.setAttribute("aria-pressed", k === hi ? "true" : k === lo ? "mixed" : "false"));
-  const lv = Math.max(0, hi - 1);
-  if (lv !== pv.level) { pv.level = lv; if (pv.page === "wash" && !drag) fields(); }
+  depGraph.draw();
 }
 function setFader(v) { W().fader = Math.max(0, Math.min(255, Math.round(v))); changed(); fader(); }
 
@@ -366,11 +364,10 @@ const named = (name, ...rows) => el("div", { className: "kgn" }, el("span", { cl
 function fields() {
   const w = W(), box = $("wash-fields"), d = pv.page;
   box.replaceChildren(); live = [];
-  if (d === "wash") {
-    pv.level = Math.min(pv.level, w.levels.length - 1);
-    const l = w.levels[pv.level], put = (k) => (v) => { l[k] = v; l.ed = true; warm(k); edited(); changed(); };
-    box.setAttribute("aria-label", `level ${pv.level + 1}`);
-    $("wash-sound").textContent = `4 · the sound of level ${pv.level + 1} (the level the fader is on)`;
+  if (d === "wash") { // the knobs edit one of the two sounds; the levels are filled from them and the curve
+    const l = w[pv.end], put = (k) => (v) => { l[k] = v; WA.refill(w); handNote(); warm(k); edited(); changed(); };
+    box.setAttribute("aria-label", `the ${pv.end} sound`);
+    $("wash-sound").textContent = `4 · the ${pv.end} sound (the curve in 3 fills the levels between the two sounds)`;
     box.append(...KNOBS.map(([name, ks]) => named(name, ...ks.map((k) => (k === "layers" ? layers(l, put(k)) : knob(k, l[k], put(k)))))));
     return;
   }
@@ -393,12 +390,12 @@ function fields() {
 export function show() {
   if (!ctx) return;
   if (drag) { late = true; return; } // a knob is held: the plate is drawn when it is let go (the control in the hand is not rebuilt)
-  const w = W(), names = ctx.names(), top = $("wash-top");
+  const w = WA.sounds(W()), names = ctx.names(), top = $("wash-top");
   if (pv.len !== ctx.frames()) { pv.len = ctx.frames(); pv.at = 0; pv.pos = 0; } // another song: from its start
   const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed();
     // a baked wash is played from the granular layer: the set's pad mode goes there with it (the set plate changes it back)
     if (w.on && ctx.baked?.()) { pv.note = "bake on: the set's function + track is now granular, the wash's layer (the set plate changes it back). upload the set with the song."; say(pv.note); } } });
-  const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].slice(0, WA.maxLevels(washed())).map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); edited(); changed(); refill(); show(); });
+  const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].slice(0, WA.maxLevels(washed())).map((n) => [n, String(n)]), w.levels.length, (n) => { WA.refill(w, n); edited(); changed(); refill(); show(); });
   lv.id = "wash-levels";
   // bake: a setting (the next upload carries the wash's tracks), shown as a choice of two so it is not read as a key
   on.hidden = true;
@@ -408,7 +405,7 @@ export function show() {
     return b;
   }));
   top.replaceChildren(el("div", { className: "keys" }, ...presetRow(), el("span", { className: "grp" }, el("span", { className: "engr", textContent: "bake" }), on, bake)));
-  $("wash-depth").replaceChildren(el("span", { className: "grp" }, el("label", { htmlFor: "wash-levels", textContent: "levels" }), lv));
+  $("wash-depth").replaceChildren(el("span", { className: "grp" }, el("label", { htmlFor: "wash-levels", textContent: "levels" }), lv), el("span", { className: "muted", id: "wash-hand" }));
   // the group: a column a stem, named once; in the wash (baked so), muted for the listener (the audition's alone), and "wash only"
   const tick = (id, label, checked, f) => el("input", { type: "checkbox", id, ariaLabel: label, checked, onchange: (e) => f(e.target.checked) });
   const bit = (m, i, v) => (m & ~(1 << i)) | (v ? 1 << i : 0);
@@ -422,7 +419,7 @@ export function show() {
     w.group = WA.groupOf(w.amt);
   }
   // (a stem more in the wash: the levels it leaves room for, 28 tracks a song)
-  const fit = () => { const m = WA.maxLevels(washed()); if (w.levels.length > m) { w.levels = WA.relevel(w.levels, m); pv.level = Math.min(pv.level, m - 1); edited(); refill(); } };
+  const fit = () => { const m = WA.maxLevels(washed()); if (w.levels.length > m) { WA.refill(w, m); edited(); refill(); } };
   const amount = (n, i) => { const x = ctx.num(w.amt[i], 255, (v) => { const g = w.group; w.amt[i] = v; w.group = WA.groupOf(w.amt); if (w.group !== g) { fit(); if (drag) late = true; else queueMicrotask(() => { const id = document.activeElement?.id; show(); if (id) $(id)?.focus(); }); } changed(); mix(); tell(); }); x.id = `wash-g${i}`; x.dataset.knob = "amount"; x.ariaLabel = `${n}: its amount in the wash`; return x; };
   fit();
   pv.size = ctx.size?.(); // (read when the plate is drawn, not at every knob's step)
@@ -432,7 +429,7 @@ export function show() {
   grp.replaceChildren(names.length ? el("span", { className: "rl" }) : el("span", { className: "muted", textContent: "a column a stem, once stems are loaded", style: "grid-column: 1 / -1" }), ...names.map((n) => el("span", { className: "engr", textContent: n })),
     row("in the wash"), ...names.map(amount),
     row("mute · listening only"), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })));
-  cutShow();
+  cutShow(); depShow();
   $("wash-only-slot").replaceChildren(tick("wash-only", "wash only: no dry part in the audition (listening only, not baked)", pv.only, (v) => { pv.only = v; tell(); }), el("label", { htmlFor: "wash-only", textContent: "wash only · listening only" }));
   const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
     const b = el("button", { type: "button", textContent: d, onclick: () => { pv.page = d; show(); } });
@@ -448,17 +445,108 @@ let drag = false, late = false, live = [];
 addEventListener("pointerdown", (e) => { drag = !!e.target.closest?.("#wash .knob"); }, true);
 for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { drag = false; if (late) { late = false; show(); } }, true);
 
+// ---- a graph of points to hold: the cut curve's and the depth curve's (one component, two uses) ----
+// Along it x, down it y (both 0 .. 1 of the plot, which leaves GRAPH_PAD dots free all round; under it foot rows are
+// its user's). A point is held and moved (the pointer; focused: the arrows, delete takes it away); a double click on
+// the graph asks for a point more there, on a point takes it away. The one in the hand or in focus is the bright one.
+const GRAPH_H = 96, GRAPH_PAD = 5; // the plot's height; the dots left free around it (rack.css: the ticks' places)
+/** o: { id (the canvas's; its box is id-box, its readout id-read), foot, name (a point's, for its label), points: ->
+ *  [{ x, y }], say(i): point i in words, idle: -> the readout with none held, move(i, x, y), step(i, dx, dy) (the
+ *  arrows: -1, 0 or 1 each, up is 1), add(x): -> the new point's index or -1, remove(i), back(G): draws what is under
+ *  the points (G.g the canvas's context, G.wide, G.ink(k), G.col(x), G.row(y), G.line(f)) }. Returns G: show (the
+ *  places to hold made), place (put where the points are, the readout, drawn), draw, held (the point in the hand or in
+ *  focus, -1 none), init (once: the canvas's own listeners). */
+function curveGraph(o) {
+  const G = { held: -1 }, box = () => $(`${o.id}-box`), canvas = () => $(o.id), high = GRAPH_H + (o.foot || 0), rows = GRAPH_H - 1 - 2 * GRAPH_PAD;
+  const span = () => canvas().width - 1 - 2 * GRAPH_PAD, unit = (v) => Math.max(0, Math.min(1, v));
+  G.col = (x) => GRAPH_PAD + Math.round(unit(x) * span());
+  G.row = (y) => GRAPH_PAD + Math.round(unit(y) * rows);
+  G.ink = (k) => { G.g.fillStyle = `rgb(${G.led.map((v) => Math.round(v * k)).join(" ")})`; }; // (the sand view's: black and the LED at four strengths)
+  /** A line: f(x) is its y (over 1: under the plot, on its last row; null: it ends there), a dot a column, joined. */
+  G.line = (f) => {
+    for (let c = GRAPH_PAD, last = null; c <= GRAPH_PAD + span(); c++) {
+      const y = f((c - GRAPH_PAD) / span());
+      if (y === null) break;
+      const r = y > 1 ? GRAPH_H - 1 : G.row(y), from = last === null ? r : last + Math.sign(r - last);
+      G.g.fillRect(c, Math.min(from, r), 1, Math.abs(r - from) + 1);
+      last = r;
+    }
+  };
+  G.draw = () => {
+    const c = canvas();
+    G.g = c.getContext("2d"); G.wide = c.width;
+    G.led = getComputedStyle(c).getPropertyValue("--led-rgb").trim().split(/\s+/).map(Number);
+    G.g.fillStyle = "#000"; G.g.fillRect(0, 0, c.width, high);
+    o.back(G);
+    o.points().forEach((p, i) => { // a point: a square at half strength with the graph's black in it; the one in the hand or in focus larger, full and whole
+      const x = G.col(p.x), y = G.row(p.y), held = i === G.held;
+      G.g.fillStyle = "#000"; G.g.fillRect(x - 5, y - 5, 11, 11); // (the line and the grid kept off it)
+      G.ink(held ? 1 : 0.5); G.g.fillRect(x - (held ? 4 : 3), y - (held ? 4 : 3), held ? 9 : 7, held ? 9 : 7);
+      if (!held) { G.g.fillStyle = "#000"; G.g.fillRect(x - 2, y - 2, 5, 5); }
+    });
+  };
+  G.place = () => {
+    const pts = o.points(), holds = box().querySelectorAll(".cp");
+    pts.forEach((p, i) => {
+      if (!holds[i]) return;
+      holds[i].style.left = `calc(${GRAPH_PAD}px + (100% - ${2 * GRAPH_PAD + 1}px) * ${unit(p.x)})`; holds[i].style.top = `${GRAPH_PAD + unit(p.y) * rows}px`;
+      holds[i].setAttribute("aria-valuetext", o.say(i));
+    });
+    $(`${o.id}-read`).textContent = pts[G.held] ? `point ${G.held + 1}: ${o.say(G.held)}` : o.idle();
+    G.draw();
+  };
+  /** A point's place to hold: dragged, moved by the arrows, taken away by a double click or delete. */
+  const hold = (i) => {
+    const h = el("i", { className: "cp", tabIndex: 0, role: "slider", ariaLabel: `${o.name} ${i + 1}: drag, or the arrows; delete takes it away` });
+    const to = (e) => { const r = box().getBoundingClientRect(); o.move(i, (e.clientX - r.left - GRAPH_PAD) / (r.width - 1 - 2 * GRAPH_PAD), (e.clientY - r.top - GRAPH_PAD) / rows); };
+    h.addEventListener("pointerdown", (e) => { if (e.button) return; h.setPointerCapture(e.pointerId); drag = true; G.held = i; h.focus(); G.place(); });
+    h.addEventListener("pointermove", (e) => { if (h.hasPointerCapture(e.pointerId)) to(e); });
+    h.addEventListener("dblclick", (e) => { e.stopPropagation(); o.remove(i); });
+    h.addEventListener("focus", () => { G.held = i; G.place(); });
+    h.addEventListener("blur", () => { if (G.held === i) { G.held = -1; G.place(); } });
+    h.addEventListener("keydown", (e) => {
+      const dx = { ArrowLeft: -1, ArrowRight: 1 }[e.key] || 0, dy = { ArrowDown: -1, ArrowUp: 1 }[e.key] || 0;
+      if (dx || dy) o.step(i, dx, dy);
+      else if (e.key === "Delete" || e.key === "Backspace") o.remove(i);
+      else return;
+      e.preventDefault();
+    });
+    return h;
+  };
+  G.show = () => {
+    const c = canvas();
+    c.width = Math.max(64, Math.round(box().getBoundingClientRect().width)); c.height = high; // (rack.css: as wide as its box)
+    for (const h of box().querySelectorAll(".cp")) h.remove(); // (the graph stays in place: a point in focus loses it here and draws)
+    box().append(...o.points().map((_, i) => hold(i)));
+    G.place();
+  };
+  G.init = () => {
+    canvas().addEventListener("dblclick", (e) => {
+      const r = e.target.getBoundingClientRect(), at = o.add((e.clientX - r.left - GRAPH_PAD) / (r.width - 1 - 2 * GRAPH_PAD));
+      if (at < 0) return;
+      G.held = at; G.show(); box().querySelectorAll(".cp")[at]?.focus();
+    });
+    // the graph follows its box's width (other stems, a narrower window, the plate's font arriving)
+    new ResizeObserver(() => { const c = canvas(), wide = Math.max(64, Math.round(box().getBoundingClientRect().width)); if (c.width !== wide) { c.width = wide; G.place(); } }).observe(box());
+  };
+  return G;
+}
+/** A join's three choices, lit on the one in use; pick(join) on a press. */
+function joinChoice(id, now, pick) {
+  return el("span", { className: "choice", id, role: "group", ariaLabel: "how the curve goes from a point to the next" }, ...WA.CUT.JOINS.map((j) => {
+    const b = el("button", { type: "button", textContent: j, onclick: () => pick(j) });
+    b.setAttribute("aria-pressed", String(j === now));
+    return b;
+  }));
+}
+
 // ---- the cut curve: what is taken out of what goes into the wash (wash.mjs CUT; render.h: the filter) ----
-// A graph over the stems' columns, as wide as they are: frequency along it (20 Hz .. 20 kHz, by octaves), the cut
-// down it (0 dB at the top, the floor at the bottom). The line is the filter's own response (cutDb of the numbers
-// the renderer made of the points and the join: fitted to them, it passes through the points). A point is held and
-// moved (the pointer; focused: the arrows, a semitone or a dB a step, delete takes it away); a double click on the
-// graph adds one where the line is, on a point takes it away (2 .. 6 points). Under it the join.
-const CUT_H = 96, CUT_PAD = 5; // the graph's height; the rows left above 0 dB and under the floor, and the columns left of 20 Hz and right of 20 kHz (rack.css: the ticks' places)
-let cutEng = null, cutHeld = -1; // the renderer kept for the line (made at the first draw); the point in the hand or in focus
+// The graph over the stems' columns, as wide as four of them: frequency along it (20 Hz .. 20 kHz, by octaves), the
+// cut down it (0 dB at the top, the floor at the bottom). The line is the filter's own response (cutDb of the numbers
+// the renderer made of the points and the join: fitted to them, it passes through the points). Under it the join.
+let cutEng = null; // the renderer kept for the line (made at the first draw)
 const cutX = (hz) => Math.log(hz / WA.CUT.LO) / Math.log(WA.CUT.HI / WA.CUT.LO);
 const cutHz = (x) => WA.CUT.LO * (WA.CUT.HI / WA.CUT.LO) ** Math.max(0, Math.min(1, x));
-const cutY = (db) => CUT_PAD + Math.max(0, Math.min(1, db / WA.CUT.FLOOR)) * (CUT_H - 1 - 2 * CUT_PAD);
 const cutHs = () => pv.size?.hs ?? pv.hs;
 const cutText = (p) => `${p.hz < 1000 ? Math.round(p.hz) : `${(p.hz / 1000).toFixed(p.hz < 10000 ? 2 : 1)} k`} hz · ${p.db <= WA.CUT.FLOOR ? "the floor" : `${p.db.toFixed(1)} db`}`;
 
@@ -469,7 +557,7 @@ function cutEdit(f) {
   w.cut = cut; delete w.lowcut;
   hot.key = "wash.cut"; hot.until = performance.now() + 500;
   edited(); changed(); tell();
-  cutPlace();
+  cutGraph.place();
 }
 /** Point i to hz and db: between its neighbors (CUT.APART apart), on the graph; near the top it is 0 dB, near the
  *  bottom the floor; and no further up or down from a neighbor than the filter follows (wash.mjs cutReach): the point
@@ -482,99 +570,123 @@ function cutMove(i, hz, db) {
     p[i] = { hz: at.hz, db: Math.max(WA.CUT.FLOOR, Math.min(0, at.db)) };
   });
 }
-/** A point more at hz, where the line is; false: no room for one there, or there are 6. */
+/** A point more at hz, where the line is: its index; -1: no room for one there, or there are 6. */
 function cutAdd(hz) {
   const cut = WA.cutOf(W()), p = cut.pts, i = p.findIndex((q) => q.hz > hz), at = i < 0 ? p.length : i;
   const room = (!at || hz >= p[at - 1].hz * WA.CUT.APART) && (at === p.length || hz <= p[at].hz / WA.CUT.APART);
-  if (p.length >= WA.CUT.MAX || !room || !cutEng) return false;
+  if (p.length >= WA.CUT.MAX || !room || !cutEng) return -1;
   const db = Math.max(WA.CUT.FLOOR, Math.min(0, Math.round(WA.cutDb(WA.cutFilter(cutEng, cut, cutHs()), hz, cutHs()))));
   cutEdit((c) => c.pts.splice(at, 0, { hz, db }));
-  cutHeld = at; cutShow(); $("wash-cut-box").children[at + 1]?.focus();
-  return true;
+  return at;
 }
 function cutRemove(i) {
   if (WA.cutOf(W()).pts.length <= WA.CUT.MIN) return;
   cutEdit((c) => c.pts.splice(i, 1));
-  cutHeld = -1; cutShow();
+  cutGraph.held = -1; cutGraph.show();
 }
-
-/** The graph drawn: the grid (100 Hz, 1 kHz, 10 kHz; 12 dB a line), the filter's line up to what the song's rate holds, the points. */
-function cutDraw() {
-  const c = $("wash-cut"), g = c.getContext("2d"), wd = c.width, cut = WA.cutOf(W()), hs = cutHs();
-  const led = getComputedStyle(c).getPropertyValue("--led-rgb").trim().split(/\s+/).map(Number);
-  const ink = (k) => { g.fillStyle = `rgb(${led.map((v) => Math.round(v * k)).join(" ")})`; }; // (the sand view's: black and the LED at four strengths)
-  const span = wd - 1 - 2 * CUT_PAD, col = (hz) => CUT_PAD + Math.round(cutX(hz) * span);
-  g.fillStyle = "#000"; g.fillRect(0, 0, wd, CUT_H);
-  ink(0.25);
-  for (const hz of [100, 1000, 10000]) g.fillRect(col(hz), 0, 1, CUT_H);
-  for (const db of [0, -12, -24, -36, -48]) for (let x = 0; x < wd; x += 4) g.fillRect(x, Math.round(cutY(db)), 1, 1);
-  if (cutEng) {
-    const f = WA.cutFilter(cutEng, cut, hs), top = (48000 >> hs) / 2;
-    ink(1);
-    for (let x = CUT_PAD, last = null; x <= CUT_PAD + span && cutHz((x - CUT_PAD) / span) < top; x++) {
-      const db = WA.cutDb(f, cutHz((x - CUT_PAD) / span), hs), y = db < WA.CUT.FLOOR ? CUT_H - 1 : Math.round(cutY(db)); // (under the floor: the graph's last row)
-      const from = last === null ? y : Math.min(y, last + Math.sign(y - last)), to = last === null ? y : Math.max(y, last + Math.sign(y - last));
-      g.fillRect(x, Math.min(from, to), 1, Math.abs(to - from) + 1);
-      last = y;
-    }
-  }
-  cut.pts.forEach((p, i) => { // a point: a square at half strength with the graph's black in it; the one in the hand or in focus larger, full and whole
-    const x = col(p.hz), y = Math.round(cutY(p.db)), held = i === cutHeld;
-    g.fillStyle = "#000"; g.fillRect(x - 5, y - 5, 11, 11); // (the line and the grid kept off it)
-    ink(held ? 1 : 0.5); g.fillRect(x - (held ? 4 : 3), y - (held ? 4 : 3), held ? 9 : 7, held ? 9 : 7);
-    if (!held) { g.fillStyle = "#000"; g.fillRect(x - 2, y - 2, 5, 5); }
-  });
+/** Under the points: the grid (100 Hz, 1 kHz, 10 kHz; 12 dB a line) and the filter's line up to what the song's rate holds. */
+function cutBack(G) {
+  const cut = WA.cutOf(W()), hs = cutHs();
+  G.ink(0.25);
+  for (const hz of [100, 1000, 10000]) G.g.fillRect(G.col(cutX(hz)), 0, 1, GRAPH_H);
+  for (const db of [0, -12, -24, -36, -48]) for (let x = 0; x < G.wide; x += 4) G.g.fillRect(x, G.row(db / WA.CUT.FLOOR), 1, 1);
+  if (!cutEng) return;
+  const f = WA.cutFilter(cutEng, cut, hs), top = (48000 >> hs) / 2;
+  G.ink(1);
+  G.line((x) => (cutHz(x) < top ? WA.cutDb(f, cutHz(x), hs) / WA.CUT.FLOOR : null));
 }
-/** The points' places to hold put where the points are, each saying its point; the readout; the graph drawn. */
-function cutPlace() {
-  const cut = WA.cutOf(W()), box = $("wash-cut-box");
-  cut.pts.forEach((p, i) => {
-    const h = box.children[i + 1];
-    if (!h) return;
-    h.style.left = `calc(${CUT_PAD}px + (100% - ${2 * CUT_PAD + 1}px) * ${cutX(p.hz)})`; h.style.top = `${cutY(p.db)}px`;
-    h.setAttribute("aria-valuetext", cutText(p));
-  });
-  $("wash-cut-read").textContent = cut.pts[cutHeld] ? `point ${cutHeld + 1}: ${cutText(cut.pts[cutHeld])}` : `${cut.pts.length} points`;
-  cutDraw();
-}
-/** A point's place to hold: dragged, moved by the arrows, taken away by a double click or delete. */
-function cutHandle(i) {
-  const box = $("wash-cut-box"), h = el("i", { className: "cp", tabIndex: 0, role: "slider", ariaLabel: `cut point ${i + 1}: drag, or the arrows; delete takes it away` });
-  const to = (e) => { const r = box.getBoundingClientRect(); cutMove(i, cutHz((e.clientX - r.left - CUT_PAD) / (r.width - 1 - 2 * CUT_PAD)), WA.CUT.FLOOR * (e.clientY - r.top - CUT_PAD) / (CUT_H - 1 - 2 * CUT_PAD)); };
-  h.addEventListener("pointerdown", (e) => { if (e.button) return; h.setPointerCapture(e.pointerId); drag = true; cutHeld = i; h.focus(); cutPlace(); });
-  h.addEventListener("pointermove", (e) => { if (h.hasPointerCapture(e.pointerId)) to(e); });
-  h.addEventListener("dblclick", (e) => { e.stopPropagation(); cutRemove(i); });
-  h.addEventListener("focus", () => { cutHeld = i; cutPlace(); });
-  h.addEventListener("blur", () => { if (cutHeld === i) { cutHeld = -1; cutPlace(); } });
-  h.addEventListener("keydown", (e) => {
-    const p = WA.cutOf(W()).pts[i], semis = { ArrowLeft: -1, ArrowRight: 1 }[e.key], dbs = { ArrowDown: -1, ArrowUp: 1 }[e.key];
-    if (semis) cutMove(i, p.hz * 2 ** (semis / 12), p.db);
-    else if (dbs) cutMove(i, p.hz, p.db + dbs);
-    else if (e.key === "Delete" || e.key === "Backspace") cutRemove(i);
-    else return;
-    e.preventDefault();
-  });
-  return h;
-}
-/** The curve's part of the plate made: the graph as wide as the stems' columns, a place to hold a point, the join. */
+const cutGraph = curveGraph({ id: "wash-cut", name: "cut point", back: cutBack, add: (x) => cutAdd(cutHz(x)), remove: cutRemove,
+  points: () => WA.cutOf(W()).pts.map((p) => ({ x: cutX(p.hz), y: p.db / WA.CUT.FLOOR })),
+  say: (i) => cutText(WA.cutOf(W()).pts[i]), idle: () => `${WA.cutOf(W()).pts.length} points`,
+  move: (i, x, y) => cutMove(i, cutHz(x), WA.CUT.FLOOR * y),
+  step: (i, semis, dbs) => { const p = WA.cutOf(W()).pts[i]; cutMove(i, p.hz * 2 ** (semis / 12), p.db + dbs); } }); // (the arrows: a semitone, a dB)
+/** The curve's part of the plate made: the graph, a place to hold a point, the join. */
 function cutShow() {
-  const w = W(), cut = WA.cutOf(w), box = $("wash-cut-box"), c = $("wash-cut");
-  c.width = Math.max(64, Math.round(box.getBoundingClientRect().width)); c.height = CUT_H; // (rack.css: as wide as the stems' columns)
-  for (const h of box.querySelectorAll(".cp")) h.remove(); // (the graph stays in place: a point in focus loses it here and draws)
-  box.append(...cut.pts.map((_, i) => cutHandle(i)));
-  const join = el("span", { className: "choice", id: "wash-cut-join", role: "group", ariaLabel: "how the curve goes from a point to the next" }, ...WA.CUT.JOINS.map((j) => {
-    const b = el("button", { type: "button", textContent: j, onclick: () => { cutEdit((x) => { x.join = j; }); cutShow(); } });
-    b.setAttribute("aria-pressed", String(j === cut.join));
-    return b;
-  }));
+  const join = joinChoice("wash-cut-join", WA.cutOf(W()).join, (j) => { cutEdit((x) => { x.join = j; }); cutShow(); });
   $("wash-cut-keys").replaceChildren(el("span", { className: "grp" }, el("span", { className: "engr", textContent: "cut · join" }), join), el("span", { className: "engr mono", id: "wash-cut-read" }));
-  cutPlace();
+  cutGraph.show();
   if (!cutEng) cutEngine();
 }
 /** The renderer for the line: made once, then the graph drawn with it. */
 let cutMaking = null;
 function cutEngine() {
-  cutMaking ||= fetch(new URL("./render.wasm", import.meta.url)).then((r) => r.arrayBuffer()).then((b) => WA.washEngine(b)).then((e) => { cutEng = e; cutDraw(); }).catch((e) => say(`the cut curve's line can't be drawn: ${e.message}`.toLowerCase(), true));
+  cutMaking ||= fetch(new URL("./render.wasm", import.meta.url)).then((r) => r.arrayBuffer()).then((b) => WA.washEngine(b)).then((e) => { cutEng = e; cutGraph.draw(); }).catch((e) => say(`the cut curve's line can't be drawn: ${e.message}`.toLowerCase(), true));
+}
+
+// ---- the depth curve: how the sound goes from the shallow sound to the deep sound along the wash fader (wash.mjs DEPTH) ----
+// The same graph: the fader's way along it (dry at the left, its top at the right), the sound up it (the shallow sound
+// at the bottom, the deep sound at the top). A square on the curve is a level the device gets (the one that sounds
+// full, the one it comes from a step dimmer). The graph's bottom edge is the wash fader: its rows under the plot are
+// the place to drag it, and a line goes up from it through the curve. Under it the stops, the join, and which of the
+// two sounds the knobs edit.
+const DEP_FOOT = 15; // the fader's rows under the plot
+const depText = (p) => `fader ${Math.round(100 * p.x)} % · ${Math.round(100 * p.y)} % of the way to the deep sound`;
+/** The curve changed by f: the levels filled again from it. */
+function depEdit(f) {
+  const w = WA.sounds(W());
+  f(w.depth);
+  WA.refill(w); handNote();
+  hot.key = "wash.depth"; hot.until = performance.now() + 500;
+  edited(); changed();
+  depGraph.place();
+}
+/** Point i to the fader's x and the depth y: between its neighbors (DEPTH.APART apart), on the graph, by hundredths. */
+function depMove(i, x, y) {
+  depEdit((d) => {
+    const p = d.pts, lo = i ? p[i - 1].x + WA.DEPTH.APART : 0, hi = i + 1 < p.length ? p[i + 1].x - WA.DEPTH.APART : 1, cent = (v) => Math.round(100 * Math.max(0, Math.min(1, v))) / 100;
+    p[i] = { x: Math.max(lo, Math.min(hi, cent(x))), y: cent(y) };
+  });
+}
+/** A point more at x, on the curve: its index; -1: no room for one there, or there are 6. */
+function depAdd(x) {
+  const d = WA.sounds(W()).depth, p = d.pts, i = p.findIndex((q) => q.x > x), at = i < 0 ? p.length : i;
+  const room = (!at || x >= p[at - 1].x + WA.DEPTH.APART) && (at === p.length || x <= p[at].x - WA.DEPTH.APART);
+  if (p.length >= WA.DEPTH.MAX || !room || x < 0 || x > 1) return -1;
+  const y = WA.depthAt(d, x);
+  depEdit((c) => c.pts.splice(at, 0, { x: Math.round(100 * x) / 100, y: Math.round(100 * y) / 100 }));
+  return at;
+}
+function depRemove(i) {
+  if (WA.sounds(W()).depth.pts.length <= WA.DEPTH.MIN) return;
+  depEdit((d) => d.pts.splice(i, 1));
+  depGraph.held = -1; depGraph.show();
+}
+/** Under the points: the grid (the two sounds and half way), a dotted column a level up to its square on the curve, the curve, the fader's line and its head on the bottom edge. */
+function depBack(G) {
+  const w = WA.sounds(W()), n = w.levels.length, [lo, hi] = stops(w), up = (x) => 1 - WA.depthAt(w.depth, x);
+  G.ink(0.25);
+  for (const y of [0, 0.5, 1]) for (let x = 0; x < G.wide; x += 4) G.g.fillRect(x, G.row(y), 1, 1);
+  for (let k = 1; k <= n; k++) for (let y = G.row(up(k / n)); y < GRAPH_H; y += 3) G.g.fillRect(G.col(k / n), y, 1, 1);
+  G.ink(1);
+  G.line(up);
+  for (let k = 1; k <= n; k++) { G.ink(k === hi ? 1 : k === lo ? 0.75 : 0.5); G.g.fillRect(G.col(k / n) - 2, G.row(up(k / n)) - 2, 5, 5); }
+  const at = G.col(w.fader / 255);
+  G.ink(0.25); G.g.fillRect(0, GRAPH_H, G.wide, 1);
+  G.ink(0.5); G.g.fillRect(at, 0, 1, GRAPH_H);
+  G.ink(1); G.g.fillRect(at - 3, GRAPH_H + 1, 7, DEP_FOOT - 1);
+}
+const depGraph = curveGraph({ id: "wash-dep", foot: DEP_FOOT, name: "depth point", back: depBack, add: depAdd, remove: depRemove,
+  points: () => WA.sounds(W()).depth.pts.map((p) => ({ x: p.x, y: 1 - p.y })),
+  say: (i) => depText(WA.sounds(W()).depth.pts[i]), idle: () => `${W().depth.pts.length} points · a square: a level the device gets`,
+  move: (i, x, y) => depMove(i, x, 1 - y),
+  step: (i, dx, dy) => { const p = W().depth.pts[i]; depMove(i, p.x + 0.01 * dx, p.y + 0.02 * dy); } }); // (the arrows: a hundredth of the fader's way, a fiftieth of the depth)
+/** A wash whose levels were set one by one (before the curve) says so, until a change here fills them. */
+function handNote() {
+  $("wash-hand").textContent = W().hand ? "levels set one by one: kept until a knob, the curve or the count is changed, then filled from the curve" : "";
+}
+/** The depth's part of the plate made: the graph, the join, which sound the knobs edit. */
+function depShow() {
+  const w = WA.sounds(W());
+  const join = joinChoice("wash-dep-join", w.depth.join, (j) => { depEdit((d) => { d.join = j; }); depShow(); });
+  const ends = el("span", { className: "choice", id: "wash-ends", role: "group", ariaLabel: "the sound the knobs edit" }, ...["shallow", "deep"].map((e) => {
+    const b = el("button", { type: "button", textContent: `${e} sound`, onclick: () => { pv.end = e; pv.page = "wash"; show(); } });
+    b.setAttribute("aria-pressed", String(e === pv.end));
+    return b;
+  }));
+  $("wash-dep-keys").replaceChildren(el("span", { className: "grp" }, el("span", { className: "engr", textContent: "depth · join" }), join), el("span", { className: "engr mono", id: "wash-dep-read" }),
+    el("span", { className: "grp" }, el("span", { className: "engr", textContent: "knobs edit" }), ends));
+  handNote();
+  depGraph.show();
 }
 
 // the sand view: a cell a CSS pixel (2 on a narrow plate), over the plate's width; one putImageData a frame
@@ -612,9 +724,7 @@ export function init(c) {
   strip($("wash-strip"), (x, last) => { moving = !last; seek(x, true, last); }, step); // the head follows the pointer bar by bar; the audio moves once, at the drop
   strip($("wash-fstrip"), (x) => setFader(255 * x), (d) => setFader(W().fader + 8 * d));
   $("wash-fader").onchange = (e) => setFader(+e.target.value || 0);
-  $("wash-cut").addEventListener("dblclick", (e) => { const r = e.target.getBoundingClientRect(); cutAdd(cutHz((e.clientX - r.left - CUT_PAD) / (r.width - 1 - 2 * CUT_PAD))); });
-  // the graph follows the stems' columns' width (other stems, a narrower window, the plate's font arriving)
-  new ResizeObserver(() => { const c = $("wash-cut"), wide = Math.max(64, Math.round($("wash-cut-box").getBoundingClientRect().width)); if (c.width !== wide) { c.width = wide; cutPlace(); } }).observe($("wash-cut-box"));
+  cutGraph.init(); depGraph.init();
   show();
   requestAnimationFrame(draw);
 }

@@ -418,27 +418,35 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 #wash-group { display: grid; grid-template-columns: minmax(0, max-content) repeat(4, minmax(30px, 68px)); justify-content: start; align-items: center; justify-items: center; gap: 6px 10px; margin-top: 12px; }
 #wash-group > .rl { grid-column: 1; } /* (a row starts at its name: four columns always, a song of fewer stems fills the first of them) */
 #wash-group > :is(.rl, .ro) { justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin: 0; }
-#wash-fad { max-width: 620px; margin-top: 14px; }
-#wash-fad .strip { margin: 6px 14px 0; height: 16px; }
-#wash-stops { position: relative; display: block; height: 28px; margin: 5px 14px 0; }
+#wash-fad { margin-top: 14px; } /* (the depth graph: as wide as its column) */
+#wash-stops { position: relative; display: block; height: 28px; margin: 5px 6px 0 5px; } /* (the graph's plot: a stop under its level's column) */
 .studio #wash-stops button { position: absolute; left: calc(var(--k) * 100%); top: 0; transform: translateX(-50%); flex-direction: column; gap: 5px; white-space: nowrap; }
 #wash-pages { margin-top: 6px; }
 /* the cut curve: a graph as wide as the stems' columns, drawn as the sand view is (black, the LED); a point is a
    place to hold (drawn on the graph), the ticks under it are 20 Hz, 100 Hz, 1 kHz, 10 kHz on its axis */
 #wash-in { display: inline-block; max-width: 100%; vertical-align: top; } /* (as wide as the stems' columns come) */
 #wash-in > :not(#wash-group) { width: 0; min-width: 100%; } /* (the graph and its rows take that width, they don't make it) */
-#wash-cut-box { position: relative; margin-top: 12px; touch-action: none; }
-#wash-cut { display: block; width: 100%; height: 96px; image-rendering: pixelated; background: #000; }
-#wash-cut-box .cp { position: absolute; width: 17px; height: 17px; transform: translate(-50%, -50%); cursor: grab; }
-#wash-cut-box .cp:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 1px; }
+#wash-cut-box, #wash-dep-box { position: relative; margin-top: 12px; touch-action: none; }
+#wash-cut, #wash-dep { display: block; width: 100%; height: 96px; image-rendering: pixelated; background: #000; }
+/* the depth curve: the same graph, the wash fader its bottom edge (15 rows under the plot: the place to drag it), the two sounds named at their ends */
+#wash-dep { height: 111px; }
+#wash-dep-box { margin-top: 6px; }
+#wash-fstrip { position: absolute; left: 5px; right: 6px; bottom: 0; height: 15px; cursor: ew-resize; touch-action: none; }
+#wash-fstrip:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 1px; }
+#wash-dep-box .dl { position: absolute; left: 10px; top: 9px; pointer-events: none; } /* (where a curve that rises to the right leaves room) */
+#wash-dep-box .dl + .dl { left: auto; right: 10px; top: auto; bottom: 22px; }
+#wash-hand { display: block; margin-top: 6px; }
+#wash-hand:empty { display: none; }
+#wash-cut-box .cp, #wash-dep-box .cp { position: absolute; width: 17px; height: 17px; transform: translate(-50%, -50%); cursor: grab; }
+#wash-cut-box .cp:focus-visible, #wash-dep-box .cp:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 1px; }
 #wash-cut-ticks { position: relative; height: 12px; margin-top: 3px; }
 #wash-cut-ticks span { position: absolute; top: 0; left: 5px; }
 #wash-cut-ticks span:nth-child(2) { left: calc(5px + (100% - 11px) * .233); transform: translateX(-50%); }
 #wash-cut-ticks span:nth-child(3) { left: calc(5px + (100% - 11px) * .566); transform: translateX(-50%); }
 #wash-cut-ticks span:nth-child(4) { left: calc(5px + (100% - 11px) * .9); transform: translateX(-50%); }
-#wash-cut-keys { margin-top: 6px; }
-#wash-cut-read { flex-basis: 100%; } /* (its own line: the row is as tall with a point in the hand as without) */
-#wash-cut-keys .grp { display: inline-flex; align-items: center; gap: 10px; flex-wrap: nowrap; white-space: nowrap; }
+#wash-cut-keys, #wash-dep-keys { margin-top: 6px; }
+#wash-cut-read, #wash-dep-read { flex-basis: 100%; } /* (its own line: the row is as tall with a point in the hand as without) */
+#wash-cut-keys .grp, #wash-dep-keys .grp { display: inline-flex; align-items: center; gap: 10px; flex-wrap: nowrap; white-space: nowrap; }
 /* the plate's sections, in the order it is worked: a numbered heading each; the stems beside the depth */
 .studio #wash .sec { display: block; margin: 18px 0 6px; font-weight: 500; }
 #wash-mid { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: 68px; align-items: start; }

@@ -86,18 +86,22 @@ export function cutDb(f, hz, hs) {
   }
   return 10 * Math.log10(p);
 }
-/** The line a curve's points and join are, in dB at hz (render.h: what the filter is fitted to): linear straight from
- *  point to point, curved flat at the two points, stepped flat from each and the whole step half way. */
-export function cutLine(cut, hz) {
-  const p = cut.pts, x = Math.log2(hz), i = p.findIndex((q) => q.hz > hz) - 1;
-  if (hz <= p[0].hz) return p[0].db;
-  if (i < 0) return p[p.length - 1].db;
-  const from = Math.log2(p[i].hz), wide = Math.log2(p[i + 1].hz) - from, d = p[i + 1].db - p[i].db, smooth = (t) => t * t * (3 - 2 * t);
-  let t = (x - from) / wide;
-  if (cut.join === "curved") t = smooth(t);
-  if (cut.join === "stepped") t = smooth(Math.max(0, Math.min(1, (t - 0.5) / Math.min(1, Math.max(Math.abs(d) / CUT.SLOPE, 0.5) / wide) + 0.5)));
-  return p[i].db + d * t;
+/** A line through points ([x, y], by rising x) by a join, at x: linear straight from point to point, curved flat at the
+ *  two points and steepest half way, stepped flat from each and the whole step half way between them, over ramp(the
+ *  step) along x (0: at once); before the first point and after the last it stays where they are. */
+export function joinAt(pts, join, x, ramp = () => 0) {
+  const i = pts.findIndex((q) => q[0] > x) - 1, smooth = (t) => t * t * (3 - 2 * t);
+  if (x <= pts[0][0]) return pts[0][1];
+  if (i < 0) return pts[pts.length - 1][1];
+  const [x0, y0] = pts[i], [x1, y1] = pts[i + 1], wide = x1 - x0, d = y1 - y0;
+  let t = (x - x0) / wide;
+  if (join === "curved") t = smooth(t);
+  if (join === "stepped") { const over = Math.min(1, ramp(d) / wide); t = over > 0 ? smooth(Math.max(0, Math.min(1, (t - 0.5) / over + 0.5))) : t < 0.5 ? 0 : 1; }
+  return y0 + d * t;
 }
+/** The line a cut curve's points and join are, in dB at hz (render.h: what the filter is fitted to), by octaves; its
+ *  step takes half an octave, or as long as CUT.SLOPE dB an octave takes. */
+export const cutLine = (cut, hz) => joinAt(cut.pts.map((p) => [Math.log2(p.hz), p.db]), cut.join, Math.log2(hz), (d) => Math.max(Math.abs(d) / CUT.SLOPE, 0.5));
 /** How much of the song a curve takes, 0 .. 1: its line, by its depth of the floor's, a mean over the octaves
  *  20 Hz .. 20 kHz. For the picture. */
 export function cutShare(cut) {
@@ -106,7 +110,63 @@ export function cutShare(cut) {
   for (let i = 0; i < n; i++) sum += cutLine(cut, CUT.LO * (CUT.HI / CUT.LO) ** ((i + 0.5) / n)) / CUT.FLOOR;
   return sum / n;
 }
-export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, cut: cutDef(), fader: 255, preset: "default", edited: false, levels: levelsDef(n),
+// ---- the depth curve: how the sound goes from the shallow sound to the deep sound along the wash fader ----
+// A wash has two sounds (a level's record each) and a curve between them: its points { x: the fader's place, 0 dry .. 1
+// its top; y: 0 the shallow sound .. 1 the deep sound }, 2 .. 6 by rising x, and a join (as the cut curve's). The levels
+// the device gets are filled from it: level k of n is at the fader's k / n, each of its params that far from the
+// shallow sound's to the deep sound's. The bake and the audition know only the levels.
+export const DEPTH = { MIN: 2, MAX: 6, APART: 0.03 };
+/** The curve a fresh wash of n levels has: the first level the shallow sound, the last the deep one, evenly between. */
+export const depthDef = (n = 4) => ({ join: "linear", pts: [{ x: n > 1 ? 1 / n : 0, y: 0 }, { x: 1, y: 1 }] });
+/** How deep the sound is at the fader's x, 0 .. 1. */
+export const depthAt = (depth, x) => Math.max(0, Math.min(1, joinAt(depth.pts.map((p) => [p.x, p.y]), depth.join, x)));
+/** The n levels a wash's two sounds and its curve make. */
+export function fillLevels(w, n = w.levels.length) {
+  return [...Array(n)].map((_, k) => {
+    const t = Math.round(1e9 * depthAt(w.depth, (k + 1) / n)) / 1e9; // (a level on a point is on it, not a rounding beside it)
+    return Object.fromEntries(LEVEL_KEYS.map((key) => [key, lerp(w.shallow[key], w.deep[key], t)]));
+  });
+}
+/** The two sounds and the curve that levels kept one by one are (a wash or a preset from before the curve): the first
+ *  level the shallow sound, the last the deep one, and each level between as far along from the one to the other as it
+ *  is nearest to (a point a level; those on the line between their neighbors left out). hand: the levels are not what
+ *  that fills (set one by one, off the way from the one sound to the other by more than a step of a knob, or more
+ *  points than a curve holds). */
+export function depthOf(levels) {
+  const n = levels.length, rec = (l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k] ?? 0]));
+  const deep = rec(levels[n - 1]), shallow = n > 1 ? rec(levels[0]) : levelDef(0);
+  const way = LEVEL_KEYS.reduce((sum, k) => sum + (deep[k] - shallow[k]) ** 2, 0);
+  const along = (l) => (way ? Math.max(0, Math.min(1, LEVEL_KEYS.reduce((sum, k) => sum + ((l[k] ?? 0) - shallow[k]) * (deep[k] - shallow[k]), 0) / way)) : 1);
+  const off = (depth) => Math.max(...fillLevels({ shallow, deep, depth }, n).flatMap((l, i) => LEVEL_KEYS.map((k) => Math.abs(l[k] - (levels[i][k] ?? 0)))));
+  let depth = depthDef(n);
+  if (off(depth) > 1) { // not the even ladder (to a step of a knob: a half rounds either way): a point a level, then the ones that say nothing new taken out
+    const pts = levels.map((l, i) => ({ x: (i + 1) / n, y: i === n - 1 ? 1 : i ? along(l) : 0 }));
+    const beside = (i) => Math.abs(pts[i].y - joinAt([[pts[i - 1].x, pts[i - 1].y], [pts[i + 1].x, pts[i + 1].y]], "linear", pts[i].x));
+    for (;;) {
+      const mid = pts.slice(1, -1).map((_, j) => j + 1), least = mid.sort((a, b) => beside(a) - beside(b))[0];
+      if (least === undefined || (beside(least) > 1e-9 && pts.length <= DEPTH.MAX)) break;
+      pts.splice(least, 1);
+    }
+    if (pts.length < DEPTH.MIN) pts.unshift({ x: 0, y: pts[0].y });
+    depth = { join: "linear", pts };
+  }
+  return { shallow, deep, depth, hand: off(depth) > 1 };
+}
+/** A wash with its two sounds and its curve: one kept before them gets them of its levels (depthOf; the levels stay
+ *  as they are: it sounds as it did). */
+export function sounds(w) {
+  if (!w.depth?.pts?.length || !w.shallow || !w.deep) Object.assign(w, depthOf(w.levels));
+  if (!w.hand) delete w.hand;
+  return w;
+}
+/** The levels made again (n of them) from the two sounds and the curve: after a change of any of those. Levels set
+ *  one by one go with it. */
+export function refill(w, n = w.levels.length) {
+  sounds(w);
+  w.levels = fillLevels(w, n); delete w.hand;
+  return w;
+}
+export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, cut: cutDef(), fader: 255, preset: "default", edited: false, levels: levelsDef(n), shallow: levelDef(0), deep: levelDef(1), depth: depthDef(n),
   devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, scenes: SCENES[d].map((s) => ({ ...s })) }])) });
 
 
@@ -121,18 +181,22 @@ const scenesDef = () => Object.fromEntries(Object.keys(DEVICES).map((d) => [d, S
 export const PRESETS = { default: () => ({ cut: cutDef(), levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ cut: cutDef(), levels: deepDef(4), scenes: scenesDef() }) };
 /** A wash's sound as a preset. */
 export const presetOf = (w) => ({ cut: cutOf(w), levels: w.levels.map((l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k]]))),
+  ...(({ shallow, deep, depth, hand }) => ({ shallow: { ...shallow }, deep: { ...deep }, depth: { join: depth.join, pts: depth.pts.map((p) => ({ ...p })) }, ...(hand ? { hand } : {}) }))(sounds({ ...w })),
   scenes: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, w.devices[d].scenes.map((s) => Object.fromEntries(DEVICES[d].map((k) => [k, s[k] ?? 0])))])) });
 /** A preset into a wash (its group, fader, amounts and scene keys stay); name: the preset now in use, not edited. */
 export function applyPreset(w, p, name) {
   w.levels = p.levels.slice(0, LEVELS).map((l) => ({ ...l }));
+  for (const k of ["shallow", "deep", "depth", "hand"]) delete w[k];
+  sounds(Object.assign(w, p.depth && p.shallow && p.deep ? { shallow: { ...p.shallow }, deep: { ...p.deep }, depth: { join: p.depth.join, pts: p.depth.pts.map((q) => ({ ...q })) }, hand: !!p.hand } : {})); // (a preset from before the curve: its levels' own)
   for (const d of Object.keys(DEVICES)) if (p.scenes?.[d]?.length === 2) w.devices[d].scenes = p.scenes[d].map((s) => ({ ...s }));
   w.cut = cutOf(p); delete w.lowcut; // (a preset kept before the curve: its low cut knob's)
   w.preset = name; w.edited = false;
   return w;
 }
-/** The shown page back to where the preset in use has it (preset; a level: when it has as many): else to its defaults, the level at its place on the default ladder, or a device's scene. */
-export function resetPage(w, page, level, preset = null) {
-  if (page === "wash") { const n = w.levels.length; w.levels[level] = preset?.levels?.length === n ? { ...preset.levels[level] } : levelDef(n > 1 ? level / (n - 1) : 1); }
+/** The shown page back to where the preset in use has it (preset), else to its defaults: the wash page's sound (end:
+ *  "shallow" or "deep"; the levels filled again), or a device's scene. */
+export function resetPage(w, page, end, preset = null) {
+  if (page === "wash") { const from = preset ? (preset.depth && preset[end] ? preset : depthOf(preset.levels)) : null; sounds(w); w[end] = { ...(from?.[end] || levelDef(end === "deep" ? 1 : 0)) }; refill(w); }
   else { const x = w.devices[page], i = x.scene ? 1 : 0; x.scenes[i] = { ...(preset?.scenes?.[page]?.[i] || SCENES[page][i]) }; }
   w.edited = true;
   return w;
@@ -393,15 +457,6 @@ export function renderBakes(w, wash, group, hs, key = 0x40, progress, gains = nu
     for (let k = 0; k < n; k++) out[k].set(p.bake(k, m), 2 * at);
     progress?.(p.pos / p.frames);
   }
-  return out;
-}
-
-/** A wash's levels at another count: one ladder from light to drown. A level that was edited (ed) keeps its settings
- *  and its place along the ladder (the first stays first, the last last); the others are the new count's defaults.
- *  The edited ones are not sorted by depth (an edit has no one depth): between defaults they stand where they stood. */
-export function relevel(levels, n) {
-  const out = levelsDef(n), m = levels.length;
-  levels.forEach((l, i) => { if (l.ed) out[m > 1 ? Math.round(i * (n - 1) / (m - 1)) : 0] = l; });
   return out;
 }
 

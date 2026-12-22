@@ -839,9 +839,9 @@ try {
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields .kgn > .engr")].map((l) => l.textContent)`), ["grains", "how it reads the song", "memory", "pitch", "thickness", "level trim"]);
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["size", "density", "spread", "scan", "head", "drift", "reverse", "feedback", "keep", "memory", "octaves", "pitch", "tone", "layers", "gain"]);
     assert.deepEqual(l0.cols, [0, 68, 136, 232, 300, 368, 436, 532, 600, 668, 764, 832, 900, 996, 1160], "one pitch in a group");
-    assert.deepEqual(await js(`[...document.querySelectorAll("#wash .sec")].map((h) => h.textContent)`), ["1 · listen", "2 · what goes in", "3 · how deep (the device's fader)", `4 · the sound of level ${WASH0.levels.length} (the level the fader is on)`, "5 · keep it"]);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash .sec")].map((h) => h.textContent)`), ["1 · listen", "2 · what goes in", "3 · how deep (the device's fader)", "4 · the deep sound (the curve in 3 fills the levels between the two sounds)", "5 · keep it"]);
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-bake button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["offtrue", "onfalse"], "bake: a choice of two, off");
-    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-layers button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), [1, 2, 3, 4].map((n) => `${n}${n === WASH0.levels[3].layers}`), "the layers picker: a dot a choice, the level's lit");
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-layers button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), [1, 2, 3, 4].map((n) => `${n}${n === WASH0.levels[3].layers}`), "the layers picker: a dot a choice, the deep sound's lit");
     // the sections in working order: listen (the transport), what goes in (the group a column a stem, named once) beside how deep (the levels, the fader), the sound, keep it (the presets, bake)
     assert.equal(await js(`document.querySelector("#wash-top .keys").firstElementChild.textContent`), "preset");
     assert.equal(await js(`document.querySelector("label[for=wash-levels]").textContent`), "levels");
@@ -926,21 +926,79 @@ try {
       await js(`Promise.all([import("/sp-1ll/wash.mjs"), import("/sp-1ll/washpanel.mjs")]).then(([m, p]) => { window.__ww0().cut = m.cutDef(); p.show(); })`);
       const z = await cutNow();
       assert.deepEqual([z.line, z.bake, z.cut], [a.line, a.bake, a.cut], "the curve back: the same line, the same bake"); }
-    // the wash fader: the device's fader 2, its stops under it (dry, then the levels at k / n), which are the level picker
+    // the depth curve: the same graph in "how deep", as wide as its column; a fresh wash's is two points (the first level the
+    // shallow sound, the last the deep one); a point dragged, the arrows, a point more and less, the join: the levels are
+    // filled from it each time; "knobs edit" picks which of the two sounds the knobs are; a wash kept as levels set one
+    // by one keeps them until something is changed
+    { const depNow = () => js(`import("/sp-1ll/wash.mjs").then((m) => { const w = window.__ww0(), c = document.getElementById("wash-dep");
+        return { depth: w.depth, sizes: w.levels.map((l) => l.size), ends: [w.shallow.size, w.deep.size], holds: document.querySelectorAll("#wash-dep-box .cp").length, read: document.getElementById("wash-dep-read").textContent,
+          wide: Math.round(c.getBoundingClientRect().width), col: Math.round(document.getElementById("wash-fad").getBoundingClientRect().width), filled: JSON.stringify(m.fillLevels(w)) === JSON.stringify(w.levels),
+          join: [...document.querySelectorAll("#wash-dep-join button")].map((b) => b.textContent + b.getAttribute("aria-pressed")).join(" "), ends2: [...document.querySelectorAll("#wash-ends button")].map((b) => b.textContent + b.getAttribute("aria-pressed")).join(" "),
+          sound: document.getElementById("wash-sound").textContent, size: +document.getElementById([...document.querySelectorAll("#wash-fields label")].find((q) => q.textContent === "size").htmlFor).value, hand: document.getElementById("wash-hand").textContent }; })`);
+      const holdAt = (i) => js(`(() => { const h = document.querySelectorAll("#wash-dep-box .cp")[${i}]; h.scrollIntoView({ block: "center" }); const b = h.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
+      const mouse = (type, x, y) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+      const size = (v) => js(`(() => { const x = document.getElementById([...document.querySelectorAll("#wash-fields label")].find((q) => q.textContent === "size").htmlFor); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
+      await js(`document.getElementById("wash-reset-all").click()`);
+      const a = await depNow();
+      assert.deepEqual([a.depth, a.holds, a.join, a.ends2, a.filled, a.sizes], [{ join: "linear", pts: [{ x: 0.25, y: 0 }, { x: 1, y: 1 }] }, 2, "steppedfalse lineartrue curvedfalse", "shallow soundfalse deep soundtrue", true, [110, 145, 180, 215]], JSON.stringify(a));
+      assert.equal(a.wide, a.col, "the graph is as wide as its column");
+      assert.match(a.sound, /^4 · the deep sound/); assert.equal(a.size, 215);
+      // the first point dragged right and up: level 1 is no longer the shallow sound itself, the levels follow the curve
+      const [x, y] = await holdAt(0);
+      await mouse("mousePressed", x, y);
+      for (let k = 1; k <= 4; k++) await mouse("mouseMoved", x + 20 * k, y - 8 * k);
+      await mouse("mouseReleased", x + 80, y - 32);
+      const b = await depNow();
+      assert.ok(b.depth.pts[0].x > a.depth.pts[0].x + 0.05 && b.depth.pts[0].y > 0.2 && b.depth.pts[0].y < 0.6 && b.filled && b.sizes[0] > 125 && b.sizes[3] === 215, `the point dragged: ${JSON.stringify(b)}`);
+      assert.match(b.read, /^point 1: fader \d+ % · \d+ % of the way to the deep sound$/);
+      await js(`(() => { const h = document.querySelectorAll("#wash-dep-box .cp")[0]; for (const key of ["ArrowDown", "ArrowDown", "ArrowLeft"]) h.dispatchEvent(new KeyboardEvent("keydown", { key })); })()`);
+      const c = await depNow();
+      assert.ok(Math.abs(c.depth.pts[0].y - (b.depth.pts[0].y - 0.04)) < 1e-9 && Math.abs(c.depth.pts[0].x - (b.depth.pts[0].x - 0.01)) < 1e-9 && c.filled && c.sizes[0] < b.sizes[0], `the arrows: ${JSON.stringify(c.depth.pts)}`);
+      // a double click on the graph: a point more, on the curve (the levels stay); on it: gone; the join: other levels
+      await js(`(() => { const g = document.getElementById("wash-dep"), r = g.getBoundingClientRect(); g.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: r.left + 5 + (r.width - 11) * 0.8, clientY: r.top + 40 })); })()`);
+      const d = await depNow();
+      assert.ok(d.holds === 3 && Math.abs(d.depth.pts[1].x - 0.8) < 0.011 && d.sizes.every((v, i) => Math.abs(v - c.sizes[i]) <= 1), `a point more, on the curve: ${JSON.stringify(d)}`);
+      await js(`[...document.querySelectorAll("#wash-dep-join button")].find((q) => q.textContent === "stepped").click()`);
+      const e = await depNow();
+      assert.ok(e.join === "steppedtrue linearfalse curvedfalse" && e.depth.join === "stepped" && e.filled && JSON.stringify(e.sizes) !== JSON.stringify(d.sizes), `the join: other levels: ${e.sizes} from ${d.sizes}`);
+      await js(`document.querySelectorAll("#wash-dep-box .cp")[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+      await js(`document.querySelectorAll("#wash-dep-box .cp")[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`); // (two are the fewest)
+      assert.equal((await depNow()).holds, 2);
+      // knobs edit: the shallow sound's knobs; one turned: the shallow sound, and the levels from it
+      await js(`document.getElementById("wash-reset-all").click()`);
+      await js(`[...document.querySelectorAll("#wash-ends button")][0].click()`);
+      const f = await depNow();
+      assert.deepEqual([f.ends2, f.size], ["shallow soundtrue deep soundfalse", 110]); assert.match(f.sound, /^4 · the shallow sound/);
+      await size(50);
+      const g = await depNow();
+      assert.deepEqual([g.ends, g.sizes, g.filled], [[50, 215], [50, 105, 160, 215], true], "the shallow sound's knob: the levels from it to the deep sound");
+      // a wash kept as levels, one set by hand: they stay (and it says so) until a knob is turned
+      await js(`import("/sp-1ll/washpanel.mjs").then((p) => { const w = window.__ww0(); w.levels[1].size = 7; for (const k of ["depth", "shallow", "deep"]) delete w[k]; p.show(); })`);
+      const h = await depNow();
+      assert.ok(h.sizes[1] === 7 && /set one by one/.test(h.hand) && !h.filled, `levels set by hand are kept: ${JSON.stringify(h)}`);
+      await size(60);
+      const i = await depNow();
+      assert.ok(i.filled && i.hand === "" && i.sizes[1] !== 7, `a knob turned: filled from the curve: ${JSON.stringify(i)}`);
+      await js(`document.getElementById("wash-reset-all").click()`);
+      assert.match((await depNow()).sound, /^4 · the shallow sound/); await js(`[...document.querySelectorAll("#wash-ends button")][1].click()`); }
+    // the wash fader: the device's fader 2, the depth graph's bottom edge; its stops under it (dry, then the levels at k / n); the knobs are a sound's, not a level's
     assert.match(await js(`document.getElementById("wash-fad-name").textContent`), /fader 2 with function held/);
     const stops = () => js(`[...document.querySelectorAll("#wash-stops button")].map((b) => b.textContent + ":" + b.getAttribute("aria-pressed"))`);
     await setv("wash-fader", 255);
     assert.deepEqual(await stops(), ["dry:false", "1:false", "2:false", "3:false", "4:true"]);
-    assert.equal(await js(`document.getElementById("wash-fields").getAttribute("aria-label")`), "level 4");
+    assert.equal(await js(`document.getElementById("wash-fields").getAttribute("aria-label")`), "the deep sound");
     await setv("wash-fader", 96); // between 1 and 2: the upper is shown and full, the lower dim
     assert.deepEqual(await stops(), ["dry:false", "1:mixed", "2:true", "3:false", "4:false"]);
-    assert.equal(await js(`document.getElementById("wash-fields").getAttribute("aria-label")`), "level 2");
+    assert.equal(await js(`document.getElementById("wash-fields").getAttribute("aria-label")`), "the deep sound", "the fader does not change what the knobs edit");
     assert.notEqual(await js(`getComputedStyle(document.querySelectorAll("#wash-stops button")[1], "::before").backgroundColor`), await js(`getComputedStyle(document.querySelectorAll("#wash-stops button")[2], "::before").backgroundColor`));
     await js(`document.querySelectorAll("#wash-stops button")[3].click()`); // a stop pressed: the fader goes there
     assert.deepEqual([await js(`+document.getElementById("wash-fader").value`), await js(`+document.getElementById("wash-fstrip").getAttribute("aria-valuenow")`), await stops()], [191, 191, ["dry:false", "1:false", "2:false", "3:true", "4:false"]]);
-    const geo = await js(`(() => { const s = document.getElementById("wash-fstrip").getBoundingClientRect(), h = document.querySelector("#wash-fstrip .sh").getBoundingClientRect();
-      return { dots: [...document.querySelectorAll("#wash-stops button")].map((b) => { const r = b.getBoundingClientRect(); return (r.left + r.width / 2 - s.left) / s.width; }), head: (h.left + h.width / 2 - s.left) / s.width, under: document.getElementById("wash-stops").getBoundingClientRect().top - s.bottom }; })()`);
-    assert.ok(geo.dots.every((x, k) => Math.abs(x - k / 4) < 0.004) && Math.abs(geo.head - 191 / 255) < 0.004 && geo.under >= 0 && geo.under < 12, `the stops under the fader, each at its place: ${JSON.stringify(geo)}`);
+    // the fader on the graph: its head on the bottom edge and its line up through the plot at the fader's place, the stops under their levels' columns
+    const geo = await js(`(() => { const s = document.getElementById("wash-fstrip").getBoundingClientRect(), c = document.getElementById("wash-dep"), b = c.getBoundingClientRect(), g = c.getContext("2d");
+      const lit = (y) => { const d = g.getImageData(0, y, c.width, 1).data, cols = []; for (let x = 0; x < c.width; x++) if (d[4 * x + 2] > 100) cols.push(x); return cols; }, head = lit(104), line = lit(0);
+      return { dots: [...document.querySelectorAll("#wash-stops button")].map((q) => { const r = q.getBoundingClientRect(); return (r.left + r.width / 2 - s.left) / s.width; }), head: (b.left + (head[0] + head[head.length - 1] + 1) / 2 - s.left) / s.width, wide: head.length, line: line.length === 1 && Math.abs(line[0] - (head[0] + 3)) <= 0,
+        under: document.getElementById("wash-stops").getBoundingClientRect().top - s.bottom, edge: Math.round(b.bottom - s.bottom), high: Math.round(s.height) }; })()`);
+    assert.ok(geo.dots.every((x, k) => Math.abs(x - k / 4) < 0.004) && Math.abs(geo.head - 191 / 255) < 0.006 && geo.wide === 7 && geo.line && geo.under >= 0 && geo.under < 12 && geo.edge === 0 && geo.high === 15, `the fader is the graph's bottom edge, a line up from its head; the stops under it, each at its place: ${JSON.stringify(geo)}`);
     { const r = await js(`(() => { const s = document.getElementById("wash-fstrip"); s.scrollIntoView({ block: "center" }); const b = s.getBoundingClientRect(); return [b.left, b.top + b.height / 2, b.width]; })()`); // the fader under the pointer
       await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: r[0] + 0.3 * r[2], y: r[1], button: "left", buttons: 1, clickCount: 1 });
       await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: r[0] + 0.5 * r[2], y: r[1], button: "left", buttons: 1 });
@@ -1001,9 +1059,9 @@ try {
     assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["default", "deep"]);
     await knobv("pitch", 39);
     assert.equal(await shown(), "default · edited");
-    assert.equal(await js(`window.__ww().levels[3].pitch`), 39, "the knobs are the level's the fader is on");
+    assert.deepEqual(await js(`[window.__ww().deep.pitch, window.__ww().shallow.pitch, ...window.__ww().levels.map((l) => l.pitch)]`), [39, 128, 128, 98, 69, 39], "the knobs are the deep sound's: the levels filled from the shallow one to it");
     await js(`document.getElementById("wash-reset").click()`);
-    assert.equal(await js(now), await js(fresh), "reset: the shown level back at its default");
+    assert.equal(await js(now), await js(fresh), "reset: the shown sound back at its default");
     await knobv("pitch", 39); await knobv("octaves", 155);
     assert.equal(await js(`document.getElementById("wash-preset-del").disabled`), true);
     await js(`(() => { const x = document.getElementById("wash-preset-name"); x.value = "Mine"; document.getElementById("wash-preset-save").click(); })()`);

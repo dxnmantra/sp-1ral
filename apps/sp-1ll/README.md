@@ -498,7 +498,9 @@ washed ever deeper: each is the stem's dry share and its wash together, so the d
 the stem's place, in the stem's slot. The studio makes every track as loud as its stem (a make-up: one gain a washed
 stem and level for the whole song, measured on eight 5 s windows spread over where the stem
 sounds, 0 to 12 dB, a level's gain on top), so a deeper level is not a quieter one and nothing
-in a track's level follows the music; what the grains get has first gone through the wash's cut
+in a track's level follows the music; the levels' settings are filled in the studio from two
+sounds (a shallow one and a deep one, a set of knobs each) and a depth curve between them along
+the fader (level k of n at the fader's k / n; the device knows only the levels); what the grains get has first gone through the wash's cut
 curve (2 to 6 points, 20 Hz to 20 kHz and 0 to 48 dB down, joined stepped, linear or curved, a
 neighbor no more than 24 dB an octave away: a cascade of up to 60 sections fitted to that line
 by least squares, so the response goes through the points, and a high-pass to nothing below a

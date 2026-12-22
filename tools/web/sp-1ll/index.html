@@ -192,14 +192,15 @@
       <h3 class="engr sec">3 · how deep (the device's fader)</h3>
       <div id="wash-depth"></div>
       <div id="wash-fad">
-        <span class="engr" id="wash-fad-name">wash fader · on the device: fader 2 with function held · picks the level</span>
-        <div class="strip" id="wash-fstrip" role="slider" tabindex="0" aria-labelledby="wash-fad-name" aria-valuemin="0" aria-valuemax="255"><i class="sg"></i><i class="sh"></i></div>
-        <span class="choice" id="wash-stops" role="group" aria-label="level"></span>
+        <span class="engr" id="wash-fad-name">the bottom edge is the wash fader · on the device: fader 2 with function held</span>
+        <div id="wash-dep-box" role="group" aria-label="the depth curve: how the sound goes from the shallow sound to the deep sound along the wash fader"><canvas id="wash-dep" width="300" height="111" aria-hidden="true"></canvas><span class="engr dl" aria-hidden="true">deep sound</span><span class="engr dl" aria-hidden="true">shallow sound</span><div id="wash-fstrip" role="slider" tabindex="0" aria-label="wash fader" aria-valuemin="0" aria-valuemax="255"></div></div>
+        <span class="choice" id="wash-stops" role="group" aria-label="the fader to a level"></span>
+        <div class="keys" id="wash-dep-keys"></div>
         <input class="sr" id="wash-fader" type="number" min="0" max="255" step="1" tabindex="-1" aria-label="wash fader">
       </div>
       </div>
       </div>
-      <h3 class="engr sec" id="wash-sound">4 · the sound of the level shown</h3>
+      <h3 class="engr sec" id="wash-sound">4 · the sound</h3>
       <div class="keys" id="wash-pages"></div><div id="wash-fields" class="fields"></div>
       <h3 class="engr sec">5 · keep it</h3>
       <div id="wash-top"></div>

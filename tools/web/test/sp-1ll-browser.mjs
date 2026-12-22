@@ -1317,11 +1317,15 @@ try {
 
   await check("the summary: a card a fader, the wash and the master for the loaded song; the processor check has asked the engine and lists what it refuses; a set setting changes both", async () => {
     await js(`import("/sp-1ll/summary.mjs").then((m) => { window.__sm = m.state; })`);
-    const checked = async (after = -1) => { // the first check finished after `after`; one that ended in an error is said
-      await until(`window.__sm().done > ${after}`, "the check ran", 60000);
-      assert.equal(await js(`document.getElementById("sum-cpu").textContent.startsWith("no check") ? document.getElementById("sum-cpu").textContent : ""`), "");
-      await until(`!!window.__sm().result`, "the check's result", 60000);
-      return js(`({ ...window.__sm().result, done: window.__sm().done })`);
+    // the check of the page as it is now (it has seen every change told: at === asked), finished after `after`; its
+    // result and the line drawn are taken in the same moment; one that ended in an error is said
+    const smSeen = `(() => { const s = window.__sm(); return { gen: s.gen, done: s.done, asked: s.asked, at: s.at, result: !!s.result, error: s.error, line: document.getElementById("sum-cpu").textContent }; })()`;
+    const checked = async (after = -1) => {
+      await until(`(() => { const s = window.__sm(); if (s.at !== s.asked || s.done <= ${after} || !(s.result || s.error)) return false;
+        window.__smr = { ...s.result, done: s.done, gen: s.gen, error: s.error, line: document.getElementById("sum-cpu").textContent }; return true; })()`, "the summary's check of the page as it is", 60000, smSeen);
+      const { error, ...r } = await js(`window.__smr`);
+      assert.equal(error, "", `the check ended in an error: ${r.line}`);
+      return r;
     };
     const cards = () => js(`[...document.querySelectorAll("#sum-chain > li")].map((li) => [li.querySelector("h3").textContent, ...[...li.querySelectorAll("dt")].map((d) => d.textContent + "=" + d.nextElementSibling.textContent)])`);
     const pad = (v) => js(`(() => { const l = [...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track");
@@ -1332,7 +1336,7 @@ try {
     assert.ok(c[0].some((t) => /^source=groove-drums\.wav \(drums\)/.test(t)) && c[0].some((t) => /^chain=/.test(t)) && c[0].some((t) => /^function \+ track=chord 1 /.test(t)), c[0].join(" | "));
     assert.ok(c[5].some((t) => /^volume keys=vol\+ \/ vol-: the master volume/.test(t)), c[5].join(" | "));
     assert.ok(r.cap === cap && r.rest > 0 && r.rest <= cap && r.all >= r.rest && r.runs > 3, JSON.stringify(r));
-    assert.match(await js(`document.getElementById("sum-cpu").textContent`), new RegExp(`^the model at rest: ${r.rest.toLocaleString("en-US")} of ${cap.toLocaleString("en-US")} cycles a frame`));
+    assert.match(r.line, new RegExp(`^the model at rest: ${r.rest.toLocaleString("en-US")} of ${cap.toLocaleString("en-US")} cycles a frame`));
     const rows = await js(`[...document.querySelectorAll("#sum-refused > li")].map((e) => e.textContent)`);
     assert.equal(rows.length, r.refused.length + (r.more ? 1 : 0));
     r.refused.forEach((x, i) => assert.ok(rows[i].startsWith(x.labels.join(" + ") + ": refused."), rows[i]));
@@ -1341,8 +1345,16 @@ try {
     const g = await checked(r.done), gc = await cards();
     assert.ok(gc[1].some((t) => /^function \+ fader=granulate \(default\)/.test(t)) && gc[5].some((t) => /^grains=/.test(t)), gc[1].join(" | "));
     assert.notEqual(g.all, r.all, "another set, another worst case");
+    // the set changed while a check runs: that check is dropped (not counted, not drawn), the line is the newer one's
     await pad("");
-    await checked(g.done);
+    await until(`window.__sm().gen > ${g.gen} && /^asking the engine/.test(document.getElementById("sum-cpu").textContent)`, "the next check running", 10000, smSeen);
+    await pad("granular");
+    assert.equal(await js(`window.__sm().done`), g.done, "none finished meanwhile");
+    const g2 = await checked(g.done);
+    assert.deepEqual([g2.done, g2.all, g2.line], [g.done + 1, g.all, g.line], "one check finished, the granular set's, and its line shown");
+    await pad("");
+    const back = await checked(g2.done);
+    assert.deepEqual([back.all, back.line], [r.all, r.line], "the first set again: its check");
   });
 
   await check("no horizontal overflow at 1440, 1280, 1100", async () => {

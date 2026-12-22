@@ -334,8 +334,9 @@ const el = (tag, cls, parent, text) => { const e = document.createElement(tag); 
 const num = (v) => v.toLocaleString("en-US");
 
 let ctx = null, timer = 0, wasm = null;
-/** gen: the newest request; done: the checks finished; result: the last check's (null while one runs); error. */
-const sm = { gen: 0, done: 0, result: null, error: "" };
+/** gen: the newest run; done: the checks finished; result: the last check's (null while one runs); error; asked: the
+ *  changes told (show); at: the count of them the last finished check had seen (at === asked: it is the page's now). */
+const sm = { gen: 0, done: 0, result: null, error: "", asked: 0, at: -1 };
 export const state = () => sm;
 
 function drawCards(cards) {
@@ -360,7 +361,7 @@ function drawCheck(r) {
 }
 
 async function run() {
-  const gen = ++sm.gen;
+  const gen = ++sm.gen, asked = sm.asked;
   sm.result = null; sm.error = "";
   if (!ctx.ready()) { $("sum-chain").replaceChildren(); $("sum-refused").replaceChildren(); $("sum-cpu").textContent = "load stems first."; return; }
   try {
@@ -370,11 +371,11 @@ async function run() {
     wasm ||= fetch(new URL("./render.wasm", import.meta.url)).then((r) => r.arrayBuffer()).then((b) => WebAssembly.compile(b));
     const stale = new Error("stale");
     const r = await check(await wasm, song, set, ctx.tune(), async () => { await new Promise((res) => setTimeout(res)); if (gen !== sm.gen) throw stale; });
-    sm.result = r; sm.done++;
+    sm.result = r; sm.done++; sm.at = asked;
     drawCheck(r);
   } catch (e) {
     if (gen !== sm.gen) return; // a newer request runs
-    sm.error = e.message; sm.done++;
+    sm.error = e.message; sm.done++; sm.at = asked;
     $("sum-refused").replaceChildren();
     $("sum-cpu").textContent = `no check: ${e.message}`.toLowerCase();
   }
@@ -383,6 +384,7 @@ async function run() {
 /** Something the summary reads has changed: drawn again shortly. */
 export function show() {
   if (!ctx) return;
+  sm.asked++;
   clearTimeout(timer);
   timer = setTimeout(run, 300);
 }

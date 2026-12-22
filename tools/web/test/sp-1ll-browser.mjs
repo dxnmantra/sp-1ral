@@ -213,7 +213,7 @@ try {
     assert.deepEqual(await state(), ["advanced", "false", "true", true]); // and the checks below run in advanced
   });
 
-  await check("the wash: a knob turned 0 ms and 100 ms before a reload is there after it (both ways to reload), and in the store", async () => {
+  await check("the wash: a knob turned 0 ms and 100 ms before a reload is there after it (both ways to reload), and in the store; the amounts are kept; a second page's change and this one's are both kept", async () => {
     const ready = `document.readyState === "complete" && document.getElementById("key").options.length === 25 && !!document.getElementById("cpu-stems")`;
     const lowcut = () => js(`+document.getElementById("wash-lowcut").value`);
     const turn = (v) => `document.getElementById("wash-lowcut").value = ${v}; document.getElementById("wash-lowcut").dispatchEvent(new Event("change"));`;
@@ -233,6 +233,34 @@ try {
     for (const t0 = Date.now(); (await stored()) !== v && Date.now() - t0 < 5000;) await sleep(50);
     assert.equal(await stored(), v, "and the store has it");
     assert.equal(await js(`localStorage.getItem("sp-1ll.wash.pending")`), null, "nothing left pending");
+    // the stems' amounts are kept with the wash: a page that starts with no stems has them still (they went back to the default)
+    const amounts = () => js(`import("/sp-1ll/washpanel.mjs").then((m) => m.wash().amt)`);
+    const setAmounts = async (amt, low) => {
+      await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const w = m.wash(); w.amt = ${JSON.stringify(amt)}; w.group = ${amt ? 15 : 0}; ${turn(low)} })`);
+      for (const t0 = Date.now(); (await stored()) !== low && Date.now() - t0 < 5000;) await sleep(50);
+    };
+    await setAmounts([10, 20, 30, 40], v + 1);
+    await cdp("Page.reload"); await sleep(300); await until(ready, "page ready again");
+    await until(`+document.getElementById("wash-lowcut").value === ${v + 1}`, "the wash back");
+    assert.deepEqual(await amounts(), [10, 20, 30, 40], "the amounts after a reload");
+    await setAmounts(null, v);
+    // two pages: a change in one is in the other before the other's next change, so the store's last write has both
+    { const { targetId } = await cdp("Target.createTarget", { url: await js(`location.href`) }, undefined);
+      const other = (await cdp("Target.attachToTarget", { targetId, flatten: true }, undefined)).sessionId;
+      const js2 = async (expr) => (await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }, other)).result.value;
+      for (const t0 = Date.now(); !(await js2(ready + ` && !!document.getElementById("wash-lowcut")`)) && Date.now() - t0 < 20000;) await sleep(100);
+      const levels0 = await js(`document.getElementById("wash-levels").value`), theirs = levels0 === "3" ? "4" : "3";
+      await js(`${turn(v + 2)} 0`); // here: the low cut
+      for (const t0 = Date.now(); (await js2(`+document.getElementById("wash-lowcut").value`)) !== v + 2 && Date.now() - t0 < 5000;) await sleep(50);
+      assert.equal(await js2(`+document.getElementById("wash-lowcut").value`), v + 2, "the other page has this page's low cut");
+      await js2(`(() => { const e = document.getElementById("wash-levels"); e.value = "${theirs}"; e.dispatchEvent(new Event("change")); })()`); // there: the levels
+      await sleep(1000);
+      await cdp("Target.closeTarget", { targetId }, undefined);
+      await cdp("Page.reload"); await sleep(300); await until(ready, "page ready again");
+      await until(`document.getElementById("wash-levels").value === "${theirs}"`, "the other page's levels here after a reload");
+      assert.equal(await lowcut(), v + 2, "and this page's low cut: neither change lost");
+      await js(`(() => { const e = document.getElementById("wash-levels"); e.value = "${levels0}"; e.dispatchEvent(new Event("change")); })(); ${turn(v)} 0`);
+      for (const t0 = Date.now(); (await stored()) !== v && Date.now() - t0 < 5000;) await sleep(50); }
   });
 
   const drag = async (i, from, to) => { // fader i from / to a fraction of its slot (0 bottom, 1 top), the readout while held
@@ -779,6 +807,8 @@ try {
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-group > .engr")].map((e) => e.textContent)`), ["drums", "vocals", "in the wash", "mute · listening only"]);
     assert.deepEqual(await js(`[0, 1].map((i) => { const c = (e) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; }; return Math.round(c(document.getElementById("wash-g" + i).nextElementSibling) - c(document.getElementById("wash-m" + i))); })`), [0, 0], "a column a stem");
     // a stem's amount in the wash, a knob a stem: a fresh wash has the drums (and a bass) out and the others all in
+    // (fresh: no amounts yet; those of the songs before are kept with the wash, by the stem's place)
+    await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const w = m.wash(); w.amt = null; w.group = 0; m.show(); })`);
     assert.deepEqual(await js(`[window.__ww0().amt, window.__ww0().group]`), [[0, 255], 2]);
     await setv("wash-g1", 0);
     assert.deepEqual(await js(`[window.__ww0().amt, window.__ww0().group]`), [[0, 0], 0]);

@@ -129,6 +129,23 @@ export function kept(stored) {
 }
 const changed = () => { tell(); info(); stamp++; putDown(); clearTimeout(keep); keep = setTimeout(store, 400); };
 
+// Another page of this browser changed the wash: what it put down comes with the storage event and is taken here at
+// once, whole, so the next change made here is on top of it and the store's last write has both. What remains: two
+// pages changed within the same moment, before the event is there; then the later write stands alone.
+function fromOtherPage(e) {
+  if (e.key !== PENDING || !e.newValue) return;
+  let theirs = null;
+  try { theirs = JSON.parse(e.newValue); } catch { /* not ours */ }
+  if (!theirs?.levels?.length || !theirs.devices) return;
+  const mine = W();
+  for (const k of Object.keys(mine)) delete mine[k];
+  Object.assign(mine, theirs);
+  pv.level = Math.min(pv.level, mine.levels.length - 1);
+  show();
+  sendMix();
+}
+addEventListener("storage", fromOtherPage);
+
 /** The song's size changed outside the plate (a stem's lo-fi, the card read): the size line again. */
 export function sized() { if ($("wash-info")) { pv.size = ctx.size?.(); info(); } }
 function info() {
@@ -383,7 +400,13 @@ export function show() {
   const bit = (m, i, v) => (m & ~(1 << i)) | (v ? 1 << i : 0);
   const mix = sendMix;
   // a stem's amount: how much of it goes into the wash (the rest of it stays as it is). A wash that has none yet: drums and bass out, the others all in
-  if (!w.amt || w.amt.length !== names.length) { w.amt = names.map((n, i) => (w.amt?.[i] ?? (w.group ? (w.group >> i & 1) * 255 : /drum|bass/.test(n) ? 0 : 255))); w.group = WA.groupOf(w.amt); }
+  // (an amount goes by the stem's place and is kept with the wash: those of places with no stem now stay as they are, so
+  // a page that starts with no stems, or a song of fewer, does not put them back to the default)
+  if (!w.amt || names.some((_, i) => w.amt[i] === undefined)) {
+    const first = (n, i) => (w.group ? (w.group >> i & 1) * 255 : /drum|bass/.test(n) ? 0 : 255);
+    w.amt = [...Array(Math.max(names.length, w.amt?.length || 0)).keys()].map((i) => w.amt?.[i] ?? first(names[i], i));
+    w.group = WA.groupOf(w.amt);
+  }
   // (a stem more in the wash: the levels it leaves room for, 28 tracks a song)
   const fit = () => { const m = WA.maxLevels(washed()); if (w.levels.length > m) { w.levels = WA.relevel(w.levels, m); pv.level = Math.min(pv.level, m - 1); edited(); refill(); } };
   const amount = (n, i) => { const x = ctx.num(w.amt[i], 255, (v) => { const g = w.group; w.amt[i] = v; w.group = WA.groupOf(w.amt); if (w.group !== g) { fit(); if (drag) late = true; else queueMicrotask(() => { const id = document.activeElement?.id; show(); if (id) $(id)?.focus(); }); } changed(); mix(); tell(); }); x.id = `wash-g${i}`; x.dataset.knob = "amount"; x.ariaLabel = `${n}: its amount in the wash`; return x; };

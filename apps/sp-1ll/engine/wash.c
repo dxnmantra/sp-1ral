@@ -5,14 +5,13 @@
 void wash_lv_init(struct wash_lv *w, uint32_t idx)
 {
 	memset(w, 0, sizeof(*w));
-	w->mk = 1.0f;
 	for (uint32_t j = 0; j < WASH_LAYERS; j++) {
 		fx_grain_init(&w->g[j], 0x9E3779B9u * (idx * WASH_LAYERS + j + 1u));
 	}
 }
 
 void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const float *ir, float *ol,
-		 float *orr, int nb, float pd)
+		 float *orr, int nb, float mk)
 {
 	/* layers' powers add: 1 / sqrt(layers) */
 	static const float norm[WASH_LAYERS + 1] = {1.0f, 1.0f, 0.70710678f, 0.57735027f, 0.5f};
@@ -97,30 +96,16 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 	pout /= gain * gain * (float)nb;
 	w->ein += (pin > w->ein ? 0.02f : 0.0002f) * (pin - w->ein);
 	w->eout += 0.002f * (pout - w->eout);
-	/* the make-up: the level as loud as the dry share it stands for (pd: its power this block,
-	 * before the low cut), both powers over the same WASH_MK_S seconds of the source sounding
-	 * (from its start: over what there has been, and nothing moves in its first second), so
-	 * what the low cut and the grains' spread take is given back, 12 dB at most, and a level
-	 * louder than its source is left so. Held while the source is silent (the grains ring out
-	 * as they are). The gain knob is on top of it.
+	/* the make-up: one gain for the level's whole track, the studio's (wash.mjs: what the low
+	 * cut and the grains' spread take, measured once over the song), so nothing here follows
+	 * the music. A change is ramped over WASH_MK_MS; a level that starts, starts at its gain.
+	 * The gain knob is on top of it.
 	 */
-	float mk0 = w->mk;
+	float mk0 = w->on ? w->mk : mk;
 
-	if (pd > 1.0f) {
-		float kk = 1.0f / (float)++w->act;
-
-		kk = kk < 0.002f / WASH_MK_S ? 0.002f / WASH_MK_S : kk;
-		w->ed += kk * (pd - w->ed);
-		w->ew += kk * (pout * norm[nl] * norm[nl] - w->ew);
-		if (w->act > 500u) {
-			float q = w->ew > 1.0f ? w->ed / w->ew : 1.0f, g = 1.0f;
-
-			q = q < 1.0f ? 1.0f : q > 16.0f ? 16.0f : q;
-			for (int it = 0; it < 6; it++) { /* sqrt(q), q in 1 .. 16 */
-				g = 0.5f * (g + q / g);
-			}
-			w->mk += 0.02f * (g - w->mk);
-		}
+	w->mk = mk0 + (mk - mk0) * (2.0f / WASH_MK_MS);
+	if ((w->mk > mk ? w->mk - mk : mk - w->mk) < 0.001f) {
+		w->mk = mk;
 	}
 	for (int i = 0; i < nb; i++) {
 		float g = mk0 + (w->mk - mk0) * (float)(i + 1) / (float)nb;

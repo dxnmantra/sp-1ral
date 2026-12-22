@@ -154,9 +154,11 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   // the audition's own switches (listening only): the stems themselves in place of the two sums are the same mix; "wash only"
   // is the bake track at the sounding level, sample for sample, the dry group and the rest left out (devices at their minimum);
   // a muted stem is in neither sum
+  // (the make-up's gains: measured as the bake measures them, a washed stem at a time)
+  const gainsOf = async (mask, amt = null) => { const e = await WA.washEngine(wasm); return pcm.map((p, i) => [p, WA.share(mask, amt, i)]).filter(([, a]) => a > 0).map(([p, a]) => WA.measureGains(e, wash, WA.gainSegments(p, 1), a, 1)); };
   const live = async (mask, mute, fader, only) => {
     const q = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1), out = new Int16Array(2 * F);
-    q.mix(pcm, mask, mute); q.set(WA.washPar(wash, 0, fader, only));
+    q.mix(pcm, mask, mute); q.set(WA.washPar(wash, 0, fader, only, await gainsOf(mask)));
     assert.equal(q.frames, F);
     while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); }
     return out;
@@ -177,7 +179,8 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   { const amt = [128, 255, 77], sm = WA.sums(pcm, 0b011, amt), a = 128 / 255;
     assert.ok(sm.group.every((v, i) => Math.abs(v - (a * pcm[0][i] + pcm[1][i])) <= 0.5) && sm.rest.every((v, i) => Math.abs(v - ((1 - a) * pcm[0][i] + pcm[2][i])) <= 0.5), "the two sums by the amounts (a stem outside the group: all beside)");
     assert.deepEqual([WA.groupOf([0, 3, 255, 0]), WA.share(0b01, null, 0), WA.share(0b01, [128], 1)], [0b0110, 1, 0]);
-    const run = async (f, mk) => { const q = mk(await WA.washEngine(wasm)), out = new Int16Array(2 * F); q.set(WA.washPar(wash, 0, f)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); } return out; };
+    const ga = await gainsOf(0b011, amt);
+    const run = async (f, mk) => { const q = mk(await WA.washEngine(wasm)), out = new Int16Array(2 * F); q.set(WA.washPar(wash, 0, f, false, ga)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); } return out; };
     const viaStems = await run(170, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
     const ta = WA.renderStemBakes(await WA.washEngine(wasm), wash, pcm, 0b011, amt, 1, 0), da = viaStems.reduce((m, v, i) => Math.max(m, Math.abs(v - c16(ta[1][i] + ta[4][i] + pcm[2][i]))), 0);
     assert.ok(da <= 3, `amounts: the stems as they play == the stems' tracks (dry share and wash) at the level, and the stem beside (${da})`);
@@ -186,7 +189,8 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     assert.ok(dry0.every((v, i) => Math.abs(v - (pcm[0][i] + pcm[1][i] + pcm[2][i])) <= 1), "at the bottom the whole mix, whatever the amounts"); }
   // a washed stem muted while it plays: cut at once, tail and all (its wash runs on unheard), and whole at once when it
   // is back, as the device's track under a cut
-  { const mk = async () => { const q = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1); q.mix(pcm, 0b001, 0, null); q.set(WA.washPar(wash, 0, 255, true)); while (q.pos < F / 2) q.run(); return q; };
+  { const g1 = await gainsOf(0b001);
+    const mk = async () => { const q = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1); q.mix(pcm, 0b001, 0, null); q.set(WA.washPar(wash, 0, 255, true, g1)); while (q.pos < F / 2) q.run(); return q; };
     const q = await mk(), ref = await mk(), pk = (x) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     q.mix(pcm, 0b001, 0b100, null);
     assert.ok(pk(q.run()) > 100, "a muted stem beside the wash: the wash plays on");
@@ -194,12 +198,42 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     assert.equal(pk(q.run()), 0, "the washed stem muted: nothing of its wash from the next run (wash only)");
     q.mix(pcm, 0b001, 0, null); ref.run(); ref.run();
     eqBytes(new Uint8Array(Int16Array.from(q.run()).buffer), new Uint8Array(Int16Array.from(ref.run()).buffer), "back: its wash as if it had never been muted"); }
+  // the make-up: one gain a washed stem and level, measured once on a fixed sample of the stem, the same bytes for the
+  // bake and the audition; a stem's track is as loud as the stem at any amount (the gain within its 12 dB); a seek
+  // does not move it (it is there from the first frame after one)
+  { const eng = await WA.washEngine(wasm), rms = (x, a = 0, b = x.length) => { let e = 0; for (let i = a; i < b; i++) e += x[i] * x[i]; return Math.sqrt(e / (b - a)); };
+    const dB = (x, y) => 20 * Math.log10(x / y), long = Int16Array.from({ length: 2 * 24000 * 20 }, (_, i) => pcm[0][i % pcm[0].length]);
+    assert.deepEqual(WA.gainWindows(new Int16Array(48000), 1), [], "a silent stem: no windows");
+    assert.deepEqual([...WA.measureGains(eng, wash, [], 1, 1)], [0, 0, 0, 0, 0, 0, 0, 0], "and no make-up");
+    const segs = WA.gainSegments(long, 1), again = WA.gainSegments(long, 1);
+    assert.ok(segs.length === WA.MK.windows && segs.every((x, i) => x.length === 2 * 24000 * (WA.MK.lead + WA.MK.seconds) && x.every((v, j) => v === again[i][j])), "the same pieces twice");
+    for (const amount of [64, 128, 255]) {
+      const a = amount / 255, g = WA.measureGains(eng, wash, segs, a, 1), g2 = WA.measureGains(await WA.washEngine(wasm), wash, WA.gainSegments(long, 1), a, 1);
+      assert.deepEqual([...g], [...g2], "the same gains from another engine: the bake's are the audition's");
+      const tr = WA.renderStemBakes(eng, wash, [long], 1, [amount], 1, 0), off = tr.map((t) => +dB(rms(t), rms(long)).toFixed(2));
+      assert.ok(off.every((d, k) => Math.abs(d) <= 1 || g[k] === 255), `amount ${amount}: the tracks against the stem ${off} dB (gains ${[...g.subarray(0, 3)]} of 255 = 12 dB)`);
+      if (amount !== 255) continue;
+      // a seek: the gain is there from the first frame, the same number (the audition with it against without it)
+      const afterSeek = async (gains) => {
+        const q = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1), heard = new Int16Array(2 * 24000);
+        q.mix([long], 1, 0, [amount]); q.set(WA.washPar(wash, 0, 255, true, gains)); q.seek(24000 * 12);
+        for (let f = 0; f < 24000; f += WA.N) heard.set(q.run(Math.min(WA.N, 24000 - f)), 2 * f);
+        return heard;
+      };
+      const made = await afterSeek([g]), plain = await afterSeek([]), want = g[2] * WA.MK.maxDb / 255;
+      const first = dB(rms(made, 0, 960), rms(plain, 0, 960)), all = dB(rms(made), rms(plain));
+      assert.ok(Math.abs(first - want) < 0.5 && Math.abs(all - want) < 0.5, `after a seek the make-up is ${want.toFixed(2)} dB at once (${first.toFixed(2)}) and stays (${all.toFixed(2)})`);
+    } }
+  // a fader's stop is its level alone: with 4 levels the byte nearest level 1 (64 of 255) plays bake 1 and nothing of bake 2
+  { const w4 = WA.washDef(4), b4 = WA.renderBakes(await WA.washEngine(wasm), w4, group, 1, 0), q = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1), out = new Int16Array(2 * F);
+    q.set(WA.washPar(w4, 0, 64)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); }
+    eqBytes(new Uint8Array(out.buffer), new Uint8Array(b4[0].buffer), "the stop at level 1 of 4 == bake 1"); }
   // the low cut: on what the grains get (12 dB an octave), not on the dry group; baked so
   { const sine = (hz) => { const x = new Int16Array(2 * F); for (let i = 0; i < F; i++) x[2 * i] = x[2 * i + 1] = Math.round(8000 * Math.sin(2 * Math.PI * hz * i / 24000)); return x; };
     const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), eng = await WA.washEngine(wasm);
     const bk = (hz, lowcut) => rms(WA.renderBakes(eng, { levels: wash.levels, lowcut }, sine(hz), 1)[2]);
     const lo = [bk(60, 0), bk(60, 128), bk(60, 255)], hi = [bk(5000, 0), bk(5000, 255)];
-    assert.ok(lo[0] > 1000 && lo[1] < 0.8 * lo[0] && lo[2] < lo[0] / 10, `60 Hz through the wash (the make-up gives back 12 dB at most of what the cut takes): ${lo.map((v) => v.toFixed(0))} (the cut at 0, 128 (88 Hz), 255 (400 Hz))`);
+    assert.ok(lo[0] > 1000 && lo[1] < lo[0] / 2 && lo[2] < lo[0] / 20, `60 Hz through the wash: ${lo.map((v) => v.toFixed(0))} (the cut at 0, 128 (88 Hz), 255 (400 Hz))`);
     assert.equal(WA.washDef().lowcut, 153, "a fresh wash: 120 Hz");
     assert.ok(Math.abs(hi[1] / hi[0] - 1) < 0.1, `5 kHz: ${hi.map((v) => v.toFixed(0))}`);
     const q = new WA.WashPlayer(eng, sine(60), null, 1), dry = new Int16Array(2 * F); q.set(WA.washPar({ ...wash, lowcut: 255 }, 0, 0)); while (q.pos < F) { const at = q.pos; dry.set(q.run(), 2 * at); }
@@ -1775,7 +1809,10 @@ test("w: a washed stem's bakes are its dry share and its wash in one track, a tr
   assert.equal(tracks.length, 4, "2 washed stems x 2 levels");
   assert.deepEqual([1, 2, 3, 4].map(WA.maxLevels), [8, 8, 8, 7], "the levels a wash of 1 .. 4 stems can have (28 tracks)");
   // stem 1's level 2: (1 - a) x stem + wash(a x stem); stem 2 (all in): its wash alone
-  { const a = 128 / 255, w = WA.renderBakes(eng, { levels, lowcut: 0 }, stems[0].map((v) => Math.round(a * v)), 0)[1], w2 = WA.renderBakes(eng, { levels, lowcut: 0 }, stems[1], 0)[1];
+  // (each washed stem's levels at their make-up, measured on the stem)
+  const gains = [128 / 255, 1].map((a, i) => WA.measureGains(eng, { levels, lowcut: 0 }, WA.gainSegments(stems[i], 0), a, 0));
+  { const a = 128 / 255, w = WA.renderBakes(eng, { levels, lowcut: 0 }, stems[0].map((v) => Math.round(a * v)), 0, 0x40, null, gains[0])[1];
+    const w2 = WA.renderBakes(eng, { levels, lowcut: 0 }, stems[1], 0, 0x40, null, gains[1])[1];
     for (let k = 96000; k < 96000 + 20000; k++) assert.equal(tracks[1][k], Math.max(-32768, Math.min(32767, w[k] + Math.round((1 - a) * stems[0][k]))), `frame ${k >> 1}`);
     eqBytes(new Uint8Array(tracks[3].buffer), new Uint8Array(w2.buffer), "a stem all in"); }
   // the device (a granular song: Function held, fader 2 to the top) against the audition (the wash at the top), each over its own dry mix
@@ -1783,7 +1820,13 @@ test("w: a washed stem's bakes are its dry share and its wash in one track, a tr
   assert.deepEqual([G.parseSongHeader(img).bakes, G.parseBakeTable(img).bakes.length], [2, 4]);
   const rms = (x, a, b) => Math.sqrt(x.subarray(a * 192, b * 192).reduce((q, v) => q + v * v, 0) / ((b - a) * 192));
   const dry = liveRun(new LV.Live(mod, img.slice(0)), [], n), dev = liveRun(new LV.Live(mod, img.slice(0)), [[100, 1, 9, 1], [110, 2, 1, 0], [112, 2, 1, 1023]], n);
-  const { group, rest } = WA.sums(stems.slice(0, 2), 3, amt), aud = (f) => { const q = new WA.WashPlayer(eng, group, rest, 0), out = new Int16Array(n * 192); q.set(WA.washPar({ levels, lowcut: 0 }, 0x40, f)); while (q.pos < n * 96) { const at = q.pos; out.set(q.run(Math.min(WA.N, n * 96 - at)), 2 * at); } return out; };
+  const aud = (f) => {
+    const q = new WA.WashPlayer(eng, null, null, 0), out = new Int16Array(n * 192);
+    q.mix(stems.slice(0, 2), 3, 0, amt);
+    q.set(WA.washPar({ levels, lowcut: 0 }, 0x40, f, false, gains));
+    while (q.pos < n * 96) { const at = q.pos; out.set(q.run(Math.min(WA.N, n * 96 - at)), 2 * at); }
+    return out;
+  };
   const d = 20 * Math.log10(rms(dev, 2500, n) / rms(dry, 2500, n)), a = 20 * Math.log10(rms(aud(255), 2500, n) / rms(aud(0), 2500, n));
   assert.ok(Math.abs(rms(dev, 2500, n) - rms(dry, 2500, n)) > 0.02 * rms(dry, 2500, n), "the device plays the bakes");
   assert.ok(Math.abs(d - a) < 1, `the wash over the dry mix: device ${d.toFixed(2)} dB, audition ${a.toFixed(2)} dB`);

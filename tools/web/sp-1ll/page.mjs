@@ -163,12 +163,20 @@ const sum = (bufs) => {
   return out;
 };
 
-async function runDetect() {
+// One detection at a time, and of those asked for meanwhile only the last: each takes two copies of the song to
+// the worker, and stems put in and taken out quickly (four removals: four changes) left a queue of them there.
+let detectAsked = 0, detectRun = Promise.resolve();
+function runDetect() {
+  const asked = ++detectAsked;
+  say("detect-status", "detecting…");
+  detectRun = detectRun.catch(() => {}).then(() => (asked === detectAsked && st.stems.length ? detectNow() : undefined));
+  return detectRun;
+}
+async function detectNow() {
   const mix = $("mix").checked, all = st.stems.map((s) => s.buf);
   const drums = !mix && st.stems.find((s) => s.role === 0);
   const harm = mix ? all : st.stems.filter((s) => s.role !== 0).map((s) => s.buf);
   const rhythm = drums ? mono(drums.buf) : sum(all), h = harm.length ? sum(harm) : sum(all);
-  say("detect-status", "detecting…");
   const snapshot = st.stems.slice();
   try {
     const { result } = await work({ op: "detect", rhythm, harm: h, bpb: st.bpb }, [rhythm.buffer, h.buffer]);
@@ -331,11 +339,17 @@ function noteTracks(order, bpm, downbeat, tflags) {
 }
 const ch_stem = () => st.chord === 3 || st.chord === 4;
 
-async function runNotes() {
-  const todo = st.stems.filter((s) => !s.an && analyzed(s));
-  if (!todo.length) return showNotes();
-  say("nt-status", "analyzing pitch…");
-  for (const s of todo) {
+// One analysis at a time, the next stem looked for when the one before is done: a stem taken out meanwhile is not
+// analyzed (calls that each went on with the stems they began with kept those stems, and their copies in the
+// worker's queue, long after they were removed).
+let notesRun = Promise.resolve();
+function runNotes() {
+  notesRun = notesRun.catch(() => {}).then(notesNow);
+  return notesRun;
+}
+async function notesNow() {
+  for (let s; (s = st.stems.find((x) => !x.an && analyzed(x)));) {
+    say("nt-status", "analyzing pitch…");
     const x = mono(s.buf);
     try {
       const { an } = await work({ op: "pyin", x }, [x.buffer]);
@@ -1608,7 +1622,7 @@ WP.init({
   field, num, sel,
 });
 $("wave").addEventListener("pointerdown", (e) => { const r = e.currentTarget.getBoundingClientRect(); if (!e.button && st.stems.length) WP.seek((e.clientX - r.left) / r.width); });
-setting("wash").then((w) => { if (w?.levels?.length && w.devices) { st.wash = w; WP.show(); } }).catch(() => {});
+setting("wash").then((w) => { w = WP.kept(w); if (w?.levels?.length && w.devices) { st.wash = w; WP.show(); } }).catch(() => {});
 setting("washPresets").then((p) => { if (p && typeof p === "object") { st.washPresets = p; WP.show(); } }).catch(() => {});
 chordFields();
 loadPresets();

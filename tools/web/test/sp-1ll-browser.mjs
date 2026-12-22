@@ -212,6 +212,28 @@ try {
     assert.deepEqual(await state(), ["advanced", "false", "true", true]); // and the checks below run in advanced
   });
 
+  await check("the wash: a knob turned 0 ms and 100 ms before a reload is there after it (both ways to reload), and in the store", async () => {
+    const ready = `document.readyState === "complete" && document.getElementById("key").options.length === 25 && !!document.getElementById("cpu-stems")`;
+    const lowcut = () => js(`+document.getElementById("wash-lowcut").value`);
+    const turn = (v) => `document.getElementById("wash-lowcut").value = ${v}; document.getElementById("wash-lowcut").dispatchEvent(new Event("change"));`;
+    const stored = () => js(`new Promise((res) => { const r = indexedDB.open("sp-1ll", 2); r.onsuccess = () => { const q = r.result.transaction("settings").objectStore("settings").get("wash"); q.onsuccess = () => res(q.result?.lowcut); }; })`);
+    let v = (await lowcut()) === 61 ? 71 : 61;
+    for (const wait of [0, 100]) {
+      for (const how of ["page", "script"]) {
+        v += 3;
+        // (the turn and the reload in one script: nothing of the test's own time between them but the wait)
+        if (how === "script") await js(`${turn(v)} setTimeout(() => location.reload(), ${wait}); 0`);
+        else { await js(`${turn(v)} 0`); if (wait) await sleep(wait); await cdp("Page.reload"); }
+        await sleep(300);
+        await until(ready, "page ready again");
+        await until(`+document.getElementById("wash-lowcut").value === ${v}`, `the low cut ${v} after a reload ${wait} ms after the turn (${how})`);
+      }
+    }
+    for (const t0 = Date.now(); (await stored()) !== v && Date.now() - t0 < 5000;) await sleep(50);
+    assert.equal(await stored(), v, "and the store has it");
+    assert.equal(await js(`localStorage.getItem("sp-1ll.wash.pending")`), null, "nothing left pending");
+  });
+
   const drag = async (i, from, to) => { // fader i from / to a fraction of its slot (0 bottom, 1 top), the readout while held
     const r = await js(`(() => { const h = document.querySelectorAll("#dev .fhit")[${i}]; h.scrollIntoView({ block: "center" }); const b = h.getBoundingClientRect(); return [b.x + b.width / 2, b.top, b.height]; })()`);
     const y = (f) => r[1] + 18 + (1 - f) * (r[2] - 36);
@@ -878,6 +900,13 @@ try {
     await until(`window.__wp().on && window.__wp().runs > 5`, "the audition's frames flowing", 60000);
     assert.equal(await js(`document.getElementById("wash-play").getAttribute("aria-pressed")`), "true");
     await until(`window.__wp().peak.some((p) => p > 0)`, "it sounds", 5000);
+    // the make-up: measured before the first frame; a knob of the sound turned: measured again, the audition playing on
+    assert.ok(await js(`window.__wp().gainMs`) >= 0, "the levels measured before the first frame");
+    { const lc = await js(`+document.getElementById("wash-lowcut").value`);
+      for (const v of [lc ? 0 : 90, lc]) {
+        await js(`(() => { window.__wp().gainMs = -1; const x = document.getElementById("wash-lowcut"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
+        await until(`window.__wp().gainMs >= 0 && window.__wp().on`, "the levels measured again while it plays", 20000);
+      } }
     // the transport: the position as bar.beat, moving, on the strip and as the grid plate's marker; a bar on / back, the strip and the
     // grid plate's waveform move it to a bar, the audio thread going on (no new stems, no restart)
     await until(`/^bar \\d+\\.[1-4]$/.test(document.getElementById("wash-pos").textContent) && +document.getElementById("wave").dataset.at > 0`, "the position shown");
@@ -967,11 +996,6 @@ try {
       assert.ok(await js(`document.getElementById("wash-info").classList.contains("error")`), "a set that does not fit: the size line warns");
       await js(`import("/sp-1ll/washpanel.mjs").then((m) => { Object.assign(m.state().size, m.state().was); delete m.state().was; m.sized(); })`);
       assert.ok(!(await js(`document.getElementById("wash-info").classList.contains("error")`)), "and fits again"); }
-    // a knob turned just before the page goes is kept: the settings are written at pagehide, not 400 ms later
-    { const lc0 = await js(`+document.getElementById("wash-lowcut").value`), v = lc0 === 77 ? 78 : 77;
-      const kept = (x) => js(`(async () => { document.getElementById("wash-lowcut").value = ${x}; document.getElementById("wash-lowcut").dispatchEvent(new Event("change")); window.dispatchEvent(new Event("pagehide")); return new Promise((res) => { const r = indexedDB.open("sp-1ll", 2); r.onsuccess = () => { const q = r.result.transaction("settings").objectStore("settings").get("wash"); q.onsuccess = () => res(q.result?.lowcut); }; }); })()`);
-      assert.equal(await kept(v), v, "the low cut as turned, in the kept settings at once");
-      assert.equal(await kept(lc0), lc0); }
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`), lineMib = +(await js(`document.getElementById("wash-info").textContent`)).match(/song ([\d.]+) mib/)[1];
     await js(`document.getElementById("upload").click()`);
@@ -1217,5 +1241,5 @@ try {
   chrome.kill(); server.close(); dev.kill();
   try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`note: ${e.message}`); }
 }
-console.log(fail ? `FAIL (${fail})` : "PASS (23 checks)");
+console.log(fail ? `FAIL (${fail})` : "PASS (24 checks)");
 process.exit(fail ? 1 : 0);

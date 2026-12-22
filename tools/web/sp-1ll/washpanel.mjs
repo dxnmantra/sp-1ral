@@ -21,15 +21,113 @@ const pv = { on: false, busy: false, page: "wash", level: 0, pos: 0, frames: 0, 
 export const state = () => pv;
 const W = () => ctx.get();
 const say = (t, error = false) => { const s = $("wash-status"); s.textContent = t; s.classList.toggle("error", error); };
-const par = () => WA.washPar(W(), pv.key, undefined, pv.only); // (the key: the song's, as it was when the audition began)
+/** The make-up's gains as the audio thread gets them: those of the washed stems, in their order. */
+function washedGains() {
+  const w = W(), none = new Uint8Array(WA.LEVELS);
+  return mk.gains.map((g, i) => [g || none, WA.share(w.group, w.amt, i)]).filter(([, a]) => a > 0).map(([g]) => g);
+}
+const par = () => WA.washPar(W(), pv.key, undefined, pv.only, washedGains()); // (the key: the song's, as it was when the audition began)
 const post = (m) => { if (pv.on) node.port.postMessage(m); };
-const tell = () => { if (pv.on) node.port.postMessage({ op: "par", par: par() }); };
+const tell = () => { if (pv.on) node.port.postMessage({ op: "par", par: par() }); regain(); };
+
+// ---- the make-up (wash.mjs measureGains), measured by a worker (wash-gains.js) -------------------
+// What a gain depends on changed (a level's knobs, the low cut, a stem's share): measured again once the
+// knobs have rested MK_WAIT ms; until the answer is there the gains are the last ones, and the audio
+// thread ramps to the new ones. One measure at a time: a change during one is measured after it.
+const MK_WAIT = 150;
+const mk = { worker: null, mark: "", stems: 0, gains: [], asked: "", id: 0, busy: false, again: false, timer: 0, waiting: null };
+
+/** What the gains are measured from, as the worker gets it (and as a text: changed or not). */
+function gainQuery() {
+  const w = W(), levels = w.levels.map((l) => ({ ...l, gain: 0 })); // (a level's gain knob is on top of the make-up)
+  const shares = [...Array(mk.stems).keys()].map((i) => WA.share(w.group, w.amt, i));
+  return { wash: { levels, lowcut: w.lowcut || 0 }, shares };
+}
+
+function measureNow() {
+  if (mk.busy) { mk.again = true; return; }
+  const q = gainQuery();
+  mk.asked = JSON.stringify(q);
+  mk.busy = true;
+  mk.worker.postMessage({ op: "gains", id: ++mk.id, ...q });
+}
+
+function gainsBack({ data: m }) {
+  mk.busy = false;
+  if (m.error) {
+    mk.asked = ""; // (nothing measured: asked again at the next change or play; meanwhile no make-up)
+    failed(m.error);
+  } else {
+    mk.gains = m.gains;
+    pv.gainMs = m.ms; // (how long the measure took)
+    if (pv.on) node.port.postMessage({ op: "par", par: par() });
+  }
+  mk.waiting?.(); mk.waiting = null;
+  if (mk.again) { mk.again = false; regain(); }
+}
+
+/** After a change: measure again if what the gains depend on is not what was last asked. */
+function regain() {
+  if (!mk.worker || !pv.on) return;
+  clearTimeout(mk.timer);
+  mk.timer = setTimeout(() => { if (pv.on && JSON.stringify(gainQuery()) !== mk.asked) measureNow(); }, MK_WAIT);
+}
+
+/** A number that tells one set of pieces from another (the same stems played again: nothing to measure). */
+function piecesMark(segs, hs) {
+  let h = hs + 1;
+  for (const seg of segs.flat()) for (let i = 0; i < seg.length; i++) h = (Math.imul(h, 31) + seg[i]) | 0;
+  return `${segs.map((x) => x.length)}:${h}`;
+}
+
+/** The stems about to play (at the engine's rate): their pieces to the worker, and the gains measured before the
+ *  first frame, as a bake has them from its first frame. */
+async function firstGains(pcm, hs, wasmBytes) {
+  const fresh = !mk.worker;
+  if (fresh) {
+    mk.worker = new Worker(new URL("./wash-gains.js", import.meta.url), { type: "module" });
+    mk.worker.onmessage = gainsBack;
+    mk.worker.onerror = (e) => gainsBack({ data: { error: e.message || "the levels' measure stopped" } });
+  }
+  const answer = () => new Promise((res) => { mk.waiting = res; });
+  if (mk.busy) await answer(); // (a measure of the stems before is on its way: its answer first)
+  const segs = pcm.map((p) => WA.gainSegments(p, hs)), mark = piecesMark(segs, hs);
+  if (mark === mk.mark && JSON.stringify(gainQuery()) === mk.asked) return;
+  mk.mark = mark;
+  mk.worker.postMessage({ op: "stems", wasm: fresh ? wasmBytes.slice(0) : undefined, segs, hs }, segs.flat().map((s) => s.buffer));
+  mk.stems = pcm.length;
+  mk.gains = []; mk.again = false;
+  const done = answer();
+  measureNow();
+  await done;
+}
 // a change: heard at once (a few bytes to the audio thread, nothing made or reset there); kept a moment later
 let keep = 0;
 const washed = () => { const m = W().group & ctx.mask(); return (m & 1) + (m >> 1 & 1) + (m >> 2 & 1) + (m >> 3 & 1); };
-const changed = () => { tell(); info(); clearTimeout(keep); keep = setTimeout(() => { keep = 0; ctx.changed(); }, 400); };
-// a change not yet kept when the page goes (a reload within the wait): kept now
-for (const ev of ["pagehide", "visibilitychange"]) addEventListener(ev, () => { if (keep && (ev === "pagehide" || document.visibilityState === "hidden")) { clearTimeout(keep); keep = 0; ctx.changed(); } });
+// The settings' store is written a moment after the last change, and that write is not done when it returns: a
+// reload inside the wait, or while it is on its way, would lose the change. So every change is also put down at
+// once in PENDING (a write that is done when it returns); the store's write takes it away when it has landed, and
+// a page that finds one at its start (kept()) has the change.
+const PENDING = "sp-1ll.wash.pending";
+let stamp = 0;
+function putDown() {
+  try { localStorage.setItem(PENDING, JSON.stringify(W())); } catch { /* no room, or no storage: the store's write is all there is */ }
+}
+async function store() {
+  const mine = ++stamp;
+  keep = 0;
+  await ctx.changed();
+  if (mine === stamp) { try { localStorage.removeItem(PENDING); } catch { /* as above */ } }
+}
+/** The wash as it is to be at the page's start: stored (the store's), or the change a reload cut off. */
+export function kept(stored) {
+  let w = null;
+  try { w = JSON.parse(localStorage.getItem(PENDING) || "null"); } catch { /* not ours */ }
+  if (!w?.levels?.length || !w.devices) return stored;
+  keep = setTimeout(store, 0); // (into the store now)
+  return w;
+}
+const changed = () => { tell(); info(); stamp++; putDown(); clearTimeout(keep); keep = setTimeout(store, 400); };
 
 /** The song's size changed outside the plate (a stem's lo-fi, the card read): the size line again. */
 export function sized() { if ($("wash-info")) { pv.size = ctx.size?.(); info(); } }
@@ -89,6 +187,8 @@ export async function play() {
       node.onprocessorerror = (e) => failed(e.message || "the audio thread stopped");
       node.connect(ac.destination);
     }
+    say("measuring the levels…");
+    await firstGains(pcm, hs, wasm);
     pv.hs = hs; pv.frames = Math.max(...pcm.map((x) => x.length)) >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
     pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
     node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, amt: W().amt, mute: pv.mute, hs, par: par(), at: pv.pos }, pcm.map((x) => x.buffer));
@@ -128,7 +228,7 @@ const edited = () => { const w = W(); if (!w.edited) { w.edited = true; const o 
 const presets = () => new Map([...Object.entries(WA.PRESETS).map(([k, f]) => [k, f()]), ...Object.entries(ctx.presets?.() || {})]);
 let over = ""; // the name a second "save as" may replace
 /** What the audio thread mixes: the group, the amounts, the mutes. */
-const sendMix = () => { const w = W(); pv.sent = { group: w.group, amt: w.amt && [...w.amt] }; post({ op: "mix", group: w.group, amt: w.amt, mute: pv.mute }); };
+const sendMix = () => { const w = W(); pv.sent = { group: w.group, amt: w.amt && [...w.amt] }; post({ op: "mix", group: w.group, amt: w.amt, mute: pv.mute }); tell(); }; // (tell: the gains in the washed stems' order as it is now)
 function presetRow() {
   const w = W(), all = presets(), own = ctx.presets?.() || {}, cur = all.has(w.preset) ? w.preset : "";
   // (the plate anew first: a fresh wash gets its stems' amounts there; then everything to the audio thread)

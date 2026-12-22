@@ -80,7 +80,8 @@ void sp1ll_bake_run(int n);
  * rest, then color and space on all of it); bake k: level k alone, what its track holds.
  */
 #define SP1LL_WASH_N   960
-#define SP1LL_WASH_PAR 160
+#define SP1LL_WASH_PAR 192
+#define SP1LL_WASH_MK  160 /* par: the make-up's gains, a byte a washed stem and level (8 a stem; engine/wash.h WASH_MK_DB) */
 #define SP1LL_WASH_STEMS 4 /* the player: a wash a washed stem (par 5: how many, 0 = 1; par 6: the muted ones, a bit each); sp1ll_wash_stem(s): stem s's share in, sp1ll_wash_in = stem 0's; bake k is stem 0's level k */
 uint8_t *sp1ll_wash_par(void);
 int16_t *sp1ll_wash_in(void);

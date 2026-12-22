@@ -5,7 +5,7 @@
 // worklet runs (the same calls: what it plays at a level is that level's track), and the sand view's picture. No DOM,
 // no imports (the worklet loads it).
 
-export const LEVELS = 8, LAYERS = 4, N = 960, PAR = 160; // render.h
+export const LEVELS = 8, LAYERS = 4, N = 960, PAR = 192, PAR_MK = 160; // render.h
 /** A level's params in its record's order (wash.h), each 0..255. */
 export const LEVEL_KEYS = ["size", "density", "spread", "scan", "feedback", "keep", "reverse", "octaves", "drift", "tone", "pitch", "texture", "layers", "head", "gain", "memory"];
 /** The devices after the wash, in the engine's order (the ring on the grains, then color and space on the whole mix),
@@ -68,8 +68,9 @@ export function levelRecord(l) {
   return b;
 }
 /** The renderer's params (render.h): the levels, the fader (0..255), the song's key byte, the devices as they are now. */
-export function washPar(w, key = 0x40, fader = w.fader, only = false) {
+export function washPar(w, key = 0x40, fader = w.fader, only = false, gains = []) {
   const b = new Uint8Array(PAR), n = Math.max(1, Math.min(LEVELS, w.levels.length));
+  gains.slice(0, 4).forEach((g, q) => b.set(g.subarray(0, LEVELS), PAR_MK + LEVELS * q)); // (the make-up: a washed stem's levels, in the washed stems' order)
   b[0] = n; b[1] = u8(fader); b[2] = key; b[3] = u8(w.lowcut || 0); b[4] = only ? 1 : 0; // (only: the audition's "wash only", no dry part in the mix)
   w.levels.slice(0, n).forEach((l, k) => b.set(levelRecord(l), 8 + 16 * k));
   for (const [d, keys] of Object.entries(DEVICES)) {
@@ -101,6 +102,99 @@ export function sums(pcm, mask, amt) {
   return { group, rest };
 }
 
+// ---- the make-up: a level's track as loud as its stem ------------------------------------------
+// One gain for a washed stem's level, for the whole song: the bake and the audition both get it from
+// measureGains(gainSegments(stem)), so they have the same number and nothing in it follows the music.
+// It is measured on a fixed sample of the song: MK.windows windows of MK.seconds, spread evenly over
+// the half seconds in which the stem sounds, each with the lead-in the grains, a kept loop and a level's
+// memory need to be as they are in the song (a shorter lead-in reads the deep levels 1 to 2 dB too quiet).
+// On four real stems these numbers sit within 0.6 dB of the whole song's.
+export const MK = { windows: 8, seconds: 5, lead: 6.5, chunk: 0.5, floorDb: -30, maxDb: 12 };
+
+/** A stem's power in chunks of MK.chunk seconds (p: interleaved stereo at the engine's rate). */
+function chunkPowers(p, rate) {
+  const len = 2 * Math.round(MK.chunk * rate), out = new Float64Array(Math.ceil(p.length / len));
+  for (let c = 0; c < out.length; c++) {
+    const end = Math.min(p.length, (c + 1) * len);
+    let sum = 0;
+    for (let i = c * len; i < end; i++) sum += p[i] * p[i];
+    out[c] = sum / len;
+  }
+  return out;
+}
+
+/** Where a stem is measured: the first frames of the windows (none: the stem is silent). */
+export function gainWindows(p, hs) {
+  const rate = 48000 >> hs, pw = chunkPowers(p, rate);
+  const floor = Math.max(...pw, 0) * 10 ** (MK.floorDb / 10);
+  const sounding = [...pw.keys()].filter((c) => pw[c] > floor && pw[c] > 0);
+  if (!sounding.length) return [];
+  const n = Math.min(MK.windows, sounding.length), chunk = Math.round(MK.chunk * rate);
+  return [...Array(n).keys()].map((i) => sounding[Math.floor((i + 0.5) * sounding.length / n)] * chunk);
+}
+
+/** The frames of a stem its measure needs: for each window its lead-in and itself, as one piece
+ *  (silence where the song has not begun or is over). -> [Int16Array] */
+export function gainSegments(p, hs) {
+  const rate = 48000 >> hs, lead = Math.round(MK.lead * rate), len = Math.round(MK.seconds * rate);
+  return gainWindows(p, hs).map((start) => {
+    const seg = new Int16Array(2 * (lead + len)), from = start - lead;
+    const a = Math.max(0, from), b = Math.min(p.length >> 1, start + len);
+    if (b > a) seg.set(p.subarray(2 * a, 2 * b), 2 * (a - from));
+    return seg;
+  });
+}
+
+/** One segment through every level with no make-up: the power of what went in and of what each level
+ *  gave, over the window (the lead-in only fills the grains). */
+function measureSegment(w, par, seg, a, hs) {
+  const rate = 48000 >> hs, lead = Math.round(MK.lead * rate), frames = seg.length >> 1, levels = par[0];
+  const out = { src: 0, wash: new Float64Array(levels) };
+  w.sp1ll_wash_begin(hs);
+  new Uint8Array(w.memory.buffer, w.sp1ll_wash_par(), PAR).set(par);
+  for (let at = 0; at < frames; at += N) {
+    const n = Math.min(N, frames - at), inp = new Int16Array(w.memory.buffer, w.sp1ll_wash_in(), 2 * N);
+    for (let j = 0; j < 2 * n; j++) inp[j] = Math.round(a * seg[2 * at + j]);
+    new Int16Array(w.memory.buffer, w.sp1ll_wash_rest(), 2 * N).fill(0);
+    w.sp1ll_wash_run(n);
+    const first = Math.max(0, lead - at); // (frames of this run still in the lead-in)
+    for (let j = 2 * first; j < 2 * n; j++) out.src += inp[j] * inp[j];
+    for (let k = 0; k < levels; k++) {
+      const t = new Int16Array(w.memory.buffer, w.sp1ll_wash_bake(k), 2 * N);
+      for (let j = 2 * first; j < 2 * n; j++) out.wash[k] += t[j] * t[j];
+    }
+  }
+  return out;
+}
+
+/** The make-up of a washed stem's levels: a byte a level (0 none .. 255 MK.maxDb), LEVELS of them.
+ *  segs: gainSegments(stem); a: the stem's share in the wash (0..1]. The track, the stem's dry share
+ *  and its wash taken as unrelated sounds, is as loud as the stem when
+ *    gain^2 x wash's power = (1 - (1 - a)^2) x the stem's power
+ *  (the stem's power = what went in / a^2), the gain kept within 0 .. MK.maxDb. A level's own gain
+ *  knob is not in the measure: it stays on top. */
+export function measureGains(w, wash, segs, a, hs) {
+  const gains = new Uint8Array(LEVELS), n = Math.max(1, Math.min(LEVELS, wash.levels.length));
+  if (!segs.length || !(a > 0)) return gains;
+  const flat = wash.levels.slice(0, n).map((l) => ({ ...l, gain: 0 })); // (gain 0: x 1)
+  const par = washPar({ levels: flat, lowcut: wash.lowcut }, 0x40, 0);
+  par[5] = 1; par[6] = 0;
+  let src = 0;
+  const washPower = new Float64Array(n);
+  for (const seg of segs) {
+    const m = measureSegment(w, par, seg, a, hs);
+    src += m.src;
+    m.wash.forEach((v, k) => { washPower[k] += v; });
+  }
+  const stem = src / (a * a), want = (1 - (1 - a) ** 2) * stem;
+  for (let k = 0; k < n; k++) {
+    if (!(washPower[k] > 0) || !(want > 0)) continue;
+    const db = Math.max(0, Math.min(MK.maxDb, 10 * Math.log10(want / washPower[k])));
+    gains[k] = Math.round(255 * db / MK.maxDb);
+  }
+  return gains;
+}
+
 /** The most levels a wash of that many stems can have: a track a washed stem and level, 28 in a song's table. */
 export const TRACKS = 28;
 export const maxLevels = (washed) => Math.min(LEVELS, Math.floor(TRACKS / Math.max(1, washed)));
@@ -112,7 +206,8 @@ export function renderStemBakes(w, wash, pcm, mask, amt, hs, key = 0x40, progres
   ws.forEach((i, q) => {
     const a = share(mask, amt, i), p = pcm[i], inp = new Int16Array(n);
     for (let k = 0; k < p.length; k++) inp[k] = Math.round(a * p[k]);
-    for (const t of renderBakes(w, wash, inp, hs, key, progress && ((f) => progress((q + f) / ws.length)))) {
+    const gains = measureGains(w, wash, gainSegments(p, hs), a, hs);
+    for (const t of renderBakes(w, wash, inp, hs, key, progress && ((f) => progress((q + f) / ws.length)), gains)) {
       if (a < 1) for (let k = 0; k < p.length; k++) t[k] = Math.max(-32768, Math.min(32767, t[k] + Math.round((1 - a) * p[k])));
       out.push(each(t));
     }
@@ -191,10 +286,10 @@ export class WashPlayer {
 }
 
 /** Every level's track: [Int16Array] (interleaved stereo, the group's length), from the song's start. */
-export function renderBakes(w, wash, group, hs, key = 0x40, progress) {
+export function renderBakes(w, wash, group, hs, key = 0x40, progress, gains = null) {
   const p = new WashPlayer(w, group, null, hs), n = Math.max(1, Math.min(LEVELS, wash.levels.length));
   const out = [...Array(n)].map(() => new Int16Array(group.length));
-  p.set(washPar({ levels: wash.levels, lowcut: wash.lowcut }, key, 0));
+  p.set(washPar({ levels: wash.levels, lowcut: wash.lowcut }, key, 0, false, gains ? [gains] : []));
   while (p.pos < p.frames) {
     const at = p.pos, m = Math.min(N, p.frames - at);
     p.run(m);

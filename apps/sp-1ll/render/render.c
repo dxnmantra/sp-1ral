@@ -453,16 +453,13 @@ static void wash_block(int o, int nb)
 	 */
 	for (int s = 0; s < ns; s++) {
 		bool mute = p[6] >> s & 1u;
-		float pd = 0.0f;
 
 		for (int i = 0; i < nb; i++) { /* [0]: the stems' dry shares */
 			il[i] = (float)W.in[s][2 * (o + i)];
 			ir[i] = (float)W.in[s][2 * (o + i) + 1];
-			pd += il[i] * il[i] + ir[i] * ir[i];
 			bl[0][i] += only || mute ? 0.0f : il[i];
 			br[0][i] += only || mute ? 0.0f : ir[i];
 		}
-		pd /= (float)nb;
 		if (p[3]) { /* the low cut: what the grains get (not the dry share), 12 dB an octave below 20 Hz .. 400 Hz (153: 120 Hz) */
 			float fc = 20.0f * fx_exp2(4.321928f * (float)p[3] * u), k = fx_tan(3.1415927f * fc / (float)(48000 >> W.hs));
 			float a = 1.0f / (1.0f + k), b = (1.0f - k) * a;
@@ -487,6 +484,9 @@ static void wash_block(int o, int nb)
 		}
 		for (int k = 0; k < n; k++) { /* every level runs: a bake is its track from the song's start */
 			const uint8_t *rec = p + 8 + WASH_REC * k;
+			/* the level's make-up on this stem: a byte, 0 none .. 255 WASH_MK_DB */
+			float mk_db = (float)p[SP1LL_WASH_MK + WASH_LEVELS * s + k] * (WASH_MK_DB / 255.0f);
+			float mk = fx_exp2(mk_db / 6.0206f);
 			float ml[96], mr[96];
 
 			if (rec[WASH_MEM]) {
@@ -509,7 +509,7 @@ static void wash_block(int o, int nb)
 					mr[i] = g * (ir[i] + c * sr);
 				}
 			}
-			wash_lv_run(&W.lv[s][k], rec, rec[WASH_MEM] ? ml : il, rec[WASH_MEM] ? mr : ir, l, r, nb, pd);
+			wash_lv_run(&W.lv[s][k], rec, rec[WASH_MEM] ? ml : il, rec[WASH_MEM] ? mr : ir, l, r, nb, mk);
 			for (int i = 0; i < nb; i++) { /* as its track holds it */
 				int16_t a = wash_i16(l[i]), b = wash_i16(r[i]);
 

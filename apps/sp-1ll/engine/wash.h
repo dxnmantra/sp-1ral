@@ -13,7 +13,8 @@
 #define WASH_LEVELS 8
 #define WASH_LAYERS 4
 #define WASH_REC    16 /* a level's record */
-#define WASH_MK_S   6.0f /* the make-up's time, seconds */
+#define WASH_MK_MS  25.0f /* the make-up: a change of its gain closes at this time constant (there in ~50 ms) */
+#define WASH_MK_DB  12.0f /* ... and its most, dB (a gain byte: 0 none .. 255 this) */
 
 /* A level's record, u8 each (WASH_REC bytes; the rest 0). */
 enum { WASH_SIZE,    /* grain size, 10 ms .. 1 s */
@@ -41,8 +42,7 @@ struct wash_lv {
 	bool back[WASH_LAYERS], on;
 	uint32_t blk;
 	float ein, eout; /* the level control: the source's power (fast up, 10 s down), the grains' (1 s) */
-	uint32_t act;    /* blocks the source has sounded */
-	float ed, ew, mk; /* the make-up: the dry share's power and the grains', over the same time; the gain */
+	float mk;        /* the make-up's gain as it is (on its way to the one asked for) */
 };
 
 /* idx: the level's place (its grains' seeds). */
@@ -51,16 +51,23 @@ void wash_lv_init(struct wash_lv *w, uint32_t idx);
  * grains out (wet only; ol / or are set, not added to).
  */
 void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const float *ir, float *ol,
-		 float *orr, int nb, float pd);
+		 float *orr, int nb, float mk);
 
 /* Fader 2 (f, 0..1) over n bakes: the bottom is the dry group, bake k sits at k / n, and
- * between two neighbors the lower one fades out as the upper comes in, at equal power.
+ * between two neighbors the lower one fades out as the upper comes in, at equal power (the
+ * byte nearest a level: that level alone).
  * Returns the lower neighbor (0: the dry group, k: bake k; n: the last bake alone) and the two
  * gains.
  */
 static inline int wash_xf(float f, int n, float *ga, float *gb)
 {
 	float x = (f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f) * (float)n;
+	/* the fader is a byte, and a level seldom falls on one (4 levels: 63.75, 127.5, 191.25):
+	 * the byte nearest a level is that level, with nothing of a neighbor in it
+	 */
+	float near = (float)(int)(x + 0.5f), off = x > near ? x - near : near - x;
+
+	x = off <= 0.5f * (float)n / 255.0f ? near : x;
 	int lo = (int)x;
 
 	if (lo >= n) {

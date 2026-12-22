@@ -24,7 +24,8 @@ const MODES = ["hot cues", "loop rolls", "punch pads", "granular"];
 export const modeOf = (set) => { const m = SET.padMode(set.settings.pads); return MODES.includes(m) ? m : "chords"; };
 const washed = (song) => (song.wash ? [0, 1, 2, 3].filter((i) => song.wash.group >> i & 1) : []);
 const washPlays = (song, set) => washed(song).length > 0 && modeOf(set) === "granular";
-const brakeOn = (set) => modeOf(set) === "granular" || set.settings.fn_brake === "brake";
+// (a chord set has no brake whatever the setting says: function + rocker is the chords')
+const brakeOn = (set) => modeOf(set) === "granular" || (set.settings.fn_brake === "brake" && modeOf(set) !== "chords");
 
 /** The stems as the device plays them: the chain and the macro after the bake (chains.mjs stemBake). */
 function slotsOf(song) {
@@ -142,7 +143,7 @@ function masterCard(song, set, slots) {
       : mode === "granular" ? [["grains", "granular on the whole mix, then what its map turns on: the band bank, the echo-verb, tape color"]] : []),
     ...(mode === "chords" ? [["chords", `function + track: the chord sound over the mix${st.chord_replaces === "off" ? "" : "; while it sounds the other stem is cut"}`]] : []),
     ...(lanes.length ? [["lanes", lanes.join("; ")]] : []),
-    ["brake", brakeOn(set) ? "function + rwd held: the whole mix, in the tuning record's style" : "off in this set"],
+    ["brake", brakeOn(set) ? "function + rwd held: the whole mix, in the tuning record's style" : mode === "chords" ? "off in a chord set: function + rocker is the chords'" : "off in this set"],
     ["tape bed", lofi ? "on (a lo-fi song): brown noise added to the finished mix, under the master volume" : "off: no lo-fi stem"],
     ...(hs ? [["rate", "every stem is lo-fi: the mix runs at 24 khz and goes to 48 khz before the master volume"]] : []),
     ["volume keys", `vol+ / vol-: the master volume, 16 steps, on the whole mix after all of the above${routed}; the same with track or function held`],

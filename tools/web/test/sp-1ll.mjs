@@ -1988,6 +1988,11 @@ test("s: the summary's cards: a fader's source, chain, pan, send and keys; funct
   assert.match(row(gran, 5, "tape bed"), /^on /);
   assert.match(row(gran, 5, "volume keys"), /the master volume, 16 steps, on the whole mix after all of the above/);
   assert.match(row(chords, 5, "brake"), /^off/);
+  // a chord set has no brake whatever the setting says (function + rocker is the chords'): the card and the moves asked
+  const braked = sumSet({ fn_brake: "brake" }), has = (set) => SM.moves(song, set).some((m) => /the brake/.test(m.label));
+  assert.equal(row(SM.describe(song, braked), 5, "brake"), "off in a chord set: function + rocker is the chords'");
+  assert.match(row(SM.describe(song, sumSet({ pads: "loop rolls", fn_brake: "brake" })), 5, "brake"), /^function \+ rwd held/);
+  assert.deepEqual([has(braked), has(sumSet({ pads: "loop rolls", fn_brake: "brake" })), has(sumSet({ pads: "loop rolls" })), has(sumSet({ pads: "granular" }))], [false, true, false, true]);
 });
 
 test("s: the processor check: what it lists the engine at the device's cap refuses (a nack), the change it names admits it there, what it does not list is admitted; a wash's level move with 2 and 4 washed stems; the preview keeps the device's cap", async () => {

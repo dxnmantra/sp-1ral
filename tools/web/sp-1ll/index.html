@@ -180,6 +180,17 @@
       <div class="keys" id="wash-pages"></div><div id="wash-fields" class="fields"></div>
       <div id="wash-status" class="status" role="status" aria-live="polite">load stems first.</div>
     </section>
+    <!-- the summary (summary.mjs): what would be uploaded now, as the device will play it, and what it will refuse -->
+    <section class="plate span-all" id="summary" aria-label="summary">
+      <h2><span>summary<a class="qk" href="help.html#summary" aria-label="help: summary">?</a></span></h2>
+      <p class="note">what this song and the set play on the device, from the settings as they are now: read it before an upload.</p>
+      <ul class="list cards" id="sum-chain" aria-label="signal chain"></ul>
+      <h3 class="sub">processor check</h3>
+      <div id="sum-cpu" class="status" role="status" aria-live="polite">load stems first.</div>
+      <ul class="list" id="sum-refused" aria-label="refused combinations"></ul>
+      <p class="note">these are the cost model's numbers (the device's own admission code, run here on a silent copy of the song), not a measurement. the model reads high (at rest on a lo-fi wash set about 982, where the emulator counted about 777), so refused is what the device will do, not proof that the processor is out of time. one song at a time: a mix-in toward a second song is not counted.</p>
+    </section>
+
     <section class="plate" aria-label="upload">
       <h2><span>upload<a class="qk" href="help.html#upload" aria-label="help: upload">?</a></span></h2>
       <div class="tape">
@@ -256,6 +267,7 @@
       <div class="keys"><label for="jam-pick" class="sr">jam to add</label><select data-menu id="jam-pick" aria-label="jam to add"></select><button id="jam-add" type="button">add jam</button></div>
       <div class="keys"><button id="set-export" type="button">export json</button>
         <label for="set-import">import json</label><input id="set-import" type="file" accept=".json,application/json"></div>
+      <p class="note">what this set plays with the loaded song, and what the device will refuse: the <a href="#summary">summary</a>.</p>
       <div class="keys"><button id="set-upload" type="button" disabled>upload set</button></div>
       <div id="set-status" class="status" role="status" aria-live="polite">connect the installer to upload the set.</div>
     </section>

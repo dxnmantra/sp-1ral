@@ -620,6 +620,23 @@ void sp1ll_live_wash(const uint8_t *set)
 	eng_wash_cfg(&R.E.cfg, set);
 }
 
+/* The whole set as the device takes it (a set record's first block: its settings, the pad mode
+ * with them, and its lanes, admitted; engine.h eng_lanes_set), and the CPU cap for this run:
+ * pct 0 keeps the tuning record's (the device's, 85 % of the 1,333 cycles of a frame by
+ * default); any other value replaces it for this run only, in percent of a frame, 255 at most
+ * (255 = 3,399 cycles a frame: nothing a set can ask for is refused, so the model reads what
+ * a combination costs where the device would refuse it). The lift is this renderer's alone:
+ * the firmware never calls this and has no such setting. After sp1ll_live_begin (which sets
+ * the tuning record's cap again), before its first event.
+ */
+void sp1ll_live_set(const uint8_t *set, uint32_t pct)
+{
+	if (pct) {
+		R.E.cfg.budget_pct = (uint8_t)(pct < 255 ? pct : 255);
+	}
+	eng_lanes_set(&R.E, set);
+}
+
 int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t *tune, uint32_t tlen)
 {
 	struct eng_cfg c;

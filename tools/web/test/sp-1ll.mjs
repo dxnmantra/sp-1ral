@@ -18,6 +18,8 @@
 // (n) folder queue (batch.mjs): grouping; 10 songs, one failing, retry, re-import skipped, card full
 // (o) the rack's meter (chains.mjs admit): songCost when nothing is refused, busy / no-room refusals, the split; mac_def
 //     on the smallest card with a song region, cancel, lost link (real C core)
+// (s) the summary (summary.mjs): the signal chain's cards from the song and the set; the processor check against the
+//     engine at the device's cap (what it lists as refused nacks there, what it says fits does not); the preview's cap
 // Needs: cc and python (the workspace .venv, else python3).
 import { createRequire } from "node:module";
 import { spawn, execFileSync } from "node:child_process";
@@ -40,6 +42,7 @@ import * as BK from "../sp-1ll/bake.mjs";
 import * as ME from "../sp-1ll/macedit.mjs";
 import * as LV from "../sp-1ll/live.mjs";
 import * as WA from "../sp-1ll/wash.mjs";
+import * as SM from "../sp-1ll/summary.mjs";
 
 const require = createRequire(import.meta.url);
 const S = require("../sprl.js");
@@ -1940,6 +1943,88 @@ test("p: the worklet (preview-worklet.js) plays the live API's samples exactly a
   const s = run(48000, 20, { 10: { op: "stop" } });
   assert.ok(s.slice(10).every(([l, rr]) => l.every((v) => v === 0) && rr.every((v) => v === 0)), "stopped: silence");
   delete globalThis.AudioWorkletProcessor; delete globalThis.registerProcessor; delete globalThis.sampleRate;
+});
+
+// ---- (s) the summary: the signal chain in words, the processor check ---------------------------------------------
+const sumLane = () => ({ src: "off", rate: 2, triplet: false, depth: 8, bind: "vol", slot: 0, node: 0, param: 0, points: [0, 85, 170, 255], morph: 255 });
+const sumSet = (settings = {}) => ({ settings, lanes: [0, 1, 2, 3].map(sumLane) });
+function sumSong({ lofi = 0, on = [], wash = null } = {}) { // 4 stems as page.mjs packOptions has them; on: a stem's nodes on at the start
+  const chain = (types = []) => { const c = C.fromRecord(new Uint8Array(48)); types.forEach((t, k) => { c.nodes[k] = C.node(t, true); }); return types.length ? G.chainRecord(c) : new Uint8Array(48); };
+  return { files: ["Kit.wav", "b.wav", "o.wav", "v.wav"], bpm: 120, wash,
+    opts: { bpm: 120, downbeat: 0, beats_per_bar: 4, tflags: G.T_GRID, roles: [0, 1, 2, 3], names: G.ROLES, trims: [0, 8, 0, 0], chains: [0, 1, 2, 3].map((i) => chain(on[i])),
+      macros: [null, null, null, null], bake: [0, 0, 0, 0], lofi, bits: 16, mono: 0, pan: [0, -0.5, 0, 0] } };
+}
+
+test("s: the summary's cards: a fader's source, chain, pan, send and keys; function + fader / track by the set's mode; the wash and what its devices are on; the master down to the volume keys", () => {
+  const song = sumSong({ lofi: 1, on: [["filter", "color"]], wash: { group: 3, amt: [128, 255, 0, 0], levels: 4 } });
+  const row = (cards, n, k) => cards[n].rows.find((r) => r[0] === k)?.[1];
+  const chords = SM.describe(song, sumSet()), gran = SM.describe(song, sumSet({ pads: "granular", wash: { on: "group" } }));
+  assert.deepEqual(chords.map((c) => c.title), ["fader 1: drums", "fader 2: bass", "fader 3: other", "fader 4: vocals", "wash", "master"]);
+  assert.equal(row(chords, 0, "source"), "Kit.wav (drums), 24 khz");
+  assert.equal(row(chords, 1, "source"), "b.wav (bass), 24 khz, trim +2 db");
+  assert.equal(row(chords, 0, "chain"), "filter (on) > tape color (on) > echo-verb");
+  assert.match(row(chords, 1, "chain"), /^filter > tape color > echo-verb, all off/);
+  assert.deepEqual([row(chords, 0, "pan"), row(chords, 1, "pan")], ["center", "50 % left"]);
+  assert.match(row(chords, 2, "send"), /^to the echo-verb's bus, function \+ fader 3: up to \d+ %$/, "the other stem's default macro sends");
+  assert.equal(row(chords, 0, "send"), "none");
+  // the pad mode: chords and the stems' macros, against the wash's layer of a granular set
+  assert.match(row(chords, 0, "function + fader"), /^macro default \(drums\): .*beat repeat/);
+  assert.deepEqual([0, 1, 2, 3].map((i) => row(chords, i, "function + track")), [1, 4, 5, 6].map((d) => `chord ${d} of the song's key`));
+  assert.equal(row(SM.describe(song, sumSet({ pads: "loop rolls" })), 3, "function + track"), "a roll of 1/32 while held");
+  assert.match(row(gran, 1, "function + fader"), /^the wash's level/);
+  assert.match(row(gran, 3, "function + track"), /^ring: its other scene/);
+  assert.match(row(SM.describe(sumSong(), sumSet({ pads: "granular" })), 1, "function + fader"), /^granulate \(default\): mix, size/, "no bakes: the live grains' map");
+  // the wash: where it sits, each stem's amount, what the devices are on (set byte 500), and a set that does not play it
+  assert.equal(row(gran, 4, "baked"), "4 levels of each washed stem: drums 50 %, bass 100 %");
+  assert.match(row(gran, 0, "wash"), /^its bake plays here in the stem's place \(50 %/);
+  assert.equal(row(gran, 2, "wash"), undefined, "a stem that is not in the wash");
+  assert.equal(row(gran, 4, "color, space"), "on the wash only (set byte 500)");
+  assert.equal(row(SM.describe(song, sumSet({ pads: "granular" })), 4, "color, space"), "on the whole mix (set byte 500)");
+  assert.match(row(chords, 4, "played"), /^not played: this set's function \+ track mode is chords/);
+  assert.match(row(gran, 5, "wash devices"), /^none here/);
+  assert.match(row(gran, 5, "tape bed"), /^on /);
+  assert.match(row(gran, 5, "volume keys"), /the master volume, 16 steps, on the whole mix after all of the above/);
+  assert.match(row(chords, 5, "brake"), /^off/);
+});
+
+test("s: the processor check: what it lists the engine at the device's cap refuses (a nack), the change it names admits it there, what it does not list is admitted; a reading under the cap that is refused all the same; a wash's level move with 2 and 4 washed stems; the preview keeps the device's cap", async () => {
+  const mod = WASM(), F = 400000, CAP = Math.floor(1333 * 85 / 100);
+  // the engine at the device's cap (no pct), by the test's own hand
+  const onDevice = (song, set, list, change) => { const l = new LV.Live(mod, SM.probe(song, F, change)); l.set = SETM.setRecord(set).slice(0, 512); return SM.ask(l, list); };
+  const single = (r, re) => r.refused.find((x) => x.labels.length === 1 && re.test(x.labels[0]));
+  // a 48 kHz song in a chord set: each macro is refused, a chord alone is not
+  const song = sumSong(), set = sumSet(), r = await SM.check(mod, song, set), list = SM.moves(song, set), move = (re) => list.find((m) => re.test(m.label));
+  assert.equal(r.cap, CAP);
+  assert.equal(r.rest, onDevice(song, set, []).peak, "at rest: what the engine at its cap reads");
+  const drums = single(r, /fader 1: the drums macro/), bass = single(r, /fader 2: the bass macro/);
+  assert.ok(drums && drums.reads > CAP && r.all >= drums.reads, `the drums' macro: ${JSON.stringify(drums)}, everything ${r.all}`);
+  { const d = onDevice(song, set, [move(/fader 1/)]); assert.ok(d.nacks > 0 && d.peak <= CAP, `the device refuses it: ${JSON.stringify(d)}`); }
+  // the bass macro: admitted with every stem at 24 kHz, at the number the check gave
+  assert.deepEqual([bass.fix.label, bass.fix.fits], ["every stem stored at 24 khz", true]);
+  assert.deepEqual(onDevice(song, set, [move(/fader 2/)], { lofi: true }), { peak: bass.fix.reads, nacks: 0 });
+  // the drums' macro at 24 kHz reads under the cap and is refused all the same (its beat repeat comes in at its 48 kHz cost): not called a fit
+  assert.ok(!drums.fix.fits && drums.fix.reads < CAP, JSON.stringify(drums.fix));
+  { const d = onDevice(song, set, [move(/fader 1/)], { lofi: true }); assert.ok(d.nacks > 0 && d.peak < drums.fix.reads, `refused on the device: ${JSON.stringify(d)}`); }
+  assert.ok(r.refused.some((x) => x.labels.length === 2), "pairs of controls that are each admitted alone");
+  { const d = onDevice(song, set, [move(/a chord/)]); assert.ok(!single(r, /a chord/) && d.nacks === 0, `a chord alone is not listed and not refused: ${JSON.stringify(d)}`); }
+  // a chain that does not fit at rest: said first and alone, with the node to turn off
+  const heavy = await SM.check(mod, sumSong({ on: [["filter", "color"], ["space"]] }), sumSet({ pads: "granular" }));
+  assert.ok(heavy.rest > CAP && heavy.refused.length === 1 && /^at rest/.test(heavy.refused[0].labels[0]) && heavy.refused[0].fix.fits, JSON.stringify(heavy));
+  // a 48 kHz song with a baked wash in a granular set: the level move is admitted with 2 washed stems and with 4, and reads over the rest while it
+  // lasts (the two peak the same: one stem crossfades at a time)
+  const washOf = (group) => sumSong({ wash: { group, amt: null, levels: 4 } }), gs = sumSet({ pads: "granular" });
+  const level = (group) => onDevice(washOf(group), gs, [SM.moves(washOf(group), gs).find((m) => /the wash's level/.test(m.label))]);
+  const w4 = await SM.check(mod, washOf(15), gs), l4 = level(15), l2 = level(3);
+  assert.ok(l4.peak >= l2.peak && l2.peak > w4.rest && l4.peak <= CAP && !l4.nacks && !l2.nacks, `the level move: ${JSON.stringify([l2, l4])}, rest ${w4.rest}`);
+  assert.ok(!single(w4, /the wash's level/));
+  // the lifted cap stays in the check: the preview's engine (a Live with no set) runs at the device's cap and refuses there
+  const pv = new LV.Live(mod, previewSong({ dry: true }));
+  assert.equal(pv.begin(0), 0);
+  assert.equal(pv.stat().cap, CAP);
+  pv.wash = SETM.setRecord({ settings: { wash: {} } }).slice(0, 512);
+  { const d = SM.ask(pv, [move(/fader 1/)]); assert.ok(d.nacks > 0 && d.peak <= CAP && pv.stat().cap === CAP, `the preview, the set's wash layer passed as the page does, refuses the drums' macro: ${JSON.stringify(d)}`); }
+  const worklet = fs.readFileSync(new URL("../sp-1ll/preview-worklet.js", import.meta.url), "utf8");
+  assert.ok(!/\.pct\b|sp1ll_live_set|\.set\s*=[^=]/.test(worklet), "the preview's worklet never lifts the cap");
 });
 
 // ---- run ---------------------------------------------------------------------------------------

@@ -16,6 +16,7 @@ import * as ME from "./macedit.mjs";
 import * as PV from "./preview.mjs";
 import * as WA from "./wash.mjs";
 import * as WP from "./washpanel.mjs";
+import * as SM from "./summary.mjs";
 import { hardware } from "./panel.mjs";
 
 const S = globalThis.SPRL;
@@ -507,7 +508,7 @@ st.set = set0();
 const songs = () => (st.lib?.entries || []).filter((e) => !(e.flags & G.F_SET));
 const songName = (uid) => { const e = songs().find((x) => x.uid === uid); return e ? e.title || "untitled" : "missing song"; };
 const btn = (t, fn, label) => Object.assign(document.createElement("button"), { type: "button", textContent: t, onclick: fn, ...(label ? { ariaLabel: label } : {}) });
-const saveSet = () => setting("set", st.set).catch(() => {});
+const saveSet = () => { SM.show(); return setting("set", st.set).catch(() => {}); };
 const setChanged = () => { saveSet(); showSet(); };
 
 /** The editor's set -> the set json (set.mjs): songs resolved on the device's catalog, presets to chain bytes. */
@@ -1368,6 +1369,7 @@ function heavyShow() {
   const w = sl.length ? C.heavyLine(C.songCost(sl.map((x) => played(x).chain), costTable(), costOpts()), costTable()) : "";
   RK.meter();
   PV.touch(); // previewing: the edit reaches the engine
+  SM.show();
   say("heavy", w, !!w);
   $("heavy").hidden = !w;
   return w;
@@ -1606,7 +1608,7 @@ PV.init({
   onStat: RK.liveStat, onState: (on) => { if (on) WP.stop("the engine preview plays"); RK.preview(on); },
 });
 WP.init({
-  get: () => st.wash, changed: () => setting("wash", st.wash).catch(() => {}), key: washKey, mask: washMask,
+  get: () => st.wash, changed: () => { SM.show(); return setting("wash", st.wash).catch(() => {}); }, key: washKey, mask: washMask,
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   grid: () => (st.match && st.bpm ? { beat: 60 / st.bpm * RATE, down: st.downbeat, bpb: st.bpb } : null), mark: (x) => { if (x !== waveAt) waveMark(x); },
   names: () => slots().map((x) => x.name), ready: () => st.stems.length > 0 && !stemError(),
@@ -1621,8 +1623,19 @@ WP.init({
   inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },
   field, num, sel,
 });
+// ---- the summary (summary.mjs): the signal chain in words and the processor check, from what would be uploaded now ----
+SM.init({
+  ready: () => st.stems.length > 0 && !stemError(),
+  song: () => {
+    const { order, opts } = packOptions(), stretched = st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID;
+    const wash = st.wash.on && st.wash.group & washMask() ? { group: st.wash.group & washMask(), amt: st.wash.amt, levels: st.wash.levels.length } : null;
+    return { opts, files: order.map((s) => s.name), bpm: stretched ? st.project : opts.bpm, wash };
+  },
+  set: () => ({ settings: { ...st.set.settings, project_bpm: st.project, wash: washSet(st.set.settings.wash) }, lanes: st.set.lanes }),
+  tune: () => T.pack(costTable()),
+});
 $("wave").addEventListener("pointerdown", (e) => { const r = e.currentTarget.getBoundingClientRect(); if (!e.button && st.stems.length) WP.seek((e.clientX - r.left) / r.width); });
-setting("wash").then((w) => { w = WP.kept(w); if (w?.levels?.length && w.devices) { st.wash = w; WP.show(); } }).catch(() => {});
+setting("wash").then((w) => { w = WP.kept(w); if (w?.levels?.length && w.devices) { st.wash = w; WP.show(); SM.show(); } }).catch(() => {});
 setting("washPresets").then((p) => { if (p && typeof p === "object") { st.washPresets = p; WP.show(); } }).catch(() => {});
 chordFields();
 loadPresets();

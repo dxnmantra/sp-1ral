@@ -21,6 +21,7 @@
 // container lights the key by the switch, which opens advanced.
 // The preview: play runs the engine in the AudioWorklet (blocks and position move, the live cycle model and the output
 // level show), the faders and keys go live, a knob's chain reaches the engine as a new header, stop stops it.
+// The summary: its cards for the loaded song, the processor check's result on the plate, a set setting followed.
 //   node tools/web/test/sp-1ll-browser.mjs
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -1210,6 +1211,36 @@ try {
     assert.equal(await shown("#tune-status"), 1);
     await js(`${led2}.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }))`);
     assert.equal(await js(`document.getElementById("tune-status").classList.contains("error")`), false);
+  });
+
+  await check("the summary: a card a fader, the wash and the master for the loaded song; the processor check has asked the engine and lists what it refuses; a set setting changes both", async () => {
+    await js(`import("/sp-1ll/summary.mjs").then((m) => { window.__sm = m.state; })`);
+    const checked = async (after = -1) => { // the first check finished after `after`; one that ended in an error is said
+      await until(`window.__sm().done > ${after}`, "the check ran", 60000);
+      assert.equal(await js(`document.getElementById("sum-cpu").textContent.startsWith("no check") ? document.getElementById("sum-cpu").textContent : ""`), "");
+      await until(`!!window.__sm().result`, "the check's result", 60000);
+      return js(`({ ...window.__sm().result, done: window.__sm().done })`);
+    };
+    const cards = () => js(`[...document.querySelectorAll("#sum-chain > li")].map((li) => [li.querySelector("h3").textContent, ...[...li.querySelectorAll("dt")].map((d) => d.textContent + "=" + d.nextElementSibling.textContent)])`);
+    const pad = (v) => js(`(() => { const l = [...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track");
+      const s = document.getElementById(l.htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change")); })()`);
+    const r = await checked(), c = await cards(), cap = Math.floor(1333 * TUNE.defaults()[TUNE.I.budget_pct] / 100);
+    assert.equal(await shown("#summary"), 1, "in the simple view too");
+    assert.deepEqual(c.map((x) => x[0]), ["fader 1: drums", "fader 2: vocals", "fader 3", "fader 4", "wash", "master"]);
+    assert.ok(c[0].some((t) => /^source=groove-drums\.wav \(drums\)/.test(t)) && c[0].some((t) => /^chain=/.test(t)) && c[0].some((t) => /^function \+ track=chord 1 /.test(t)), c[0].join(" | "));
+    assert.ok(c[5].some((t) => /^volume keys=vol\+ \/ vol-: the master volume/.test(t)), c[5].join(" | "));
+    assert.ok(r.cap === cap && r.rest > 0 && r.rest <= cap && r.all >= r.rest && r.runs > 3, JSON.stringify(r));
+    assert.match(await js(`document.getElementById("sum-cpu").textContent`), new RegExp(`^the model at rest: ${r.rest.toLocaleString("en-US")} of ${cap.toLocaleString("en-US")} cycles a frame`));
+    const rows = await js(`[...document.querySelectorAll("#sum-refused > li")].map((e) => e.textContent)`);
+    assert.equal(rows.length, r.refused.length + (r.more ? 1 : 0));
+    r.refused.forEach((x, i) => assert.ok(rows[i].startsWith(x.labels.join(" + ") + ": refused."), rows[i]));
+    // the set's pad mode: the function rows are the granular map's, and the check runs again on that set
+    await pad("granular");
+    const g = await checked(r.done), gc = await cards();
+    assert.ok(gc[1].some((t) => /^function \+ fader=granulate \(default\)/.test(t)) && gc[5].some((t) => /^grains=/.test(t)), gc[1].join(" | "));
+    assert.notEqual(g.all, r.all, "another set, another worst case");
+    await pad("");
+    await checked(g.done);
   });
 
   await check("no horizontal overflow at 1440, 1280, 1100", async () => {

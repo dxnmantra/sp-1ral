@@ -899,6 +899,7 @@ struct eng_nk {
 	uint16_t over : 12; /* the last request over the cap, until its refusal takes it (ask) */
 };
 _Static_assert(sizeof(struct eng_nk) == 6, "struct eng_nk: 6 bytes");
+_Static_assert(ENG_NK_N <= 16, "struct eng_nk why: 4 bits");
 
 struct eng {
 	struct eng_port port;

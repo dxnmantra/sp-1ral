@@ -1827,7 +1827,8 @@ static void rep_main(void *a, void *b, void *c)
 				rep_sw[ENG_ST_MASTER], rep_sw[ENG_ST_GWRITE], rep_sw[ENG_ST_BANK],
 				rep_sw[ENG_ST_WASH], rep_sw[ENG_ST_BED], rep_sw[ENG_ST_UP],
 				rep_sw[ENG_ST_OUT], rep_sw[ENG_ST_TAIL], (unsigned int)wfx,
-				(unsigned int)eng.nk.line, nk_name[eng.nk.why], (unsigned int)eng.nk.ask,
+				(unsigned int)eng.nk.line,
+				eng.nk.why < ENG_NK_N ? nk_name[eng.nk.why] : "?", (unsigned int)eng.nk.ask,
 				(unsigned int)eng.nk.wash);
 			(void)con_end();
 #endif

@@ -355,8 +355,10 @@ static int64_t floordiv(int64_t x, int64_t d)
 	return x >= 0 ? x / d : -1 - (-x - 1) / d;
 }
 
-/* A refusal: the double flash, and which rule it was for the read-out (struct eng_nk). An effect
- * that would not latch (ENG_NK_BUSY) was over the cap if that is what its latch met.
+/* A refusal: the double flash, and which rule it was for the read-out (struct eng_nk). The
+ * cycles asked are the refusal's own: an ENG_NK_CPU site calls right after its failed fits(), and
+ * an effect that would not latch (ENG_NK_BUSY) was over the cap if its latch left a number (the
+ * paths to a latch clear the last one first: latch, eng_fx_latch, gm_fx, lane_latch).
  */
 static void nack_(struct eng *e, int why, int line)
 {
@@ -1482,6 +1484,7 @@ static int read_cost(const struct eng *e)
 }
 
 static bool cpu_ok(struct eng *e);
+static bool room(const struct eng *e);
 static void gr_reset(struct eng *e);
 static void gr_apply(struct eng *e);
 static void gr_out(struct eng *e, bool back);
@@ -4095,7 +4098,7 @@ static bool cut_back(struct eng *e, int n)
 	float m = s->mute.tgt;
 
 	s->mute.tgt = 1.0f;
-	bool ok = cpu_ok(e);
+	bool ok = room(e);
 
 	s->mute.tgt = m;
 	if (ok) {
@@ -6413,7 +6416,9 @@ static void nk_over(struct eng *e, int over)
 	e->nk.over = (uint16_t)(ask < 4095 ? ask : 4095);
 }
 
-/* The CPU cap holds with `more` cycles a frame on top of the model. */
+/* The CPU cap holds with `more` cycles a frame on top of the model: a request's check (a
+ * refusal's number is kept for its nack).
+ */
 static bool fits(struct eng *e, int more)
 {
 	int over = eng_fx_cycles(e) + more - eng_fx_budget(e);
@@ -6422,6 +6427,12 @@ static bool fits(struct eng *e, int more)
 		nk_over(e, over);
 	}
 	return over <= 0;
+}
+
+/* The same as a probe: nothing was asked for, nothing is kept (a slot waiting to come back). */
+static bool room(const struct eng *e)
+{
+	return eng_fx_cycles(e) <= eng_fx_budget(e);
 }
 
 /* The CPU cap holds (after a tentative change). */
@@ -6590,7 +6601,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	const uint8_t *kb = fx_def[id];
 	float k[ENG_KNOBS];
 
-	e->nk.over = 0; /* refused from here on: busy, unless the cap says so below */
+	e->nk.over = 0; /* refused from here on: busy, unless the cap says so below (nack_) */
 	if (x->guard || (id == ENG_FX_GRAIN && win_busy(e))) {
 		return false; /* the CPU guard's: out until bypassed; the wash holds its window */
 	}
@@ -6712,6 +6723,7 @@ bool eng_fx_latch(struct eng *e, int id, int tgt)
 		e->fx[id].on = false;
 		return true;
 	}
+	e->nk.over = 0;
 	if (tgt > ENG_TGT_SEND || (tgt == ENG_TGT_SEND && id != ENG_FX_VERB) ||
 	    !latch(e, id, tgt, -1, -1)) {
 		nack(e, ENG_NK_BUSY);
@@ -6926,6 +6938,7 @@ static bool gm_fx(struct eng *e, int id, bool want, bool *on, bool *ref)
 		}
 		*on = *ref = false;
 	} else if (!*on && !*ref) {
+		e->nk.over = 0;
 		*on = (x->tgt < 0 || x->tgt == ENG_TGT_MASTER) && latch(e, id, ENG_TGT_MASTER, -1, -1);
 		if (!*on && !gr_take(e)) { /* the stems are dry and it does not fit (or the guard holds it) */
 			*ref = true;
@@ -7743,7 +7756,7 @@ static void gr_step(struct eng *e)
 			was[n] = e->slot[n].mute.tgt;
 			e->slot[n].mute.tgt = e->slot[n].cut || e->slot[n].setup ? was[n] : 1.0f;
 		}
-		ok = cpu_ok(e);
+		ok = room(e);
 		for (int n = 0; n < ENG_SLOTS; n++) {
 			e->slot[n].mute.tgt = was[n];
 		}
@@ -8858,6 +8871,7 @@ static bool lane_latch(struct eng *e, const uint8_t *r)
 	int a = r[4] < ENG_SLOTS ? r[4] : 0, b = r[4] < ENG_SLOTS ? r[4] : ENG_SLOTS - 1;
 	unsigned got = 0;
 
+	e->nk.over = 0;
 	if (r[3] == ENG_LB_SEND) {
 		return latch(e, ENG_FX_VERB, ENG_TGT_SEND, -1, -1);
 	}

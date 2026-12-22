@@ -2276,6 +2276,16 @@ static void test_fx_admission(void)
 	/* a busy instance never moves */
 	CHECK(!eng_fx_latch(&E, ENG_FX_COLOR, 0) && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER);
 	CHECK(E.nk.why == ENG_NK_BUSY && !E.nk.ask); /* (not the cap's refusal: no number) */
+	/* a number left by a refusal that ended without a flash is nobody else's: a refusal that
+	 * never reaches a latch stays busy, and the cap's next one shows its own
+	 */
+	E.nk.over = 1500;
+	CHECK(!eng_fx_latch(&E, ENG_FX_COLOR, ENG_TGT_SEND) && E.nk.why == ENG_NK_BUSY && !E.nk.ask);
+	E.nk.over = 1500;
+	CHECK(!eng_fx_latch(&E, ENG_FX_COLOR, 0) && E.nk.why == ENG_NK_BUSY && !E.nk.ask);
+	E.nk.over = 1500;
+	adm(ENG_FX_GRAIN, ENG_TGT_MASTER, cy[ENG_CY_GRAIN]); /* (8 voices: it does not fit) */
+	CHECK(E.nk.why == ENG_NK_CPU && E.nk.ask != 1500);
 	/* dearer modes: admitted like a latch, a refusal keeps the mode */
 	CHECK(eng_fx_latch(&E, ENG_FX_COLOR, -1) && eng_fx_latch(&E, ENG_FX_DUCK, -1));
 	run(12);

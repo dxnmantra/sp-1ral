@@ -5,7 +5,7 @@
 //   { op: "stretch", id, channels, alpha, semis, mode } -> { id, channels } (+ { id, progress })
 //   { op: "pack", id, pcm: [Int16Array], opts }     -> { id, image } (+ { id, progress } on the way)
 //   { op: "bake", id, wasm, pcm: [Int16Array], opts } -> { id, result: bake.mjs bakeStems }
-//   { op: "wash", id, wasm, pcm: [Int16Array at the engine's rate], mask, levels, hs, key } -> { id, tracks: [encoded: a washed stem's levels, then the next one's] } (wash.mjs renderStemBakes)
+//   { op: "wash", id, wasm, pcm: [Int16Array at the engine's rate], mask, levels, cut (the cut curve), hs, key } -> { id, tracks: [encoded: a washed stem's levels, then the next one's] } (wash.mjs renderStemBakes)
 //   the jam editor's session (jamedit.mjs Session, one at a time):
 //   { op: "jam-open", id, wasm?, blocks?, bytes }   -> { id, result: Session.open } (wasm + blocks: a new session)
 //   { op: "jam-edit", id, events }                  -> { id, result: Session.open of the saved jam }
@@ -39,7 +39,7 @@ self.onmessage = async ({ data: m }) => {
       self.postMessage({ id: m.id, result }, result.pcm.map((x) => x.buffer));
     } else if (m.op === "wash") {
       // a track a washed stem and level, encoded as it is made (the song's worth of them is too much to hold as samples)
-      const tracks = renderStemBakes(await washEngine(m.wasm), { levels: m.levels, lowcut: m.lowcut }, m.pcm, m.mask, m.amt, m.hs, m.key, (f) => self.postMessage({ id: m.id, progress: f }), (t) => encodeStem(t));
+      const tracks = renderStemBakes(await washEngine(m.wasm), { levels: m.levels, cut: m.cut }, m.pcm, m.mask, m.amt, m.hs, m.key, (f) => self.postMessage({ id: m.id, progress: f }), (t) => encodeStem(t));
       self.postMessage({ id: m.id, tracks }, tracks.map((x) => x.buffer));
     } else if (m.op === "jam-open") {
       if (m.wasm) jam = new Session(m.wasm, m.blocks);

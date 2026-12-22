@@ -33,7 +33,7 @@ const post = (m) => { if (pv.on) node.port.postMessage(m); };
 const tell = () => { if (pv.on) node.port.postMessage({ op: "par", par: par() }); regain(); };
 
 // ---- the make-up (wash.mjs measureGains), measured by a worker (wash-gains.js) -------------------
-// What a gain depends on changed (a level's knobs, the low cut, a stem's share): measured again once the
+// What a gain depends on changed (a level's knobs, the cut curve, a stem's share): measured again once the
 // knobs have rested MK_WAIT ms; until the answer is there the gains are the last ones, and the audio
 // thread ramps to the new ones. One measure at a time: a change during one is measured after it.
 const MK_WAIT = 150;
@@ -43,7 +43,7 @@ const mk = { worker: null, mark: "", stems: 0, gains: [], asked: "", id: 0, busy
 function gainQuery() {
   const w = W(), levels = w.levels.map((l) => ({ ...l, gain: 0 })); // (a level's gain knob is on top of the make-up)
   const shares = [...Array(mk.stems).keys()].map((i) => WA.share(w.group, w.amt, i));
-  return { wash: { levels, lowcut: w.lowcut || 0 }, shares };
+  return { wash: { levels, cut: WA.cutOf(w) }, shares };
 }
 
 function measureNow() {
@@ -427,14 +427,13 @@ export function show() {
   fit();
   pv.size = ctx.size?.(); // (read when the plate is drawn, not at every knob's step)
   const grp = $("wash-group");
-  grp.style.setProperty("--n", names.length + 1);
-  // the low cut: on what the grains get, the whole wash's (a knob beside the amounts)
-  const lc = ctx.num(w.lowcut || 0, 255, (v) => { w.lowcut = v; hot.key = "wash.lowcut"; hot.until = performance.now() + 500; edited(); changed(); tell(); }); lc.id = "wash-lowcut"; lc.dataset.knob = "low cut"; lc.dataset.zero = "off"; lc.ariaLabel = "low cut on what goes into the wash";
+  grp.style.setProperty("--n", Math.max(1, names.length));
   // (no stems: no rows named for columns that are not there)
   const row = (t) => (names.length ? el("span", { className: "engr rl", textContent: t }) : el("span"));
-  grp.replaceChildren(names.length ? el("span") : el("span", { className: "muted", textContent: "a column a stem, once stems are loaded" }), ...names.map((n) => el("span", { className: "engr", textContent: n })), el("span"),
-    row("in the wash"), ...names.map(amount), lc,
-    row("mute · listening only"), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })), el("span"));
+  grp.replaceChildren(names.length ? el("span") : el("span", { className: "muted", textContent: "a column a stem, once stems are loaded", style: "grid-column: 1 / -1" }), ...names.map((n) => el("span", { className: "engr", textContent: n })),
+    row("in the wash"), ...names.map(amount),
+    row("mute · listening only"), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })));
+  cutShow();
   $("wash-only-slot").replaceChildren(tick("wash-only", "wash only: no dry part in the audition (listening only, not baked)", pv.only, (v) => { pv.only = v; tell(); }), el("label", { htmlFor: "wash-only", textContent: "wash only · listening only" }));
   const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
     const b = el("button", { type: "button", textContent: d, onclick: () => { pv.page = d; show(); } });
@@ -449,6 +448,131 @@ export function show() {
 let drag = false, late = false, live = [];
 addEventListener("pointerdown", (e) => { drag = !!e.target.closest?.("#wash .knob"); }, true);
 for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { drag = false; if (late) { late = false; show(); } }, true);
+
+// ---- the cut curve: what is taken out of what goes into the wash (wash.mjs CUT; render.h: the filter) ----
+// A graph over the stems' columns, as wide as they are: frequency along it (20 Hz .. 20 kHz, by octaves), the cut
+// down it (0 dB at the top, the floor at the bottom). The line is the filter's own response (cutDb of the numbers
+// the renderer made of the points), so where one shelf can't reach a point the line says so. A point is held and
+// moved (the pointer; focused: the arrows, a semitone or a dB a step, delete takes it away); a double click on the
+// graph adds one where the line is, on a point takes it away (2 .. 6 points). Under it the join.
+const CUT_H = 96, CUT_PAD = 5; // the graph's height; the rows left above 0 dB and under the floor, and the columns left of 20 Hz and right of 20 kHz (rack.css: the ticks' places)
+let cutEng = null, cutHeld = -1; // the renderer kept for the line (made at the first draw); the point in the hand or in focus
+const cutX = (hz) => Math.log(hz / WA.CUT.LO) / Math.log(WA.CUT.HI / WA.CUT.LO);
+const cutHz = (x) => WA.CUT.LO * (WA.CUT.HI / WA.CUT.LO) ** Math.max(0, Math.min(1, x));
+const cutY = (db) => CUT_PAD + Math.max(0, Math.min(1, db / WA.CUT.FLOOR)) * (CUT_H - 1 - 2 * CUT_PAD);
+const cutHs = () => pv.size?.hs ?? pv.hs;
+const cutText = (p) => `${p.hz < 1000 ? Math.round(p.hz) : `${(p.hz / 1000).toFixed(p.hz < 10000 ? 2 : 1)} k`} hz · ${p.db <= WA.CUT.FLOOR ? "the floor" : `${p.db.toFixed(1)} db`}`;
+
+/** The curve changed by f (the wash's own from now on: one kept before the curve had a low cut knob). */
+function cutEdit(f) {
+  const w = W(), cut = WA.cutOf(w);
+  f(cut);
+  w.cut = cut; delete w.lowcut;
+  hot.key = "wash.cut"; hot.until = performance.now() + 500;
+  edited(); changed(); tell();
+  cutPlace();
+}
+/** Point i to hz and db: between its neighbors (CUT.APART apart), on the graph; near the top it is 0 dB, near the bottom the floor. */
+function cutMove(i, hz, db) {
+  cutEdit((cut) => {
+    const p = cut.pts, lo = i ? p[i - 1].hz * WA.CUT.APART : WA.CUT.LO, hi = i + 1 < p.length ? p[i + 1].hz / WA.CUT.APART : WA.CUT.HI;
+    const d = Math.round(2 * db) / 2;
+    p[i] = { hz: Math.max(lo, Math.min(hi, hz)), db: d > -0.75 ? 0 : d < WA.CUT.FLOOR + 0.75 ? WA.CUT.FLOOR : d };
+  });
+}
+/** A point more at hz, where the line is; false: no room for one there, or there are 6. */
+function cutAdd(hz) {
+  const cut = WA.cutOf(W()), p = cut.pts, i = p.findIndex((q) => q.hz > hz), at = i < 0 ? p.length : i;
+  const room = (!at || hz >= p[at - 1].hz * WA.CUT.APART) && (at === p.length || hz <= p[at].hz / WA.CUT.APART);
+  if (p.length >= WA.CUT.MAX || !room || !cutEng) return false;
+  const db = Math.max(WA.CUT.FLOOR, Math.min(0, Math.round(WA.cutDb(WA.cutFilter(cutEng, cut, cutHs()), hz, cutHs()))));
+  cutEdit((c) => c.pts.splice(at, 0, { hz, db }));
+  cutHeld = at; cutShow(); $("wash-cut-box").children[at + 1]?.focus();
+  return true;
+}
+function cutRemove(i) {
+  if (WA.cutOf(W()).pts.length <= WA.CUT.MIN) return;
+  cutEdit((c) => c.pts.splice(i, 1));
+  cutHeld = -1; cutShow();
+}
+
+/** The graph drawn: the grid (100 Hz, 1 kHz, 10 kHz; 12 dB a line), the filter's line up to what the song's rate holds, the points. */
+function cutDraw() {
+  const c = $("wash-cut"), g = c.getContext("2d"), wd = c.width, cut = WA.cutOf(W()), hs = cutHs();
+  const led = getComputedStyle(c).getPropertyValue("--led-rgb").trim().split(/\s+/).map(Number);
+  const ink = (k) => { g.fillStyle = `rgb(${led.map((v) => Math.round(v * k)).join(" ")})`; }; // (the sand view's: black and the LED at four strengths)
+  const span = wd - 1 - 2 * CUT_PAD, col = (hz) => CUT_PAD + Math.round(cutX(hz) * span);
+  g.fillStyle = "#000"; g.fillRect(0, 0, wd, CUT_H);
+  ink(0.25);
+  for (const hz of [100, 1000, 10000]) g.fillRect(col(hz), 0, 1, CUT_H);
+  for (const db of [0, -12, -24, -36, -48]) for (let x = 0; x < wd; x += 4) g.fillRect(x, Math.round(cutY(db)), 1, 1);
+  if (cutEng) {
+    const f = WA.cutFilter(cutEng, cut, hs), top = (48000 >> hs) / 2;
+    ink(1);
+    for (let x = CUT_PAD, last = null; x <= CUT_PAD + span && cutHz((x - CUT_PAD) / span) < top; x++) {
+      const db = WA.cutDb(f, cutHz((x - CUT_PAD) / span), hs), y = db < WA.CUT.FLOOR ? CUT_H - 1 : Math.round(cutY(db)); // (under the floor: the graph's last row)
+      const from = last === null ? y : Math.min(y, last + Math.sign(y - last)), to = last === null ? y : Math.max(y, last + Math.sign(y - last));
+      g.fillRect(x, Math.min(from, to), 1, Math.abs(to - from) + 1);
+      last = y;
+    }
+  }
+  cut.pts.forEach((p, i) => { // a point: a square, the one in the hand full
+    const x = col(p.hz), y = Math.round(cutY(p.db));
+    ink(i === cutHeld ? 1 : 0.75); g.fillRect(x - 3, y - 3, 7, 7);
+    g.fillStyle = "#000"; g.fillRect(x - 1, y - 1, 3, 3);
+  });
+}
+/** The points' places to hold put where the points are, each saying its point; the readout; the graph drawn. */
+function cutPlace() {
+  const cut = WA.cutOf(W()), box = $("wash-cut-box");
+  cut.pts.forEach((p, i) => {
+    const h = box.children[i + 1];
+    if (!h) return;
+    h.style.left = `calc(${CUT_PAD}px + (100% - ${2 * CUT_PAD + 1}px) * ${cutX(p.hz)})`; h.style.top = `${cutY(p.db)}px`;
+    h.setAttribute("aria-valuetext", cutText(p));
+  });
+  $("wash-cut-read").textContent = cut.pts[cutHeld] ? `point ${cutHeld + 1}: ${cutText(cut.pts[cutHeld])}` : `${cut.pts.length} points`;
+  cutDraw();
+}
+/** A point's place to hold: dragged, moved by the arrows, taken away by a double click or delete. */
+function cutHandle(i) {
+  const box = $("wash-cut-box"), h = el("i", { className: "cp", tabIndex: 0, role: "slider", ariaLabel: `cut point ${i + 1}: drag, or the arrows; delete takes it away` });
+  const to = (e) => { const r = box.getBoundingClientRect(); cutMove(i, cutHz((e.clientX - r.left - CUT_PAD) / (r.width - 1 - 2 * CUT_PAD)), WA.CUT.FLOOR * (e.clientY - r.top - CUT_PAD) / (CUT_H - 1 - 2 * CUT_PAD)); };
+  h.addEventListener("pointerdown", (e) => { if (e.button) return; h.setPointerCapture(e.pointerId); drag = true; cutHeld = i; h.focus(); cutPlace(); });
+  h.addEventListener("pointermove", (e) => { if (h.hasPointerCapture(e.pointerId)) to(e); });
+  h.addEventListener("dblclick", (e) => { e.stopPropagation(); cutRemove(i); });
+  h.addEventListener("focus", () => { cutHeld = i; cutPlace(); });
+  h.addEventListener("blur", () => { if (cutHeld === i) { cutHeld = -1; cutPlace(); } });
+  h.addEventListener("keydown", (e) => {
+    const p = WA.cutOf(W()).pts[i], semis = { ArrowLeft: -1, ArrowRight: 1 }[e.key], dbs = { ArrowDown: -1, ArrowUp: 1 }[e.key];
+    if (semis) cutMove(i, p.hz * 2 ** (semis / 12), p.db);
+    else if (dbs) cutMove(i, p.hz, p.db + dbs);
+    else if (e.key === "Delete" || e.key === "Backspace") cutRemove(i);
+    else return;
+    e.preventDefault();
+  });
+  return h;
+}
+/** The curve's part of the plate made: the graph as wide as the stems' columns, a place to hold a point, the join. */
+function cutShow() {
+  const w = W(), cut = WA.cutOf(w), box = $("wash-cut-box"), c = $("wash-cut");
+  c.width = Math.max(64, Math.round(box.getBoundingClientRect().width)); c.height = CUT_H; // (rack.css: as wide as the stems' columns)
+  for (const h of box.querySelectorAll(".cp")) h.remove(); // (the graph stays in place: a point in focus loses it here and draws)
+  box.append(...cut.pts.map((_, i) => cutHandle(i)));
+  const join = el("span", { className: "choice", id: "wash-cut-join", role: "group", ariaLabel: "how the curve goes from a point to the next" }, ...WA.CUT.JOINS.map((j) => {
+    const b = el("button", { type: "button", textContent: j, onclick: () => { cutEdit((x) => { x.join = j; }); cutShow(); } });
+    b.setAttribute("aria-pressed", String(j === cut.join));
+    return b;
+  }));
+  $("wash-cut-keys").replaceChildren(el("span", { className: "engr", textContent: "cut · join" }), join, el("span", { className: "engr mono", id: "wash-cut-read" }));
+  cutPlace();
+  if (!cutEng) cutEngine();
+}
+/** The renderer for the line: made once, then the graph drawn with it. */
+let cutMaking = null;
+function cutEngine() {
+  cutMaking ||= fetch(new URL("./render.wasm", import.meta.url)).then((r) => r.arrayBuffer()).then((b) => WA.washEngine(b)).then((e) => { cutEng = e; cutDraw(); }).catch((e) => say(`the cut curve's line can't be drawn: ${e.message}`.toLowerCase(), true));
+}
 
 // the sand view: a cell a CSS pixel (2 on a narrow plate), over the plate's width; one putImageData a frame
 let px = null, img = null, u32 = null;
@@ -485,6 +609,9 @@ export function init(c) {
   strip($("wash-strip"), (x, last) => { moving = !last; seek(x, true, last); }, step); // the head follows the pointer bar by bar; the audio moves once, at the drop
   strip($("wash-fstrip"), (x) => setFader(255 * x), (d) => setFader(W().fader + 8 * d));
   $("wash-fader").onchange = (e) => setFader(+e.target.value || 0);
+  $("wash-cut").addEventListener("dblclick", (e) => { const r = e.target.getBoundingClientRect(); cutAdd(cutHz((e.clientX - r.left - CUT_PAD) / (r.width - 1 - 2 * CUT_PAD))); });
+  // the graph follows the stems' columns' width (other stems, a narrower window, the plate's font arriving)
+  new ResizeObserver(() => { const c = $("wash-cut"), wide = Math.max(64, Math.round($("wash-cut-box").getBoundingClientRect().width)); if (c.width !== wide) { c.width = wide; cutPlace(); } }).observe($("wash-cut-box"));
   show();
   requestAnimationFrame(draw);
 }

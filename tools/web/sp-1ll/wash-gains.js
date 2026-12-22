@@ -3,7 +3,7 @@
 // measure the bake runs (wash.mjs measureGains), on the same pieces of the stems (gainSegments), so the audition
 // has the gains the bake will have. The page (washpanel.mjs) sends
 //   { op: "stems", wasm (bytes, the first time), segs ([[Int16Array]]: a stem's pieces), hs }
-//   { op: "gains", id, wash ({ levels, lowcut }), shares ([0..1] a stem: its share in the wash, 0: not in it) }
+//   { op: "gains", id, wash ({ levels, cut }), shares ([0..1] a stem: its share in the wash, 0: not in it) }
 // and hears back { id, gains ([Uint8Array] a stem), ms }. Messages are handled one after the other.
 import { washEngine, measureGains } from "./wash.mjs";
 

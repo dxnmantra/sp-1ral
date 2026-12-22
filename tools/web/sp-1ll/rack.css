@@ -422,6 +422,20 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 #wash-stops { position: relative; display: block; height: 28px; margin: 5px 14px 0; }
 .studio #wash-stops button { position: absolute; left: calc(var(--k) * 100%); top: 0; transform: translateX(-50%); flex-direction: column; gap: 5px; white-space: nowrap; }
 #wash-pages { margin-top: 6px; }
+/* the cut curve: a graph as wide as the stems' columns, drawn as the sand view is (black, the LED); a point is a
+   place to hold (drawn on the graph), the ticks under it are 20 Hz, 100 Hz, 1 kHz, 10 kHz on its axis */
+#wash-in { display: inline-block; max-width: 100%; vertical-align: top; } /* (as wide as the stems' columns come) */
+#wash-in > :not(#wash-group) { width: 0; min-width: 100%; } /* (the graph and its rows take that width, they don't make it) */
+#wash-cut-box { position: relative; margin-top: 12px; touch-action: none; }
+#wash-cut { display: block; width: 100%; height: 96px; image-rendering: pixelated; background: #000; }
+#wash-cut-box .cp { position: absolute; width: 17px; height: 17px; transform: translate(-50%, -50%); cursor: grab; }
+#wash-cut-box .cp:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 1px; }
+#wash-cut-ticks { position: relative; height: 12px; margin-top: 3px; }
+#wash-cut-ticks span { position: absolute; top: 0; left: 5px; }
+#wash-cut-ticks span:nth-child(2) { left: calc(5px + (100% - 11px) * .233); transform: translateX(-50%); }
+#wash-cut-ticks span:nth-child(3) { left: calc(5px + (100% - 11px) * .566); transform: translateX(-50%); }
+#wash-cut-ticks span:nth-child(4) { left: calc(5px + (100% - 11px) * .9); transform: translateX(-50%); }
+#wash-cut-keys { margin-top: 6px; }
 /* the plate's sections, in the order it is worked: a numbered heading each; the stems beside the depth */
 .studio #wash .sec { display: block; margin: 18px 0 6px; font-weight: 500; }
 #wash-mid { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: 68px; align-items: start; }

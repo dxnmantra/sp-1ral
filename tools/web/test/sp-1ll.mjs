@@ -260,16 +260,60 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
         for (const f of bytes) eqBytes(new Uint8Array((await at(w, f)).buffer), new Uint8Array(Int16Array.from(bakes[k - 1], M).buffer), `${n} levels: the fader at ${f} == bake ${k}`);
       }
     } }
-  // the low cut: on what the grains get (12 dB an octave), not on the dry group; baked so
+  // the low cut knob of before (a wash kept with one: its curve, wash.mjs cutOfKnob): on what the grains get (12 dB an octave), not on the dry group; baked so
   { const sine = (hz) => { const x = new Int16Array(2 * F); for (let i = 0; i < F; i++) x[2 * i] = x[2 * i + 1] = Math.round(8000 * Math.sin(2 * Math.PI * hz * i / 24000)); return x; };
     const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), eng = await WA.washEngine(wasm);
     const bk = (hz, lowcut) => rms(WA.renderBakes(eng, { levels: wash.levels, lowcut }, sine(hz), 1)[2]);
     const lo = [bk(60, 0), bk(60, 128), bk(60, 255)], hi = [bk(5000, 0), bk(5000, 255)];
     assert.ok(lo[0] > 1000 && lo[1] < lo[0] / 2 && lo[2] < lo[0] / 20, `60 Hz through the wash: ${lo.map((v) => v.toFixed(0))} (the cut at 0, 128 (88 Hz), 255 (400 Hz))`);
-    assert.equal(WA.washDef().lowcut, 153, "a fresh wash: 120 Hz");
+    assert.deepEqual(WA.washDef().cut, WA.cutOfKnob(153), "a fresh wash: the knob's 120 Hz as a curve");
     assert.ok(Math.abs(hi[1] / hi[0] - 1) < 0.1, `5 kHz: ${hi.map((v) => v.toFixed(0))}`);
     const q = new WA.WashPlayer(eng, sine(60), null, 1), dry = new Int16Array(2 * F); q.set(WA.washPar({ ...wash, lowcut: 255 }, 0, 0)); while (q.pos < F) { const at = q.pos; dry.set(q.run(), 2 * at); }
     assert.ok(Math.abs(rms(dry) / rms(sine(60).map(M)) - 1) < 0.01, "the dry group is not cut"); }
+  // the cut curve (render.h): the knob of before is its curve to a hundredth of a dB; the line the plate draws (cutDb
+  // of the renderer's numbers) is what the filter does to a sine; how far the line is from the points, by the join;
+  // it never lifts; a bake's bytes change with the curve and with nothing else
+  { const eng = await WA.washEngine(wasm), FREQ = [20, 31, 50, 80, 120, 200, 400, 1000, 3000, 9000];
+    for (const hs of [0, 1]) for (const v of [1, 100, 153, 255]) {
+      const fc = 20 * 20 ** (v / 255), rate = 48000 >> hs, k = Math.tan(Math.PI * fc / rate), a = 1 / (1 + k), b = (1 - k) * a, f = WA.cutFilter(eng, WA.cutOfKnob(v), hs);
+      const knob = (hz) => { const c = Math.cos(2 * Math.PI * hz / rate); return 20 * Math.log10(a * a * (2 - 2 * c) / (1 - 2 * b * c + b * b)); }; // (two one-pole high-passes at fc)
+      for (const hz of FREQ) assert.ok(Math.abs(WA.cutDb(f, hz, hs) - knob(hz)) < 0.01, `the knob at ${v}, ${hz} Hz, ${rate} Hz: ${WA.cutDb(f, hz, hs).toFixed(3)} for ${knob(hz).toFixed(3)} dB`);
+    }
+    assert.ok(WA.cutDb(WA.cutFilter(eng, WA.cutOfKnob(153), 0), 1, 0) < -80, "a first point on the floor: on down to nothing (1 Hz: 80 dB under)");
+    const through = (cut, hz, hs) => { // a sine through the cut alone: its level at the end, dB
+      const rate = 48000 >> hs, n = Math.round(rate * Math.max(0.6, 30 / hz)), out = new Float64Array(n), per = Math.round(Math.round(n / 2 * hz / rate) * rate / hz);
+      eng.sp1ll_wash_begin(hs); WA.cutFilter(eng, cut, hs);
+      for (let at = 0; at < n; at += WA.N) {
+        const m = Math.min(WA.N, n - at), io = new Int16Array(eng.memory.buffer, eng.sp1ll_wash_in(), 2 * WA.N);
+        for (let i = 0; i < m; i++) io[2 * i] = io[2 * i + 1] = Math.round(30000 * Math.sin(2 * Math.PI * hz * (at + i) / rate));
+        eng.sp1ll_wash_cut_run(m);
+        for (let i = 0; i < m; i++) out[at + i] = io[2 * i];
+      }
+      let e = 0; for (let i = n - per; i < n; i++) e += out[i] * out[i];
+      return 10 * Math.log10(e / per / (30000 * 30000 / 2));
+    };
+    let seed = 11; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    const off = { stepped: 0, linear: 0, curved: 0 };
+    for (const join of WA.CUT.JOINS) for (let t = 0; t < 30; t++) {
+      const n = 2 + Math.floor(rnd() * 5), hz = [...Array(n)].map(() => 20 * 1000 ** rnd()).sort((a, b) => a - b);
+      if (hz.some((f, i) => i && f / hz[i - 1] < 1.26)) { t--; continue; }
+      const cut = { join, pts: hz.map((f) => ({ hz: f, db: -Math.round(rnd() * 47) })) }, hs = t & 1, f = WA.cutFilter(eng, cut, hs), top = 0.4 * (48000 >> hs);
+      const gentle = cut.pts.every((p, i) => !i || Math.abs(p.db - cut.pts[i - 1].db) / Math.log2(p.hz / cut.pts[i - 1].hz) <= 9); // (9 dB an octave at most between two points)
+      for (const p of cut.pts) if (gentle && p.hz < top) off[join] = Math.max(off[join], Math.abs(WA.cutDb(f, p.hz, hs) - p.db));
+      for (let x = 20; x < top; x *= 1.1) assert.ok(WA.cutDb(f, x, hs) < Math.max(...cut.pts.map((p) => p.db)) + 0.2, `${join}: no lift at ${x.toFixed(0)} Hz: ${JSON.stringify(cut.pts)}`);
+      if (t < 4) for (const x of [25, 150, 1000, 9000]) { const line = WA.cutDb(f, x, hs); if (line > -50) assert.ok(Math.abs(through(cut, x, hs) - line) < 0.1, `${join}: a sine at ${x} Hz comes out at ${through(cut, x, hs).toFixed(2)} dB, the line says ${line.toFixed(2)}: ${JSON.stringify(cut.pts)}`); }
+    }
+    assert.ok(off.stepped < 2 && off.curved < 3.5 && off.linear < 6.5, `the line off the points, slopes up to 9 dB an octave: ${JSON.stringify(off)}`);
+    const bytes = (w) => WA.renderBakes(eng, { levels: wash.levels, ...w }, group, 1)[2], moved = WA.cutOfKnob(153); moved.pts[1].hz *= 2;
+    const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+    assert.ok(same(bytes({ lowcut: 153 }), bytes({ cut: WA.cutOfKnob(153) })), "a wash kept with the knob bakes as its curve");
+    assert.ok(same(bytes({ cut: WA.cutOfKnob(153) }), bytes({ cut: WA.cutOfKnob(153) })) && !same(bytes({ cut: moved }), bytes({ cut: WA.cutDef() })), "a point moved: other bytes");
+    assert.ok(!same(bytes({ cut: { ...moved, join: "stepped" } }), bytes({ cut: { ...moved, pts: [...moved.pts, { hz: 9000, db: -20 }] } })), "a point more: other bytes");
+    // a kept wash or preset with only the knob loads as its curve; the par has the points
+    assert.deepEqual(WA.cutOf({ lowcut: 153 }), WA.cutDef()); assert.deepEqual(WA.cutOf({}).pts.map((p) => p.db), [0, 0]);
+    assert.deepEqual(WA.applyPreset(WA.washDef(4), { lowcut: 200, levels: WA.levelsDef(4) }, "old").cut, WA.cutOfKnob(200));
+    assert.deepEqual([...WA.washPar(WA.washDef(4)).subarray(WA.PAR_CUT, WA.PAR_CUT + 8)], [2, 1, 0, 0, 255, ...[Math.round(65535 * 0.6 * Math.log(20) / Math.log(1000))].flatMap((v) => [v & 255, v >> 8]), 0]);
+    assert.ok(WA.cutShare(WA.cutOf({})) === 0 && Math.abs(WA.cutShare(WA.cutDef()) - 0.26) < 0.01 && WA.cutShare({ pts: [{ hz: 20, db: -48 }, { hz: 20000, db: -48 }] }) === 1, "the share a curve takes"); }
   // a level's memory: the grains get the song's earlier moments too (1.9 s, 3.7 s, 5.3 s back); at 0 the bake is as without
   // it; a seek fills the memory from the seconds before, as the bake has it there
   { const n = 24000 * 9, burst = new Int16Array(2 * n); for (let i = 24000 * 3; i < 24000 * 3.5; i++) burst[2 * i] = burst[2 * i + 1] = Math.round(9000 * Math.sin(2 * Math.PI * 440 * i / 24000));
@@ -382,7 +426,7 @@ test("w: the wash never runs to its rail: a full-length song (4.4 min), every le
 
 test("w: the wash's presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back", () => {
   // presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back
-  { const w = WA.washDef(4); w.levels = WA.relevel(w.levels, 6); w.levels[2].pitch = 39; w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44; w.lowcut = 77;
+  { const w = WA.washDef(4); w.levels = WA.relevel(w.levels, 6); w.levels[2].pitch = 39; w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44; w.cut = { join: "curved", pts: [{ hz: 40, db: -30 }, { hz: 300, db: -6 }, { hz: 5000, db: 0 }] };
     const p = JSON.parse(JSON.stringify(WA.presetOf(w))), v = WA.applyPreset(WA.washDef(4), p, "mine");
     assert.deepEqual(WA.presetOf(v), WA.presetOf(w)); assert.deepEqual([v.levels.length, v.levels[2].pitch, v.devices.color.scenes[1].noise, v.preset, v.edited, v.group, v.fader], [6, 39, 7, "mine", false, 0, 255]);
     WA.applyPreset(w, WA.PRESETS.default(), "default");
@@ -452,9 +496,9 @@ test("w: the sand view: a function of the settings and the time; five values; at
     ["color", "tone", (s) => 0.01 + s.dullc / s.ccells, "the share dull", 1 / 50], ["color", "noise", (s) => 1 + s.specks, "static cells (+ 1)", 100],
     ["space", "decay", (s) => s.copies, "copies", 2.5], ["space", "tone", (s) => 0.01 + s.copyWide / s.copies, "the share of copies dull", 1 / 30], ["space", "smear", (s) => s.copyParts / s.copies, "pieces a copy", 3],
     ["space", "time", (s) => s.copyGap, "the copies' gap, rows", 4], ["space", "wet", (s) => 1 + s.copySum, "the copies' light (+ 1)", 50]];
-  // the wash's low cut (one for the wash, beside the amounts): the tape's cells lose their rows from the bottom up
-  { const f = (v, hot = "") => { const st = {}; WA.sandFrame(WA.sandOf(wash((w) => { full(w); w.lowcut = v; })), 5000, W, H, "wash", hot, new Uint8Array(W * H), st); return st.tapeCells; };
-    assert.ok(f(0) >= 3.9 * f(255) && f(255) > 50, `the low cut: ${f(0)} tape cells at the bottom, ${f(255)} at the top`); }
+  // the wash's cut curve: the tape's cells lose their rows from the bottom up, as much of them as the curve takes of the song
+  { const f = (db) => { const st = {}; WA.sandFrame(WA.sandOf(wash((w) => { full(w); w.cut = { join: "linear", pts: [{ hz: 20, db }, { hz: 20000, db }] }; })), 5000, W, H, "wash", "", new Uint8Array(W * H), st); return st.tapeCells; };
+    assert.ok(f(0) >= 3.9 * f(-48) && f(-48) > 50 && f(-24) < f(0) && f(-24) > f(-48), `the cut: ${f(0)} tape cells with nothing cut, ${f(-24)} half way, ${f(-48)} all on the floor`); }
   const seen = new Set(), rows = [];
   for (const [page, k, f, name, least, also] of KNOBS) {
     const lo = k === "layers" || k === "gain" ? 1 : 0, hi = k === "layers" ? 4 : 255, x = f(meas(page, k, lo, also)), y = f(meas(page, k, hi, also)), r = y / x;

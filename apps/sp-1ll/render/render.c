@@ -374,7 +374,10 @@ static struct {
 	struct fx_bank b;
 	int16_t in[SP1LL_WASH_STEMS][2 * SP1LL_WASH_N], rest[2 * SP1LL_WASH_N], out[2 * SP1LL_WASH_N];
 	int16_t bake[WASH_LEVELS][2 * SP1LL_WASH_N];
-	float lc[SP1LL_WASH_STEMS][2][4]; /* the low cut: a channel's two stages, each its last input and output */
+	float lc[SP1LL_WASH_STEMS][2][4]; /* the cut's high-pass: a channel's two stages, each its last input and output */
+	float cz[SP1LL_WASH_STEMS][2][SP1LL_WASH_CUT_PTS - 1][2]; /* the cut's shelves: a channel's, two numbers each */
+	float cut[SP1LL_WASH_CUT_F]; /* the cut's filter (sp1ll_wash_cut), for cutb at hs */
+	uint8_t cutb[2 + 3 * SP1LL_WASH_CUT_PTS], cuths;
 	int16_t mem[SP1LL_WASH_STEMS][2 * WASH_MEMN]; /* the memory: what the grains got, the last 5.5 s of it */
 	uint32_t mw;
 } W;
@@ -423,6 +426,8 @@ void sp1ll_wash_begin(int hs)
 	fx_color_init(&W.c, 0x9E3779B9u);
 	fx_bank_init(&W.b);
 	memset(W.lc, 0, sizeof(W.lc));
+	memset(W.cz, 0, sizeof(W.cz));
+	W.cuths = 0xFF; /* (designed at the first run) */
 	memset(W.mem, 0, sizeof(W.mem));
 	W.mw = 0;
 	fx_hs = 0;
@@ -434,6 +439,114 @@ void sp1ll_wash_at(uint32_t blocks)
 		for (uint32_t k = 0; k < WASH_LEVELS; k++) {
 			wash_lv_at(&W.lv[s][k], W.par + 8 + WASH_REC * k, blocks);
 		}
+	}
+}
+
+/* ---- the cut curve (render.h) ---- */
+static float cut_hz(const uint8_t *q, int i)
+{
+	return 20.0f * fx_exp2(9.9657843f * (float)(q[2 + 3 * i] | q[3 + 3 * i] << 8) * (1.0f / 65535.0f));
+}
+
+static float cut_db(const uint8_t *q, int i)
+{
+	return -48.0f * (float)q[4 + 3 * i] * (1.0f / 255.0f);
+}
+
+/* A shelf: 1 below f0, d dB above it, slope S (1: as steep as it goes without a bump), by the
+ * bilinear transform of A (A s^2 + (sqrt A / Q) s + 1) / (s^2 + (sqrt A / Q) s + A), A = 10 ^
+ * (d / 40), 1 / Q = sqrt((A + 1 / A)(1 / S - 1) + 2), in k = tan(pi f0 / fs).
+ */
+static void cut_shelf(float *c, float k, float d, float S)
+{
+	float A = fx_exp2(d * (3.3219281f / 40.0f)), rA = fx_exp2(d * (3.3219281f / 80.0f));
+	float q = rA * fx_pow((A + 1.0f / A) * (1.0f / S - 1.0f) + 2.0f, 0.5f) * k, k2 = k * k;
+	float a0 = 1.0f + q + A * k2, n = 1.0f / a0;
+
+	c[0] = A * (A + q + k2) * n;
+	c[1] = 2.0f * A * (k2 - A) * n;
+	c[2] = A * (A - q + k2) * n;
+	c[3] = 2.0f * (A * k2 - 1.0f) * n;
+	c[4] = (1.0f - q + A * k2) * n;
+}
+
+static void cut_design(const uint8_t *q, float fs, float *v)
+{
+	int n = q[0] > SP1LL_WASH_CUT_PTS ? SP1LL_WASH_CUT_PTS : q[0], first = 0, shelves = 0;
+	const float top = 0.45f * fs; /* (a frequency past what the rate holds: designed there) */
+
+	memset(v, 0, sizeof(float) * SP1LL_WASH_CUT_F);
+	v[0] = 1.0f;
+	if (n < 2) {
+		return;
+	}
+	if (q[4] == 255) { /* the first point on the floor: the high-pass, at the second point */
+		float f = cut_hz(q, 1), k = fx_tan(3.1415927f * (f < top ? f : top) / fs);
+
+		v[1] = 1.0f / (1.0f + k);
+		v[2] = (1.0f - k) * v[1];
+		first = 1;
+	}
+	v[0] = fx_exp2(cut_db(q, first) * (3.3219281f / 20.0f));
+	for (int i = first; i + 1 < n; i++) {
+		float d = cut_db(q, i + 1) - cut_db(q, i), ad = d < 0.0f ? -d : d;
+		float lo = fx_log2(cut_hz(q, i)), oct = fx_log2(cut_hz(q, i + 1)) - lo;
+
+		if (ad < 0.01f) {
+			continue;
+		}
+		oct = oct < 0.05f ? 0.05f : oct;
+		/* a shelf's slope half way is S x 12 (G - 1) / (G + 1) dB an octave, G = 10 ^ (|d| / 20) */
+		float G = fx_exp2(ad * (3.3219281f / 20.0f)), span = ad / oct / (12.0f * (G - 1.0f) / (G + 1.0f));
+		float S = q[1] == 0 ? 1.0f : q[1] == 1 ? span : 1.6f * span, f = fx_exp2(lo + 0.5f * oct);
+
+		S = S > 1.0f ? 1.0f : S < 0.02f ? 0.02f : S;
+		cut_shelf(v + 4 + 5 * shelves++, fx_tan(3.1415927f * (f < top ? f : top) / fs), d, S);
+	}
+	v[3] = (float)shelves;
+}
+
+const float *sp1ll_wash_cut(int hs)
+{
+	uint8_t h = (uint8_t)(hs ? 1 : 0);
+
+	if (h != W.cuths || memcmp(W.cutb, W.par + SP1LL_WASH_CUT, sizeof(W.cutb))) {
+		W.cuths = h;
+		memcpy(W.cutb, W.par + SP1LL_WASH_CUT, sizeof(W.cutb));
+		cut_design(W.cutb, (float)(48000 >> h), W.cut);
+	}
+	return W.cut;
+}
+
+/* Stem s's channel c through the cut, in place. */
+static void cut_run(const float *v, int s, int c, float *x, int nb)
+{
+	float *z = W.lc[s][c], a = v[1], b = v[2], g = v[0];
+	int shelves = (int)v[3];
+
+	for (int i = 0; i < nb && a > 0.0f; i++) {
+		float y = a * (x[i] - z[0]) + b * z[1];
+
+		z[0] = x[i];
+		z[1] = y;
+		x[i] = a * (y - z[2]) + b * z[3];
+		z[2] = y;
+		z[3] = x[i];
+	}
+	for (int j = 0; j < shelves; j++) {
+		const float *k = v + 4 + 5 * j;
+		float *t = W.cz[s][c][j];
+
+		for (int i = 0; i < nb; i++) {
+			float y = k[0] * x[i] + t[0];
+
+			t[0] = k[1] * x[i] - k[3] * y + t[1];
+			t[1] = k[2] * x[i] - k[4] * y;
+			x[i] = y;
+		}
+	}
+	for (int i = 0; i < nb && g != 1.0f; i++) {
+		x[i] *= g;
 	}
 }
 
@@ -465,6 +578,22 @@ static int16_t wash_master16(float v)
 	return (int16_t)(x < 0.0f ? x - 0.5f : x + 0.5f);
 }
 
+void sp1ll_wash_cut_run(int n)
+{
+	const float *cut = sp1ll_wash_cut(W.hs);
+	float x[2][SP1LL_WASH_N];
+
+	n = n < 0 ? 0 : n > SP1LL_WASH_N ? SP1LL_WASH_N : n;
+	for (int i = 0; i < 2 * n; i++) {
+		x[i & 1][i >> 1] = (float)W.in[0][i];
+	}
+	cut_run(cut, 0, 0, x[0], n);
+	cut_run(cut, 0, 1, x[1], n);
+	for (int i = 0; i < 2 * n; i++) {
+		W.in[0][i] = wash_i16(x[i & 1][i >> 1]);
+	}
+}
+
 static void wash_block(int o, int nb)
 {
 	const uint8_t *p = W.par, *sp = p + 136, *co = p + 144, *ri = p + 152;
@@ -474,6 +603,7 @@ static void wash_block(int o, int nb)
 	float il[96], ir[96], l[96], r[96], bl[WASH_LEVELS + 1][96], br[WASH_LEVELS + 1][96], ga, gb;
 	int lo = wash_xf((float)p[1] * u, n, &ga, &gb), hi = lo < n ? lo + 1 : lo;
 	bool only = p[4] & 1u; /* the audition's "wash only": no dry part (the stems' dry shares, the rest) */
+	const float *cut = sp1ll_wash_cut(W.hs);
 
 	memset(bl, 0, sizeof(bl));
 	memset(br, 0, sizeof(br));
@@ -490,24 +620,9 @@ static void wash_block(int o, int nb)
 			bl[0][i] += only || mute ? 0.0f : il[i];
 			br[0][i] += only || mute ? 0.0f : ir[i];
 		}
-		if (p[3]) { /* the low cut: what the grains get (not the dry share), 12 dB an octave below 20 Hz .. 400 Hz (153: 120 Hz) */
-			float fc = 20.0f * fx_exp2(4.321928f * (float)p[3] * u), k = fx_tan(3.1415927f * fc / (float)(48000 >> W.hs));
-			float a = 1.0f / (1.0f + k), b = (1.0f - k) * a;
-
-			for (int c = 0; c < 2; c++) {
-				float *x = c ? ir : il, *z = W.lc[s][c];
-
-				for (int i = 0; i < nb; i++) {
-					float y = a * (x[i] - z[0]) + b * z[1];
-
-					z[0] = x[i];
-					z[1] = y;
-					x[i] = a * (y - z[2]) + b * z[3];
-					z[2] = y;
-					z[3] = x[i];
-				}
-			}
-		}
+		/* the cut curve: on what the grains get (not on the dry share) */
+		cut_run(cut, s, 0, il, nb);
+		cut_run(cut, s, 1, ir, nb);
 		for (int i = 0; i < nb; i++) { /* (as the tracks hold sound: 16 bits) */
 			W.mem[s][2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u))] = wash_i16(il[i]);
 			W.mem[s][2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u)) + 1] = wash_i16(ir[i]);

@@ -881,11 +881,11 @@ const washMask = () => (1 << slots().length) - 1;
 const washKey = () => { const { opts } = packOptions(); return opts.tflags & G.T_KEYHAND || st.det ? opts.key & 0x8F : 0x40; };
 
 /** The wash as a song is baked with it, a copy taken now: the stems in it (of those loaded now), each one's amount,
- *  the levels, the low cut, the key; null when the song gets no bakes. What is turned on the page later is not in it. */
+ *  the levels, the cut curve, the key; null when the song gets no bakes. What is turned on the page later is not in it. */
 function washNow() {
   const w = st.wash, group = w.group & washMask();
   if (!w.on || !group) return null;
-  return { group, amt: w.amt ? [...w.amt] : null, levels: w.levels.map((l) => ({ ...l })), lowcut: w.lowcut, key: washKey() };
+  return { group, amt: w.amt ? [...w.amt] : null, levels: w.levels.map((l) => ({ ...l })), cut: WA.cutOf(w), key: washKey() };
 }
 
 /** The loaded song, packed (pre-stretched to the project tempo where it says so): progress 0..0.4; tell(status).
@@ -899,7 +899,7 @@ async function packImage(p, tell = (t) => say("up-status", t)) {
     const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(pcm, po);
     tell(`baking the wash: ${wash.levels.length} level${wash.levels.length > 1 ? "s" : ""} of each washed stem…`);
     const wp = w.pcm.map((x, i) => (x.buffer === pcm[i].buffer ? x.slice() : x)); // (a stem the packer gets as it is goes to both workers: a copy to this one)
-    const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: wash.group, amt: wash.amt, levels: wash.levels, lowcut: wash.lowcut, hs: w.hs, key: wash.key }, wp.map((x) => x.buffer));
+    const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: wash.group, amt: wash.amt, levels: wash.levels, cut: wash.cut, hs: w.hs, key: wash.key }, wp.map((x) => x.buffer));
     po.wash = { group: wash.group, amt: wash.amt, shift: w.hs, tracks };
   }
   tell("encoding…");
@@ -1626,7 +1626,7 @@ RK.init({ slots, cost: costTable, opts: costOpts, played, setStemLofi, set: () =
 function audioKey() {
   const { order, opts } = packOptions(), { chains, macros, ...rest } = opts;
   return JSON.stringify({ ...rest, notes: (rest.notes || []).map((t) => (t ? [...t] : null)), stems: order.map((s) => [s.buf.length, s.buf.numberOfChannels, s.name]),
-    wash: st.wash.on && st.wash.group & washMask() ? [st.wash.group, st.wash.amt, st.wash.lowcut, st.wash.levels] : null,
+    wash: st.wash.on && st.wash.group & washMask() ? [st.wash.group, st.wash.amt, WA.cutOf(st.wash), st.wash.levels] : null,
     stretch: st.stretch, project: st.project, baked: rest.bake.map((m, i) => (m ? [[...chains[i]], macros[i] ? [...macros[i]] : null] : null)) });
 }
 /** The image's header with the unbaked stems' chains and macros as they are now (a baked stem's are the bake's). */

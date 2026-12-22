@@ -13,7 +13,7 @@ cc -std=c11 -DSP1LL_TAPS -D_DEFAULT_SOURCE -D_FILE_OFFSET_BITS=64 -Wall -Wextra 
 	-include string.h -I"$eng" -I"$here" $src "$here/cli.c" -o "$out/sp1ll-render"
 clang --target=wasm32 -DSP1LL_TAPS -nostdlib -ffreestanding -mbulk-memory -std=c11 -O1 -ffp-contract=off \
 	-Wall -Wextra -Werror -I"$here/wasm" -I"$eng" -I"$here" -Wl,--no-entry -Wl,--export=sp1ll_render_begin -Wl,--export=sp1ll_bake_par \
-	-Wl,--export=sp1ll_wash_par -Wl,--export=sp1ll_wash_in -Wl,--export=sp1ll_wash_stem -Wl,--export=sp1ll_wash_master -Wl,--export=sp1ll_wash_at -Wl,--export=sp1ll_wash_rest \
+	-Wl,--export=sp1ll_wash_par -Wl,--export=sp1ll_wash_in -Wl,--export=sp1ll_wash_stem -Wl,--export=sp1ll_wash_master -Wl,--export=sp1ll_wash_at -Wl,--export=sp1ll_wash_cut -Wl,--export=sp1ll_wash_cut_run -Wl,--export=sp1ll_wash_rest \
 	-Wl,--export=sp1ll_wash_out -Wl,--export=sp1ll_wash_bake -Wl,--export=sp1ll_wash_begin -Wl,--export=sp1ll_wash_run \
 	-Wl,--export=sp1ll_bake_buf -Wl,--export=sp1ll_bake_begin -Wl,--export=sp1ll_bake_run \
 	-Wl,--export=sp1ll_render_next -Wl,--export=sp1ll_render_out -Wl,--export=sp1ll_render_stat \

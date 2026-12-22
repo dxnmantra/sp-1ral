@@ -5,7 +5,7 @@
 // worklet runs (the same calls: what it plays at a level is that level's track), and the sand view's picture. No DOM,
 // no imports (the worklet loads it).
 
-export const LEVELS = 8, LAYERS = 4, N = 960, PAR = 192, PAR_MK = 160; // render.h
+export const LEVELS = 8, LAYERS = 4, N = 960, PAR = 224, PAR_MK = 160, PAR_CUT = 192; // render.h
 /** A level's params in its record's order (wash.h), each 0..255. */
 export const LEVEL_KEYS = ["size", "density", "spread", "scan", "feedback", "keep", "reverse", "octaves", "drift", "tone", "pitch", "texture", "layers", "head", "gain", "memory"];
 /** The devices after the wash, in the engine's order (the ring on the grains, then color and space on the whole mix),
@@ -27,8 +27,60 @@ const SCENES = {
 };
 /** A wash: on (bake it into the upload), group (bit n: stem n of the upload's order), its levels, the fader, and the
  *  three devices, each an amount (its fader), the scene that is on and its two scenes. */
-export const LOWCUT = 153; // the low cut a fresh wash has: 120 Hz (0 off, 1 .. 255: 20 Hz .. 400 Hz)
-export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, lowcut: LOWCUT, fader: 255, preset: "default", edited: false, levels: levelsDef(n),
+// ---- the cut curve: what is taken out of what the grains get (render.h: the filter; here its points) ----
+/** The curve's limits: its points (2 .. 6, { hz, db }: 20 Hz .. 20 kHz, 0 .. -48 dB, the floor), the joins. */
+export const CUT = { MIN: 2, MAX: 6, LO: 20, HI: 20000, FLOOR: -48, JOINS: ["stepped", "linear", "curved"], APART: 1.12 };
+/** The curve that is the low cut knob of before at v (0 off, 1 .. 255: 20 Hz .. 400 Hz, 12 dB an octave): a first
+ *  point on the floor and the second at the knob's frequency (render.h: the same two high-passes). */
+export const cutOfKnob = (v) => ({ join: "linear", pts: v ? [{ hz: CUT.LO, db: CUT.FLOOR }, { hz: CUT.LO * 20 ** (v / 255), db: 0 }] : [{ hz: CUT.LO, db: 0 }, { hz: CUT.HI, db: 0 }] });
+export const LOWCUT = 153; // the cut a fresh wash has: the knob's 120 Hz
+export const cutDef = () => cutOfKnob(LOWCUT);
+/** A wash's (or a preset's) curve, whole and in order: its own, or the one its low cut knob was (a wash kept before
+ *  the curve). A copy. */
+export function cutOf(w) {
+  const c = w?.cut?.pts?.length >= CUT.MIN ? w.cut : cutOfKnob(w?.lowcut || 0), clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, +v || 0));
+  const pts = c.pts.slice(0, CUT.MAX).map((p) => ({ hz: clamp(p.hz, CUT.LO, CUT.HI), db: clamp(p.db, CUT.FLOOR, 0) })).sort((a, b) => a.hz - b.hz);
+  return { join: CUT.JOINS.includes(c.join) ? c.join : "linear", pts };
+}
+/** The curve as the renderer's par has it (render.h): the count, the join, 3 B a point. */
+export function cutBytes(cut) {
+  const b = new Uint8Array(2 + 3 * CUT.MAX);
+  b[0] = cut.pts.length; b[1] = CUT.JOINS.indexOf(cut.join);
+  cut.pts.forEach((p, i) => {
+    const f = Math.round(65535 * Math.log(p.hz / CUT.LO) / Math.log(1000));
+    b[2 + 3 * i] = f & 255; b[3 + 3 * i] = f >> 8; b[4 + 3 * i] = Math.round(255 * p.db / CUT.FLOOR);
+  });
+  return b;
+}
+/** The filter the renderer w makes of a curve at 48 kHz >> hs: its numbers (render.h sp1ll_wash_cut), a copy. The
+ *  renderer's par is left with this curve in it: w is one kept for this, not a player's. */
+export function cutFilter(w, cut, hs) {
+  new Uint8Array(w.memory.buffer, w.sp1ll_wash_par() + PAR_CUT, 2 + 3 * CUT.MAX).set(cutBytes(cut));
+  return new Float32Array(w.memory.buffer, w.sp1ll_wash_cut(hs ? 1 : 0), 4 + 5 * (CUT.MAX - 1)).slice();
+}
+/** What that filter does at hz, in dB (-Infinity: nothing left): the response its numbers have, at their rate. */
+export function cutDb(f, hz, hs) {
+  const w = 2 * Math.PI * hz / (48000 >> (hs ? 1 : 0)), c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  let p = f[0] * f[0];
+  if (f[1] > 0) { // the high-pass: a (1 - z) / (1 - b z), twice
+    const one = f[1] * f[1] * (2 - 2 * c1) / (1 - 2 * f[2] * c1 + f[2] * f[2]);
+    p *= one * one;
+  }
+  for (let j = 0; j < f[3]; j++) {
+    const [b0, b1, b2, a1, a2] = f.subarray(4 + 5 * j, 9 + 5 * j);
+    p *= ((b0 + b1 * c1 + b2 * c2) ** 2 + (b1 * s1 + b2 * s2) ** 2) / ((1 + a1 * c1 + a2 * c2) ** 2 + (a1 * s1 + a2 * s2) ** 2);
+  }
+  return 10 * Math.log10(p);
+}
+/** How much of the song a curve takes, 0 .. 1: its points' line, by its depth of the floor's, a mean over the
+ *  octaves 20 Hz .. 20 kHz (a first point on the floor: everything below the second gone). For the picture. */
+export function cutShare(cut) {
+  const x = (hz) => Math.log(hz / CUT.LO) / Math.log(CUT.HI / CUT.LO), p = cut.pts, y = (q) => q.db / CUT.FLOOR;
+  let sum = x(p[0].hz) * y(p[0]) + (1 - x(p[p.length - 1].hz)) * y(p[p.length - 1]);
+  for (let i = 0; i + 1 < p.length; i++) sum += (x(p[i + 1].hz) - x(p[i].hz)) * (i === 0 && p[0].db <= CUT.FLOOR ? 1 : (y(p[i]) + y(p[i + 1])) / 2);
+  return sum;
+}
+export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, cut: cutDef(), fader: 255, preset: "default", edited: false, levels: levelsDef(n),
   devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, scenes: SCENES[d].map((s) => ({ ...s })) }])) });
 
 
@@ -40,15 +92,15 @@ const DEEP = { size: 240, density: 255, spread: 230, scan: 10, feedback: 100, ke
 const deepDef = (n) => [...Array(n)].map((_, k) => { const t = n > 1 ? k / (n - 1) : 1, a = levelDef(0); return Object.fromEntries(LEVEL_KEYS.map((key) => [key, lerp(a[key], DEEP[key], t)])); });
 const scenesDef = () => Object.fromEntries(Object.keys(DEVICES).map((d) => [d, SCENES[d].map((s) => ({ ...s }))]));
 /** The built-in presets, by name: { levels, scenes: { device: its two scenes } }. */
-export const PRESETS = { default: () => ({ lowcut: LOWCUT, levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ lowcut: LOWCUT, levels: deepDef(4), scenes: scenesDef() }) };
+export const PRESETS = { default: () => ({ cut: cutDef(), levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ cut: cutDef(), levels: deepDef(4), scenes: scenesDef() }) };
 /** A wash's sound as a preset. */
-export const presetOf = (w) => ({ lowcut: w.lowcut || 0, levels: w.levels.map((l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k]]))),
+export const presetOf = (w) => ({ cut: cutOf(w), levels: w.levels.map((l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k]]))),
   scenes: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, w.devices[d].scenes.map((s) => Object.fromEntries(DEVICES[d].map((k) => [k, s[k] ?? 0])))])) });
 /** A preset into a wash (its group, fader, amounts and scene keys stay); name: the preset now in use, not edited. */
 export function applyPreset(w, p, name) {
   w.levels = p.levels.slice(0, LEVELS).map((l) => ({ ...l }));
   for (const d of Object.keys(DEVICES)) if (p.scenes?.[d]?.length === 2) w.devices[d].scenes = p.scenes[d].map((s) => ({ ...s }));
-  w.lowcut = p.lowcut || 0;
+  w.cut = cutOf(p); delete w.lowcut; // (a preset kept before the curve: its low cut knob's)
   w.preset = name; w.edited = false;
   return w;
 }
@@ -71,8 +123,9 @@ export function levelRecord(l) {
 export function washPar(w, key = 0x40, fader = w.fader, only = false, gains = []) {
   const b = new Uint8Array(PAR), n = Math.max(1, Math.min(LEVELS, w.levels.length));
   gains.slice(0, 4).forEach((g, q) => b.set(g.subarray(0, LEVELS), PAR_MK + LEVELS * q)); // (the make-up: a washed stem's levels, in the washed stems' order)
-  b[0] = n; b[1] = u8(fader); b[2] = key; b[3] = u8(w.lowcut || 0); b[4] = only ? 1 : 0; // (only: the audition's "wash only", no dry part in the mix)
+  b[0] = n; b[1] = u8(fader); b[2] = key; b[4] = only ? 1 : 0; // (only: the audition's "wash only", no dry part in the mix)
   w.levels.slice(0, n).forEach((l, k) => b.set(levelRecord(l), 8 + 16 * k));
+  b.set(cutBytes(cutOf(w)), PAR_CUT);
   for (const [d, keys] of Object.entries(DEVICES)) {
     const x = w.devices?.[d];
     if (x) b.set([u8(x.amount), ...keys.map((k) => u8(x.scenes[x.scene ? 1 : 0][k]))], DEV_OFF[d]);
@@ -177,7 +230,7 @@ export function measureGains(w, wash, segs, a, hs) {
   const gains = new Uint8Array(LEVELS), n = Math.max(1, Math.min(LEVELS, wash.levels.length));
   if (!segs.length || !(a > 0)) return gains;
   const flat = wash.levels.slice(0, n).map((l) => ({ ...l, gain: 0 })); // (gain 0: x 1)
-  const par = washPar({ levels: flat, lowcut: wash.lowcut }, 0x40, 0);
+  const par = washPar({ levels: flat, cut: cutOf(wash) }, 0x40, 0);
   par[5] = 1; par[6] = 0;
   let src = 0;
   const washPower = new Float64Array(n);
@@ -307,7 +360,7 @@ export const PRE = { start: 1.1, seek: 4, memory: 6.5 };
 export function renderBakes(w, wash, group, hs, key = 0x40, progress, gains = null) {
   const p = new WashPlayer(w, group, null, hs), n = Math.max(1, Math.min(LEVELS, wash.levels.length));
   const out = [...Array(n)].map(() => new Int16Array(group.length));
-  p.set(washPar({ levels: wash.levels, lowcut: wash.lowcut }, key, 0, false, gains ? [gains] : []));
+  p.set(washPar({ levels: wash.levels, cut: cutOf(wash) }, key, 0, false, gains ? [gains] : []));
   while (p.pos < p.frames) {
     const at = p.pos, m = Math.min(N, p.frames - at);
     p.run(m);
@@ -334,7 +387,7 @@ export function relevel(levels, n) {
 // loudness. The property of the knob in the hand (hot: "wash.size", "ring.decay", ...) is a step brighter.
 //
 // The wash window. A tape along its top is the grains' window of the song: now at its right end (a bright tick),
-// older to the left; the low cut takes its cells' rows away from the bottom up. Under it a second row is the keep: as
+// older to the left; the cut curve takes its cells' rows away from the bottom up, as much of them as it takes of the song (cutShare). Under it a second row is the keep: as
 // much of it lit as stays on the tape. The lit column, down the whole window, is where the grains read: the head is
 // where it stands (top: at now, 0: a window to the left), the scan how far it trails that place (a bright trail under
 // the keep's row, from the head's place back to the column: none at the top, at 0 out to the window's end and back),
@@ -367,7 +420,7 @@ export function sandOf(w, fader = w.fader) {
   const n = w.levels.length, x = fader / 255 * n, l = w.levels[Math.min(n - 1, Math.max(0, Math.ceil(x) - 1))], u = (k) => (l[k] ?? 0) / 255;
   const dev = (d) => { const v = w.devices[d], s = v.scenes[v.scene ? 1 : 0]; return { a: v.amount / 255, ...Object.fromEntries(DEVICES[d].map((k) => [k, (s[k] ?? 0) / 255])) }; };
   return { wash: { a: Math.min(1, x), size: u("size"), dens: Math.floor(l.density * 7 / 255) / 7, spread: u("spread"), scan: u("scan"), feedback: u("feedback"), keep: u("keep"), reverse: u("reverse"),
-    octaves: u("octaves"), drift: u("drift"), tone: u("tone"), pitch: u("pitch"), layers: Math.max(1, Math.min(LAYERS, l.layers || 1)), head: u("head"), gain: l.gain ? l.gain / 128 : 1, memory: u("memory"), lowcut: (w.lowcut || 0) / 255 },
+    octaves: u("octaves"), drift: u("drift"), tone: u("tone"), pitch: u("pitch"), layers: Math.max(1, Math.min(LAYERS, l.layers || 1)), head: u("head"), gain: l.gain ? l.gain / 128 : 1, memory: u("memory"), cut: cutShare(cutOf(w)) },
   ring: dev("ring"), color: dev("color"), space: dev("space") };
 }
 /** The view's rows at W x H cells: the funnel's height F, a window's WIN and its rules' inset GAP, top(k), and the
@@ -508,11 +561,11 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
     return clamp(nowX - base - lagAt(tt) - wn * swing, 0, nowX);
   };
   const gB = (b) => cap("wash", Math.max(1, Math.round(b * (ghost.wash ? 1 : wa.a))));
-  const lowRows = Math.round(wa.lowcut * (G.TAPE - 1)); // the low cut: the tape's cells lose their rows from the bottom up
+  const lowRows = Math.round(wa.cut * (G.TAPE - 1)); // the cut curve: the tape's cells lose their rows from the bottom up
   for (let c = 0; c < Wt; c++) {
     if (hash(Math.floor((t - (nowX - c) / Wt * SAND.ROUND) / 6), 79) >= 0.55) continue;
     st.tape++;
-    for (let r = 0; r < G.TAPE - lowRows; r++) { st.tapeCells++; put(M + c, G.tape + r, gB(2 + (is("wash.lowcut") ? 1 : 0))); }
+    for (let r = 0; r < G.TAPE - lowRows; r++) { st.tapeCells++; put(M + c, G.tape + r, gB(2 + (is("wash.cut") ? 1 : 0))); }
   }
   const pf = 2 ** (2 * wa.pitch - 1), xHead = Math.round(nowX - base), xCol = Math.round(col(t)), lag = Math.round(lagAt(t));
   Object.assign(st, { nowx: M + nowX, headx: M + xHead, colx: M + xCol, lag, kept: Math.round(wa.keep * Wt), band: 0 });

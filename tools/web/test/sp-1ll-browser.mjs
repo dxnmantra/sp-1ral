@@ -216,10 +216,12 @@ try {
 
   await check("the wash: a knob turned 0 ms and 100 ms before a reload is there after it (both ways to reload), and in the store; the amounts are kept; a second page's change and this one's are both kept", async () => {
     const ready = `document.readyState === "complete" && document.getElementById("key").options.length === 25 && !!document.getElementById("cpu-stems")`;
-    const lowcut = () => js(`+document.getElementById("wash-lowcut").value`);
-    const turn = (v) => `document.getElementById("wash-lowcut").value = ${v}; document.getElementById("wash-lowcut").dispatchEvent(new Event("change"));`;
-    const stored = () => js(`new Promise((res) => { const r = indexedDB.open("sp-1ll", 2); r.onsuccess = () => { const q = r.result.transaction("settings").objectStore("settings").get("wash"); q.onsuccess = () => res(q.result?.lowcut); }; })`);
-    let v = (await lowcut()) === 61 ? 71 : 61;
+    // the knob: the cut curve's second point, v dB down (its place to hold says where it is; the arrows move it a dB a step)
+    const DB = `(() => { const t = document.querySelectorAll("#wash-cut-box .cp")[1]?.getAttribute("aria-valuetext") || ""; return /the floor/.test(t) ? 48 : -parseFloat(t.split("· ")[1]); })()`;
+    const lowcut = () => js(DB);
+    const turn = (v) => `for (let k = 0; k < 60 && ${DB} !== ${v}; k++) document.querySelectorAll("#wash-cut-box .cp")[1].dispatchEvent(new KeyboardEvent("keydown", { key: ${DB} < ${v} ? "ArrowDown" : "ArrowUp" }));`;
+    const stored = () => js(`new Promise((res) => { const r = indexedDB.open("sp-1ll", 2); r.onsuccess = () => { const q = r.result.transaction("settings").objectStore("settings").get("wash"); q.onsuccess = () => res(q.result?.cut ? -q.result.cut.pts[1].db : null); }; })`);
+    let v = (await lowcut()) === 11 ? 21 : 11;
     for (const wait of [0, 100]) {
       for (const how of ["page", "script"]) {
         v += 3;
@@ -228,7 +230,7 @@ try {
         else { await js(`${turn(v)} 0`); if (wait) await sleep(wait); await cdp("Page.reload"); }
         await sleep(300);
         await until(ready, "page ready again");
-        await until(`+document.getElementById("wash-lowcut").value === ${v}`, `the low cut ${v} after a reload ${wait} ms after the turn (${how})`);
+        await until(`${DB} === ${v}`, `the cut point ${v} dB down after a reload ${wait} ms after the turn (${how})`);
       }
     }
     for (const t0 = Date.now(); (await stored()) !== v && Date.now() - t0 < 5000;) await sleep(50);
@@ -242,26 +244,26 @@ try {
     };
     await setAmounts([10, 20, 30, 40], v + 1);
     await cdp("Page.reload"); await sleep(300); await until(ready, "page ready again");
-    await until(`+document.getElementById("wash-lowcut").value === ${v + 1}`, "the wash back");
+    await until(`${DB} === ${v + 1}`, "the wash back");
     assert.deepEqual(await amounts(), [10, 20, 30, 40], "the amounts after a reload");
     await setAmounts(null, v);
     // two pages: a change in one is in the other before the other's next change, so the store's last write has both
     { const { targetId } = await cdp("Target.createTarget", { url: await js(`location.href`) }, undefined);
       const other = (await cdp("Target.attachToTarget", { targetId, flatten: true }, undefined)).sessionId;
       const js2 = async (expr) => (await cdp("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }, other)).result.value;
-      for (const t0 = Date.now(); !(await js2(ready + ` && !!document.getElementById("wash-lowcut")`)) && Date.now() - t0 < 20000;) await sleep(100);
+      for (const t0 = Date.now(); !(await js2(ready + ` && document.querySelectorAll("#wash-cut-box .cp").length > 1`)) && Date.now() - t0 < 20000;) await sleep(100);
       const levels0 = await js(`document.getElementById("wash-levels").value`), theirs = levels0 === "3" ? "4" : "3";
-      await js(`${turn(v + 2)} 0`); // here: the low cut
-      for (const t0 = Date.now(); (await js2(`+document.getElementById("wash-lowcut").value`)) !== v + 2 && Date.now() - t0 < 5000;) await sleep(50);
-      assert.equal(await js2(`+document.getElementById("wash-lowcut").value`), v + 2, "the other page has this page's low cut");
+      await js(`${turn(v + 2)} 0`); // here: the cut curve
+      for (const t0 = Date.now(); (await js2(DB)) !== v + 2 && Date.now() - t0 < 5000;) await sleep(50);
+      assert.equal(await js2(DB), v + 2, "the other page has this page's cut curve");
       await js2(`(() => { const e = document.getElementById("wash-levels"); e.value = "${theirs}"; e.dispatchEvent(new Event("change")); })()`); // there: the levels
       await sleep(1000);
       await cdp("Target.closeTarget", { targetId }, undefined);
       await cdp("Page.reload"); await sleep(300); await until(ready, "page ready again");
       await until(`document.getElementById("wash-levels").value === "${theirs}"`, "the other page's levels here after a reload");
-      assert.equal(await lowcut(), v + 2, "and this page's low cut: neither change lost");
-      await js(`(() => { const e = document.getElementById("wash-levels"); e.value = "${levels0}"; e.dispatchEvent(new Event("change")); })(); ${turn(v)} 0`);
-      for (const t0 = Date.now(); (await stored()) !== v && Date.now() - t0 < 5000;) await sleep(50); }
+      assert.equal(await lowcut(), v + 2, "and this page's cut curve: neither change lost");
+      await js(`(() => { const e = document.getElementById("wash-levels"); e.value = "${levels0}"; e.dispatchEvent(new Event("change")); })(); ${turn(0)} 0`); // (the curve as a fresh wash has it)
+      for (const t0 = Date.now(); (await stored()) !== 0 && Date.now() - t0 < 5000;) await sleep(50); }
   });
 
   const drag = async (i, from, to) => { // fader i from / to a fraction of its slot (0 bottom, 1 top), the readout while held
@@ -852,10 +854,51 @@ try {
     assert.deepEqual(await js(`[window.__ww0().amt, window.__ww0().group]`), [[0, 255], 2]);
     await setv("wash-g1", 0);
     assert.deepEqual(await js(`[window.__ww0().amt, window.__ww0().group]`), [[0, 0], 0]);
-    // the low cut: one knob for the wash, beside the amounts
-    await setv("wash-lowcut", 90);
-    assert.deepEqual(await js(`[window.__ww0().lowcut, document.getElementById("wash-lowcut").nextElementSibling.textContent.startsWith("low cut")]`), [90, true]);
-    await setv("wash-lowcut", 153);
+    // the cut curve: a graph over the stems' columns, as wide as they are; a fresh wash has the low cut of before (two points:
+    // the floor, then 120 Hz); a point dragged: the wash has it, the line is another, a bake of the wash is other bytes; the
+    // arrows; a double click on the graph is a point more, on a point one less; the join
+    { const cutNow = () => js(`import("/sp-1ll/wash.mjs").then(async (m) => { const c = document.getElementById("wash-cut"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, w = window.__ww0();
+        const sum = (x, step) => { let h = 0; for (let i = 0; i < x.length; i += step) h = (h * 31 + x[i]) >>> 0; return h; };
+        window.__cutEng ||= await m.washEngine(await (await fetch("/sp-1ll/render.wasm")).arrayBuffer());
+        const song = Int16Array.from({ length: 2 * 12000 }, (_, i) => Math.round(8000 * Math.sin(i * 0.011) + 6000 * Math.sin(i * 0.31)));
+        return { cut: m.cutOf(w), own: !!w.cut, line: sum(d, 4), bake: sum(m.renderBakes(window.__cutEng, w, song, 1)[0], 1), read: document.getElementById("wash-cut-read").textContent,
+          holds: document.querySelectorAll("#wash-cut-box .cp").length, wide: Math.round(c.getBoundingClientRect().width), cols: Math.round(document.getElementById("wash-group").getBoundingClientRect().width),
+          join: [...document.querySelectorAll("#wash-cut-join button")].map((b) => b.textContent + b.getAttribute("aria-pressed")).join(" ") }; })`);
+      const hold = (i) => js(`(() => { const h = document.querySelectorAll("#wash-cut-box .cp")[${i}]; h.scrollIntoView({ block: "center" }); const b = h.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
+      const mouse = (type, x, y, more = {}) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1, ...more });
+      await until(`!!document.getElementById("wash-cut").getContext("2d").getImageData(0, 0, 400, 96).data.some((v, i) => i % 4 === 2 && v > 250)`, "the line drawn");
+      const a = await cutNow();
+      assert.deepEqual([a.cut.join, a.cut.pts.length, a.cut.pts[0], Math.round(a.cut.pts[1].hz), a.cut.pts[1].db, a.holds, a.join], ["linear", 2, { hz: 20, db: -48 }, 121, 0, 2, "steppedfalse lineartrue curvedfalse"], JSON.stringify(a));
+      assert.equal(a.wide, a.cols, "the graph is as wide as the stems' columns");
+      assert.equal(await js(`document.getElementById("wash-lowcut")`), null, "the low cut knob is gone");
+      const [x, y] = await hold(1);
+      await mouse("mousePressed", x, y);
+      for (let k = 1; k <= 5; k++) await mouse("mouseMoved", x + 12 * k, y + 6 * k);
+      await mouse("mouseReleased", x + 60, y + 30);
+      const b = await cutNow();
+      assert.ok(b.cut.pts[1].hz > 200 && b.cut.pts[1].hz < 1200 && b.cut.pts[1].db < -10 && b.cut.pts[1].db > -24 && b.own, `the point dragged right and down: ${JSON.stringify(b.cut.pts)}`);
+      assert.ok(b.line !== a.line && b.bake !== a.bake, "the line moved and the bake is other bytes");
+      assert.match(b.read, /^point 2: \d+ hz · -\d+\.\d db$/);
+      await js(`(() => { const h = document.querySelectorAll("#wash-cut-box .cp")[1]; for (const key of ["ArrowUp", "ArrowUp", "ArrowLeft"]) h.dispatchEvent(new KeyboardEvent("keydown", { key })); })()`);
+      const c = await cutNow();
+      assert.ok(c.cut.pts[1].db === b.cut.pts[1].db + 2 && Math.abs(c.cut.pts[1].hz / b.cut.pts[1].hz - 2 ** (-1 / 12)) < 1e-6 && c.bake !== b.bake, `the arrows: 2 dB up, a semitone down: ${JSON.stringify(c.cut.pts)}`);
+      // a double click on the graph at 3 kHz: a point there, on the line; on the point: gone
+      await js(`(() => { const g = document.getElementById("wash-cut"), r = g.getBoundingClientRect(); g.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: r.left + 5 + (r.width - 11) * Math.log(3000 / 20) / Math.log(1000), clientY: r.top + 40 })); })()`);
+      const d = await cutNow();
+      assert.ok(d.holds === 3 && d.cut.pts.length === 3 && Math.abs(d.cut.pts[2].hz / 3000 - 1) < 0.05 && Math.abs(d.cut.pts[2].db - c.cut.pts[1].db) <= 1, `a point more, where the line was: ${JSON.stringify(d.cut.pts)}`);
+      // the new point 12 dB further down (a shelf between it and the one before), then the join: another line, another bake
+      await js(`(() => { const h = document.querySelectorAll("#wash-cut-box .cp")[2]; for (let k = 0; k < 12; k++) h.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" })); })()`);
+      const d2 = await cutNow();
+      await js(`[...document.querySelectorAll("#wash-cut-join button")].find((q) => q.textContent === "stepped").click()`);
+      const e = await cutNow();
+      assert.ok(e.join === "steppedtrue linearfalse curvedfalse" && e.cut.join === "stepped" && e.line !== d2.line && e.bake !== d2.bake && d2.bake !== d.bake, "the join: another line, another bake");
+      await js(`document.querySelectorAll("#wash-cut-box .cp")[2].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+      await js(`document.querySelectorAll("#wash-cut-box .cp")[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`); // (two are the fewest)
+      assert.equal((await cutNow()).holds, 2);
+      // back to a fresh wash's curve: the first line and the first bake again
+      await js(`Promise.all([import("/sp-1ll/wash.mjs"), import("/sp-1ll/washpanel.mjs")]).then(([m, p]) => { window.__ww0().cut = m.cutDef(); p.show(); })`);
+      const z = await cutNow();
+      assert.deepEqual([z.line, z.bake, z.cut], [a.line, a.bake, a.cut], "the curve back: the same line, the same bake"); }
     // the wash fader: the device's fader 2, its stops under it (dry, then the levels at k / n), which are the level picker
     assert.match(await js(`document.getElementById("wash-fad-name").textContent`), /fader 2 with function held/);
     const stops = () => js(`[...document.querySelectorAll("#wash-stops button")].map((b) => b.textContent + ":" + b.getAttribute("aria-pressed"))`);
@@ -985,11 +1028,10 @@ try {
     await until(`window.__wp().peak.some((p) => p > 0)`, "it sounds", 5000);
     // the make-up: measured before the first frame; a knob of the sound turned: measured again, the audition playing on
     assert.ok(await js(`window.__wp().gainMs`) >= 0, "the levels measured before the first frame");
-    { const lc = await js(`+document.getElementById("wash-lowcut").value`);
-      for (const v of [lc ? 0 : 90, lc]) {
-        await js(`(() => { window.__wp().gainMs = -1; const x = document.getElementById("wash-lowcut"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
-        await until(`window.__wp().gainMs >= 0 && window.__wp().on`, "the levels measured again while it plays", 20000);
-      } }
+    for (const key of ["ArrowDown", "ArrowUp"]) { // (the cut curve's second point a dB down, and back)
+      await js(`(() => { window.__wp().gainMs = -1; document.querySelectorAll("#wash-cut-box .cp")[1].dispatchEvent(new KeyboardEvent("keydown", { key: "${key}" })); })()`);
+      await until(`window.__wp().gainMs >= 0 && window.__wp().on`, "the levels measured again while it plays", 20000);
+    }
     // the transport: the position as bar.beat, moving, on the strip and as the grid plate's marker; a bar on / back, the strip and the
     // grid plate's waveform move it to a bar, the audio thread going on (no new stems, no restart)
     await until(`/^bar \\d+\\.[1-4]$/.test(document.getElementById("wash-pos").textContent) && +document.getElementById("wave").dataset.at > 0`, "the position shown");
@@ -1080,7 +1122,7 @@ try {
       assert.ok(lo0 === "0" ? b[0] < 0.6 * a[0] && b[1] < 0.6 * a[1] : b[0] > 1.6 * a[0] && b[1] > 1.6 * a[1], `a lo-fi change: the size line at once (bakes, song ${a} -> ${b} mib)`);
       await js(`(() => { const x = document.getElementById("lofi"); x.value = ${JSON.stringify(lo0)}; x.dispatchEvent(new Event("change")); })()`);
       assert.deepEqual(await mibs(), a, "and back");
-      await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const z = m.state().size; m.state().was = { ...z }; z.used = z.total - 1048576; z.known = true; const x = document.getElementById("wash-lowcut"); x.dispatchEvent(new Event("input")); x.dispatchEvent(new Event("change")); })`);
+      await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const z = m.state().size; m.state().was = { ...z }; z.used = z.total - 1048576; z.known = true; const x = document.getElementById("wash-g0"); x.dispatchEvent(new Event("input")); x.dispatchEvent(new Event("change")); })`);
       assert.match(await js(`document.getElementById("wash-info").textContent`), /· set [\d.]+ of [\d.]+ mib · more than the card's song region holds/);
       assert.ok(await js(`document.getElementById("wash-info").classList.contains("error")`), "a set that does not fit: the size line warns");
       await js(`import("/sp-1ll/washpanel.mjs").then((m) => { Object.assign(m.state().size, m.state().was); delete m.state().was; m.sized(); })`);
@@ -1214,20 +1256,24 @@ try {
         await new Promise((r) => setTimeout(r, 4));
       }
       return n; })()`);
-    // meanwhile, by the mouse: the stems' amounts and the low cut dragged up and down (a stem in and out of the wash: the plate is drawn again at the release)
-    const knobAt = (id) => js(`(() => { const k = document.getElementById("${id}")?.nextElementSibling; if (!k) return null; k.scrollIntoView({ block: "center" }); const b = k.getBoundingClientRect(); return b.width ? [b.x + b.width / 2, b.y + b.height / 2] : null; })()`);
+    // meanwhile, by the mouse: the stems' amounts and a point of the cut curve ("cut": its second) dragged up and down (a stem in and out of the wash: the plate is drawn again at the release)
+    const knobAt = (id) => js(`(() => { const k = "${id}" === "cut" ? document.querySelectorAll("#wash-cut-box .cp")[1] : document.getElementById("${id}")?.nextElementSibling; if (!k) return null; k.scrollIntoView({ block: "center" }); const b = k.getBoundingClientRect(); return b.width ? [b.x + b.width / 2, b.y + b.height / 2] : null; })()`);
     const dragKnob = async (id, dy) => { const r = await knobAt(id); if (!r) return false;
       await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: r[0], y: r[1], button: "left", buttons: 1, clickCount: 1 });
       for (let k = 1; k <= 5; k++) await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: r[0], y: r[1] + dy * k / 5, button: "left", buttons: 1 });
       await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: r[0], y: r[1] + dy, button: "left", buttons: 0, clickCount: 1 });
       return true; };
     let drags = 0;
-    for (const t0 = Date.now(); Date.now() - t0 < 50000;) { drags += await dragKnob(["wash-g0", "wash-g1", "wash-g2", "wash-g3", "wash-lowcut"][drags % 5], [90, -70, 150, -150][(drags >> 1) % 4]) ? 1 : 0; await sleep(120); }
+    for (const t0 = Date.now(); Date.now() - t0 < 50000;) { drags += await dragKnob(["wash-g0", "wash-g1", "wash-g2", "wash-g3", "cut"][drags % 5], [90, -70, 150, -150][(drags >> 1) % 4]) ? 1 : 0; await sleep(120); }
     const n = await js(`window.__storm`);
     assert.ok(n > 3000, `${n} changes`); // (in the page, beside the mouse's drags)
-    assert.ok(drags > 100, `${drags} drags of the amounts and the low cut`);
-    // a drag does move them: an amount and the low cut from the top, dragged down
-    for (const id of ["wash-g1", "wash-lowcut"]) {
+    assert.ok(drags > 100, `${drags} drags of the amounts and the cut curve`);
+    // a drag does move them: an amount from the top, dragged down; the curve's point from the top, dragged down
+    await js(`Promise.all([import("/sp-1ll/wash.mjs"), import("/sp-1ll/washpanel.mjs")]).then(([m, p]) => { p.wash().cut = m.cutDef(); p.show(); })`);
+    assert.ok(await dragKnob("cut", 40), "cut: no point to hold");
+    { const db = await js(`import("/sp-1ll/washpanel.mjs").then((m) => m.wash().cut.pts[1].db)`); assert.ok(db < -5 && db > -40, `the cut point dragged down: ${db} dB`); }
+    await js(`Promise.all([import("/sp-1ll/wash.mjs"), import("/sp-1ll/washpanel.mjs")]).then(([m, p]) => { p.wash().cut = m.cutDef(); p.show(); })`);
+    for (const id of ["wash-g1"]) {
       await js(`(() => { const x = document.getElementById("${id}"); x.value = 255; x.dispatchEvent(new Event("change")); })()`);
       assert.ok(await dragKnob(id, 60), `${id}: no knob`);
       const v = await js(`Number(document.getElementById("${id}").value)`);

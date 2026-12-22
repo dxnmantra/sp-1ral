@@ -68,11 +68,12 @@ static inline int wash_xf(float f, int n, float *ga, float *gb)
 {
 	float x = (f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f) * (float)n;
 	/* the fader is a byte, and a level seldom falls on one (4 levels: 63.75, 127.5, 191.25):
-	 * the byte nearest a level is that level, with nothing of a neighbor in it
+	 * the byte nearest a level is that level, with nothing of a neighbor in it; a level half
+	 * way between two bytes (127.5) has both (0.51 of a byte: the half, whichever way it rounds)
 	 */
 	float near = (float)(int)(x + 0.5f), off = x > near ? x - near : near - x;
 
-	x = off <= 0.5f * (float)n / 255.0f ? near : x;
+	x = off <= 0.51f * (float)n / 255.0f ? near : x;
 	int lo = (int)x;
 
 	if (lo >= n) {

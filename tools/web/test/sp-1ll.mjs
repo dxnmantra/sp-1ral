@@ -250,10 +250,16 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
       const d = 20 * Math.log10(rms(await after(at), second / 2, second) / rms(there(at), second / 2, second));
       assert.ok(Math.abs(d) < 2.5, `a seek to ${at} s: half a second on the audition is ${d.toFixed(2)} dB from the track`);
     } }
-  // a fader's stop is its level alone: with 4 levels the byte nearest level 1 (64 of 255) plays bake 1 and nothing of bake 2
-  { const w4 = WA.washDef(4), b4 = WA.renderBakes(await WA.washEngine(wasm), w4, group, 1, 0), q = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1), out = new Int16Array(2 * F);
-    q.set(WA.washPar(w4, 0, 64)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); }
-    eqBytes(new Uint8Array(out.buffer), new Uint8Array(Int16Array.from(b4[0], M).buffer), "the stop at level 1 of 4 == bake 1"); }
+  // a fader's stop is its level alone, with any count of levels: the byte the stop key sets (the level's place, rounded)
+  // plays that bake and nothing of a neighbor; a place half way between two bytes (4 levels: 127.5) has both bytes
+  { const at = async (w, f) => { const q = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1), out = new Int16Array(2 * F); q.set(WA.washPar(w, 0, f)); while (q.pos < F) { const p0 = q.pos; out.set(q.run(), 2 * p0); } return out; };
+    for (const n of [2, 4, 6, 8]) {
+      const w = WA.washDef(n), bakes = WA.renderBakes(await WA.washEngine(wasm), w, group, 1, 0);
+      for (let k = 1; k <= n; k++) {
+        const place = 255 * k / n, bytes = place % 1 === 0.5 ? [place - 0.5, place + 0.5] : [Math.round(place)];
+        for (const f of bytes) eqBytes(new Uint8Array((await at(w, f)).buffer), new Uint8Array(Int16Array.from(bakes[k - 1], M).buffer), `${n} levels: the fader at ${f} == bake ${k}`);
+      }
+    } }
   // the low cut: on what the grains get (12 dB an octave), not on the dry group; baked so
   { const sine = (hz) => { const x = new Int16Array(2 * F); for (let i = 0; i < F; i++) x[2 * i] = x[2 * i + 1] = Math.round(8000 * Math.sin(2 * Math.PI * hz * i / 24000)); return x; };
     const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), eng = await WA.washEngine(wasm);

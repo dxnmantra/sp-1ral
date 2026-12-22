@@ -186,11 +186,12 @@ export function relevel(levels, n) {
 // 50, 75, 100 %. In every window: how many = how much sound; a dash's length = how long a grain lasts; brightness =
 // loudness. The property of the knob in the hand (hot: "wash.size", "ring.decay", ...) is a step brighter.
 //
-// The wash window. A tape along its top is the grains' window of the song, a loop: a bright tick (now) goes round it
-// and writes, lit cells are sound held. keep: the share of cells the tick does not replace (they stay, brighter).
-// head: a second tick, the read point's place behind now (top: at now). scan: how fast the read column travels along
-// the tape: at the top it keeps up with now, at 0 it stands still on the tape (until now is a window ahead: then it
-// comes back). The column is lit dimly down the window; drift makes it wander. Grains are born under it: spread
+// The wash window. A tape along its top is the grains' window of the song: now at its right end (a bright tick),
+// older to the left; the low cut takes its cells' rows away from the bottom up. Under it a second row is the keep: as
+// much of it lit as stays on the tape. The lit column, down the whole window, is where the grains read: the head is
+// where it stands (top: at now, 0: a window to the left), the scan how far it trails that place (a bright trail under
+// the keep's row, from the head's place back to the column: none at the top, at 0 out to the window's end and back),
+// the drift how wide it swings (a dim band as wide as its wander). Grains are born under the column: spread
 // scatters them around it, density is how many a second, size the dash's length, reverse the share that leans left,
 // pitch the speed of the fall in this window (faster and shorter up, slower and longer down), octaves the share on
 // another note (those fall at half, one and a half or twice the speed, a step brighter), layers the planes of rain
@@ -240,7 +241,7 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
   const wa = v.wash, ri = v.ring, co = v.color, sp = v.space, aw = A("wash"), ar = A("ring") * ri.wet, ac = A("color"), as = A("space") * sp.wet;
   const cap = (d, b) => (ghost[d] ? (hot.startsWith(d + ".") ? 2 : 1) : clamp(b, 1, 4));
   Object.assign(st, { stream: 0, grains: 0, dash: 0, left: 0, other: 0, dull: 0, thin: 0, back: 0, planes: 0, out: 0, outSum: 0, tape: 0, tapeCells: 0, kept: 0, colx: -1, headx: -1, nowx: -1, speed: 0,
-    lag: 0, off: 0, stringSum: 0, stringDark: 0, copyParts: 0, strings: 0, stringRow: 0, stringTop: 0, stringLow: 0, stringVar: 0, stringRuns: 0, pluck: 0, block: 0, hot: 0, fat: 0, sway: 0, dullc: 0, specks: 0, copies: 0, copyGap: 0, copyCells: 0, copyWide: 0, copySum: 0, ccells: 0 });
+    lag: 0, band: 0, off: 0, stringSum: 0, stringDark: 0, copyParts: 0, strings: 0, stringRow: 0, stringTop: 0, stringLow: 0, stringVar: 0, stringRuns: 0, pluck: 0, block: 0, hot: 0, fat: 0, sway: 0, dullc: 0, specks: 0, copies: 0, copyGap: 0, copyCells: 0, copyWide: 0, copySum: 0, ccells: 0 });
   px.fill(0);
   const put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
   for (let y = 0; y < F; y++) { const h = Math.max(1, Math.round((F - 1 - y) * 1.6)); put(cx - h, y, 1); put(cx + h, y, 1); } // the funnel
@@ -344,41 +345,40 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
   }
   if (!(aw > 0)) return px;
 
-  // ---- the wash's tape: a loop; now goes round it and writes, the kept cells stay
-  const span = 0.9 * Wt, base = (1 - wa.head) * span, nowAt = (tt) => (tt / SAND.ROUND % 1) * Wt, wrap = (x) => ((x % Wt) + Wt) % Wt;
-  /** The read column at time tt, in tape cells: behind now by the head's place, the scan's lag and the drift's wander. */
+  // ---- the wash's tape: the grains' window of the song, now at its right end, older to the left
+  const span = 0.9 * Wt, base = (1 - wa.head) * span, nowX = Wt - 1, wrap = (x) => ((x % Wt) + Wt) % Wt, lmax = span - base;
+  /** How far the read column trails the head's place at time tt: the scan's lag (out to the window's end and back). */
   const lagAt = (tt) => {
-    const d = (1 - wa.scan) * Wt / SAND.ROUND, lmax = span - base;
+    const d = (1 - wa.scan) * Wt / SAND.ROUND;
     if (!(d > 0 && lmax > 0)) return 0;
     const half = lmax / d, ph = tt % (2 * half);
     return ph < half ? d * ph : lmax - d * (ph - half);
   };
+  /** The read column at time tt, in tape cells: left of now by the head's place and the scan's lag, swung by the drift. */
+  const swing = wa.drift * 0.25 * span;
   const col = (tt) => {
-    const lag = lagAt(tt), k = Math.floor(tt / 90), f = tt / 90 - k, sm = f * f * (3 - 2 * f), wn = (2 * hash(k, 901) - 1) * (1 - sm) + (2 * hash(k + 1, 901) - 1) * sm;
-    return nowAt(tt) - base - lag - wn * wa.drift * 0.25 * span;
+    const k = Math.floor(tt / 90), f = tt / 90 - k, sm = f * f * (3 - 2 * f), wn = (2 * hash(k, 901) - 1) * (1 - sm) + (2 * hash(k + 1, 901) - 1) * sm;
+    return clamp(nowX - base - lagAt(tt) - wn * swing, 0, nowX);
   };
   const gB = (b) => cap("wash", Math.max(1, Math.round(b * (ghost.wash ? 1 : wa.a))));
-  const now = nowAt(t), lowRows = Math.round(wa.lowcut * (G.TAPE - 1)); // the low cut: the tape's cells lose their rows from the bottom up
+  const lowRows = Math.round(wa.lowcut * (G.TAPE - 1)); // the low cut: the tape's cells lose their rows from the bottom up
   for (let c = 0; c < Wt; c++) {
-    const age = wrap(now - c) / Wt * SAND.ROUND, kept = hash(c, 77) < wa.keep;
-    const lit = kept ? hash(c >> 1, 78) < 0.7 : hash(Math.floor((t - age) / 6), 79) < 0.55;
-    if (!lit) continue;
-    st.tape++; st.kept += kept;
-    for (let r = 0; r < G.TAPE - lowRows; r++) { st.tapeCells++; put(M + c, G.tape + r, gB((kept ? 3 + (is("wash.keep") ? 1 : 0) : 2) + (is("wash.lowcut") ? 1 : 0))); }
+    if (hash(Math.floor((t - (nowX - c) / Wt * SAND.ROUND) / 6), 79) >= 0.55) continue;
+    st.tape++;
+    for (let r = 0; r < G.TAPE - lowRows; r++) { st.tapeCells++; put(M + c, G.tape + r, gB(2 + (is("wash.lowcut") ? 1 : 0))); }
   }
-  const pf = 2 ** (2 * wa.pitch - 1), xNow = Math.round(now) % Wt, xHead = Math.round(wrap(now - base)), xCol = Math.round(wrap(col(t)));
-  Object.assign(st, { nowx: M + xNow, headx: M + xHead, colx: M + xCol, lag: Math.round(lagAt(t)), path: [] });
-  for (let r = -2; r < G.TAPE + 2; r++) for (let i = 0; i < 2; i++) put(M + (xNow + i) % Wt, G.tape + r, gB(4)); // now
-  for (let r = 0; r < G.TAPE + 2; r++) put(M + xHead, G.tape + r, gB(3 + (is("wash.head") ? 1 : 0))); // the head's place
-  for (let c = 0; c <= st.lag; c++) put(M + wrap(xHead - c), G.tape + G.TAPE + 2, gB(2 + (is("wash.scan") ? 1 : 0))); // how far behind the head's place the column reads: the scan's lag
-  // the column that is read: lit down the window; and, dimmer, the path it took (at a row: where it was when the grains now there were born)
-  const hotCol = is("wash.scan") || is("wash.drift") || is("wash.head") ? 1 : 0;
-  for (let y = G.tape + G.TAPE + 3, last = -1; y <= yB; y++) {
-    const x = Math.round(wrap(col(t - Math.max(0, y - yT) / (vf * pf))));
-    if (last >= 0 && Math.abs(x - last) < Wt / 2) for (let c = Math.min(x, last); c <= Math.max(x, last); c++) put(M + c, y, gB(1 + hotCol)); else put(M + x, y, gB(1 + hotCol));
-    put(M + xCol, y, gB(2 + hotCol));
-    if (y >= yT) st.path.push(x);
-    last = x;
+  const pf = 2 ** (2 * wa.pitch - 1), xHead = Math.round(nowX - base), xCol = Math.round(col(t)), lag = Math.round(lagAt(t));
+  Object.assign(st, { nowx: M + nowX, headx: M + xHead, colx: M + xCol, lag, kept: Math.round(wa.keep * Wt), band: 0 });
+  for (let r = -2; r < G.TAPE + 2; r++) for (let i = 0; i < 2; i++) put(M + nowX - i, G.tape + r, gB(4)); // now
+  // the keep: a second row under the tape, as much of it lit as is kept
+  for (let c = 0; c < st.kept; c++) for (let r = 0; r < 3; r++) put(M + c, G.tape + G.TAPE + 1 + r, gB(3 + (is("wash.keep") ? 1 : 0)));
+  // the scan: a bright trail from the head's place back to where the column reads, as long as it lags
+  for (let c = 0; c <= lag && lag > 0; c++) for (let r = 0; r < 2; r++) put(M + clamp(xHead - c, 0, nowX), G.tape + G.TAPE + 5 + r, gB(4));
+  // the drift: a dim band as wide as the column's swing; the column that is read: lit down the whole window, two cells wide
+  const hotCol = is("wash.scan") || is("wash.drift") || is("wash.head") ? 1 : 0, bx = nowX - base - lagAt(t), sw = Math.round(swing);
+  for (let y = G.tape + G.TAPE + 8; y <= yB; y++) {
+    if (sw > 1) for (let c = Math.max(0, Math.round(bx) - sw); c <= Math.min(nowX, Math.round(bx) + sw); c++) { if ((c + y) & 1) { put(M + c, y, gB(1 + (is("wash.drift") ? 1 : 0))); st.band += y === yB; } }
+    for (let i = 0; i < 2; i++) put(M + Math.min(nowX, xCol + i), y, gB(3 + hotCol));
   }
 
   // ---- the grains: planes of rain born under the column
@@ -386,7 +386,7 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
   const hotAll = is("wash.size") || is("wash.density") || is("wash.spread") || is("wash.pitch") ? 1 : 0, vOut = 3 * vf, tOut = (H - yB) / vOut;
   st.speed = vf * pf;
   for (let p = 0; p < wa.layers; p++) {
-    const tMax = 4 * hw / (vf * pf * 0.5) + tOut;
+    const tMax = 2 * hw / (vf * pf * 0.5) + tOut;
     for (let n = Math.floor(t / P), n0 = Math.ceil((t - tMax) / P); n >= n0; n--) {
       const id = ((n * 4 + p) % 65521 + 65521) % 65521, h = (k) => hash(id, k), b0 = n * P + (h(9) - 0.5) * wa.spread * P, age = t - b0;
       if (age < 0) continue;
@@ -401,10 +401,9 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
         st.grains++; st.dash += len; st.left += dir < 0; st.other += oc !== 1; st.planes += p > 0; st.off += Math.abs(off);
         continue;
       }
-      if (pass <= 3) { // the feedback: back at the top at the bottom rule, a step dimmer each time; the tone is in that way back only
-        let ok = true; const fbHot = (is("wash.feedback") ? 1 : 0) + (is("wash.tone") && (dull || thin) ? 1 : 0);
-        for (let k = 1; k <= pass; k++) ok = ok && hash(id, 60 + k) < wa.feedback;
-        if (ok && b - pass + fbHot >= 1) { const y = yT + vy * (age - pass * tw); dash(x0 + dir * 0.04 * (y - yT) + 2 * pass, y, len, dir, gB(b - pass + fbHot), dull, thin, id, vy, yT, yB); st.back++; st.dull += dull; st.thin += thin; }
+      if (pass === 1 && hash(id, 61) < wa.feedback) { // the feedback: back in at the top at the bottom rule, a step dimmer (at the knob's top every grain: twice the rain); the tone is in that way back only
+        const fbHot = (is("wash.feedback") ? 1 : 0) + (is("wash.tone") && (dull || thin) ? 1 : 0), y = yT + vy * (age - tw);
+        dash(x0 + dir * 0.04 * (y - yT) + 2, y, len, dir, gB(Math.max(1, b - 1) + fbHot), dull, thin, id, vy, yT, yB); st.back++; st.dull += dull; st.thin += thin;
       }
       if (ghost.wash) continue; // (a ghost sends nothing on)
       const y = yB + vOut * (age - tw); // out of the window: on through the devices, at the gain's brightness

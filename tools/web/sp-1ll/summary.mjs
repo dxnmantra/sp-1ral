@@ -159,31 +159,56 @@ export function describe(song, set) {
 // ---- the processor check: the controls a player has that can cost cycles ----------------------------------
 // A move: { label, home (played before Function goes down), len (blocks until it has settled), ev: [[block, type
 // (1 key, 2 fader), a, v]] }. Keys held and macros raised stay so to the end of a run.
-const halfSpeed = (list, label) => ({ label, home: true, len: 30 * list.length + 30,
-  ev: list.flatMap((n, k) => [[30 * k, 1, n, 1], [30 * k + 4, 1, K.rwd, 1], [30 * k + 8, 1, K.rwd, 0], [30 * k + 12, 1, n, 0]]) });
-const faderUp = (n, label, len = 150) => ({ label, len, ev: [[0, 2, n, 0], [4, 2, n, 600], [8, 2, n, 1023]] }); // (a macro waits for a move)
-const keyHeld = (k, label, len = 150) => ({ label, len, ev: [[0, 1, k, 1]] });
-const keyTap = (k, label, len) => ({ label, len, ev: [[0, 1, k, 1], [6, 1, k, 0]] });
+const setup = (list, rocker, label) => ({ label, ids: list.map((n) => `t${n + 1}+${rocker}`), home: true, len: 30 * list.length + 30,
+  ev: list.flatMap((n, k) => [[30 * k, 1, n, 1], [30 * k + 4, 1, K[rocker], 1], [30 * k + 8, 1, K[rocker], 0], [30 * k + 12, 1, n, 0]]) });
+const faderUp = (n, label, len = 150) => ({ label, ids: [`fn+f${n + 1}`], len, ev: [[0, 2, n, 0], [4, 2, n, 600], [8, 2, n, 1023]] }); // (a macro waits for a move)
+const trackHeld = (n, label) => ({ label, ids: [`fn+t${n + 1}`], len: 150, ev: [[0, 1, n, 1]] });
+const rockerHeld = (k, label, len = 150) => ({ label, ids: [`fn+${k} held`], len, ev: [[0, 1, K[k], 1]] });
+const rockerTap = (k, label, len) => ({ label, ids: [`fn+${k} tap`], len, ev: [[0, 1, K[k], 1], [6, 1, K[k], 0]] });
 
-/** The moves of this song in this set, in the order a run plays them. */
+/** What Function + Track n is asked as in the set's mode (the card's words, short). */
+function trackLabel(i, s, song, set) {
+  const mode = modeOf(set), n = i + 1;
+  if (washPlays(song, set)) return i === 1 ? "function + track 2: the bar loop" : `function + track ${n}: ${["space", "", "color", "ring"][i]}'s other scene`;
+  if (mode === "granular") {
+    const map = set.settings.grain_map || [];
+    return i < 3 ? `function + track ${n} held: ${map[4 + i] ? "the set's" : SET.GRAIN_MAP_DEF[4 + i].name}` : "function + track 4: the hold";
+  }
+  if (mode === "hot cues") return `function + track ${n}: hot cue ${n}`;
+  if (mode === "loop rolls") return `function + track ${n} held: a roll of ${["1/4", "1/8", "1/16", "1/32"][i]}`;
+  if (mode === "punch pads") return s ? `function + track ${n} held: the ${s.name} macro punched in` : "";
+  return `function + track ${n}: a chord`;
+}
+
+/** The moves of this song in this set, in the order a run plays them: every control the set's mode gives a player
+ *  that the engine can refuse for its cost. Home: a Track held with either side of the rocker. Under Function: each
+ *  fader, each Track key, the rocker's two sides tapped and held. A control that does nothing in the mode is left out
+ *  (function + fwd held outside a wash, function + rwd held with no brake). ids: the controls a move plays, as the
+ *  walk in the tests names them. */
 export function moves(song, set) {
   const slots = slotsOf(song), mode = modeOf(set), tempo = Math.min(song.bpm || 120, set.settings.project_bpm || 999);
-  const beat = Math.ceil(60 / tempo * 48000 / BLOCK_FRAMES);
+  const beat = Math.ceil(60 / tempo * 48000 / BLOCK_FRAMES), wash = washPlays(song, set);
+  const others = slots.slice(1).map((_, k) => k + 1), many = others.length > 1;
   const out = [];
-  if (slots.length) out.push(halfSpeed([0], `track 1 held + rwd: ${slots[0].name} at half speed`));
-  if (slots.length > 1) out.push(halfSpeed(slots.slice(1).map((_, k) => k + 1), `track${slots.length > 2 ? `s 2-${slots.length}` : " 2"} held + rwd: the other stem${slots.length > 2 ? "s" : ""} at half speed`));
-  if (washPlays(song, set)) {
-    out.push(faderUp(0, "function + fader 1: space"), faderUp(1, "function + fader 2: the wash's level", 350), faderUp(2, "function + fader 3: color"), faderUp(3, "function + fader 4: ring"));
-  } else if (mode === "granular") {
-    const map = set.settings.grain_map || [], name = (i) => (map[i] ? "the set's" : SET.GRAIN_MAP_DEF[i].name);
-    for (let i = 0; i < 4; i++) out.push(faderUp(i, `function + fader ${i + 1}: ${name(i)}`));
-    for (let i = 0; i < 3; i++) out.push(keyHeld(i, `function + track ${i + 1} held: ${name(4 + i)}`));
-  } else {
-    slots.forEach((s, i) => out.push(faderUp(i, `function + fader ${i + 1}: the ${s.name} macro`)));
+  for (const [rocker, what] of [["rwd", "at half speed"], ["fwd", "reversed"]]) {
+    if (slots.length) out.push(setup([0], rocker, `track 1 held + ${rocker}: ${slots[0].name} ${what}`));
+    if (others.length) out.push(setup(others, rocker, `track${many ? `s 2-${slots.length}` : " 2"} held + ${rocker}: the other stem${many ? "s" : ""} ${what}`));
   }
-  if (mode !== "chords") out.push(keyTap(K.fwd, "function + fwd tap: the song speed a step up", beat + 100));
-  if (mode === "chords") out.push(keyHeld(K.t1, "function + track 1: a chord"));
-  if (brakeOn(set)) out.push(keyHeld(K.rwd, "function + rwd held: the brake", 2 * beat + 150));
+  for (let i = 0; i < 4; i++) {
+    const map = set.settings.grain_map || [];
+    if (wash) out.push(faderUp(i, `function + fader ${i + 1}: ${["space", "the wash's level", "color", "ring"][i]}`, i === 1 ? 350 : 150));
+    else if (mode === "granular") out.push(faderUp(i, `function + fader ${i + 1}: ${map[i] ? "the set's" : SET.GRAIN_MAP_DEF[i].name}`));
+    else if (slots[i]) out.push(faderUp(i, `function + fader ${i + 1}: the ${slots[i].name} macro`));
+  }
+  for (let i = 0; i < 4; i++) { const label = trackLabel(i, slots[i], song, set); if (label) out.push(trackHeld(i, label)); }
+  if (mode === "chords") {
+    out.push(rockerTap("fwd", "function + fwd: the chords' rocker, a strum", 150), rockerTap("rwd", "function + rwd: the chords' rocker, a strum", 150));
+    out.push(rockerHeld("fwd", "function + fwd held: the chords' rocker, held"), rockerHeld("rwd", "function + rwd held: the chords' rocker, held"));
+  } else {
+    out.push(rockerTap("fwd", "function + fwd tap: the song speed a step up", beat + 100), rockerTap("rwd", "function + rwd tap: the song speed a step down", beat + 100));
+    if (wash) out.push(rockerHeld("fwd", "function + fwd held: the wash's entry"));
+    if (brakeOn(set)) out.push(rockerHeld("rwd", "function + rwd held: the brake", 2 * beat + 150));
+  }
   return out;
 }
 
@@ -266,8 +291,8 @@ function cheapest(tries) {
 }
 
 /** mod: render.wasm compiled; tune: the tuning record's bytes or null; pause(): awaited between runs.
- *  -> { cap (the device's, cycles a frame), rest (the model at rest), refused: [{ labels, reads, fix }] (single
- *  controls, then pairs whose two controls are each admitted alone), more (refused ones not listed), all
+ *  -> { cap (the device's, cycles a frame), rest (the model at rest), refused: [{ labels, reads, fix }] (every single
+ *  control, then pairs whose two controls are each admitted alone), more (refused pairs not listed), all
  *  (everything at once, the cap lifted), runs }. */
 export async function check(mod, song, set, tune = null, pause = async () => {}) {
   const list = moves(song, set), block = SET.setRecord({ settings: set.settings, lanes: set.lanes }).slice(0, 512);
@@ -294,7 +319,8 @@ export async function check(mod, song, set, tune = null, pause = async () => {})
 
   const tried = changes(song, set).map((c) => ({ ...c, pair: null }));
   const refused = [];
-  for (const r of over.slice(0, ROWS)) {
+  const singles = over.filter((r) => r.ms.length < 2).length; // every single control is listed, then pairs up to ROWS rows
+  for (const r of over.slice(0, Math.max(ROWS, singles))) {
     const tries = [];
     for (const c of tried) { c.pair ||= pairOf(c); tries.push({ label: c.label, ...await played(c.pair, r.ms) }); }
     refused.push({ labels: r.labels, reads: r.reads, fix: cheapest(tries) });

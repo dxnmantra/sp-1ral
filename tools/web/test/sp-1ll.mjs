@@ -1995,6 +1995,49 @@ test("s: the summary's cards: a fader's source, chain, pan, send and keys; funct
   assert.deepEqual([has(braked), has(sumSet({ pads: "loop rolls", fn_brake: "brake" })), has(sumSet({ pads: "loop rolls" })), has(sumSet({ pads: "granular" }))], [false, true, false, true]);
 });
 
+// Every control a player has, by the test's own hand: a Track held with either side of the rocker; under Function each
+// fader, each Track key held, the rocker's sides tapped and held; Play and the rocker alone, tapped and held.
+function sumControls() {
+  const K = LV.K, out = [], tap = (k) => [[0, 1, k, 1], [6, 1, k, 0]];
+  for (const r of ["rwd", "fwd"]) for (let n = 0; n < 4; n++) out.push({ id: `t${n + 1}+${r}`, ev: [[0, 1, n, 1], [4, 1, K[r], 1], [8, 1, K[r], 0], [12, 1, n, 0]] });
+  for (let n = 0; n < 4; n++) out.push({ id: `fn+f${n + 1}`, fn: true, ev: [[0, 2, n, 0], [4, 2, n, 600], [8, 2, n, 1023]] }, { id: `fn+t${n + 1}`, fn: true, ev: [[0, 1, n, 1]] });
+  for (const r of ["rwd", "fwd"]) out.push({ id: `fn+${r} tap`, fn: true, ev: tap(K[r]) }, { id: `fn+${r} held`, fn: true, ev: [[0, 1, K[r], 1]] });
+  for (const k of ["play", "rwd", "fwd"]) out.push({ id: `${k} tap`, ev: tap(K[k]) }, { id: `${k} held`, ev: [[0, 1, K[k], 1]] });
+  return out;
+}
+
+test("s: the processor check asks every control of the set's mode: each key and fader of each mode alone on the engine at the device's cap, and none it refuses for its cost (the cap, the read rate, a voice) is missing from the check's list", async () => {
+  const mod = WASM(), COST = [1, 2, 3]; // engine.h ENG_NK_CPU, _READ, _VOICE
+  const refusedFor = (song, set, c) => { // the rules one control alone met, over 4 s
+    const l = new LV.Live(mod, SM.probe(song, 400000)); l.set = SETM.setRecord(set).slice(0, 512);
+    assert.equal(l.begin(0), 0);
+    const ev = [...(c.fn ? [[30, 1, LV.K.fn, 1]] : []), ...c.ev.map(([t, ...e]) => [t + 40, ...e])], whys = new Set();
+    for (let b = 0, n = 0; b < 400; b++) {
+      for (const e of ev) if (e[0] === b) { if (e[1] === 1) l.key(e[2], e[3]); else l.fader(e[2], e[3]); }
+      l.step();
+      const s = l.stat();
+      if (s.nacks > n) { n = s.nacks; whys.add(s.nack.why); }
+    }
+    return [...whys];
+  };
+  const washSong = sumSong({ wash: { group: 15, amt: null, levels: 4 } });
+  const cases = [["chords", sumSong(), {}], ["chords, the brake set", sumSong(), { fn_brake: "brake" }], ["hot cues", sumSong(), { pads: "hot cues", fn_brake: "brake" }],
+    ["loop rolls", sumSong(), { pads: "loop rolls", fn_brake: "brake" }], ["punch pads", sumSong(), { pads: "punch pads", fn_brake: "brake" }], ["punch pads, 24 khz", sumSong({ lofi: 1 }), { pads: "punch pads" }],
+    ["granular", sumSong(), { pads: "granular" }], ["granular, a baked wash", washSong, { pads: "granular" }]];
+  const listedIn = {};
+  for (const [name, song, settings] of cases) {
+    const set = sumSet(settings), r = await SM.check(mod, song, set), list = SM.moves(song, set);
+    const listed = new Set(r.refused.filter((x) => x.labels.length === 1).flatMap((x) => list.find((m) => m.label === x.labels[0]).ids));
+    const missing = sumControls().filter((c) => refusedFor(song, set, c).some((w) => COST.includes(w)) && !listed.has(c.id)).map((c) => c.id);
+    assert.deepEqual(missing, [], `${name}: refused on the device, not in the check's list`);
+    listedIn[name] = listed;
+  }
+  // the ones a check with a list by hand left out: the punch pads at 48 kHz, the speed's step down
+  for (const id of ["fn+t1", "fn+t2", "fn+t3", "fn+t4", "fn+rwd tap", "fn+fwd tap"]) assert.ok(listedIn["punch pads"].has(id), `punch pads: ${id}`);
+  for (const name of ["hot cues", "loop rolls", "granular"]) assert.ok(listedIn[name].has("fn+rwd tap"), `${name}: the step down`);
+  assert.equal(listedIn["punch pads, 24 khz"].size, 0, "at 24 khz every pad and step is admitted");
+});
+
 test("s: the processor check: what it lists the engine at the device's cap refuses (a nack), the change it names admits it there, what it does not list is admitted; a wash's level move with 2 and 4 washed stems; the preview keeps the device's cap", async () => {
   const mod = WASM(), F = 400000, CAP = Math.floor(1333 * 85 / 100);
   // the engine at the device's cap (no pct), by the test's own hand

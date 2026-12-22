@@ -55,6 +55,7 @@ async function load(at) {
     const { image, key, frames } = await ctx.pack();
     if (g !== gen) return; // a newer load or a stop came in
     await audio();
+    if (g !== gen) return; // (or while the audio came up: a stop pressed then stays a stop, a newer load is the one heard)
     pv.image = image; pv.key = key; pv.frames = frames;
     image.set(ctx.header(image), 0); // (a kept image: the chains and macros as they are now)
     const first = !node.loaded; node.loaded = true;

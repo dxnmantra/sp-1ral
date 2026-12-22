@@ -144,9 +144,10 @@ const js = async (expr) => {
   return r.result.value;
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (expr, what, ms = 20000) => {
+/** Wait for expr; a timeout says `what` and, where given, what `seen` (an expression) is on the page then. */
+const until = async (expr, what, ms = 20000, seen = "") => {
   for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(50)) if (await js(expr)) return;
-  throw new Error("timeout waiting for " + what);
+  throw new Error(`timeout waiting for ${what}${seen ? `: ${JSON.stringify(await js(seen))}` : ""}`);
 };
 const problems = () => events.flatMap((e) => {
   if (e.method === "Runtime.exceptionThrown") return [e.params.exceptionDetails.exception?.description || e.params.exceptionDetails.text];
@@ -783,18 +784,30 @@ try {
     // play again with nothing changed: the kept image, not a second pack; presses while it packs wait for the one pack;
     // the bits changed: another image
     const click = (id) => js(`document.getElementById("${id}").click()`);
-    const playing = () => until(`window.__pv().on && !window.__pv().busy`, "playing again", 60000);
+    // (a timeout says which wait, the song plate's line and the preview's state)
+    const pvSeen = `(() => { const p = window.__pv(); return { bar: document.getElementById("bar").textContent, on: p.on, busy: p.busy, pos: p.pos, frames: p.frames, blocks: p.stat?.blocks, playing: p.stat?.playing }; })()`;
+    const playing = (what) => until(`window.__pv().on && !window.__pv().busy`, `playing again (${what})`, 60000, pvSeen);
     await js(`window.__img = window.__pv().image`);
-    await click("play"); await playing();
+    await click("play"); await playing("after a stop");
     assert.equal(await js(`window.__pv().image === window.__img`), true, "play after stop: the kept image");
     await click("stop");
     await js(`(() => { const x = document.getElementById("bits"); x.dataset.was = x.dataset.was || x.value; x.value = "8"; x.dispatchEvent(new Event("change")); })()`);
-    await click("play"); await click("stop"); await click("play"); await playing();
+    await click("play"); await click("stop"); await click("play"); await playing("the bits changed");
     assert.equal(await js(`window.__pv().image === window.__img`), false, "an option changed: a new image");
     await js(`window.__img = window.__pv().image`);
-    await click("stop"); await click("play"); await click("stop"); await click("play"); await playing();
+    await click("stop"); await click("play"); await click("stop"); await click("play"); await playing("presses in a row");
     assert.equal(await js(`window.__pv().image === window.__img`), true, "presses in a row: the kept image");
     await click("stop");
+    // stop pressed while the audio comes up for a play (here the audio made slow to come: 200 ms): it stays stopped
+    await js(`(async () => { const wait = (ms) => new Promise((r) => setTimeout(r, ms)), resume = AudioContext.prototype.resume;
+      window.__late = null;
+      AudioContext.prototype.resume = function () { return resume.call(this).then(() => wait(200)); };
+      document.getElementById("play").click(); await wait(50);
+      document.getElementById("stop").click(); await wait(600);
+      AudioContext.prototype.resume = resume;
+      window.__late = { on: window.__pv().on, bar: document.getElementById("bar").textContent }; })()`);
+    await until(`window.__late`, "the late stop's outcome", 5000);
+    assert.deepEqual(await js(`window.__late`), { on: false, bar: "stopped" }, "a stop while the audio comes up");
     await js(`(() => { const x = document.getElementById("bits"); x.dataset.was = x.dataset.was || x.value; x.value = x.dataset.was; x.dispatchEvent(new Event("change")); })()`);
   });
 

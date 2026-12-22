@@ -267,10 +267,12 @@ export function show() {
   if (!w.amt || w.amt.length !== names.length) { w.amt = names.map((n, i) => (w.amt?.[i] ?? (w.group ? (w.group >> i & 1) * 255 : /drum|bass/.test(n) ? 0 : 255))); w.group = WA.groupOf(w.amt); }
   const amount = (n, i) => { const x = ctx.num(w.amt[i], 255, (v) => { w.amt[i] = v; w.group = WA.groupOf(w.amt); changed(); mix(); tell(); }); x.id = `wash-g${i}`; x.dataset.knob = "amount"; x.ariaLabel = `${n}: its amount in the wash`; return x; };
   const grp = $("wash-group");
-  grp.style.setProperty("--n", names.length);
-  grp.replaceChildren(el("span"), ...names.map((n) => el("span", { className: "engr", textContent: n })),
-    el("span", { className: "engr rl", textContent: "in the wash" }), ...names.map(amount),
-    el("span", { className: "engr rl", textContent: "mute · listening only" }), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })),
+  grp.style.setProperty("--n", names.length + 1);
+  // the low cut: on what the grains get, the whole wash's (a knob beside the amounts)
+  const lc = ctx.num(w.lowcut || 0, 255, (v) => { w.lowcut = v; hot.key = "wash.lowcut"; hot.until = performance.now() + 500; edited(); changed(); tell(); }); lc.id = "wash-lowcut"; lc.dataset.knob = "low cut"; lc.dataset.zero = "off"; lc.ariaLabel = "low cut on what goes into the wash";
+  grp.replaceChildren(el("span"), ...names.map((n) => el("span", { className: "engr", textContent: n })), el("span"),
+    el("span", { className: "engr rl", textContent: "in the wash" }), ...names.map(amount), lc,
+    el("span", { className: "engr rl", textContent: "mute · listening only" }), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })), el("span"),
     el("span", { className: "keys ro" }, tick("wash-only", "wash only: no dry part in the audition (listening only, not baked)", pv.only, (v) => { pv.only = v; tell(); }), el("label", { htmlFor: "wash-only", textContent: "wash only · listening only" })));
   const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
     const b = el("button", { type: "button", textContent: d, onclick: () => { pv.page = d; show(); } });

@@ -174,6 +174,15 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     assert.ok(viaSums.some((v, i) => v !== both[i]), "an amount under full: another mix");
     const dry0 = await run(0, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
     assert.ok(dry0.every((v, i) => Math.abs(v - (pcm[0][i] + pcm[1][i] + pcm[2][i])) <= 1), "at the bottom the whole mix, whatever the amounts"); }
+  // the low cut: on what the grains get (12 dB an octave), not on the dry group; baked so
+  { const sine = (hz) => { const x = new Int16Array(2 * F); for (let i = 0; i < F; i++) x[2 * i] = x[2 * i + 1] = Math.round(8000 * Math.sin(2 * Math.PI * hz * i / 24000)); return x; };
+    const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), eng = await WA.washEngine(wasm);
+    const bk = (hz, lowcut) => rms(WA.renderBakes(eng, { levels: wash.levels, lowcut }, sine(hz), 1)[2]);
+    const lo = [bk(60, 0), bk(60, 128), bk(60, 255)], hi = [bk(5000, 0), bk(5000, 255)];
+    assert.ok(lo[0] > 1000 && lo[1] < lo[0] / 4 && lo[2] < lo[0] / 60, `60 Hz through the wash: ${lo.map((v) => v.toFixed(0))} (the cut at 0, 128 (126 Hz), 255 (800 Hz))`);
+    assert.ok(Math.abs(hi[1] / hi[0] - 1) < 0.1, `5 kHz: ${hi.map((v) => v.toFixed(0))}`);
+    const q = new WA.WashPlayer(eng, sine(60), null, 1), dry = new Int16Array(2 * F); q.set(WA.washPar({ ...wash, lowcut: 255 }, 0, 0)); while (q.pos < F) { const at = q.pos; dry.set(q.run(), 2 * at); }
+    assert.ok(Math.abs(rms(dry) / rms(sine(60)) - 1) < 0.01, "the dry group is not cut"); }
   // a seek: the windows are filled from the second before, so the wash is there at once
   const p = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1);
   p.set(WA.washPar(wash, 0, 255)); p.seek(48000);
@@ -276,7 +285,7 @@ test("w: the wash never runs to its rail: a full-length song (4.4 min), every le
 
 test("w: the wash's presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back", () => {
   // presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back
-  { const w = WA.washDef(4); w.levels = WA.relevel(w.levels, 6); w.levels[2].pitch = 39; w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44;
+  { const w = WA.washDef(4); w.levels = WA.relevel(w.levels, 6); w.levels[2].pitch = 39; w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44; w.lowcut = 77;
     const p = JSON.parse(JSON.stringify(WA.presetOf(w))), v = WA.applyPreset(WA.washDef(4), p, "mine");
     assert.deepEqual(WA.presetOf(v), WA.presetOf(w)); assert.deepEqual([v.levels.length, v.levels[2].pitch, v.devices.color.scenes[1].noise, v.preset, v.edited, v.group, v.fader], [6, 39, 7, "mine", false, 0, 255]);
     WA.applyPreset(w, WA.PRESETS.default(), "default");
@@ -341,6 +350,9 @@ test("w: the sand view: a function of the settings and the time; five values; at
     ["color", "tone", (s) => 0.01 + s.dullc / s.ccells, "the share dull", 1 / 50], ["color", "noise", (s) => 1 + s.specks, "static cells (+ 1)", 100],
     ["space", "decay", (s) => s.copies, "copies", 2.5], ["space", "tone", (s) => 0.01 + s.copyWide / s.copies, "the share of copies dull", 1 / 30], ["space", "smear", (s) => s.copyParts / s.copies, "pieces a copy", 3],
     ["space", "time", (s) => s.copyGap, "the copies' gap, rows", 4], ["space", "wet", (s) => 1 + s.copySum, "the copies' light (+ 1)", 50]];
+  // the wash's low cut (one for the wash, beside the amounts): the tape's cells lose their rows from the bottom up
+  { const f = (v, hot = "") => { const st = {}; WA.sandFrame(WA.sandOf(wash((w) => { full(w); w.lowcut = v; })), 5000, W, H, "wash", hot, new Uint8Array(W * H), st); return st.tapeCells; };
+    assert.ok(f(0) >= 3.9 * f(255) && f(255) > 50, `the low cut: ${f(0)} tape cells at the bottom, ${f(255)} at the top`); }
   const seen = new Set(), rows = [];
   for (const [page, k, f, name, least, also] of KNOBS) {
     const lo = k === "layers" || k === "gain" ? 1 : 0, hi = k === "layers" ? 4 : 255, x = f(meas(page, k, lo, also)), y = f(meas(page, k, hi, also)), r = y / x;

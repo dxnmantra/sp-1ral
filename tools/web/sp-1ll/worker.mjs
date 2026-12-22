@@ -36,7 +36,7 @@ self.onmessage = async ({ data: m }) => {
       const result = bakeStems(await bakeEngine(m.wasm), m.pcm, m.opts);
       self.postMessage({ id: m.id, result }, result.pcm.map((x) => x.buffer));
     } else if (m.op === "wash") {
-      const tracks = renderBakes(await washEngine(m.wasm), { levels: m.levels }, sums(m.pcm, m.mask, m.amt).group, m.hs, m.key, (f) => self.postMessage({ id: m.id, progress: f }));
+      const tracks = renderBakes(await washEngine(m.wasm), { levels: m.levels, lowcut: m.lowcut }, sums(m.pcm, m.mask, m.amt).group, m.hs, m.key, (f) => self.postMessage({ id: m.id, progress: f }));
       self.postMessage({ id: m.id, tracks }, tracks.map((x) => x.buffer));
     } else if (m.op === "jam-open") {
       if (m.wasm) jam = new Session(m.wasm, m.blocks);

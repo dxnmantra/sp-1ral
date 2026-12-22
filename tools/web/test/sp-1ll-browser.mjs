@@ -747,6 +747,10 @@ try {
     assert.deepEqual(await js(`[window.__ww0().amt, window.__ww0().group]`), [[0, 255], 2]);
     await setv("wash-g1", 0);
     assert.deepEqual(await js(`[window.__ww0().amt, window.__ww0().group]`), [[0, 0], 0]);
+    // the low cut: one knob for the wash, beside the amounts
+    await setv("wash-lowcut", 90);
+    assert.deepEqual(await js(`[window.__ww0().lowcut, document.getElementById("wash-lowcut").nextElementSibling.textContent.startsWith("low cut")]`), [90, true]);
+    await setv("wash-lowcut", 0);
     // the wash fader: the device's fader 2, its stops under it (dry, then the levels at k / n), which are the level picker
     assert.match(await js(`document.getElementById("wash-fad-name").textContent`), /fader 2 with function held/);
     const stops = () => js(`[...document.querySelectorAll("#wash-stops button")].map((b) => b.textContent + ":" + b.getAttribute("aria-pressed"))`);

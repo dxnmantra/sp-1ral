@@ -368,6 +368,7 @@ static struct {
 	struct fx_bank b;
 	int16_t in[2 * SP1LL_WASH_N], rest[2 * SP1LL_WASH_N], out[2 * SP1LL_WASH_N];
 	int16_t bake[WASH_LEVELS][2 * SP1LL_WASH_N];
+	float lc[2][4]; /* the low cut: a channel's two stages, each its last input and output */
 } W;
 
 uint8_t *sp1ll_wash_par(void)
@@ -406,6 +407,7 @@ void sp1ll_wash_begin(int hs)
 	fx_verb_init(&W.s);
 	fx_color_init(&W.c, 0x9E3779B9u);
 	fx_bank_init(&W.b);
+	memset(W.lc, 0, sizeof(W.lc));
 	fx_hs = 0;
 }
 
@@ -430,6 +432,24 @@ static void wash_block(int o, int nb)
 		ir[i] = (float)W.in[2 * (o + i) + 1];
 		bl[0][i] = only ? 0.0f : il[i];
 		br[0][i] = only ? 0.0f : ir[i];
+	}
+	if (p[3]) { /* the low cut: what the grains get (not the dry group), 12 dB an octave below 20 Hz .. 800 Hz */
+		float fc = 20.0f * fx_exp2(5.321928f * (float)p[3] * u), k = fx_tan(3.1415927f * fc / (float)(48000 >> W.hs));
+		float a = 1.0f / (1.0f + k), b = (1.0f - k) * a;
+
+		for (int c = 0; c < 2; c++) {
+			float *x = c ? ir : il, *z = W.lc[c];
+
+			for (int i = 0; i < nb; i++) {
+				float y = a * (x[i] - z[0]) + b * z[1];
+
+				z[0] = x[i];
+				z[1] = y;
+				x[i] = a * (y - z[2]) + b * z[3];
+				z[2] = y;
+				z[3] = x[i];
+			}
+		}
 	}
 	for (int k = 0; k < n; k++) { /* every level runs: a bake is its track from the song's start */
 		wash_lv_run(&W.lv[k], p + 8 + WASH_REC * k, il, ir, l, r, nb);

@@ -850,7 +850,7 @@ async function packImage(p, tell = (t) => say("up-status", t)) {
     const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(pcm, po);
     tell(`baking the wash: ${st.wash.levels.length} track${st.wash.levels.length > 1 ? "s" : ""}…`);
     const wp = w.pcm.map((x, i) => (x.buffer === pcm[i].buffer ? x.slice() : x)); // (a stem the packer gets as it is goes to both workers: a copy to this one)
-    const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: st.wash.group, amt: st.wash.amt, levels: st.wash.levels, hs: w.hs, key: washKey() }, wp.map((x) => x.buffer));
+    const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: st.wash.group, amt: st.wash.amt, levels: st.wash.levels, lowcut: st.wash.lowcut, hs: w.hs, key: washKey() }, wp.map((x) => x.buffer));
     po.wash = { group: st.wash.group & washMask(), amt: st.wash.amt, shift: w.hs, tracks };
   }
   tell("encoding…");
@@ -1565,7 +1565,7 @@ RK.init({ slots, cost: costTable, opts: costOpts, played, setStemLofi, set: () =
 function audioKey() {
   const { order, opts } = packOptions(), { chains, macros, ...rest } = opts;
   return JSON.stringify({ ...rest, notes: (rest.notes || []).map((t) => (t ? [...t] : null)), stems: order.map((s) => [s.buf.length, s.buf.numberOfChannels, s.name]),
-    wash: st.wash.on && st.wash.group & washMask() ? [st.wash.group, st.wash.amt, st.wash.levels] : null,
+    wash: st.wash.on && st.wash.group & washMask() ? [st.wash.group, st.wash.amt, st.wash.lowcut, st.wash.levels] : null,
     stretch: st.stretch, project: st.project, baked: rest.bake.map((m, i) => (m ? [[...chains[i]], macros[i] ? [...macros[i]] : null] : null)) });
 }
 /** The image's header with the unbaked stems' chains and macros as they are now (a baked stem's are the bake's). */

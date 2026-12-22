@@ -27,7 +27,7 @@ const SCENES = {
 };
 /** A wash: on (bake it into the upload), group (bit n: stem n of the upload's order), its levels, the fader, and the
  *  three devices, each an amount (its fader), the scene that is on and its two scenes. */
-export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, fader: 255, preset: "default", edited: false, levels: levelsDef(n),
+export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, lowcut: 0, fader: 255, preset: "default", edited: false, levels: levelsDef(n),
   devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, scenes: SCENES[d].map((s) => ({ ...s })) }])) });
 
 
@@ -39,14 +39,15 @@ const DEEP = { size: 240, density: 255, spread: 230, scan: 10, feedback: 100, ke
 const deepDef = (n) => [...Array(n)].map((_, k) => { const t = n > 1 ? k / (n - 1) : 1, a = levelDef(0); return Object.fromEntries(LEVEL_KEYS.map((key) => [key, lerp(a[key], DEEP[key], t)])); });
 const scenesDef = () => Object.fromEntries(Object.keys(DEVICES).map((d) => [d, SCENES[d].map((s) => ({ ...s }))]));
 /** The built-in presets, by name: { levels, scenes: { device: its two scenes } }. */
-export const PRESETS = { default: () => ({ levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ levels: deepDef(4), scenes: scenesDef() }) };
+export const PRESETS = { default: () => ({ lowcut: 0, levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ lowcut: 0, levels: deepDef(4), scenes: scenesDef() }) };
 /** A wash's sound as a preset. */
-export const presetOf = (w) => ({ levels: w.levels.map((l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k]]))),
+export const presetOf = (w) => ({ lowcut: w.lowcut || 0, levels: w.levels.map((l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k]]))),
   scenes: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, w.devices[d].scenes.map((s) => Object.fromEntries(DEVICES[d].map((k) => [k, s[k] ?? 0])))])) });
 /** A preset into a wash (its group, fader, amounts and scene keys stay); name: the preset now in use, not edited. */
 export function applyPreset(w, p, name) {
   w.levels = p.levels.slice(0, LEVELS).map((l) => ({ ...l }));
   for (const d of Object.keys(DEVICES)) if (p.scenes?.[d]?.length === 2) w.devices[d].scenes = p.scenes[d].map((s) => ({ ...s }));
+  w.lowcut = p.lowcut || 0;
   w.preset = name; w.edited = false;
   return w;
 }
@@ -67,7 +68,7 @@ export function levelRecord(l) {
 /** The renderer's params (render.h): the levels, the fader (0..255), the song's key byte, the devices as they are now. */
 export function washPar(w, key = 0x40, fader = w.fader, only = false) {
   const b = new Uint8Array(PAR), n = Math.max(1, Math.min(LEVELS, w.levels.length));
-  b[0] = n; b[1] = u8(fader); b[2] = key; b[4] = only ? 1 : 0; // (only: the audition's "wash only", no dry part in the mix)
+  b[0] = n; b[1] = u8(fader); b[2] = key; b[3] = u8(w.lowcut || 0); b[4] = only ? 1 : 0; // (only: the audition's "wash only", no dry part in the mix)
   w.levels.slice(0, n).forEach((l, k) => b.set(levelRecord(l), 8 + 16 * k));
   for (const [d, keys] of Object.entries(DEVICES)) {
     const x = w.devices?.[d];
@@ -157,7 +158,7 @@ export class WashPlayer {
 export function renderBakes(w, wash, group, hs, key = 0x40, progress) {
   const p = new WashPlayer(w, group, null, hs), n = Math.max(1, Math.min(LEVELS, wash.levels.length));
   const out = [...Array(n)].map(() => new Int16Array(group.length));
-  p.set(washPar({ levels: wash.levels }, key, 0));
+  p.set(washPar({ levels: wash.levels, lowcut: wash.lowcut }, key, 0));
   while (p.pos < p.frames) {
     const at = p.pos, m = Math.min(N, p.frames - at);
     p.run(m);
@@ -216,7 +217,7 @@ export function sandOf(w, fader = w.fader) {
   const n = w.levels.length, x = fader / 255 * n, l = w.levels[Math.min(n - 1, Math.max(0, Math.ceil(x) - 1))], u = (k) => (l[k] ?? 0) / 255;
   const dev = (d) => { const v = w.devices[d], s = v.scenes[v.scene ? 1 : 0]; return { a: v.amount / 255, ...Object.fromEntries(DEVICES[d].map((k) => [k, (s[k] ?? 0) / 255])) }; };
   return { wash: { a: Math.min(1, x), size: u("size"), dens: Math.floor(l.density * 7 / 255) / 7, spread: u("spread"), scan: u("scan"), feedback: u("feedback"), keep: u("keep"), reverse: u("reverse"),
-    octaves: u("octaves"), drift: u("drift"), tone: u("tone"), pitch: u("pitch"), layers: Math.max(1, Math.min(LAYERS, l.layers || 1)), head: u("head"), gain: l.gain ? l.gain / 128 : 1 },
+    octaves: u("octaves"), drift: u("drift"), tone: u("tone"), pitch: u("pitch"), layers: Math.max(1, Math.min(LAYERS, l.layers || 1)), head: u("head"), gain: l.gain ? l.gain / 128 : 1, lowcut: (w.lowcut || 0) / 255 },
   ring: dev("ring"), color: dev("color"), space: dev("space") };
 }
 /** The view's rows at W x H cells: the funnel's height F, a window's WIN and its rules' inset GAP, top(k), and the
@@ -236,7 +237,7 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
   const ghost = Object.fromEntries(ORDER.map((d) => [d, sel === d && !(v[d].a > 0)])), A = (d) => (ghost[d] ? 1 : v[d].a);
   const wa = v.wash, ri = v.ring, co = v.color, sp = v.space, aw = A("wash"), ar = A("ring") * ri.wet, ac = A("color"), as = A("space") * sp.wet;
   const cap = (d, b) => (ghost[d] ? (hot.startsWith(d + ".") ? 2 : 1) : clamp(b, 1, 4));
-  Object.assign(st, { stream: 0, grains: 0, dash: 0, left: 0, other: 0, dull: 0, thin: 0, back: 0, planes: 0, out: 0, outSum: 0, tape: 0, kept: 0, colx: -1, headx: -1, nowx: -1, speed: 0,
+  Object.assign(st, { stream: 0, grains: 0, dash: 0, left: 0, other: 0, dull: 0, thin: 0, back: 0, planes: 0, out: 0, outSum: 0, tape: 0, tapeCells: 0, kept: 0, colx: -1, headx: -1, nowx: -1, speed: 0,
     lag: 0, off: 0, stringSum: 0, stringDark: 0, copyParts: 0, strings: 0, stringRow: 0, stringTop: 0, stringLow: 0, stringVar: 0, stringRuns: 0, pluck: 0, block: 0, hot: 0, fat: 0, sway: 0, dullc: 0, specks: 0, copies: 0, copyGap: 0, copyCells: 0, copyWide: 0, copySum: 0, ccells: 0 });
   px.fill(0);
   const put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
@@ -355,13 +356,13 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
     return nowAt(tt) - base - lag - wn * wa.drift * 0.25 * span;
   };
   const gB = (b) => cap("wash", Math.max(1, Math.round(b * (ghost.wash ? 1 : wa.a))));
-  const now = nowAt(t);
+  const now = nowAt(t), lowRows = Math.round(wa.lowcut * (G.TAPE - 1)); // the low cut: the tape's cells lose their rows from the bottom up
   for (let c = 0; c < Wt; c++) {
     const age = wrap(now - c) / Wt * SAND.ROUND, kept = hash(c, 77) < wa.keep;
     const lit = kept ? hash(c >> 1, 78) < 0.7 : hash(Math.floor((t - age) / 6), 79) < 0.55;
     if (!lit) continue;
     st.tape++; st.kept += kept;
-    for (let r = 0; r < G.TAPE; r++) put(M + c, G.tape + r, gB(kept ? 3 + (is("wash.keep") ? 1 : 0) : 2));
+    for (let r = 0; r < G.TAPE - lowRows; r++) { st.tapeCells++; put(M + c, G.tape + r, gB((kept ? 3 + (is("wash.keep") ? 1 : 0) : 2) + (is("wash.lowcut") ? 1 : 0))); }
   }
   const pf = 2 ** (2 * wa.pitch - 1), xNow = Math.round(now) % Wt, xHead = Math.round(wrap(now - base)), xCol = Math.round(wrap(col(t)));
   Object.assign(st, { nowx: M + xNow, headx: M + xHead, colx: M + xCol, lag: Math.round(lagAt(t)), path: [] });

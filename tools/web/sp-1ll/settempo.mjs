@@ -156,8 +156,10 @@ export function byHand(plan, hand) {
 
 /** The loaded song's ratio and shift as the upload bakes them (1 and 0 for a song stored as it is). */
 export function ratio() { const s = H?.loaded(); return s?.stretched ? ratioOf(s.bpm, H.project(), planned(s.title).ratio ?? kept(s.title)) : 1; }
-/** The ratio the card's song of a title (the last uploaded) is stored at; 0: none there, or not pre-stretched. */
-function kept(title) { const e = H.songs().findLast((x) => x.title === title), h = e && headers.get(e.uid); return h ? storedRatio(h.tflags) : 0; }
+/** The ratio a card's song is stored at for this set tempo; 0: not stretched to it (its header unread: not known). */
+const keptBy = (e) => { const h = headers.get(e.uid); return h && Math.abs(e.bpm - H.project()) < 0.005 ? storedRatio(h.tflags) : 0; };
+/** The same for the card's song of a title (the last uploaded); 0 with none. */
+function kept(title) { const e = H.songs().findLast((x) => x.title === title); return e ? keptBy(e) : 0; }
 export function shift() { const s = H?.loaded(); return s?.stretched ? planned(s.title).shift || 0 : 0; }
 
 /** Why the loaded song cannot be uploaded as planned ("": it can): the stretch and the shift are beyond the stretcher. */
@@ -203,12 +205,12 @@ function rows() {
     const e = H.songs().find((x) => x.uid === it.uid);
     if (!e) return null;
     const h = headers.get(e.uid), p = planned(e.title), grid = !(e.flags & F_NOGRID);
-    const stored = h ? storedRatio(h.tflags) : 0, own = p.bpm || (stored ? ownTempo(h) : e.bpm), key = p.key ?? e.key;
+    const stored = keptBy(e), own = p.bpm || (h && storedRatio(h.tflags) ? ownTempo(h) : e.bpm), key = p.key ?? e.key;
     const r = grid && set > 0 && own > 0 ? ratioOf(own, set, p.ratio ?? stored) : 1;
     return { e, p, grid, own, key, ratio: r, stored, sounding: transpose(key, p.shift || 0),
       bpmSrc: p.bpm ? "by hand" : !h ? "stored" : h.tflags & T_BPMHAND ? "by hand" : "detected",
       keySrc: p.key !== undefined ? "by hand" : !h ? "stored" : h.tflags & T_KEYHAND ? "by hand" : "detected",
-      baked: stored === r && Math.abs(e.bpm - set) < 0.005 && !p.bpm && !p.shift,
+      baked: stored === r && !p.bpm && !p.shift,
       far: grid && set > 0 && own > 0 && !reaches(own, set, r, p.shift || 0) };
   }).filter(Boolean);
 }
@@ -291,10 +293,14 @@ export function uploaded(e) {
 }
 
 function split() {
-  const s = H.loaded(), list = rows().filter((x) => x.grid).map((x) => ({ bpm: x.own, ratio: x.p.ratio ?? x.stored }));
-  if (s.bpm > 0 && !rows().some((x) => x.e.title === s.title)) list.push({ bpm: s.bpm, ratio: planned(s.title).ratio ?? kept(s.title) });
+  const s = H.loaded(), counted = rows().filter((x) => x.grid), list = counted.map((x) => ({ bpm: x.own, ratio: x.p.ratio ?? x.stored }));
+  if (s.bpm > 0 && !counted.some((x) => x.e.title === s.title)) list.push({ bpm: s.bpm, ratio: planned(s.title).ratio ?? kept(s.title) });
   const bpm = splitTempo(list);
-  if (bpm) H.setProject(bpm);
+  if (!bpm) return;
+  // a ratio a song has from the card stays its ratio at the new tempo: it goes into the plan
+  for (const x of counted) if (x.p.ratio === undefined && x.stored && x.stored !== autoRatio(x.own, bpm)) (plans()[x.e.title] ||= {}).ratio = x.stored;
+  H.save();
+  H.setProject(bpm);
 }
 
 /** hooks: set() (the studio's set), save(), songs() (the card's catalog songs), read(start) (a song's first block),

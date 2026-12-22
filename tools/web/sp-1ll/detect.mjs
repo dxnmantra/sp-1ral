@@ -171,14 +171,14 @@ export function detect(rhythm, harm, bpb = 4) {
   const { o, low } = onsets(decimate(rhythm));
   let bpm = tempo(o), beats = [], downbeat = 0;
   if (bpm) {
-    const g = fitGrid(o, bpm), P = 60 / (g.bpm * HOP_S), bt = [], loud = 0.1 * o.reduce((a, v) => Math.max(a, v), 0);
+    const g = fitGrid(o, bpm), P = 60 / (g.bpm * HOP_S), bt = [];
     for (let b = g.phase; b < o.length; b += P) bt.push(b);
     // the onsets' beat may be the off-beat (a hat is a stronger onset than a kick): the beat is where the low end is
     if (bt.reduce((a, b) => a + lowOn(low, b + P / 2) - lowOn(low, b), 0) > 0) { bt.forEach((b, i) => { bt[i] = b + P / 2; }); if (bt[0] >= P) bt.unshift(bt[0] - P); }
     bpm = g.bpm;
-    const ph = downbeatPhase(low, bt, bpb), first = o.findIndex((v) => v > loud); // the first downbeat with music on it
+    const ph = downbeatPhase(low, bt, bpb);
     beats = bt.map((b) => Math.round((b * HOP + N / 2) * DEC)); // a frame's onset sits about mid-window
-    downbeat = beats.find((_, i) => i % bpb === ph && bt[i] >= first - P / 2) ?? 0;
+    downbeat = beats[ph] ?? 0;
   }
   const k = keys(chroma(decimate(harm)));
   const conf = Math.max(0, Math.min(254, Math.round(254 * Math.max(0, k[0].r))));

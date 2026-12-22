@@ -167,6 +167,14 @@ const sum = (bufs) => {
 
 // One detection at a time, and of those asked for meanwhile only the last: each takes two copies of the song to
 // the worker, and stems put in and taken out quickly (four removals: four changes) left a queue of them there.
+/** The set plan's by-hand tempo and key for the song of this title (settempo.mjs), over what was detected; the plan
+ *  of the song loaded before goes with it. */
+function applyPlan() {
+  const hand = ST.byHand(ST.planned($("title").value), { bpm: st.bpmHand ? st.bpm : 0, key: st.key });
+  if (hand.bpm) st.bpm = hand.bpm;
+  else if (st.bpmHand && st.det) { st.bpm = st.det.bpm; st.downbeat = st.det.downbeat; st.dbHand = false; }
+  st.bpmHand = hand.bpm > 0; st.key = hand.key;
+}
 let detectAsked = 0, detectRun = Promise.resolve();
 function runDetect() {
   const asked = ++detectAsked;
@@ -185,9 +193,7 @@ async function detectNow() {
     if (snapshot.length !== st.stems.length || snapshot.some((s, i) => s !== st.stems[i])) return; // stems changed meanwhile
     st.det = result;
     if (!st.bpmHand) { st.bpm = result.bpm; st.downbeat = result.downbeat; st.dbHand = false; }
-    const plan = ST.planned($("title").value); // (settempo.mjs: what the set's plan has by hand for this song)
-    if (plan.bpm && !st.bpmHand) { st.bpm = plan.bpm; st.bpmHand = true; }
-    if (plan.key !== undefined && st.key === "auto") st.key = String(plan.key);
+    applyPlan();
     say("detect-status", result.bpm ? "detected. check the grid and the key; fix them here if they're off." : "no steady beat found; type the bpm or tap it.");
   } catch (e) {
     say("detect-status", `detection failed: ${e.message}`.toLowerCase(), true);
@@ -521,7 +527,7 @@ const preStretched = () => st.stretch === "stretched" && st.project > 0 && st.ma
 ST.init({ set: () => st.set, save: saveSet, songs, read: (start) => S.regionRead(st.link, start, 1), project: () => st.project,
   setProject: (bpm) => { $("project").value = bpm; $("project").onchange(); },
   loaded: () => ({ title: $("title").value, bpm: st.bpm, key: st.key !== "auto" ? +st.key : st.det ? st.det.key : null, stretched: preStretched() }),
-  changed: () => { show(); WP.sized(); } });
+  changed: () => { show(); WP.sized(); }, replan: applyPlan });
 
 /** The editor's set -> the set json (set.mjs): songs resolved on the device's catalog, presets to chain bytes. */
 /** The set's wash settings as the record takes them: "the wash plate's" scenes are the plate's devices as they are now. */

@@ -125,7 +125,21 @@ function plan(title, change) {
   const p = { ...planned(title), ...change };
   for (const k of Object.keys(p)) if (p[k] === undefined || p[k] === "" || (k === "shift" && !p[k])) delete p[k];
   if (Object.keys(p).length) plans()[title] = p; else delete plans()[title];
-  H.save(); H.changed();
+  H.save(); H.replan(); H.changed();
+}
+
+let lent = {}; // what a plan last put into the song panel by hand: { bpm, key }
+/** The song panel's by-hand tempo and key under a song's plan. hand: { bpm (0: detected), key ("auto" or a key byte's
+ *  string) } as the panel has them. What the plan of the song before put there goes with that song (unless changed by
+ *  hand since); what this plan has by hand goes in where the panel has nothing by hand. -> { bpm, key } */
+export function byHand(plan, hand) {
+  let { bpm, key } = hand;
+  if (lent.bpm && bpm === lent.bpm) bpm = 0;
+  if (lent.key !== undefined && key === String(lent.key)) key = "auto";
+  lent = {};
+  if (plan.bpm && !bpm) bpm = lent.bpm = plan.bpm;
+  if (plan.key !== undefined && key === "auto") key = String(lent.key = plan.key);
+  return { bpm, key };
 }
 
 /** The loaded song's ratio and shift as the upload bakes them (1 and 0 for a song stored as it is). */
@@ -256,12 +270,14 @@ function split() {
 }
 
 /** hooks: set() (the studio's set), save(), songs() (the card's catalog songs), read(start) (a song's first block),
- *  project() / setProject(bpm), loaded() ({ title, bpm, key (byte or null), stretched }), changed() (redraw the page). */
+ *  project() / setProject(bpm), loaded() ({ title, bpm, key (byte or null), stretched }), changed() (redraw the page),
+ *  replan() (the loaded song's plan may be another: its title or the plan changed). */
 export function init(hooks) {
   H = hooks;
   $("ratio").onchange = () => plan(H.loaded().title, { ratio: $("ratio").value === "" ? undefined : +$("ratio").value });
   $("shift").onchange = () => plan(H.loaded().title, { shift: +$("shift").value });
   $("st-bpm").onchange = () => H.setProject(+$("st-bpm").value || 0);
   $("st-split").onclick = split;
+  $("title").addEventListener("change", () => { H.replan(); H.changed(); });
   show();
 }

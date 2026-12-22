@@ -2121,6 +2121,17 @@ test("s: the processor check: what it lists the engine at the device's cap refus
     assert.ok(Math.max(...y.subarray(1000, 35000).map(Math.abs)) < 0.01, "21 kHz read 4 semitones up");
   });
 
+  test("set tempo: a plan's by-hand tempo and key go into the song panel with their song, and leave with it", () => {
+    assert.deepEqual(ST.byHand({ bpm: 120, key: 0x81 }, { bpm: 0, key: "auto" }), { bpm: 120, key: "129" });
+    assert.deepEqual(ST.byHand({}, { bpm: 120, key: "129" }), { bpm: 0, key: "auto" }, "the next song, no plan: detected again");
+    assert.deepEqual(ST.byHand({ bpm: 120 }, { bpm: 98, key: "3" }), { bpm: 98, key: "3" }, "what the panel has by hand stays");
+    assert.deepEqual(ST.byHand({}, { bpm: 98, key: "3" }), { bpm: 98, key: "3" }, "and is nobody's plan: it stays on");
+    ST.byHand({ bpm: 120 }, { bpm: 0, key: "auto" });
+    assert.deepEqual(ST.byHand({ bpm: 90 }, { bpm: 120, key: "auto" }), { bpm: 90, key: "auto" }, "another song's plan takes its place");
+    ST.byHand({ bpm: 120 }, { bpm: 0, key: "auto" });
+    assert.deepEqual(ST.byHand({}, { bpm: 121, key: "auto" }), { bpm: 121, key: "auto" }, "changed by hand since: the hand's");
+  });
+
   test("set tempo: the stretcher anchors low hits behind bright ones: every kick copied whole, at its place", () => {
     const r = rnd(11), x = new Float32Array(SR * 12), kicks = [];
     for (let t = SR / 2; t < x.length - SR; t += 24000) { hat(x, t - 1920, r); kick(x, t); kicks.push(t); hat(x, t + 12000, r); } // a hat 40 ms before each kick

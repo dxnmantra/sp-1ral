@@ -742,9 +742,10 @@ int sp1ll_live_step(int16_t *out)
 /* s[18]: song frame (48 kHz, from the song's start), cycle model per frame (the device's
  * report: the effects + what the voices and reads take), its cap, the model's mean since the
  * last call, nacks, refusals, playing, hs, the 8 LEDs (0..1023), blocks, the refused nodes since
- * the last call (bit 5 x slot + node, 4 = the split).
+ * the last call (bit 5 x slot + node, 4 = the split), the wash's levels, the last refusal (struct
+ * eng_nk: why, wash << 4, line << 8), its cycles asked (why ENG_NK_CPU; against the cap, s[2]).
  */
-void sp1ll_live_stats(uint32_t s[19])
+void sp1ll_live_stats(uint32_t s[21])
 {
 	const struct eng *e = &R.E;
 	int cap = ENG_CPU_FRAME * e->cfg.budget_pct / 100;
@@ -780,6 +781,8 @@ void sp1ll_live_stats(uint32_t s[19])
 
 		s[18] |= a << (4 * n) | b << (16 + 4 * n);
 	}
+	s[19] = (uint32_t)e->nk.why | (uint32_t)e->nk.wash << 4 | (uint32_t)e->nk.line << 8;
+	s[20] = e->nk.ask;
 	LV.mean = 0;
 	LV.n = 0;
 	LV.refused = 0;
@@ -867,7 +870,7 @@ float *sp1ll_render_taps(void)
 
 /* live: a 512 B buffer for the tune record and headers going in; one block out (wout) */
 static uint8_t wbuf[512];
-static uint32_t wlive[19];
+static uint32_t wlive[21];
 
 uint8_t *sp1ll_live_buf(void)
 {

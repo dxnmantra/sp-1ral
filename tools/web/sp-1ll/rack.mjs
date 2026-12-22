@@ -12,7 +12,7 @@ import * as ME from "./macedit.mjs";
 import { readout as pickOf, closeMenu, focusPick, keepOpen } from "./panel.mjs";
 import { loadManifest } from "../assets/device.mjs";
 import * as PV from "./preview.mjs";
-import { K } from "./live.mjs";
+import { K, nackText } from "./live.mjs";
 
 const LABEL = { space: "echo-verb", color: "tape color" };
 const label = (t) => LABEL[t] || t;
@@ -598,7 +598,7 @@ export function liveStat(s) {
   // the baked wash: the level each stem's slot plays (0: the stem), "2>3" while it crossfades to another
   const wl = (s.wash || []).map((v, i) => (v < 0 ? "-" : s.washTo[i] >= 0 && s.washTo[i] !== v ? `${v}>${s.washTo[i]}` : String(v)));
   const wash = wl.some((t) => t !== "0" && t !== "-") ? [`wash ${wl.join(" ")}`] : [];
-  $("cpu-stems").replaceChildren(...[`mean ${s.mean}`, `room ${s.cap - s.model}`, `nacks ${s.nacks}`, `refused ${s.refusals}`, s.hs ? "24 khz mix" : "48 khz mix", ...wash].map((t) => el("span", "", null, t)));
+  $("cpu-stems").replaceChildren(...[`mean ${s.mean}`, `room ${s.cap - s.model}`, `nacks ${s.nacks}`, `refused ${s.refusals}`, s.hs ? "24 khz mix" : "48 khz mix", ...wash, ...whyNot(s)].map((t) => el("span", "", null, t)));
   $("cpu-stems").dataset.wash = wl.join(" ");
   if (s.nacks !== nacks) { nacks = s.nacks; flash($("meter")); }
   for (let i = 0; i < 4; i++) for (let k = 0; k <= 4; k++) {
@@ -606,6 +606,13 @@ export function liveStat(s) {
     const col = document.querySelector(`.col4[data-i="${i}"]`), m = P[i]?.m || 0; // the engine's node k sits m lower than the rack's
     flash(k === 4 ? col?.querySelector("[data-split=end] .joint") : col?.querySelector(`.mod[data-node="${k + m}"]`));
   }
+}
+// the preview's refusals in words, the newest first and the last 4 kept (two inside one stat: the later one)
+const said = [];
+function whyNot(s) {
+  if (s.nacks < nacks) said.length = 0; // a new preview
+  if (s.nacks > nacks && s.nack?.why) { said.unshift(`no: ${nackText(s.nack, s.cap, s.model)}`); said.length = Math.min(said.length, 4); }
+  return said;
 }
 function flash(e) { if (!e) return; e.classList.remove("nack"); void e.offsetWidth; e.classList.add("nack"); setTimeout(() => e.classList.remove("nack"), 700); }
 

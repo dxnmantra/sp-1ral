@@ -5,6 +5,15 @@
 export const K = { t1: 0, t2: 1, t3: 2, t4: 3, play: 4, rwd: 5, fwd: 6, vdn: 7, vup: 8, fn: 9 }; // engine.h enum eng_key
 export const BLOCK_FRAMES = 96;
 const PREROLL = 48; // blocks stopped before play: the voices' rings fill (reads are served at once)
+// which rule a refusal (the double flash) met: engine.h ENG_NK_*
+export const NACK_WHY = ["", "over the cpu budget", "the card's read rate is full", "no free voice", "a song, scene or jam is missing or still loading",
+  "the jam pool or the take is full", "the effect is busy elsewhere", "the cpu guard took it", "not while things stand as they do", "nothing there",
+  "the end of its range", "the app"];
+/** A refusal in words: k = stat().nack, cap and playing (the model after it) = the same stat's cap and model. */
+export function nackText(k, cap, playing) {
+  const cpu = k.ask ? `: ${k.ask} of ${cap} asked, ${playing} playing` : "";
+  return `${NACK_WHY[k.why] || `rule ${k.why}`}${cpu}${["", " (a wash move, no stem gone yet)", " (a wash move on its way)"][k.wash] || ""}`;
+}
 
 export class Live {
   /** mod: render.wasm as a WebAssembly.Module; image: the packed song (Uint8Array); tune: a tuning record
@@ -55,13 +64,15 @@ export class Live {
   }
 
   /** { pos (48 kHz song frame), model, cap, mean (cycles a frame since the last call), nacks, refusals, playing, hs,
-   *  leds (8 x 0..1023), blocks, refused (bit 5 x slot + node, 4 = the split), wash, washTo (4 x a level) }. */
+   *  leds (8 x 0..1023), blocks, refused (bit 5 x slot + node, 4 = the split), wash, washTo (4 x a level),
+   *  nack (the last refusal: why = its rule, NACK_WHY; ask = the cycles asked when the cap refused, else 0;
+   *  wash = inside a wash move, 1 or 2; line = where in engine.c) }. */
   stat() {
-    const s = new Uint32Array(this.x.memory.buffer, this.x.sp1ll_live_stat(), 19);
+    const s = new Uint32Array(this.x.memory.buffer, this.x.sp1ll_live_stat(), 21);
     const refused = s[17] | (this.held || 0);
     this.held = 0;
     return { pos: s[0], model: s[1], cap: s[2], mean: s[3], nacks: s[4], refusals: s[5], playing: !!s[6], hs: s[7],
-      leds: [...s.subarray(8, 16)], blocks: s[16], refused,
+      leds: [...s.subarray(8, 16)], blocks: s[16], refused, nack: { why: s[19] & 15, wash: s[19] >>> 4 & 3, line: s[19] >>> 8, ask: s[20] },
       // the baked wash: the level each slot's voice reads (0: its stem; -1: none), and the one it crossfades to (-1: none)
       wash: [0, 1, 2, 3].map((n) => ((s[18] >>> (4 * n) & 15) + 1 & 15) - 1), washTo: [0, 1, 2, 3].map((n) => ((s[18] >>> (16 + 4 * n) & 15) + 1 & 15) - 1) };
   }

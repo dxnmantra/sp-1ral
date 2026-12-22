@@ -1883,6 +1883,31 @@ test("p: a fader event changes the output from its block on; a new header's chai
   assert.ok(worst <= 2, `a start at ${at}: off by ${worst}`);
 });
 
+test("p: the preview's refusal read-out: stat().nack names the rule, with the cycles asked when the cap refused", () => {
+  const h = fs.readFileSync(new URL("../../../apps/sp-1ll/engine/engine.h", import.meta.url), "utf8");
+  const names = /enum \{ ENG_NK_NONE,([\s\S]*?)ENG_NK_N \}/.exec(h)[1].match(/ENG_NK_[A-Z]+/g);
+  assert.equal(LV.NACK_WHY.length, names.length + 1, `a text for each of the engine's rules: ${names.join(" ")}`);
+  const D = new LV.Live(WASM(), previewSong({ dry: true }));
+  assert.equal(D.begin(0), 0);
+  const run = (L, n) => { for (let b = 0; b < n; b++) L.step(); return L.stat(); };
+  assert.deepEqual(run(D, 100).nack, { why: 0, wash: 0, line: 0, ask: 0 }, "a dry song: nothing refused");
+  D.key(LV.K.rwd, 1); run(D, 5); D.key(LV.K.rwd, 0); // a cue tap with no set list
+  let s = run(D, 20);
+  assert.deepEqual([s.nack.why, s.nack.ask, s.nack.line > 0, LV.nackText(s.nack, s.cap, s.model)], [names.indexOf("ENG_NK_EMPTY") + 1, 0, true, "nothing there"]);
+  assert.equal(LV.nackText({ why: 3, wash: 2, line: 1, ask: 0 }, 1133, 900), "no free voice (a wash move on its way)");
+  // a song whose chains do not all fit is refused at the load: the read-out says so from the first stat
+  const C = new LV.Live(WASM(), previewSong());
+  assert.equal(C.begin(0), 0);
+  s = run(C, 100);
+  assert.ok(s.nacks > 0 && s.nack.why === 1 && s.nack.ask > s.cap, `the chains' load: ${JSON.stringify(s.nack)}`);
+  C.key(LV.K.fn, 1); run(C, 5); C.key(LV.K.t1, 1); // a chord (the pad) on top of it: the cap again, with its numbers
+  const at = s.nack.line;
+  s = run(C, 40);
+  assert.deepEqual([s.nack.why, s.nack.line !== at], [names.indexOf("ENG_NK_CPU") + 1, true]);
+  assert.ok(s.nack.ask > s.cap && s.model <= s.cap && s.nack.ask > s.model, `asked ${s.nack.ask}, cap ${s.cap}, playing ${s.model}`);
+  assert.equal(LV.nackText(s.nack, s.cap, s.model), `over the cpu budget: ${s.nack.ask} of ${s.cap} asked, ${s.model} playing`);
+});
+
 test("p: the worklet (preview-worklet.js) plays the live API's samples exactly at 48 kHz, resampled at 44.1 kHz; stop is silence", async () => {
   const sent = [];
   let Proc = null;

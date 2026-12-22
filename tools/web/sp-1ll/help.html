@@ -731,7 +731,7 @@
       <p>hear the song as sp-1ll will play it, before the upload: the device's own engine, the upload's own image (stretch, bake, lo-fi, mono).</p>
       <h3 class="sub">how to</h3>
       <p>the song plate: play, stop, loop (four bars, or a marked stretch). drag the position strip to move; shift + drag marks the loop.
-        while it plays, the device picture is live: faders, track cuts, <kbd>function</kbd> for the macros, the leds and the cpu meter are the engine's, and a refusal flashes.
+        while it plays, the device picture is live: faders, track cuts, <kbd>function</kbd> for the macros, the leds and the cpu meter are the engine's, and a refusal flashes. the advanced view says why under the meter (<code>no: over the cpu budget: 1346 of 1133 asked, 1026 playing</code>): the rule that refused, with the numbers when it was the cpu, the last four kept.
         the rocker is on the device's far side, so its two sides, <kbd>rwd</kbd> and <kbd>fwd</kbd>, are printed by the play key while it plays. the keyboard plays the keys too: 1 to 4 the track keys, f <kbd>function</kbd> (it latches, as a click does), comma <kbd>rwd</kbd>, period <kbd>fwd</kbd>. in a chord set f, then comma or period, plays chords with no track key first.</p>
       <h3 class="sub">why</h3>
       <p>a chain or macro edit goes in without stopping; an edit that changes the audio repacks and starts again where it was. what you hear is what uploads.</p>
@@ -812,7 +812,7 @@
         <dt>glitch at song end</dt><dd>at its end the song plays to its last moment, then silence (a granular tail rings out for a few seconds), then it stops and rewinds to the start.
           on a lo-fi song, an echo's tail can glitch once where the mix changes rate (a live take switches it).</dd>
         <dt>it restarted by itself</dt><dd>on a computer, open the usb console: the first line, <code>boot reason=…</code>, says what reset it (watchdog, lockup, soft reset, reset pin, wake from off, usb wake, power on / brownout). it repeats once a minute.</dd>
-        <dt>everything flashes twice</dt><dd>a nack: the device refused what you asked. nothing changed.</dd>
+        <dt>everything flashes twice</dt><dd>a nack: the device refused what you asked. nothing changed. the device cannot say why; the studio's <a href="#preview">engine preview</a> can: do the same there and read the line under the cpu meter.</dd>
         <dt>device stuck</dt><dd>stop (<kbd>function</kbd> + <kbd>play</kbd> 1 s), then <kbd>track 1</kbd> + <kbd>track 4</kbd> held 1.2 s and released. still stuck: hold <kbd>function</kbd> about 35 s, touching nothing else, for the watchdog.
           from the computer: <code>sprl_install.py to-installer</code>. see <a href="#way-out">the way out</a>.</dd>
       </dl>

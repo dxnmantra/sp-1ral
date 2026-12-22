@@ -876,6 +876,30 @@ struct eng_midi {
 	uint32_t lost;  /* a full queue: dropped */
 };
 
+/* Which rule a refusal (the double flash) met, struct eng_nk why. */
+enum { ENG_NK_NONE,
+       ENG_NK_CPU,   /* over the cycle budget: ask is the model's total with what was asked for */
+       ENG_NK_READ,  /* the card's read rate has no room for the voice */
+       ENG_NK_VOICE, /* no voice (or song timeline) is free */
+       ENG_NK_SONG,  /* a song, scene or jam is missing, broken or still loading */
+       ENG_NK_FULL,  /* the jam pool or a take is full, or the last jam is still being saved */
+       ENG_NK_BUSY,  /* the effect is held elsewhere (another target, the guard, the wash's window) */
+       ENG_NK_GUARD, /* the CPU guard took it (a measured overload) */
+       ENG_NK_STATE, /* not while it stands as it does (stopped, no tempo, a loop or a clock holds it) */
+       ENG_NK_EMPTY, /* nothing there to act on (an empty cue, no grains, no chord source) */
+       ENG_NK_RANGE, /* the end of its range */
+       ENG_NK_APP,   /* the app's (eng_nack: a bad tuning record at boot) */
+       ENG_NK_N };
+/* The last refusal, in the 6 bytes that held its line and the padding before it. */
+struct eng_nk {
+	uint16_t line : 14; /* where in engine.c */
+	uint16_t wash : 2;  /* inside a baked wash's move: 1 no stem had gone yet, 2 on its way */
+	uint16_t why : 4;   /* ENG_NK_* */
+	uint16_t ask : 12;  /* ENG_NK_CPU: cycles a frame, against the cap */
+	uint16_t over : 12; /* the last request over the cap, until its refusal takes it (ask) */
+};
+_Static_assert(sizeof(struct eng_nk) == 6, "struct eng_nk: 6 bytes");
+
 struct eng {
 	struct eng_port port;
 	struct eng_cfg cfg;
@@ -1202,7 +1226,7 @@ struct eng {
 	/* stats */
 	uint32_t underruns, read_errors, reads, nacks, switches;
 	uint16_t quiet;   /* blocks of silent output with no input since (mix: stopped and silent, it rests) */
-	uint32_t nack_at; /* the engine.c line of the last refusal (the profiling build prints it) */
+	struct eng_nk nk; /* the last refusal */
 
 	/* LEDs: Track 1-4, Play 1-4 (top to bottom), duty 0..1023 */
 	uint16_t led[8];

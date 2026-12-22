@@ -336,6 +336,26 @@ there is always room for what plays; a refused brake leaves the voices on their 
 sample-exact. The beat repeat is costed at 390 (its voice re-reads the window at every
 repeat; measured on an emulated Cortex-M4, to be replaced by the device's own number).
 
+**Which rule refused.** The double flash looks the same whatever said no, so the engine keeps the
+last refusal's rule: the cycle budget (`cpu`, with the model's total a frame as it was asked for,
+to set against the cap, 1,133 at 85 %), the card's read rate (`read`), no free voice or song
+timeline (`voice`), a song, scene or jam that is missing, broken or still loading (`song`), a jam
+pool or a take that is full (`full`), an effect held elsewhere (`busy`: on another target, by the
+guard, or the wash's window), the CPU guard taking something (`guard`), not while things stand as
+they do (`state`: stopped, no tempo, a loop or a MIDI clock holds it), nothing there to act on
+(`empty`: an empty hot cue, no grains, no chord source), the end of a range (`range`), the app
+(`app`: a bad tuning record at boot); and whether it fell inside a baked wash's move (1: no stem
+had gone yet, 2: on its way). The studio's engine preview shows it in words beside its cycle
+counts, the last four kept (`no: over the cpu budget: 1346 of 1133 asked, 1026 playing`; playing
+is the model after the refusal). On the device only the profiling build
+(`CONFIG_SP1LL_STAGE_PROF`, not a release image) prints it, at the end of its once-a-second
+`worst` line: `nackat=` (the refusing line of engine.c), `nackwhy=` (the rule, as named here),
+`nackask=` (the cycles asked, 0 unless `cpu`), `nackwash=`; what was playing is the `cpu` line
+of the same second (`model=`, `voices=`, `fx=`). It is 6 bytes that were there before (the line
+and the padding before it): no RAM in any build. One refusal is kept: of two inside a second
+(the preview: inside one reading) the later one shows. Not in the read-out: the read rate's own
+numbers.
+
 The model is a guess until measured; the device checks it: when the last 8 blocks took over
 90 % of their 2 ms on average, the newest effect fades out (the CPU guard; then not again for
 20 ms). A single slow block (an eMMC read, interrupts: U1 shows peaks of 1,200-1,500 a frame

@@ -57,7 +57,7 @@ int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t
 int sp1ll_live_ev(int type, int a, int v);
 int sp1ll_live_hdr(const uint8_t *hdr);
 int sp1ll_live_step(int16_t *out);
-void sp1ll_live_stats(uint32_t s[19]);
+void sp1ll_live_stats(uint32_t s[21]);
 
 /* The studio's bake (render.c): node types as the chain record's (1 filter .. 6 whammy). */
 enum { SP1LL_BAKE_FILTER = 1, SP1LL_BAKE_COLOR, SP1LL_BAKE_GRAIN, SP1LL_BAKE_SPACE, SP1LL_BAKE_WAH,

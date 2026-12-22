@@ -1280,7 +1280,7 @@ static void test_speed_steps(void)
 
 	tap(ENG_RWD); /* no step below */
 	run(50);
-	CHECK(E.spd_i == -3 && (int)E.nacks == nk + 1);
+	CHECK(E.spd_i == -3 && (int)E.nacks == nk + 1 && E.nk.why == ENG_NK_RANGE && !E.nk.ask);
 	for (int i = 0; i < 3; i++) {
 		tap(ENG_FWD);
 		run(600);
@@ -1501,6 +1501,12 @@ static void test_vroute(void)
 /* The brake over the budget (its bus cost does not fit): refused with a
  * nack, nothing detaches; the release changes nothing; the voices stay on their timeline.
  */
+/* The cycle model's total a frame, as the device's report and the refusal read-out count it. */
+static int model_now(void)
+{
+	return eng_fx_cycles(&E) + ENG_CPU_FRAME * E.cfg.budget_pct / 100 - eng_fx_budget(&E);
+}
+
 static void test_brake_refused(void)
 {
 	struct eng_cfg c;
@@ -1521,6 +1527,8 @@ static void test_brake_refused(void)
 		brk_press();
 		run(100);
 		CHECK(!E.tape && E.nacks == nk + 1 && E.tape_v == 1.0f);
+		/* the read-out: the cap's rule, the model with the brake on top */
+		CHECK(E.nk.why == ENG_NK_CPU && E.nk.ask == model_now() + 1333 && E.nk.line && !E.nk.wash);
 		key(k, false);
 		run(50);
 		key(ENG_FN, false);
@@ -1529,6 +1537,31 @@ static void test_brake_refused(void)
 	}
 	CHECK(E.underruns == 0 && P.bad == 0);
 	printf("  brake: admitted (ENG_CY_BTAPE), refused over the budget\n");
+}
+
+/* The refusal read-out (struct eng_nk) names the rule: the app's own, an empty hot cue, a jam
+ * with no pool. (The cap's numbers: test_fx_admission, test_brake_refused; the range: the speed
+ * steps; a wash move: the baked wash's refusals.)
+ */
+static void test_nack_why(void)
+{
+	setup(1, 65536);
+	CHECK(E.nk.why == ENG_NK_NONE && !E.nk.line);
+	eng_nack(&E);
+	CHECK(E.nk.why == ENG_NK_APP && E.nk.line && E.nacks == 1);
+	E.cfg.pads = ENG_PAD_HCUE;
+	play_from_start();
+	run(100);
+	key(ENG_FN, true);
+	step();
+	tap(ENG_T1); /* the song has no hot cue */
+	run(50);
+	CHECK(E.nk.why == ENG_NK_EMPTY && E.nacks == 2);
+	key(ENG_FN, false);
+	run(10);
+	eng_jam_arm(&E); /* no pool */
+	CHECK(E.nk.why == ENG_NK_FULL && !E.nk.ask && !E.nk.wash && E.nacks == 3);
+	printf("  refusal read-out: the rule (app, empty, full), the cap's numbers, the wash's move\n");
 }
 
 /* Snap: a press 29 ms after a 1/16 point fires at once anchored to it, 31 ms waits; at
@@ -2217,6 +2250,8 @@ static void adm(int id, int tgt, int cost)
 
 	CHECK(ok == fits);
 	CHECK(ok ? eng_fx_cycles(&E) == before + cost : E.nacks == nk + 1 && E.fx[id].tgt == tgt0);
+	/* a refusal's read-out: over the cap, the model with the effect on top */
+	CHECK(ok || (E.nk.why == ENG_NK_CPU && E.nk.ask == model_now() + cost && E.nk.ask > ENG_CPU_FRAME * E.cfg.budget_pct / 100));
 	adm_rows++;
 }
 
@@ -2240,6 +2275,7 @@ static void test_fx_admission(void)
 	adm(ENG_FX_COLOR2, 1, cy[ENG_CY_COLOR]);
 	/* a busy instance never moves */
 	CHECK(!eng_fx_latch(&E, ENG_FX_COLOR, 0) && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER);
+	CHECK(E.nk.why == ENG_NK_BUSY && !E.nk.ask); /* (not the cap's refusal: no number) */
 	/* dearer modes: admitted like a latch, a refusal keeps the mode */
 	CHECK(eng_fx_latch(&E, ENG_FX_COLOR, -1) && eng_fx_latch(&E, ENG_FX_DUCK, -1));
 	run(12);
@@ -8048,6 +8084,7 @@ static void test_bake_four(void)
 	CHECK(E.nacks == n0 + 1 && E.refusals == r0 && E.bk.lvl == 2 && E.bk.st == 2 && moved >= 1 && moved < 4);
 	run(150); /* 2 s after the first refusal */
 	CHECK(E.nacks == n0 + 1 && E.refusals == r0 + 1 && E.bk.lvl == 0 && E.bk.want == 0 && E.bk.ref && E.bk.to < 0);
+	CHECK(E.nk.why == ENG_NK_VOICE && E.nk.wash == 2); /* the read-out: no voice, a move on its way */
 	for (int i = 0; i < nh; i++) {
 		E.voice[held[i]].tl = -1;
 	}
@@ -11463,6 +11500,7 @@ int main(int argc, char **argv)
 	test_fwd_nothing();
 	test_vroute();
 	test_brake_refused();
+	test_nack_why();
 	test_late_window();
 	test_random_loops();
 	test_fader_traces();

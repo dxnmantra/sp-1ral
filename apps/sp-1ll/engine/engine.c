@@ -207,7 +207,8 @@ static void tap_tempo(struct eng *e, uint32_t raw);
 static bool scene_sched(struct eng *e);
 static void scene_done(struct eng *e, int32_t i, bool ok);
 static void scene_hdr(struct eng *e, int n, bool ok);
-static bool scene_take(struct eng *e);
+static int scene_take(struct eng *e);
+static void nk_over(struct eng *e, int over);
 static void scene_apply(struct eng *e, int64_t anchor, int off);
 static void scene_slot(struct eng *e, int n);
 static void scene_fire(struct eng *e, int n);
@@ -354,22 +355,30 @@ static int64_t floordiv(int64_t x, int64_t d)
 	return x >= 0 ? x / d : -1 - (-x - 1) / d;
 }
 
-static void nack_(struct eng *e)
+/* A refusal: the double flash, and which rule it was for the read-out (struct eng_nk). An effect
+ * that would not latch (ENG_NK_BUSY) was over the cap if that is what its latch met.
+ */
+static void nack_(struct eng *e, int why, int line)
 {
 	if (e->bk.shh) { /* a washed stem's move tried again: shown once */
 		return;
 	}
+	why = why == ENG_NK_BUSY && e->nk.over ? ENG_NK_CPU : why;
+	e->nk.line = (uint16_t)line;
+	e->nk.why = (uint16_t)why;
+	e->nk.wash = e->bk.st;
+	e->nk.ask = why == ENG_NK_CPU ? e->nk.over : 0;
+	e->nk.over = 0;
 	e->nacks++;
 	e->flash_nack = e->blk + ENG_MS(320);
 	jam_out(e, ENG_JE_NACK, NULL, 0); /* an outcome: the jam's timeline marks it */
 }
 
-/* (which rule refused: its line here, for the profiling build's console) */
-#define nack(e) ((e)->nack_at = __LINE__, nack_(e))
+#define nack(e, why) nack_(e, why, __LINE__)
 
 void eng_nack(struct eng *e)
 {
-	nack(e);
+	nack(e, ENG_NK_APP);
 }
 
 /* ---- tempo, grid, snap ---- */
@@ -1374,13 +1383,13 @@ static void header_done(struct eng *e, bool ok)
 	}
 	e->hdr_want = -1;
 	if (!ok || eng_song_parse(e->rbuf[0], e->items[i].lba, e->items[i].blocks, &s) != 0) {
-		nack(e); /* a missing or broken song */
+		nack(e, ENG_NK_SONG); /* a missing or broken song */
 		return;
 	}
 	int j = tl_add(e, &s);
 
 	if (j < 0) {
-		nack(e);
+		nack(e, ENG_NK_VOICE);
 		return;
 	}
 	e->cue = (int8_t)j;
@@ -1472,7 +1481,7 @@ static int read_cost(const struct eng *e)
 	return (int)((rq * e->cfg.rd_req_us + b * e->cfg.rd_blk_us) * ENG_CPU_FRAME / 1000000u >> 16);
 }
 
-static bool cpu_ok(const struct eng *e);
+static bool cpu_ok(struct eng *e);
 static void gr_reset(struct eng *e);
 static void gr_apply(struct eng *e);
 static void gr_out(struct eng *e, bool back);
@@ -1667,20 +1676,20 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 		return false;
 	}
 	if (!admit(e, -1, false, vrate(e->tl[j].inc_q, s->half))) {
-		nack(e);
+		nack(e, ENG_NK_READ);
 		return false;
 	}
 	int m = voice_alloc(e, n, j, k);
 
 	if (m < 0) {
-		nack(e);
+		nack(e, ENG_NK_VOICE);
 		return false;
 	}
 	s->vb = (int8_t)m;
 	if (!(at > e->M && e->playing) && !cpu_ok(e)) { /* the CPU cap (queued: when it fires) */
 		voice_free(e, m);
 		s->vb = -1;
-		nack(e);
+		nack(e, ENG_NK_CPU);
 		return false;
 	}
 	tl_start(e, j, at > e->M ? at : e->M);
@@ -1892,7 +1901,7 @@ static void swap(struct eng *e, int n)
 		return;
 	}
 	if (e->mixdir > 0 && e->cue < 0 && !scene_cued(e)) {
-		nack(e); /* the cued song is missing (or still loading) */
+		nack(e, ENG_NK_SONG); /* the cued song is missing (or still loading) */
 		return;
 	}
 	if (!target(e, n, e->mixdir, &j, &k)) {
@@ -1949,7 +1958,7 @@ static void mix_fader(struct eng *e, int n, uint16_t prev, uint16_t val)
 			return;
 		}
 		if (e->mixdir > 0 && e->cue < 0 && !scene_cued(e)) {
-			nack(e);
+			nack(e, ENG_NK_SONG);
 			s->xdead = true;
 			return;
 		}
@@ -2005,7 +2014,7 @@ static void cue_step(struct eng *e, int d)
 			e->lv.cued = false;
 			e->show_cue = e->blk + CUE_SHOW;
 		} else if (!e->nitems) {
-			nack(e);
+			nack(e, ENG_NK_EMPTY);
 		}
 		if (d > 0 || !e->nitems) {
 			return;
@@ -2033,14 +2042,14 @@ static void cue_step(struct eng *e, int d)
 		if (!cpu_ok(e)) {
 			e->lv.cued = false;
 			e->refusals++;
-			nack(e);
+			nack(e, ENG_NK_CPU);
 			return;
 		}
 		e->show_cue = e->blk + CUE_SHOW;
 		return;
 	}
 	if (!e->nitems || i < 0 || i >= e->nitems) {
-		nack(e);
+		nack(e, ENG_NK_EMPTY);
 		return;
 	}
 	e->cue_idx = (uint16_t)i;
@@ -2104,7 +2113,7 @@ static void scene_done(struct eng *e, int32_t i, bool ok)
 	if (!ok || memcmp(b, e->items[i].kind == ENG_IT_JAM ? ENG_JST_MAGIC : "SP1LSCN1", 8) ||
 	    rd32(b + 508) != eng_crc32(b, 508)) {
 		c->st = 3;
-		nack(e);
+		nack(e, ENG_NK_SONG);
 		return;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -2171,7 +2180,8 @@ static bool scene_cued(const struct eng *e)
 /* A scene's end state (every slot on its source, the kept ones as they are) plus the dearest
  * single crossfade of its roll fit the read rate and the CPU cap (the cost table's model).
  */
-static bool scene_fits(const struct eng *e)
+/* 0 = the scene fits, else which rule refuses it (ENG_NK_READ, ENG_NK_CPU). */
+static int scene_fits(struct eng *e)
 {
 	const uint16_t *cy = e->cfg.cost;
 	uint64_t rate = 0, xr = 0, rq = (uint64_t)(ENG_RATE / ENG_BLOCK) << 16;
@@ -2214,7 +2224,14 @@ static bool scene_fits(const struct eng *e)
 	int rc = (int)((rq * e->cfg.rd_req_us + rate * e->cfg.rd_blk_us) * ENG_CPU_FRAME / 1000000u >> 16);
 	int budget = ENG_CPU_FRAME * e->cfg.budget_pct / 100 - cy[ENG_CY_OVERHEAD] - rc - cyc - xc;
 
-	return rate * 10 <= (uint64_t)e->capacity * 6 * 65536u && eng_fx_cycles(e) <= budget;
+	if (rate * 10 > (uint64_t)e->capacity * 6 * 65536u) {
+		return ENG_NK_READ;
+	}
+	if (eng_fx_cycles(e) > budget) {
+		nk_over(e, eng_fx_cycles(e) - budget);
+		return ENG_NK_CPU;
+	}
+	return 0;
 }
 
 /* Take all on a cued scene: its slots roll to their sources from the next bar, one a bar in
@@ -2223,7 +2240,7 @@ static bool scene_fits(const struct eng *e)
  * switch fires, its chain and macro once the new stem takes the slot; the rest of the scene
  * at the first bar (scene_apply). Admitted whole (scene_fits): refused, nothing changes.
  */
-static bool scene_take(struct eng *e)
+static int scene_take(struct eng *e)
 {
 	struct eng_scene *c = &e->scn;
 	int j, k;
@@ -2234,8 +2251,10 @@ static bool scene_take(struct eng *e)
 	for (int n = 0; ok && n < ENG_SLOTS; n++) {
 		ok = c->s[n].tl != -2 && e->slot[n].vb < 0; /* loading, or a slot mid-switch */
 	}
-	if (!ok || !scene_fits(e)) {
-		return false;
+	int why = !scene_cued(e) ? ENG_NK_SONG : !ok ? ENG_NK_STATE : scene_fits(e);
+
+	if (why) {
+		return why;
 	}
 	c->fire = c->pend = 0;
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -2250,7 +2269,7 @@ static bool scene_take(struct eng *e)
 	} else {
 		scene_apply(e, e->M, 0);
 	}
-	return true;
+	return 0;
 }
 
 /* Slot n's scene switch fires: its reverse / half speed (as a drop), its lead; its chain and
@@ -2375,7 +2394,7 @@ static void tape_on(struct eng *e)
 	if (!cpu_ok(e)) {
 		e->tape = was;
 		e->brk.st = old;
-		nack(e);
+		nack(e, ENG_NK_CPU);
 		return;
 	}
 	if (was == TAPE_OFF) {
@@ -2782,7 +2801,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		const struct eng_inst *x = &e->fx[ENG_FX_BREP];
 
 		if (x->tgt == arg && x->on && !br_start(e, arg, br_ex(x->k[0]), br_max(x->k[8]), false)) {
-			nack(e);
+			nack(e, ENG_NK_STATE);
 		}
 		return;
 	}
@@ -2815,7 +2834,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 			e->voice[s->vb].hold = true;
 			if (!ok) {
 				cancel_switch(e, arg);
-				nack(e);
+				nack(e, ENG_NK_CPU);
 				if (roll && e->roll != ROLL_OFF) {
 					roll_retry(e, m);
 				}
@@ -2929,7 +2948,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 			int64_t d = (t->lz - t->la) * arg;
 
 			if (t->used && t->lp && (t->la + d < 0 || t->lz + d > (int64_t)t->song.frames)) {
-				nack(e);
+				nack(e, ENG_NK_RANGE);
 				return;
 			}
 		}
@@ -2986,7 +3005,7 @@ static void update_mutes(struct eng *e)
 			if (!cpu_ok(e)) {
 				s->mute.tgt = 0.0f;
 				s->cut |= n != solo;
-				nack(e);
+				nack(e, ENG_NK_CPU);
 				continue;
 			}
 			s->mute.tgt = 0.0f;
@@ -3014,7 +3033,7 @@ static void slot_play(struct eng *e, int n, bool rev, bool half)
 		ok = cpu_ok(e);
 		s->half = h0;
 		if (!ok || !admit(e, n, half, 0)) {
-			nack(e);
+			nack(e, ok ? ENG_NK_READ : ENG_NK_CPU);
 			return;
 		}
 	}
@@ -3102,7 +3121,7 @@ static void speed_step(struct eng *e, int dir)
 	uint32_t bpm = e->bpm;
 
 	if (to < -SPD_N || to > SPD_N || e->ck.on) {
-		nack(e);
+		nack(e, e->ck.on ? ENG_NK_STATE : ENG_NK_RANGE);
 		return;
 	}
 	if (!was) {
@@ -3113,14 +3132,14 @@ static void speed_step(struct eng *e, int dir)
 
 	e->bpm = bpm ? want : 0; /* as it would be: the admission's numbers */
 	retempo(e);
-	bool ok = admit(e, -1, false, 0) && cpu_ok(e);
+	bool rd = admit(e, -1, false, 0), ok = rd && cpu_ok(e);
 
 	e->bpm = bpm;
 	if (!ok) {
 		e->spd_i = (int8_t)was;
 		retempo(e);
 		e->refusals++;
-		nack(e);
+		nack(e, rd ? ENG_NK_CPU : ENG_NK_READ);
 		return;
 	}
 	e->flash_fire = e->blk + ENG_MS(40);
@@ -3204,7 +3223,7 @@ static void play_key(struct eng *e, bool dn)
 		e->ptap_at = e->blk;
 		if (n == 3 && e->snb.st) {
 			e->ptap = 0;
-			nack(e); /* the reset is not undone: left out of the snap-back hold */
+			nack(e, ENG_NK_STATE); /* the reset is not undone: left out of the snap-back hold */
 			return;
 		}
 		if (n == 3) {
@@ -3521,13 +3540,15 @@ static void on_key(struct eng *e, int k, bool dn)
 			   e->items[e->cue_idx].kind == ENG_IT_JAM) {
 			if (!jam_take(e, false)) { /* a jam: re-performed from its start state, on the bar */
 				e->refusals++;
-				nack(e);
+				nack(e, ENG_NK_SONG);
 			}
 		} else if (e->ctx == C_MIX && dn && e->mixdir > 0 && e->nitems &&
 			   e->items[e->cue_idx].kind == ENG_IT_SCENE) {
-			if (!scene_take(e)) { /* a scene: every slot at the next bar, or nothing */
+			int why = scene_take(e); /* a scene: every slot at the next bar, or nothing */
+
+			if (why) {
 				e->refusals++;
-				nack(e);
+				nack(e, why);
 			}
 		} else if (e->ctx == C_MIX && dn) {
 			roll_begin(e, ROLL_TAKE); /* take all */
@@ -4350,8 +4371,10 @@ static void chord_retune(struct eng *e, const uint8_t *old, const int8_t *oh, ui
 	}
 }
 
-/* The chord sound of the lead song, admitted at a Function hold's first strike (the cap). */
-static bool chord_admit(struct eng *e)
+/* The chord sound of the lead song, admitted at a Function hold's first strike (the cap): 0, or
+ * which rule refuses it (ENG_NK_*).
+ */
+static int chord_admit(struct eng *e)
 {
 	struct eng_chord *c = &e->ch;
 	const struct eng_song *g = lead_song(e);
@@ -4361,12 +4384,12 @@ static bool chord_admit(struct eng *e)
 		type = c->type; /* still sounding: it keeps its sound */
 	}
 	if (type >= CH_TYPES || type == CH_SLICE || type == CH_SAMPLE || type == CH_STREAM) {
-		return false; /* slice / sample: not on the device yet */
+		return ENG_NK_STATE; /* slice / sample: not on the device yet */
 	}
 	int src = ch_stem(type) ? chord_source(e) : -1;
 
 	if (ch_stem(type) && src < 0) {
-		return false;
+		return ENG_NK_EMPTY;
 	}
 	if (!c->on || c->type != type) {
 		c->on = true;
@@ -4396,14 +4419,14 @@ static bool chord_admit(struct eng *e)
 		}
 		if (!ok) {
 			chord_off(e);
-			return false;
+			return ENG_NK_CPU;
 		}
 		c->xs = xs >= 0 ? (int8_t)xs : c->xs;
 		c->seq = ++e->fx_seq;
 	}
 	c->key = g ? g->key : 0;
 	c->csrc = (int8_t)src;
-	return true;
+	return 0;
 }
 
 /* Arp rate (chord params byte 7; a rocker hold: fader 1's, once it moved): the step, Q32.32
@@ -4604,15 +4627,17 @@ static bool chord_arm(struct eng *e, bool strike)
 	struct eng_chord *c = &e->ch;
 
 	if (!c->armed || !c->on) {
-		if (!chord_admit(e)) {
-			nack(e);
+		int why = chord_admit(e);
+
+		if (why) {
+			nack(e, why);
 			return false;
 		}
 	} else if (ch_stem(c->type)) {
 		int src = chord_source(e); /* a source change applies from this strike */
 
 		if (src < 0) {
-			nack(e);
+			nack(e, ENG_NK_EMPTY);
 			return false;
 		}
 		c->csrc = (int8_t)src;
@@ -4725,7 +4750,7 @@ static void hcue_jump(struct eng *e, int k, int64_t late)
 	int64_t f = t && t->used && t->run ? hcue_frame(&t->song, k) : -1;
 
 	if (f < 0) {
-		nack(e);
+		nack(e, ENG_NK_EMPTY);
 		return;
 	}
 	gl_put(e, GL_HCUE, (unsigned)k);
@@ -4872,7 +4897,7 @@ static void pad_key(struct eng *e, int k, bool dn)
 			return;
 		}
 		if (!e->playing || e->loop_on || pending_on(e, A_LOOP, -1)) {
-			nack(e); /* a master loop of the player's own: the pads keep off it */
+			nack(e, ENG_NK_STATE); /* a master loop of the player's own: the pads keep off it */
 			return;
 		}
 		e->pad.key = (int8_t)(k + 1);
@@ -4993,7 +5018,7 @@ static void gl_put(struct eng *e, int c, unsigned v)
 	if (g->n >= ENG_GL_EV - ((GL_HOLDS & g->held & bit) && !v ? 0 : GL_RESV)) {
 		if (!g->full) {
 			g->full = true;
-			nack(e);
+			nack(e, ENG_NK_FULL);
 		}
 		return;
 	}
@@ -5193,7 +5218,7 @@ static void gl_key(struct eng *e, bool fwd)
 		return;
 	}
 	if (!e->playing || !e->beat_q) {
-		nack(e); /* no bar clock */
+		nack(e, ENG_NK_STATE); /* no bar clock */
 		return;
 	}
 	uint32_t cur = gl_clock(e);
@@ -5285,7 +5310,7 @@ static void chord_walk(struct eng *e, int dir)
 		vo[0] = hi;
 	}
 	if (vo[0] < 24 || vo[3] > 108) {
-		nack(e);
+		nack(e, ENG_NK_RANGE);
 		return;
 	}
 	memcpy(c->vo, vo, sizeof(vo));
@@ -6378,10 +6403,31 @@ bool eng_late_step(struct eng_late *l, uint32_t now_ms)
 	return shed;
 }
 
-/* The CPU cap holds (after a tentative change). */
-static bool cpu_ok(const struct eng *e)
+/* A request is `over` cycles a frame over the cap: the model's total as asked, kept for the
+ * read-out of the refusal that follows (struct eng_nk).
+ */
+static void nk_over(struct eng *e, int over)
 {
-	return eng_fx_cycles(e) <= eng_fx_budget(e);
+	int ask = ENG_CPU_FRAME * e->cfg.budget_pct / 100 + over;
+
+	e->nk.over = (uint16_t)(ask < 4095 ? ask : 4095);
+}
+
+/* The CPU cap holds with `more` cycles a frame on top of the model. */
+static bool fits(struct eng *e, int more)
+{
+	int over = eng_fx_cycles(e) + more - eng_fx_budget(e);
+
+	if (over > 0) {
+		nk_over(e, over);
+	}
+	return over <= 0;
+}
+
+/* The CPU cap holds (after a tentative change). */
+static bool cpu_ok(struct eng *e)
+{
+	return fits(e, 0);
 }
 
 /* ---- live input (struct eng_live) ---- */
@@ -6398,7 +6444,7 @@ static void live_arm(struct eng *e, bool loud)
 		L->retry = e->blk + ENG_MS(1000);
 		if (loud) {
 			e->refusals++;
-			nack(e);
+			nack(e, ENG_NK_CPU);
 		}
 	}
 }
@@ -6431,7 +6477,7 @@ bool eng_live_take(struct eng *e, int n)
 	int vn = -1;
 
 	if (!L->armed || L->freeing || s->vb >= 0 || (s->va >= 0 && L->drop >= 0)) {
-		nack(e);
+		nack(e, ENG_NK_STATE);
 		return false;
 	}
 	if (L->vn >= 0 && L->slot == n && L->to == n) {
@@ -6443,7 +6489,7 @@ bool eng_live_take(struct eng *e, int n)
 		}
 		if (vn < 0) {
 			e->refusals++;
-			nack(e);
+			nack(e, ENG_NK_VOICE);
 			return false;
 		}
 		L->vn = (int8_t)vn;
@@ -6544,6 +6590,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 	const uint8_t *kb = fx_def[id];
 	float k[ENG_KNOBS];
 
+	e->nk.over = 0; /* refused from here on: busy, unless the cap says so below */
 	if (x->guard || (id == ENG_FX_GRAIN && win_busy(e))) {
 		return false; /* the CPU guard's: out until bypassed; the wash holds its window */
 	}
@@ -6598,8 +6645,7 @@ static bool latch(struct eng *e, int id, int tgt, int by, int node)
 		e->gcap = c <= 5 ? c : 0;
 		e->grain.tex = node >= 0 ? e->slot[tgt].ch[45] : 0;
 	}
-	if (eng_fx_cycles(e) + fx_cost(e, id, k) + extra >
-	    eng_fx_budget(e)) {
+	if (!fits(e, fx_cost(e, id, k) + extra)) {
 		return false;
 	}
 	memcpy(x->k, k, sizeof(k));
@@ -6668,7 +6714,7 @@ bool eng_fx_latch(struct eng *e, int id, int tgt)
 	}
 	if (tgt > ENG_TGT_SEND || (tgt == ENG_TGT_SEND && id != ENG_FX_VERB) ||
 	    !latch(e, id, tgt, -1, -1)) {
-		nack(e);
+		nack(e, ENG_NK_BUSY);
 		return false;
 	}
 	return true;
@@ -6688,7 +6734,7 @@ static bool knob_set(struct eng *e, int id, int p, float v)
 		k[p] = v;
 		int more = fx_cost(e, id, k) - fx_cost(e, id, x->k);
 
-		if (more > 0 && eng_fx_cycles(e) + more > eng_fx_budget(e)) {
+		if (more > 0 && !fits(e, more)) {
 			return false;
 		}
 	}
@@ -6703,7 +6749,7 @@ bool eng_fx_knob(struct eng *e, int id, int p, uint8_t v)
 		return false;
 	}
 	if (!knob_set(e, id, p, (float)v / 255.0f)) {
-		nack(e);
+		nack(e, ENG_NK_CPU);
 		return false;
 	}
 	return true;
@@ -6883,7 +6929,7 @@ static bool gm_fx(struct eng *e, int id, bool want, bool *on, bool *ref)
 		*on = (x->tgt < 0 || x->tgt == ENG_TGT_MASTER) && latch(e, id, ENG_TGT_MASTER, -1, -1);
 		if (!*on && !gr_take(e)) { /* the stems are dry and it does not fit (or the guard holds it) */
 			*ref = true;
-			nack(e);
+			nack(e, ENG_NK_BUSY);
 		}
 	}
 	*on = *on && x->tgt == ENG_TGT_MASTER; /* (taken by the CPU guard: gone) */
@@ -6931,7 +6977,7 @@ static void gr_apply(struct eng *e)
 			update_mutes(e);
 			if (!wait) {
 				e->gr.ref |= p[ENG_GP_MIX] >= GR_BOTTOM ? mb : 0;
-				nack(e);
+				nack(e, ENG_NK_BUSY);
 			}
 			return;
 		}
@@ -6975,7 +7021,7 @@ static void gr_devs(struct eng *e)
 			e->gr.bon = false;
 			if (!gr_take(e)) {
 				e->gr.bref = true;
-				nack(e);
+				nack(e, ENG_NK_CPU);
 			}
 		}
 	} else if (e->gr.bon && !p[ENG_GP_BANK + ENG_BK_WET]) {
@@ -7035,7 +7081,7 @@ static void gr_act(struct eng *e, int n, bool on)
 		return;
 	}
 	if (on && !e->gr.in) {
-		nack(e);
+		nack(e, ENG_NK_EMPTY);
 		return;
 	}
 	if (lat) {
@@ -7103,7 +7149,7 @@ static void gr_key(struct eng *e)
 		int ex = loop_emax(e) - e->cfg.gbars;
 
 		if (!e->playing || !e->beat_q || e->loop_on || pending_on(e, A_LOOP, -1) || e->npend == ENG_PEND) {
-			nack(e);
+			nack(e, ENG_NK_STATE);
 			return;
 		}
 		int64_t at = next_point(e, e->M, true);
@@ -7123,7 +7169,7 @@ static void gr_key(struct eng *e)
 	} else if (e->gr.frz) {
 		gr_out(e, true);
 	} else if (!e->playing) {
-		nack(e);
+		nack(e, ENG_NK_STATE);
 	} else {
 		e->gr.frz = true;
 		gr_apply(e);
@@ -7396,7 +7442,7 @@ static void bk_fwd(struct eng *e)
 		got++;
 	}
 	if (!got) {
-		nack(e);
+		nack(e, ENG_NK_EMPTY);
 		return;
 	}
 	e->bk.frz = true;
@@ -7808,7 +7854,7 @@ static int cpu_shed(struct eng *e, bool live)
 			e->gr.bon = false;
 			e->gr.bref = true;
 			e->cpu_fades++;
-			nack(e); /* what is taken goes with the double flash, as a refusal does */
+			nack(e, ENG_NK_GUARD); /* what is taken goes with the double flash, as a refusal does */
 			return ENG_BANK_CY;
 		} else if (e->gr.von && e->fx[ENG_FX_VERB].on) {
 			best = ENG_FX_VERB;
@@ -7824,7 +7870,7 @@ static int cpu_shed(struct eng *e, bool live)
 	if (e->ch.on && (e->ch.gated || e->ch.arp) && !ch_silent(&e->ch.dsp) &&
 	    (best < 0 || e->ch.seq > e->fx[best].seq)) {
 		c = chord_cost(e);
-		nack(e); /* a held chord taken: the double flash, as a refused strike */
+		nack(e, ENG_NK_GUARD); /* a held chord taken: the double flash, as a refused strike */
 		ch_cancel(&e->ch.dsp, 0, 0); /* the chord is the newest: it releases now */
 		chord_release(e, e->T);
 		e->ch.arp = 0;
@@ -7858,7 +7904,7 @@ static int cpu_shed(struct eng *e, bool live)
 	e->fx[best].on = false;
 	e->fx[best].guard = true;
 	e->cpu_fades++;
-	nack(e); /* an effect taken (it stays out until asked for again): the double flash */
+	nack(e, ENG_NK_GUARD); /* an effect taken (it stays out until asked for again): the double flash */
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
 
@@ -7916,7 +7962,7 @@ static void shed_voice(struct eng *e)
 		}
 	}
 	e->cpu_fades++;
-	nack(e);
+	nack(e, ENG_NK_GUARD);
 }
 
 static void cpu_guard(struct eng *e)
@@ -7939,7 +7985,7 @@ static void refuse(struct eng *e, int n, int v)
 {
 	struct eng_ev ev = {.type = ENG_EV_REFUSE, .a = (uint8_t)n, .v = (uint16_t)v};
 
-	nack(e);
+	nack(e, ENG_NK_BUSY);
 	e->refusals++;
 	if (e->port.trace) {
 		e->port.trace(e->port.ctx, e->blk, &ev);
@@ -8050,7 +8096,7 @@ static void chain_apply(struct eng *e, int n)
 	s->rblend = (float)c.blend / 255.0f;
 	for (int k = 0; k <= 4; k++) {
 		if (k == s->split && want) {
-			if (eng_fx_cycles(e) + e->cfg.cost[want] > eng_fx_budget(e)) {
+			if (!fits(e, e->cfg.cost[want])) {
 				refuse(e, n, 4); /* the split stays off: all dirty, no crossover */
 				s->xo = FX_XO_OFF;
 				s->rblend = 1.0f;
@@ -8175,7 +8221,7 @@ static void mac_engage(struct eng *e, int n)
 		bool ok = true;
 
 		if (m->kind == MT_SLOT && m->param == SP_BLEND) {
-			if (!s->sc && eng_fx_cycles(e) + e->cfg.cost[ENG_CY_BLEND] > eng_fx_budget(e)) {
+			if (!s->sc && !fits(e, e->cfg.cost[ENG_CY_BLEND])) {
 				ok = false;
 			} else {
 				s->sc = s->sc ? s->sc : ENG_CY_BLEND;
@@ -8186,7 +8232,7 @@ static void mac_engage(struct eng *e, int n)
 		}
 		if (!ok) {
 			s->mno |= (uint8_t)(1u << i);
-			nack(e);
+			nack(e, ENG_NK_BUSY);
 		}
 	}
 }
@@ -8301,7 +8347,7 @@ static void mac_step(struct eng *e, int n)
 			brz = out && mv > (float)m->t0 / 255.0f;
 			if (brz && !s->mbr && !latch(e, ENG_FX_BREP, n, n, -1)) {
 				s->mno |= (uint8_t)(1u << i);
-				nack(e);
+				nack(e, ENG_NK_BUSY);
 				brz = false;
 				continue;
 			}
@@ -8316,7 +8362,7 @@ static void mac_step(struct eng *e, int n)
 			if (v > 0.0f && !(x->tgt == ENG_TGT_SEND && x->on) &&
 			    !latch(e, ENG_FX_VERB, ENG_TGT_SEND, -1, -1)) { /* the bus idled meanwhile */
 				s->mno |= (uint8_t)(1u << i);
-				nack(e);
+				nack(e, ENG_NK_BUSY);
 				continue;
 			}
 			s->send = v;
@@ -8331,7 +8377,7 @@ static void mac_step(struct eng *e, int n)
 			}
 		} else if (out && id >= 0 && e->fx[id].tgt == n && !knob_set(e, id, m->param, v)) {
 			s->mno |= (uint8_t)(1u << i); /* a dearer filter mode over the budget */
-			nack(e);
+			nack(e, ENG_NK_CPU);
 		}
 	}
 	if (brz != s->mbr) { /* the beat repeat target's zone: engage on the grid, release now */
@@ -8899,7 +8945,7 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 			L->on = false;
 			e->fmask = fm;
 			e->refusals++;
-			nack(e);
+			nack(e, ENG_NK_BUSY);
 		}
 	}
 }
@@ -8935,7 +8981,7 @@ static void lane_load(struct eng *e, int i, const uint8_t *r)
 		L->on = false;
 		e->fmask = was;
 		e->refusals++;
-		nack(e);
+		nack(e, ENG_NK_BUSY);
 	}
 }
 
@@ -9114,7 +9160,7 @@ static void lanes_apply(struct eng *e)
 				if (v > 0.0f && !(x->tgt == ENG_TGT_SEND && x->on) &&
 				    !latch(e, ENG_FX_VERB, ENG_TGT_SEND, -1, -1)) {
 					L->idle = true; /* the bus idled meanwhile, now refused */
-					nack(e);
+					nack(e, ENG_NK_BUSY);
 					break;
 				}
 				s->send = v;
@@ -9215,7 +9261,7 @@ static void tap_tempo(struct eng *e, uint32_t raw)
 	uint32_t *t = e->draw.tap;
 
 	if (e->ck.on) {
-		nack(e); /* a MIDI clock holds the master */
+		nack(e, ENG_NK_STATE); /* a MIDI clock holds the master */
 		return;
 	}
 	if (e->draw.ntap && raw - t[e->draw.ntap - 1] > ENG_MS(2000)) {
@@ -11134,16 +11180,18 @@ static void jam_toggle(struct eng *e)
 	switch (J->mode) {
 	case ENG_JAM_IDLE:
 		if (!J->room || !J->blk) {
-			nack(e); /* no pool, or it is full */
+			nack(e, ENG_NK_FULL); /* no pool, or it is full */
 			return;
 		}
 		if (e->cfg.mrec) { /* the master record is admitted like a latch */
 			J->ar = 1;
-			if (e->voice[ENG_VOICES - 2].tl >= 0 || e->voice[ENG_VOICES - 1].tl >= 0 ||
-			    !admit(e, -1, false, 0) || !cpu_ok(e)) {
+			bool free2 = e->voice[ENG_VOICES - 2].tl < 0 && e->voice[ENG_VOICES - 1].tl < 0;
+			bool rd = admit(e, -1, false, 0);
+
+			if (!free2 || !rd || !cpu_ok(e)) {
 				J->ar = 0;
 				e->refusals++;
-				nack(e);
+				nack(e, !free2 ? ENG_NK_VOICE : !rd ? ENG_NK_READ : ENG_NK_CPU);
 				return;
 			}
 		}
@@ -11162,7 +11210,7 @@ static void jam_toggle(struct eng *e)
 		return;
 	case ENG_JAM_RECEND:
 		if (!J->od) { /* (an overdub's end lets its keys go: a tap among them, not a gesture) */
-			nack(e); /* the last one is still being saved */
+			nack(e, ENG_NK_FULL); /* the last one is still being saved */
 		}
 		return;
 	case ENG_JAM_PLAY:
@@ -11181,7 +11229,7 @@ static void jam_fail(struct eng *e)
 	e->jam.mode = ENG_JAM_IDLE;
 	e->jam.od = 0;
 	e->jam.ar = 0;
-	nack(e);
+	nack(e, ENG_NK_SONG);
 }
 
 /* The cued item is a jam whose start state and songs are read: take it (a recall). Playing
@@ -11574,7 +11622,7 @@ static void jam_want(struct eng *e)
 	if (J->want == 2) { /* a take waiting for its bar (stopped meanwhile: now) */
 		if ((!e->playing || !e->beat_q || e->M >= J->bar) && !jam_take(e, true)) {
 			J->want = 0;
-			nack(e); /* the cue moved on, or a song went */
+			nack(e, ENG_NK_SONG); /* the cue moved on, or a song went */
 		}
 		return;
 	}
@@ -11584,7 +11632,7 @@ static void jam_want(struct eng *e)
 		}
 		J->want = 0;
 		if (J->mode != ENG_JAM_LOAD) {
-			nack(e); /* a bad start state */
+			nack(e, ENG_NK_SONG); /* a bad start state */
 		}
 	}
 }
@@ -12027,3 +12075,6 @@ void eng_set_list(struct eng *e, const struct eng_item *items, uint16_t n, uint1
 	e->nitems = n;
 	e->cue_idx = cur;
 }
+
+/* struct eng_nk keeps a line of this file in 14 bits */
+_Static_assert(__LINE__ < 16384, "struct eng_nk line");

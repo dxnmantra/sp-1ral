@@ -3092,7 +3092,7 @@ static void track_key(struct eng *e, int n, bool dn)
 		s->tdown = e->blk;
 		s->setup = false;
 	} else if (s->setup) {
-		s->cut = false; /* a setup key never latches the cut */
+		s->cut = s->pre; /* a setup key never changes the cut: a cut slot stays cut */
 		s->setup = false;
 		drop(e, n);
 	} else if (e->blk - s->tdown >= TAP_BLOCKS) {
@@ -11583,7 +11583,7 @@ static void jam_play(struct eng *e)
 			ev = (struct eng_ev){.type = ENG_EV_KEY, .a = code >> 1, .v = code & 1u};
 			J->snap = INT64_MIN;
 			apply(e, &ev);
-			J->snap_bad += jam_snapz(e) != x;
+			J->snap_bad += (code & 1u ? jam_snapz(e) : 0) != x; /* (a release's snap is not logged) */
 			jam_log(e, &ev); /* an overdub's new log */
 			continue;
 		}

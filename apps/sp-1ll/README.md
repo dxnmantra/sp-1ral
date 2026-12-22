@@ -107,9 +107,9 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | faders | slot volume (absolute) | slot volume |
 | track tap | cut on / off | cut on / off (latched) |
 | track hold | momentary cut | momentary cut; 3 tracks held: solo the 4th |
-| track held + rwd / fwd | half speed / reverse (each a toggle), applied when the track is let go | same |
+| track held + rwd / fwd | half speed / reverse (each a toggle), applied when the track is let go; the cut is left as it was (a cut slot stays cut) | same |
 | track held + vol+ / vol- | master volume, as anywhere (the vol keys only change the volume) | same |
-| play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases |
+| play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases. A reversed or half-speed slot is not in the loop: it plays on through the song |
 | play triple tap | | reset on the next beat: loop off, full speed, forward; cuts, effects and macros stay |
 | play held + rocker | | move the loop back / forward by its length |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
@@ -1004,7 +1004,8 @@ rocker plays chords with no strike before it (a jam that pressed it there replay
 a 24 kHz mix admits an effect at its cost at that rate (a jam whose effect was refused in a lo-fi
 mix for its 48 kHz cost replays with it on). Version 26: a stem's switch asks the read rate for a
 lo-fi voice's blocks, as the rate counts them (a jam whose wash move or mix-in was refused in a lo-fi
-song at a raised speed replays with it).
+song at a raised speed replays with it); a Track held with the rocker leaves the cut as it found it
+(a jam that set a cut slot's speed that way replayed with the slot un-cut).
 
 **Snap.** A snapped action (a loop, a chord or strum, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

@@ -677,6 +677,20 @@ static void test_setup_speed(void)
 	}
 	CHECK(!E.slot[2].rev && E.voice[2].ipos == E.tl[0].S);
 	CHECK(E.underruns == 0 && P.bad == 0);
+	/* a setup hold leaves the cut as it found it: a cut slot takes its half speed and stays cut */
+	key(ENG_T3, true);
+	run(10);
+	key(ENG_T3, false);
+	run(50);
+	CHECK(E.slot[2].cut);
+	key(ENG_T3, true);
+	key(ENG_RWD, true);
+	run(30);
+	key(ENG_RWD, false);
+	run(50);
+	key(ENG_T3, false);
+	run(100);
+	CHECK(E.slot[2].cut && E.slot[2].half && !E.slot[3].cut);
 
 	setup(1, 131072);
 	faders(1023, 1023, 1023, 1023);
@@ -5885,6 +5899,7 @@ static uint32_t jam_t0;            /* the recorded jam's first block (the unreco
 static bool jam_sb;                /* jam_gestures: with a snap-back hold over blocks 3782-4200 */
 static bool jam_gl;                /* jam_gestures: with a gesture loop (taken 1000-3000, gone at 4350) */
 static uint32_t jam_gln;           /* blocks a gesture loop played in the run */
+static bool jam_len;               /* jam_record: the loop's length doubled and halved by the rocker (blocks 200-305) */
 static bool jam_bk;                /* jam_record: a granular set; the wash raised to a bake alone at 2000-2400 */
 static uint32_t jam_bkn;           /* blocks a bake played alone in the run */
 static void bake_songs(int nb);
@@ -5921,6 +5936,12 @@ static void jam_gestures(uint32_t b)
 	}
 	if (b % 700 == 100 || b % 700 == 105 || b % 700 == 400 || b % 700 == 405) {
 		key(ENG_PLAY, b % 700 == 100 || b % 700 == 400); /* loop latch, then release */
+	}
+	if (jam_len && b < 700 && (b == 200 || b == 205 || b == 300 || b == 305)) {
+		/* the loop's length x 2, then / 2: taken at the release, on its snap point (a release's snap
+		 * is not in the log: the replay's check leaves it out)
+		 */
+		key(b < 250 ? ENG_FWD : ENG_RWD, b == 200 || b == 300);
 	}
 	if (jam_bk && b >= 1990 && b <= 2710) { /* Function held: fader 2 to the top (past its pickup), back down */
 		if (b == 2000 || b == 2700) {
@@ -6109,6 +6130,16 @@ static void jam_roundtrip(const char *what)
 	CHECK(a == b && E.jam.ck == ck && E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
 	printf("  %s: %u B log, %u checkpoints matched twice, replay %08x %s\n", what, jlen, ck, a,
 	       a == b ? "=" : "!=");
+}
+
+/* A key's release that lands on a snap point (the rocker's tap with the Play loop on: the loop's
+ * length) is logged without its snap, and the replay's snap check leaves it out.
+ */
+static void test_jam_release(void)
+{
+	jam_len = true;
+	jam_roundtrip("jam, the loop's length taken at the rocker's release");
+	jam_len = false;
 }
 
 /* A jam's start state keeps the set's chord settings (byte 387: layout, chord replaces, chord
@@ -11809,6 +11840,7 @@ int main(int argc, char **argv)
 	test_snapback();
 	test_jam_replay();
 	test_jam_bk();
+	test_jam_release();
 	test_jam_chord_settings();
 	test_jam_size();
 	test_jam_overflow();

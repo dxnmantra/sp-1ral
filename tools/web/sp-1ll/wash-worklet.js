@@ -25,13 +25,13 @@ class Wash extends AudioWorkletProcessor {
     if (m.op === "load") {
       if (m.wasm) this.mod = new WebAssembly.Module(m.wasm);
       this.p = new WashPlayer(new WebAssembly.Instance(this.mod, washImports(this.mod)).exports, null, null, m.hs);
-      this.p.mix(m.stems, m.group, m.mute);
+      this.p.mix(m.stems, m.group, m.mute, m.amt);
       this.p.set(m.par);
       if (m.at) this.p.seek(Math.min(m.at, this.p.frames - 1));
       this.qn = 0; this.ph = 0; this.g = 0; this.gd = FADE; this.to = null; this.on = true;
     } else if (!this.p) return;
     else if (m.op === "par") this.p.set(m.par);
-    else if (m.op === "mix") this.p.mix(this.p.stems, m.group, m.mute);
+    else if (m.op === "mix") this.p.mix(this.p.stems, m.group, m.mute, m.amt);
     else if (m.op === "seek") { this.to = Math.max(0, Math.min(m.at, this.p.frames - 1)); this.gd = -FADE; }
     else if (m.op === "speed") this.r = Math.max(0.25, Math.min(2, +m.r || 1));
     else if (m.op === "stop") this.on = false;

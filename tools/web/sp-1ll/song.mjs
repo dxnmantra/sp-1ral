@@ -276,13 +276,15 @@ export function isMono(x) {
   return true;
 }
 
-/** The bake table (CONTRACTS 12.2, the baked wash): { group (bit n: stem n is in the wash's group), shift (the
+/** The bake table (CONTRACTS 12.2, the baked wash): { group (bit n: stem n is in the wash's group), amt ([stem n's
+ *  amount, 1 .. 255: its share in the wash]; none: all of it), shift (the
  *  tracks' rate: 0 = 48 kHz, 1 = 24), bakes: [{ start, len (blocks from the song start), mono }] }. */
 export const BAKES = 8, BAKE_MAGIC = "SP1LBAK1";
 export function bakeTable(t) {
   const b = new Uint8Array(BLOCK), d = dv(b);
   b.set(enc.encode(BAKE_MAGIC), 0);
   b[8] = t.bakes.length; b[9] = (t.group || 0) & 15; b[10] = t.shift || 0;
+  for (let n = 0; n < 4; n++) b[11 + n] = b[9] >> n & 1 ? (t.amt?.[n] ?? 255) % 255 : 0; // (0 in the group: all of it, as a table from before the field)
   t.bakes.forEach((x, i) => { d.setUint32(16 + 16 * i, x.start, true); d.setUint32(20 + 16 * i, x.len, true); b[24 + 16 * i] = x.mono ? 1 : 0; });
   d.setUint32(508, crc32(b.subarray(0, 508)), true);
   return b;
@@ -292,7 +294,7 @@ export function parseBakeTable(song) {
   const n = song.length / BLOCK, b = song.subarray((n - 1) * BLOCK, n * BLOCK), d = dv(b);
   if (!(song[499] & 15) || ascii(b, 0, 8) !== BAKE_MAGIC || b[8] !== (song[499] & 15) || b[9] !== song[499] >> 4 || b[8] > BAKES || d.getUint32(508, true) !== crc32(b.subarray(0, 508))) return null;
   const bakes = [...Array(b[8]).keys()].map((i) => ({ start: d.getUint32(16 + 16 * i, true), len: d.getUint32(20 + 16 * i, true), mono: !!(b[24 + 16 * i] & 1) }));
-  return bakes.every((x) => x.len && x.start >= 1 && x.start + x.len <= n - 1) ? { group: b[9], shift: b[10], bakes } : null;
+  return bakes.every((x) => x.len && x.start >= 1 && x.start + x.len <= n - 1) ? { group: b[9], amt: [0, 1, 2, 3].map((k) => (b[9] >> k & 1 ? b[11 + k] || 255 : 0)), shift: b[10], bakes } : null;
 }
 
 export function packSong(pcm, o = {}, progress) {
@@ -328,7 +330,7 @@ export function packSong(pcm, o = {}, progress) {
       parts.push(e); at += x.len;
       return x;
     });
-    parts.push(bakeTable({ group: o.wash.group, shift: o.wash.shift, bakes: ext })); at += 1;
+    parts.push(bakeTable({ group: o.wash.group, amt: o.wash.amt, shift: o.wash.shift, bakes: ext })); at += 1;
   }
   const img = new Uint8Array(at * BLOCK);
   img.set(songHeader({ ...o, frames, stems, notes, mono, bakes: bakes.length, bake_group: bakes.length ? o.wash.group : 0 }), 0);

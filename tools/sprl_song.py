@@ -851,11 +851,14 @@ def _round_half_up(v):  # JS Math.round
 BAKES, BAKE_MAGIC = 8, b"SP1LBAK1"
 
 
-def bake_table(group, shift, bakes) -> bytes:
-    """The baked wash's table (CONTRACTS 12.2), the song image's last block."""
+def bake_table(group, shift, bakes, amounts=None) -> bytes:
+    """The baked wash's table (CONTRACTS 12.2), the song image's last block. amounts: stem n's
+    share in the wash, 1 .. 255 (none: all of it)."""
     b = bytearray(BLOCK)
     b[0:8] = BAKE_MAGIC
     b[8:11] = bytes([len(bakes), group & 15, shift])
+    for n in range(4):  # (0 in the group: all of it, as a table from before the field)
+        b[11 + n] = (amounts[n] if amounts else 255) % 255 if group >> n & 1 else 0
     for i, x in enumerate(bakes):
         struct.pack_into("<IIB", b, 16 + 16 * i, x["start"], x["len"], 1 if x.get("mono") else 0)
     struct.pack_into("<I", b, 508, zlib.crc32(b[:508]))
@@ -873,13 +876,14 @@ def parse_bake_table(song: bytes):
              for i in range(b[8])]
     if not all(x["len"] and x["start"] >= 1 and x["start"] + x["len"] <= n - 1 for x in bakes):
         return None
-    return dict(group=b[9], shift=b[10], bakes=bakes)
+    return dict(group=b[9], amounts=[(b[11 + k] or 255) if b[9] >> k & 1 else 0 for k in range(4)],
+                shift=b[10], bakes=bakes)
 
 
 def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0, key_hand=False,
          roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None,
          chord=None, notes=None, notes_cents=0, orig_bpm=0.0, lofi=0, pan=None,
-         hot_cues=None, bakes=None, bake_group=0, bake_shift=0) -> bytes:
+         hot_cues=None, bakes=None, bake_group=0, bake_shift=0, bake_amounts=None) -> bytes:
     """stems: interleaved stereo int16 arrays (1-4). bakes: the baked wash's tracks (interleaved
     stereo int16 at the song's engine rate, 48 kHz >> bake_shift), bake_group: bit n = stem n is
     in the wash's group. bpm 0 = no grid. cue: the bar a cue
@@ -921,7 +925,7 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
                              mono=all(t[k] == t[k + 1] for k in range(0, len(t), 2))))
             bk += enc
             at += len(enc) // BLOCK
-        bk += bake_table(bake_group, bake_shift, bext)
+        bk += bake_table(bake_group, bake_shift, bext, bake_amounts)
     tflags = (T_GRID if bpm else 0) | (T_KEYHAND if key_hand else 0) | \
         (T_STRETCH if bpm and orig_bpm else 0)
     hdr = song_header(frames, ext, bpm=bpm, downbeat=downbeat, beats_per_bar=beats_per_bar,

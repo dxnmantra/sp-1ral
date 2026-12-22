@@ -27,7 +27,7 @@ const SCENES = {
 };
 /** A wash: on (bake it into the upload), group (bit n: stem n of the upload's order), its levels, the fader, and the
  *  three devices, each an amount (its fader), the scene that is on and its two scenes. */
-export const washDef = (n = 4) => ({ on: false, group: 0, fader: 255, preset: "default", edited: false, levels: levelsDef(n),
+export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, fader: 255, preset: "default", edited: false, levels: levelsDef(n),
   devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, scenes: SCENES[d].map((s) => ({ ...s })) }])) });
 
 
@@ -85,11 +85,16 @@ export function atRate(y, lofi, hs) {
   for (let k = 0; k < y.length >> 1; k++) for (let j = 0; j < rep; j++) { z[2 * (k * rep + j)] = y[2 * k]; z[2 * (k * rep + j) + 1] = y[2 * k + 1]; }
   return z;
 }
-/** Stems at the engine's rate -> { group, rest }: the sums of those in the mask and of the others, clipped. */
-export function sums(pcm, mask) {
-  const n = Math.max(...pcm.map((p) => p.length)), group = new Int16Array(n), rest = new Int16Array(n), acc = [new Int32Array(n), new Int32Array(n)];
-  pcm.forEach((p, i) => { const a = acc[mask >> i & 1 ? 0 : 1]; for (let k = 0; k < p.length; k++) a[k] += p[k]; });
-  for (let k = 0; k < n; k++) { group[k] = Math.max(-32768, Math.min(32767, acc[0][k])); rest[k] = Math.max(-32768, Math.min(32767, acc[1][k])); }
+/** Stem i's share in the wash, 0 .. 1: none outside the group (mask), else its amount (amt[i] of 255; none given: all of it). */
+export const share = (mask, amt, i) => (mask >> i & 1 ? (amt?.[i] ?? 255) / 255 : 0);
+/** The wash's group as the amounts give it (bit n: stem n has one). */
+export const groupOf = (amt) => amt.reduce((m, a, i) => m | (a > 0 ? 1 << i : 0), 0);
+/** Stems at the engine's rate -> { group, rest }: what goes into the wash (every stem by its share; what a bake
+ *  replaces) and what stays beside it (the rest of every stem), clipped. */
+export function sums(pcm, mask, amt) {
+  const n = Math.max(...pcm.map((p) => p.length)), group = new Int16Array(n), rest = new Int16Array(n), acc = [new Float64Array(n), new Float64Array(n)];
+  pcm.forEach((p, i) => { const a = share(mask, amt, i); for (let k = 0; k < p.length; k++) { acc[0][k] += a * p[k]; acc[1][k] += (1 - a) * p[k]; } });
+  for (let k = 0; k < n; k++) { group[k] = Math.max(-32768, Math.min(32767, Math.round(acc[0][k]))); rest[k] = Math.max(-32768, Math.min(32767, Math.round(acc[1][k]))); }
   return { group, rest };
 }
 
@@ -113,9 +118,9 @@ export class WashPlayer {
   }
   /** In place of the two sums: the stems themselves, summed as they play (sums()' sums): those of the mask group into
    *  the wash, the others beside it, a muted one (mask mute) in neither. Changed while it plays: heard from the next run. */
-  mix(stems, group, mute = 0) {
-    Object.assign(this, { stems, gm: group, mute, frames: Math.max(...stems.map((x) => x.length)) >> 1 });
-    this.acc ||= [new Int32Array(2 * N), new Int32Array(2 * N)];
+  mix(stems, group, mute = 0, amt = null) {
+    Object.assign(this, { stems, gm: group, mute, amt, frames: Math.max(...stems.map((x) => x.length)) >> 1 });
+    this.acc ||= [new Float64Array(2 * N), new Float64Array(2 * N)];
   }
   set(par) { new Uint8Array(this.w.memory.buffer, this.w.sp1ll_wash_par(), PAR).set(par); }
   /** The next n (<= N) frames from pos: an Int16Array view of the mix (valid until the next run). Past the end: silence in. */
@@ -126,8 +131,8 @@ export class WashPlayer {
     if (this.stems) {
       const acc = this.acc, dst = [i16(w.sp1ll_wash_in()), i16(w.sp1ll_wash_rest())];
       acc[0].fill(0, 0, 2 * n); acc[1].fill(0, 0, 2 * n);
-      this.stems.forEach((x, k) => { if (this.mute >> k & 1) return; const c = acc[this.gm >> k & 1 ? 0 : 1], m = Math.min(2 * n, x.length - a); for (let j = 0; j < m; j++) c[j] += x[a + j]; });
-      for (let c = 0; c < 2; c++) for (let j = 0; j < 2 * n; j++) dst[c][j] = Math.max(-32768, Math.min(32767, acc[c][j]));
+      this.stems.forEach((x, k) => { if (this.mute >> k & 1) return; const s = share(this.gm, this.amt, k), m = Math.min(2 * n, x.length - a); for (let j = 0; j < m; j++) { acc[0][j] += s * x[a + j]; acc[1][j] += (1 - s) * x[a + j]; } });
+      for (let c = 0; c < 2; c++) for (let j = 0; j < 2 * n; j++) dst[c][j] = Math.max(-32768, Math.min(32767, Math.round(acc[c][j])));
     } else { fill(i16(w.sp1ll_wash_in()), this.group); fill(i16(w.sp1ll_wash_rest()), this.rest); }
     w.sp1ll_wash_run(n);
     this.pos += n;

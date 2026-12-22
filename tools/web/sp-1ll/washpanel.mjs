@@ -81,7 +81,7 @@ export async function play() {
     }
     pv.hs = hs; pv.frames = Math.max(...pcm.map((x) => x.length)) >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
     pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
-    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, mute: pv.mute, hs, par: par(), at: pv.pos }, pcm.map((x) => x.buffer));
+    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, amt: W().amt, mute: pv.mute, hs, par: par(), at: pv.pos }, pcm.map((x) => x.buffer));
     node.port.postMessage({ op: "speed", r: SPEEDS[pv.spd][0] });
     await ac.resume();
     pv.on = true;
@@ -262,11 +262,14 @@ export function show() {
   // the group: a column a stem, named once; in the wash (baked so), muted for the listener (the audition's alone), and "wash only"
   const tick = (id, label, checked, f) => el("input", { type: "checkbox", id, ariaLabel: label, checked, onchange: (e) => f(e.target.checked) });
   const bit = (m, i, v) => (m & ~(1 << i)) | (v ? 1 << i : 0);
-  const mix = () => post({ op: "mix", group: W().group, mute: pv.mute });
+  const mix = () => post({ op: "mix", group: W().group, amt: W().amt, mute: pv.mute });
+  // a stem's amount: how much of it goes into the wash (the rest of it stays as it is). A wash that has none yet: drums and bass out, the others all in
+  if (!w.amt || w.amt.length !== names.length) { w.amt = names.map((n, i) => (w.amt?.[i] ?? (w.group ? (w.group >> i & 1) * 255 : /drum|bass/.test(n) ? 0 : 255))); w.group = WA.groupOf(w.amt); }
+  const amount = (n, i) => { const x = ctx.num(w.amt[i], 255, (v) => { w.amt[i] = v; w.group = WA.groupOf(w.amt); changed(); mix(); tell(); }); x.id = `wash-g${i}`; x.dataset.knob = "amount"; x.ariaLabel = `${n}: its amount in the wash`; return x; };
   const grp = $("wash-group");
   grp.style.setProperty("--n", names.length);
   grp.replaceChildren(el("span"), ...names.map((n) => el("span", { className: "engr", textContent: n })),
-    el("span", { className: "engr rl", textContent: "in the wash" }), ...names.map((n, i) => tick(`wash-g${i}`, `${n}: in the wash`, !!(w.group >> i & 1), (v) => { w.group = bit(w.group, i, v); changed(); mix(); })),
+    el("span", { className: "engr rl", textContent: "in the wash" }), ...names.map(amount),
     el("span", { className: "engr rl", textContent: "mute · listening only" }), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })),
     el("span", { className: "keys ro" }, tick("wash-only", "wash only: no dry part in the audition (listening only, not baked)", pv.only, (v) => { pv.only = v; tell(); }), el("label", { htmlFor: "wash-only", textContent: "wash only · listening only" })));
   const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {

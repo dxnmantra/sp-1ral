@@ -1015,7 +1015,7 @@ the end of the stems and the note track) / N; a division with a remainder: no ba
 | Off | Field |
 |---|---|
 | 0 | char magic[8] = `SP1LBAK1` |
-| 8 | u8 count, u8 group (both as in header byte 499) (bit n: stem n is in the wash's group: its dry signal is what the bakes replace), u8 rate shift (0 = 48 kHz, 1 = 24 kHz: the song's engine rate), 5 × 0 |
+| 8 | u8 count, u8 group (both as in header byte 499) (bit n: stem n is in the wash's group: its dry signal is what the bakes replace), u8 rate shift (0 = 48 kHz, 1 = 24 kHz: the song's engine rate), u8 × 4 the stems' amounts (byte 11 + n: how much of stem n went into the wash, 1 .. 254 of 255; 0: all of it for a stem of the group (a table from before the field), none for one outside it. The bakes were rendered so; the player does not read the field yet: it replaces the whole dry signal of a stem of the group), 1 × 0 |
 | 16 + 16 k | bake k + 1: u32 start, u32 len (blocks from the song start, inside the extent, before the table), u8 flags (bit 0: stored mono, L = R), 7 × 0 |
 | 508 | u32 crc32 of bytes [0, 508) |
 

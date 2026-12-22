@@ -95,18 +95,21 @@ open(sys.argv[2], "wb").write(img)`;
 
 test("w: the baked wash's tracks and table (header byte 499, the image's last block) == sprl_song.pack", () => {
   const pcm = [stem(1300, 1), stem(1300, 2)], b4 = stem(650, 4), bakes = [stem(650, 3), b4.map((v, i) => b4[i & ~1])];
-  const js = G.packSong(pcm, { title: "bk", bpm: 120, tflags: G.T_GRID, lofi: 1, wash: { group: 3, shift: 1, tracks: bakes } }), out = path.join(TMP, "bk.sp1l");
+  const js = G.packSong(pcm, { title: "bk", bpm: 120, tflags: G.T_GRID, lofi: 1, wash: { group: 3, amt: [128, 255], shift: 1, tracks: bakes } }), out = path.join(TMP, "bk.sp1l");
   py(`import array, sprl_song as s
 st = []
 for f in sys.argv[2:]:
     a = array.array("h"); a.frombytes(open(f, "rb").read()); st.append(a)
-img = s.pack(st[:2], title="bk", bpm=120, lofi=1, bakes=st[2:], bake_group=3, bake_shift=1)
+img = s.pack(st[:2], title="bk", bpm=120, lofi=1, bakes=st[2:], bake_group=3, bake_shift=1, bake_amounts=[128, 255, 9, 9])
+assert s.parse_bake_table(img)["amounts"] == [128, 255, 0, 0]
+assert s.parse_bake_table(s.pack(st[:2], bakes=st[2:], bake_group=1))["amounts"] == [255, 0, 0, 0]
 s.check(img)
 open(sys.argv[1], "wb").write(img)`, out, ...pcm.map(raw), ...bakes.map(raw));
   eqBytes(js, fs.readFileSync(out), "image bytes (bakes)");
   const t = G.parseBakeTable(js), h = G.parseSongHeader(js, js.length / 512);
   assert.equal(h.bakes, 2);
-  assert.deepEqual([t.group, t.shift, t.bakes.map((x) => x.mono)], [3, 1, [false, true]]);
+  assert.deepEqual([t.group, t.amt, t.shift, t.bakes.map((x) => x.mono)], [3, [128, 255, 0, 0], 1, [false, true]]); // (a stem's amount: its share in the wash; outside the group none, none given all of it)
+  assert.deepEqual(G.parseBakeTable(G.packSong(pcm, { lofi: 1, wash: { group: 1, shift: 1, tracks: bakes } })).amt, [255, 0, 0, 0]);
   assert.equal(t.bakes[1].start + t.bakes[1].len, js.length / 512 - 1);
   eqBytes(new Uint8Array(A.decodeStem(js.subarray(t.bakes[0].start * 512, (t.bakes[0].start + t.bakes[0].len) * 512)).buffer).subarray(0, 4 * 600),
     new Uint8Array(A.decodeStem(A.encodeStem(bakes[0])).buffer).subarray(0, 4 * 600), "bake 1's blocks");
@@ -160,6 +163,17 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   { const m = await live(0b011, 0b100, 0, false), g1 = await live(0b011, 0b010, 0, false);
     assert.ok(m.every((v, i) => v === group[i]), "a muted stem outside the group: the group alone");
     assert.ok(g1.every((v, i) => v === Math.max(-32768, Math.min(32767, pcm[0][i] + pcm[2][i]))), "a muted stem of the group: not in the wash's input either"); }
+  // a stem's amount: that share of it goes into the wash (and is what a bake replaces), the rest of it stays beside; at
+  // the bottom the mix is whole whatever the amounts; the stems as they play == the two sums
+  { const amt = [128, 255, 77], sm = WA.sums(pcm, 0b011, amt), a = 128 / 255;
+    assert.ok(sm.group.every((v, i) => Math.abs(v - (a * pcm[0][i] + pcm[1][i])) <= 0.5) && sm.rest.every((v, i) => Math.abs(v - ((1 - a) * pcm[0][i] + pcm[2][i])) <= 0.5), "the two sums by the amounts (a stem outside the group: all beside)");
+    assert.deepEqual([WA.groupOf([0, 3, 255, 0]), WA.share(0b01, null, 0), WA.share(0b01, [128], 1)], [0b0110, 1, 0]);
+    const run = async (f, mk) => { const q = mk(await WA.washEngine(wasm)), out = new Int16Array(2 * F); q.set(WA.washPar(wash, 0, f)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); } return out; };
+    const viaSums = await run(170, (w) => new WA.WashPlayer(w, sm.group, sm.rest, 1)), viaStems = await run(170, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
+    eqBytes(new Uint8Array(viaStems.buffer), new Uint8Array(viaSums.buffer), "amounts: the stems summed as they play == the two sums");
+    assert.ok(viaSums.some((v, i) => v !== both[i]), "an amount under full: another mix");
+    const dry0 = await run(0, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
+    assert.ok(dry0.every((v, i) => Math.abs(v - (pcm[0][i] + pcm[1][i] + pcm[2][i])) <= 1), "at the bottom the whole mix, whatever the amounts"); }
   // a seek: the windows are filled from the second before, so the wash is there at once
   const p = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1);
   p.set(WA.washPar(wash, 0, 255)); p.seek(48000);

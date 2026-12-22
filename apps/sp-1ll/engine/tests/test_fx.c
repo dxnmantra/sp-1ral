@@ -1591,6 +1591,89 @@ static void test_bank_quiet(void)
 	fx_hs = 0;
 }
 
+/* The bank shed (fx_bank_shed). The input: a tone on every band's note (no key: root, fourth,
+ * fifth from A2); the bands' sum out. blocks of it: the rms, *step the largest step from one
+ * sample to the next (the first one from *last, the sample before).
+ */
+static double shed_run(int blocks, float *last, float *step)
+{
+	static const int8_t st[FX_BANK_N] = {0, 5, 7, 12, 17, 19, 24, 29, 31, 36};
+	static float l[N], r[N];
+	static long t;
+	int nb = N >> fx_hs;
+	double fs = 48000.0 / (double)(1 << fx_hs), sq = 0.0;
+
+	*step = 0.0f;
+	for (int b = 0; b < blocks; b++) {
+		for (int i = 0; i < nb; i++, t++) {
+			double x = 0.0;
+
+			for (int k = 0; k < FX_BANK_N; k++) {
+				x += 300.0 * sin(PI2 * 110.0 * pow(2.0, st[k] / 12.0) * (double)t / fs + (double)k);
+			}
+			BK.in[i] = (float)x;
+			l[i] = r[i] = 0.0f;
+		}
+		fx_bank_set(&BK, 1.0f);
+		fx_bank_run(&BK, l, r, nb);
+		for (int i = 0; i < nb; i++) {
+			float v = l[i] + BK.in[i]; /* wet 1: the left sum */
+
+			*step = fabsf(v - *last) > *step ? fabsf(v - *last) : *step;
+			*last = v;
+			sq += (double)v * v;
+		}
+	}
+	return sqrt(sq / (double)(blocks * nb));
+}
+
+static void test_bank_shed(void)
+{
+	for (fx_hs = 0; fx_hs < 2; fx_hs++) {
+		float last = 0.0f, d0, d1, d2, d3;
+		double full, half, back, five;
+		int rest = 0;
+
+		fx_bank_init(&BK);
+		BK.wet = 1.0f;
+		BK.decay = 0.8f;
+		(void)shed_run(1500, &last, &d0); /* 3 s: the bands have rung up */
+		full = shed_run(200, &last, &d0);
+		/* to 12 kHz between two blocks: the same level at once and after, no step */
+		fx_bank_shed(&BK, true, FX_BANK_N);
+		half = shed_run(20, &last, &d1);
+		CHECK(BK.half && BK.live == FX_BANK_N && fabs(20.0 * log10(half / full)) < 1.0 && d1 < 1.5f * d0);
+		(void)shed_run(1500, &last, &d1);
+		half = shed_run(200, &last, &d1);
+		CHECK(fabs(20.0 * log10(half / full)) < 1.5 && d1 < 1.5f * d0);
+		/* and back */
+		fx_bank_shed(&BK, false, FX_BANK_N);
+		back = shed_run(20, &last, &d2);
+		CHECK(!BK.half && fabs(20.0 * log10(back / half)) < 1.0 && d2 < 1.5f * d0);
+		(void)shed_run(1500, &last, &d2);
+		back = shed_run(200, &last, &d2);
+		CHECK(fabs(20.0 * log10(back / full)) < 0.5); /* (the tones beat: the window is not the same one) */
+		/* 5 bands: the quietest let go; they ring out (no step, all 10 still run), then rest */
+		fx_bank_shed(&BK, false, 5);
+		five = shed_run(1, &last, &d3);
+		CHECK(__builtin_popcount(BK.drv) == 5 && BK.live == FX_BANK_N && d3 < 1.5f * d0 && five > 0.5 * full);
+		for (; rest < 10000 && BK.live > 5; rest++) {
+			(void)shed_run(1, &last, &d3);
+			CHECK(d3 < 1.5f * d0);
+		}
+		five = shed_run(200, &last, &d3);
+		CHECK(BK.live == 5 && five < full && five > 0.3 * full);
+		fx_bank_shed(&BK, false, 8);
+		CHECK(__builtin_popcount(BK.drv) == 8);
+		fx_bank_shed(&BK, false, FX_BANK_N);
+		(void)shed_run(1500, &last, &d3);
+		CHECK(BK.live == FX_BANK_N && fabs(20.0 * log10(shed_run(200, &last, &d3) / full)) < 0.5);
+		printf("  band bank shed%s: 12 kHz %+.2f dB of 24 kHz (largest step %.0f / %.0f, back %.0f); 5 bands %+.1f dB, the 5 let go at rest after %d ms\n",
+		       fx_hs ? " 24k" : "", 20.0 * log10(half / full), (double)d1, (double)d0, (double)d2, 20.0 * log10(five / full), 2 * rest);
+	}
+	fx_hs = 0;
+}
+
 static void test_bank(void)
 {
 	static float l[N], r[N];
@@ -1716,6 +1799,7 @@ int main(void)
 	test_verb();
 	test_bank();
 	test_bank_quiet();
+	test_bank_shed();
 	test_duck();
 	test_pow();
 	test_extremes();

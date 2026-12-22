@@ -308,6 +308,13 @@ struct fx_bank {
 	uint32_t rng;
 	float peak;               /* |state| of the loudest band, for the tail's end */
 	float gm;                 /* the most a band's level can be (the tail's end: fx_bank_quiet) */
+	/* shed (fx_bank_shed): the bands at 12 kHz, and fewer of them driven */
+	bool half;
+	uint16_t drv;             /* the bands that are driven (bits); another rings out, then rests */
+	uint8_t live;             /* bands run in the last block */
+	float c1h[FX_BANK_N], c2h; /* 12 kHz: the coefficients */
+	float fh[FX_BANK_N];      /* ... a band's state there is its 24 kHz state over this (0: no such band at 12 kHz) */
+	float oa[2];              /* the sums' last sample (12 kHz: lines between its samples) */
 	float in[96];
 };
 
@@ -323,6 +330,11 @@ void fx_bank_run(struct fx_bank *b, float *l, float *r, int n);
  * true, and they are at rest (a bank that is not run meanwhile starts from silence).
  */
 bool fx_bank_quiet(struct fx_bank *b);
+/* Less of it for less CPU, between two blocks: half = the bands run at 12 kHz (the same notes
+ * and ring; a band over 5 kHz, a top pitch on a song sped up, is left out there); bands = how many
+ * are driven, the quietest let go first. A band let go rings out and then rests; nothing steps.
+ */
+void fx_bank_shed(struct fx_bank *b, bool half, int bands);
 void fx_grain_recap(struct fx_grain *g);
 
 /* ---- split: clean / dirty paths, optional LR2 / LR4 crossover, clean-path alignment ----

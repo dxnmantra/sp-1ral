@@ -164,7 +164,7 @@
 
     <section class="plate span-all" id="wash" aria-label="wash">
       <h2><span>wash<a class="qk" href="help.html#wash" aria-label="help: wash">?</a></span> <span class="muted mono" id="wash-info"></span></h2>
-      <canvas id="wash-sand" width="256" height="448" aria-label="grains through the wash and its devices"></canvas>
+      <h3 class="engr sec">1 · listen</h3>
       <div class="keys" id="wash-transport">
         <button class="k" id="wash-play" type="button" aria-pressed="false" aria-label="audition: play the wash live, before anything is baked"><i></i><b></b><span>play</span></button>
         <button class="k" id="wash-stop" type="button" aria-label="stop the audition, back to the start"><b></b><span>stop</span></button>
@@ -174,17 +174,30 @@
         <button class="k" id="wash-slower" type="button" aria-label="audition: a speed step down, as function + rwd on the device (listening only, not baked)"><b></b><span>slower</span></button>
         <button class="k" id="wash-faster" type="button" aria-label="audition: a speed step up, as function + fwd on the device (listening only, not baked)"><b></b><span>faster</span></button>
         <span class="engr mono" id="wash-speed">speed x 1</span>
+        <span class="keys ro" id="wash-only-slot"></span>
       </div>
       <div class="strip" id="wash-strip" role="slider" tabindex="0" aria-label="audition position" aria-valuemin="0" aria-valuemax="1000"><i class="sg"></i><i class="sh"></i></div>
-      <div id="wash-top"></div>
+      <canvas id="wash-sand" width="256" height="448" aria-label="grains through the wash and its devices"></canvas>
+      <div id="wash-mid">
+      <div>
+      <h3 class="engr sec">2 · what goes in</h3>
       <div id="wash-group" role="group" aria-label="the stems in the wash"></div>
+      </div>
+      <div>
+      <h3 class="engr sec">3 · how deep (the device's fader)</h3>
+      <div id="wash-depth"></div>
       <div id="wash-fad">
         <span class="engr" id="wash-fad-name">wash fader · on the device: fader 2 with function held · picks the level</span>
         <div class="strip" id="wash-fstrip" role="slider" tabindex="0" aria-labelledby="wash-fad-name" aria-valuemin="0" aria-valuemax="255"><i class="sg"></i><i class="sh"></i></div>
         <span class="choice" id="wash-stops" role="group" aria-label="level"></span>
         <input class="sr" id="wash-fader" type="number" min="0" max="255" step="1" tabindex="-1" aria-label="wash fader">
       </div>
+      </div>
+      </div>
+      <h3 class="engr sec" id="wash-sound">4 · the sound of the level shown</h3>
       <div class="keys" id="wash-pages"></div><div id="wash-fields" class="fields"></div>
+      <h3 class="engr sec">5 · keep it</h3>
+      <div id="wash-top"></div>
       <div id="wash-status" class="status" role="status" aria-live="polite">load stems first.</div>
     </section>
     <!-- the summary (summary.mjs): what would be uploaded now, as the device will play it, and what it will refuse -->

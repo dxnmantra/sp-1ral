@@ -417,13 +417,20 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 .studio .choice button[aria-pressed=mixed]::before { background: rgb(var(--led-rgb) / .5); }
 #wash-group { display: grid; grid-template-columns: minmax(0, max-content) repeat(var(--n, 4), minmax(30px, 68px)); justify-content: start; align-items: center; justify-items: center; gap: 6px 10px; margin-top: 12px; }
 #wash-group > :is(.rl, .ro) { justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin: 0; }
-#wash-group > .ro { grid-column: 1 / -1; flex-wrap: nowrap; }
 #wash-fad { max-width: 620px; margin-top: 14px; }
 #wash-fad .strip { margin: 6px 14px 0; height: 16px; }
 #wash-stops { position: relative; display: block; height: 28px; margin: 5px 14px 0; }
 .studio #wash-stops button { position: absolute; left: calc(var(--k) * 100%); top: 0; transform: translateX(-50%); flex-direction: column; gap: 5px; white-space: nowrap; }
-#wash-pages { margin-top: 14px; }
-#wash-fields { column-gap: 68px; row-gap: 0; margin-top: 10px; }
+#wash-pages { margin-top: 6px; }
+/* the plate's sections, in the order it is worked: a numbered heading each; the stems beside the depth */
+.studio #wash .sec { display: block; margin: 18px 0 6px; font-weight: 500; }
+#wash-mid { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: 68px; align-items: start; }
+@media (max-width: 1000px) { #wash-mid { grid-template-columns: minmax(0, 1fr); } }
+#wash-depth .grp { display: inline-flex; align-items: center; gap: 10px; }
+#wash-fields .kgn { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+#wash-fields .kgn > .engr { padding-left: 11px; }
+#wash-only-slot { display: inline-flex; align-items: center; gap: 6px; margin-left: 18px; }
+#wash-fields { column-gap: 28px; row-gap: 10px; margin-top: 10px; }
 #wash-fields .kg { display: flex; align-items: flex-start; min-width: 0; }
 .studio #wash #wash-fields .row { flex: 0 0 auto; width: 68px; max-width: 100%; }
 .studio #wash #wash-fields .row.w2 { width: 136px; flex-direction: column-reverse; align-items: center; gap: 3px; margin-bottom: 12px; }

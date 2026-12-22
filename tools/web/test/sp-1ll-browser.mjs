@@ -832,12 +832,15 @@ try {
         cols: [...document.querySelectorAll("#wash-fields .row")].map((e) => +(e.getBoundingClientRect().left - document.querySelector("#wash-fields .row").getBoundingClientRect().left).toFixed(1)),
         wide: [...document.querySelectorAll("#wash *")].filter((e) => e.getBoundingClientRect().right > p.right + 0.5 && e.getBoundingClientRect().width).slice(0, 8).map((e) => e.tagName + "#" + e.id + "." + e.className + " " + Math.round(e.getBoundingClientRect().right) + "/" + Math.round(p.right)) }; })()`);
     const l0 = await lay(), WASH0 = await js(`window.__ww0()`);
-    assert.ok(l0.above && l0.cw > l0.pw - 40 && l0.cells[0] === Math.round(l0.cw) && l0.cells[1] === l0.ch && l0.over <= 0 && l0.out === 0 && l0.rows === 2, `the wash plate's layout (the knobs' last group on a row of its own at this width): ${JSON.stringify(l0)}`);
-    // the knobs: the order given, on one grid of 68 px (a group a block, a column between two), the layers picker a cell of two
-    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["size", "density", "spread", "scan", "feedback", "keep", "reverse", "drift", "octaves", "pitch", "tone", "memory", "layers", "head", "gain"]);
-    assert.deepEqual(l0.cols, [0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 0, 2, 3].map((k) => 68 * k), "one pitch");
+    assert.ok(l0.above && l0.cw > l0.pw - 40 && l0.cells[0] === Math.round(l0.cw) && l0.cells[1] === l0.ch && l0.over <= 0 && l0.out === 0 && l0.rows === 1, `the wash plate's layout (the knobs' six named groups on one row at this width): ${JSON.stringify(l0)}`);
+    // the knobs: six named groups in the order given, a knob 68 px, 28 px between two groups, the layers picker a cell of two
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields .kgn > .engr")].map((l) => l.textContent)`), ["grains", "how it reads the song", "memory", "pitch", "thickness", "level trim"]);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["size", "density", "spread", "scan", "head", "drift", "reverse", "feedback", "keep", "memory", "octaves", "pitch", "tone", "layers", "gain"]);
+    assert.deepEqual(l0.cols, [0, 68, 136, 232, 300, 368, 436, 532, 600, 668, 764, 832, 900, 996, 1160], "one pitch in a group");
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash .sec")].map((h) => h.textContent)`), ["1 · listen", "2 · what goes in", "3 · how deep (the device's fader)", `4 · the sound of level ${WASH0.levels.length} (the level the fader is on)`, "5 · keep it"]);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-bake button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["offtrue", "onfalse"], "bake: a choice of two, off");
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-layers button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), [1, 2, 3, 4].map((n) => `${n}${n === WASH0.levels[3].layers}`), "the layers picker: a dot a choice, the level's lit");
-    // the header: the transport, then the presets, bake into the upload and the levels in one row; the group a column a stem, named once
+    // the sections in working order: listen (the transport), what goes in (the group a column a stem, named once) beside how deep (the levels, the fader), the sound, keep it (the presets, bake)
     assert.equal(await js(`document.querySelector("#wash-top .keys").firstElementChild.textContent`), "preset");
     assert.equal(await js(`document.querySelector("label[for=wash-levels]").textContent`), "levels");
     assert.equal(new Set(await js(`["wash-preset-save", "wash-reset", "wash-reset-all"].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().top))`)).size, 1);

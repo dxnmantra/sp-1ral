@@ -12,7 +12,9 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const HOLD_MS = 300; // a scene key held past this is momentary
 const TRACK = { 1: "space", 3: "color", 4: "ring" }; // a device's fader is its Track key's: the keyboard's 1, 3, 4 while the audition plays
 const SPEEDS = [[0.5, "0.5"], [2 / 3, "0.67"], [0.75, "0.75"], [1, "1"], [4 / 3, "1.33"], [1.5, "1.5"], [2, "2"]]; // the device's steps (engine.c spd_tab)
-const KNOBS = [["size", "density", "spread", "scan"], ["feedback", "keep", "reverse", "drift"], ["octaves", "pitch", "tone", "memory"], ["layers", "head", "gain"]];
+/** The wash page's knobs, a named group a block: what the grains are, how they read the song, what stays, their pitch, how many clouds, the level's trim. */
+const KNOBS = [["grains", ["size", "density", "spread"]], ["how it reads the song", ["scan", "head", "drift", "reverse"]], ["memory", ["feedback", "keep", "memory"]],
+  ["pitch", ["octaves", "pitch", "tone"]], ["thickness", ["layers"]], ["level trim", ["gain"]]];
 
 let ctx = null, ac = null, node = null, wasm = null;
 /** at: the position, 0..1 of the song (kept while stopped); spd: the speed's step (SPEEDS); mute: the stems muted for the
@@ -360,6 +362,7 @@ function layers(l, put) {
   return el("div", { className: "row w2" }, el("label", { textContent: "layers" }), pick);
 }
 const kg = (...rows) => el("div", { className: "kg" }, ...rows);
+const named = (name, ...rows) => el("div", { className: "kgn" }, el("span", { className: "engr", textContent: name }), kg(...rows));
 function fields() {
   const w = W(), box = $("wash-fields"), d = pv.page;
   box.replaceChildren(); live = [];
@@ -367,11 +370,13 @@ function fields() {
     pv.level = Math.min(pv.level, w.levels.length - 1);
     const l = w.levels[pv.level], put = (k) => (v) => { l[k] = v; l.ed = true; warm(k); edited(); changed(); };
     box.setAttribute("aria-label", `level ${pv.level + 1}`);
-    box.append(...KNOBS.map((ks) => kg(...ks.map((k) => (k === "layers" ? layers(l, put(k)) : knob(k, l[k], put(k)))))));
+    $("wash-sound").textContent = `4 · the sound of level ${pv.level + 1} (the level the fader is on)`;
+    box.append(...KNOBS.map(([name, ks]) => named(name, ...ks.map((k) => (k === "layers" ? layers(l, put(k)) : knob(k, l[k], put(k)))))));
     return;
   }
   const x = w.devices[d], sc = x.scenes[x.scene ? 1 : 0];
   box.setAttribute("aria-label", d);
+  $("wash-sound").textContent = `4 · the sound of the ${d} (on the device: fader ${Object.keys(TRACK).find((k) => TRACK[k] === d)} with function held)`;
   const key = el("button", { type: "button", id: "wash-scene", textContent: "scene 2", ariaLabel: `${d}: scene 2 (hold: only while held)` });
   key.setAttribute("aria-pressed", String(!!x.scene));
   key.addEventListener("pointerdown", (e) => { key.setPointerCapture(e.pointerId); sceneKey(d, true); });
@@ -393,8 +398,15 @@ export function show() {
   const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed(); } });
   const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].slice(0, WA.maxLevels(washed())).map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); edited(); changed(); refill(); show(); });
   lv.id = "wash-levels";
-  top.replaceChildren(el("div", { className: "keys" }, ...presetRow(), el("span", { className: "grp" }, on, el("label", { htmlFor: "wash-on", textContent: "bake into the upload" })),
-    el("span", { className: "grp" }, el("label", { htmlFor: "wash-levels", textContent: "levels" }), lv)));
+  // bake: a setting (the next upload carries the wash's tracks), shown as a choice of two so it is not read as a key
+  on.hidden = true;
+  const bake = el("span", { className: "choice", id: "wash-bake", role: "group", ariaLabel: "bake the wash into the next upload" }, ...["off", "on"].map((t, i) => {
+    const b = el("button", { type: "button", textContent: t, onclick: () => { if (!!w.on !== !!i) on.click(); show(); } });
+    b.setAttribute("aria-pressed", String(!!w.on === !!i));
+    return b;
+  }));
+  top.replaceChildren(el("div", { className: "keys" }, ...presetRow(), el("span", { className: "grp" }, el("span", { className: "engr", textContent: "bake" }), on, bake)));
+  $("wash-depth").replaceChildren(el("span", { className: "grp" }, el("label", { htmlFor: "wash-levels", textContent: "levels" }), lv));
   // the group: a column a stem, named once; in the wash (baked so), muted for the listener (the audition's alone), and "wash only"
   const tick = (id, label, checked, f) => el("input", { type: "checkbox", id, ariaLabel: label, checked, onchange: (e) => f(e.target.checked) });
   const bit = (m, i, v) => (m & ~(1 << i)) | (v ? 1 << i : 0);
@@ -416,10 +428,12 @@ export function show() {
   grp.style.setProperty("--n", names.length + 1);
   // the low cut: on what the grains get, the whole wash's (a knob beside the amounts)
   const lc = ctx.num(w.lowcut || 0, 255, (v) => { w.lowcut = v; hot.key = "wash.lowcut"; hot.until = performance.now() + 500; edited(); changed(); tell(); }); lc.id = "wash-lowcut"; lc.dataset.knob = "low cut"; lc.dataset.zero = "off"; lc.ariaLabel = "low cut on what goes into the wash";
-  grp.replaceChildren(el("span"), ...names.map((n) => el("span", { className: "engr", textContent: n })), el("span"),
-    el("span", { className: "engr rl", textContent: "in the wash" }), ...names.map(amount), lc,
-    el("span", { className: "engr rl", textContent: "mute · listening only" }), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })), el("span"),
-    el("span", { className: "keys ro" }, tick("wash-only", "wash only: no dry part in the audition (listening only, not baked)", pv.only, (v) => { pv.only = v; tell(); }), el("label", { htmlFor: "wash-only", textContent: "wash only · listening only" })));
+  // (no stems: no rows named for columns that are not there)
+  const row = (t) => (names.length ? el("span", { className: "engr rl", textContent: t }) : el("span"));
+  grp.replaceChildren(names.length ? el("span") : el("span", { className: "muted", textContent: "a column a stem, once stems are loaded" }), ...names.map((n) => el("span", { className: "engr", textContent: n })), el("span"),
+    row("in the wash"), ...names.map(amount), lc,
+    row("mute · listening only"), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })), el("span"));
+  $("wash-only-slot").replaceChildren(tick("wash-only", "wash only: no dry part in the audition (listening only, not baked)", pv.only, (v) => { pv.only = v; tell(); }), el("label", { htmlFor: "wash-only", textContent: "wash only · listening only" }));
   const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
     const b = el("button", { type: "button", textContent: d, onclick: () => { pv.page = d; show(); } });
     b.setAttribute("aria-pressed", String(d === pv.page));

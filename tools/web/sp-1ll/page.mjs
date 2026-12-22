@@ -89,28 +89,32 @@ async function to48k(buf) {
   return ctx.startRendering();
 }
 
-/** roles given (the folder queue): those roles, and a file that won't decode throws.
+/** roles given (the folder queue): those roles, and a file that won't decode throws. Dropped by hand: a file that
+ *  won't decode is left out and said, the others are loaded and shown.
  *  Resolves once detection and the note track are done. */
 async function addFiles(files, roles) {
-  const list = [...files].filter((f) => f.size);
+  const list = [...files].filter((f) => f.size), bad = [];
   if (st.stems.length + list.length > 4) return say("stem-status", "at most 4 stems.", true);
   say("stem-status", "decoding…");
-  try {
-    for (const [i, f] of list.entries()) {
+  for (const [i, f] of list.entries()) {
+    let buf;
+    try {
       // decodeAudioData on a 48 kHz context resamples; to48k() covers a browser that doesn't
-      const buf = await to48k(await new OfflineAudioContext(2, 1, RATE).decodeAudioData(await f.arrayBuffer()));
-      const l = buf.getChannelData(0), r = buf.numberOfChannels > 1 ? buf.getChannelData(1) : l, same = l.every((v, k) => v === r[k]);
-      st.stems.push({ name: f.name, buf, role: roles ? roles[i] : guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null, file: f,
-        mono: same, monoSrc: same, macro: "default", macRec: null, bake: 0, pan: 0, lofi: $("lofi").value === "mix" ? 0 : +$("lofi").value }); // monoSrc: equal channels, packed mono anyway
+      buf = await to48k(await new OfflineAudioContext(2, 1, RATE).decodeAudioData(await f.arrayBuffer()));
+    } catch (e) {
+      const msg = `can't decode ${f.name}: ${e.message || e}`.toLowerCase();
+      if (!roles) { bad.push(msg); continue; }
+      say("stem-status", msg, true);
+      throw new Error(msg);
     }
-  } catch (e) {
-    const msg = `can't decode ${roles ? list[st.stems.length].name : "that file"}: ${e.message || e}`.toLowerCase();
-    say("stem-status", msg, true);
-    if (roles) throw new Error(msg);
-    return;
+    const l = buf.getChannelData(0), r = buf.numberOfChannels > 1 ? buf.getChannelData(1) : l, same = l.every((v, k) => v === r[k]);
+    st.stems.push({ name: f.name, buf, role: roles ? roles[i] : guessRole(f.name, st.stems.map((s) => s.role)), trim: 0, chain: new Uint8Array(48), an: null, file: f,
+      mono: same, monoSrc: same, macro: "default", macRec: null, bake: 0, pan: 0, lofi: $("lofi").value === "mix" ? 0 : +$("lofi").value }); // monoSrc: equal channels, packed mono anyway
   }
   if (!$("title").value && list.length) $("title").value = list[0].name.replace(/\.[^.]+$/, "").replace(/[-_ ]*(drums?|bass|other|vocals?)$/i, "").slice(0, 28);
-  return stemsChanged();
+  const done = stemsChanged(); // (the list and its line first, then what was left out after it)
+  if (bad.length) say("stem-status", `${$("stem-status").textContent} ${bad.join("; ")}.`, true);
+  return done;
 }
 
 function stemsChanged() {

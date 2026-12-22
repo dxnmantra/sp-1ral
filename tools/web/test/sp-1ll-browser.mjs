@@ -1183,8 +1183,11 @@ try {
     await js(`(() => { const e = document.getElementById("wash-levels"); e.value = "4"; e.dispatchEvent(new Event("change")); })()`);
     // the short song back, for the checks below
     while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
-    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, vox] });
+    // (with a file that won't decode in the same drop: left out and said, the two good ones loaded and listed)
+    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, path.join(FOLDER, "broken.wav"), vox] });
     await until(`/^2 stems/.test(document.getElementById("stem-status").textContent)`, "the short song back", 60000);
+    assert.match(await js(`document.getElementById("stem-status").textContent`), /^2 stems, 0:12 at 48 khz\. can't decode broken\.wav: /);
+    assert.deepEqual(await js(`[document.querySelectorAll("#stems > li").length, document.getElementById("stem-status").classList.contains("error")]`), [2, true]);
   });
 
   await check("panels: no native select or file input shows, each drawn as ours; every control reachable; lit selectors work", async () => {

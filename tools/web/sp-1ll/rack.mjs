@@ -598,7 +598,7 @@ export function liveStat(s) {
   // the baked wash: the level each stem's slot plays (0: the stem), "2>3" while it crossfades to another
   const wl = (s.wash || []).map((v, i) => (v < 0 ? "-" : s.washTo[i] >= 0 && s.washTo[i] !== v ? `${v}>${s.washTo[i]}` : String(v)));
   const wash = wl.some((t) => t !== "0" && t !== "-") ? [`wash ${wl.join(" ")}`] : [];
-  $("cpu-stems").replaceChildren(...[`mean ${s.mean}`, `room ${s.cap - s.model}`, `nacks ${s.nacks}`, `refused ${s.refusals}`, s.hs ? "24 khz mix" : "48 khz mix", ...wash, ...whyNot(s)].map((t) => el("span", "", null, t)));
+  $("cpu-stems").replaceChildren(...[`mean ${s.mean}`, `room ${s.cap - s.model}`, `said no ${s.nacks}`, `refused ${s.refusals}`, s.hs ? "24 khz mix" : "48 khz mix", ...wash, ...whyNot(s)].map((t) => el("span", "", null, t)));
   $("cpu-stems").dataset.wash = wl.join(" ");
   if (s.nacks !== nacks) { nacks = s.nacks; flash($("meter")); }
   for (let i = 0; i < 4; i++) for (let k = 0; k <= 4; k++) {

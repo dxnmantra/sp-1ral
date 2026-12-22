@@ -249,9 +249,10 @@ function setBpm(v, hand = true) {
 
 function nudge(frames) {
   if (!st.bpm) return;
-  const bar = Math.round(60 / st.bpm * RATE * st.bpb);
+  const bar = Math.round(60 / st.bpm * RATE * st.bpb), end = Math.max(bar, ...st.stems.map((s) => s.buf.length));
   let d = st.downbeat + frames;
   while (d < 0) d += bar;
+  while (d >= end) d -= bar; // (past the song's end: the same grid, a bar back)
   st.downbeat = Math.round(d); st.dbHand = true;
   show();
 }
@@ -266,8 +267,9 @@ function tap() {
 // the grid plate's picture is kept, and the wash audition's position drawn over it as a line (waveMark: 0..1, -1 none);
 // a click on it moves the audition there (washpanel.mjs seek: to the bar nearest)
 let waveImg = null, waveAt = -1;
+const waveCtx = () => $("wave").getContext("2d", { willReadFrequently: true }); // (its picture is read back at every draw)
 function waveMark(x = waveAt) {
-  const c = $("wave"), g = c.getContext("2d");
+  const c = $("wave"), g = waveCtx();
   waveAt = x; c.dataset.at = x < 0 ? "" : x.toFixed(4);
   if (!waveImg) return;
   g.putImageData(waveImg, 0, 0);
@@ -278,11 +280,11 @@ function waveMark(x = waveAt) {
 function draw() {
   drawWave();
   const c = $("wave");
-  waveImg = st.stems.length ? c.getContext("2d").getImageData(0, 0, c.width, c.height) : null;
+  waveImg = st.stems.length ? waveCtx().getImageData(0, 0, c.width, c.height) : null;
   waveMark();
 }
 function drawWave() {
-  const c = $("wave"), g = c.getContext("2d"), w = c.width, h = c.height;
+  const c = $("wave"), g = waveCtx(), w = c.width, h = c.height;
   g.clearRect(0, 0, w, h);
   if (!st.stems.length) return;
   const len = Math.max(...st.stems.map((s) => s.buf.length)), col = getComputedStyle(c).color;
@@ -1058,8 +1060,8 @@ const tuneRead = () => tuneRun("read", async () => {
   const r = await T.read(S, st.link);
   tuneShow(r.values);
   say("tune-status", r.status === T.OK ? "the record on the device." : r.status === T.NONE ? "no record on the device: sp-1ll runs these defaults."
-    : r.status === T.CLAMPED ? "the record had values out of range: shown clamped, as sp-1ll uses them (it nacks at boot)."
-      : `the record on the device is refused (${r.why}): sp-1ll runs these defaults and nacks at boot.`, r.status === T.BAD);
+    : r.status === T.CLAMPED ? "the record had values out of range: shown clamped, as sp-1ll uses them (it double-flashes at its start)."
+      : `the record on the device is refused (${r.why}): sp-1ll runs these defaults and double-flashes at its start.`, r.status === T.BAD);
 });
 
 const tuneWrite = () => tuneRun("write", async () => {
@@ -1098,7 +1100,7 @@ async function refresh() {
   if (!st.link) return;
   try {
     st.lib = await G.library(S, st.link);
-    say("lib-status", st.lib.active === null ? "no song catalog on this card yet." : `${st.lib.entries.length} song${st.lib.entries.length === 1 ? "" : "s"} (catalog ${"ab"[st.lib.active]}, seq ${st.lib.seq}).`);
+    say("lib-status", st.lib.active === null ? "no song catalog on this card yet." : `${st.lib.entries.length} song${st.lib.entries.length === 1 ? "" : "s"} on the card.`);
   } catch (e) {
     st.lib = null;
     say("lib-status", (e.status === 6 ? "no usable card or song region." : `can't read the library: ${e.message}`).toLowerCase(), true);
@@ -1373,6 +1375,7 @@ function showStale() {
   }));
 }
 
+const SET_IDLE = ["connect the installer to upload the set.", "ready to upload the set."]; // the set's status with nothing done yet
 function update() {
   const first = !!st.lib && st.lib.active === null;
   $("first").hidden = !first;
@@ -1388,6 +1391,7 @@ function update() {
   $("batch-cancel").disabled = st.busy !== "folder";
   heavyShow();
   $("set-upload").disabled = !st.lib || st.busy || (first && !$("first-ok").checked);
+  if (SET_IDLE.includes($("set-status").textContent)) say("set-status", SET_IDLE[st.lib ? 1 : 0]);
   $("item-add").disabled = !songs().length;
   $("jam-add").disabled = !st.jams?.jams.length;
   $("pool-create").disabled = !st.jams || !!st.jams.pool || st.busy;
@@ -1570,7 +1574,11 @@ $("split").onclick = async () => {
 };
 $("match").onchange = () => { st.match = $("match").checked; show(); };
 $("match-default").onchange = () => setting("tempoMatch", $("match-default").checked).catch(() => {});
-$("bpm").onchange = () => (+$("bpm").value ? setBpm(+$("bpm").value) : (st.bpm = 0, st.bpmHand = false, show()));
+$("bpm").onchange = () => {
+  const v = +$("bpm").value;
+  if (v) setBpm(v); else { st.bpm = 0; st.bpmHand = false; show(); }
+  $("bpm").value = st.bpm ? st.bpm.toFixed(2) : ""; // (a tempo out of 30..300 is not taken: the field shows the one in use)
+};
 $("tap").onclick = tap;
 $("x2").onclick = () => setBpm(st.bpm * 2);
 $("half").onclick = () => setBpm(st.bpm / 2);

@@ -54,8 +54,8 @@ export const N = FIELDS.length;
 export const I = Object.fromEntries(FIELDS.map((f, i) => [f[0], i]));
 // the page's sections: [title, first field, last field]
 export const GROUPS = [["ladders", "track_mv_1", "pair_mv"], ["faders, scan", "fader_full", "sag_r_rwd"],
-  ["cpu", "budget_pct", "cy_lr4"], ["emmc", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"],
-  ["whammy, granular", "cy_shift", "grain_mono"], ["chords", "cy_pad", "cy_sarp"], ["emmc cpu", "rd_req_us", "rd_blk_us"],
+  ["cpu", "budget_pct", "cy_lr4"], ["card", "emmc_bus", "read_seed"], ["timing, leds", "late_ms", "led_8"],
+  ["whammy, granular", "cy_shift", "grain_mono"], ["chords", "cy_pad", "cy_sarp"], ["card cpu", "rd_req_us", "rd_blk_us"],
   ["macros", "mac_pickup", "mac_pickup"], ["brake", "cy_brake_tape", "brake_style"], ["24 khz mix", "cy_up", "lofi_24k"],
   ["usb midi", "cy_midi", "cy_midi"], ["tape bed", "bed_lvl", "bed_lvl"]];
 export const OK = 0, CLAMPED = 1, BAD = 2, NONE = 3; // tune.h SP1LL_TUNE_*

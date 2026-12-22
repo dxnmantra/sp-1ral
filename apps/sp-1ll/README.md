@@ -81,9 +81,9 @@ and changes without a rebuild. sp-1ll reads it once at boot.
   a ladder key, the rocker's sag model (K, A, r for rwd / fwd) and `rocker_faders` (the
   runtime switch; `CONFIG_SP1LL_ROCKER_FADERS` is its default).
 - **cpu**: the cost table (overhead, a voice by state, each effect) and the budget percent.
-- **emmc**: the bus (bit-bang, SPIM 16 or 32 MHz; default 32) and the read rate the admission
+- **card**: the bus (bit-bang, SPIM 16 or 32 MHz; default 32) and the read rate the admission
   starts from (900 blk/s: single-block reads on SPIM 32 MHz under a 60 % audio load, measured).
-- **emmc cpu**: the reads' CPU, per request and per block (130 + 120 us, measured on SPIM).
+- **card cpu**: the reads' CPU, per request and per block (130 + 120 us, measured on SPIM).
 - **timing, leds**: the snap late window, the shortest fader glide, the LED map.
 - **macros**: `mac_pickup`, how far a fader must move (of 1023, default 20, well above the
   scan's noise) before its flavor macro wakes under Function.

@@ -305,6 +305,11 @@ try {
     const d0 = await js(`parseFloat(document.getElementById("downbeat").textContent)`);
     await js(`document.getElementById("db-ms+").click()`);
     assert.ok(Math.abs(await js(`parseFloat(document.getElementById("downbeat").textContent)`) - d0 - 0.01) < 0.0015);
+    // a tempo out of range is not taken, and the field says the one in use; "+1 beat" stays inside the song (12 s)
+    await js(`(() => { const x = document.getElementById("bpm"); x.value = "1000"; x.dispatchEvent(new Event("change")); })()`);
+    assert.equal(await v(), b0, "bpm 1000: the field back at the tempo in use");
+    for (let k = 0; k < 40; k++) await js(`document.getElementById("db-beat+").click()`);
+    { const d = await js(`parseFloat(document.getElementById("downbeat").textContent)`); assert.ok(d >= 0 && d < 12, `the downbeat after 40 beats on: ${d} s`); }
     await js(`(() => { const s = document.getElementById("key"); s.value = String(9 | 0x80); s.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`document.getElementById("key").selectedOptions[0].textContent`), "a minor");
     assert.equal(await js(`document.querySelector("#key + .hw-sel .ro").textContent`), "a minor"); // the readout shows it
@@ -545,8 +550,10 @@ try {
 
   await check("a folder of 10 songs: grouped, uploaded unattended, the one that won't decode says why; picked again: skipped", async () => {
     assert.equal(await js(`document.getElementById("batch-split-row").hidden`), true); // split is the desktop studio's
+    assert.equal(await js(`document.getElementById("set-status").textContent`), "connect the installer to upload the set.");
     await js(`document.getElementById("connect").click()`);
     await until(`/no song catalog/.test(document.getElementById("lib-status").textContent)`, "connected, empty card");
+    assert.equal(await js(`document.getElementById("set-status").textContent`), "ready to upload the set."); // (connected: no more "connect")
     await js(`document.getElementById("first-ok").click()`);
     const pick = async () => {
       const { root } = await cdp("DOM.getDocument");
@@ -566,7 +573,7 @@ try {
     assert.match(rows[3], /^failed: can't decode broken\.wav/);
     assert.deepEqual(rows.filter((r) => r === "done").length, 9);
     await until(`document.querySelectorAll("#songs > li").length === 9`, "9 songs listed");
-    assert.match(await js(`document.getElementById("lib-status").textContent`), /^9 songs/);
+    assert.match(await js(`document.getElementById("lib-status").textContent`), /^9 songs on the card\.$/);
     assert.equal(await js(`document.getElementById("batch-run").textContent`), "retry failed");
     await pick(); // the same folder again: nothing new to write
     await until(`!document.getElementById("batch-run").disabled`, "the library read to end");

@@ -6,7 +6,8 @@
 //          where Hann analysis + synthesis sums flat). Frame m sits at m * 1024 out and
 //          m * 1024 / alpha in, so there is no delay. Stereo: phases are propagated on the mid
 //          spectrum and the same per-bin rotation is applied to L and R, so the L/R phase and level
-//          difference of every bin stay as they were (no image smear)
+//          difference of every bin stay as they were (no image smear). A frame centered on an
+//          attack out of quiet keeps the phases it has (less of the attack before its time)
 //   wsola: 32 ms Hann grains at a 16 ms synthesis hop; each grain's source is searched +-10 ms
 //          around the time map for the best match (normalized cross-correlation on the mid) with
 //          the natural continuation of the previous grain. Strong onsets (the rise of the energy,
@@ -55,6 +56,21 @@ const TWO_PI = 2 * Math.PI;
 const wrap = (a) => a - TWO_PI * Math.round(a / TWO_PI);
 
 const N = 4096, HS = 1024, H2 = N / 2, K = H2 + 1;
+const QUIET = 10; // an attack out of quiet: the hop after it has 10x the energy of the 32 ms before it
+
+/** The output frames (by number, `count` of them) centered on an attack out of quiet, a window apart at least. */
+function attackFrames(l, r, len, alpha, count) {
+  const mid = new Float32Array(len + 1), at = new Uint8Array(count);
+  for (let i = 0; i < len; i++) mid[i + 1] = r ? (l[i] + r[i]) / 2 : l[i];
+  const energy = (a, b) => { let e = 0; for (let i = Math.max(0, a); i < Math.min(len, b); i++) e += mid[i + 1] * mid[i + 1]; return e / (b - a); };
+  let last = -N;
+  for (const { t } of transients(mid, 1, len)) {
+    const m = Math.round(t * alpha / HS);
+    if (t - last < N || m >= count || energy(t, t + HS) < QUIET * energy(t - 2 * HS, t - HS / 2)) continue;
+    at[m] = 1; last = t;
+  }
+  return at;
+}
 
 function pv(ch, alpha, outLen, progress) {
   const len = ch[0].length, l = ch[0], r = ch[1];
@@ -62,7 +78,7 @@ function pv(ch, alpha, outLen, progress) {
   const zr = new Float64Array(N), zi = new Float64Array(N);
   const [lr, li, rr, ri, mag, ph, prevPh, synPh, th] = Array.from({ length: 9 }, () => new Float64Array(K));
   const rc = new Float64Array(K), rs = new Float64Array(K), peaks = new Int32Array(K);
-  const m0 = -2, m1 = Math.ceil((outLen + H2) / HS);
+  const m0 = -2, m1 = Math.ceil((outLen + H2) / HS), attack = attackFrames(l, r, len, alpha, m1 + 1);
   let prevPos = 0;
   for (let m = m0; m <= m1; m++) {
     const pos = Math.round(m * HS / alpha) - H2; // input frame start: centered at m * HS / alpha
@@ -78,7 +94,7 @@ function pv(ch, alpha, outLen, progress) {
       mag[k] = mr * mr + mi * mi; ph[k] = Math.atan2(mi, mr);
     }
     th.fill(0);
-    if (m > m0) {
+    if (m > m0 && !attack[m]) { // (a frame on an attack keeps its own phases: the attack is not spread before its time)
       let np = 0;
       for (let k = 2; k < K - 2; k++) {
         const v = mag[k];

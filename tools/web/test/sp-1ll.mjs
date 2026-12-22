@@ -2152,6 +2152,20 @@ test("s: the processor check: what it lists the engine at the device's cap refus
     }
   });
 
+  test("set tempo: a bass note out of quiet is not heard before its time: the phase vocoder keeps the attack's frame as it is", () => {
+    const x = new Float32Array(SR * 8), notes = [];
+    for (let t = SR; t < x.length - SR; t += 36000) { // 0.4 s notes with a 2 ms attack, a quarter second of quiet before each
+      for (let i = 0; i < 19200; i++) x[t + i] += 0.6 * Math.min(1, i / 96) * Math.exp(-i / 9600) * (Math.sin(2 * Math.PI * 65 * i / SR) + 0.5 * Math.sin(2 * Math.PI * 130 * i / SR));
+      notes.push(t);
+    }
+    /** The energy 20..5 ms before t under the loudest 5 ms of the 20 ms after it, dB. */
+    const before = (y, t) => { let a = 0, pk = 0; for (let i = t - 960; i < t - 240; i++) a += y[i] * y[i]; for (let s = t; s < t + 960; s += 48) { let e = 0; for (let i = s; i < s + 240; i++) e += y[i] * y[i]; pk = Math.max(pk, e); } return 10 * Math.log10((a / 3 + 1e-12) / pk); };
+    for (const alpha of [0.87, 0.96, 1.1]) { // (without: -22 .. -24 dB before the worst note of each)
+      const [y] = Z.stretch([x], alpha, "pv");
+      for (const t of notes) assert.ok(before(y, Math.round(t * alpha)) < -27, `alpha ${alpha}: ${before(y, Math.round(t * alpha)).toFixed(1)} dB before the note at ${t}`);
+    }
+  });
+
   test("set tempo: the stems of a song stay aligned: equal lengths, a beat at the same place in each, no drift", () => {
     const beats = [1, 5, 9, 13, 17].map((s) => s * SR), n = 19 * SR, drums = new Float32Array(n);
     // a 2 ms tick on every beat, at another pitch in each of the three other stems

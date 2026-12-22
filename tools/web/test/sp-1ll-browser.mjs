@@ -787,13 +787,15 @@ try {
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`), ["amount", "tap: swap · hold: while held", "decay", "tone", "smear", "time", "wet"]);
     await setv("wash-amount", 255);
     let seen = 0;
-    for (let i = 0; i < 30 && !seen; i++, await js(`window.__wf(200)`), await sleep(60)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 80 && off === 0), "space raised: the windows above it as before"); seen = s.win[3][0] >= 2 * base + 20; }
+    for (let i = 0; i < 100 && (await sand()).win[0][1]; i++) await sleep(50); // (the view is drawn a frame after the page changed: the wash's ghost has gone)
+    for (let i = 0; i < 30 && !seen; i++, await js(`window.__wf(200)`), await sleep(60)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 80 && off === 0), `space raised: the windows above it as before: ${JSON.stringify(s.win)}`); seen = s.win[3][0] >= 2 * base + 20; }
     assert.ok(seen, "space raised: every grain's copies in its window");
     // a knob turned: seen at once, and its property a step brighter for half a second
     { const lit = async () => (await sand()).win[3][0], k0 = await lit();
       await js(`(() => { const l = [...document.querySelectorAll("#wash-fields label")].find((x) => x.textContent === "time"), x = document.getElementById(l.htmlFor); x.value = 255; x.dispatchEvent(new Event("change")); })()`);
-      await sleep(80);
-      const hot = (await sand()).win[3], k1 = hot[0];
+      let hot = (await sand()).win[3];
+      for (let i = 0; i < 12 && hot[0] === k0; i++) { await sleep(30); hot = (await sand()).win[3]; } // (drawn a frame later)
+      const k1 = hot[0];
       await sleep(700);
       const cold = (await sand()).win[3];
       assert.ok(k1 !== k0, `the time knob turned: the space window differs at once (${k0} -> ${k1} cells)`);

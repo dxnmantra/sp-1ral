@@ -625,7 +625,9 @@ that spins without sleeping stops sim time; `SPRL_HANDOFF` (fixed address) is no
 connection replaces the old one, and the old one's unfinished line is dropped. On connect the
 sim sends `{"hello":"sprl-sim","proto":1}`. Every other sim line has `"t"` = `k_uptime_get()`,
 sim ms. The sim never waits for the client: a client that stops reading until the socket
-buffer is full is disconnected (warning on stderr) and the sim runs on.
+buffer is full is disconnected (warning on stderr) and the sim runs on. With `--sprl-wait` (a
+scripted run) it first waits up to 10 s of host time for the reader, sim time standing still,
+so a short stall of the client loses no line.
 
 Inputs (client to sim). Any input may carry `"at":<sim ms>`: it is applied at the first bridge
 poll (once per kernel tick, 10 ms) with uptime ≥ `at`. Each poll first applies the waiting

@@ -48,7 +48,13 @@ static void drop_client(void)
 	client = -1;
 }
 
-/* Never blocks the sim: a client that doesn't keep up (socket buffer full) is dropped. */
+/* A live sim never blocks: a client that doesn't keep up (socket buffer full) is dropped.
+ * A run started with --sprl-wait is a scripted one whose client must see every line, the exit
+ * too: it waits up to PATIENT_MS of host time for the reader first (sim time stands still).
+ */
+#define PATIENT_MS 10000
+static int patient;
+
 static void send_all(const char *buf, unsigned long len)
 {
 	while (len && client >= 0) {
@@ -56,6 +62,15 @@ static void send_all(const char *buf, unsigned long len)
 
 		if (n < 0 && errno == EINTR) {
 			continue;
+		}
+		if (n < 0 && errno == EAGAIN && patient) {
+			struct pollfd p = {.fd = client, .events = POLLOUT};
+			int r = poll(&p, 1, PATIENT_MS);
+
+			if (r > 0 || (r < 0 && errno == EINTR)) {
+				continue;
+			}
+			errno = EAGAIN;
 		}
 		if (n <= 0) {
 			nsi_print_warning("sprl-sim: bridge client %s, dropped\n",
@@ -105,6 +120,7 @@ void sprl_sim_bottom_open(const char *dir, int wait)
 	if (!wait) {
 		return;
 	}
+	patient = 1;
 	struct pollfd p = {.fd = lsock, .events = POLLIN};
 	int fd;
 

@@ -395,7 +395,9 @@ export function show() {
   if (drag) { late = true; return; } // a knob is held: the plate is drawn when it is let go (the control in the hand is not rebuilt)
   const w = W(), names = ctx.names(), top = $("wash-top");
   if (pv.len !== ctx.frames()) { pv.len = ctx.frames(); pv.at = 0; pv.pos = 0; } // another song: from its start
-  const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed(); } });
+  const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed();
+    // a baked wash is played from the granular layer: the set's pad mode goes there with it (the set plate changes it back)
+    if (w.on && ctx.baked?.()) { pv.note = "bake on: the set's function + track is now granular, the wash's layer (the set plate changes it back). upload the set with the song."; say(pv.note); } } });
   const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].slice(0, WA.maxLevels(washed())).map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); edited(); changed(); refill(); show(); });
   lv.id = "wash-levels";
   // bake: a setting (the next upload carries the wash's tracks), shown as a choice of two so it is not read as a key

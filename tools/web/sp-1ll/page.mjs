@@ -1668,6 +1668,7 @@ PV.init({
   onStat: RK.liveStat, onState: (on) => { if (on) WP.stop("the engine preview plays"); RK.preview(on); },
 });
 WP.init({
+  baked: () => { if (SET.padMode(st.set.settings.pads) === "granular") return false; st.set.settings.pads = "granular"; saveSet(); showSet(); return true; },
   get: () => st.wash, changed: () => { SM.show(); return setting("wash", st.wash).catch(() => {}); }, key: washKey, mask: washMask,
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   grid: () => (st.match && st.bpm ? { beat: 60 / st.bpm * RATE, down: st.downbeat, bpb: st.bpb } : null), mark: (x) => { if (x !== waveAt) waveMark(x); },

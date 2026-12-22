@@ -1064,6 +1064,12 @@ try {
     await js(`document.getElementById("wash-stop").click()`);
     // baked into the upload: header byte 499 = the count
     await js(`document.getElementById("wash-on").click()`);
+    // bake on takes the set's pad mode to granular (the layer a baked wash is played from) and says so; the set plate changes it back
+    { const pads = `document.getElementById([...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track").htmlFor)`;
+      assert.equal(await js(`${pads}.value`), "granular", "bake on: the set's pad mode");
+      assert.match(await js(`document.getElementById("wash-status").textContent`), /^bake on: the set's function \+ track is now granular/);
+      await js(`(() => { const s = ${pads}; s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      assert.equal(await js(`${pads}.value`), "", "and back by hand"); }
     assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 levels x 1 stem · bakes [\d.]+ mib · song [\d.]+ mib · (set|an empty card) [\d.]+ of [\d.]+ mib · \d+ min left at this rate$/);
     assert.ok(!(await js(`document.getElementById("wash-info").classList.contains("error")`)), "the set fits");
     // the size line follows a lo-fi change at once (the bakes at 24 kHz when every stem is lo-fi), and says when the card's song region is too small
@@ -1319,6 +1325,8 @@ try {
   });
 
   await check("the summary: a card a fader, the wash and the master for the loaded song; the processor check has asked the engine and lists what it refuses; a set setting changes both", async () => {
+    // (the wash checks before this one turned bake on, which takes the set's pad mode to granular: back to the device's default here)
+    await js(`(() => { const s = document.getElementById([...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track").htmlFor); s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     await js(`import("/sp-1ll/summary.mjs").then((m) => { window.__sm = m.state; })`);
     // the check of the page as it is now (it has seen every change told: at === asked), finished after `after`; its
     // result and the line drawn are taken in the same moment; one that ended in an error is said

@@ -8513,6 +8513,65 @@ static void fn_stop(void)
 	run(300);
 }
 
+/* A move that stands still on a refusal does not hold the busy rule, and the reset is never asked
+ * it: the way to the room stays open.
+ */
+static void play_triple(void)
+{
+	for (int i = 0; i < 3; i++) {
+		key(ENG_PLAY, true);
+		run(4);
+		key(ENG_PLAY, false);
+		run(8);
+	}
+	run(300);
+}
+
+static void test_bake_stall(void)
+{
+	uint16_t xf;
+	uint32_t n0;
+
+	/* the first stem went, the second finds no room for its crossfade: two levels, one nack, the tries go on */
+	bk_moving();
+	xf = E.cfg.cost[ENG_CY_XFADE];
+	E.cfg.cost[ENG_CY_XFADE] = 3000;
+	n0 = E.nacks;
+	run(1200);
+	CHECK(E.bk.st == 2 && E.bk.rf && !bk_one_level() && E.nacks == n0 + 1 && E.nk.why == ENG_NK_CPU);
+	/* the song speed a step up is taken (it was refused as busy, for as long as the move stood) */
+	bk_tap(ENG_FWD);
+	CHECK(E.nacks == n0 + 1 && E.spd_i == 1);
+	/* the room back: the stem that went comes back (the 2 s are over), and that is a move on its way */
+	E.cfg.cost[ENG_CY_XFADE] = xf;
+	for (int b = 0; b < 400 && E.slot[0].vb < 0; b++) {
+		step();
+	}
+	CHECK(E.slot[0].vb >= 0 && !E.bk.rf);
+	bk_tap(ENG_FWD);
+	CHECK(E.nacks == n0 + 2 && E.nk.why == ENG_NK_BUSY && E.spd_i == 1);
+	fn_to(false);
+	run(1250);
+	CHECK(E.bk.cur == 0 && bk_one_level() && E.nacks == n0 + 2);
+	bk_done();
+	/* the reset inside a move, going or standing: every slot back from half speed, no refusal */
+	for (int pass = 0; pass < 2; pass++) {
+		bk_moving();
+		E.cfg.cost[ENG_CY_XFADE] = pass ? 3000 : xf;
+		E.slot[3].half = true;
+		fn_to(false);
+		run(pass ? 600 : 0);
+		n0 = E.nacks;
+		CHECK(E.bk.st == 2 && (pass ? E.bk.rf != 0 : E.slot[1].vb >= 0 || E.slot[0].vb >= 0 || bk_at(1) == 0));
+		play_triple();
+		CHECK(!E.slot[3].half && E.nacks == n0);
+		E.cfg.cost[ENG_CY_XFADE] = xf;
+		run(1500);
+		CHECK(E.bk.cur == 2 && bk_one_level());
+		bk_done();
+	}
+}
+
 /* A wash wanted while stopped is what Play starts on: the washed stems' voices go to their bakes
  * where they stand, with no second voice, no crossfade and nothing asked of the player at Play.
  * Before the first Play: drums and bass cut, Function + fader 2 to the top, Play: the two washed
@@ -12124,6 +12183,7 @@ int main(int argc, char **argv)
 	test_bake_four();
 	test_bake_speed();
 	test_bake_start();
+	test_bake_stall();
 	test_bake_model();
 	test_bake_layer();
 	test_bake_fwd();

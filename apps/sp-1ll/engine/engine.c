@@ -215,7 +215,7 @@ static void scene_fire(struct eng *e, int n);
 static bool scene_cued(const struct eng *e);
 static bool scene_src(const struct eng *e, int n, int *j, int *k);
 static void lane_load(struct eng *e, int i, const uint8_t *r);
-static void slot_play(struct eng *e, int n, bool rev, bool half);
+static void slot_play(struct eng *e, int n, bool rev, bool half, bool reset);
 static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off);
 static void update_mutes(struct eng *e);
 static void loop_off(struct eng *e);
@@ -2901,7 +2901,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 			}
 		}
 		for (int n = 0; n < ENG_SLOTS; n++) {
-			slot_play(e, n, a == A_RESET ? false : e->slot[n].rev, a == A_SPEED && arg);
+			slot_play(e, n, a == A_RESET ? false : e->slot[n].rev, a == A_SPEED && arg, a == A_RESET);
 		}
 		e->flash_fire = e->blk + ENG_MS(40);
 		return;
@@ -3050,9 +3050,10 @@ static void update_mutes(struct eng *e)
 }
 
 /* Slot n plays in direction rev at speed half from now: the drop's, a whole-mix speed change's
- * and the reset's. Half speed is admitted (the cap, the read rate): refused = a nack.
+ * and the reset's. Half speed is admitted (the cap, the read rate): refused = a nack. The reset
+ * is not asked the wash's busy rule: it is the way out.
  */
-static void slot_play(struct eng *e, int n, bool rev, bool half)
+static void slot_play(struct eng *e, int n, bool rev, bool half, bool reset)
 {
 	struct eng_slot *s = &e->slot[n];
 
@@ -3062,7 +3063,7 @@ static void slot_play(struct eng *e, int n, bool rev, bool half)
 	if (half != s->half) {
 		bool h0 = s->half, ok;
 
-		if (!half && bk_busy(e)) { /* back to full speed: twice the reads */
+		if (!half && !reset && bk_busy(e)) { /* back to full speed: twice the reads */
 			return;
 		}
 		s->half = half; /* resampling or not: the cap */
@@ -3105,7 +3106,7 @@ static void drop(struct eng *e, int n)
 	bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
 
 	s->prev = s->phalf = false;
-	slot_play(e, n, rev, half);
+	slot_play(e, n, rev, half, false);
 }
 
 static void track_key(struct eng *e, int n, bool dn)
@@ -3421,7 +3422,7 @@ static void sb_restore(struct eng *e)
 
 		s->cut = s->pre = e->snb.cut >> n & 1u; /* a Track still held lets go to this */
 		s->setup = s->prev = s->phalf = false;
-		slot_play(e, n, e->snb.rev >> n & 1u, e->snb.half >> n & 1u);
+		slot_play(e, n, e->snb.rev >> n & 1u, e->snb.half >> n & 1u, false);
 		ramp_to(&s->vol, (float)e->snb.vol[n] * (1.0f / 65535.0f), THAW_GLIDE);
 		if (e->gl.st != ENG_GL_PLAY) { /* a gesture loop's take keeps the return too */
 			if (s->cut != cut) {
@@ -7634,7 +7635,9 @@ static void bk_place(struct eng *e)
 /* A level move on its way: a stem between two levels, one whose turn or whose way back is still
  * to come, a freeze. What would raise the read rate or take a voice is refused until it is over
  * (bk_busy: the song speed up, a slot back from half speed, a mix-in, a swap, a roll or take, the
- * master record's reserve), so the move's next stem finds the room its first one had.
+ * master record's reserve), so the move's next stem finds the room its first one had. Not while
+ * the move stands still on a refusal (bk.rf: no stem crossfading, the next one waiting to be
+ * tried again): then what is asked may be what makes its room (the song speed back to x 1).
  */
 static bool bk_move(const struct eng *e)
 {
@@ -7648,7 +7651,12 @@ static bool bk_move(const struct eng *e)
 
 static bool bk_busy(struct eng *e)
 {
-	if (!bk_move(e)) {
+	bool xf = false;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		xf = xf || (e->slot[n].vb >= 0 && e->slot[n].xown == X_BAKE);
+	}
+	if (!bk_move(e) || (e->bk.rf && !xf && !e->bk.frz)) {
 		return false;
 	}
 	e->nk.over = 0; /* (busy as said: not the cap's, whatever number an earlier latch left) */
@@ -7766,6 +7774,7 @@ static void bk_step(struct eng *e)
 			nv->dir = dir;
 		}
 		e->bk.st = e->bk.st == 1 ? 2 : e->bk.st;
+		e->bk.rf = 0; /* on its way again */
 	} else if (e->bk.st == 1) { /* refused before a stem went: the level stays */
 		e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
 		e->bk.to = -1;

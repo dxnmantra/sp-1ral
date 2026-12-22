@@ -8143,6 +8143,112 @@ static void test_bake_four(void)
 	bake_grp = 3;
 }
 
+/* A speed step while a level move is on its way (four lo-fi washed stems, the device's read rate): the
+ * move's next stem asks the read rate for a lo-fi voice's blocks, not a 48 kHz voice's, so what the
+ * speed step was admitted beside still fits and the move ends. Then a sweep: speed steps, freezes and
+ * fader moves at random during level moves; 2.5 s after the last of them every washed stem is on one
+ * level and no move is left open.
+ */
+#ifndef BK_SWEEP
+#define BK_SWEEP 60 /* (more: -DBK_SWEEP=n) */
+#endif
+
+static bool bk_one_level(void)
+{
+	return !E.bk.st && bk_at(0) >= 0 && bk_at(1) == bk_at(0) && bk_at(2) == bk_at(0) && bk_at(3) == bk_at(0);
+}
+
+static void bk_tap(int k)
+{
+	key(k, true);
+	run(6);
+	key(k, false);
+	run(14);
+}
+
+static void test_bake_speed(void)
+{
+	bake_grp = 15;
+	bk_setup(2, true);
+	E.capacity = 900; /* the device's: 5 lo-fi voices an octave up are 475 of its 540 blocks a second */
+	uint32_t n0 = E.nacks;
+
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 255);
+	for (int b = 0; b < 400 && bk_at(0) != 2; b++) {
+		step();
+	}
+	CHECK(E.bk.st == 2 && bk_at(0) == 2 && bk_at(3) == 0);
+	for (int i = 0; i < 3; i++) {
+		bk_tap(ENG_FWD);
+	}
+	run(1250);
+	CHECK(E.spd_i == 3 && E.nacks == n0 && E.bk.cur == 2 && bk_one_level() && bk_at(0) == 2);
+	printf("  baked wash: 3 speed steps up inside a level move: nacks %u, the stems on levels %d %d %d %d\n",
+	       E.nacks - n0, bk_at(0), bk_at(1), bk_at(2), bk_at(3));
+	/* the freeze ends with its key, also when rwd goes down in the block fwd comes up */
+	bk_fader(1, 255);
+	run(700);
+	key(ENG_FWD, true);
+	run(200);
+	CHECK(E.bk.frz && bk_at(0) == -1);
+	key(ENG_FWD, false);
+	key(ENG_RWD, true);
+	run(6);
+	key(ENG_RWD, false);
+	run(1250);
+	CHECK(!E.bk.frz && bk_one_level() && bk_at(0) == 2);
+	bk_done();
+	int bad = 0, first = -1;
+
+	for (int seed = 1; seed <= BK_SWEEP; seed++) {
+		uint32_t r = (uint32_t)seed * 2654435761u;
+
+		bk_setup(2, true);
+		E.capacity = 900;
+		key(ENG_FN, true);
+		step();
+		for (int i = 0; i < 12; i++) {
+			r = r * 1664525u + 1013904223u;
+			switch (r >> 28 & 7u) {
+			case 0:
+			case 1:
+			case 2:
+				bk_fader(1, (int)(r >> 8 & 3u) * 85);
+				break;
+			case 3:
+			case 4:
+				bk_tap(ENG_FWD);
+				break;
+			case 5:
+				bk_tap(ENG_RWD);
+				break;
+			default: /* the freeze: Function + fwd held */
+				key(ENG_FWD, true);
+				run(200 + (int)(r >> 12 & 255u));
+				key(ENG_FWD, false);
+				break;
+			}
+			run((int)(r >> 16 & 127u));
+		}
+		run(1250);
+		if (!bk_one_level()) {
+			first = first < 0 ? seed : first;
+			bad++;
+		}
+		key(ENG_FN, false);
+		bk_done();
+	}
+	CHECK(!bad);
+	printf("  baked wash: %d runs of random speed steps, freezes and fader moves: %d left the stems on two levels%s\n",
+	       BK_SWEEP, bad, bad ? " (CHECK above)" : "");
+	if (bad) {
+		printf("    first seed %d\n", first);
+	}
+	bake_grp = 3;
+}
+
 /* A washed stem's bake goes where its stem goes: its slot's chain, pan and send. A slot panned
  * left plays its bake as it would the stem the track was made of, sample for sample; a wah on
  * the slot is heard on the bake. With something on the wash's bus (the layer's color and space on
@@ -11643,6 +11749,7 @@ int main(int argc, char **argv)
 	test_grain_brake_lift();
 	test_bake();
 	test_bake_four();
+	test_bake_speed();
 	test_bake_model();
 	test_bake_layer();
 	test_bake_fwd();

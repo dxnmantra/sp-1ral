@@ -1678,7 +1678,8 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 	if (s->vb >= 0) {
 		return false;
 	}
-	if (!admit(e, -1, false, vrate(e->tl[j].inc_q, s->half))) {
+	/* the new voice's blocks a second: a lo-fi stem's are 2^sh fewer, as read_rate counts them */
+	if (!admit(e, -1, false, vrate(e->tl[j].inc_q, s->half) >> e->tl[j].song.stem[k].sh)) {
 		nack(e, ENG_NK_READ);
 		return false;
 	}
@@ -7489,7 +7490,8 @@ static void bk_tick(struct eng *e)
 	if (e->bk.lift && e->playing && (int32_t)((uint32_t)e->M - e->bk.lift_at) >= 0) {
 		bk_lift(e, false);
 	}
-	if (e->bk.fwd && (e->ctx != C_FN || !down(e, ENG_FWD))) {
+	/* (a freeze with its key gone too: rwd pressed in the block fwd came up takes bk.fwd before this) */
+	if ((e->bk.fwd || e->bk.frz) && (e->ctx != C_FN || !down(e, ENG_FWD))) {
 		bk_unfreeze(e); /* the bakes from where the song is now: the loops fade into them */
 		e->bk.fwd = 0;
 	} else if (e->bk.fwd == 1 && e->blk - e->kdown[ENG_FWD] >= TAP_BLOCKS) {

@@ -530,7 +530,9 @@ quarter second, there and back (no seam, no second voice), the other stems play 
 release the stems come back onto the song one at a time (a reversed or half-speed slot is not
 frozen). A move with no voice or no read rate to be had is refused before any stem has gone (the
 nack; the fader has to go back to its bottom first); refused on its way it nacks once and tries
-again every 250 ms without, and after 2 s it is given up: the stems that went come back to the
+again every 250 ms without (a lo-fi stem's switch asks for a lo-fi voice's blocks a second, half a
+48 kHz voice's: it asked for the whole before, so a speed step up inside a move left the
+stems on two levels for good), and after 2 s it is given up: the stems that went come back to the
 level the others are on (the fader to its bottom first, as above), so the stems never rest on two
 levels. At a
 song change each stem's wash goes with its stem: a slot the roll, a take, a scene or the hand
@@ -1000,7 +1002,9 @@ a baked wash is a track a washed stem, moved to a stem at a time (a jam that rai
 replays differently, and its song has to be baked again). Version 25: a chord set's Function +
 rocker plays chords with no strike before it (a jam that pressed it there replays with chords);
 a 24 kHz mix admits an effect at its cost at that rate (a jam whose effect was refused in a lo-fi
-mix for its 48 kHz cost replays with it on).
+mix for its 48 kHz cost replays with it on). Version 26: a stem's switch asks the read rate for a
+lo-fi voice's blocks, as the rate counts them (a jam whose wash move or mix-in was refused in a lo-fi
+song at a raised speed replays with it).
 
 **Snap.** A snapped action (a loop, a chord or strum, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

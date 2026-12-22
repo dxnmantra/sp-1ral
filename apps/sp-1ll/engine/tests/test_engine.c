@@ -8783,6 +8783,65 @@ static void test_bake_ladder(void)
 	bake_grp = 3;
 }
 
+/* A resampling lo-fi voice, sample for sample as pinned from the engine before its history steps
+ * were fused: every song speed step, forward and with two slots reversed, one at half speed, over
+ * a 1-bar loop's jumps; a 24 kHz and a 48 kHz mix.
+ */
+static void test_lofi_resample(void)
+{
+	static const uint32_t pin[2][7] = {
+		{0xa0b57477u, 0x7d608ea0u, 0x59fcf721u, 0x11165146u, 0x5025754bu, 0x93b32efdu, 0xe5acb56fu},
+		{0x4109c447u, 0xab626529u, 0x77d596e3u, 0x77946feeu, 0x2052cc28u, 0x1a0c9081u, 0x7703e0afu},
+	};
+	int bad = 0, same = 0;
+
+	for (int mix = 0; mix < 2; mix++) {
+		for (int s = -3; s <= 3; s++) {
+			uint32_t h = 2166136261u;
+
+			lofi_sh = 1;
+			make_songs();
+			lofi_sh = 0;
+			lofi_half = mix == 0;
+			setup(0, 65536);
+			lofi_half = false;
+			E.cfg.pads = ENG_PAD_GRAIN; /* (Function + rocker taps: the song speed) */
+			play_from_start();
+			run(300);
+			fn_to(true);
+			for (int i = 0; i < (s < 0 ? -s : s); i++) {
+				bk_tap(s < 0 ? ENG_RWD : ENG_FWD);
+				run(400);
+			}
+			fn_to(false);
+			CHECK(E.spd_i == s && E.nacks == 0);
+			for (int b = 0; b < 300; b++) {
+				step();
+				h = hash_block(h);
+			}
+			key(ENG_T2, true); /* slot 2 reversed, slot 3 at half speed */
+			tap(ENG_FWD);
+			key(ENG_T2, false);
+			run(4);
+			bk_half(2);
+			CHECK(E.slot[1].rev && E.slot[2].half);
+			tap(ENG_PLAY); /* the loop: a bar */
+			for (int b = 0; b < 2500; b++) {
+				step();
+				h = hash_block(h);
+			}
+			CHECK(E.loop_on && E.underruns == 0);
+			bad += h != pin[mix][s + 3];
+			same += s > -3 && h == pin[mix][s + 2];
+			if (h != pin[mix][s + 3]) {
+				printf("    PIN mix %d step %+d: 0x%08xu\n", mix, s, h);
+			}
+		}
+	}
+	CHECK(bad == 0 && same == 0);
+	make_songs();
+}
+
 /* A wash wanted while stopped is what Play starts on: the washed stems' voices go to their bakes
  * where they stand, with no second voice, no crossfade and nothing asked of the player at Play.
  * Before the first Play: drums and bass cut, Function + fader 2 to the top, Play: the two washed
@@ -12394,6 +12453,7 @@ int main(int argc, char **argv)
 	test_bake_four();
 	test_bake_speed();
 	test_bake_start();
+	test_lofi_resample();
 	test_bake_stall();
 	test_bake_ring_rest();
 	test_bake_ladder();

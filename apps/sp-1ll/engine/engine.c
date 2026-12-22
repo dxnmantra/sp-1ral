@@ -10086,8 +10086,23 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 				 */
 				int room = (int)(dir > 0 ? hi - ipos : ipos - lo), used = 0, dq = 2 * dir;
 				int64_t kq = ipos + 2 * dir - f0; /* h3's frame in the block */
-				const int16_t *q = dec + 2 * (kq >> sh);
+				const int16_t *q = dec + 2 * (kq >> sh), *z = NULL;
+				int kk = (int)kq; /* (in the block: fits) */
+				float zl = 0.0f, zr = 0.0f; /* the stored frame at z, read last */
 				bool ufs = ufd == 0.0f || (uf >= 1.0f && ufd > 0.0f); /* uf holds */
+
+/* the frame n steps on, into a and b */
+#define HELD(a, b, n) \
+	do { \
+		const int16_t *p_ = dec + 2 * ((kk + (n) * dir) >> sh); \
+		if (p_ != z) { \
+			z = p_; \
+			zl = (float)z[0]; \
+			zr = (float)z[1]; \
+		} \
+		a = zl; \
+		b = zr; \
+	} while (0)
 
 				for (; i < s1; i++) {
 					uint64_t acc = (uint64_t)frac + inc;
@@ -10113,13 +10128,46 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 					}
 					frac = (uint32_t)acc;
 					used += steps;
-					while (steps--) {
-						if (sh) {
-							kq += dir;
-							q = dec + 2 * (kq >> sh);
-						} else {
-							q += dq;
+					if (sh && steps) {
+						/* lo-fi: the history after all the steps in one go, a stored frame
+						 * read once however many of them it is held for
+						 */
+						switch (steps) {
+						case 1:
+							h0l = h1l;
+							h0r = h1r;
+							h1l = h2l;
+							h1r = h2r;
+							h2l = h3l;
+							h2r = h3r;
+							HELD(h3l, h3r, 1);
+							break;
+						case 2:
+							h0l = h2l;
+							h0r = h2r;
+							h1l = h3l;
+							h1r = h3r;
+							HELD(h2l, h2r, 1);
+							HELD(h3l, h3r, 2);
+							break;
+						case 3:
+							h0l = h3l;
+							h0r = h3r;
+							HELD(h1l, h1r, 1);
+							HELD(h2l, h2r, 2);
+							HELD(h3l, h3r, 3);
+							break;
+						default:
+							HELD(h0l, h0r, steps - 3);
+							HELD(h1l, h1r, steps - 2);
+							HELD(h2l, h2r, steps - 1);
+							HELD(h3l, h3r, steps);
+							break;
 						}
+						kk += steps * dir;
+					}
+					while (!sh && steps--) {
+						q += dq;
 						h0l = h1l;
 						h0r = h1r;
 						h1l = h2l;
@@ -10131,6 +10179,7 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 					}
 				}
 				ipos += (int64_t)used * dir;
+#undef HELD
 			}
 			v->h[0][0] = h0l;
 			v->h[0][1] = h0r;

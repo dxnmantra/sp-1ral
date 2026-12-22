@@ -1257,7 +1257,7 @@ try {
     await cdp("Emulation.clearDeviceMetricsOverride");
   });
   // ==== set tempo (settempo.mjs): the plate, a song's ratio and shift in its upload, the key check ====
-  await check("set tempo: the plate sets the project tempo; a song at 2:1 with a shift is uploaded that way and takes its place in the set list; a key clash names the shift that fits", async () => {
+  await check("set tempo: the plate sets the project tempo; out of the stretcher's reach is said before the upload; a song at 3:2 with a shift is uploaded that way, its row reads its own tempo and ratio back; a plan's tempo comes and goes with its song; a key clash names the shift that fits", async () => {
     const ST = await import("../sp-1ll/settempo.mjs");
     const val = (id) => js(`document.getElementById("${id}").value`), txt = (id) => js(`document.getElementById("${id}").textContent`);
     const put = (sel, v) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(String(v))}; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
@@ -1276,16 +1276,31 @@ try {
     await put("#st-bpm", 60);
     assert.equal(await val("project"), "60");
     assert.equal(await js(`document.getElementById("ratio-row").hidden`), false);
-    const pct = ST.fmtPct(ST.stretchPct(bpm, 60, 2));
+    const auto = ST.fmtPct(ST.stretchPct(bpm, 60, 2));
     assert.equal(await picked("#ratio"), "auto: 2:1");
     assert.deepEqual(await js(`[...document.getElementById("ratio").options].map((o) => [o.textContent, o.dataset.note, o.disabled])`),
-      [["auto: 2:1", pct, false], ...ST.candidates(bpm, 60).map((c) => [c.name, ST.fmtPct(c.pct), !ST.inRange(bpm / (60 * c.ratio), 0)])]);
-    assert.equal(await txt("stretch-note"), `${bpm.toFixed(2)} -> 120 bpm (${pct.replace("−", "-")})`);
+      [["auto: 2:1", auto, false], ...ST.candidates(bpm, 60).map((c) => [c.name, ST.fmtPct(c.pct), !ST.reaches(bpm, 60, c.ratio, 0)])]);
+    assert.equal(await txt("stretch-note"), `${bpm.toFixed(2)} -> 120 bpm (${auto.replace("−", "-")})`);
     assert.equal(await js(`document.querySelector("#ratio + .hw-sel .ro").textContent`), "auto: 2:1", "drawn as a readout");
     // stored original: no ratio, no shift
     await put("#stretch", "original");
     assert.equal(await js(`document.getElementById("ratio-row").hidden`), true);
     await put("#stretch", "stretched");
+    // 1:1 by hand: to nearly double. the shifts that would take it past double are off; the set tempo moved under it is
+    // said at once, with what to change, and the upload key is off
+    await put("#ratio", 1);
+    assert.deepEqual(await js(`[...document.getElementById("shift").options].map((o) => [+o.value, o.disabled])`), [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6].map((n) => [n, !ST.reaches(bpm, 60, 1, n)]));
+    assert.ok(!ST.reaches(bpm, 60, 1, 2) && ST.reaches(bpm, 60, 1, 0), "the test's song: some shifts out of reach at 1:1");
+    await until(`!document.getElementById("upload").disabled`, "upload ready");
+    await put("#st-bpm", 55);
+    assert.equal(await txt("shift-note"), ST.tooFar("half time", 0));
+    assert.ok(await js(`document.getElementById("shift-note").classList.contains("error") && document.getElementById("upload").disabled`), "said, and no upload");
+    // the set tempo at two thirds of the song's: 3:2 by hand
+    const set = Math.round(bpm / 1.5), pct = ST.fmtPct(ST.stretchPct(bpm, set, 1.5));
+    await put("#st-bpm", set);
+    await put("#ratio", 1.5);
+    assert.equal(await txt("shift-note"), "");
+    assert.equal(await txt("stretch-note"), `${bpm.toFixed(2)} -> ${+(set * 1.5).toFixed(2)} bpm (${pct.replace("−", "-")})`);
     const detected = (await txt("key-src")).match(/^detected: ([a-g]#?) (major|minor)/);
     assert.ok(detected, "the key says detected");
     const key0 = G.keyByte(detected[1] + (detected[2] === "minor" ? "m" : ""));
@@ -1294,36 +1309,52 @@ try {
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
-    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded at 2:1, shifted", 90000);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded at 3:2, shifted", 90000);
     const h = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`)));
-    assert.equal(h.bpm, 60); assert.ok(Math.abs(h.orig_bpm - bpm / 2) < 0.001, `counted at ${h.orig_bpm}`);
-    assert.ok(h.tflags & G.T_STRETCH && h.tflags & G.T_GRID);
-    assert.ok(Math.abs(h.frames - 12 * 48000 * bpm / 120) <= 505, `12 s -> ${h.frames} frames`);
+    assert.equal(h.bpm, set); assert.ok(Math.abs(h.orig_bpm - bpm / 1.5) < 0.001, `counted at ${h.orig_bpm}`);
+    assert.equal(h.tflags & 0x1F, G.T_STRETCH | G.T_GRID); assert.equal(h.tflags >> 5, 3, "the ratio's place: 3:2");
+    assert.ok(Math.abs(h.frames - 12 * 48000 * bpm / (set * 1.5)) <= 505, `12 s -> ${h.frames} frames`);
     assert.equal(h.key, ST.transpose(key0, 2), "the key moved with the shift");
     await until(`!document.getElementById("upload").disabled`, "the library read");
     assert.equal(await picked("#shift"), "no shift", "the plan is in the header now");
-    // into the set list twice: its row reads the card, and says how it is stored
+    assert.equal(await picked("#ratio"), "as stored: 3:2", "and the ratio: the stems still here are counted as the card's song");
+    assert.equal(await txt("stretch-note"), `${bpm.toFixed(2)} -> ${+(set * 1.5).toFixed(2)} bpm (${pct.replace("−", "-")})`);
+    // into the set list twice: its row reads the card: the song's own tempo, the ratio it is stored at, the stretch of
+    // its audio (the song panel's number)
     await js(`(() => { for (const b of [...document.querySelectorAll("#set-items button")].filter((b) => b.textContent === "remove").reverse()) b.click(); })()`);
     for (let k = 0; k < 2; k++) await js(`(() => { const p = document.getElementById("item-pick"); p.value = [...p.options].filter((o) => o.textContent === "half time").at(-1).value; document.getElementById("item-add").click(); })()`);
     const keyName = ST.keyLabel(h.key);
-    assert.deepEqual(await rows(), Array(2).fill(`tempo detected, 1:1 ${pct} · key detected: ${keyName} · stored this way`));
-    assert.equal(await js(`document.querySelector("#st-songs input[type=number]").value`), h.orig_bpm.toFixed(2), "the tempo it was counted at");
+    assert.deepEqual(await rows(), Array(2).fill(`tempo detected, 3:2 ${pct} · key detected: ${keyName} · stored this way`));
+    assert.equal(await js(`document.querySelector("#st-songs input[type=number]").value`), bpm.toFixed(2), "the song's own tempo");
+    assert.equal(await picked(`#st-songs > li:nth-child(1) select[aria-label^="ratio of"]`), "as stored: 3:2");
+    assert.deepEqual(await js(`[...document.querySelector('#st-songs select[aria-label^="ratio of"]').options].slice(1).map((o) => o.dataset.note)`), ST.candidates(ST.ownTempo(h), set).map((c) => ST.fmtPct(c.pct)), "every ratio from the song's own tempo");
     assert.match(await txt("st-status"), /^the most a song is stretched: /);
     // the second by hand a semitone up: a clash, the smallest shift that fits said; taken, it is gone
     await put(`#st-songs > li:nth-child(1) select[aria-label^="shift of"]`, 1); // (the plan is by title: both rows move)
-    assert.deepEqual(await rows(), Array(2).fill(`tempo detected, 1:1 ${pct} · key detected: ${ST.keyLabel(ST.transpose(h.key, 1))} · to store it this way, drop its stems again and upload`));
+    assert.deepEqual(await rows(), Array(2).fill(`tempo detected, 3:2 ${pct} · key detected: ${ST.keyLabel(ST.transpose(h.key, 1))} · to store it this way, drop its stems again and upload`));
     await put(`#st-songs > li:nth-child(1) select[aria-label^="shift of"]`, 0);
     await put(`#st-songs > li:nth-child(1) select[aria-label^="key of"]`, ST.transpose(h.key, 1));
     assert.match((await rows())[0], new RegExp(`key by hand: ${ST.keyLabel(ST.transpose(h.key, 1))}`));
     await put(`#st-songs > li:nth-child(1) select[aria-label^="key of"]`, "");
-    // a tempo by hand in the list, and split the difference over the set's songs and the loaded one
+    // a tempo by hand in the list is in the song panel of the song of that title at once, leaves with the title, and is
+    // back with it; cleared, the detected one is back
+    const tempo = () => Promise.all([val("bpm"), txt("bpm-src")]), retitle = (t) => js(`(() => { const e = document.getElementById("title"); e.value = ${JSON.stringify(t)}; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     await put(`#st-songs > li:nth-child(1) input[type=number]`, 61);
-    assert.match((await rows())[0], /^tempo by hand, 1:1 −1\.6 % /);
+    assert.match((await rows())[0], new RegExp(`^tempo by hand, 3:2 ${ST.fmtPct(ST.stretchPct(61, set, 1.5)).replace("+", "\\+")} `));
+    assert.deepEqual(await tempo(), ["61.00", "by hand"]);
+    await retitle("another song");
+    assert.deepEqual(await tempo(), [bpm.toFixed(2), "detected"], "not this song's plan");
+    await retitle("half time");
+    assert.deepEqual(await tempo(), ["61.00", "by hand"]);
+    // split the difference over the set's songs at their ratios (the loaded one is one of them)
     await js(`document.getElementById("st-split").click()`);
-    const want = ST.splitTempo([{ bpm: 61 }, { bpm: 61 }]);
+    const want = ST.splitTempo([{ bpm: 61, ratio: 1.5 }, { bpm: 61, ratio: 1.5 }]);
+    assert.equal(want, 40.67);
     assert.equal(+(await val("st-bpm")), want); assert.equal(+(await val("project")), want);
     await put(`#st-songs > li:nth-child(1) input[type=number]`, "");
     assert.match((await rows())[0], /^tempo detected, /);
+    assert.deepEqual(await tempo(), [bpm.toFixed(2), "detected"]);
+    await put("#st-bpm", set);
     // another song after them, its key by hand a semitone above: a clash under it, and the shift that fits; taken, it is gone
     await js(`document.getElementById("title").value = "second"`); // (the same stems under another title: a song with a grid, whatever the card had)
     const n1 = await js(`window.__packed.length`);

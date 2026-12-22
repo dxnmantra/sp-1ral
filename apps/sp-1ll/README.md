@@ -882,17 +882,24 @@ Not yet: the slice and sample sounds.
 counted at a ratio of it, 1:1, 2:1 or 1:2 (auto: the least stretch of the three) or by hand 3:2,
 2:3, 4:3, 3:4, and stored stretched by what that takes: the header's BPM is the set tempo, a beat
 of the grid is the ratio's worth of the song's beats, bytes 500-503 keep the tempo it was counted
-at before. Split the difference sets the tempo at which the most stretched song of the set list is
-stretched the least. The key check compares neighbors of the set list (the same key, a fifth
+at before and bits 5-7 of the tempo flags the ratio (so the plate reads a stored song's own tempo
+back; the device reads neither). Split the difference sets the tempo at which the most stretched
+song of the set list is stretched the least, each at the ratio it has. A stretch and shift past
+half or double is said in the plate and the song panel, and is not uploaded. The key check compares neighbors of the set list (the same key, a fifth
 apart, relative major / minor fit) and names the smallest shift (up to 6 semitones either way)
 that fits; the shift is baked with the stretch, the header's key and the note track's pitch
 classes move with it (the drums stem is not shifted; a song uploaded as one mix is, whole). The
 studio is the only way to bake a ratio or a shift: `tools/sprl_song.py` has neither. A plan goes
 by the song's title. The list's tempos and keys are the cards' headers' (detected, or set by
 hand at upload); a by-hand value, ratio or shift chosen there is a plan kept with the set in the
-browser, used and dropped when the song's stems are uploaded again. The stretcher keeps every
-strong drum hit as a 1:1 copy at its stretched time (onsets by the rise of the energy or of the
-differenced energy, the loudest first); tonal stems go through the phase vocoder.
+browser, used and dropped when the song's stems are uploaded again. The detected tempo and beat
+phase are fitted to the onsets of the whole song (the tempo kept to 0.01 BPM), so the grid holds
+to the last bar. The stretcher keeps every strong drum hit as a 1:1 copy at its stretched time
+(onsets by the rise of the energy or of the differenced energy, sharp or over 8 ms, the loudest
+first; a hit too close to a louder one rides in its copy, off by its distance x the stretch).
+Known limit: a soft hit that rises less than 8x over a noisy floor is not an onset and can sit up
+to 10 ms off (one hit of 1740 in three test songs, 7.4 ms). Tonal stems go through the phase
+vocoder, a frame on an attack out of quiet keeping its phases (less pre-echo on bass notes).
 
 **A folder of songs** (the page's section 6; the SP-1 can't read a flash drive itself, so the
 drive goes in the computer): pick or drop a folder. Files named as stems (`drums`, `bass`,

@@ -1325,16 +1325,18 @@ try {
     await put(`#st-songs > li:nth-child(1) input[type=number]`, "");
     assert.match((await rows())[0], /^tempo detected, /);
     // another song after them, its key by hand a semitone above: a clash under it, and the shift that fits; taken, it is gone
-    await js(`(() => { const p = document.getElementById("item-pick"); p.value = [...p.options].find((o) => o.value && o.textContent !== "half time").value; document.getElementById("item-add").click(); })()`);
+    await js(`document.getElementById("title").value = "second"`); // (the same stems under another title: a song with a grid, whatever the card had)
+    const n1 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent) && !document.getElementById("upload").disabled`, "the second song uploaded", 90000);
+    await js(`(() => { const p = document.getElementById("item-pick"); p.value = [...p.options].filter((o) => o.textContent === "second").at(-1).value; document.getElementById("item-add").click(); })()`);
     const third = "#st-songs > li:nth-child(3)";
     await put(`${third} select[aria-label^="key of"]`, ST.transpose(h.key, 1));
     assert.match((await rows())[2], new RegExp(`key by hand: ${ST.keyLabel(ST.transpose(h.key, 1))}.* \\| key clash with half time \\(${keyName}\\) before it\\.`));
-    if (await js(`!!document.querySelector(${JSON.stringify(third + ' select[aria-label^="shift of"]')})`)) { // (a song with a grid: its shift can be baked)
-      assert.match((await rows())[2], new RegExp(`shift −1 st \\(${keyName}\\) fits\\.$`));
-      await put(`${third} select[aria-label^="shift of"]`, -1);
-      assert.doesNotMatch((await rows())[2], /key clash/);
-      await put(`${third} select[aria-label^="shift of"]`, 0);
-    }
+    assert.match((await rows())[2], new RegExp(`shift −1 st \\(${keyName}\\) fits\\.$`));
+    await put(`${third} select[aria-label^="shift of"]`, -1);
+    assert.doesNotMatch((await rows())[2], /key clash/);
+    await put(`${third} select[aria-label^="shift of"]`, 0);
     await put(`${third} select[aria-label^="key of"]`, "");
     // no overflow in the plate or the song's row at the test's widths
     for (const W of [1400, 900]) {

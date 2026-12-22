@@ -2091,6 +2091,7 @@ test("s: the processor check: what it lists the engine at the device's cap refus
     // a note track moves with the shift; no note stays no note, the confidence stays
     assert.deepEqual([...ST.transposeNotes(Uint8Array.from([G.noteEntry(11, 7), G.noteEntry(null), G.noteEntry(0, 3)]), 2)], [G.noteEntry(1, 7), G.NOTES_NONE, G.noteEntry(2, 3)]);
     assert.equal(ST.transposeNotes(null, 2), null);
+    assert.deepEqual([...ST.transposeNotes(Uint8Array.of(0x80 | G.noteEntry(11, 5)), 1)], [0x80 | G.noteEntry(0, 5)], "bit 7 (0 today) is carried, not dropped");
   });
 
   test("set tempo: the bake: stretch and shift together, the length exact, the pitch where asked", () => {

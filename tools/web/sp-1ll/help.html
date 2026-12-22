@@ -775,9 +775,12 @@
         each song is counted at a ratio of the set tempo: 1:1, 2:1 (two of its beats to one of the set's), 1:2, and by hand 3:2, 2:3, 4:3, 3:4. each choice shows the stretch it takes;
         auto takes the least of the first three. the song's bars are counted in the set's beats: at 2:1 a bar of 4 is two of the song's bars.</p>
       <p>the key check: two neighbors in the set list fit when they are in the same key, a fifth apart, or relative major and minor. a clash is said under the later song,
-        with the smallest shift (semitones, up to 6 either way) that makes it fit. the shift is baked into the audio with the stretch; the song's key and note track move with it.</p>
+        with the smallest shift (semitones, up to 6 either way) that makes it fit. the shift is baked into the audio with the stretch; the song's key and note track move with it.
+        the drums stem is not shifted (drums have no pitch, and each hit stays as it was); a song uploaded as one mix is shifted whole, drums and all.</p>
       <p>the list reads each song's tempo and key from the card. detected values can be wrong: type the tempo or pick the key by hand in the list, or in the song panel when its stems are loaded.
-        ratio, shift and by-hand values of a song on the card are a plan: they are stored when you drop its stems again and upload.</p>
+        ratio, shift and by-hand values of a song on the card are a plan: they are stored when you drop its stems again and upload.
+        a plan goes by the song's title: two songs of one title share it, and an upload takes the place of every set-list song of its title (the list says so when it holds two).
+        the studio is the only way to bake a ratio or a shift: the command-line packer has neither.</p>
       <h3 class="sub">why</h3>
       <p>the device matches tempo by changing speed, so the pitch moves with it. a song stored at the set tempo plays at its own pitch.
         a stretch beyond 15 % can be heard; a ratio keeps it small for songs at half or double time.</p>

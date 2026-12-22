@@ -995,7 +995,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 200 | u8 chain[4][48] |
 | 392 | u8 macro[4][25] |
 | 492 | u32 notes start, u16 notes len, u8 notes bits, u8 bakes (the baked wash: bits 0-3 the levels, 0 = none; bits 4-7 the washed stems, bit 4 + n = stem n; a track a washed stem and level: the bake table below) |
-| 500 | u32 orig_bpm, Q16.16 (pre-stretched songs) |
+| 500 | u32 orig_bpm, Q16.16 (pre-stretched songs: the tempo the song was counted at before the stretch, its own tempo divided by its ratio of the set tempo, so a song counted 2:1 has half its own here; `bpm` at 20 is then the tempo it was stretched to. The device reads `bpm` only) |
 | 504 | u8 tape bed (0 none; not 0: brown noise on the master while this song leads and plays, at the tuning record's `bed_lvl` (§11.1; by default about -46 dBFS rms before the master volume), added after the effects, the grains and the echoes. The packers set 1 on a song with a lo-fi stem. Before sp-1ll 0.24.0: a level 1-255 under the "other" stem); u24 stem pans (sp-1ll 0.19.0; 0 = all centered, older firmware plays them centered): 6 bits per stem, stem n in bits 6n..6n+5, two's complement -31 (left) .. 31 (right), -32 reads as -31; a mono stem (byte 197) pans as a point (constant power, +3 dB at either end), a stereo one as a balance (the far side down to off, the near side at 1) |
 | 508 | u32 crc32 of bytes [0, 508) |
 

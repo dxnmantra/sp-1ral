@@ -894,7 +894,8 @@ async function songPcm(p, tell) {
     for (const [i, s] of order.entries()) {
       tell(`stretching ${opts.names[i]} to ${st.project} bpm…`);
       const ch = [...Array(s.buf.numberOfChannels).keys()].map((c) => s.buf.getChannelData(c).slice());
-      const { channels } = await work({ op: "stretch", channels: ch, alpha, semis: ST.shift(), mode: s.role === 0 && !$("mix").checked ? "wsola" : "pv" }, ch.map((x) => x.buffer),
+      const drums = s.role === 0 && !$("mix").checked; // (drums have no pitch: a key shift leaves them as the stretch made them, every hit a copy)
+      const { channels } = await work({ op: "stretch", channels: ch, alpha, semis: drums ? 0 : ST.shift(), mode: drums ? "wsola" : "pv" }, ch.map((x) => x.buffer),
         (f) => { p.value = 0.2 * (i + f) / order.length; });
       bufs.push({ length: channels[0].length, numberOfChannels: channels.length, getChannelData: (c) => channels[c] });
     }

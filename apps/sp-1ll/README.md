@@ -885,7 +885,9 @@ at before. Split the difference sets the tempo at which the most stretched song 
 stretched the least. The key check compares neighbors of the set list (the same key, a fifth
 apart, relative major / minor fit) and names the smallest shift (up to 6 semitones either way)
 that fits; the shift is baked with the stretch, the header's key and the note track's pitch
-classes move with it. The list's tempos and keys are the cards' headers' (detected, or set by
+classes move with it (the drums stem is not shifted; a song uploaded as one mix is, whole). The
+studio is the only way to bake a ratio or a shift: `tools/sprl_song.py` has neither. A plan goes
+by the song's title. The list's tempos and keys are the cards' headers' (detected, or set by
 hand at upload); a by-hand value, ratio or shift chosen there is a plan kept with the set in the
 browser, used and dropped when the song's stems are uploaded again. The stretcher keeps every
 strong drum hit as a 1:1 copy at its stretched time (onsets by the rise of the energy or of the

@@ -59,7 +59,7 @@ export const SHIFTS = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]; // smallest
 export const keyShift = (key, neighbors) => SHIFTS.find((n) => neighbors.every((k) => compatible(k, transpose(key, n)))) ?? null;
 
 /** A note track (song.mjs noteEntry bytes) moved by semitones: its pitch classes are absolute. */
-export const transposeNotes = (track, semis) => track && track.map((x) => ((x & 15) === 15 ? x : (x & 0x70) | (((x & 15) + semis) % 12 + 12) % 12));
+export const transposeNotes = (track, semis) => track && track.map((x) => ((x & 15) === 15 ? x : (x & 0xF0) | (((x & 15) + semis) % 12 + 12) % 12));
 
 // ---- the bake ------------------------------------------------------------------------------------
 const TAPS = 32, PHASES = 512;
@@ -197,6 +197,8 @@ function songRow(x, i, list) {
     : `tempo ${x.bpmSrc}${set > 0 ? `, ${RATIOS.find(([r]) => r === x.ratio)[1]} ${fmtPct(stretchPct(x.own, set, x.ratio))}` : ""}`;
   const state = !x.grid || !(set > 0) ? "" : x.baked ? " · stored this way" : " · to store it this way, drop its stems again and upload";
   li.append(el("span", { className: "muted", textContent: `${tempo} · key ${x.keySrc}: ${keyLabel(x.sounding)}${state}` }));
+  if (list.some((y) => y.e.title === t && y.e.uid !== x.e.uid)) li.append(el("span", { className: "muted", textContent:
+    "another song of this title is in the set: the two share what is set here, and an upload takes the place of both." }));
   if (c && c.with === list[i - 1]) li.append(el("span", { className: "muted", textContent: // (said once, under the later song)
     `key clash with ${c.with.e.title || "untitled"} (${keyLabel(c.with.sounding)}) before it.${x.grid && set > 0 ? ` shift ${signed(shiftSum(x.p.shift || 0, c.shift))} st (${keyLabel(transpose(x.sounding, c.shift))}) fits.` : ""}` }));
   return li;

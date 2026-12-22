@@ -129,6 +129,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | granular set: function + fader 1 / 2 / 3 / 4 | | the set's macros; default: the playhead / granulate (a light echo .. the wash) / tone / ring (the band bank) |
 | granular set: function + track 1 / 2 / 3 held | | the set's actions on the grains; default: stutter / ring swell / crush (snapped) |
 | granular set: function + track 4 | | the hold: the songs loop from the next bar line, again lets the loop go at its end (or, by the set: the freeze) |
+| granular set, a song with a baked wash: function + fader 2 (or function + fwd held, the entry) | the level Play starts on: the washed stems are on that level's bakes from the first block, no crossfade (Track 2 lit in the layer); refused (no room for its reads): the double flash, the start dry | the wash's level: the washed stems go there one at a time |
 | chord set: function + rocker | the chords' rocker, with or without a strike first. Tap: strum the phrase's next chord (fwd up, rwd down; one strike: that chord); hold: sustain, arpeggiate or ratchet it. No strike in this Function hold: the last phrase goes on from where it stood, and with nothing played yet it is chord 1 of the song's key | same |
 | function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
@@ -500,7 +501,10 @@ in a track's level follows the music; the studio's audition makes a wash a stem 
 with the same gains, so it is the sum of the tracks the device plays, through the device's
 master at the volume a start has (its gain and soft limiter: the engine's own code). In a granular set such a song's Function layer is the
 wash's, in place of the live grains: fader 2 picks the level (its bottom the stems themselves,
-then the nearest level), and a move goes to the level the fader rests on, the washed stems one at
+then the nearest level). Stopped, the level is taken at once and is what Play starts on (the stems'
+voices go to their bakes where the song stands: nothing sounds, so no second voice and no crossfade;
+the devices' amounts and scenes set while stopped are on from the first block too; a stop keeps the
+wash where it is). Playing, a move goes to the level the fader rests on, the washed stems one at
 a time in the song's roll order: a stem's new track is opened in its slot, the two crossfade
 (equal power, the move's 250 ms shared out among the washed stems, 12 ms a stem at least) once its
 ring is full, then the next stem. There is never more than one voice above the four slots', and
@@ -1015,7 +1019,8 @@ song at a raised speed replays with it); a Track held with the rocker leaves the
 (a jam that set a cut slot's speed that way replayed with the slot un-cut); inside a baked wash's
 level move the speed's step up, a slot back from half speed, a mix-in, a swap, a roll or take and the
 master record are refused, a move waits for a speed step on its way up, and a freeze with no room
-for its way back is refused (a jam that played one of these there replays without it).
+for its way back is refused (a jam that played one of these there replays without it); a wash's
+level set while stopped is taken there (a start after it has no move).
 
 **Snap.** A snapped action (a loop, a chord or strum, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

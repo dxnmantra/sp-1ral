@@ -8498,6 +8498,143 @@ static void test_bake_speed(void)
 	bake_grp = 3;
 }
 
+/* Function + Play held: the transport stops. */
+static void fn_stop(void)
+{
+	key(ENG_FN, true);
+	step();
+	key(ENG_PLAY, true);
+	for (int b = 0; b < 700 && E.playing; b++) {
+		step();
+	}
+	key(ENG_PLAY, false);
+	step();
+	key(ENG_FN, false);
+	run(300);
+}
+
+/* A wash wanted while stopped is what Play starts on: the washed stems' voices go to their bakes
+ * where they stand, with no second voice, no crossfade and nothing asked of the player at Play.
+ * Before the first Play: drums and bass cut, Function + fader 2 to the top, Play: the two washed
+ * stems on their top bakes from the first block, no nack. The same after a stop inside the song:
+ * what Play brings is, sample for sample, what a run that took the wash up by a move while playing
+ * and stopped at the same block brings. Function + fwd held (the entry) while stopped: its level
+ * at once. A card rate with no room for the level's reads: refused, one nack, the start dry.
+ */
+static void test_bake_start(void)
+{
+	static int16_t up[300][ENG_BLOCK * 2];
+	int same = 0, loud = 0;
+
+	bake_grp = 12; /* other and vocals washed */
+	for (int pass = 0; pass < 2; pass++) { /* 0: the wash up while playing; 1: while stopped */
+		bk_setup(2, true);
+		tap(ENG_T1);
+		tap(ENG_T2);
+		if (!pass) {
+			fn_to(true);
+			bk_fader(1, 255);
+			fn_to(false);
+		}
+		run_to(96000);
+		CHECK(E.bk.cur == (pass ? 0 : 2) && E.slot[0].cut && E.slot[1].cut);
+		fn_stop();
+		CHECK(!E.playing);
+		fn_to(true);
+		bk_fader(1, 255);
+		fn_to(false);
+		run(300);
+		CHECK(E.bk.cur == 2 && !E.bk.st && bk_at(2) == 2 && bk_at(3) == 2 && bk_at(0) == 0 && voices_used() == 4);
+		CHECK(E.nacks == 0 && E.underruns == 0);
+		key(ENG_PLAY, true);
+		for (int b = 0; b < 300; b++) {
+			step();
+			if (b == 2) {
+				key(ENG_PLAY, false);
+			}
+			if (!pass) {
+				memcpy(up[b], out, sizeof(out));
+			} else {
+				same += !memcmp(up[b], out, sizeof(out));
+			}
+			loud += b == 0 && (out[50] || out[51] || out[100]);
+		}
+		CHECK(E.playing && E.nacks == 0 && E.underruns == 0 && bk_one_level());
+		bk_done();
+	}
+	CHECK(same == 300 && loud == 2);
+	/* before the first Play, by the fader and by the entry */
+	for (int pass = 0; pass < 2; pass++) {
+		lofi_half = true;
+		bake_songs(2);
+		setup(0, 65536);
+		E.cfg.pads = ENG_PAD_GRAIN;
+		faders(1023, 1023, 1023, 1023);
+		run(300);
+		tap(ENG_T1);
+		tap(ENG_T2);
+		fn_to(true);
+		if (pass) {
+			key(ENG_FWD, true);
+			run(200);
+			key(ENG_FWD, false);
+			step();
+		} else {
+			bk_fader(1, 255);
+		}
+		run(100);
+		CHECK(!E.playing && E.bk.cur == 2 && bk_at(2) == 2 && bk_at(3) == 2 && E.led[1] == 1023);
+		fn_to(false);
+		run(200);
+		int model = eng_fx_cycles(&E);
+
+		key(ENG_PLAY, true);
+		step();
+		key(ENG_PLAY, false);
+		CHECK(E.playing && (out[50] || out[51] || out[100]) && eng_fx_cycles(&E) == model);
+		run(500);
+		CHECK(E.nacks == 0 && E.underruns == 0 && E.bk.cur == 2 && !E.bk.st && bk_one_level() && voices_used() == 4);
+		bk_done();
+	}
+	/* a card with no room for the read rate refuses the level (here one too slow for the stems
+	 * themselves: this image's bakes read what its stems do): one nack, the start dry. The devices
+	 * and a scene set while stopped are on before Play.
+	 */
+	lofi_half = true;
+	bake_songs(2);
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_GRAIN;
+	E.capacity = 250; /* 150 blocks a second: 4 lo-fi voices read 190 */
+	faders(1023, 1023, 1023, 1023);
+	run(300);
+	fn_to(true);
+	bk_fader(1, 255);
+	run(100);
+	CHECK(E.nacks == 1 && E.nk.why == ENG_NK_READ && E.bk.cur == 0 && E.bk.want == 0 && bk_at(2) == 0 && bk_at(3) == 0);
+	bk_fader(0, 255);
+	tap(ENG_T1);
+	run(50);
+	CHECK(E.gr.von && E.bk.sc & 1u && E.bk.v[0] == 255);
+	fn_to(false);
+	key(ENG_PLAY, true);
+	step();
+	key(ENG_PLAY, false);
+	CHECK(E.playing && (out[50] || out[51] || out[100]) && E.gr.von && E.fx[ENG_FX_VERB].on);
+	run(500);
+	CHECK(E.nacks == 1 && E.underruns == 0 && E.bk.cur == 0 && !E.bk.st && bk_one_level() && voices_used() == 4);
+	E.capacity = 900; /* room: the level is taken where the song stands */
+	fn_stop();
+	fn_to(true);
+	bk_fader(1, 0);
+	bk_fader(1, 255);
+	run(100);
+	CHECK(E.nacks == 1 && E.bk.cur == 2 && bk_at(2) == 2 && bk_at(3) == 2);
+	fn_to(false);
+	bk_done();
+	printf("  baked wash: a level wanted while stopped is what Play starts on: %d of 300 blocks the samples of the wash taken up while playing\n", same);
+	bake_grp = 3;
+}
+
 /* A washed stem's bake goes where its stem goes: its slot's chain, pan and send. A slot panned
  * left plays its bake as it would the stem the track was made of, sample for sample; a wah on
  * the slot is heard on the bake. With something on the wash's bus (the layer's color and space on
@@ -11986,6 +12123,7 @@ int main(int argc, char **argv)
 	test_bake();
 	test_bake_four();
 	test_bake_speed();
+	test_bake_start();
 	test_bake_model();
 	test_bake_layer();
 	test_bake_fwd();

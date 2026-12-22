@@ -1516,6 +1516,30 @@ static int voice_spare(const struct eng *e)
 	return -1;
 }
 
+/* Voice v reads the track its stem has now (the stem, or its bake at the wash's level), nothing
+ * of another kept: silent until its ring is full.
+ */
+static void voice_track(struct eng *e, struct eng_voice *v)
+{
+	const struct eng_song *s = &e->tl[v->tl].song;
+	int k = v->stem;
+
+	if (e->rd.busy && e->rd.voice == v - e->voice) {
+		e->rd.voice = RD_DROP;
+	}
+	for (int i = 0; i < ENG_CACHE; i++) {
+		v->tag[i] = -1;
+		v->st[i] = ST_EMPTY;
+	}
+	v->dec_id = -1;
+	v->lba = s->stem[k].lba;
+	v->blocks = s->stem[k].blocks;
+	v->sh = s->stem[k].sh;
+	v->mono = s->mono >> k & 1u;
+	v->under = v->fill = true;
+	bk_src(e, v, bk_tgt(e, v->tl, k));
+}
+
 static int voice_alloc(struct eng *e, int slot, int j, int k)
 {
 	const struct eng_song *s = &e->tl[j].song;
@@ -1526,29 +1550,16 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 	}
 	struct eng_voice *v = &e->voice[n];
 
-	if (e->rd.busy && e->rd.voice == n) {
-		e->rd.voice = RD_DROP;
-	}
-	for (int i = 0; i < ENG_CACHE; i++) {
-		v->tag[i] = -1;
-		v->st[i] = ST_EMPTY;
-	}
-	v->dec_id = -1;
 	v->tl = (int8_t)j;
 	v->stem = (uint8_t)k;
 	v->slot = (uint8_t)slot;
-	v->lba = s->stem[k].lba;
-	v->blocks = s->stem[k].blocks;
-	v->sh = s->stem[k].sh;
-	v->mono = s->mono >> k & 1u;
+	voice_track(e, v);
 	v->trim = s->stem[k].gain;
 	v->dir = e->slot[slot].rev ? -1 : 1;
 	v->ipos = e->tl[j].S;
 	v->frac = 0;
-	v->under = v->fill = true; /* silent until its ring is full */
 	v->hold = v->det = v->br = v->stale = false;
 	v->uf = v->ufd = 0.0f;
-	bk_src(e, v, bk_tgt(e, j, k));
 	return n;
 }
 
@@ -7583,6 +7594,43 @@ static int bk_next(const struct eng *e)
 	return __builtin_ctz(mis);
 }
 
+/* Stopped, nothing sounds: every voice goes to level lv's track of its stem where it stands, with
+ * no second voice and no crossfade.
+ */
+static void bk_put(struct eng *e, int lv)
+{
+	e->bk.lvl = (uint8_t)lv;
+	e->bk.cur = (int8_t)lv;
+	for (int i = 0; i < ENG_VOICES; i++) {
+		struct eng_voice *v = &e->voice[i];
+
+		if (v->tl >= 0 && v->bk != bk_tgt(e, v->tl, v->stem)) {
+			voice_track(e, v); /* (its ring fills, and it picks up where it stands: recover) */
+		}
+	}
+}
+
+/* The level wanted while stopped is the one Play starts on. The bakes may read more than their
+ * stems (a lo-fi stem's in a song with a 48 kHz one): asked as a start is, and refused the level
+ * stays as it was.
+ */
+static void bk_place(struct eng *e)
+{
+	int was = e->bk.cur;
+
+	bk_put(e, e->bk.want);
+	e->bk.len = 0;
+	bool rd = admit(e, -1, false, 0);
+
+	if (!rd || !cpu_ok(e)) {
+		bk_put(e, was);
+		e->bk.want = (uint8_t)was;
+		e->bk.ref = true;
+		e->refusals++;
+		nack(e, rd ? ENG_NK_CPU : ENG_NK_READ);
+	}
+}
+
 /* A level move on its way: a stem between two levels, one whose turn or whose way back is still
  * to come, a freeze. What would raise the read rate or take a voice is refused until it is over
  * (bk_busy: the song speed up, a slot back from half speed, a mix-in, a swap, a roll or take, the
@@ -7675,6 +7723,9 @@ static void bk_step(struct eng *e)
 		e->bk.lvl = e->bk.want;
 		e->bk.to = (int8_t)e->bk.want;
 		e->bk.st = 1;
+	}
+	if (n && !e->playing && !e->bk.st && e->bk.want != e->bk.cur && e->blk - e->bk.at >= BK_GLIDE) {
+		bk_place(e);
 	}
 	if (busy >= 0 || !e->playing || e->bk.frz || e->tape != TAPE_OFF) {
 		return;

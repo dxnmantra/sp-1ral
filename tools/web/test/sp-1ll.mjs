@@ -1766,7 +1766,7 @@ int sp1ll_card_read(uint32_t lba, uint32_t n, uint8_t *dst) {
 int main(int argc, char **argv) {
 	static int ev[4096][4];
 	static int16_t out[192];
-	uint32_t s[19], at = (uint32_t)strtoul(argv[2], 0, 0), n = (uint32_t)strtoul(argv[3], 0, 0);
+	uint32_t s[21], at = (uint32_t)strtoul(argv[2], 0, 0), n = (uint32_t)strtoul(argv[3], 0, 0);
 	int ne = 0;
 	FILE *f = fopen(argv[1], "rb");
 	fseek(f, 0, SEEK_END); len = ftell(f); rewind(f); img = malloc((size_t)len);

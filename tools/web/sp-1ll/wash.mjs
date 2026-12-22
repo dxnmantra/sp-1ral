@@ -27,7 +27,8 @@ const SCENES = {
 };
 /** A wash: on (bake it into the upload), group (bit n: stem n of the upload's order), its levels, the fader, and the
  *  three devices, each an amount (its fader), the scene that is on and its two scenes. */
-export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, lowcut: 0, fader: 255, preset: "default", edited: false, levels: levelsDef(n),
+export const LOWCUT = 153; // the low cut a fresh wash has: 120 Hz (0 off, 1 .. 255: 20 Hz .. 400 Hz)
+export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, lowcut: LOWCUT, fader: 255, preset: "default", edited: false, levels: levelsDef(n),
   devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, scenes: SCENES[d].map((s) => ({ ...s })) }])) });
 
 
@@ -39,7 +40,7 @@ const DEEP = { size: 240, density: 255, spread: 230, scan: 10, feedback: 100, ke
 const deepDef = (n) => [...Array(n)].map((_, k) => { const t = n > 1 ? k / (n - 1) : 1, a = levelDef(0); return Object.fromEntries(LEVEL_KEYS.map((key) => [key, lerp(a[key], DEEP[key], t)])); });
 const scenesDef = () => Object.fromEntries(Object.keys(DEVICES).map((d) => [d, SCENES[d].map((s) => ({ ...s }))]));
 /** The built-in presets, by name: { levels, scenes: { device: its two scenes } }. */
-export const PRESETS = { default: () => ({ lowcut: 0, levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ lowcut: 0, levels: deepDef(4), scenes: scenesDef() }) };
+export const PRESETS = { default: () => ({ lowcut: LOWCUT, levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ lowcut: LOWCUT, levels: deepDef(4), scenes: scenesDef() }) };
 /** A wash's sound as a preset. */
 export const presetOf = (w) => ({ lowcut: w.lowcut || 0, levels: w.levels.map((l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k]]))),
   scenes: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, w.devices[d].scenes.map((s) => Object.fromEntries(DEVICES[d].map((k) => [k, s[k] ?? 0])))])) });

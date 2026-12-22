@@ -71,7 +71,7 @@ void sp1ll_bake_run(int n);
 /* The studio's wash (render.c; engine/wash.h): a group's stems through the wash levels, as the
  * bakes and as the player hears them. Par (SP1LL_WASH_PAR bytes): 0 levels (1 .. WASH_LEVELS),
  * 1 fader 2 (of 255: the bake it picks, wash_xf), 2 the song's key (tonic, 0x80 minor, 0x40
- * none), 3 the low cut on what the grains get (0 off, else 20 Hz .. 800 Hz), 4 bit 0 "wash only" (a listener's switch: the dry group and the rest left out of the
+ * none), 3 the low cut on what the grains get (0 off, else 20 Hz .. 400 Hz), 4 bit 0 "wash only" (a listener's switch: the dry group and the rest left out of the
  * mix), 8 + 16 k level k's record (wash.h), then three device records of 8 B: space at 136
  * (amount, decay, tone, smear, time, wet), color at 144 (amount, drive, wow, crush, tone), ring
  * at 152 (amount, pitch, decay, tone, wet, waves, noise, rate). A device at amount 0 is not run.

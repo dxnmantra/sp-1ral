@@ -179,7 +179,8 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), eng = await WA.washEngine(wasm);
     const bk = (hz, lowcut) => rms(WA.renderBakes(eng, { levels: wash.levels, lowcut }, sine(hz), 1)[2]);
     const lo = [bk(60, 0), bk(60, 128), bk(60, 255)], hi = [bk(5000, 0), bk(5000, 255)];
-    assert.ok(lo[0] > 1000 && lo[1] < lo[0] / 4 && lo[2] < lo[0] / 60, `60 Hz through the wash: ${lo.map((v) => v.toFixed(0))} (the cut at 0, 128 (126 Hz), 255 (800 Hz))`);
+    assert.ok(lo[0] > 1000 && lo[1] < lo[0] / 2 && lo[2] < lo[0] / 20, `60 Hz through the wash: ${lo.map((v) => v.toFixed(0))} (the cut at 0, 128 (88 Hz), 255 (400 Hz))`);
+    assert.equal(WA.washDef().lowcut, 153, "a fresh wash: 120 Hz");
     assert.ok(Math.abs(hi[1] / hi[0] - 1) < 0.1, `5 kHz: ${hi.map((v) => v.toFixed(0))}`);
     const q = new WA.WashPlayer(eng, sine(60), null, 1), dry = new Int16Array(2 * F); q.set(WA.washPar({ ...wash, lowcut: 255 }, 0, 0)); while (q.pos < F) { const at = q.pos; dry.set(q.run(), 2 * at); }
     assert.ok(Math.abs(rms(dry) / rms(sine(60)) - 1) < 0.01, "the dry group is not cut"); }

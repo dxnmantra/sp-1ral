@@ -433,8 +433,8 @@ static void wash_block(int o, int nb)
 		bl[0][i] = only ? 0.0f : il[i];
 		br[0][i] = only ? 0.0f : ir[i];
 	}
-	if (p[3]) { /* the low cut: what the grains get (not the dry group), 12 dB an octave below 20 Hz .. 800 Hz */
-		float fc = 20.0f * fx_exp2(5.321928f * (float)p[3] * u), k = fx_tan(3.1415927f * fc / (float)(48000 >> W.hs));
+	if (p[3]) { /* the low cut: what the grains get (not the dry group), 12 dB an octave below 20 Hz .. 400 Hz (153: 120 Hz) */
+		float fc = 20.0f * fx_exp2(4.321928f * (float)p[3] * u), k = fx_tan(3.1415927f * fc / (float)(48000 >> W.hs));
 		float a = 1.0f / (1.0f + k), b = (1.0f - k) * a;
 
 		for (int c = 0; c < 2; c++) {

@@ -312,14 +312,14 @@ test("w: the sand view: a function of the settings and the time; five values; at
       st.wander = d.reduce((s, x) => s + Math.abs(x - med), 0) / Math.max(1, d.length); st.stood = d.filter((x) => x === 0).length / Math.max(1, d.length);
       for (const [key, v] of Object.entries(st)) if (typeof v === "number") sum[key] = (sum[key] || 0) + v / TS.length; }
     return sum; };
-  const straight = (w) => { w.levels[3].scan = 255; w.levels[3].drift = 0; }, noisy = (w) => { w.devices.ring.scenes[0].noise = 255; };
+  const straight = (w) => { w.levels[3].scan = 255; w.levels[3].drift = 0; }, noisy = (w) => { w.devices.ring.scenes[0].noise = 255; }, fbUp = (w) => { w.levels[3].feedback = 255; };
   // [page, knob, the measurable, its name, the least factor top / bottom (below 1: it falls), settings beside]
   const KNOBS = [
     ["wash", "size", (s) => s.dash / s.grains, "a grain's mean dash, cells", 10], ["wash", "density", (s) => s.grains, "grains in the window", 5], ["wash", "spread", (s) => 1 + s.off / s.grains, "mean distance from the column, cells (+ 1)", 20],
     ["wash", "scan", (s) => 1 + s.lag, "the lag bar's length, cells (+ 1)", 1 / 20], ["wash", "scan", (s) => 0.01 + s.stood, "the share of the path standing still", 1 / 10, (w) => { w.levels[3].drift = 0; }],
     ["wash", "feedback", (s) => 1 + s.back, "grains back at the top (+ 1)", 20], ["wash", "keep", (s) => 1 + s.kept, "kept tape cells (+ 1)", 50],
     ["wash", "reverse", (s) => 0.01 + s.left / s.grains, "the share leaning left", 50], ["wash", "octaves", (s) => 0.01 + s.other / s.grains, "the share on another note", 50], ["wash", "drift", (s) => 0.05 + s.wander, "the path's wander, cells a row", 8, straight],
-    ["wash", "tone", (s) => 0.01 + s.dull / s.grains, "the share dull (two wide)", 1 / 50], ["wash", "tone", (s) => 0.01 + s.thin / s.grains, "the share thin (dotted)", 50], ["wash", "pitch", (s) => s.speed, "the fall, cells a frame", 3.9],
+    ["wash", "tone", (s) => 0.01 + s.dull / s.back, "the share of those come back that is dull (two wide)", 1 / 50, fbUp], ["wash", "tone", (s) => 0.01 + s.thin / s.back, "the share of those come back that is thin (dotted)", 50, fbUp], ["wash", "pitch", (s) => s.speed, "the fall, cells a frame", 3.9],
     ["wash", "layers", (s) => 1 + s.planes, "grains on planes behind the first (+ 1)", 20], ["wash", "head", (s) => 1 + ((s.nowx - s.headx) % (W - 8) + (W - 8)) % (W - 8), "the head's place behind now, cells (+ 1)", 1 / 50], ["wash", "gain", (s) => s.outSum / s.out, "the mean value of a grain leaving", 2],
     ["ring", "pitch", (s) => s.stringRow, "the strings' mean row", (G.in1(1) - G.in0(1) - 2 * 9) / -400], ["ring", "decay", (s) => s.pluck, "plucked cells", 5], ["ring", "tone", (s) => s.stringTop / s.stringLow, "the upper strings' light over the lower ones'", 5],
     ["ring", "wet", (s) => 1 + s.stringSum, "the strings' light (+ 1)", 1000], ["ring", "waves", (s) => 1 + s.stringDark, "dark string cells (+ 1)", 200], ["ring", "noise", (s) => 1 + s.stringDark, "dark string cells (+ 1)", 200], ["ring", "rate", (s) => s.stringRuns, "changes of value along the strings", 4, noisy],
@@ -356,6 +356,8 @@ test("w: the sand view: a function of the settings and the time; five values; at
     let fun = 0; for (let i = 0; i < g.F * wd; i++) fun += px[i] > 0;
     assert.ok(fun >= g.F && px.length === wd * ht && wins(px, wd, g).every(([n]) => n > 0), `${wd} x ${ht}`);
   }
+  // the wash's tone is the filter in the feedback's way: with no feedback it changes nothing
+  { const f = (v) => frame(wash((w) => { full(w); w.levels[3].feedback = 0; w.levels[3].tone = v; }), 5000, "wash").px; assert.deepEqual(f(0), f(128)); assert.deepEqual(f(255), f(128)); }
   // the fader between dry and the first level: the stream dims as the grains come up
   { const lo = frame(wash((w) => { w.fader = 20; })).st, hi = frame(wash((w) => { w.fader = 60; })).st; assert.ok(lo.grains > 0 && lo.grains === hi.grains && lo.stream > hi.stream - 1 && lo.outSum <= hi.outSum); }
 });

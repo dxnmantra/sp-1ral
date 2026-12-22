@@ -185,10 +185,10 @@ export function relevel(levels, n) {
 // comes back). The column is lit dimly down the window; drift makes it wander. Grains are born under it: spread
 // scatters them around it, density is how many a second, size the dash's length, reverse the share that leans left,
 // pitch the speed of the fall in this window (faster and shorter up, slower and longer down), octaves the share on
-// another note (those fall at half, one and a half or twice the speed, a step brighter), tone below its center the
-// share two cells wide and a step dimmer (dull), above it the share drawn dotted (thin), layers the planes of rain
+// another note (those fall at half, one and a half or twice the speed, a step brighter), layers the planes of rain
 // (each a step dimmer, a little aside), feedback the share that goes back to the window's top at its bottom rule, a
-// step dimmer each time, gain the brightness of what leaves the window (0 is unity, as the record has it).
+// step dimmer each time, tone (the filter in that way back: no feedback, no tone) below its center the share of
+// those come back two cells wide (dull), above it the share drawn dotted (thin), gain the brightness of what leaves the window (0 is unity, as the record has it).
 // The ring window: ten strings, the bank's bands, low at the bottom. pitch moves the whole stack up or down, wet is
 // their brightness against the grains' (which dim), tone which strings are solid (below center the low ones, above
 // it the high ones; the others thin out), waves thins each string in a sine that travels along it, each string a
@@ -385,25 +385,25 @@ export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new U
       const dir = h(1) < wa.reverse ? -1 : 1, oc = h(2) < wa.octaves ? (h(3) < 0.5 ? 0.5 : h(3) < 0.75 ? 1.5 : 2) : 1, f = pf * oc, vy = vf * f, tw = hw / vy;
       const len = clamp(Math.round(len0 / f), 1, 2 * hw), dull = wa.tone < 0.5 && h(4) < (0.5 - wa.tone) * 2, thin = wa.tone > 0.5 && h(4) < (wa.tone - 0.5) * 2;
       const off = (2 * h(5) - 1) * wa.spread * Wt / 2, x0 = M + wrap(col(b0) + off + 3 * p);
-      let b = 3 - p + (oc !== 1 ? 1 : 0) - (dull ? 1 : 0) + hotAll + (is("wash.reverse") && dir < 0 ? 1 : 0) + (is("wash.octaves") && oc !== 1 ? 1 : 0) + (is("wash.tone") && (dull || thin) ? 1 : 0) + (is("wash.layers") && p ? 1 : 0);
+      let b = 3 - p + (oc !== 1 ? 1 : 0) + hotAll + (is("wash.reverse") && dir < 0 ? 1 : 0) + (is("wash.octaves") && oc !== 1 ? 1 : 0) + (is("wash.layers") && p ? 1 : 0);
       const pass = Math.floor(age / tw);
       if (pass === 0) { // in the window
         const y = yT + vy * age;
-        dash(x0 + dir * 0.04 * (y - yT), y, len, dir, gB(b), dull, thin, id, vy, yT, yB);
-        st.grains++; st.dash += len; st.left += dir < 0; st.other += oc !== 1; st.dull += dull; st.thin += thin; st.planes += p > 0; st.off += Math.abs(off);
+        dash(x0 + dir * 0.04 * (y - yT), y, len, dir, gB(b), false, false, id, vy, yT, yB);
+        st.grains++; st.dash += len; st.left += dir < 0; st.other += oc !== 1; st.planes += p > 0; st.off += Math.abs(off);
         continue;
       }
-      if (pass <= 3) { // the feedback: back at the top at the bottom rule, a step dimmer each time
-        let ok = true;
+      if (pass <= 3) { // the feedback: back at the top at the bottom rule, a step dimmer each time; the tone is in that way back only
+        let ok = true; const fbHot = (is("wash.feedback") ? 1 : 0) + (is("wash.tone") && (dull || thin) ? 1 : 0);
         for (let k = 1; k <= pass; k++) ok = ok && hash(id, 60 + k) < wa.feedback;
-        if (ok && b - pass + (is("wash.feedback") ? 1 : 0) >= 1) { const y = yT + vy * (age - pass * tw); dash(x0 + dir * 0.04 * (y - yT) + 2 * pass, y, len, dir, gB(b - pass + (is("wash.feedback") ? 1 : 0)), dull, thin, id, vy, yT, yB); st.back++; }
+        if (ok && b - pass + fbHot >= 1) { const y = yT + vy * (age - pass * tw); dash(x0 + dir * 0.04 * (y - yT) + 2 * pass, y, len, dir, gB(b - pass + fbHot), dull, thin, id, vy, yT, yB); st.back++; st.dull += dull; st.thin += thin; }
       }
       if (ghost.wash) continue; // (a ghost sends nothing on)
       const y = yB + vOut * (age - tw); // out of the window: on through the devices, at the gain's brightness
       if (y >= H + len) continue;
       b = clamp(b + gl + (is("wash.gain") ? 1 : 0), 1, 4);
       st.out++; st.outSum += gB(b);
-      dash(x0 + dir * 0.04 * hw, y, len, dir, gB(b), dull, thin, id, vOut, yT, H);
+      dash(x0 + dir * 0.04 * hw, y, len, dir, gB(b), false, false, id, vOut, yT, H);
     }
   }
   return px;

@@ -56,6 +56,7 @@ async function load(at) {
     if (g !== gen) return; // a newer load or a stop came in
     await audio();
     pv.image = image; pv.key = key; pv.frames = frames;
+    image.set(ctx.header(image), 0); // (a kept image: the chains and macros as they are now)
     const first = !node.loaded; node.loaded = true;
     post({ op: "load", wasm: first ? wasm.slice(0) : undefined, image: image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), set: ctx.set?.(), at, frames, faders: ctx.faders(), loop: pv.looping ? pv.loop : null });
     pv.on = true; pv.pos = at;

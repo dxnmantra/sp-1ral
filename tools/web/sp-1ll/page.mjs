@@ -1632,11 +1632,21 @@ function previewHeader(image) {
   new DataView(h.buffer).setUint32(508, G.crc32(h.subarray(0, 508)), true);
   return h;
 }
+/** The preview's image, kept while nothing that feeds it has changed (the same stems, the same audio key, the same
+ *  wash key): a play after a stop is the kept one, and a press while it packs waits for that pack, not a second one.
+ *  A pack can't be stopped; one whose song has changed since is left to end unheard. */
+let previewPack = null; // { key, stems, wash, made: a promise of { image, key, frames } }
+function previewImage() {
+  const key = audioKey(), stems = st.stems.map((s) => s.buf), wash = washKey(), kept = previewPack;
+  const same = kept && kept.key === key && kept.wash === wash && kept.stems.length === stems.length && kept.stems.every((b, i) => b === stems[i]);
+  if (same) return kept.made;
+  const made = packImage({ value: 0 }, () => {}).then((image) => ({ image, key, frames: G.parseSongHeader(image).frames }));
+  previewPack = { key, stems, wash, made };
+  made.catch(() => { if (previewPack?.made === made) previewPack = null; }); // (a pack that failed is not kept)
+  return made;
+}
 PV.init({
-  pack: async () => {
-    const key = audioKey(), image = await packImage({ value: 0 }, () => {});
-    return { image, key, frames: G.parseSongHeader(image).frames };
-  },
+  pack: previewImage,
   audioKey, header: previewHeader, tune: () => T.pack(costTable()), faders: RK.liveFaders,
   // the wash's layer as the set has it: the entry, what the devices are on, and the plate's scenes when the set says so
   wash: () => { try { return SET.setRecord({ settings: { wash: washSet(st.set.settings.wash) } }).slice(0, 512); } catch { return null; } },

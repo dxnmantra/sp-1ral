@@ -773,6 +773,22 @@ try {
     assert.equal(await js(`[...document.querySelectorAll("#dev .khit")].filter((b) => !b.hidden).length`), 0);
     assert.equal(await js(`document.getElementById("rocker").hidden`), true);
     assert.equal(await js(`document.getElementById("pv-time").textContent.split(" / ")[0]`), "0:00.0");
+    // play again with nothing changed: the kept image, not a second pack; presses while it packs wait for the one pack;
+    // the bits changed: another image
+    const click = (id) => js(`document.getElementById("${id}").click()`);
+    const playing = () => until(`window.__pv().on && !window.__pv().busy`, "playing again", 60000);
+    await js(`window.__img = window.__pv().image`);
+    await click("play"); await playing();
+    assert.equal(await js(`window.__pv().image === window.__img`), true, "play after stop: the kept image");
+    await click("stop");
+    await js(`(() => { const x = document.getElementById("bits"); x.dataset.was = x.dataset.was || x.value; x.value = "8"; x.dispatchEvent(new Event("change")); })()`);
+    await click("play"); await click("stop"); await click("play"); await playing();
+    assert.equal(await js(`window.__pv().image === window.__img`), false, "an option changed: a new image");
+    await js(`window.__img = window.__pv().image`);
+    await click("stop"); await click("play"); await click("stop"); await click("play"); await playing();
+    assert.equal(await js(`window.__pv().image === window.__img`), true, "presses in a row: the kept image");
+    await click("stop");
+    await js(`(() => { const x = document.getElementById("bits"); x.dataset.was = x.dataset.was || x.value; x.value = x.dataset.was; x.dispatchEvent(new Event("change")); })()`);
   });
 
   await check("the wash: the sand view in three values, a device at its minimum leaves the stream alone and a raised one changes it, the funnel at any width; one device a page; the audition plays across pages, scene keys; the upload carries the bakes", async () => {

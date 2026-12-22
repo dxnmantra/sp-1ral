@@ -1364,7 +1364,7 @@ function update() {
   $("connect").textContent = st.link ? "connected" : "connect installer…";
   $("link-line").textContent = st.link ? "installer connected" : "no device link";
   $("connect").disabled = st.busy || !!st.link;
-  const ready = st.stems.length && !stemError() && st.lib && !st.busy && (!first || $("first-ok").checked);
+  const ready = st.stems.length && !stemError() && st.lib && !st.busy && (!first || $("first-ok").checked) && !ST.blocked();
   $("upload").disabled = !ready;
   const todo = st.queue.filter((s) => s.state !== "done" && !s.bad);
   $("batch-run").disabled = !todo.length || !st.lib || !!st.busy || (first && !$("first-ok").checked);

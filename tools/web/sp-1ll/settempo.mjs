@@ -109,6 +109,10 @@ export function bake(stretch, channels, alpha, semis, mode, progress) {
 }
 /** Whether a song can be baked: the stretcher's range holds the stretch and the shift together. */
 export const inRange = (alpha, semis) => { const a = shiftPlan(alpha, semis).alpha; return a >= STRETCH_MIN && a <= STRETCH_MAX; };
+/** Whether a song of `own` bpm can be baked at `ratio` of the set tempo with a shift. */
+export const reaches = (own, set, ratio, semis) => inRange(own / (set * ratio), semis);
+/** What to do about a song that cannot. */
+export const tooFar = (name, semis) => `${name} cannot be stretched this far: pick another ratio${semis ? " or a smaller shift" : ""}.`;
 
 // ---- the studio: the song's ratio and shift, the set tempo plate ----------------------------------------
 // The plan is kept with the set (set.plan, by song title; never uploaded): { bpm, key (by hand), ratio, shift }.
@@ -146,6 +150,12 @@ export function byHand(plan, hand) {
 export function ratio() { const s = H?.loaded(); return s?.stretched ? ratioOf(s.bpm, H.project(), planned(s.title).ratio) : 1; }
 export function shift() { const s = H?.loaded(); return s?.stretched ? planned(s.title).shift || 0 : 0; }
 
+/** Why the loaded song cannot be uploaded as planned ("": it can): the stretch and the shift are beyond the stretcher. */
+export function blocked() {
+  const s = H?.loaded();
+  return s?.stretched && s.bpm > 0 && !reaches(s.bpm, H.project(), ratio(), shift()) ? tooFar(s.title || "the song", shift()) : "";
+}
+
 /** A select's choices: opts [{ value, text, note (beside it in the lit menu, panel.mjs), disabled }], `value` chosen. */
 function fill(select, opts, value) {
   select.replaceChildren(...opts.map((o) => {
@@ -166,8 +176,9 @@ function menu(label, opts, value, on) {
 }
 const ratioOpts = (own, set, semis) => [
   { value: "", text: `auto: ${RATIOS.find(([r]) => r === autoRatio(own, set))[1]}`, note: fmtPct(stretchPct(own, set, autoRatio(own, set))) },
-  ...candidates(own, set).map((c) => ({ value: c.ratio, text: c.name, note: fmtPct(c.pct), disabled: !inRange(own / (set * c.ratio), semis) }))];
-const shiftOpts = (key) => SHIFTS.toSorted((a, b) => a - b).map((n) => ({ value: n, text: n ? `${signed(n)} st` : "no shift", note: key === null ? "" : keyLabel(transpose(key, n)) }));
+  ...candidates(own, set).map((c) => ({ value: c.ratio, text: c.name, note: fmtPct(c.pct), disabled: !reaches(own, set, c.ratio, semis) }))];
+const shiftOpts = (key, own, set, ratio) => SHIFTS.toSorted((a, b) => a - b).map((n) => ({ value: n, text: n ? `${signed(n)} st` : "no shift",
+  note: key === null ? "" : keyLabel(transpose(key, n)), disabled: !reaches(own, set, ratio, n) }));
 const keyOpts = (stored) => [{ value: "", text: `as stored: ${keyLabel(stored)}` },
   ...[0, 0x80].flatMap((mode) => Array.from({ length: 12 }, (_, t) => ({ value: t | mode, text: keyLabel(t | mode) })))];
 /** A shift on top of the one chosen, as the menu has it (-6 .. 6). */
@@ -184,7 +195,8 @@ function rows() {
     return { e, p, grid, own, key, ratio: r, sounding: transpose(key, p.shift || 0),
       bpmSrc: p.bpm ? "by hand" : !h ? "stored" : h.tflags & T_BPMHAND ? "by hand" : "detected",
       keySrc: p.key !== undefined ? "by hand" : !h ? "stored" : h.tflags & T_KEYHAND ? "by hand" : "detected",
-      baked: !!(e.flags & F_STRETCH) && Math.abs(e.bpm - set) < 0.005 && r === 1 && !p.bpm && !p.shift };
+      baked: !!(e.flags & F_STRETCH) && Math.abs(e.bpm - set) < 0.005 && r === 1 && !p.bpm && !p.shift,
+      far: grid && set > 0 && own > 0 && !reaches(own, set, r, p.shift || 0) };
   }).filter(Boolean);
 }
 
@@ -205,12 +217,12 @@ function songRow(x, i, list) {
     lcd.append(bpm, el("em", { textContent: "bpm" }));
     li.append(lcd);
     if (set > 0) li.append(menu(`ratio of ${t}`, ratioOpts(x.own, set, x.p.shift || 0), x.p.ratio ?? "", (v) => plan(t, { ratio: v === "" ? undefined : +v })),
-      menu(`shift of ${t}`, shiftOpts(x.key), x.p.shift || 0, (v) => plan(t, { shift: +v })));
+      menu(`shift of ${t}`, shiftOpts(x.key, x.own, set, x.ratio), x.p.shift || 0, (v) => plan(t, { shift: +v })));
   }
   li.append(menu(`key of ${t}`, keyOpts(x.e.key), x.p.key ?? "", (v) => plan(t, { key: v === "" ? undefined : +v })));
   const c = clash(x.sounding, [list[i - 1], list[i + 1]]), tempo = !x.grid ? "no grid: plays at its own tempo"
     : `tempo ${x.bpmSrc}${set > 0 ? `, ${RATIOS.find(([r]) => r === x.ratio)[1]} ${fmtPct(stretchPct(x.own, set, x.ratio))}` : ""}`;
-  const state = !x.grid || !(set > 0) ? "" : x.baked ? " · stored this way" : " · to store it this way, drop its stems again and upload";
+  const state = !x.grid || !(set > 0) ? "" : x.baked ? " · stored this way" : x.far ? ` · ${tooFar("it", x.p.shift)}` : " · to store it this way, drop its stems again and upload";
   li.append(el("span", { className: "muted", textContent: `${tempo} · key ${x.keySrc}: ${keyLabel(x.sounding)}${state}` }));
   if (list.some((y) => y.e.title === t && y.e.uid !== x.e.uid)) li.append(el("span", { className: "muted", textContent:
     "another song of this title is in the set: the two share what is set here, and an upload takes the place of both." }));
@@ -232,16 +244,19 @@ export function show() {
   const s = H.loaded(), set = H.project(), list = rows(), p = planned(s.title);
   if (s.stretched) {
     fill($("ratio"), ratioOpts(s.bpm, set, p.shift || 0), p.ratio ?? "");
-    fill($("shift"), shiftOpts(s.key), p.shift || 0);
-    const c = loadedClash(s, list);
-    $("shift-note").textContent = !c ? "" : `key clash with ${c.with.e.title || "untitled"} (${keyLabel(c.with.sounding)}) in the set: shift ${signed(shiftSum(shift(), c.shift))} st (${keyLabel(transpose(s.key, shift() + c.shift))}) fits.`;
+    fill($("shift"), shiftOpts(s.key, s.bpm, set, ratio()), p.shift || 0);
+    const c = loadedClash(s, list), far = blocked();
+    $("shift-note").classList.toggle("error", !!far);
+    $("shift-note").textContent = far || (!c ? "" : `key clash with ${c.with.e.title || "untitled"} (${keyLabel(c.with.sounding)}) in the set: shift ${signed(shiftSum(shift(), c.shift))} st (${keyLabel(transpose(s.key, shift() + c.shift))}) fits.`);
   }
   $("st-bpm").value = set || "";
   $("st-songs").replaceChildren(...list.map(songRow));
-  const stretches = list.filter((x) => x.grid && set > 0).map((x) => Math.abs(stretchPct(x.own, set, x.ratio)));
+  const far = list.filter((x) => x.far), stretches = list.filter((x) => x.grid && set > 0).map((x) => Math.abs(stretchPct(x.own, set, x.ratio)));
   $("st-status").textContent = !list.length ? "add songs to the set list to plan its tempo."
     : !(set > 0) ? "no set tempo: every song plays at the lead song's tempo, and its pitch follows."
-      : stretches.length ? `the most a song is stretched: ${Math.max(...stretches).toFixed(1)} %.` : "";
+      : far.length ? far.map((x) => tooFar(x.e.title || "untitled", x.p.shift)).join(" ")
+        : stretches.length ? `the most a song is stretched: ${Math.max(...stretches).toFixed(1)} %.` : "";
+  $("st-status").classList.toggle("error", set > 0 && far.length > 0);
 }
 
 /** The song headers the plan reads its tempos from (the tempo before the stretch, what was set by hand). */

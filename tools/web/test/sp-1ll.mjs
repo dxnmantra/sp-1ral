@@ -2121,6 +2121,18 @@ test("s: the processor check: what it lists the engine at the device's cap refus
     assert.ok(Math.max(...y.subarray(1000, 35000).map(Math.abs)) < 0.01, "21 kHz read 4 semitones up");
   });
 
+  test("set tempo: what the stretcher cannot reach is known before the upload: the stretch and the shift together", () => {
+    assert.ok(ST.reaches(120, 77, 1, 0) && ST.reaches(120, 77, 2, 5));
+    assert.ok(!ST.reaches(120, 77, 1, 5), "x 1.56 and +5 st: x 2.08"); // the upload that stopped at "alpha 2.08 not in [0.5, 2]"
+    assert.ok(!ST.reaches(120, 55, 1, 0) && ST.reaches(120, 55, 2, 0), "a set tempo moved under a chosen 1:1");
+    for (const [own, set, r, n] of [[120, 77, 1, 5], [120, 61, 1, 0], [100, 240, 1, -6], [90, 100, 0.5, 0], [150, 77, 2, 6]]) {
+      const alpha = own / (set * r), run = () => ST.bake(Z.stretch, [new Float32Array(4800)], alpha, n, "pv");
+      if (ST.reaches(own, set, r, n)) run(); else assert.throws(run, RangeError, `${own} at ${set}, ${r}, ${n} st`);
+    }
+    assert.equal(ST.tooFar("teeth", 5), "teeth cannot be stretched this far: pick another ratio or a smaller shift.");
+    assert.equal(ST.tooFar("teeth", 0), "teeth cannot be stretched this far: pick another ratio.");
+  });
+
   test("set tempo: a plan's by-hand tempo and key go into the song panel with their song, and leave with it", () => {
     assert.deepEqual(ST.byHand({ bpm: 120, key: 0x81 }, { bpm: 0, key: "auto" }), { bpm: 120, key: "129" });
     assert.deepEqual(ST.byHand({}, { bpm: 120, key: "129" }), { bpm: 0, key: "auto" }, "the next song, no plan: detected again");

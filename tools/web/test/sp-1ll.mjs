@@ -2121,6 +2121,21 @@ test("s: the processor check: what it lists the engine at the device's cap refus
     assert.ok(Math.max(...y.subarray(1000, 35000).map(Math.abs)) < 0.01, "21 kHz read 4 semitones up");
   });
 
+  test("set tempo: the detected grid is fitted to the whole song: the tempo to a part in 10000, the last beat on the grid, the beat on the kick", () => {
+    for (const bpm of [100, 119.998, 87.3]) { // (a tempo from the spacing of a few beats read 100.44, 119.68, 87.21 here: the last beat 280, 14, 195 ms off)
+      const n = SR * 200, x = new Float32Array(n), P = 60 / bpm * SR, r = rnd(5);
+      for (let k = 0; k * P / 2 < n - SR; k++) { // eighths: a kick on the beat, a hat between (the stronger onset)
+        const at0 = Math.round(SR / 2 + k * P / 2);
+        if (k % 2) hat(x, at0, r); else kick(x, at0);
+      }
+      for (let i = 0; i < n; i++) x[i] *= 4; // (the hat's level: 0.2)
+      const d = D.detect(x.slice(), x, 4), beat = 60 / d.bpm * SR, last = SR / 2 + Math.floor((n - 2 * SR) / P) * P;
+      const off = (t) => { const v = ((t - d.downbeat) % beat + beat) % beat; return (v > beat / 2 ? v - beat : v) / 48; };
+      assert.ok(Math.abs(d.bpm / bpm - 1) < 1e-4, `${bpm} read as ${d.bpm}`);
+      assert.ok(Math.abs(off(SR / 2)) < 12 && Math.abs(off(last)) < 12, `${bpm}: the first kick ${off(SR / 2).toFixed(1)} ms off the grid, the last ${off(last).toFixed(1)}`);
+    }
+  });
+
   test("set tempo: a pre-stretched song's header keeps the ratio it was counted at (tempo flags bits 5-7): its own tempo is read back", () => {
     assert.deepEqual(ST.RATIOS.map(([r]) => ST.ratioFlags(r) >> 5), [0, 1, 2, 3, 4, 5, 6], "CONTRACTS' table: 1:1, 2:1, 1:2, 3:2, 2:3, 4:3, 3:4");
     for (const [ratio] of ST.RATIOS) {

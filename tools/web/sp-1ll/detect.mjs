@@ -2,7 +2,8 @@
 // sp-1ll tempo, downbeat and key detection. Pure functions on mono Float32Array at 48 kHz; the
 // worker runs them, node tests call them directly.
 //   tempo: spectral flux (21.3 ms hop at 12 kHz), autocorrelation tempogram over 60-200 BPM
-//          with a log-normal prior at 120, comb refinement, dynamic-programming beat tracking
+//          with a log-normal prior at 120, comb refinement; then the grid (tempo and phase)
+//          fitted to the onsets of the whole song
 //   downbeat: low-band (< 150 Hz) energy per beat phase over 4 phases
 //   key: chroma (65 Hz - 2 kHz) against the Krumhansl-Kessler profiles, 24 keys, top 2
 
@@ -97,39 +98,36 @@ export function tempo(o) {
   return bpm;
 }
 
-/** Beat frames (onset-frame index) by dynamic programming (tightness 100) around period bpm. */
-export function track(o, bpm) {
-  const P = 60 / (bpm * HOP_S), n = o.length, C = new Float64Array(n), from = new Int32Array(n).fill(-1);
-  for (let t = 0; t < n; t++) {
-    let best = 0, arg = -1;
-    for (let p = Math.max(0, Math.floor(t - 2 * P)); p <= t - Math.round(P / 2); p++) {
-      const s = C[p] - 100 * Math.log((t - p) / P) ** 2;
-      if (arg < 0 || s > best) { best = s; arg = p; }
-    }
-    C[t] = o[t] + (arg >= 0 ? Math.max(0, best) : 0);
-    from[t] = arg >= 0 && best > 0 ? arg : -1;
+const HARMONICS = [1, 2, 4]; // the beat, its half and its quarter: the finer ones tell the tempo, the beat tells the phase
+/** The grid that fits the onsets of the whole song: of the tempos within 1.5 % of `bpm`, the one whose beat rate and
+ *  its harmonics are strongest in the onset strength over all of it (a tempo taken from a few beats' spacing is off by
+ *  a part in some hundreds: a beat's length over a song). -> { bpm (to 0.01), phase (onset frames, the first beat, fractional) } */
+export function fitGrid(o, bpm) {
+  const on = [];
+  for (let t = 0; t < o.length; t++) if (o[t] > 0) on.push(t);
+  /** The onset strength's component at k beats a period P: [re, im]. */
+  const part = (P, k) => { let re = 0, im = 0; const w = 2 * Math.PI * k / P; for (const t of on) { re += o[t] * Math.cos(w * t); im += o[t] * Math.sin(w * t); } return [re, im]; };
+  const score = (b) => { const P = 60 / (b * HOP_S); return HARMONICS.reduce((a, k) => a + Math.hypot(...part(P, k)), 0); };
+  const best = (from, to, step) => { let top = -1, at = from; for (let b = from; b <= to + step / 2; b += step) { const s = score(b); if (s > top) { top = s; at = b; } } return at; };
+  const coarse = best(bpm * 0.985, bpm * 1.015, 0.01), fit = Math.round(best(coarse - 0.01, coarse + 0.01, 0.001) * 1000) / 1000;
+  const P = 60 / (fit * HOP_S), parts = HARMONICS.map((k) => part(P, k));
+  let phase = 0, top = -Infinity;
+  for (let i = 0; i < 512; i++) { // where in the period the parts agree most
+    const f = P * i / 512, s = HARMONICS.reduce((a, k, j) => a + parts[j][0] * Math.cos(2 * Math.PI * k * f / P) + parts[j][1] * Math.sin(2 * Math.PI * k * f / P), 0);
+    if (s > top) { top = s; phase = f; }
   }
-  let t = Math.max(0, n - Math.ceil(P));
-  for (let i = t; i < n; i++) if (C[i] > C[t]) t = i;
-  const beats = [];
-  for (; t >= 0; t = from[t]) beats.push(t);
-  return beats.reverse();
+  // the studio keeps a tempo to 0.01 BPM: that tempo's grid is laid on the fitted one at the middle of the song, so what
+  // the rounding costs (0.005 BPM at most: 15 ms over 5 minutes at 100 BPM) is halved and shared between its ends
+  const bpm2 = Math.round(fit * 100) / 100, P2 = 60 / (bpm2 * HOP_S), mid = Math.floor(o.length / 2 / P);
+  return { bpm: bpm2, phase: ((phase + mid * (P - P2)) % P2 + P2) % P2 };
 }
 
-/** BPM refined from beat times (least squares slope), if enough beats agree with `bpm`. */
-function refine(beats, bpm) {
-  if (beats.length < 8) return bpm;
-  const n = beats.length, mx = (n - 1) / 2, my = beats.reduce((a, b) => a + b, 0) / n;
-  let sxy = 0, sxx = 0;
-  beats.forEach((b, i) => { sxy += (i - mx) * (b - my); sxx += (i - mx) ** 2; });
-  const r = 60 / ((sxy / sxx) * HOP_S);
-  return Math.abs(r / bpm - 1) < 0.03 ? Math.round(r * 100) / 100 : bpm;
-}
-
+/** The low-band energy on a beat (its frame and the two after). */
+const lowOn = (low, b) => { let s = 0; for (let k = Math.round(b); k < Math.min(low.length, Math.round(b) + 3); k++) s += low[k]; return s; };
 /** Index 0..bpb-1 of the beat phase with the most low-band energy. */
 export function downbeatPhase(low, beats, bpb = 4) {
   const e = new Float64Array(bpb);
-  beats.forEach((b, i) => { let s = 0; for (let k = b; k < Math.min(low.length, b + 3); k++) s += low[k]; e[i % bpb] += s; });
+  beats.forEach((b, i) => { e[i % bpb] += lowOn(low, b); });
   return e.indexOf(Math.max(...e));
 }
 
@@ -173,11 +171,14 @@ export function detect(rhythm, harm, bpb = 4) {
   const { o, low } = onsets(decimate(rhythm));
   let bpm = tempo(o), beats = [], downbeat = 0;
   if (bpm) {
-    const bt = track(o, bpm);
-    bpm = refine(bt, bpm);
-    const ph = downbeatPhase(low, bt, bpb);
+    const g = fitGrid(o, bpm), P = 60 / (g.bpm * HOP_S), bt = [], loud = 0.1 * o.reduce((a, v) => Math.max(a, v), 0);
+    for (let b = g.phase; b < o.length; b += P) bt.push(b);
+    // the onsets' beat may be the off-beat (a hat is a stronger onset than a kick): the beat is where the low end is
+    if (bt.reduce((a, b) => a + lowOn(low, b + P / 2) - lowOn(low, b), 0) > 0) { bt.forEach((b, i) => { bt[i] = b + P / 2; }); if (bt[0] >= P) bt.unshift(bt[0] - P); }
+    bpm = g.bpm;
+    const ph = downbeatPhase(low, bt, bpb), first = o.findIndex((v) => v > loud); // the first downbeat with music on it
     beats = bt.map((b) => Math.round((b * HOP + N / 2) * DEC)); // a frame's onset sits about mid-window
-    downbeat = beats[ph] ?? 0;
+    downbeat = beats.find((_, i) => i % bpb === ph && bt[i] >= first - P / 2) ?? 0;
   }
   const k = keys(chroma(decimate(harm)));
   const conf = Math.max(0, Math.min(254, Math.round(254 * Math.max(0, k[0].r))));

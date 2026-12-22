@@ -8758,6 +8758,28 @@ static void test_bake_ladder(void)
 	CHECK(!E.gr.bon && E.gr.bref && E.cpu_fades == 1 && E.nacks == 1 && E.gr.lad == 0);
 	fn_to(false);
 	bk_done();
+	/* a third device coming up while a washed stem crossfades: the ladder, no refusal */
+	bk_owner();
+	fn_to(true);
+	bk_fader(0, 255);
+	bk_fader(3, 255);
+	bk_fader(1, 255);
+	run(1500);
+	CHECK(E.bk.cur == 4 && E.gr.von && E.gr.bon && !E.gr.con && E.gr.lad == 0);
+	fader(1, 400);
+	for (int b = 0; b < 400 && E.slot[2].vb < 0 && E.slot[3].vb < 0; b++) {
+		step();
+	}
+	lad_worst = lad_deep = 0;
+	fader(2, 0);
+	lad_run(2);
+	lad_fader(2, 255);
+	CHECK(E.gr.con && E.gr.lad == 1 && E.nacks == 0);
+	lad_run(1500);
+	CHECK(E.bk.cur == 2 && bk_one_level() && E.gr.con && E.gr.lad == 0 && E.nacks == 0 && lad_deep == 1 &&
+	      lad_worst <= ENG_CPU_FRAME * 85 / 100);
+	fn_to(false);
+	bk_done();
 	bake_grp = 3;
 }
 

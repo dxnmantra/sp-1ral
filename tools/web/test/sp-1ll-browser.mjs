@@ -833,10 +833,33 @@ try {
     assert.equal(await js(`document.getElementById("wash-preset-del").disabled`), true);
     await js(`(() => { const x = document.getElementById("wash-preset-name"); x.value = "Mine"; document.getElementById("wash-preset-save").click(); })()`);
     assert.equal(await shown(), "mine");
+    // a name that is there already: asked first, replaced at the second press
+    const saveAs = (n) => js(`(() => { const x = document.getElementById("wash-preset-name"); x.value = ${JSON.stringify(n)}; document.getElementById("wash-preset-save").click(); })()`);
+    await knobv("pitch", 50);
+    await saveAs("mine");
+    assert.match(await js(`document.getElementById("wash-status").textContent`), /is there already/);
+    assert.equal(await shown(), "mine · edited", "not replaced at the first press");
+    await saveAs("mine");
+    assert.equal(await shown(), "mine");
+    // a name that an object has of its own accord is a name like any other; a built-in's is refused
+    await saveAs("constructor");
+    assert.equal(await shown(), "constructor");
+    assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["default", "deep", "mine", "constructor"]);
+    await js(`document.getElementById("wash-preset-del").click()`);
+    await saveAs("__proto__");
+    assert.equal(await shown(), "__proto__");
+    await js(`document.getElementById("wash-preset-del").click()`);
+    await saveAs("deep");
+    assert.match(await js(`document.getElementById("wash-status").textContent`), /built-in/);
+    await pset("mine");
     const mine = await js(now);
     await pset("deep");
     assert.equal(await shown(), "deep");
     assert.ok(await js(`window.__ww().levels[3].scan < 40 && window.__ww().levels[0].pitch === 128`), "the deep preset is in");
+    // reset: the shown level back to the preset in use's, not to the default ladder's
+    await knobv("scan", 200);
+    await js(`document.getElementById("wash-reset").click()`);
+    assert.equal(await js(`import("/sp-1ll/wash.mjs").then((m) => JSON.stringify(window.__ww().levels) === JSON.stringify(m.PRESETS.deep().levels))`), true, "reset on a level of deep: deep's level");
     await pset("mine");
     assert.equal(await js(now), mine, "the owner's preset comes back as it was saved");
     await until(`new Promise((res) => { const r = indexedDB.open("sp-1ll"); r.onsuccess = () => { const q = r.result.transaction("settings").objectStore("settings").get("washPresets"); q.onsuccess = () => { r.result.close(); res(!!q.result?.mine); }; }; })`, "kept in the browser", 5000);
@@ -905,13 +928,23 @@ try {
     await page("color");
     await until(`window.__wp().runs > ${r0} + 5`, "it plays on across the pages", 5000);
     assert.ok(await js(`window.__wp().on`));
+    // while it plays, reset all: the fresh wash's group and amounts go to the audio thread at once (then the wash as it was)
+    { const was = await js(`JSON.stringify(window.__ww())`);
+      await js(`document.getElementById("wash-reset-all").click()`);
+      assert.deepEqual(await js(`[window.__wp().sent, window.__ww().group, window.__wp().on]`), [{ group: 2, amt: [0, 255] }, 2, true], "reset all while it plays: the mix is sent");
+      await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const w = window.__ww(); for (const k of Object.keys(w)) delete w[k]; Object.assign(w, ${was}); m.show(); document.getElementById("wash-m0").click(); document.getElementById("wash-m0").click(); })`);
+      assert.deepEqual(await js(`[window.__wp().sent.group, JSON.stringify(window.__ww())]`), [JSON.parse(was).group, was]); }
     await js(`document.getElementById("wash-play").click()`); // the play key again: a pause, the position kept
     await until(`!window.__wp().on`, "stopped");
     const r1 = await js(`window.__wp().runs`); await sleep(300);
     assert.equal(await js(`window.__wp().runs`), r1);
     assert.ok(await js(`window.__wp().at`) > 0 && await js(`document.getElementById("wash-play").getAttribute("aria-pressed")`) === "false");
     await js(`document.getElementById("wash-stop").click()`); // stop: back to the start
-    await until(`window.__wp().at === 0 && /^bar [01]\\.[1-4]$/.test(document.getElementById("wash-pos").textContent) && +document.getElementById("wave").dataset.at === 0`, "stop is the start (bar 0: before the downbeat)");
+    await until(`window.__wp().at === 0 && /^(bar 1\\.1|0:00\\.0)$/.test(document.getElementById("wash-pos").textContent) && +document.getElementById("wave").dataset.at === 0`, "stop is the start (before the first bar: the time)");
+    // the ends: no bar back at the start, none on in the last bar
+    assert.deepEqual(await js(`["wash-back", "wash-fwd"].map((id) => document.getElementById(id).disabled)`), [true, false]);
+    assert.deepEqual(await js(`import("/sp-1ll/washpanel.mjs").then((m) => { m.seek(1); return ["wash-back", "wash-fwd"].map((id) => document.getElementById(id).disabled); })`), [false, true]);
+    await js(`document.getElementById("wash-stop").click()`);
     // baked into the upload: header byte 499 = the count
     await js(`document.getElementById("wash-on").click()`);
     assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 levels · /);

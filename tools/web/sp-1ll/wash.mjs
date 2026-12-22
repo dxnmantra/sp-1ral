@@ -52,9 +52,10 @@ export function applyPreset(w, p, name) {
   w.preset = name; w.edited = false;
   return w;
 }
-/** The shown page back to its defaults: the level at its place on the default ladder, or a device's scene. */
-export function resetPage(w, page, level) {
-  if (page === "wash") { const n = w.levels.length; w.levels[level] = levelDef(n > 1 ? level / (n - 1) : 1); } else { const x = w.devices[page], i = x.scene ? 1 : 0; x.scenes[i] = { ...SCENES[page][i] }; }
+/** The shown page back to where the preset in use has it (preset; a level: when it has as many): else to its defaults, the level at its place on the default ladder, or a device's scene. */
+export function resetPage(w, page, level, preset = null) {
+  if (page === "wash") { const n = w.levels.length; w.levels[level] = preset?.levels?.length === n ? { ...preset.levels[level] } : levelDef(n > 1 ? level / (n - 1) : 1); }
+  else { const x = w.devices[page], i = x.scene ? 1 : 0; x.scenes[i] = { ...(preset?.scenes?.[page]?.[i] || SCENES[page][i]) }; }
   w.edited = true;
   return w;
 }

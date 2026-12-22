@@ -115,25 +115,31 @@ const warm = (key) => { hot.key = `${pv.page}.${key}`; hot.until = performance.n
 // a knob of the sound moved: the preset in use is marked as edited (its name in the menu, drawn at the next show)
 const edited = () => { const w = W(); if (!w.edited) { w.edited = true; const o = $("wash-preset")?.selectedOptions[0]; if (o && !o.textContent.endsWith(" · edited")) { o.textContent += " · edited"; $("wash-preset")._hw?.(); } } };
 /** The presets: the built-in ones, then the owner's (ctx.presets(): { name: preset }). */
-const presets = () => ({ ...Object.fromEntries(Object.entries(WA.PRESETS).map(([k, f]) => [k, f()])), ...(ctx.presets?.() || {}) });
+const presets = () => new Map([...Object.entries(WA.PRESETS).map(([k, f]) => [k, f()]), ...Object.entries(ctx.presets?.() || {})]);
+let over = ""; // the name a second "save as" may replace
+/** What the audio thread mixes: the group, the amounts, the mutes. */
+const sendMix = () => { const w = W(); pv.sent = { group: w.group, amt: w.amt && [...w.amt] }; post({ op: "mix", group: w.group, amt: w.amt, mute: pv.mute }); };
 function presetRow() {
-  const w = W(), all = presets(), own = ctx.presets?.() || {}, cur = w.preset in all ? w.preset : "";
-  const again = (levels) => { changed(); if (levels) refill(); show(); };
-  const menu = ctx.sel([...(cur ? [] : [["", "no preset"]]), ...Object.keys(all).map((k) => [k, k === cur && w.edited ? `${k} · edited` : k])], cur,
-    (k) => { if (!all[k]) return; const n = w.levels.length; WA.applyPreset(w, all[k], k); again(w.levels.length !== n); });
+  const w = W(), all = presets(), own = ctx.presets?.() || {}, cur = all.has(w.preset) ? w.preset : "";
+  // (the plate anew first: a fresh wash gets its stems' amounts there; then everything to the audio thread)
+  const again = (levels) => { show(); changed(); sendMix(); if (levels) refill(); };
+  const menu = ctx.sel([...(cur ? [] : [["", "no preset"]]), ...[...all.keys()].map((k) => [k, k === cur && w.edited ? `${k} · edited` : k])], cur,
+    (k) => { if (!all.has(k)) return; const n = w.levels.length; WA.applyPreset(w, all.get(k), k); again(w.levels.length !== n); });
   menu.id = "wash-preset"; menu.ariaLabel = "wash preset";
   const tape = el("label", { className: "tape" }), nm = el("input", { type: "text", id: "wash-preset-name", maxLength: 24, placeholder: "name this wash", ariaLabel: "wash preset name" });
   tape.append(nm);
   const save = el("button", { type: "button", id: "wash-preset-save", textContent: "save as", onclick: () => {
     const k = nm.value.trim().toLowerCase();
-    if (!k || k in WA.PRESETS) return say(k ? `"${k}" is a built-in preset: pick another name.` : "name the preset first.", true);
-    ctx.savePresets({ ...own, [k]: WA.presetOf(w) }); w.preset = k; w.edited = false; again(false); say(`saved as "${k}".`);
+    if (!k || Object.hasOwn(WA.PRESETS, k)) return say(k ? `"${k}" is a built-in preset: pick another name.` : "name the preset first.", true);
+    if (Object.hasOwn(own, k) && over !== k) { over = k; return say(`"${k}" is there already: press save as again to replace it.`, true); }
+    over = "";
+    ctx.savePresets(Object.fromEntries([...Object.entries(own).filter(([n]) => n !== k), [k, WA.presetOf(w)]])); w.preset = k; w.edited = false; again(false); say(`saved as "${k}".`);
   } });
-  const del = el("button", { type: "button", id: "wash-preset-del", textContent: "delete", disabled: !(cur in own), onclick: () => {
-    const { [cur]: _gone, ...left } = own; ctx.savePresets(left); w.preset = ""; again(false); say(`"${cur}" deleted: the wash stays as it is.`);
+  const del = el("button", { type: "button", id: "wash-preset-del", textContent: "delete", disabled: !Object.hasOwn(own, cur), onclick: () => {
+    ctx.savePresets(Object.fromEntries(Object.entries(own).filter(([n]) => n !== cur))); w.preset = ""; again(false); say(`"${cur}" deleted: the wash stays as it is.`);
   } });
-  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "wash" ? "reset this level to its default" : `reset this ${pv.page} scene to its default`,
-    onclick: () => { WA.resetPage(w, pv.page, pv.level); again(false); } });
+  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "wash" ? "reset this level to the preset's" : `reset this ${pv.page} scene to the preset's`,
+    onclick: () => { WA.resetPage(w, pv.page, pv.level, all.get(cur)); again(false); } });
   const all0 = el("button", { type: "button", id: "wash-reset-all", textContent: "reset all", ariaLabel: "reset the whole wash: levels, scenes, group",
     onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); pv.level = 0; again(n !== 4); } });
   return [el("span", { className: "engr", textContent: "preset" }), menu, tape, save, del, reset, all0];
@@ -147,11 +153,14 @@ const refill = () => post({ op: "seek", at: pv.pos });
 /** The readouts: bar.beat (no grid: the time), the strip's head, the grid plate's marker, the speed's step. */
 function where() {
   const g = ctx.grid(), L = ctx.frames(), o = pv.at * L, k = g ? Math.floor((o - g.down) / g.beat + 1e-6) : 0, s = o / 48000;
-  $("wash-pos").textContent = !L ? "--" : g ? `bar ${Math.floor(k / g.bpb) + 1}.${((k % g.bpb) + g.bpb) % g.bpb + 1}` : `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+  $("wash-pos").textContent = !L ? "--" : g && o >= g.down - 1 ? `bar ${Math.floor(k / g.bpb) + 1}.${k % g.bpb + 1}` : // (before the first bar: the time)
+    `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
   const st = $("wash-strip");
   st.style.setProperty("--at", pv.at); st.setAttribute("aria-valuenow", Math.round(1000 * pv.at)); st.setAttribute("aria-valuetext", $("wash-pos").textContent);
   $("wash-play").setAttribute("aria-pressed", String(pv.on || pv.busy));
   for (const id of ["wash-play", "wash-stop", "wash-back", "wash-fwd"]) $(id).disabled = !ctx.ready() || (id === "wash-play" && pv.busy);
+  if (g && g.down + (Math.floor((o - g.down) / bar(g) + 1e-6) + 1) * bar(g) > L - 1) $("wash-fwd").disabled = true; // the last bar: none to go on to
+  $("wash-back").disabled ||= o <= 0;
   $("wash-speed").textContent = `speed x ${SPEEDS[pv.spd][1]}${pv.spd === 3 ? "" : " · listening only"}`;
   $("wash-slower").disabled = pv.spd === 0; $("wash-faster").disabled = pv.spd === SPEEDS.length - 1;
   ctx.mark?.(L ? pv.at : -1);
@@ -262,7 +271,7 @@ export function show() {
   // the group: a column a stem, named once; in the wash (baked so), muted for the listener (the audition's alone), and "wash only"
   const tick = (id, label, checked, f) => el("input", { type: "checkbox", id, ariaLabel: label, checked, onchange: (e) => f(e.target.checked) });
   const bit = (m, i, v) => (m & ~(1 << i)) | (v ? 1 << i : 0);
-  const mix = () => post({ op: "mix", group: W().group, amt: W().amt, mute: pv.mute });
+  const mix = sendMix;
   // a stem's amount: how much of it goes into the wash (the rest of it stays as it is). A wash that has none yet: drums and bass out, the others all in
   if (!w.amt || w.amt.length !== names.length) { w.amt = names.map((n, i) => (w.amt?.[i] ?? (w.group ? (w.group >> i & 1) * 255 : /drum|bass/.test(n) ? 0 : 255))); w.group = WA.groupOf(w.amt); }
   const amount = (n, i) => { const x = ctx.num(w.amt[i], 255, (v) => { w.amt[i] = v; w.group = WA.groupOf(w.amt); changed(); mix(); tell(); }); x.id = `wash-g${i}`; x.dataset.knob = "amount"; x.ariaLabel = `${n}: its amount in the wash`; return x; };

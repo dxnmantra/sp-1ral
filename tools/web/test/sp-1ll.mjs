@@ -294,6 +294,11 @@ test("w: the wash's presets: a wash's sound round-trips through one; the built-i
     const deep = WA.PRESETS.deep().levels, def = WA.PRESETS.default().levels;
     assert.deepEqual(deep[0], WA.presetOf(WA.washDef(4)).levels[0]); assert.ok(deep[3].scan < def[3].scan && deep[3].size > def[3].size && deep[3].keep > def[3].keep && deep[3].layers === 4);
     w.levels[1].octaves = 155; w.devices.space.scene = 1; w.devices.space.scenes[1].decay = 3;
+    { const v = WA.applyPreset(WA.washDef(4), WA.PRESETS.deep(), "deep"); v.levels[3].scan = 200; v.devices.ring.scenes[0].decay = 1;
+      WA.resetPage(v, "wash", 3, WA.PRESETS.deep()); WA.resetPage(v, "ring", 0, WA.PRESETS.deep());
+      assert.deepEqual([v.levels, v.devices.ring.scenes[0]], [WA.PRESETS.deep().levels, WA.PRESETS.deep().scenes.ring[0]], "reset under a preset: the preset's level and scene");
+      v.levels = WA.relevel(v.levels, 6); WA.resetPage(v, "wash", 5, WA.PRESETS.deep());
+      assert.deepEqual(v.levels[5], WA.levelDef(1), "another level count than the preset's: the default ladder's"); }
     WA.resetPage(w, "wash", 1); WA.resetPage(w, "space", 0);
     assert.deepEqual([w.levels[1], w.devices.space.scenes[1], w.edited], [WA.levelDef(1 / 3), WA.washDef(4).devices.space.scenes[1], true]); }
 });

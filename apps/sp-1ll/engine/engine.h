@@ -77,6 +77,8 @@
 #define ENG_BLOCK    96            /* frames per audio block: 2 ms */
 #define ENG_SLOTS    4
 #define ENG_VOICES   8             /* voices 1-4 have the long rings */
+#define ENG_MVOL_STEPS 16          /* the master volume's steps (the mix's gain: the step's share, squared) */
+#define ENG_MVOL_DEF   12          /* ... and the one a start has */
 #define ENG_SONGS    16            /* songs referenced: voices, the cue, previous sources */
 #define ENG_FPB      ADPCM_FRAMES  /* frames per 512 B song block */
 #define ENG_CACHE    28            /* blocks per voice 1-4: ring 24 + jump 4 */
@@ -1380,6 +1382,21 @@ static inline bool eng_uid_ok(uint32_t uid, const uint8_t *hdr)
 	return uid == ENG_UID_OLD ||
 	       uid == ((uint32_t)hdr[508] | (uint32_t)hdr[509] << 8 | (uint32_t)hdr[510] << 16 |
 		       (uint32_t)hdr[511] << 24);
+}
+
+/* The master's last step, on a sample of the mix at the master gain (full scale = 1): as it is
+ * up to 0.8, bent above toward 1, which it nears and does not reach. No memory: nothing pumps.
+ * (Here for the studio's wash audition, render.c, whose sum goes through it as the device's.)
+ */
+static inline __attribute__((always_inline)) void eng_soft_limit(float *x)
+{
+	const float t = 0.8f;
+	float a = *x < 0.0f ? -*x : *x;
+
+	if (a > t) {
+		a = t + (a - t) / (1.0f + (a - t) / (1.0f - t));
+		*x = *x < 0.0f ? -a : a;
+	}
 }
 
 #endif /* SP1LL_ENGINE_H_ */

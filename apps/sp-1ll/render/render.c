@@ -435,6 +435,27 @@ static int16_t wash_i16(float v)
 	return (int16_t)(a != a ? 0 : a > 32767.0f ? 32767 : a < -32768.0f ? -32768 : (int)a);
 }
 
+/* The player's last step is the device's master: the sum (int16 scale, a whole number as a sum
+ * of tracks is one, and not clipped) at the gain of the volume a start has, through the master's
+ * soft limiter (engine.h), to the output as the engine's mix rounds it. So the audition's peaks
+ * are the device's at its default volume, not an int16's.
+ */
+static int16_t wash_master16(float v)
+{
+	const float vol = (float)ENG_MVOL_DEF / (float)ENG_MVOL_STEPS;
+	const float most = 64.0f * 32768.0f; /* (far past anything a mix holds: an infinite sum stays a number) */
+
+	if (v != v) {
+		return 0;
+	}
+	v = v > most ? most : v < -most ? -most : v;
+	float x = (float)(int)(v < 0.0f ? v - 0.5f : v + 0.5f) * (vol * vol * (1.0f / 32768.0f));
+
+	eng_soft_limit(&x);
+	x *= 32767.0f;
+	return (int16_t)(x < 0.0f ? x - 0.5f : x + 0.5f);
+}
+
 static void wash_block(int o, int nb)
 {
 	const uint8_t *p = W.par, *sp = p + 136, *co = p + 144, *ri = p + 152;
@@ -577,9 +598,14 @@ static void wash_block(int o, int nb)
 		fx_verb_run(&W.s, l, r, nb);
 	}
 	for (int i = 0; i < nb; i++) {
-		W.out[2 * (o + i)] = wash_i16(l[i]);
-		W.out[2 * (o + i) + 1] = wash_i16(r[i]);
+		W.out[2 * (o + i)] = wash_master16(l[i]);
+		W.out[2 * (o + i) + 1] = wash_master16(r[i]);
 	}
+}
+
+int sp1ll_wash_master(int v)
+{
+	return wash_master16((float)v);
 }
 
 /* n frames (<= SP1LL_WASH_N), in engine blocks (96 >> hs frames; the last may be short). */

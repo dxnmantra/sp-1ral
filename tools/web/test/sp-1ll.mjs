@@ -137,23 +137,26 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   bakes.forEach((b, k) => { eqBytes(new Uint8Array(b.buffer), new Uint8Array(again[k].buffer), `bake ${k + 1} twice`); assert.ok(b.subarray(2 * 24000).some((v) => Math.abs(v) > 500), `bake ${k + 1} sounds`); });
   assert.ok(bakes[0].some((v, i) => v !== bakes[2][i]), "the levels differ");
   bakes.forEach((b, k) => assert.ok(b.subarray(0, 2 * 960).some((v) => Math.abs(v) > 200), `bake ${k + 1} starts with sound (its windows filled from the song's first second)`));
-  // the audition: the player at the fader's top, nothing else, is the last bake's track, sample for sample
+  // the audition: the player at the fader's top, nothing else, is the last bake's track, sample for sample, through the
+  // player's last step (M: the device's master at the volume a start has; its gain and soft limiter)
+  const ME = await WA.washEngine(wasm), M = (v) => ME.sp1ll_wash_master(v);
+  assert.deepEqual([M(0), M(16384), M(-16384), M(32767 * 4) < 32767, M(1e9) <= 32767], [0, 9216, -9216, true, true], "the master: 9/16 of a sample under the knee, bent and never over full scale above it");
   const play = async (fader, r, dev = {}) => {
     const p = new WA.WashPlayer(await WA.washEngine(wasm), group, r, 1), out = new Int16Array(2 * F), w = { ...wash, devices: { ...wash.devices, ...dev } };
     p.set(WA.washPar(w, 0, fader));
     while (p.pos < F) { const at = p.pos; out.set(p.run(), 2 * at); }
     return out;
   };
-  eqBytes(new Uint8Array((await play(255, null)).buffer), new Uint8Array(bakes[2].buffer), "audition at the top == bake 3");
+  eqBytes(new Uint8Array((await play(255, null)).buffer), new Uint8Array(Int16Array.from(bakes[2], M).buffer), "audition at the top == bake 3");
   const mid = await play(170, null); // 2 / 3 of the travel: bake 2 (the gains are sin, cos of floats: within a step)
-  assert.ok(mid.every((v, i) => Math.abs(v - bakes[1][i]) <= 1), "audition at 2/3 == bake 2");
+  assert.ok(mid.every((v, i) => Math.abs(v - M(bakes[1][i])) <= 1), "audition at 2/3 == bake 2");
   const dry = await play(0, rest); // the bottom: the dry group and the rest
-  assert.ok(dry.every((v, i) => v === Math.max(-32768, Math.min(32767, group[i] + rest[i]))), "the bottom is the dry mix");
+  assert.ok(dry.every((v, i) => v === M(group[i] + rest[i])), "the bottom is the dry mix");
   const half = await play(42, null); // between the dry group and bake 1: both
-  assert.ok(half.some((v, i) => v !== dry[i] - rest[i]) && half.some((v, i) => v !== bakes[0][i]));
+  assert.ok(half.some((v, i) => v !== M(group[i])) && half.some((v, i) => v !== M(bakes[0][i])));
   // a device at an amount changes the mix; at 0 it is not run
   const ring = await play(255, null, { ring: { ...wash.devices.ring, amount: 255 } }), space = await play(255, null, { space: { ...wash.devices.space, amount: 200 } });
-  assert.ok(ring.some((v, i) => v !== bakes[2][i]) && space.some((v, i) => v !== bakes[2][i]));
+  assert.ok(ring.some((v, i) => v !== M(bakes[2][i])) && space.some((v, i) => v !== M(bakes[2][i])));
   // the audition's own switches (listening only): the stems themselves in place of the two sums are the same mix; "wash only"
   // is the bake track at the sounding level, sample for sample, the dry group and the rest left out (devices at their minimum);
   // a muted stem is in neither sum
@@ -169,14 +172,14 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   // (a wash a washed stem, as the device has a track a stem: the mix at a level is the sum of the stems' tracks there)
   const both = await play(170, rest), tr = WA.renderStemBakes(await WA.washEngine(wasm), wash, pcm, 0b011, null, 1), c16 = (v) => Math.max(-32768, Math.min(32767, v));
   assert.equal(tr.length, 6);
-  { const a = await live(0b011, 0, 170, false), d = a.reduce((m, v, i) => Math.max(m, Math.abs(v - c16(tr[1][i] + tr[4][i] + pcm[2][i]))), 0);
+  { const a = await live(0b011, 0, 170, false), d = a.reduce((m, v, i) => Math.max(m, Math.abs(v - M(tr[1][i] + tr[4][i] + pcm[2][i]))), 0);
     assert.ok(d <= 2, `the stems as they play == the stems' tracks at the level and the rest (${d})`); }
-  eqBytes(new Uint8Array((await live(0b011, 0, 255, true)).buffer), new Uint8Array(Int16Array.from(tr[2], (v, i) => c16(v + tr[5][i])).buffer), "wash only at the top == the stems' top tracks summed");
-  assert.ok((await live(0b011, 0, 170, true)).every((v, i) => Math.abs(v - c16(tr[1][i] + tr[4][i])) <= 2), "wash only at 2/3 == the stems' second tracks, the rest not in it");
+  eqBytes(new Uint8Array((await live(0b011, 0, 255, true)).buffer), new Uint8Array(Int16Array.from(tr[2], (v, i) => M(v + tr[5][i])).buffer), "wash only at the top == the stems' top tracks summed");
+  assert.ok((await live(0b011, 0, 170, true)).every((v, i) => Math.abs(v - M(tr[1][i] + tr[4][i])) <= 2), "wash only at 2/3 == the stems' second tracks, the rest not in it");
   assert.ok((await live(0b011, 0, 0, true)).every((v) => v === 0), "wash only at the bottom: nothing (the dry group is a dry part)");
   { const m = await live(0b011, 0b100, 0, false), g1 = await live(0b011, 0b010, 0, false);
-    assert.ok(m.every((v, i) => v === group[i]), "a muted stem outside the group: the group alone");
-    assert.ok(g1.every((v, i) => v === Math.max(-32768, Math.min(32767, pcm[0][i] + pcm[2][i]))), "a muted stem of the group: not in the wash's input either"); }
+    assert.ok(m.every((v, i) => v === M(group[i])), "a muted stem outside the group: the group alone");
+    assert.ok(g1.every((v, i) => v === M(pcm[0][i] + pcm[2][i])), "a muted stem of the group: not in the wash's input either"); }
   // a stem's amount: that share of it goes into the wash (and is what a bake replaces), the rest of it stays beside; at
   // the bottom the mix is whole whatever the amounts; the stems as they play == the two sums
   { const amt = [128, 255, 77], sm = WA.sums(pcm, 0b011, amt), a = 128 / 255;
@@ -185,11 +188,11 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     const ga = await gainsOf(0b011, amt);
     const run = async (f, mk) => { const q = mk(await WA.washEngine(wasm)), out = new Int16Array(2 * F); q.set(WA.washPar(wash, 0, f, false, ga)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); } return out; };
     const viaStems = await run(170, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
-    const ta = WA.renderStemBakes(await WA.washEngine(wasm), wash, pcm, 0b011, amt, 1, 0), da = viaStems.reduce((m, v, i) => Math.max(m, Math.abs(v - c16(ta[1][i] + ta[4][i] + pcm[2][i]))), 0);
+    const ta = WA.renderStemBakes(await WA.washEngine(wasm), wash, pcm, 0b011, amt, 1, 0), da = viaStems.reduce((m, v, i) => Math.max(m, Math.abs(v - M(ta[1][i] + ta[4][i] + pcm[2][i]))), 0);
     assert.ok(da <= 3, `amounts: the stems as they play == the stems' tracks (dry share and wash) at the level, and the stem beside (${da})`);
     assert.ok(viaStems.some((v, i) => v !== both[i]), "an amount under full: another mix");
     const dry0 = await run(0, (w) => { const q = new WA.WashPlayer(w, null, null, 1); q.mix(pcm, 0b011, 0, amt); return q; });
-    assert.ok(dry0.every((v, i) => Math.abs(v - (pcm[0][i] + pcm[1][i] + pcm[2][i])) <= 1), "at the bottom the whole mix, whatever the amounts"); }
+    assert.ok(dry0.every((v, i) => Math.abs(v - M(pcm[0][i] + pcm[1][i] + pcm[2][i])) <= 1), "at the bottom the whole mix, whatever the amounts"); }
   // a washed stem muted while it plays: cut at once, tail and all (its wash runs on unheard), and whole at once when it
   // is back, as the device's track under a cut
   { const g1 = await gainsOf(0b001);
@@ -230,7 +233,7 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
   // a fader's stop is its level alone: with 4 levels the byte nearest level 1 (64 of 255) plays bake 1 and nothing of bake 2
   { const w4 = WA.washDef(4), b4 = WA.renderBakes(await WA.washEngine(wasm), w4, group, 1, 0), q = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1), out = new Int16Array(2 * F);
     q.set(WA.washPar(w4, 0, 64)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); }
-    eqBytes(new Uint8Array(out.buffer), new Uint8Array(b4[0].buffer), "the stop at level 1 of 4 == bake 1"); }
+    eqBytes(new Uint8Array(out.buffer), new Uint8Array(Int16Array.from(b4[0], M).buffer), "the stop at level 1 of 4 == bake 1"); }
   // the low cut: on what the grains get (12 dB an octave), not on the dry group; baked so
   { const sine = (hz) => { const x = new Int16Array(2 * F); for (let i = 0; i < F; i++) x[2 * i] = x[2 * i + 1] = Math.round(8000 * Math.sin(2 * Math.PI * hz * i / 24000)); return x; };
     const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length), eng = await WA.washEngine(wasm);
@@ -240,7 +243,7 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     assert.equal(WA.washDef().lowcut, 153, "a fresh wash: 120 Hz");
     assert.ok(Math.abs(hi[1] / hi[0] - 1) < 0.1, `5 kHz: ${hi.map((v) => v.toFixed(0))}`);
     const q = new WA.WashPlayer(eng, sine(60), null, 1), dry = new Int16Array(2 * F); q.set(WA.washPar({ ...wash, lowcut: 255 }, 0, 0)); while (q.pos < F) { const at = q.pos; dry.set(q.run(), 2 * at); }
-    assert.ok(Math.abs(rms(dry) / rms(sine(60)) - 1) < 0.01, "the dry group is not cut"); }
+    assert.ok(Math.abs(rms(dry) / rms(sine(60).map(M)) - 1) < 0.01, "the dry group is not cut"); }
   // a level's memory: the grains get the song's earlier moments too (1.9 s, 3.7 s, 5.3 s back); at 0 the bake is as without
   // it; a seek fills the memory from the seconds before, as the bake has it there
   { const n = 24000 * 9, burst = new Int16Array(2 * n); for (let i = 24000 * 3; i < 24000 * 3.5; i++) burst[2 * i] = burst[2 * i + 1] = Math.round(9000 * Math.sin(2 * Math.PI * 440 * i / 24000));
@@ -1978,8 +1981,8 @@ test("s: the summary's cards: a fader's source, chain, pan, send and keys; funct
   assert.equal(row(gran, 4, "baked"), "4 levels of each washed stem: drums 50 %, bass 100 %");
   assert.match(row(gran, 0, "wash"), /^its bake plays here in the stem's place \(50 %/);
   assert.equal(row(gran, 2, "wash"), undefined, "a stem that is not in the wash");
-  assert.equal(row(gran, 4, "color, space"), "on the wash only (set byte 500)");
-  assert.equal(row(SM.describe(song, sumSet({ pads: "granular" })), 4, "color, space"), "on the whole mix (set byte 500)");
+  assert.equal(row(gran, 4, "color, space"), "on the wash only");
+  assert.equal(row(SM.describe(song, sumSet({ pads: "granular" })), 4, "color, space"), "on the whole mix");
   assert.match(row(chords, 4, "played"), /^not played: this set's function \+ track mode is chords/);
   assert.match(row(gran, 5, "wash devices"), /^none here/);
   assert.match(row(gran, 5, "tape bed"), /^on /);

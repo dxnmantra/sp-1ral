@@ -497,7 +497,8 @@ the stem's place, in the stem's slot. The studio makes every track as loud as it
 stem and level for the whole song, measured on eight 5 s windows spread over where the stem
 sounds, 0 to 12 dB, a level's gain on top), so a deeper level is not a quieter one and nothing
 in a track's level follows the music; the studio's audition makes a wash a stem the same way,
-with the same gains, so it is the sum of the tracks the device plays. In a granular set such a song's Function layer is the
+with the same gains, so it is the sum of the tracks the device plays, through the device's
+master at the volume a start has (its gain and soft limiter: the engine's own code). In a granular set such a song's Function layer is the
 wash's, in place of the live grains: fader 2 picks the level (its bottom the stems themselves,
 then the nearest level), and a move goes to the level the fader rests on, the washed stems one at
 a time in the song's roll order: a stem's new track is opened in its slot, the two crossfade

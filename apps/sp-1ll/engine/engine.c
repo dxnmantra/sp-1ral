@@ -91,7 +91,7 @@ enum { TH_MOVE, TH_LEFT, TH_TAKE };  /* follow(): a read; left under the keys; t
 #define DEADBAND       2             /* of 1024 */
 #define MAC_BOTTOM     0.02f         /* flavor macro bottom zone: exactly dry */
 #define NOMINAL_BEAT   24000         /* frames: loop / crossfade unit without a tempo */
-#define MVOL_STEPS     16
+#define MVOL_STEPS     ENG_MVOL_STEPS
 /* a block is decoded as it plays: this many stored frames past the one asked for: a run is
  * what one audio block plays at 1.0x (96 frames, 48 of a lo-fi stem), so every audio block
  * decodes the same share of every stem (with 128, four stems in step decoded 260 frames in
@@ -9591,17 +9591,6 @@ static void fx_post(struct eng *e, float *L, float *R)
 
 /* ---- render ---- */
 
-static inline __attribute__((always_inline)) void soft_limit(float *x)
-{
-	const float t = 0.8f;
-	float a = *x < 0.0f ? -*x : *x;
-
-	if (a > t) {
-		a = t + (a - t) / (1.0f + (a - t) / (1.0f - t));
-		*x = *x < 0.0f ? -a : a;
-	}
-}
-
 static inline __attribute__((always_inline)) void mix_voice(struct eng *e, int n, float g,
 							    float *l, float *r, bool run,
 							    uint64_t inc)
@@ -10563,8 +10552,8 @@ static void mix(struct eng *e, int16_t *out, bool rt)
 		float l = mflat ? L[i] * mk : L[i] * mg[i] * (1.0f / 32768.0f);
 		float r = mflat ? R[i] * mk : R[i] * mg[i] * (1.0f / 32768.0f);
 
-		soft_limit(&l);
-		soft_limit(&r);
+		eng_soft_limit(&l);
+		eng_soft_limit(&r);
 #ifdef SP1LL_TAPS
 		eng_tap[ENG_TAP_OUT][0][i] = l;
 		eng_tap[ENG_TAP_OUT][1][i] = r;
@@ -12026,8 +12015,8 @@ static void init_state(struct eng *e)
 	const struct eng_cfg *c = &e->cfg;
 
 	e->capacity = c->capacity;
-	e->mvol = 12;
-	e->master.v = e->master.tgt = 12.0f / MVOL_STEPS;
+	e->mvol = ENG_MVOL_DEF;
+	e->master.v = e->master.tgt = (float)ENG_MVOL_DEF / MVOL_STEPS;
 	e->bpb = 4;
 	e->lead = e->cue = -1;
 	e->hdr_want = -1;

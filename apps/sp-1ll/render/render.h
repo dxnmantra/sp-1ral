@@ -77,7 +77,9 @@ void sp1ll_bake_run(int n);
  * at 152 (amount, pitch, decay, tone, wet, waves, noise, rate). A device at amount 0 is not run.
  * Each run: the group's sum (in) and the other stems' (rest) in, n frames at the engine's rate;
  * out: the mix the player hears (the dry group or the bakes by fader 2, the ring on them, the
- * rest, then color and space on all of it); bake k: level k alone, what its track holds.
+ * rest, then color and space on all of it, then the device's master at the volume a start has:
+ * its gain and soft limiter, sp1ll_wash_master(v) for one sample of a sum); bake k: level k
+ * alone, what its track holds (no master on it).
  */
 #define SP1LL_WASH_N   960
 #define SP1LL_WASH_PAR 192
@@ -91,5 +93,6 @@ int16_t *sp1ll_wash_out(void);
 int16_t *sp1ll_wash_bake(int k);
 void sp1ll_wash_begin(int hs);
 void sp1ll_wash_run(int n);
+int sp1ll_wash_master(int v); /* a sample of a sum through the player's last step */
 
 #endif

@@ -43,7 +43,7 @@ function failed(why) {
 
 /** why: said on the plate when the audition was playing and something else stopped it. */
 /** The sand view n frames on at once (the tests do not wait for a grain's 40 s). */
-export const fast = (n) => { for (let i = 0; sand && i < n; i++) sand.step(WA.sandOf(W())); };
+export const fast = (n) => { pv.t += n; };
 /** The wash's devices (the tests read them). */
 export const devices = () => W().devices;
 /** The wash (the tests read it). */
@@ -110,6 +110,8 @@ function trackKey(e, down) {
   sceneKey(TRACK[e.key], down); e.preventDefault();
 }
 
+const hot = { key: "", until: 0 }; // the knob in the hand: its property in the picture a step brighter for half a second
+const warm = (key) => { hot.key = `${pv.page}.${key}`; hot.until = performance.now() + 500; };
 // a knob of the sound moved: the preset in use is marked as edited (its name in the menu, drawn at the next show)
 const edited = () => { const w = W(); if (!w.edited) { w.edited = true; const o = $("wash-preset")?.selectedOptions[0]; if (o && !o.textContent.endsWith(" · edited")) { o.textContent += " · edited"; $("wash-preset")._hw?.(); } } };
 /** The presets: the built-in ones, then the owner's (ctx.presets(): { name: preset }). */
@@ -227,7 +229,7 @@ function fields() {
   box.replaceChildren(); live = [];
   if (d === "wash") {
     pv.level = Math.min(pv.level, w.levels.length - 1);
-    const l = w.levels[pv.level], put = (k) => (v) => { l[k] = v; l.ed = true; edited(); changed(); };
+    const l = w.levels[pv.level], put = (k) => (v) => { l[k] = v; l.ed = true; warm(k); edited(); changed(); };
     box.setAttribute("aria-label", `level ${pv.level + 1}`);
     box.append(...KNOBS.map((ks) => kg(...ks.map((k) => (k === "layers" ? layers(l, put(k)) : knob(k, l[k], put(k)))))));
     return;
@@ -242,7 +244,7 @@ function fields() {
   key.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { sceneKey(d, false); e.preventDefault(); } });
   const sk = el("div", { className: "row w2" }, el("label", { textContent: "tap: swap · hold: while held" }), el("div", { className: "keys" }, key));
   // (a knob writes the scene that sounds: a scene key in the middle of a drag moves the knobs to the other scene's values)
-  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { x.scenes[x.scene ? 1 : 0][k] = v; edited(); changed(); }); return [f.querySelector("input"), d, k, f]; });
+  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { x.scenes[x.scene ? 1 : 0][k] = v; warm(k); edited(); changed(); }); return [f.querySelector("input"), d, k, f]; });
   box.append(kg(knob("amount", x.amount, (v) => { x.amount = v; changed(); }, "wash-amount"), sk), kg(...live.map((r) => r[3])));
 }
 
@@ -282,21 +284,20 @@ addEventListener("pointerdown", (e) => { drag = !!e.target.closest?.("#wash .kno
 for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { drag = false; if (late) { late = false; show(); } }, true);
 
 // the sand view: a cell a CSS pixel (2 on a narrow plate), over the plate's width; one putImageData a frame
-let sand = null, img = null, u32 = null;
+let px = null, img = null, u32 = null;
 function size() {
   const c = $("wash-sand"), cw = c.parentElement.clientWidth - 36, cell = cw < 480 ? 2 : 1, w = Math.max(64, Math.floor(cw / cell)), h = cell === 2 ? 224 : 448; // (36: the plate's padding)
-  if (sand && c.width === w && c.height === h) return;
+  if (px && c.width === w && c.height === h) return;
   c.width = w; c.height = h; c.style.height = `${h * cell}px`;
-  sand = new WA.Sand(w, h); img = c.getContext("2d").createImageData(w, h); u32 = new Uint32Array(img.data.buffer);
+  px = new Uint8Array(w * h); img = c.getContext("2d").createImageData(w, h); u32 = new Uint32Array(img.data.buffer);
 }
 function draw() {
   const c = $("wash-sand");
   size();
   const led = getComputedStyle(c).getPropertyValue("--led-rgb").trim().split(/\s+/).map(Number);
   const rgba = (k) => (255 << 24 | Math.round(led[2] * k) << 16 | Math.round(led[1] * k) << 8 | Math.round(led[0] * k)) >>> 0; // (little-endian)
-  const pal = [rgba(0), rgba(0.5), rgba(1)]; // black, the LED dim (the theme's dim lamp: half), the LED full
-  sand.step(WA.sandOf(W())); pv.t++;
-  const px = sand.frame(pv.page);
+  const pal = [0, 0.25, 0.5, 0.75, 1].map(rgba); // black and the LED at four strengths
+  WA.sandFrame(WA.sandOf(W()), ++pv.t, c.width, c.height, pv.page, performance.now() < hot.until ? hot.key : "", px);
   for (let i = 0; i < px.length; i++) u32[i] = pal[px[i]];
   c.getContext("2d").putImageData(img, 0, 0);
   requestAnimationFrame(draw);

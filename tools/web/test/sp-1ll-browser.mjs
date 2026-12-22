@@ -719,10 +719,10 @@ try {
     assert.deepEqual(await js(`[...document.querySelectorAll("#wash-pages button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["washtrue", "ringfalse", "colorfalse", "spacefalse"]);
     assert.equal(await js(`getComputedStyle(document.getElementById("wash-sand")).imageRendering`), "pixelated");
     // the picture: per window (wash, ring, color, space) the lit cells inside the frame: [count, those over 2 cells off the center column]; the colors in it; fun: lit cells in the funnel's rows
-    const sand = () => js(`(() => { const c = document.getElementById("wash-sand"), W = c.width, H = c.height, d = c.getContext("2d").getImageData(0, 0, W, H).data, col = new Set(), win = [0, 1, 2, 3].map(() => [0, 0]);
+    const sand = () => js(`(() => { const c = document.getElementById("wash-sand"), W = c.width, H = c.height, d = c.getContext("2d").getImageData(0, 0, W, H).data, col = new Set(), win = [0, 1, 2, 3].map(() => [0, 0, 0]);
       const f = Math.round(H * 0.06), wn = Math.floor((H - 2 * f) / 4), gap = Math.max(2, Math.round(wn / 16)), mid = W >> 1; let all = 0, fun = 0;
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = 4 * (y * W + x); fun += y < f && d[i] + d[i + 1] + d[i + 2] > 0; col.add(d[i] + " " + d[i + 1] + " " + d[i + 2]);
-        const k = Math.floor((y - 2 * f) / wn), yy = y - 2 * f - k * wn; if (k >= 0 && k < 4 && yy !== gap && yy !== gap + 1 && yy !== wn - 1 - gap && yy !== wn - 2 - gap && x >= 4 && x < W - 4 && d[i] + d[i + 1] + d[i + 2]) { win[k][0]++; win[k][1] += Math.abs(x - mid) > 2; all++; } }
+        const k = Math.floor((y - 2 * f) / wn), yy = y - 2 * f - k * wn; if (k >= 0 && k < 4 && yy !== gap && yy !== gap + 1 && yy !== wn - 1 - gap && yy !== wn - 2 - gap && x >= 4 && x < W - 4 && d[i] + d[i + 1] + d[i + 2]) { win[k][0]++; win[k][1] += Math.abs(x - mid) > 2; if (Math.abs(x - mid) > 2) win[k][2] = Math.max(win[k][2], d[i] + d[i + 1] + d[i + 2]); all++; } }
       return { col: [...col], win, all, fun, f, W, H, led: getComputedStyle(c).getPropertyValue("--led-rgb").trim() }; })()`);
     // the view is the plate's width, a cell a pixel, over the device's pages; the page does not run over sideways, wide or narrow
     const lay = () => js(`(() => { const r = (id) => document.getElementById(id).getBoundingClientRect(), c = r("wash-sand"), p = r("wash");
@@ -775,11 +775,12 @@ try {
     await sleep(300);
     let base = 0;
     await setv("wash-fader", 0);
-    await js(`window.__wf(3200)`); await sleep(100); // the cloud of before has left the view (a grain is through it in 40 s: stepped on)
-    for (let i = 0; i < 25; i++, await sleep(60)) {
-      const s = await sand(), led = s.led.split(/\s+/).map(Number), ok = ["0 0 0", led.join(" "), led.map((v) => Math.round(v * 0.5)).join(" ")];
-      assert.ok(s.col.every((c) => ok.includes(c)), `three values: ${s.col}`);
-      assert.ok(s.win.every(([n, off]) => n >= 5 && n <= 80 && off === 0), `at the minimum a thin stream of grains through every window: ${JSON.stringify(s.win)}`);
+    await sleep(100);
+    for (let i = 0; i < 25; i++, await js(`window.__wf(137)`), await sleep(60)) { // (the picture is the settings' and the time's alone: the time stepped on between two looks)
+      const s = await sand(), led = s.led.split(/\s+/).map(Number), ok = [0, 0.25, 0.5, 0.75, 1].map((k) => led.map((v) => Math.round(v * k)).join(" ")), dim = led.reduce((a, v) => a + Math.round(v * 0.25), 0);
+      assert.ok(s.col.every((c) => ok.includes(c)), `five values: ${s.col}`);
+      assert.ok(s.win.slice(1).every(([n, off]) => n >= 5 && n <= 80 && off === 0), `at the minimum a thin stream of grains through the devices' windows: ${JSON.stringify(s.win)}`);
+      assert.ok(s.win[0][1] > 30 && s.win[0][2] === dim, `the open page's window at its minimum: its settings as a ghost, at the dimmest value only (${JSON.stringify(s.win[0])}, dim ${dim})`);
       base = s.win[3][0];
     }
     await page("space");
@@ -787,7 +788,16 @@ try {
     await setv("wash-amount", 255);
     let seen = 0;
     for (let i = 0; i < 30 && !seen; i++, await js(`window.__wf(200)`), await sleep(60)) { const s = await sand(); assert.ok(s.win.slice(0, 3).every(([n, off]) => n <= 80 && off === 0), "space raised: the windows above it as before"); seen = s.win[3][0] >= 2 * base + 20; }
-    assert.ok(seen, "space raised: every grain's trail in its window");
+    assert.ok(seen, "space raised: every grain's copies in its window");
+    // a knob turned: seen at once, and its property a step brighter for half a second
+    { const lit = async () => (await sand()).win[3][0], k0 = await lit();
+      await js(`(() => { const l = [...document.querySelectorAll("#wash-fields label")].find((x) => x.textContent === "time"), x = document.getElementById(l.htmlFor); x.value = 255; x.dispatchEvent(new Event("change")); })()`);
+      await sleep(80);
+      const hot = (await sand()).win[3], k1 = hot[0];
+      await sleep(700);
+      const cold = (await sand()).win[3];
+      assert.ok(k1 !== k0, `the time knob turned: the space window differs at once (${k0} -> ${k1} cells)`);
+      assert.ok(hot[2] >= cold[2], `and its copies a step brighter while it is in the hand (${hot[2]} -> ${cold[2]})`); }
     await setv("wash-amount", 0);
     await page("wash");
     assert.ok((await js(`[...document.querySelectorAll("#wash-fields label")].map((l) => l.textContent)`)).includes("density"));

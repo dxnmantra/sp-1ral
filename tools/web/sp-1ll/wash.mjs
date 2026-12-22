@@ -171,129 +171,240 @@ export function relevel(levels, n) {
   return out;
 }
 
-// ---- the sand view: grains fall slowly from a funnel through the four devices' windows, one under the other, each a
-// band between two rules. A grain is a particle (position, velocity, a slow gravity, a little drag, soft side walls), a
-// cell or two in size; each window is a rule on the particles inside it, by its device's settings (not by the audio),
-// and what it did stays on the particle below it: a device shows only in what it does to the sand. Three values a
-// cell: 0 black, 1 the LED dim, 2 the LED full. Everything random is a hash of the grain and the piece: the same
-// settings and size give the same pictures.
-export const SAND = { PERIOD: 18, MAX: 8192, PIECES: 7, FALL: 40 * 60 }; // (frames between two grains; pieces a grain at the densest; frames through the view)
+// ---- the sand view: the wash and its devices as a picture, drawn from the settings and the time alone (no state:
+// the same settings, time and size give the same frame, and a changed knob shows in the whole view at once). A thin
+// stream of grains falls from a funnel through four windows, wash, ring, color, space, each a band between two rules.
+// One knob is one property of the picture, readable in a still. A cell has five values: 0 black, 1..4 the LED at 25,
+// 50, 75, 100 %. In every window: how many = how much sound; a dash's length = how long a grain lasts; brightness =
+// loudness. The property of the knob in the hand (hot: "wash.size", "ring.decay", ...) is a step brighter.
+//
+// The wash window. A tape along its top is the grains' window of the song, a loop: a bright tick (now) goes round it
+// and writes, lit cells are sound held. keep: the share of cells the tick does not replace (they stay, brighter).
+// head: a second tick, the read point's place behind now (top: at now). scan: how fast the read column travels along
+// the tape: at the top it keeps up with now, at 0 it stands still on the tape (until now is a window ahead: then it
+// comes back). The column is lit dimly down the window; drift makes it wander. Grains are born under it: spread
+// scatters them around it, density is how many a second, size the dash's length, reverse the share that leans left,
+// pitch the speed of the fall in this window (faster and shorter up, slower and longer down), octaves the share on
+// another note (those fall at half, one and a half or twice the speed, a step brighter), tone below its center the
+// share two cells wide and a step dimmer (dull), above it the share drawn dotted (thin), layers the planes of rain
+// (each a step dimmer, a little aside), feedback the share that goes back to the window's top at its bottom rule, a
+// step dimmer each time, gain the brightness of what leaves the window (0 is unity, as the record has it).
+// The ring window: ten strings, the bank's bands, low at the bottom. pitch moves the whole stack up or down, wet is
+// their brightness against the grains' (which dim), tone which strings are solid (below center the low ones, above
+// it the high ones; the others thin out), waves thins each string in a sine that travels along it, each string a
+// part of a turn after the one below, noise thins them at random in blocks and rate is how short those blocks are
+// (how often the levels change). A grain crossing a string plucks it: light runs along the string from the crossing,
+// decay is how long it stays.
+// The color window, and under it: crush puts the grains on a coarser grid, in blocks; drive takes the dim values
+// away (at the top everything full, and a cell fatter); wow sways the stream; tone is the share made dull (two cells
+// wide, a step dimmer: its top is open); noise is a static of single dim cells around the grains (it follows the sound).
+// The space window: every grain has copies of itself above it: time is their gap, decay how many (each a step
+// dimmer), smear breaks each further copy into more scattered cells, tone below its top makes the later copies dull
+// (two wide), wet is their brightness against the grain's.
+// A device at amount 0 (the wash: the fader at dry) does nothing to the stream; the window of the open page then
+// shows what its knobs are set to at the dimmest value (a ghost), so a knob turned there is still seen.
+export const SAND = { PERIOD: 18, FALL: 40 * 60, ROUND: 480, GRAIN: 120, STRINGS: 10 }; // frames between two grains of the stream; frames through the view; a round of the tape; between two grains of a plane at the thinnest (at 256 cells of width); the ring's strings
 const hash = (a, b) => { let x = (a * 374761393 + b * 668265263) >>> 0; x = ((x ^ (x >>> 13)) * 1274126177) >>> 0; return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
-/** What the picture needs of a wash (0..1 each): the wash by the fader (its amount: 0 at the bottom, the level it
- *  picks), the devices by their amounts and the scenes that are on. */
+/** What the picture needs of a wash (0..1 each unless said): the wash by the fader (a: 0 at the bottom; the level it
+ *  picks: every knob; layers 1..4; gain as a factor, 1 unity), the devices by their amounts and the scenes that are on. */
 export function sandOf(w, fader = w.fader) {
-  const n = w.levels.length, x = fader / 255 * n, l = w.levels[Math.min(n - 1, Math.max(0, Math.ceil(x) - 1))], dev = (d) => { const v = w.devices[d]; return { a: v.amount / 255, s: v.scenes[v.scene ? 1 : 0] }; };
-  const r = dev("ring"), c = dev("color"), s = dev("space");
-  return { wash: { a: Math.min(1, x), size: l.size / 255, dens: (1 + Math.floor(l.density * 7 / 255)) * l.layers / 32, spread: l.spread / 255, scan: l.scan / 255 },
-    ring: { a: r.a * r.s.wet / 255, decay: r.s.decay / 255, waves: r.s.waves / 255 }, color: { a: c.a, drive: c.s.drive / 255, crush: c.s.crush / 255, noise: (c.s.noise || 0) / 255 },
-    space: { a: s.a * s.s.wet / 255, decay: s.s.decay / 255 } };
+  const n = w.levels.length, x = fader / 255 * n, l = w.levels[Math.min(n - 1, Math.max(0, Math.ceil(x) - 1))], u = (k) => (l[k] ?? 0) / 255;
+  const dev = (d) => { const v = w.devices[d], s = v.scenes[v.scene ? 1 : 0]; return { a: v.amount / 255, ...Object.fromEntries(DEVICES[d].map((k) => [k, (s[k] ?? 0) / 255])) }; };
+  return { wash: { a: Math.min(1, x), size: u("size"), dens: Math.floor(l.density * 7 / 255) / 7, spread: u("spread"), scan: u("scan"), feedback: u("feedback"), keep: u("keep"), reverse: u("reverse"),
+    octaves: u("octaves"), drift: u("drift"), tone: u("tone"), pitch: u("pitch"), layers: Math.max(1, Math.min(LAYERS, l.layers || 1)), head: u("head"), gain: l.gain ? l.gain / 128 : 1 },
+  ring: dev("ring"), color: dev("color"), space: dev("space") };
 }
-const F_CLOUD = 1, F_HOT = 2, F_TRAIL = 4, F_NOISE = 8, F_FINE = 16, F_ECHO = 32;
-/** The view's state at W x H cells: step(v) moves it a frame on under the settings v (sandOf), frame(sel) is its
- *  picture. The funnel lets out a thin steady stream of grains (one every PERIOD frames, each a cell or two off the
- *  center line): that is the picture with everything at its minimum, and what every device acts on. What a device
- *  does to a particle is by the settings as they are now, for every particle in or under its window: a change shows
- *  in the whole view at once. The particles are typed arrays (n of them): x, y, vx, vy, nx / nv (the ring's push and
- *  its swing back), g (the grain), j (the piece: 0 the grain itself), pc (a grain's pieces out), sz, blk (the color's
- *  block), trail, lit (frames), fl (F_CLOUD a wash's piece, F_HOT, F_TRAIL, F_NOISE: it has shed its noise, F_FINE: a
- *  speck of it, F_ECHO: a ring's echo). */
-export class Sand {
-  constructor(W = 256, H = 448) {
-    const M = SAND.MAX, f = () => new Float32Array(M), b = () => new Uint8Array(M);
-    Object.assign(this, { W, H, cx: W >> 1, t: 0, n: 0, band: -1, front: -1, v: null, skip: "", s0: 0, nz0: 0,
-      FUNNEL: Math.round(H * 0.06), CLEAR: Math.round(H * 0.06), x: f(), y: f(), vx: f(), vy: f(), nx: f(), nv: f(), tv: f(),
-      g: new Uint16Array(M), j: new Uint16Array(M), lit: new Uint16Array(M), pc: b(), sz: b(), blk: b(), trail: b(), fl: b(), px: new Uint8Array(W * H) });
-    this.WIN = Math.floor((H - this.FUNNEL - this.CLEAR) / 4);
-    this.GAP = Math.max(2, Math.round(this.WIN / 16)); // a window's rules stand this far inside it: between two windows, twice that of black
-    this.fall = H / SAND.FALL;
-  }
-  top(k) { return this.FUNNEL + this.CLEAR + this.WIN * k; } // window k's first row
-  add(g, j, x, y, vx, vy, sz, fl) {
-    const i = this.n; if (i >= SAND.MAX) return;
-    this.n++; this.tv[i] = j ? this.fall * (0.55 + 0.9 * hash(g, 7 * j + 5)) : this.fall; /* (a piece's own speed of fall: a burst becomes a cloud, not a row) */ this.x[i] = Math.min(this.W - 5, Math.max(4, x)); this.y[i] = y; this.vx[i] = vx; this.vy[i] = vy; this.nx[i] = this.nv[i] = 0;
-    this.g[i] = g; this.j[i] = j; this.sz[i] = sz; this.fl[i] = fl; this.blk[i] = this.trail[i] = this.lit[i] = this.pc[i] = 0;
-  }
-  /** skip: a device name whose window does nothing (the tests' identity). */
-  step(v, skip = "") {
-    const { W, H, WIN, fall } = this, on = (d) => d !== skip && v[d].a > 0, t = this.t++, n0 = this.n, t0 = this.top(0), t2 = this.top(2), t3 = this.top(3), drag = 0.012;
-    const wa = on("wash"), ri = on("ring"), co = on("color"), sp = on("space"), cc = v.color.a * Math.max(v.color.drive, v.color.crush);
-    // the wash: pieces a grain by the density, their speed apart by the spread, some of 2 cells by the size
-    const want = wa ? Math.max(1, Math.round(v.wash.a * v.wash.dens * SAND.PIECES)) : 0, s = wa ? (0.15 + v.wash.spread) * v.wash.a * W / 3600 : 0, big = wa ? v.wash.size * v.wash.a * 0.6 : 0;
-    const re = this.s0 > 0 && s > 0 ? s / this.s0 : 1, nz = co ? v.color.a * (v.color.noise || 0) : 0, renz = nz !== this.nz0, bl = cc > 0.5 ? 3 : 2, tr = sp ? Math.round(4 + 28 * v.space.a * v.space.decay) : 0;
-    this.v = v; this.skip = skip; this.s0 = s; this.nz0 = nz;
-    if (t % SAND.PERIOD === 0) { const g = t / SAND.PERIOD & 65535; this.add(g, 0, this.cx + Math.round(3 * hash(g, 11) - 1.5), this.FUNNEL - 1, 0, fall, 1, 0); }
-    // the wash's band (rows, down the view at the scan's speed), the ring's front (columns, left to right in 3 to 8 s)
-    this.band = wa ? (t * H / 600 * (0.2 + v.wash.scan)) % H : -1;
-    const f0 = this.front, f1 = ri ? (t * W / (480 - 300 * v.ring.waves)) % W : -1;
-    this.front = f1;
-    for (let i = 0; i < n0; i++) {
-      const y = this.y[i], k = Math.floor((y - t0) / WIN), g = this.g[i], j = this.j[i];
-      let fl = this.fl[i];
-      if (!j && y >= t0) { // a grain in or under the wash's window: its pieces, as many as the density says now (a later one where it would be by now)
-        for (; this.pc[i] < want; this.pc[i]++) { const q = this.pc[i] + 1, age = (y - t0) / fall, vx = (2 * hash(g, 3 * q) - 1) * s;
-          this.add(g, q, this.x[i] + vx * age, y + (0.9 * hash(g, 7 * q + 5) - 0.45) * (y - t0), vx, fall * (0.5 + hash(g, 3 * q + 1)), 1, F_CLOUD); }
-        this.pc[i] = want;
+/** The view's rows at W x H cells: the funnel's height F, a window's WIN and its rules' inset GAP, top(k), and the
+ *  rows inside window k's rules [in0(k), in1(k)]; the tape's TAPE rows from tape, the grains from yT to yB. */
+export function sandGeo(W, H) {
+  const F = Math.round(H * 0.06), WIN = Math.floor((H - 2 * F) / 4), GAP = Math.max(2, Math.round(WIN / 16)), top = (k) => 2 * F + WIN * k;
+  const in0 = (k) => top(k) + GAP + 2, in1 = (k) => top(k) + WIN - GAP - 3;
+  return { W, H, F, WIN, GAP, cx: W >> 1, M: 4, top, in0, in1, tape: in0(0) + 2, TAPE: 4, yT: in0(0) + 10, yB: in1(0) };
+}
+/** The frame at time t (frames): W x H values 0..4 into px. sel: the open page (its window's rules full and double,
+ *  and its ghost when it does nothing); hot: the knob in the hand ("page.knob"); st: an object that gets what was
+ *  drawn, counted (the tests' measurables). */
+export function sandFrame(v, t, W = 256, H = 448, sel = "", hot = "", px = new Uint8Array(W * H), st = {}) {
+  const G = sandGeo(W, H), { F, WIN, cx, M, yT, yB } = G, Wt = W - 2 * M, vf = H / SAND.FALL;
+  const is = (k) => hot === k, clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+  // a device that does nothing is on for the picture when its page is open: drawn at the dimmest value
+  const ghost = Object.fromEntries(ORDER.map((d) => [d, sel === d && !(v[d].a > 0)])), A = (d) => (ghost[d] ? 1 : v[d].a);
+  const wa = v.wash, ri = v.ring, co = v.color, sp = v.space, aw = A("wash"), ar = A("ring") * ri.wet, ac = A("color"), as = A("space") * sp.wet;
+  const cap = (d, b) => (ghost[d] ? (hot.startsWith(d + ".") ? 2 : 1) : clamp(b, 1, 4));
+  Object.assign(st, { stream: 0, grains: 0, dash: 0, left: 0, other: 0, dull: 0, thin: 0, back: 0, planes: 0, out: 0, outSum: 0, tape: 0, kept: 0, colx: -1, headx: -1, nowx: -1, speed: 0,
+    lag: 0, off: 0, stringSum: 0, stringDark: 0, copyParts: 0, strings: 0, stringRow: 0, stringTop: 0, stringLow: 0, stringVar: 0, stringRuns: 0, pluck: 0, block: 0, hot: 0, fat: 0, sway: 0, dullc: 0, specks: 0, copies: 0, copyGap: 0, copyCells: 0, copyWide: 0, copySum: 0, ccells: 0 });
+  px.fill(0);
+  const put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
+  for (let y = 0; y < F; y++) { const h = Math.max(1, Math.round((F - 1 - y) * 1.6)); put(cx - h, y, 1); put(cx + h, y, 1); } // the funnel
+  ORDER.forEach((d, k) => { // a window: a rule along its top and its bottom: the open page's full and two rows, the others' dim and one
+    const y0 = G.top(k) + G.GAP, y1 = G.top(k) + WIN - 1 - G.GAP;
+    if (d === sel) { px.fill(4, y0 * W, (y0 + 2) * W); px.fill(4, (y1 - 1) * W, (y1 + 1) * W); } else { px.fill(1, y0 * W, y0 * W + W); px.fill(1, y1 * W, y1 * W + W); }
+  });
+
+  // ---- the ring's strings (drawn first: the grains fall over them)
+  const NS = SAND.STRINGS, rIn0 = G.in0(1), rIn1 = G.in1(1), gap = Math.max(2, Math.floor((rIn1 - rIn0) / (2 * NS))), room = Math.max(0, ((rIn1 - rIn0) - gap * (NS - 1)) >> 1);
+  const row = (s) => Math.round((rIn0 + rIn1) / 2 - (ri.pitch - 0.5) * 2 * room - (s - (NS - 1) / 2) * gap); // string s (0 the lowest note) at its row: the stack up with the pitch
+  const sLv = clamp(1 + Math.round(2 * ar) + (hot.startsWith("ring.") && !is("ring.decay") ? 1 : 0), 1, 4), bw = Math.round(3 + 45 * (1 - ri.rate)), tilt = 2 * ri.tone - 1;
+  if (ar > 0) {
+    const fr = [];
+    for (let s = 0; s < NS; s++) {
+      const y = row(s), tl = clamp(1 + tilt * (2 * s / (NS - 1) - 1) * 1.2, 0.08, 1);
+      let lit = 0, runs = 0, was = -1;
+      for (let x = M; x < W - M; x++) {
+        const wv = 1 - ri.waves * 0.5 * (1 + Math.sin(2 * Math.PI * (2 * x / W - t / 300 - 0.3 * s)));
+        const nz = 1 - ri.noise * hash(s + 31, Math.floor((x + t * (0.05 + 0.6 * ri.rate)) / bw));
+        const lv = tl * wv * nz, on = lv >= 0.25; // a string's level along it: gone, then in steps up to the wet's brightness
+        const q = !on ? 0 : cap("ring", Math.max(1, Math.round(sLv * (lv < 0.5 ? 0.34 : lv < 0.75 ? 0.67 : 1))));
+        if (on) { put(x, y, q); lit += lv; st.stringSum += q; } else st.stringDark++;
+        if (q !== was) runs++;
+        was = q;
       }
-      if (fl & F_CLOUD && !(fl & (F_FINE | F_ECHO))) { // a piece: gone when the density has no place for it; its spread and size the settings'
-        if (j > want) { this.y[i] = H + 99; continue; }
-        this.vx[i] *= re * (k === 0 ? 1.0015 : 1); this.sz[i] = hash(g, 3 * j + 2) < big ? 2 : 1;
-      }
-      if (fl & F_ECHO && !ri || fl & F_FINE && (!nz || renz)) { this.y[i] = H + 99; continue; }
-      if (renz) fl &= ~F_NOISE;
-      if (!ri) this.lit[i] = 0;
-      if (k === 1 && ri) { // the front passes a piece: it is lit, and pushed along; then it swings back and forth
-        const x = this.x[i], xs = (x + 1.5 * (y - t0 - WIN)) % W; // (the front leans: it reaches a piece further down later, so a column bends as a wave)
-        if (f0 >= 0 && (f0 <= f1 ? xs > f0 && xs <= f1 : xs > f0 || xs <= f1)) { this.lit[i] = Math.round((480 - 300 * v.ring.waves) * (0.3 + 0.7 * v.ring.decay)); /* (lit for a part of the front's round, by the decay) */ this.nv[i] += (0.25 + 0.75 * v.ring.a) * W / 250;
-          // a grain leaves echoes of itself, carried on by the wave
-          if (!j) for (let q = 1; q <= 3; q++) this.add(g, 1000 + 8 * (t & 4095) + q, x, y, W / (480 - 300 * v.ring.waves) * q / 5, this.vy[i], 1, F_CLOUD | F_ECHO); }
-      }
-      // the color, from its window down: chunkier (a block of 2 or 3 cells on a coarser grid, more of them full), and
-      // its noise: a second, finer cloud around each, of single dim cells (a lone grain sheds the most)
-      if (y >= t2 && co && !(fl & F_FINE)) {
-        this.blk[i] = bl; fl = hash(g, 197 + j) < 0.3 + 0.7 * cc ? fl | F_HOT : fl & ~F_HOT;
-        if (nz && !(fl & F_NOISE)) {
-          const m = j ? Math.floor(1.2 * nz + hash(g, 419 + j)) : Math.round(6 * nz), jj = (j * 13 + 40000) & 65535;
-          fl |= F_NOISE;
-          for (let q = 1; q <= m; q++) this.add(g, (jj + q) & 65535 || 1, this.x[i] + (2 * hash(g, jj + 5 * q) - 1) * W / 24, y + hash(g, jj + 5 * q + 1) * WIN / 4,
-            (2 * hash(g, jj + 5 * q + 2) - 1) * W / 9000, this.vy[i], 1, F_CLOUD | F_FINE);
-        }
-      } else { this.blk[i] = 0; fl &= ~F_HOT; }
-      if (y >= t3 && sp) { // the space: it floats, and leaves a thin trail (every grain, some of a cloud's pieces)
-        this.vy[i] *= 1 - 0.03 * v.space.a; this.trail[i] = tr;
-        fl = !j || hash(g, 311 + j) < 0.3 ? fl | F_TRAIL : fl & ~F_TRAIL;
-      } else { this.trail[i] = 0; fl &= ~F_TRAIL; }
-      this.fl[i] = fl;
-      this.nv[i] += -0.004 * this.nx[i] - 0.004 * this.nv[i]; this.nx[i] += this.nv[i]; if (this.lit[i]) this.lit[i]--;
-      if (j) this.vx[i] += (hash(g * 131 + j, t >> 5) - 0.5) * 0.0015 * W / 256; // a small drift
-      this.vy[i] = Math.max(fall / 5, (this.vy[i] + this.tv[i] * drag) * (1 - drag)); this.vx[i] *= 1 - drag / 12;
-      this.x[i] += this.vx[i]; this.y[i] += this.vy[i];
-      if (this.x[i] < 4) { this.x[i] = 4; this.vx[i] = Math.abs(this.vx[i]) * 0.6; } else if (this.x[i] > W - 5) { this.x[i] = W - 5; this.vx[i] = -Math.abs(this.vx[i]) * 0.6; } // soft walls
+      fr.push(lit / Wt); st.strings++; st.stringRow += y / NS; st.stringRuns += runs;
+      if (s < NS / 2) st.stringLow += lit; else st.stringTop += lit;
     }
-    let m = 0; // the ones past the view go
-    for (let i = 0; i < this.n; i++) {
-      if (this.y[i] >= H + 40) continue;
-      if (m !== i) for (const a of [this.x, this.y, this.vx, this.vy, this.nx, this.nv, this.tv, this.g, this.j, this.lit, this.pc, this.sz, this.blk, this.trail, this.fl]) a[m] = a[i];
-      m++;
-    }
-    this.n = m;
+    const mean = fr.reduce((a, b) => a + b) / NS;
+    st.stringVar = fr.reduce((a, b) => a + (b - mean) * (b - mean), 0) / NS;
   }
-  /** The picture: W x H values (0, 1, 2), valid until the next frame(). sel: the device whose window is marked. */
-  frame(sel = "") {
-    const { W, H, FUNNEL, WIN, GAP, cx, px } = this;
-    const put = (x, y, b) => { if (x >= 0 && x < W && y >= 0 && y < H && px[y * W + x] < b) px[y * W + x] = b; };
-    px.fill(0);
-    for (let y = 0; y < FUNNEL; y++) { const h = Math.max(1, Math.round((FUNNEL - 1 - y) * 1.6)); put(cx - h, y, 1); put(cx + h, y, 1); } // the funnel
-    ORDER.forEach((d, k) => { // a window: a rule along its top and its bottom: the marked one's full and two rows, the others' dim and one
-      const y0 = this.top(k) + GAP, y1 = this.top(k) + WIN - 1 - GAP;
-      if (d === sel) { px.fill(2, y0 * W, (y0 + 2) * W); px.fill(2, (y1 - 1) * W, (y1 + 1) * W); } else { px.fill(1, y0 * W, y0 * W + W); px.fill(1, y1 * W, y1 * W + W); }
-    });
-    for (let i = 0; i < this.n; i++) {
-      const blk = this.blk[i], sz = blk || (this.lit[i] ? 2 : this.sz[i]), g = blk ? 2 * blk : 1, y0 = blk ? this.top(2) : 0; // a block sits on a grid twice its size (never above the color window)
-      const x = Math.floor(Math.round(this.x[i] + this.nx[i]) / g) * g, y = Math.max(y0, Math.floor(Math.round(this.y[i]) / g) * g), lit = this.lit[i];
-      const b = !(this.fl[i] & F_CLOUD) || this.fl[i] & (F_HOT | F_ECHO) || lit || Math.abs(this.y[i] - this.band) < H / 60 ? 2 : 1; // a cloud's piece is dim but under the band; a grain, an echo, a lit or hot one full
-      if (this.fl[i] & F_TRAIL) for (let q = 1, tr = this.trail[i]; q <= tr && y - q >= this.top(3); q += q < tr / 3 ? 1 : q < 2 * tr / 3 ? 2 : 3) put(x, y - q, 1); // one cell wide, thinning out
-      for (let a = 0; a < sz; a++) for (let c = 0; c < sz; c++) put(x + a, y + c, b);
+  const vr = W / 240, pluckT = 6 + 70 * ri.decay; // a pluck's light: cells a frame along the string; frames it stays
+  /** A grain's head at (x, y) below string s by dy rows at speed vy: the light it left on the string. */
+  const pluck = (x, y, vy) => {
+    if (!(ar > 0) || y < rIn0) return;
+    for (let s = 0; s < NS; s++) {
+      const r = row(s), tau = (y - r) / vy;
+      if (tau < 0 || tau > pluckT) continue;
+      const a = Math.round(x + vr * Math.max(0, 2 * tau - pluckT)), b = Math.min(W - M - 1, Math.round(x + vr * tau)); // it runs out, then its tail catches up
+      for (let xx = a; xx <= b; xx++) { put(xx, r, cap("ring", xx > b - 3 ? 4 : sLv + 1 + (is("ring.decay") ? 1 : 0))); st.pluck++; }
     }
-    return px;
+  };
+
+  // ---- what the devices under the wash do to a cell of a grain at (x, y), value b
+  const cTop = G.top(2), sTop = G.in0(3), sBot = G.in1(3), cIn = (y) => (ghost.color ? y >= G.in0(2) && y <= G.in1(2) : y >= cTop);
+  const blk = 1 + Math.round(3 * co.crush * ac), dr = co.drive * ac, swayA = co.wow * ac * Math.min(28, W / 9), dullC = (1 - co.tone) * ac, hotC = hot.startsWith("color.") && !is("color.noise") ? 1 : 0;
+  const cell = (x, y, b, id) => {
+    if (y >= G.top(1) && ar > 0 && !ghost.ring) b = Math.max(1, b - Math.round(2 * ar)); // the ring's wet: the grains dim
+    if (ac > 0 && cIn(y)) {
+      const s = Math.round(swayA * Math.sin(2 * Math.PI * (t / 300 + y / (WIN * 0.9))));
+      x += s; b = Math.min(4, b + Math.round(3 * dr)) + hotC;
+      const wide = hash(id, 211) < dullC;
+      if (wide) b--;
+      b = cap("color", b);
+      const gx = Math.floor(x / blk) * blk, gy = Math.floor(y / blk) * blk, w = blk + (dr > 0.66 ? 1 : 0) + (wide ? 1 : 0);
+      for (let i = 0; i < w; i++) for (let j = 0; j < blk; j++) put(gx + i, gy + j, b);
+      st.block += blk > 1; st.hot += b; st.fat += w; st.sway += Math.abs(s); st.dullc += wide; st.ccells++;
+      return;
+    }
+    put(x, y, clamp(b, 1, 4));
+  };
+  /** A grain's dash: its head at (x, y), len cells up, leaning by dir, value b; wide: two cells; thin: dotted. Its head plucks, sheds static and has its copies. */
+  const dash = (x, y, len, dir, b, wide, thin, id, vy, y0 = 0, y1 = H) => {
+    const X = Math.round(x), Y = Math.round(y);
+    for (let c = 0; c < len; c++) {
+      const yy = Y - c, xx = X - dir * (c >> 2);
+      if (yy < y0 || yy > y1 || (thin && c & 1)) continue;
+      cell(xx, yy, b, id);
+      if (wide) cell(xx + 1, yy, b, id);
+    }
+    if (Y > y1) return;
+    pluck(X, Y, vy);
+    if (ac > 0 && co.noise > 0 && Y >= G.in0(2) && Y <= G.in1(2) + 6) { // the color's noise: static around the grain
+      const m = Math.round(14 * co.noise * ac);
+      for (let q = 0; q < m; q++) { const sx = X + Math.round((2 * hash(id, 400 + q + (t >> 3)) - 1) * W / 12), sy = Y - Math.round((2 * hash(id, 500 + q + (t >> 3)) - 0.5) * 14); if (sy >= G.in0(2) && sy <= G.in1(2)) { put(sx, sy, cap("color", (q & 3 ? 1 : 2) + (is("color.noise") ? 1 : 0))); st.specks++; } }
+    }
+    if (as > 0 && Y >= sTop) { // the space: copies above the grain
+      const gp = 3 + Math.round(13 * sp.time), kd = 0.3 + 0.68 * sp.decay, hs = hot.startsWith("space.") ? 1 : 0; // (a copy is the one before x the decay: more of them the higher it is)
+      st.copyGap = gp;
+      for (let m = 1; m <= 6; m++) {
+        const raw = Math.round(Math.max(1, b) * as * kd ** (m - 1)), cy = Y - m * gp, lv = cap("space", raw + hs);
+        if (raw < 1) break;
+        if (cy < sTop || cy > sBot) continue;
+        const parts = 1 + Math.round(sp.smear * m * 1.5), w = hash(id, 600 + m) < (1 - sp.tone) * Math.min(1, m / 2) ? 2 : 1;
+        st.copies++; st.copySum += lv; st.copyWide += w === 2; st.copyParts += parts;
+        for (let q = 0; q < parts; q++) { const ox = parts > 1 ? Math.round((2 * hash(id, 700 + 9 * m + q) - 1) * sp.smear * m * 5) : 0, oy = parts > 1 ? Math.round((2 * hash(id, 800 + 9 * m + q) - 1) * sp.smear * 3) : 0;
+          for (let c = 0; c < Math.max(1, Math.ceil(len / (2 * parts))); c++) { if (cy - c + oy < sTop) break; for (let i = 0; i < w; i++) put(X + ox + i - dir * (c >> 2), cy - c + oy, lv); st.copyCells++; } }
+      }
+    }
+  };
+
+  // ---- the stream: a grain every PERIOD frames, a cell, straight down the middle; under a wash that is on it ends at the tape
+  const on = wa.a > 0, sB = on ? Math.round(3 * (1 - wa.a)) : 3;
+  for (let n = Math.floor(t / SAND.PERIOD), n0 = Math.ceil((t - SAND.FALL) / SAND.PERIOD); n >= n0; n--) {
+    const y = F - 1 + vf * (t - n * SAND.PERIOD);
+    if (y >= H) continue;
+    if (y >= G.tape && on && !sB) continue;
+    st.stream++;
+    dash(cx + Math.round(3 * hash(n & 65535, 11) - 1.5), y, 1, 0, y >= G.tape && on ? sB : 3, false, false, n & 65535, vf);
   }
+  if (!(aw > 0)) return px;
+
+  // ---- the wash's tape: a loop; now goes round it and writes, the kept cells stay
+  const span = 0.9 * Wt, base = (1 - wa.head) * span, nowAt = (tt) => (tt / SAND.ROUND % 1) * Wt, wrap = (x) => ((x % Wt) + Wt) % Wt;
+  /** The read column at time tt, in tape cells: behind now by the head's place, the scan's lag and the drift's wander. */
+  const lagAt = (tt) => {
+    const d = (1 - wa.scan) * Wt / SAND.ROUND, lmax = span - base;
+    if (!(d > 0 && lmax > 0)) return 0;
+    const half = lmax / d, ph = tt % (2 * half);
+    return ph < half ? d * ph : lmax - d * (ph - half);
+  };
+  const col = (tt) => {
+    const lag = lagAt(tt), k = Math.floor(tt / 90), f = tt / 90 - k, sm = f * f * (3 - 2 * f), wn = (2 * hash(k, 901) - 1) * (1 - sm) + (2 * hash(k + 1, 901) - 1) * sm;
+    return nowAt(tt) - base - lag - wn * wa.drift * 0.25 * span;
+  };
+  const gB = (b) => cap("wash", Math.max(1, Math.round(b * (ghost.wash ? 1 : wa.a))));
+  const now = nowAt(t);
+  for (let c = 0; c < Wt; c++) {
+    const age = wrap(now - c) / Wt * SAND.ROUND, kept = hash(c, 77) < wa.keep;
+    const lit = kept ? hash(c >> 1, 78) < 0.7 : hash(Math.floor((t - age) / 6), 79) < 0.55;
+    if (!lit) continue;
+    st.tape++; st.kept += kept;
+    for (let r = 0; r < G.TAPE; r++) put(M + c, G.tape + r, gB(kept ? 3 + (is("wash.keep") ? 1 : 0) : 2));
+  }
+  const pf = 2 ** (2 * wa.pitch - 1), xNow = Math.round(now) % Wt, xHead = Math.round(wrap(now - base)), xCol = Math.round(wrap(col(t)));
+  Object.assign(st, { nowx: M + xNow, headx: M + xHead, colx: M + xCol, lag: Math.round(lagAt(t)), path: [] });
+  for (let r = -2; r < G.TAPE + 2; r++) for (let i = 0; i < 2; i++) put(M + (xNow + i) % Wt, G.tape + r, gB(4)); // now
+  for (let r = 0; r < G.TAPE + 2; r++) put(M + xHead, G.tape + r, gB(3 + (is("wash.head") ? 1 : 0))); // the head's place
+  for (let c = 0; c <= st.lag; c++) put(M + wrap(xHead - c), G.tape + G.TAPE + 2, gB(2 + (is("wash.scan") ? 1 : 0))); // how far behind the head's place the column reads: the scan's lag
+  // the column that is read: lit down the window; and, dimmer, the path it took (at a row: where it was when the grains now there were born)
+  const hotCol = is("wash.scan") || is("wash.drift") || is("wash.head") ? 1 : 0;
+  for (let y = G.tape + G.TAPE + 3, last = -1; y <= yB; y++) {
+    const x = Math.round(wrap(col(t - Math.max(0, y - yT) / (vf * pf))));
+    if (last >= 0 && Math.abs(x - last) < Wt / 2) for (let c = Math.min(x, last); c <= Math.max(x, last); c++) put(M + c, y, gB(1 + hotCol)); else put(M + x, y, gB(1 + hotCol));
+    put(M + xCol, y, gB(2 + hotCol));
+    if (y >= yT) st.path.push(x);
+    last = x;
+  }
+
+  // ---- the grains: planes of rain born under the column
+  const P = SAND.GRAIN / (1 + 7 * wa.dens) / Math.max(1, Wt / 248) /* (a wider view: as many more grains, the rain as thick) */, len0 = 1 + 23 * wa.size, hw = yB - yT, gl = wa.gain < 0.5 ? -2 : wa.gain < 0.9 ? -1 : wa.gain > 1.2 ? 1 : 0;
+  const hotAll = is("wash.size") || is("wash.density") || is("wash.spread") || is("wash.pitch") ? 1 : 0, vOut = 3 * vf, tOut = (H - yB) / vOut;
+  st.speed = vf * pf;
+  for (let p = 0; p < wa.layers; p++) {
+    const tMax = 4 * hw / (vf * pf * 0.5) + tOut;
+    for (let n = Math.floor(t / P), n0 = Math.ceil((t - tMax) / P); n >= n0; n--) {
+      const id = ((n * 4 + p) % 65521 + 65521) % 65521, h = (k) => hash(id, k), b0 = n * P + (h(9) - 0.5) * wa.spread * P, age = t - b0;
+      if (age < 0) continue;
+      const dir = h(1) < wa.reverse ? -1 : 1, oc = h(2) < wa.octaves ? (h(3) < 0.5 ? 0.5 : h(3) < 0.75 ? 1.5 : 2) : 1, f = pf * oc, vy = vf * f, tw = hw / vy;
+      const len = clamp(Math.round(len0 / f), 1, 2 * hw), dull = wa.tone < 0.5 && h(4) < (0.5 - wa.tone) * 2, thin = wa.tone > 0.5 && h(4) < (wa.tone - 0.5) * 2;
+      const off = (2 * h(5) - 1) * wa.spread * Wt / 2, x0 = M + wrap(col(b0) + off + 3 * p);
+      let b = 3 - p + (oc !== 1 ? 1 : 0) - (dull ? 1 : 0) + hotAll + (is("wash.reverse") && dir < 0 ? 1 : 0) + (is("wash.octaves") && oc !== 1 ? 1 : 0) + (is("wash.tone") && (dull || thin) ? 1 : 0) + (is("wash.layers") && p ? 1 : 0);
+      const pass = Math.floor(age / tw);
+      if (pass === 0) { // in the window
+        const y = yT + vy * age;
+        dash(x0 + dir * 0.04 * (y - yT), y, len, dir, gB(b), dull, thin, id, vy, yT, yB);
+        st.grains++; st.dash += len; st.left += dir < 0; st.other += oc !== 1; st.dull += dull; st.thin += thin; st.planes += p > 0; st.off += Math.abs(off);
+        continue;
+      }
+      if (pass <= 3) { // the feedback: back at the top at the bottom rule, a step dimmer each time
+        let ok = true;
+        for (let k = 1; k <= pass; k++) ok = ok && hash(id, 60 + k) < wa.feedback;
+        if (ok && b - pass + (is("wash.feedback") ? 1 : 0) >= 1) { const y = yT + vy * (age - pass * tw); dash(x0 + dir * 0.04 * (y - yT) + 2 * pass, y, len, dir, gB(b - pass + (is("wash.feedback") ? 1 : 0)), dull, thin, id, vy, yT, yB); st.back++; }
+      }
+      if (ghost.wash) continue; // (a ghost sends nothing on)
+      const y = yB + vOut * (age - tw); // out of the window: on through the devices, at the gain's brightness
+      if (y >= H + len) continue;
+      b = clamp(b + gl + (is("wash.gain") ? 1 : 0), 1, 4);
+      st.out++; st.outSum += gB(b);
+      dash(x0 + dir * 0.04 * hw, y, len, dir, gB(b), dull, thin, id, vOut, yT, H);
+    }
+  }
+  return px;
 }

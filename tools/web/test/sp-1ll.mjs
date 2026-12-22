@@ -260,50 +260,7 @@ test("w: the wash never runs to its rail: a full-length song (4.4 min), every le
   }
 });
 
-test("w: the sand view: three values; everything at its minimum a thin stream of single cells falls straight through; a device at its minimum is its window doing nothing; a control raised changes the picture from its window down, and a still shows which device it is; the wash is hundreds of pieces; the same settings, the same pictures; a change shows in the whole view within 2 s; an odd width", () => {
-  const W = 256, H = 448, wash = WA.washDef(4), mk = () => new WA.Sand(W, H), { PERIOD } = WA.SAND;
-  const set = (f) => { const w = structuredClone(wash); f(w); return WA.sandOf(w); };
-  const rows = (px, y0, y1) => px.subarray(y0 * W, y1 * W).join("");
-  const inner = (px) => { const o = []; for (let y = 0; y < H; y++) o.push(px.subarray(y * W + 4, y * W + W - 4).join("")); return o.join(""); };
-  const count = (px, y0, y1, f = (v) => v > 0) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = 4; x < W - 4; x++) n += f(px[y * W + x]); return n; };
-  const T = 3600; // (a grain is through the view in 2400 frames)
-  const rule = (y) => [0, 1, 2, 3].some((k) => [0, 1].some((a) => y === s0.top(k) + s0.GAP + a || y === s0.top(k) + s0.WIN - 1 - s0.GAP - a)); // a window's two rules (the marked one's of two rows)
-  // everything at its minimum (the fader at the bottom, the amounts 0): a stream of grains, one full cell each, within 2 cells of the center line
-  const min = set((w) => { w.fader = 0; }), s0 = mk();
-  for (let t = 0; t < T; t++) {
-    s0.step(min);
-    if (t % 37) continue;
-    const px = s0.frame("ring");
-    for (let i = 0; i < s0.n; i++) assert.ok(s0.sz[i] === 1 && !s0.fl[i] && !s0.blk[i] && !s0.trail[i] && Math.abs(s0.x[i] - W / 2) <= 2, `t ${t}`);
-    for (let y = s0.FUNNEL; y < H; y++) if (!rule(y)) for (let x = 4; x < W - 4; x++) assert.ok(px[y * W + x] === (Math.abs(x - W / 2) <= 2 && px[y * W + x] ? 2 : 0), `t ${t}: (${x}, ${y})`);
-    assert.ok(px.every((v) => v <= 2));
-  }
-  assert.ok(s0.n >= 100 && s0.n <= 160, `a stream: over a hundred grains in the view at once (${s0.n})`);
-  assert.equal(PERIOD, 18); // a grain every 0.3 s
-  const full = (w) => { w.fader = 255; for (const d of Object.values(w.devices)) d.amount = 255; };
-  const lit = {}; // cells a device alone lights in its own window, at the last frame
-  for (const [k, d] of WA.ORDER.entries()) {
-    const y0 = s0.top(k);
-    // d at its minimum, the others up: the picture is the one with d's window doing nothing
-    const off = set((w) => { full(w); if (d === "wash") w.fader = 0; else w.devices[d].amount = 0; }), a = mk(), b = mk();
-    // d alone raised: nothing above its window changes, something in or below it does
-    const one = set((w) => { w.fader = 0; if (d === "wash") w.fader = 255; else w.devices[d].amount = 255; }), c = mk(), m = mk();
-    let changed = 0;
-    for (let t = 0; t < T; t++) {
-      a.step(off); b.step(set(full), d); c.step(one); m.step(min);
-      if (t % 29) continue;
-      assert.equal(inner(a.frame()), inner(b.frame().slice()), `${d} at its minimum, t ${t}`);
-      const x = m.frame().slice(), y = c.frame();
-      assert.equal(rows(x, 0, y0), rows(y, 0, y0), `${d} raised: above its window, t ${t}`);
-      changed += rows(x, y0, H) !== rows(y, y0, H);
-    }
-    assert.ok(changed > 20, `${d} raised changes the grain (${changed})`);
-    lit[d] = count(c.frame(), y0, y0 + s0.WIN) - count(m.frame(), y0, y0 + s0.WIN);
-    if (d === "wash") { assert.ok(c.n > 300 && c.n < WA.SAND.MAX, `the wash: hundreds of pieces (${c.n})`); assert.ok(c.band >= 0 && m.band < 0); let wide = 0; for (let i = 0; i < c.n; i++) wide += Math.abs(c.x[i] - W / 2) > W / 8; assert.ok(wide > 50, `a cloud over the width (${wide})`); }
-    if (d === "ring") assert.ok(c.front >= 0 && m.front < 0 && c.n > m.n + 10, `the ring: a front, and a grain's echoes carried on by it (${c.n} pieces); none at the minimum`);
-    if (d === "color") { let blk = 0; for (let i = 0; i < c.n; i++) blk = Math.max(blk, c.blk[i]); assert.ok(blk >= 2 && blk <= 3 && c.n === m.n, `the color: small blocks (${blk} cells), no more pieces`); }
-    if (d === "space") { let tr = 0; for (let i = 0; i < c.n; i++) tr = Math.max(tr, c.trail[i]); assert.ok(tr >= 10, `the space: trails (${tr} cells)`); }
-  }
+test("w: the wash's presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back", () => {
   // presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back
   { const w = WA.washDef(4); w.levels = WA.relevel(w.levels, 6); w.levels[2].pitch = 39; w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44;
     const p = JSON.parse(JSON.stringify(WA.presetOf(w))), v = WA.applyPreset(WA.washDef(4), p, "mine");
@@ -315,42 +272,92 @@ test("w: the sand view: three values; everything at its minimum a thin stream of
     w.levels[1].octaves = 155; w.devices.space.scene = 1; w.devices.space.scenes[1].decay = 3;
     WA.resetPage(w, "wash", 1); WA.resetPage(w, "space", 0);
     assert.deepEqual([w.levels[1], w.devices.space.scenes[1], w.edited], [WA.levelDef(1 / 3), WA.washDef(4).devices.space.scenes[1], true]); }
-  // the color's noise: a finer second cloud of single cells from its window down, none with the noise at 0
-  { const nz = set((w) => { w.fader = 0; w.devices.color.amount = 255; w.devices.color.scenes[0].noise = 255; }), s = mk(), q = mk(), one = set((w) => { w.fader = 0; w.devices.color.amount = 255; });
-    for (let t = 0; t < T; t++) { s.step(nz); q.step(one); }
-    let fine = 0; for (let i = 0; i < s.n; i++) if (s.fl[i] & 16) { fine++; assert.ok(s.sz[i] === 1 && !s.blk[i] && !(s.fl[i] & 2) && s.y[i] >= s.top(2), "a speck: one dim cell, in or under the color's window"); }
-    for (let i = 0; i < q.n; i++) assert.ok(!(q.fl[i] & 16));
-    assert.ok(fine >= 10 && s.n === q.n + fine, `the color's noise: specks around a lone grain (${fine})`); }
-  // a still shows which device is up: each alone lights many cells in its own window that the minimum does not
-  if (process.env.SAND_LOOK) console.log("sand: cells a device alone lights in its own window", JSON.stringify(lit));
-  for (const d of WA.ORDER) assert.ok(lit[d] > 0, `${d} alone shows in its window: ${lit[d]} cells more (${JSON.stringify(lit)})`);
-  // the ring's front pushes a piece aside and lights it
-  let swung = 0; { const s = mk(), v = set((w) => { w.fader = 0; w.devices.ring.amount = 255; }); for (let t = 0; t < T; t++) { s.step(v); for (let i = 0; i < s.n; i++) if (Math.abs(s.nx[i]) > 1 && s.lit[i]) { swung++; break; } } }
-  assert.ok(swung > 20, `the ring: pieces lit and pushed by the front (${swung} frames)`);
-  // the marked window: its sides full
-  const f = s0.frame("color"), yc = s0.top(2) + s0.GAP;
-  assert.deepEqual([f[yc * W + 9], f[(yc - s0.WIN) * W + 9], f[(yc + s0.WIN - 1 - 2 * s0.GAP) * W + 9]], [2, 1, 2], "the marked window's rules are full, the others' dim");
-  assert.deepEqual([f[(yc + 1) * W + 9], f[(yc - s0.WIN + 1) * W + 9], f[(yc + s0.WIN - 2 - 2 * s0.GAP) * W + 9]], [2, 0, 2], "and of two rows, the others' of one");
-  // a change shows in the whole view within 2 s: everything back at its minimum is the stream alone again; the color raised is on every grain under its rule at once
-  { const s = mk(); for (let t = 0; t < T; t++) s.step(set(full)); assert.ok(s.n > 1000);
-    for (let t = 0; t < 120; t++) s.step(min);
-    for (let i = 0; i < s.n; i++) assert.ok(!s.j[i] && !s.fl[i] && !s.blk[i] && !s.trail[i] && !s.lit[i], "back at the minimum: grains only, plain");
-    assert.ok(s.n >= 100 && s.n <= 300, `the stream alone, with the grains the space had slowed (${s.n})`);
-    s.step(set((w) => { w.fader = 0; w.devices.color.amount = 255; })); let under = 0;
-    for (let i = 0; i < s.n; i++) if (s.y[i] >= s.top(2) + 1) { under++; assert.ok(s.blk[i] >= 2); } else if (s.y[i] < s.top(2)) assert.ok(!s.blk[i]);
-    assert.ok(under > 30);
-    for (let t = 0; t < 60; t++) s.step(set((w) => { w.fader = 255; })); // the wash raised: pieces for the grains already under its window too
-    let low = 0; for (let i = 0; i < s.n; i++) low += s.j[i] > 0 && s.y[i] > s.top(3); assert.ok(low > 100, `pieces in the last window within a second (${low})`); }
-  // an odd width: the funnel is drawn, the stream on a whole cell
-  { const s = new WA.Sand(257, H); for (let t = 0; t < 200; t++) s.step(min); const px = s.frame(); let fun = 0; for (let i = 0; i < s.FUNNEL * 257; i++) fun += px[i] > 0;
-    assert.ok(fun >= 2 * s.FUNNEL - 2 && s.cx === 128, `the funnel at 257 cells (${fun})`); for (let i = 0; i < s.n; i++) assert.ok(Number.isInteger(s.x[i])); }
-  // the same settings: the same pictures; another size is another view
-  const still = (g, w = W, h = H) => { const s = new WA.Sand(w, h); for (let t = 0; t < T; t++) s.step(set(g)); return s; };
-  assert.equal(still(full).frame().join(""), still(full).frame().join(""));
-  assert.equal(still(full, 120, 224).frame().length, 120 * 224);
-  // the scene that is on is the one drawn
-  const sc = (n) => still((w) => { w.fader = 255; w.devices.space.amount = 255; w.devices.space.scene = n; w.devices.space.scenes[1].decay = 10; });
-  assert.notEqual(sc(0).frame().join(""), sc(1).frame().join(""));
+});
+
+test("w: the sand view: a function of the settings and the time; five values; at the minimum a thin stream of single cells straight through; a device at 0 is its window doing nothing (the open page's: a dim ghost); every knob of every page changes a named measurable by a large factor between its bottom and its top; the knob in the hand a step brighter", () => {
+  const W = 256, H = 448, G = WA.sandGeo(W, H), TS = [5000, 5137, 5411, 6003, 6650];
+  const wash = (f) => { const w = WA.washDef(4); f?.(w); return w; };
+  const full = (w) => { w.fader = 255; for (const d of Object.values(w.devices)) d.amount = 255; };
+  const frame = (w, t = 5000, sel = "", hot = "", wd = W, ht = H) => { const st = {}, px = WA.sandFrame(WA.sandOf(w), t, wd, ht, sel, hot, new Uint8Array(wd * ht), st); return { px, st }; };
+  // per window k: the lit cells inside its rules [count, those over 2 cells off the center column, the sum of their values]
+  const wins = (px, wd = W, g = G) => [0, 1, 2, 3].map((k) => { let n = 0, off = 0, sum = 0; for (let y = g.in0(k); y <= g.in1(k); y++) for (let x = 4; x < wd - 4; x++) { const v = px[y * wd + x]; if (v) { n++; off += Math.abs(x - g.cx) > 2; sum += v; } } return [n, off, sum]; });
+  // the same settings, time and size: the same frame; another time: another; values 0..4 only
+  const a = frame(wash(full)), b = frame(wash(full)), c = frame(wash(full), 5001);
+  assert.deepEqual(a.px, b.px); assert.ok(a.px.some((v, i) => v !== c.px[i]));
+  assert.deepEqual([...new Set(a.px)].sort(), [0, 1, 2, 3, 4], "five values, all in use with everything up");
+  // everything at its minimum: the funnel, the rules, and a thin stream of single cells straight down the middle
+  for (const t of TS) {
+    const { px, st } = frame(wash((w) => { w.fader = 0; }), t), ws = wins(px);
+    assert.ok(ws.every(([n, off]) => n >= 5 && n <= 40 && off === 0), `at the minimum a thin stream through every window: ${JSON.stringify(ws)}`);
+    assert.ok(st.stream > 100 && st.grains === 0 && st.strings === 0 && st.tape === 0 && st.copies === 0 && st.specks === 0);
+    let fun = 0; for (let i = 0; i < G.F * W; i++) fun += px[i] > 0;
+    assert.ok(fun >= G.F, "the funnel");
+  }
+  // a device at amount 0 (the wash: the fader at dry) is its window doing nothing: the frame with it is the frame without, and its knobs change nothing
+  for (const d of WA.ORDER) {
+    const off = (w) => { full(w); if (d === "wash") w.fader = 0; else w.devices[d].amount = 0; };
+    const x = frame(wash(off)), y = frame(wash((w) => { off(w); if (d === "wash") w.levels.forEach((l) => { l.size = 9; l.spread = 9; l.keep = 250; }); else for (const k of WA.DEVICES[d]) w.devices[d].scenes[0][k] = 201; }));
+    assert.deepEqual(x.px, y.px, `${d} at 0: its knobs change nothing`);
+    // the open page's window then shows its settings as a ghost: only the dimmest value more, only inside that window
+    const gh = frame(wash(off), 5000, d), k = WA.ORDER.indexOf(d), plain = frame(wash(off), 5000, "");
+    let more = 0, bright = 0, out = 0;
+    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) { const i = yy * W + xx, inw = yy >= G.in0(k) - 1 && yy <= G.in1(k) + 1; if (gh.px[i] !== plain.px[i] && Math.abs(yy - (G.top(k) + G.GAP)) > 2 && Math.abs(yy - (G.top(k) + G.WIN - 1 - G.GAP)) > 2) { more++; bright += gh.px[i] > 1 && plain.px[i] <= 1; out += !inw; } }
+    assert.ok(more > 30 && out === 0 && (d === "color" || bright === 0), `${d}'s ghost: ${more} cells, ${bright} over the dimmest, ${out} outside its window`);
+  }
+  // the knobs, one by one: bottom vs top, the page open, the others as the deepest default level with every device up; the mean of 5 times
+  const meas = (page, k, val, also) => { const sum = {};
+    for (const t of TS) { const { px, st } = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = val; else w.devices[page].scenes[0][k] = val; }), t, page);
+      st.lit = wins(px)[WA.ORDER.indexOf(page)][0]; st.sum = wins(px)[WA.ORDER.indexOf(page)][2];
+      const p = st.path || [], d = p.slice(1).map((x, i) => x - p[i]).filter((x) => Math.abs(x) < W / 2), med = [...d].sort((x, y) => x - y)[d.length >> 1] || 0;
+      st.wander = d.reduce((s, x) => s + Math.abs(x - med), 0) / Math.max(1, d.length); st.stood = d.filter((x) => x === 0).length / Math.max(1, d.length);
+      for (const [key, v] of Object.entries(st)) if (typeof v === "number") sum[key] = (sum[key] || 0) + v / TS.length; }
+    return sum; };
+  const straight = (w) => { w.levels[3].scan = 255; w.levels[3].drift = 0; }, noisy = (w) => { w.devices.ring.scenes[0].noise = 255; };
+  // [page, knob, the measurable, its name, the least factor top / bottom (below 1: it falls), settings beside]
+  const KNOBS = [
+    ["wash", "size", (s) => s.dash / s.grains, "a grain's mean dash, cells", 10], ["wash", "density", (s) => s.grains, "grains in the window", 5], ["wash", "spread", (s) => 1 + s.off / s.grains, "mean distance from the column, cells (+ 1)", 20],
+    ["wash", "scan", (s) => 1 + s.lag, "the lag bar's length, cells (+ 1)", 1 / 20], ["wash", "scan", (s) => 0.01 + s.stood, "the share of the path standing still", 1 / 10, (w) => { w.levels[3].drift = 0; }],
+    ["wash", "feedback", (s) => 1 + s.back, "grains back at the top (+ 1)", 20], ["wash", "keep", (s) => 1 + s.kept, "kept tape cells (+ 1)", 50],
+    ["wash", "reverse", (s) => 0.01 + s.left / s.grains, "the share leaning left", 50], ["wash", "octaves", (s) => 0.01 + s.other / s.grains, "the share on another note", 50], ["wash", "drift", (s) => 0.05 + s.wander, "the path's wander, cells a row", 8, straight],
+    ["wash", "tone", (s) => 0.01 + s.dull / s.grains, "the share dull (two wide)", 1 / 50], ["wash", "tone", (s) => 0.01 + s.thin / s.grains, "the share thin (dotted)", 50], ["wash", "pitch", (s) => s.speed, "the fall, cells a frame", 3.9],
+    ["wash", "layers", (s) => 1 + s.planes, "grains on planes behind the first (+ 1)", 20], ["wash", "head", (s) => 1 + ((s.nowx - s.headx) % (W - 8) + (W - 8)) % (W - 8), "the head's place behind now, cells (+ 1)", 1 / 50], ["wash", "gain", (s) => s.outSum / s.out, "the mean value of a grain leaving", 2],
+    ["ring", "pitch", (s) => s.stringRow, "the strings' mean row", (G.in1(1) - G.in0(1) - 2 * 9) / -400], ["ring", "decay", (s) => s.pluck, "plucked cells", 5], ["ring", "tone", (s) => s.stringTop / s.stringLow, "the upper strings' light over the lower ones'", 5],
+    ["ring", "wet", (s) => 1 + s.stringSum, "the strings' light (+ 1)", 1000], ["ring", "waves", (s) => 1 + s.stringDark, "dark string cells (+ 1)", 200], ["ring", "noise", (s) => 1 + s.stringDark, "dark string cells (+ 1)", 200], ["ring", "rate", (s) => s.stringRuns, "changes of value along the strings", 4, noisy],
+    ["color", "drive", (s) => s.hot / s.ccells, "the mean value of a grain's cell", 2.5], ["color", "wow", (s) => 0.1 + s.sway / s.ccells, "the mean sway, cells", 50], ["color", "crush", (s) => 0.01 + s.block / s.ccells, "the share in blocks", 50],
+    ["color", "tone", (s) => 0.01 + s.dullc / s.ccells, "the share dull", 1 / 50], ["color", "noise", (s) => 1 + s.specks, "static cells (+ 1)", 100],
+    ["space", "decay", (s) => s.copies, "copies", 2.5], ["space", "tone", (s) => 0.01 + s.copyWide / s.copies, "the share of copies dull", 1 / 30], ["space", "smear", (s) => s.copyParts / s.copies, "pieces a copy", 3],
+    ["space", "time", (s) => s.copyGap, "the copies' gap, rows", 4], ["space", "wet", (s) => 1 + s.copySum, "the copies' light (+ 1)", 50]];
+  const seen = new Set(), rows = [];
+  for (const [page, k, f, name, least, also] of KNOBS) {
+    const lo = k === "layers" || k === "gain" ? 1 : 0, hi = k === "layers" ? 4 : 255, x = f(meas(page, k, lo, also)), y = f(meas(page, k, hi, also)), r = y / x;
+    seen.add(`${page}.${k}`); rows.push(`${page}.${k}: ${name}: ${x.toFixed(2)} -> ${y.toFixed(2)}`);
+    if (k === "pitch" && page === "ring") assert.ok(x - y > 0.3 * (G.in1(1) - G.in0(1)), `ring.pitch: the stack moves up by ${(x - y).toFixed(0)} rows`);
+    else assert.ok(least >= 1 ? r >= least : r <= least, `${page}.${k}: ${name}: ${x.toFixed(3)} at the bottom, ${y.toFixed(3)} at the top (x ${r.toFixed(2)}, wanted ${least >= 1 ? "at least" : "at most"} ${least})`);
+    // and the picture itself differs in that knob's window
+    const pa = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = lo; else w.devices[page].scenes[0][k] = lo; }), 5000, page).px, pb = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = hi; else w.devices[page].scenes[0][k] = hi; }), 5000, page).px;
+    let diff = 0; const kw = WA.ORDER.indexOf(page);
+    for (let i = G.top(kw) * W; i < Math.min(H, G.top(kw) + G.WIN + (k === "gain" ? G.WIN : 0)) * W; i++) diff += pa[i] !== pb[i];
+    assert.ok(diff > 40, `${page}.${k}: ${diff} cells of its window differ`);
+  }
+  if (process.env.SAND_LOOK) console.log(rows.join("\n"));
+  // every knob of every page is in that list
+  for (const k of WA.LEVEL_KEYS) if (k !== "texture") assert.ok(seen.has(`wash.${k}`), `wash.${k}`);
+  for (const [d, ks] of Object.entries(WA.DEVICES)) for (const k of ks) assert.ok(seen.has(`${d}.${k}`), `${d}.${k}`);
+  // the knob in the hand: its property a step brighter (the window's light up, nothing darker), the others' not
+  for (const hot of ["wash.size", "wash.keep", "wash.reverse", "wash.feedback", "wash.scan", "ring.tone", "ring.decay", "color.crush", "color.noise", "space.time"]) {
+    const [page, k] = hot.split("."), set = (w) => { full(w); if (page === "wash") { w.levels[3].reverse = 128; w.levels[3].layers = 2; } else if (k === "noise") w.devices[page].scenes[0].noise = 200; };
+    const cold = frame(wash(set), 5000, page).px, warm = frame(wash(set), 5000, page, hot).px;
+    let up = 0, down = 0; for (let i = 0; i < cold.length; i++) { up += warm[i] > cold[i]; down += warm[i] < cold[i]; }
+    assert.ok(up > 8 && down === 0, `${hot} in the hand: ${up} cells a step brighter, ${down} darker`);
+  }
+  // any width, any height the plate gives: the funnel on whole cells, nothing outside the buffer
+  for (const [wd, ht] of [[257, 448], [132, 224], [64, 224], [511, 448]]) {
+    const g = WA.sandGeo(wd, ht), { px } = frame(wash(full), 5000, "ring", "", wd, ht);
+    let fun = 0; for (let i = 0; i < g.F * wd; i++) fun += px[i] > 0;
+    assert.ok(fun >= g.F && px.length === wd * ht && wins(px, wd, g).every(([n]) => n > 0), `${wd} x ${ht}`);
+  }
+  // the fader between dry and the first level: the stream dims as the grains come up
+  { const lo = frame(wash((w) => { w.fader = 20; })).st, hi = frame(wash((w) => { w.fader = 60; })).st; assert.ok(lo.grains > 0 && lo.grains === hi.grains && lo.stream > hi.stream - 1 && lo.outSum <= hi.outSum); }
 });
 
 test("n: hot cues (bytes 36-47, 7 x 13 bits) == sprl_song.pack; pad and rocker settings -> set 164-167", () => {

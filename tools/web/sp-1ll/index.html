@@ -69,6 +69,7 @@
       <h3 class="sub">downbeat</h3>
       <div class="keys">
         <span class="lcd"><output class="mono" id="downbeat">--</output></span>
+        <span class="engr mono" id="db-src"></span>
         <span class="grp"><button class="k" id="db-beat-" type="button" aria-label="downbeat one beat earlier"><b></b><span>−1 beat</span></button>
         <button class="k" id="db-beat+" type="button" aria-label="downbeat one beat later"><b></b><span>+1 beat</span></button>
         <button class="k" id="db-ms-" type="button" aria-label="downbeat 10 ms earlier"><b></b><span>−10 ms</span></button>
@@ -83,6 +84,12 @@
           <option value="original">original</option><option value="stretched">pre-stretched</option></select></div>
         <p class="note">original: the device resamples, pitch follows the tempo. pre-stretched: to the project tempo, key kept.</p>
         <p class="note mono" id="stretch-note"></p>
+        <div id="ratio-row" hidden>
+          <div class="keys"><label for="ratio" class="sr">ratio of the set tempo</label><select id="ratio" data-menu data-tag="ratio"></select>
+            <label for="shift" class="sr">pitch shift</label><select id="shift" data-menu data-tag="shift"></select></div>
+          <p class="note">ratio: the song's beats to the set's, with the stretch it takes. shift: semitones baked into the audio, to fit the key of its neighbors in the set.</p>
+          <p class="note mono" id="shift-note"></p>
+        </div>
       </div>
       <div id="detect-status" class="status" role="status" aria-live="polite">load stems to detect.</div>
     </section>
@@ -270,6 +277,14 @@
       <p class="note">what this set plays with the loaded song, and what the device will refuse: the <a href="#summary">summary</a>.</p>
       <div class="keys"><button id="set-upload" type="button" disabled>upload set</button></div>
       <div id="set-status" class="status" role="status" aria-live="polite">connect the installer to upload the set.</div>
+    </section>
+    <section class="plate" aria-label="set tempo">
+      <h2><span>set tempo<a class="qk" href="help.html#set-tempo" aria-label="help: set tempo">?</a></span></h2>
+      <p class="note">one tempo for the set (the project tempo). a song is counted at a ratio of it and stored stretched by the percent shown, its key kept. tempo and key are as detected unless set by hand.</p>
+      <div class="keys"><span class="lcd"><input id="st-bpm" type="number" min="0" max="300" step="0.01" aria-label="set tempo"><em>bpm</em></span>
+        <button id="st-split" type="button">split the difference</button></div>
+      <ul class="list" id="st-songs" aria-label="set tempo by song"></ul>
+      <div id="st-status" class="status" role="status" aria-live="polite"></div>
     </section>
     <section class="plate span2 adv" aria-label="lanes">
       <h2><span>lanes<a class="qk" href="help.html#lanes" aria-label="help: lanes">?</a></span></h2>

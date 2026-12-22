@@ -2027,6 +2027,128 @@ test("s: the processor check: what it lists the engine at the device's cap refus
   assert.ok(!/\.pct\b|sp1ll_live_set|\.set\s*=[^=]/.test(worklet), "the preview's worklet never lifts the cap");
 });
 
+// ==== set tempo (settempo.mjs): ratios, split the difference, the key check, the baked shift, the drum anchors ====
+{
+  const ST = await import("../sp-1ll/settempo.mjs");
+  const zeroCrossHz = (y) => { // over the steady middle
+    const lo = Math.round(y.length * 0.25), hi = Math.round(y.length * 0.75);
+    let zc = 0;
+    for (let i = lo + 1; i < hi; i++) if (y[i - 1] < 0 && y[i] >= 0) zc++;
+    return zc / ((hi - lo) / SR);
+  };
+  const cents = (f, ref) => 1200 * Math.log2(f / ref);
+  /** A low hit: 55 Hz, a 1 ms attack, a 60 ms decay (almost nothing in its first difference). */
+  const kick = (x, at) => { for (let i = 0; i < 6000; i++) x[at + i] += 0.8 * Math.min(1, i / 48) * Math.exp(-i / 2880) * Math.sin(2 * Math.PI * 55 * i / SR); };
+  /** A bright, quiet hit: 8 ms of noise. */
+  const hat = (x, at, r) => { for (let i = 0; i < 384; i++) x[at + i] += 0.05 * Math.exp(-i / 96) * ((r() & 0xffff) / 32768 - 1); };
+  /** The frame where y is the copy of x around t (+-range), and what is left of it there (dB under the hit). */
+  function copyOf(x, t, y, near, range) {
+    let best = Infinity, at = 0, ref = 1e-12;
+    for (let i = -240; i < 480; i++) ref += x[t + i] * x[t + i];
+    for (let d = -range; d <= range; d++) {
+      let e = 0;
+      for (let i = -240; i < 480; i++) { const v = (y[near + d + i] || 0) - x[t + i]; e += v * v; }
+      if (e < best) { best = e; at = near + d; }
+    }
+    return { at, left: 10 * Math.log10(best / ref + 1e-20) };
+  }
+
+  test("set tempo: a song's ratios and their stretch, auto, split the difference", () => {
+    const c = ST.candidates(126, 120);
+    assert.deepEqual(c.map((x) => x.name), ["1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4"]);
+    assert.ok(Math.abs(c[0].pct - (120 / 126 - 1) * 100) < 1e-9 && Math.abs(c[3].pct - (180 / 126 - 1) * 100) < 1e-9);
+    assert.equal(ST.autoRatio(126, 120), 1); assert.equal(ST.autoRatio(174, 85), 2); assert.equal(ST.autoRatio(63, 120), 0.5);
+    assert.equal(ST.autoRatio(180, 120), 2, "3:2 is never picked by auto"); assert.equal(ST.ratioOf(180, 120, 1.5), 1.5);
+    assert.equal(ST.ratioOf(126, 120, 7), 1, "a choice that is no ratio: auto");
+    assert.equal(ST.fmtPct(-4.76), "−4.8 %"); assert.equal(ST.fmtPct(3), "+3.0 %");
+    // two songs: the geometric middle, the same stretch either way
+    const two = ST.splitTempo([{ bpm: 100 }, { bpm: 110 }]);
+    assert.ok(Math.abs(two - Math.sqrt(100 * 110)) < 0.01, `100, 110 -> ${two}`);
+    // a song at double time counts 2:1 and does not pull the set tempo up; one fixed at 3:2 counts at 3:2
+    const dbl = ST.splitTempo([{ bpm: 86 }, { bpm: 90 }, { bpm: 174 }]);
+    assert.ok(dbl > 86 && dbl < 90, `86, 90, 174 -> ${dbl}`);
+    const worst = (set, songs) => Math.max(...songs.map((s) => Math.abs(ST.stretchPct(s.bpm, set, ST.ratioOf(s.bpm, set, s.ratio)))));
+    const songs = [{ bpm: 120 }, { bpm: 128 }, { bpm: 186, ratio: 1.5 }], set = ST.splitTempo(songs);
+    for (const other of [118, 120, 122, 124, 126, 128]) assert.ok(worst(set, songs) <= worst(other, songs) + 1e-6, `${set} against ${other}`);
+    assert.ok(worst(set, songs) < 3.3, `${set}: ${worst(set, songs)} %`);
+    assert.equal(ST.splitTempo([]), 0); assert.equal(ST.splitTempo([{ bpm: 0 }]), 0);
+    assert.equal(ST.splitTempo([{ bpm: 123.45 }]), 123.45);
+  });
+
+  test("set tempo: the key check (same, relative, a fifth) and the smallest shift that fits", () => {
+    const k = G.keyByte;
+    for (const [a, b] of [["am", "am"], ["am", "c"], ["c", "am"], ["am", "em"], ["am", "dm"], ["c", "g"], ["c", "f"], ["f#m", "a"]]) assert.ok(ST.compatible(k(a), k(b)), `${a} ${b}`);
+    for (const [a, b] of [["am", "bm"], ["am", "a"], ["c", "d"], ["am", "g"], ["c", "em"], ["am", "f#m"]]) assert.ok(!ST.compatible(k(a), k(b)), `${a} ${b}`);
+    assert.equal(ST.transpose(k("am"), 3), k("cm")); assert.equal(ST.transpose(k("c"), -1), k("b")); assert.equal(ST.transpose(k("bm"), 13), k("cm"));
+    assert.equal(ST.keyShift(k("am"), [k("am")]), 0);
+    assert.equal(ST.keyShift(k("am"), [k("f#m")]), 2, "a minor into f# minor: b minor, a fifth below it");
+    assert.equal(ST.keyShift(k("am"), [k("g#m")]), -1); assert.equal(ST.keyShift(k("c"), [k("bm")]), 2, "d major, b minor's relative");
+    assert.equal(ST.keyShift(k("am"), [k("am"), k("d#m")]), null, "a tritone apart: nothing fits both");
+    for (let a = 0; a < 12; a++) for (let b = 0; b < 12; b++) for (const m of [0, 0x80]) for (const n of [0, 0x80]) {
+      const s = ST.keyShift(a | m, [b | n]);
+      assert.ok(s !== null && Math.abs(s) <= 6 && ST.compatible(b | n, ST.transpose(a | m, s)));
+    }
+    // a note track moves with the shift; no note stays no note, the confidence stays
+    assert.deepEqual([...ST.transposeNotes(Uint8Array.from([G.noteEntry(11, 7), G.noteEntry(null), G.noteEntry(0, 3)]), 2)], [G.noteEntry(1, 7), G.NOTES_NONE, G.noteEntry(2, 3)]);
+    assert.equal(ST.transposeNotes(null, 2), null);
+  });
+
+  test("set tempo: the bake: stretch and shift together, the length exact, the pitch where asked", () => {
+    const x = new Float32Array(SR * 4).map((_, i) => 0.5 * Math.sin(2 * Math.PI * 440 * i / SR));
+    for (const [alpha, semis] of [[0.94, 2], [1.06, -3], [1, 1], [0.9, 0]]) {
+      const [y] = ST.bake(Z.stretch, [x], alpha, semis, "pv");
+      assert.equal(y.length, Math.round(x.length * alpha), `${alpha} ${semis}: length`);
+      const off = cents(zeroCrossHz(y), 440 * 2 ** (semis / 12));
+      assert.ok(Math.abs(off) < 5, `${alpha} ${semis}: ${off.toFixed(2)} cents off`);
+      let rms = 0;
+      for (let i = SR; i < 2 * SR; i++) rms += y[i] * y[i];
+      assert.ok(Math.abs(20 * Math.log10(Math.sqrt(rms / SR) / (0.5 / Math.SQRT2))) < 0.5, `${alpha} ${semis}: level`);
+    }
+    assert.ok(ST.inRange(0.94, 2) && !ST.inRange(0.52, -2) && !ST.inRange(1.9, 2));
+    // a tone above the new Nyquist is cut by a downward read, not folded
+    const hi = new Float32Array(SR).map((_, i) => 0.5 * Math.sin(2 * Math.PI * 21000 * i / SR)), y = ST.resample(hi, 2 ** (4 / 12), 36000);
+    assert.ok(Math.max(...y.subarray(1000, 35000).map(Math.abs)) < 0.01, "21 kHz read 4 semitones up");
+  });
+
+  test("set tempo: the stretcher anchors low hits behind bright ones: every kick copied whole, at its place", () => {
+    const r = rnd(11), x = new Float32Array(SR * 12), kicks = [];
+    for (let t = SR / 2; t < x.length - SR; t += 24000) { hat(x, t - 1920, r); kick(x, t); kicks.push(t); hat(x, t + 12000, r); } // a hat 40 ms before each kick
+    for (const pct of [-15, -6, 3, 10]) {
+      const alpha = 1 / (1 + pct / 100), [y] = Z.stretch([x], alpha, "wsola");
+      assert.equal(y.length, Math.round(x.length * alpha));
+      for (const t of kicks) {
+        const c = copyOf(x, t, y, Math.round(t * alpha), 600);
+        assert.ok(c.left < -60, `${pct} %: the kick at ${t} is not whole (${c.left.toFixed(0)} dB left)`);
+        assert.ok(Math.abs(c.at - t * alpha) <= 24, `${pct} %: the kick at ${t} is ${((c.at - t * alpha) / 48).toFixed(2)} ms off`);
+      }
+    }
+  });
+
+  test("set tempo: the stems of a song stay aligned: equal lengths, a beat at the same place in each, no drift", () => {
+    const beats = [1, 5, 9, 13, 17].map((s) => s * SR), n = 19 * SR, drums = new Float32Array(n);
+    // a 2 ms tick on every beat, at another pitch in each of the three other stems
+    const ticks = (period) => { const x = new Float32Array(n); for (const t of beats) for (let i = 0; i < 96; i++) x[t + i] += 0.7 * Math.exp(-i / 16) * Math.cos(2 * Math.PI * i / period); return x; };
+    const stems = [drums, ticks(24), ticks(6), ticks(2)];
+    for (const t of beats) kick(drums, t);
+    // the phase vocoder spreads a tick over its window (85 ms): where its energy is centered is its place
+    const center = (y, c) => { let m = 0, e = 0; for (let i = c - 4800; i < c + 4800; i++) { m += y[i] * y[i] * i; e += y[i] * y[i]; } return m / e; };
+    for (const [alpha, semis] of [[1 / 1.06, 0], [1 / 0.9, 0], [1 / 1.15, 0], [1 / 1.03, 2]]) {
+      const out = stems.map((s, k) => ST.bake(Z.stretch, [s], alpha, semis, k ? "pv" : "wsola")[0]);
+      for (const y of out) assert.equal(y.length, Math.round(n * alpha), `${alpha} ${semis}: length`);
+      for (const k of [1, 2, 3]) {
+        const off = beats.map((t) => center(out[k], Math.round(t * alpha)) - (t + 16) * alpha); // (+16: the tick's own center)
+        for (const [b, o] of off.entries()) assert.ok(Math.abs(o) <= 48, `${alpha} ${semis}: stem ${k}'s beat ${b} is ${o.toFixed(0)} frames off (1 ms allowed)`);
+        assert.ok(Math.abs(off.at(-1) - off[0]) <= 48, `${alpha} ${semis}: stem ${k} drifts ${(off.at(-1) - off[0]).toFixed(0)} frames over 16 s`);
+      }
+      if (semis) continue; // (a shifted kick is not a copy of itself: its place is the tonal stems' check above)
+      for (const t of beats) {
+        const drum = copyOf(drums, t, out[0], Math.round(t * alpha), 600);
+        assert.ok(drum.left < -60 && Math.abs(drum.at - t * alpha) <= 24, `${alpha}: the drum beat at ${t / SR} s is ${drum.at - t * alpha} frames off, ${drum.left.toFixed(0)} dB left`);
+      }
+    }
+  });
+}
+
 // ---- run ---------------------------------------------------------------------------------------
 let fail = 0;
 for (const [name, fn] of tests) {

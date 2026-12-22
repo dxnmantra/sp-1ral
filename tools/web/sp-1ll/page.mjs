@@ -17,6 +17,7 @@ import * as PV from "./preview.mjs";
 import * as WA from "./wash.mjs";
 import * as WP from "./washpanel.mjs";
 import * as SM from "./summary.mjs";
+import * as ST from "./settempo.mjs";
 import { hardware } from "./panel.mjs";
 
 const S = globalThis.SPRL;
@@ -63,7 +64,7 @@ const work = (msg, transfer = [], progress) => new Promise((res, rej) => {
 const st = {
   stems: [],            // { name, buf (AudioBuffer, 48 kHz), role, trim (dB), chain (48 B record), an (pyin) }
   det: null,            // detection result
-  bpm: 0, bpmHand: false, downbeat: 0, bpb: 4, key: "auto", match: true,
+  bpm: 0, bpmHand: false, downbeat: 0, dbHand: false, bpb: 4, key: "auto", match: true,
   link: null, transport: null, lib: null, busy: false, taps: [],
   tune: false,          // the installer reaches the tuning record (proto 5)
   project: 0, stretch: "original", // the project tempo (studio setting), this song stored original / pre-stretched
@@ -183,7 +184,10 @@ async function detectNow() {
     const { result } = await work({ op: "detect", rhythm, harm: h, bpb: st.bpb }, [rhythm.buffer, h.buffer]);
     if (snapshot.length !== st.stems.length || snapshot.some((s, i) => s !== st.stems[i])) return; // stems changed meanwhile
     st.det = result;
-    if (!st.bpmHand) { st.bpm = result.bpm; st.downbeat = result.downbeat; }
+    if (!st.bpmHand) { st.bpm = result.bpm; st.downbeat = result.downbeat; st.dbHand = false; }
+    const plan = ST.planned($("title").value); // (settempo.mjs: what the set's plan has by hand for this song)
+    if (plan.bpm && !st.bpmHand) { st.bpm = plan.bpm; st.bpmHand = true; }
+    if (plan.key !== undefined && st.key === "auto") st.key = String(plan.key);
     say("detect-status", result.bpm ? "detected. check the grid and the key; fix them here if they're off." : "no steady beat found; type the bpm or tap it.");
   } catch (e) {
     say("detect-status", `detection failed: ${e.message}`.toLowerCase(), true);
@@ -207,6 +211,7 @@ function show() {
   $("bpm").value = st.bpm ? st.bpm.toFixed(2) : "";
   $("bpm-src").textContent = st.bpmHand ? "by hand" : d?.bpm ? "detected" : "";
   $("downbeat").textContent = st.bpm ? `${(st.downbeat / RATE).toFixed(3)} s` : "--";
+  $("db-src").textContent = !st.bpm ? "" : st.dbHand ? "by hand" : d?.bpm ? "detected" : "";
   $("bpb").value = st.bpb;
   $("key").value = String(st.key);
   $("key-src").textContent = d ? `detected: ${d.keys.map((k) => keyLabel(k.key)).join(", ")} (${Math.round(d.key_conf / 2.54)}%)` : "";
@@ -214,10 +219,12 @@ function show() {
   const pre = st.project > 0 && st.match && st.bpm > 0;
   $("stretch-row").hidden = !pre;
   $("stretch").value = st.stretch;
-  const pct = pre ? (st.project / st.bpm - 1) * 100 : 0;
+  const target = st.project * ST.ratio(), pct = pre ? (target / st.bpm - 1) * 100 : 0; // (the ratio: 1 for a song stored original)
   $("stretch-note").textContent = !pre ? "" : st.stretch === "original" ? `the device plays it ${pct >= 0 ? "+" : ""}${pct.toFixed(1)} % at ${st.project} bpm`
-    : `${st.bpm.toFixed(2)} -> ${st.project} bpm (${pct >= 0 ? "+" : ""}${pct.toFixed(1)} %)${Math.abs(pct) > 15 ? ": beyond 15 %, listen for artifacts" : ""}`;
+    : `${st.bpm.toFixed(2)} -> ${+target.toFixed(2)} bpm (${pct >= 0 ? "+" : ""}${pct.toFixed(1)} %)${Math.abs(pct) > 15 ? ": beyond 15 %, listen for artifacts" : ""}`;
   $("stretch-note").classList.toggle("error", pre && st.stretch !== "original" && Math.abs(pct) > 15);
+  $("ratio-row").hidden = !pre || st.stretch === "original";
+  ST.show();
   draw();
   drawLanes();
   RK.draw();
@@ -235,7 +242,7 @@ function nudge(frames) {
   const bar = Math.round(60 / st.bpm * RATE * st.bpb);
   let d = st.downbeat + frames;
   while (d < 0) d += bar;
-  st.downbeat = Math.round(d);
+  st.downbeat = Math.round(d); st.dbHand = true;
   show();
 }
 
@@ -292,12 +299,12 @@ function drawWave() {
 // ---- pack + upload -----------------------------------------------------------------------------
 function packOptions() {
   const mix = $("mix").checked, order = mix ? st.stems : st.stems.slice().sort((a, b) => a.role - b.role);
-  const keyHand = st.key !== "auto";
-  const key = keyHand ? +st.key : st.det ? st.det.key : 0;
+  const keyHand = st.key !== "auto", shift = ST.shift();
+  const key = ST.transpose(keyHand ? +st.key : st.det ? st.det.key : 0, shift);
   let tflags = keyHand ? G.T_KEYHAND : 0, bpm = 0, downbeat = 0, bpb = 4;
   if (st.match && st.bpm) {
     tflags |= G.T_GRID | (st.bpmHand ? G.T_BPMHAND : 0);
-    bpm = st.bpm; downbeat = st.downbeat; bpb = st.bpb;
+    bpm = st.bpm / ST.ratio(); downbeat = st.downbeat; bpb = st.bpb; // (counted at its ratio of the set tempo)
   } else if (!st.match && st.bpmHand && st.bpm) {
     tflags |= G.T_MANUAL; bpm = st.bpm; // no grid; a typed tempo for display/sync only
   }
@@ -309,7 +316,7 @@ function packOptions() {
       key_conf: keyHand ? 255 : st.det?.key_conf || 0, tflags,
       roles: mix ? [0] : order.map((s) => s.role), names: mix ? ["mix"] : order.map((s) => G.ROLES[s.role]),
       trims: order.map((s) => Math.round(s.trim * 4)), chord, chains: order.map((s) => s.chain),
-      notes: noteTracks(order, bpm, downbeat, tflags), notes_cents: noteCents(order),
+      notes: noteTracks(order, bpm, downbeat, tflags)?.map((t) => ST.transposeNotes(t, shift)) ?? null, notes_cents: noteCents(order),
       lofi: lofiOf(order), bits: +$("bits").value,
       hot_cues: tflags & G.T_GRID ? hotCues($("hotcues").value, bpb) : undefined,
       pan: mix ? undefined : order.map((s) => s.pan || 0),
@@ -510,6 +517,11 @@ const songName = (uid) => { const e = songs().find((x) => x.uid === uid); return
 const btn = (t, fn, label) => Object.assign(document.createElement("button"), { type: "button", textContent: t, onclick: fn, ...(label ? { ariaLabel: label } : {}) });
 const saveSet = () => { SM.show(); return setting("set", st.set).catch(() => {}); };
 const setChanged = () => { saveSet(); showSet(); };
+const preStretched = () => st.stretch === "stretched" && st.project > 0 && st.match && st.bpm > 0;
+ST.init({ set: () => st.set, save: saveSet, songs, read: (start) => S.regionRead(st.link, start, 1), project: () => st.project,
+  setProject: (bpm) => { $("project").value = bpm; $("project").onchange(); },
+  loaded: () => ({ title: $("title").value, bpm: st.bpm, key: st.key !== "auto" ? +st.key : st.det ? st.det.key : null, stretched: preStretched() }),
+  changed: () => { show(); WP.sized(); } });
 
 /** The editor's set -> the set json (set.mjs): songs resolved on the device's catalog, presets to chain bytes. */
 /** The set's wash settings as the record takes them: "the wash plate's" scenes are the plate's devices as they are now. */
@@ -747,6 +759,7 @@ function showSet() {
   $("set-shapes").replaceChildren(...s.shapes.map(shapeRow));
   $("set-scenes").replaceChildren(...s.scenes.map(sceneRow));
   $("set-items").replaceChildren(...s.items.map(itemRow));
+  ST.show();
   $("scene-add").disabled = s.scenes.length >= SET.SCENES;
   $("item-pick").replaceChildren(...[["", "add a song…"], ...songs().map((e) => [e.uid, e.title || "untitled"])].map(([v, t]) => new Option(t, v)));
   songNotes($("item-pick"));
@@ -881,7 +894,7 @@ async function songPcm(p, tell) {
     for (const [i, s] of order.entries()) {
       tell(`stretching ${opts.names[i]} to ${st.project} bpm…`);
       const ch = [...Array(s.buf.numberOfChannels).keys()].map((c) => s.buf.getChannelData(c).slice());
-      const { channels } = await work({ op: "stretch", channels: ch, alpha, mode: s.role === 0 && !$("mix").checked ? "wsola" : "pv" }, ch.map((x) => x.buffer),
+      const { channels } = await work({ op: "stretch", channels: ch, alpha, semis: ST.shift(), mode: s.role === 0 && !$("mix").checked ? "wsola" : "pv" }, ch.map((x) => x.buffer),
         (f) => { p.value = 0.2 * (i + f) / order.length; });
       bufs.push({ length: channels[0].length, numberOfChannels: channels.length, getChannelData: (c) => channels[c] });
     }
@@ -913,6 +926,7 @@ async function sendImage(image, p) {
     say("up-status", stage === "write" ? `writing ${fmtMiB(done * 512)} of ${fmtMiB(total * 512)}…` : stage === "verify" ? "verifying…" : "updating the catalog…");
   });
   p.value = 1;
+  ST.uploaded(e);
   return e;
 }
 
@@ -1069,6 +1083,7 @@ async function refresh() {
   }
   WP.sized(); // (the card's song region, as read)
   await showLib();
+  if (st.lib) await ST.read();
 }
 
 /** Draws the library; resolves once the jams are read too (they use the link). */
@@ -1422,7 +1437,7 @@ async function runQueue() {
       },
       prepare: async (s, files) => { // as a person would: load, detect, the defaults and the lo-fi row above, pack
         st.stems.length = 0;
-        Object.assign(st, { bpm: 0, bpmHand: false, downbeat: 0, key: "auto", match: $("match-default").checked });
+        Object.assign(st, { bpm: 0, bpmHand: false, downbeat: 0, dbHand: false, key: "auto", match: $("match-default").checked });
         $("mix").checked = files.length === 1 && s.kind === "mix";
         $("title").value = s.name.slice(0, 28);
         await addFiles(files.map((f) => f.file), files.map((f) => f.role));

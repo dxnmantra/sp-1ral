@@ -2,7 +2,7 @@
 // sp-1ll page worker: detection, pitch tracking, stretching and ADPCM encoding off the page's thread.
 //   { op: "detect", id, rhythm, harm, bpb }        -> { id, result }
 //   { op: "pyin", id, x }                           -> { id, an: { f0, vp } }
-//   { op: "stretch", id, channels, alpha, mode }    -> { id, channels } (+ { id, progress })
+//   { op: "stretch", id, channels, alpha, semis, mode } -> { id, channels } (+ { id, progress })
 //   { op: "pack", id, pcm: [Int16Array], opts }     -> { id, image } (+ { id, progress } on the way)
 //   { op: "bake", id, wasm, pcm: [Int16Array], opts } -> { id, result: bake.mjs bakeStems }
 //   { op: "wash", id, wasm, pcm: [Int16Array at the engine's rate], mask, levels, hs, key } -> { id, tracks: [encoded: a washed stem's levels, then the next one's] } (wash.mjs renderStemBakes)
@@ -19,6 +19,7 @@ import { stretch } from "./stretch.mjs";
 import { Session } from "./jamedit.mjs";
 import { bakeEngine, bakeStems } from "./bake.mjs";
 import { washEngine, renderStemBakes } from "./wash.mjs";
+import { bake } from "./settempo.mjs";
 
 let jam = null;
 
@@ -27,7 +28,7 @@ self.onmessage = async ({ data: m }) => {
     if (m.op === "detect") self.postMessage({ id: m.id, result: detect(m.rhythm, m.harm, m.bpb) });
     else if (m.op === "pyin") { const an = pyin(m.x); self.postMessage({ id: m.id, an }, [an.f0.buffer, an.vp.buffer]); }
     else if (m.op === "stretch") {
-      const channels = stretch(m.channels, m.alpha, m.mode, (f) => self.postMessage({ id: m.id, progress: f }));
+      const channels = bake(stretch, m.channels, m.alpha, m.semis || 0, m.mode, (f) => self.postMessage({ id: m.id, progress: f }));
       self.postMessage({ id: m.id, channels }, channels.map((c) => c.buffer));
     } else if (m.op === "pack") {
       const total = m.pcm.length;

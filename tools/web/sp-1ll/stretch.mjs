@@ -9,10 +9,11 @@
 //          difference of every bin stay as they were (no image smear)
 //   wsola: 32 ms Hann grains at a 16 ms synthesis hop; each grain's source is searched +-10 ms
 //          around the time map for the best match (normalized cross-correlation on the mid) with
-//          the natural continuation of the previous grain. Strong onsets (rise of differenced
-//          energy in 2.7 ms blocks) anchor the time map at (onset * alpha, onset): grains within
-//          -15..+30 ms of it copy 1:1, searched grains may not contain it, so a transient is
-//          played once, intact, at its stretched time. Both channels use the same grain positions
+//          the natural continuation of the previous grain. Strong onsets (the rise of the energy,
+//          or of the differenced energy, in 2.7 ms blocks; where two are too close, the louder)
+//          anchor the time map at (onset * alpha, onset): grains within -15..+15 ms of it copy
+//          1:1, searched grains may not contain it, so a transient is played once, intact, at
+//          its stretched time. Both channels use the same grain positions
 
 /** Stretch 1-2 channels (Float32Array each, 48 kHz, equal length) to round(len * alpha) frames, pitch kept.
  *  alpha = output length / input length (a song at 120 BPM stored at 126: alpha = 120 / 126). mode "pv" | "wsola".
@@ -113,21 +114,22 @@ function pv(ch, alpha, outLen, progress) {
   return out;
 }
 
-const L = 1536, WH = L / 2, TOL = 480, B = 128, PRE = 720, POST = 1440, GAP = L + WH, PAD = 2 * L + TOL + 16;
+const L = 1536, WH = L / 2, TOL = 480, B = 128, PRE = 720, POST = 720, GAP = L, PAD = 2 * L + TOL + 16;
 
-/** Strong onsets (input frames): differenced energy per block rising 8x over the last 4 blocks. */
+/** Strong onsets: [{ t (input frame), level }]. A block's energy rising 8x over the last 4 blocks, in the signal
+ *  as it is (a low hit: a kick, a tom) or in its first difference (a bright one: a hat, a snare's wires). */
 function transients(x, off, len) {
-  const nb = Math.floor(len / B), e = new Float64Array(nb);
-  let tot = 0;
+  const nb = Math.floor(len / B), full = new Float64Array(nb), high = new Float64Array(nb);
+  let fullSum = 0, highSum = 0;
   for (let b = 0; b < nb; b++) {
-    let s = 0;
-    for (let i = off + b * B, end = i + B; i < end; i++) { const v = x[i] - x[i - 1]; s += v * v; }
-    e[b] = s; tot += s;
+    let f = 0, h = 0;
+    for (let i = off + b * B, end = i + B; i < end; i++) { const v = x[i] - x[i - 1]; f += x[i] * x[i]; h += v * v; }
+    full[b] = f; high[b] = h; fullSum += f; highSum += h;
   }
-  const mean = tot / (nb || 1), out = [];
-  for (let b = 4, last = -1e9; b < nb; b++) {
-    const prev = (e[b - 1] + e[b - 2] + e[b - 3] + e[b - 4]) / 4;
-    if (e[b] > mean && e[b] > 8 * prev + 1e-12 && b * B - last > 2400) out.push(last = b * B);
+  const rises = (e, b, mean) => e[b] > mean && e[b] > 2 * (e[b - 1] + e[b - 2] + e[b - 3] + e[b - 4]) + 1e-12; // 8x their mean
+  const out = [];
+  for (let b = 4; b < nb; b++) {
+    if (rises(full, b, fullSum / (nb || 1)) || rises(high, b, highSum / (nb || 1))) out.push({ t: b * B, level: full[b] });
   }
   return out;
 }
@@ -139,12 +141,15 @@ function wsola(ch, alpha, outLen, progress) {
   const d = new Float32Array(mid.length >> 2); // 12 kHz copy for the coarse search
   for (let j = 0; j < d.length; j++) d[j] = (mid[4 * j] + mid[4 * j + 1] + mid[4 * j + 2] + mid[4 * j + 3]) / 4;
   // time map out -> in through the kept onsets, slope 1 across each [onset - PRE, onset + POST]
-  const X = [0], Y = [0], on = [];
-  for (const t of transients(mid, PAD, len)) {
-    const a = t * alpha - PRE, b = t * alpha + POST;
-    if (a - X[X.length - 1] < GAP || t - PRE - Y[Y.length - 1] < GAP || outLen - b < GAP || len - t - POST < GAP) continue;
-    X.push(a, b); Y.push(t - PRE, t + POST); on.push(t);
+  // the loudest first: where two onsets are too close for both (in the input or in the output), the louder is kept
+  const room = (PRE + POST + GAP) / Math.min(1, alpha), on = [];
+  const inside = (t, end) => t - PRE >= GAP && end - t - POST >= GAP;
+  for (const { t } of transients(mid, PAD, len).sort((p, q) => q.level - p.level)) {
+    if (inside(t, len) && inside(t * alpha, outLen) && on.every((k) => Math.abs(k - t) >= room)) on.push(t);
   }
+  on.sort((p, q) => p - q);
+  const X = [0], Y = [0];
+  for (const t of on) { X.push(t * alpha - PRE, t * alpha + POST); Y.push(t - PRE, t + POST); }
   X.push(outLen); Y.push(len);
   const out = ch.map(() => new Float32Array(outLen)), win = hann(L), grains = Math.ceil(outLen / WH) + 1;
   const clear = (p, k0) => { // span of a grain at p holds no kept onset

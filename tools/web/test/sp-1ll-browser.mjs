@@ -1256,6 +1256,98 @@ try {
     }
     await cdp("Emulation.clearDeviceMetricsOverride");
   });
+  // ==== set tempo (settempo.mjs): the plate, a song's ratio and shift in its upload, the key check ====
+  await check("set tempo: the plate sets the project tempo; a song at 2:1 with a shift is uploaded that way and takes its place in the set list; a key clash names the shift that fits", async () => {
+    const ST = await import("../sp-1ll/settempo.mjs");
+    const val = (id) => js(`document.getElementById("${id}").value`), txt = (id) => js(`document.getElementById("${id}").textContent`);
+    const put = (sel, v) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(String(v))}; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    const picked = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).selectedOptions[0].textContent`);
+    const rows = () => js(`[...document.querySelectorAll("#st-songs > li")].map((li) => [...li.querySelectorAll(".muted")].map((m) => m.textContent).join(" | "))`);
+    const project0 = await val("project");
+    await js(`(() => { for (const b of [...document.querySelectorAll("#stems .rm")].reverse()) b.click(); })()`);
+    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, vox] });
+    await until(`document.querySelectorAll("#stems li").length === 2 && /^detected/.test(document.getElementById("detect-status").textContent)`, "detection");
+    await js(`document.getElementById("title").value = "half time"`);
+    const bpm = +(await val("bpm"));
+    assert.equal(await txt("bpm-src"), "detected"); assert.equal(await txt("db-src"), "detected");
+    await js(`document.getElementById("db-ms+").click()`);
+    assert.equal(await txt("db-src"), "by hand");
+    // the set tempo is the project tempo; at 60 a 117 bpm song counts 2:1
+    await put("#st-bpm", 60);
+    assert.equal(await val("project"), "60");
+    assert.equal(await js(`document.getElementById("ratio-row").hidden`), false);
+    const pct = ST.fmtPct(ST.stretchPct(bpm, 60, 2));
+    assert.equal(await picked("#ratio"), "auto: 2:1");
+    assert.deepEqual(await js(`[...document.getElementById("ratio").options].map((o) => [o.textContent, o.dataset.note, o.disabled])`),
+      [["auto: 2:1", pct, false], ...ST.candidates(bpm, 60).map((c) => [c.name, ST.fmtPct(c.pct), !ST.inRange(bpm / (60 * c.ratio), 0)])]);
+    assert.equal(await txt("stretch-note"), `${bpm.toFixed(2)} -> 120 bpm (${pct.replace("−", "-")})`);
+    assert.equal(await js(`document.querySelector("#ratio + .hw-sel .ro").textContent`), "auto: 2:1", "drawn as a readout");
+    // stored original: no ratio, no shift
+    await put("#stretch", "original");
+    assert.equal(await js(`document.getElementById("ratio-row").hidden`), true);
+    await put("#stretch", "stretched");
+    const detected = (await txt("key-src")).match(/^detected: ([a-g]#?) (major|minor)/);
+    assert.ok(detected, "the key says detected");
+    const key0 = G.keyByte(detected[1] + (detected[2] === "minor" ? "m" : ""));
+    await put("#shift", 2);
+    assert.equal(await picked("#shift"), "+2 st");
+    await until(`!document.getElementById("upload").disabled`, "upload ready");
+    const n0 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded at 2:1, shifted", 90000);
+    const h = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`)));
+    assert.equal(h.bpm, 60); assert.ok(Math.abs(h.orig_bpm - bpm / 2) < 0.001, `counted at ${h.orig_bpm}`);
+    assert.ok(h.tflags & G.T_STRETCH && h.tflags & G.T_GRID);
+    assert.ok(Math.abs(h.frames - 12 * 48000 * bpm / 120) <= 505, `12 s -> ${h.frames} frames`);
+    assert.equal(h.key, ST.transpose(key0, 2), "the key moved with the shift");
+    await until(`!document.getElementById("upload").disabled`, "the library read");
+    assert.equal(await picked("#shift"), "no shift", "the plan is in the header now");
+    // into the set list twice: its row reads the card, and says how it is stored
+    await js(`(() => { for (const b of [...document.querySelectorAll("#set-items button")].filter((b) => b.textContent === "remove").reverse()) b.click(); })()`);
+    for (let k = 0; k < 2; k++) await js(`(() => { const p = document.getElementById("item-pick"); p.value = [...p.options].filter((o) => o.textContent === "half time").at(-1).value; document.getElementById("item-add").click(); })()`);
+    const keyName = ST.keyLabel(h.key);
+    assert.deepEqual(await rows(), Array(2).fill(`tempo detected, 1:1 ${pct} · key detected: ${keyName} · stored this way`));
+    assert.equal(await js(`document.querySelector("#st-songs input[type=number]").value`), h.orig_bpm.toFixed(2), "the tempo it was counted at");
+    assert.match(await txt("st-status"), /^the most a song is stretched: /);
+    // the second by hand a semitone up: a clash, the smallest shift that fits said; taken, it is gone
+    await put(`#st-songs > li:nth-child(1) select[aria-label^="shift of"]`, 1); // (the plan is by title: both rows move)
+    assert.deepEqual(await rows(), Array(2).fill(`tempo detected, 1:1 ${pct} · key detected: ${ST.keyLabel(ST.transpose(h.key, 1))} · to store it this way, drop its stems again and upload`));
+    await put(`#st-songs > li:nth-child(1) select[aria-label^="shift of"]`, 0);
+    await put(`#st-songs > li:nth-child(1) select[aria-label^="key of"]`, ST.transpose(h.key, 1));
+    assert.match((await rows())[0], new RegExp(`key by hand: ${ST.keyLabel(ST.transpose(h.key, 1))}`));
+    await put(`#st-songs > li:nth-child(1) select[aria-label^="key of"]`, "");
+    // a tempo by hand in the list, and split the difference over the set's songs and the loaded one
+    await put(`#st-songs > li:nth-child(1) input[type=number]`, 61);
+    assert.match((await rows())[0], /^tempo by hand, 1:1 −1\.6 % /);
+    await js(`document.getElementById("st-split").click()`);
+    const want = ST.splitTempo([{ bpm: 61 }, { bpm: 61 }]);
+    assert.equal(+(await val("st-bpm")), want); assert.equal(+(await val("project")), want);
+    await put(`#st-songs > li:nth-child(1) input[type=number]`, "");
+    assert.match((await rows())[0], /^tempo detected, /);
+    // another song after them, its key by hand a semitone above: a clash under it, and the shift that fits; taken, it is gone
+    await js(`(() => { const p = document.getElementById("item-pick"); p.value = [...p.options].find((o) => o.value && o.textContent !== "half time").value; document.getElementById("item-add").click(); })()`);
+    const third = "#st-songs > li:nth-child(3)";
+    await put(`${third} select[aria-label^="key of"]`, ST.transpose(h.key, 1));
+    assert.match((await rows())[2], new RegExp(`key by hand: ${ST.keyLabel(ST.transpose(h.key, 1))}.* \\| key clash with half time \\(${keyName}\\) before it\\.`));
+    if (await js(`!!document.querySelector(${JSON.stringify(third + ' select[aria-label^="shift of"]')})`)) { // (a song with a grid: its shift can be baked)
+      assert.match((await rows())[2], new RegExp(`shift −1 st \\(${keyName}\\) fits\\.$`));
+      await put(`${third} select[aria-label^="shift of"]`, -1);
+      assert.doesNotMatch((await rows())[2], /key clash/);
+      await put(`${third} select[aria-label^="shift of"]`, 0);
+    }
+    await put(`${third} select[aria-label^="key of"]`, "");
+    // no overflow in the plate or the song's row at the test's widths
+    for (const W of [1400, 900]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { width: W, height: 1000, deviceScaleFactor: 1, mobile: false });
+      const over = await js(`(() => { const out = []; for (const p of [document.querySelector("[aria-label='set tempo']"), document.getElementById("stretch-row")]) { const r = p.getBoundingClientRect();
+        for (const e of p.querySelectorAll("*")) { const q = e.getBoundingClientRect(); if (q.width && e.checkVisibility() && !e.classList.contains("sr") && (q.right > r.right + 0.5 || q.left < r.left - 0.5)) out.push(e.id || e.className || e.tagName); } }
+        return out; })()`);
+      assert.deepEqual(over, [], `at ${W}`);
+    }
+    await cdp("Emulation.clearDeviceMetricsOverride");
+    await js(`(() => { for (const b of [...document.querySelectorAll("#set-items button")].filter((b) => b.textContent === "remove").reverse()) b.click(); })()`);
+    await put("#project", project0);
+  });
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);
     assert.deepEqual(await js(`window.__dialogs`), []);

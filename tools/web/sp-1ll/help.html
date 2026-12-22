@@ -676,7 +676,8 @@
       <p>the studio finds each song's tempo, first beat and key. check them before upload.</p>
       <h3 class="sub">how to</h3>
       <p>tempo: type it, tap it, or fix a wrong guess with x2 / ÷2. tempo match keeps the song on the shared beat. downbeat: move it a beat or 10 ms at a time until the grid sits on the hits.
-        key: pick it if the guess is wrong. stored: original lets the device change speed (the pitch follows), pre-stretched stores it at the project tempo with its key kept.</p>
+        key: pick it if the guess is wrong. stored: original lets the device change speed (the pitch follows), pre-stretched stores it at the project tempo with its key kept.
+        a pre-stretched song has a ratio and a shift too: see <a href="#set-tempo">set tempo</a>. tempo, downbeat and key say detected until you set them by hand.</p>
       <h3 class="sub">why</h3>
       <p>loops, cuts, cues and chords all land on this grid. a wrong downbeat makes every change land off the bar.</p>
     </section>
@@ -764,6 +765,22 @@
         the queue runs them one after another with the settings you set. a song already on the card is skipped; a full card stops the queue; retry failed runs the failed ones again.</p>
       <h3 class="sub">why</h3>
       <p>the sp-1 cannot read a flash drive itself, so the drive goes in the computer.</p>
+    </section>
+
+    <section class="plate" id="set-tempo">
+      <h2>set tempo</h2>
+      <p>one tempo for the whole set, and every song stored stretched to fit it, its key kept. it is the project tempo of the defaults.</p>
+      <h3 class="sub">how to</h3>
+      <p>type the set tempo, or press split the difference: the tempo at which the most stretched song of the set list (and the loaded one) is stretched the least.
+        each song is counted at a ratio of the set tempo: 1:1, 2:1 (two of its beats to one of the set's), 1:2, and by hand 3:2, 2:3, 4:3, 3:4. each choice shows the stretch it takes;
+        auto takes the least of the first three. the song's bars are counted in the set's beats: at 2:1 a bar of 4 is two of the song's bars.</p>
+      <p>the key check: two neighbors in the set list fit when they are in the same key, a fifth apart, or relative major and minor. a clash is said under the later song,
+        with the smallest shift (semitones, up to 6 either way) that makes it fit. the shift is baked into the audio with the stretch; the song's key and note track move with it.</p>
+      <p>the list reads each song's tempo and key from the card. detected values can be wrong: type the tempo or pick the key by hand in the list, or in the song panel when its stems are loaded.
+        ratio, shift and by-hand values of a song on the card are a plan: they are stored when you drop its stems again and upload.</p>
+      <h3 class="sub">why</h3>
+      <p>the device matches tempo by changing speed, so the pitch moves with it. a song stored at the set tempo plays at its own pitch.
+        a stretch beyond 15 % can be heard; a ratio keeps it small for songs at half or double time.</p>
     </section>
 
     <section class="plate" id="defaults">

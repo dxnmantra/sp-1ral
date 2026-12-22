@@ -877,6 +877,20 @@ json export / import) and, with a project tempo set there, songs pre-stretched t
 kept: they play at 1.0 and in their stored key), and the set record (performance panel).
 Not yet: the slice and sample sounds.
 
+**Set tempo** (the performance drawer's plate; the project tempo is the set tempo): a song is
+counted at a ratio of it, 1:1, 2:1 or 1:2 (auto: the least stretch of the three) or by hand 3:2,
+2:3, 4:3, 3:4, and stored stretched by what that takes: the header's BPM is the set tempo, a beat
+of the grid is the ratio's worth of the song's beats, bytes 500-503 keep the tempo it was counted
+at before. Split the difference sets the tempo at which the most stretched song of the set list is
+stretched the least. The key check compares neighbors of the set list (the same key, a fifth
+apart, relative major / minor fit) and names the smallest shift (up to 6 semitones either way)
+that fits; the shift is baked with the stretch, the header's key and the note track's pitch
+classes move with it. The list's tempos and keys are the cards' headers' (detected, or set by
+hand at upload); a by-hand value, ratio or shift chosen there is a plan kept with the set in the
+browser, used and dropped when the song's stems are uploaded again. The stretcher keeps every
+strong drum hit as a 1:1 copy at its stretched time (onsets by the rise of the energy or of the
+differenced energy, the loudest first); tonal stems go through the phase vocoder.
+
 **A folder of songs** (the page's section 6; the SP-1 can't read a flash drive itself, so the
 drive goes in the computer): pick or drop a folder. Files named as stems (`drums`, `bass`,
 `other`, `vocals`, alone or after a `name - ` / `name_` prefix) that share a folder and a prefix

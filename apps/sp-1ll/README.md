@@ -399,6 +399,7 @@ cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 r
   f2, f3, f4, fm, color, color2, verb, wah, duck, brep, shift, shift2, grain), bit 16 a
   sounding chord, 17 brake, 19 the live slot; `macros`: the four flavor macros, %.
 - `down`: 1 while the stream is down; `lost`: event lines dropped (more than 8 waiting).
+- `lad`: the band bank's shedding step, 0 (all of it) to 3 (12 kHz, 5 bands).
 - `sw`: of `mean`, the cycles a frame the render thread was switched out for the threads above
   it (the USB stack's cooperative threads); interrupts stay in `mean`. `mean - sw` is the
   engine's own (with interrupts).
@@ -716,6 +717,18 @@ has been back at 0. It goes with the grains. As a baked wash's ring it rests whi
 nothing to ring on: no stem reads a bake and its tail is over (no band can put a quarter of a
 16-bit step into the sum: about 5 s after a full-scale click at a long decay). At rest it is
 neither run nor counted; the first stem's move onto a bake is asked for with the ring it starts.
+
+The bank's shedding ladder hides refusals that are a few cycles short: where the cap has no room
+the bank gets cheaper instead, a step at a time. Step 1: its bands at 12 kHz (the same notes and
+ring, no step in the sound; counted 40 cycles less, free at once). Step 2 and 3: 8, then 5 of the
+10 bands driven, the quietest let go first (the bank has no pluck, so no oldest string); a band let
+go rings out and counts until it rests (5 a band at 12 kHz), so these two free their share only
+seconds later. It is taken by a washed stem's crossfade that does not fit, by a device of the
+wash's layer (or the bank itself) coming up with no room, and by the CPU guard before it fades or
+cuts anything (no flash). A step comes back 1 s after the last step down when no washed stem is
+crossfading and the cap has room for it (10 s after a guard's step); the bank off: all of it. The
+console's cpu line shows the step as `lad=`. With space, color and ring up on a 24 kHz song of
+four stems a level move is 15 over the cap at the full bank and 25 under at step 1.
 
 The CPU: granular is admitted at `cy_grain` (270) like any latch; refused, the double flash
 once, and the macro stays out until it has been back at its bottom. Rolling over four 48 kHz

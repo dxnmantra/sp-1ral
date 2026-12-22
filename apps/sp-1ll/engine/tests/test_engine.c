@@ -3209,6 +3209,18 @@ static void setup_tap(int k)
 	step();
 }
 
+/* The CPU guard's first three events with the band bank on: its ladder's steps, nothing taken. */
+static void guard_ladder(void)
+{
+	uint32_t f = E.cpu_fades, n = E.nacks;
+
+	for (int i = 0; i < 3; i++) {
+		eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+		run(14);
+	}
+	CHECK(E.gr.lad == 3 && E.gr.bon && E.cpu_fades == f && E.nacks == n);
+}
+
 /* Granular left the chains and the freeze gesture is gone (the granular mode has both): a chain
  * record's type 3 reads as an empty node and latches nothing, the default chain has no granular
  * node, Track held + rwd / fwd latches and cuts nothing, and the wash macro
@@ -7303,10 +7315,11 @@ static void test_grain_mode(void)
 	fader(1, 800);
 	run(2);
 	CHECK(E.nacks == n0 + 1 && x->tgt == ENG_TGT_MASTER && E.gr.in);
-	/* the CPU guard takes the band bank (fader 4 has it up), then the grains: the mode lets go,
-	 * the macro waits at its bottom
+	/* the CPU guard takes the band bank (fader 4 has it up; its ladder's steps first), then the
+	 * grains: the mode lets go, the macro waits at its bottom
 	 */
 	CHECK(E.gr.bon);
+	guard_ladder();
 	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
 	run(14);
 	CHECK(!E.gr.bon && E.gr.bref && E.gr.in && x->tgt == ENG_TGT_MASTER);
@@ -7368,10 +7381,12 @@ static void test_grain_bank(void)
 	CHECK(!E.gr.bon && eng_fx_cycles(&E) == c0);
 	run(2);
 	CHECK(E.bank.w1 == 0.0f && E.grain.tap == NULL);
-	/* no room: refused with the double flash, the grains play on; out until back at 0 */
+	/* no room, at the bottom of its ladder either (65 less): refused with the double flash, the
+	 * grains play on; out until back at 0
+	 */
 	uint16_t lim = E.cfg.cost[ENG_CY_LIMIT];
 
-	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(lim + eng_fx_budget(&E) - c0 - ENG_BANK_CY + 1);
+	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(lim + eng_fx_budget(&E) - c0 - ENG_BANK_CY + 66);
 	fader(3, 800);
 	run(1);
 	CHECK(!E.gr.bon && E.gr.bref && E.nacks == n0 + 1 && E.gr.in);
@@ -7478,6 +7493,7 @@ static void test_grain_first(void)
 	CHECK(eng_fx_latch(&E, ENG_FX_WAH, 1));
 	run(15);
 	CHECK(E.gr.in && E.gr.bon && E.gr.von && E.gr.con && w->on);
+	guard_ladder();
 	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
 	run(14);
 	CHECK(w->tgt < 0 && E.gr.bon && E.gr.von && E.gr.con && E.gr.in);
@@ -8669,6 +8685,77 @@ static void test_bake_ring_rest(void)
 	bk_fader(3, 0);
 	run(50);
 	CHECK(!E.gr.bon && E.bank.w1 == 0.0f);
+	fn_to(false);
+	bk_done();
+	bake_grp = 3;
+}
+
+/* The ring's shedding ladder hides the refusals of a full layer: the owner's song with space,
+ * color and ring up, the wash moved up, between levels and down. The model's worst, and the
+ * ladder's deepest step, over blocks more.
+ */
+static int lad_worst, lad_deep;
+
+static void lad_run(int blocks)
+{
+	for (int b = 0; b < blocks; b++) {
+		step();
+		lad_worst = bk_model() > lad_worst ? bk_model() : lad_worst;
+		lad_deep = E.gr.lad > lad_deep ? E.gr.lad : lad_deep;
+	}
+}
+
+static void lad_fader(int n, int v)
+{
+	fader(n, 4 * v);
+	lad_run(4);
+}
+
+static void test_bake_ladder(void)
+{
+	static const uint8_t walk[] = {255, 100, 180, 40, 255, 0}; /* levels 4, 2, 3, 1, 4, dry */
+	int rest;
+
+	bk_owner();
+	fn_to(true);
+	bk_fader(0, 255);
+	bk_fader(2, 255);
+	bk_fader(3, 255);
+	run(300);
+	rest = bk_model();
+	CHECK(E.gr.von && E.gr.con && E.gr.bon && E.gr.bidle && E.gr.lad == 0 && E.nacks == 0);
+	bk_fader(1, 0);
+	lad_worst = lad_deep = 0;
+	for (unsigned i = 0; i < sizeof(walk); i++) {
+		int deep0 = lad_deep;
+
+		lad_fader(1, walk[i]);
+		lad_run(1500);
+		lad_deep = lad_deep > deep0 ? lad_deep : deep0;
+		CHECK(E.nacks == 0 && E.underruns == 0 && !E.bk.st && bk_one_level() && E.gr.lad == 0 && !E.bank.half && E.bank.drv == 0x3FF);
+		CHECK(E.bk.cur == (walk[i] * 4 + 127) / 255 && bk_at(2) == E.bk.cur && bk_at(3) == E.bk.cur);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			CHECK(E.slot[n].va >= 0 && !E.slot[n].cut && E.slot[n].mute.v == 1.0f);
+		}
+	}
+	CHECK(lad_deep == 1 && lad_worst <= ENG_CPU_FRAME * 85 / 100 && lad_worst > rest + ENG_BANK_CY);
+	printf("  the ring's ladder: space + color + ring up, the wash up, 4 moves between levels and down: 0 refusals, the model %d at most of %d, the ladder's step %d at most and 0 after each move (dry, the ring resting: %d)\n",
+	       lad_worst, ENG_CPU_FRAME * 85 / 100, lad_deep, rest);
+	/* the guard: a step down the ladder, no flash, nothing faded or cut; back after 10 s */
+	lad_fader(1, 255);
+	lad_run(1500);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(E.gr.lad == 1 && E.bank.half && E.nacks == 0 && E.cpu_fades == 0 && E.gr.bon && E.gr.von && E.gr.con);
+	run(1500);
+	CHECK(E.gr.lad == 1);
+	run(6200);
+	CHECK(E.gr.lad == 0 && !E.bank.half);
+	/* the ladder used up: the guard goes on as before (a granular set: the ring is the first to go) */
+	guard_ladder();
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(14);
+	CHECK(!E.gr.bon && E.gr.bref && E.cpu_fades == 1 && E.nacks == 1 && E.gr.lad == 0);
 	fn_to(false);
 	bk_done();
 	bake_grp = 3;
@@ -12287,6 +12374,7 @@ int main(int argc, char **argv)
 	test_bake_start();
 	test_bake_stall();
 	test_bake_ring_rest();
+	test_bake_ladder();
 	test_bake_guard();
 	test_bake_model();
 	test_bake_layer();

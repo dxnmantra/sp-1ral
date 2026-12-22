@@ -1987,7 +1987,7 @@ test("s: the summary's cards: a fader's source, chain, pan, send and keys; funct
   assert.match(row(chords, 5, "brake"), /^off/);
 });
 
-test("s: the processor check: what it lists the engine at the device's cap refuses (a nack), the change it names admits it there, what it does not list is admitted; a reading under the cap that is refused all the same; a wash's level move with 2 and 4 washed stems; the preview keeps the device's cap", async () => {
+test("s: the processor check: what it lists the engine at the device's cap refuses (a nack), the change it names admits it there, what it does not list is admitted; a wash's level move with 2 and 4 washed stems; the preview keeps the device's cap", async () => {
   const mod = WASM(), F = 400000, CAP = Math.floor(1333 * 85 / 100);
   // the engine at the device's cap (no pct), by the test's own hand
   const onDevice = (song, set, list, change) => { const l = new LV.Live(mod, SM.probe(song, F, change)); l.set = SETM.setRecord(set).slice(0, 512); return SM.ask(l, list); };
@@ -2002,9 +2002,10 @@ test("s: the processor check: what it lists the engine at the device's cap refus
   // the bass macro: admitted with every stem at 24 kHz, at the number the check gave
   assert.deepEqual([bass.fix.label, bass.fix.fits], ["every stem stored at 24 khz", true]);
   assert.deepEqual(onDevice(song, set, [move(/fader 2/)], { lofi: true }), { peak: bass.fix.reads, nacks: 0 });
-  // the drums' macro at 24 kHz reads under the cap and is refused all the same (its beat repeat comes in at its 48 kHz cost): not called a fit
-  assert.ok(!drums.fix.fits && drums.fix.reads < CAP, JSON.stringify(drums.fix));
-  { const d = onDevice(song, set, [move(/fader 1/)], { lofi: true }); assert.ok(d.nacks > 0 && d.peak < drums.fix.reads, `refused on the device: ${JSON.stringify(d)}`); }
+  // the drums' macro: admitted at 24 kHz too (its beat repeat is asked for at what it costs in a 24 kHz mix), at the number the check gave
+  assert.deepEqual([drums.fix.label, drums.fix.fits], ["every stem stored at 24 khz", true]);
+  assert.ok(drums.fix.reads < CAP, JSON.stringify(drums.fix));
+  assert.deepEqual(onDevice(song, set, [move(/fader 1/)], { lofi: true }), { peak: drums.fix.reads, nacks: 0 });
   assert.ok(r.refused.some((x) => x.labels.length === 2), "pairs of controls that are each admitted alone");
   { const d = onDevice(song, set, [move(/a chord/)]); assert.ok(!single(r, /a chord/) && d.nacks === 0, `a chord alone is not listed and not refused: ${JSON.stringify(d)}`); }
   // a chain that does not fit at rest: said first and alone, with the node to turn off

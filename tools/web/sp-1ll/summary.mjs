@@ -248,9 +248,9 @@ export function ask(live, list) {
 }
 
 /** The same moves on the engine at the device's cap and on one with the cap lifted: { reads (the lifted one's
- *  peak), refused (the device nacked where the lifted one did not, or ended up playing less) }. A reading under
- *  the cap can still be refused: an effect is admitted at what it costs as it comes in (a beat repeat in a
- *  24 kHz mix at its 48 kHz cost), and only the engine at its cap knows that. */
+ *  peak), refused (the device nacked where the lifted one did not, or ended up playing less) }. The engine at
+ *  its cap is asked, not the lifted reading compared with the cap: what the device refuses is its admission's
+ *  call (the cap, the card's read rate, a free voice), and the reading alone does not say which. */
 function plays(pair, list) {
   const free = ask(pair.lifted, list), dev = ask(pair.device, list);
   return { reads: free.peak, refused: dev.nacks > free.nacks || dev.peak < free.peak };

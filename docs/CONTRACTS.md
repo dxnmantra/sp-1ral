@@ -987,7 +987,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 16 | u32 frames |
 | 20 | u32 bpm, Q16.16 |
 | 24 | u32 downbeat (frame of the first downbeat) |
-| 28 | u8 beats per bar, u8 key (as 12.1), u8 key confidence (255 = set by hand), u8 tempo flags: 0x01 grid, 0x02 manual bpm (tempo match off), 0x04 bpm set by hand, 0x08 key set by hand, 0x10 pre-stretched |
+| 28 | u8 beats per bar, u8 key (as 12.1), u8 key confidence (255 = set by hand), u8 tempo flags: 0x01 grid, 0x02 manual bpm (tempo match off), 0x04 bpm set by hand, 0x08 key set by hand, 0x10 pre-stretched; bits 5-7 (a pre-stretched song): the ratio of the set tempo it was counted at, 0 = 1:1 (and every song packed before), 1 = 2:1 (two of the song's beats to one of the set's), 2 = 1:2, 3 = 3:2, 4 = 2:3, 5 = 4:3, 6 = 3:4, 7 reads as 1:1. The studio writes and reads them (the song's own tempo is `orig_bpm` x the ratio); the device does not read them, `tools/sprl_song.py` writes 0 and shows them |
 | 32 | u32 cue (bar), then 12 B hot cues (sp-1ll 0.20.0; were cue[1..3], unused): 7 × 13 bits little-endian, cue k (1-7) in bits 13(k-1)..13(k-1)+12 = its beat from the downbeat + 1, 0 = none (a song without a grid has none) |
 | 48 | 4 × stem {u32 start, u32 len, u8 role (0 drums, 1 bass, 2 other, 3 vocals), i8 trim (0.25 dB), char name[6]} |
 | 112 | u32 beat map start (blocks from the song start), u32 beat map count |

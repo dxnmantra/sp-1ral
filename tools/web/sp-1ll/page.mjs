@@ -905,7 +905,7 @@ async function songPcm(p, tell) {
         (f) => { p.value = 0.2 * (i + f) / order.length; });
       bufs.push({ length: channels[0].length, numberOfChannels: channels.length, getChannelData: (c) => channels[c] });
     }
-    Object.assign(opts, { orig_bpm: opts.bpm, bpm: st.project, downbeat: Math.round(opts.downbeat * alpha), tflags: opts.tflags | G.T_STRETCH });
+    Object.assign(opts, { orig_bpm: opts.bpm, bpm: st.project, downbeat: Math.round(opts.downbeat * alpha), tflags: opts.tflags | G.T_STRETCH | ST.ratioFlags(ST.ratio()) });
   }
   const frames = Math.max(...bufs.map((b) => b.length)); // aligned: every stem padded to the longest
   const pcm = bufs.map((b) => pcmOf(b, frames));

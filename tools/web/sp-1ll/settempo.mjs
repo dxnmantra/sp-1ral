@@ -2,7 +2,7 @@
 // sp-1ll set tempo: one tempo for the set, each song counted at a musical ratio of it and stored stretched
 // (key kept) by the difference; and the key check between neighbors of the set list, with the smallest baked
 // pitch shift that fits. Pure functions first (node tests call them), the studio's plate and rows after.
-import { keyName, T_BPMHAND, T_KEYHAND, F_STRETCH, F_NOGRID, F_JAM, parseSongHeader } from "./song.mjs";
+import { keyName, T_BPMHAND, T_KEYHAND, T_STRETCH, F_NOGRID, F_JAM, parseSongHeader } from "./song.mjs";
 
 // ---- tempo ---------------------------------------------------------------------------------------
 /** A song's beats to the set's: 2:1 = the song runs two beats to one of the set. The first three are tried by
@@ -20,6 +20,14 @@ export const candidates = (own, set) => RATIOS.map(([ratio, name]) => ({ ratio, 
 
 /** The ratio "auto" stands for: the least stretch of 1:1, 2:1, 1:2. */
 export const autoRatio = (own, set) => candidates(own, set).slice(0, AUTO).reduce((a, b) => (Math.abs(b.pct) < Math.abs(a.pct) ? b : a)).ratio;
+
+/** A pre-stretched song's header says which ratio it was counted at: the place in RATIOS, in bits 5-7 of its tempo
+ *  flags (0, and every song packed before: 1:1). The device does not read them. */
+export const ratioFlags = (ratio) => Math.max(0, RATIOS.findIndex(([r]) => r === ratio)) << 5;
+/** The ratio a stored song was counted at; 0 when it is not pre-stretched. */
+export const storedRatio = (tflags) => (tflags & T_STRETCH ? RATIOS[tflags >> 5]?.[0] ?? 1 : 0);
+/** The tempo a pre-stretched song had before, from its header's tempo before the stretch (the counted one). */
+export const ownTempo = (h) => h.orig_bpm * (storedRatio(h.tflags) || 1);
 
 /** The ratio a song is counted at: its own choice, else auto. */
 export const ratioOf = (own, set, choice) => (RATIOS.some(([r]) => r === choice) ? choice : autoRatio(own, set));
@@ -147,7 +155,9 @@ export function byHand(plan, hand) {
 }
 
 /** The loaded song's ratio and shift as the upload bakes them (1 and 0 for a song stored as it is). */
-export function ratio() { const s = H?.loaded(); return s?.stretched ? ratioOf(s.bpm, H.project(), planned(s.title).ratio) : 1; }
+export function ratio() { const s = H?.loaded(); return s?.stretched ? ratioOf(s.bpm, H.project(), planned(s.title).ratio ?? kept(s.title)) : 1; }
+/** The ratio the card's song of a title (the last uploaded) is stored at; 0: none there, or not pre-stretched. */
+function kept(title) { const e = H.songs().findLast((x) => x.title === title), h = e && headers.get(e.uid); return h ? storedRatio(h.tflags) : 0; }
 export function shift() { const s = H?.loaded(); return s?.stretched ? planned(s.title).shift || 0 : 0; }
 
 /** Why the loaded song cannot be uploaded as planned ("": it can): the stretch and the shift are beyond the stretcher. */
@@ -174,8 +184,10 @@ function menu(label, opts, value, on) {
   s.onchange = () => on(s.value);
   return s;
 }
-const ratioOpts = (own, set, semis) => [
-  { value: "", text: `auto: ${RATIOS.find(([r]) => r === autoRatio(own, set))[1]}`, note: fmtPct(stretchPct(own, set, autoRatio(own, set))) },
+const ratioName = (ratio) => RATIOS.find(([r]) => r === ratio)[1];
+/** A song's ratios; the first is what it has with none chosen: the one it is stored at (`stored`, 0: none), else auto. */
+const ratioOpts = (own, set, semis, stored) => [
+  { value: "", text: `${stored ? "as stored" : "auto"}: ${ratioName(stored || autoRatio(own, set))}`, note: fmtPct(stretchPct(own, set, stored || autoRatio(own, set))) },
   ...candidates(own, set).map((c) => ({ value: c.ratio, text: c.name, note: fmtPct(c.pct), disabled: !reaches(own, set, c.ratio, semis) }))];
 const shiftOpts = (key, own, set, ratio) => SHIFTS.toSorted((a, b) => a - b).map((n) => ({ value: n, text: n ? `${signed(n)} st` : "no shift",
   note: key === null ? "" : keyLabel(transpose(key, n)), disabled: !reaches(own, set, ratio, n) }));
@@ -191,11 +203,12 @@ function rows() {
     const e = H.songs().find((x) => x.uid === it.uid);
     if (!e) return null;
     const h = headers.get(e.uid), p = planned(e.title), grid = !(e.flags & F_NOGRID);
-    const own = p.bpm || h?.orig_bpm || e.bpm, key = p.key ?? e.key, r = grid && set > 0 && own > 0 ? ratioOf(own, set, p.ratio) : 1;
-    return { e, p, grid, own, key, ratio: r, sounding: transpose(key, p.shift || 0),
+    const stored = h ? storedRatio(h.tflags) : 0, own = p.bpm || (stored ? ownTempo(h) : e.bpm), key = p.key ?? e.key;
+    const r = grid && set > 0 && own > 0 ? ratioOf(own, set, p.ratio ?? stored) : 1;
+    return { e, p, grid, own, key, ratio: r, stored, sounding: transpose(key, p.shift || 0),
       bpmSrc: p.bpm ? "by hand" : !h ? "stored" : h.tflags & T_BPMHAND ? "by hand" : "detected",
       keySrc: p.key !== undefined ? "by hand" : !h ? "stored" : h.tflags & T_KEYHAND ? "by hand" : "detected",
-      baked: !!(e.flags & F_STRETCH) && Math.abs(e.bpm - set) < 0.005 && r === 1 && !p.bpm && !p.shift,
+      baked: stored === r && Math.abs(e.bpm - set) < 0.005 && !p.bpm && !p.shift,
       far: grid && set > 0 && own > 0 && !reaches(own, set, r, p.shift || 0) };
   }).filter(Boolean);
 }
@@ -216,12 +229,12 @@ function songRow(x, i, list) {
     const lcd = el("span", { className: "lcd" });
     lcd.append(bpm, el("em", { textContent: "bpm" }));
     li.append(lcd);
-    if (set > 0) li.append(menu(`ratio of ${t}`, ratioOpts(x.own, set, x.p.shift || 0), x.p.ratio ?? "", (v) => plan(t, { ratio: v === "" ? undefined : +v })),
+    if (set > 0) li.append(menu(`ratio of ${t}`, ratioOpts(x.own, set, x.p.shift || 0, x.stored), x.p.ratio ?? "", (v) => plan(t, { ratio: v === "" ? undefined : +v })),
       menu(`shift of ${t}`, shiftOpts(x.key, x.own, set, x.ratio), x.p.shift || 0, (v) => plan(t, { shift: +v })));
   }
   li.append(menu(`key of ${t}`, keyOpts(x.e.key), x.p.key ?? "", (v) => plan(t, { key: v === "" ? undefined : +v })));
   const c = clash(x.sounding, [list[i - 1], list[i + 1]]), tempo = !x.grid ? "no grid: plays at its own tempo"
-    : `tempo ${x.bpmSrc}${set > 0 ? `, ${RATIOS.find(([r]) => r === x.ratio)[1]} ${fmtPct(stretchPct(x.own, set, x.ratio))}` : ""}`;
+    : `tempo ${x.bpmSrc}${set > 0 ? `, ${ratioName(x.ratio)} ${fmtPct(stretchPct(x.own, set, x.ratio))}` : ""}`;
   const state = !x.grid || !(set > 0) ? "" : x.baked ? " · stored this way" : x.far ? ` · ${tooFar("it", x.p.shift)}` : " · to store it this way, drop its stems again and upload";
   li.append(el("span", { className: "muted", textContent: `${tempo} · key ${x.keySrc}: ${keyLabel(x.sounding)}${state}` }));
   if (list.some((y) => y.e.title === t && y.e.uid !== x.e.uid)) li.append(el("span", { className: "muted", textContent:
@@ -243,7 +256,7 @@ export function show() {
   if (!H) return;
   const s = H.loaded(), set = H.project(), list = rows(), p = planned(s.title);
   if (s.stretched) {
-    fill($("ratio"), ratioOpts(s.bpm, set, p.shift || 0), p.ratio ?? "");
+    fill($("ratio"), ratioOpts(s.bpm, set, p.shift || 0, kept(s.title)), p.ratio ?? "");
     fill($("shift"), shiftOpts(s.key, s.bpm, set, ratio()), p.shift || 0);
     const c = loadedClash(s, list), far = blocked();
     $("shift-note").classList.toggle("error", !!far);
@@ -278,8 +291,8 @@ export function uploaded(e) {
 }
 
 function split() {
-  const s = H.loaded(), list = rows().filter((x) => x.grid).map((x) => ({ bpm: x.own, ratio: x.p.ratio }));
-  if (s.bpm > 0 && !rows().some((x) => x.e.title === s.title)) list.push({ bpm: s.bpm, ratio: planned(s.title).ratio });
+  const s = H.loaded(), list = rows().filter((x) => x.grid).map((x) => ({ bpm: x.own, ratio: x.p.ratio ?? x.stored }));
+  if (s.bpm > 0 && !rows().some((x) => x.e.title === s.title)) list.push({ bpm: s.bpm, ratio: planned(s.title).ratio ?? kept(s.title) });
   const bpm = splitTempo(list);
   if (bpm) H.setProject(bpm);
 }

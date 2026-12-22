@@ -150,6 +150,19 @@ class Formats(unittest.TestCase):
         with self.assertRaises(ss.SongError):
             ss.set_record(settings={"pads": "drums"})
 
+    def test_ratio_bits_round_trip(self):
+        """Tempo flags bits 5-7 (the ratio a pre-stretched song was counted at; the studio's): read back as written,
+        named in CONTRACTS' order, and a header with them passes the check."""
+        self.assertEqual(ss.T_RATIOS, ("1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4"))
+        for i in range(8):
+            t = ss.T_GRID | ss.T_STRETCH | i << 5
+            h = ss.parse_song_header(ss.song_header(1234, [dict(start=1, len=10, role=0)], bpm=77, tflags=t,
+                                                    orig_bpm=119.68 / 1.5), 11)
+            self.assertEqual(h["tflags"], t)
+            self.assertEqual(ss.ratio_name(h["tflags"]), ss.T_RATIOS[i] if i < 7 else "1:1")
+            self.assertAlmostEqual(h["bpm"], 77)
+        self.assertEqual(ss.ratio_name(ss.T_GRID | ss.T_STRETCH), "1:1")
+
     def test_c_header_agrees(self):
         need_cc(self)
         s = ss.song_header(1234, [dict(start=1, len=10, role=0), dict(start=11, len=29, role=3)],

@@ -136,6 +136,7 @@ static inline bool sprl_cat_newer(uint32_t a, uint32_t b)
 #define SPRL_SONG_T_BPMHAND 0x04u
 #define SPRL_SONG_T_KEYHAND 0x08u
 #define SPRL_SONG_T_STRETCH 0x10u
+/* bits 5-7: the ratio of the set tempo a pre-stretched song was counted at (the studio's; not read here) */
 
 /* stem roles */
 enum { SPRL_ROLE_DRUMS, SPRL_ROLE_BASS, SPRL_ROLE_OTHER, SPRL_ROLE_VOCALS };

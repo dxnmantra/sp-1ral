@@ -6424,6 +6424,35 @@ static void test_mrec_refuse_gap(void)
 	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.ar == 0);
 }
 
+/* Header byte 31, bits 5-7: the ratio of the set tempo a pre-stretched song was counted at (the
+ * studio's own; the engine does not read them). A song with any of the eight values there parses,
+ * and plays to the sample as the same song with 0.
+ */
+static void test_ratio_bits(void)
+{
+	uint32_t plain[2] = {0, 0};
+
+	make_songs();
+	for (int v = 0; v < 8; v++) {
+		for (int i = 0; i < 3; i++) {
+			uint8_t *h = img + (size_t)i * SLEN * 512;
+			struct eng_song s;
+
+			h[31] = (uint8_t)(0x11 | v << 5); /* grid, pre-stretched */
+			le32(h + 508, eng_crc32(h, 508));
+			CHECK(eng_song_parse(h, LBA(i), SLEN, &s) == 0 && s.tflags == h[31]);
+		}
+		uint32_t a = script(2), b = script_mix();
+
+		if (v == 0) {
+			plain[0] = a;
+			plain[1] = b;
+		}
+		CHECK(a == plain[0] && b == plain[1]);
+	}
+	make_songs();
+}
+
 static void bench(void)
 {
 	setup(0, 65536);
@@ -11683,6 +11712,7 @@ int main(int argc, char **argv)
 	test_midi_clock();
 	test_midi_transport();
 	test_midi_jam();
+	test_ratio_bits();
 	bench();
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;

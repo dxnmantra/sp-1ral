@@ -2121,6 +2121,24 @@ test("s: the processor check: what it lists the engine at the device's cap refus
     assert.ok(Math.max(...y.subarray(1000, 35000).map(Math.abs)) < 0.01, "21 kHz read 4 semitones up");
   });
 
+  test("set tempo: a pre-stretched song's header keeps the ratio it was counted at (tempo flags bits 5-7): its own tempo is read back", () => {
+    assert.deepEqual(ST.RATIOS.map(([r]) => ST.ratioFlags(r) >> 5), [0, 1, 2, 3, 4, 5, 6], "CONTRACTS' table: 1:1, 2:1, 1:2, 3:2, 2:3, 4:3, 3:4");
+    for (const [ratio] of ST.RATIOS) {
+      const tflags = G.T_GRID | G.T_STRETCH | ST.ratioFlags(ratio);
+      assert.equal(ST.storedRatio(tflags), ratio);
+      // a song of 119.68 counted at this ratio of a set tempo of 77: as the upload writes it, as the plate reads it
+      assert.ok(Math.abs(ST.ownTempo({ tflags, orig_bpm: 119.68 / ratio }) - 119.68) < 1e-9);
+      assert.equal(tflags & 0x1F, G.T_GRID | G.T_STRETCH, "the flags the device and the catalog read are as they were");
+    }
+    assert.equal(ST.storedRatio(G.T_GRID | 3 << 5), 0, "not pre-stretched: none");
+    assert.equal(ST.storedRatio(G.T_GRID | G.T_STRETCH), 1, "a song packed before: 1:1");
+    assert.equal(ST.storedRatio(G.T_STRETCH | 7 << 5), 1, "past the table: 1:1");
+    // 3:2 of 77 for a song of 119.68: -3.5 %, from the stored header as from the stems
+    const h = { tflags: G.T_STRETCH | ST.ratioFlags(1.5), orig_bpm: 119.68 / 1.5 };
+    assert.equal(ST.fmtPct(ST.stretchPct(ST.ownTempo(h), 77, ST.storedRatio(h.tflags))), ST.fmtPct(ST.stretchPct(119.68, 77, 1.5)));
+    assert.equal(ST.fmtPct(ST.stretchPct(119.68, 77, 1.5)), "−3.5 %");
+  });
+
   test("set tempo: what the stretcher cannot reach is known before the upload: the stretch and the shift together", () => {
     assert.ok(ST.reaches(120, 77, 1, 0) && ST.reaches(120, 77, 2, 5));
     assert.ok(!ST.reaches(120, 77, 1, 5), "x 1.56 and +5 st: x 2.08"); // the upload that stopped at "alpha 2.08 not in [0.5, 2]"

@@ -78,6 +78,14 @@ def lofi_list(lofi, n=4) -> list:
     return v[:n] + [0] * (4 - n) if n < 4 else v
 F_BEATMAP, F_SLICE, F_HIDDEN, F_JAM, F_SET, F_NOGRID, F_STRETCH = 1, 2, 4, 8, 16, 32, 64
 T_GRID, T_MANUAL, T_BPMHAND, T_KEYHAND, T_STRETCH = 1, 2, 4, 8, 16
+# tempo flags bits 5-7 (a pre-stretched song; the studio's, the device does not read them): the ratio of the set
+# tempo it was counted at, its place here (0, and every song packed before: 1:1)
+T_RATIOS = ("1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4")
+
+
+def ratio_name(tflags: int) -> str:
+    """The ratio a pre-stretched song was counted at ("1:1" for a value past the table)."""
+    return T_RATIOS[tflags >> 5] if tflags >> 5 < len(T_RATIOS) else T_RATIOS[0]
 ROLES = ("drums", "bass", "other", "vocals")
 ROLL_DEFAULT = 0xE4
 SIM_BLOCKS = 7733248              # CONTRACTS §4/§7 SEC_COUNT
@@ -1206,6 +1214,8 @@ def main(argv=None) -> int:
             print(f"title        {h['title']}\nartist       {h['artist']}")
             print(f"frames       {h['frames']} ({h['frames'] / RATE:.1f} s)")
             print(f"bpm          {h['bpm']:.3f}" + ("" if h["tflags"] & T_GRID else " (no grid)"))
+            if h["tflags"] & T_STRETCH:
+                print(f"stretched    from {h['orig_bpm']:.3f} bpm, counted {ratio_name(h['tflags'])}")
             print(f"key          {key_name(h['key'])}")
             print(f"chord        {CHORD_TYPES[h['chord']['type']] if h['chord']['type'] < len(CHORD_TYPES) else h['chord']['type']}")
             if h["notes"][1]:

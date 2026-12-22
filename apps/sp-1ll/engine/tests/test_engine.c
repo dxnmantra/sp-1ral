@@ -8572,6 +8572,53 @@ static void test_bake_stall(void)
 	}
 }
 
+/* The CPU guard inside a wash's level move (the owner's song: 4 lo-fi stems, other and vocals
+ * washed, 4 levels, the device's cost table): the move is shed, not a stem.
+ */
+static void test_bake_guard(void)
+{
+	struct eng_cfg c;
+
+	for (int at = 2; at < 4; at++) { /* the guard as the first, then as the second washed stem crossfades */
+		eng_cfg_default(&c);
+		c.half = true;
+		c.pads = ENG_PAD_GRAIN;
+		bake_grp = 12;
+		lofi_half = true;
+		bake_songs(4);
+		setup_cfg(0, &c);
+		faders(1023, 1023, 1023, 1023);
+		play_from_start();
+		run_to(60000);
+		fn_to(true);
+		bk_fader(1, 255);
+		for (int b = 0; b < 2000 && !(E.slot[at].vb >= 0 && E.slot[at].x.v > 0.3f); b++) {
+			step();
+		}
+		CHECK(E.bk.st == 2 && E.slot[at].vb >= 0);
+		eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+		run(30);
+		eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+		run(2);
+		CHECK(E.cpu_fades == 1 && E.nacks == 1 && E.nk.why == ENG_NK_GUARD && E.bk.ref && E.bk.want == 0);
+		run(1500);
+		CHECK(E.bk.cur == 0 && bk_one_level() && E.nacks == 1 && E.underruns == 0 && voices_used() == 4);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			const struct eng_slot *s = &E.slot[n];
+
+			CHECK(s->va >= 0 && s->vb < 0 && !s->cut && !s->xdead && s->mute.v == 1.0f && s->vol.v == 1.0f && bk_at(n) == 0);
+		}
+		/* the wash again: the fader to its bottom first */
+		bk_fader(1, 0);
+		bk_fader(1, 255);
+		run(1500);
+		CHECK(E.bk.cur == 4 && bk_one_level() && bk_at(2) == 4 && bk_at(3) == 4 && E.nacks == 1);
+		fn_to(false);
+		bk_done();
+	}
+	bake_grp = 3;
+}
+
 /* A wash wanted while stopped is what Play starts on: the washed stems' voices go to their bakes
  * where they stand, with no second voice, no crossfade and nothing asked of the player at Play.
  * Before the first Play: drums and bass cut, Function + fader 2 to the top, Play: the two washed
@@ -12184,6 +12231,7 @@ int main(int argc, char **argv)
 	test_bake_speed();
 	test_bake_start();
 	test_bake_stall();
+	test_bake_guard();
 	test_bake_model();
 	test_bake_layer();
 	test_bake_fwd();

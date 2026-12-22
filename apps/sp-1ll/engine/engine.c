@@ -8079,7 +8079,9 @@ static int cpu_shed(struct eng *e, bool live)
 /* The guard found nothing to fade twice in a row (GDRY_BLOCKS apart at most): the overload
  * is the voices themselves. The roll stops (no new switch), the least-done crossfade's
  * incoming stem fades out (20 ms; its fader is inert until the next mix-in), else the last
- * uncut slot is cut; the double flash.
+ * uncut slot is cut; the double flash. A wash's level move loses its crossfade the same way and
+ * is given up like one refused on its way (bk_step): the stems that went come back to the others'
+ * level as the room allows, the fader to its bottom first.
  */
 #define GDRY_BLOCKS ENG_MS(250)
 
@@ -8101,9 +8103,18 @@ static void shed_voice(struct eng *e)
 	if (best >= 0) {
 		struct eng_slot *s = &e->slot[best];
 
+		if (s->xown == X_BAKE) {
+			e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
+			e->bk.to = -1;
+			e->bk.len = 0;
+			e->bk.ref = true;
+			e->bk.rf = e->blk ? e->blk : 1;
+			e->bk.retry = e->blk + BK_XF;
+		} else {
+			s->xdead = true;
+		}
 		s->xown = X_FADER; /* xdone frees the voice at 0 */
 		s->xroll = false;
-		s->xdead = true;
 		ramp_to(&s->x, 0.0f, (uint32_t)ENG_MS(20) * ENG_BLOCK);
 	} else {
 		for (best = ENG_SLOTS - 1; best >= 0; best--) {

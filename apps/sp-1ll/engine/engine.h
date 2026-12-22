@@ -1083,6 +1083,7 @@ struct eng {
 				 */
 		bool bon;       /* the band bank runs on the grains (wet above 0, admitted at ENG_BANK_CY) */
 		bool bref;      /* ... was refused: out until its wet has been back at 0 */
+		bool bidle;     /* a baked wash's ring with nothing to ring on and its tail over: not run, not counted */
 		uint8_t bkey;   /* the key its bands are on: the lead's key byte, + 0x40 none; 0xFF unset */
 		int32_t mark;   /* the freeze's marker: the lead's song frame at its bar line, -1 none */
 	} gr;

@@ -6344,6 +6344,22 @@ static bool bed_on(const struct eng *e)
 	return e->lead >= 0 && e->tl[e->lead].used && e->tl[e->lead].song.hiss;
 }
 
+/* The band bank is run: on, and not a baked wash's ring at rest (bk_mix) with no voice on a bake
+ * (a stem's first voice onto one is asked for with the ring it starts).
+ */
+static bool bank_runs(const struct eng *e)
+{
+	if (!e->gr.bon || !e->gr.bidle) {
+		return e->gr.bon;
+	}
+	for (int i = 0; i < ENG_VOICES; i++) {
+		if (e->voice[i].tl >= 0 && e->voice[i].bk) {
+			return true;
+		}
+	}
+	return false;
+}
+
 int eng_fx_cycles(const struct eng *e)
 {
 	int h = eng_hs(e);
@@ -6359,7 +6375,7 @@ int eng_fx_cycles(const struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		c += e->slot[n].pan != 0.0f ? rc(ENG_PAN_CY, h) : 0;
 	}
-	c += e->gr.bon ? ENG_BANK_CY : 0; /* 24 kHz at either rate */
+	c += bank_runs(e) ? ENG_BANK_CY : 0; /* 24 kHz at either rate */
 	c += bed_on(e) ? rc(ENG_BED_CY, h) : 0;
 	/* the chord sound and the lanes run at 48 kHz / per block at either rate */
 	return c + chord_cost(e) + lane_cost(e) +
@@ -7838,10 +7854,15 @@ static void bk_mix(struct eng *e, float *L, float *R, bool any)
 	bool bank = e->gr.bon || e->bank.w1 > 0.0f;
 	bool co = bk_own(e, ENG_FX_COLOR), ve = bk_own(e, ENG_FX_VERB);
 
+	/* the ring with nothing on the bus and its tail rung out: at rest until a stem reads a bake */
+	e->gr.bidle = bank && e->bk.tl >= 0 && !any && fx_bank_quiet(&e->bank);
+	if (e->gr.bidle && !e->gr.bon) {
+		e->bank.w1 = 0.0f; /* turned off: gone from the bus */
+	}
 	if (!any && (e->bk.tl < 0 || !(bank || co || ve))) {
 		return; /* (nothing on it: the ring's tail, the devices' tails) */
 	}
-	if (bank) {
+	if (bank && !e->gr.bidle) {
 		for (int i = 0; i < nb; i++) {
 			e->bank.in[i] = 0.5f * (l[i] + r[i]);
 		}

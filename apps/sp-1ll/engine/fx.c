@@ -1497,6 +1497,7 @@ void fx_bank_set(struct fx_bank *b, float engage)
 		lv *= 1.0f - b->noise * b->nz[k];
 		b->lv[k] = g * lv;
 	}
+	b->gm = 2.0f * g;
 	b->w0 = b->w1;
 	b->w1 = clampf(b->wet, 0.0f, 1.0f) * engage;
 }
@@ -1560,6 +1561,16 @@ void fx_bank_run(struct fx_bank *b, float *l, float *r, int n)
 	}
 	b->ox[0] = pl;
 	b->ox[1] = pr;
+}
+
+bool fx_bank_quiet(struct fx_bank *b)
+{
+	if (2.0f * b->gm * b->peak >= 0.25f) { /* (a band's output: its level x the difference of two states) */
+		return false;
+	}
+	memset(b->y, 0, sizeof(b->y));
+	b->ox[0] = b->ox[1] = b->peak = 0.0f;
+	return true;
 }
 
 /* ---- split ---- */

@@ -307,6 +307,7 @@ struct fx_bank {
 	float kp, kd, kb;         /* what c1 / c2 were made from: semitones, decay, base */
 	uint32_t rng;
 	float peak;               /* |state| of the loudest band, for the tail's end */
+	float gm;                 /* the most a band's level can be (the tail's end: fx_bank_quiet) */
 	float in[96];
 };
 
@@ -318,6 +319,10 @@ void fx_bank_init(struct fx_bank *b);
 void fx_bank_key(struct fx_bank *b, int tonic, bool minor, bool none);
 void fx_bank_set(struct fx_bank *b, float engage);
 void fx_bank_run(struct fx_bank *b, float *l, float *r, int n);
+/* The bands have rung out: no band can put a quarter of a step of 16 bits into the sum. Then
+ * true, and they are at rest (a bank that is not run meanwhile starts from silence).
+ */
+bool fx_bank_quiet(struct fx_bank *b);
 void fx_grain_recap(struct fx_grain *g);
 
 /* ---- split: clean / dirty paths, optional LR2 / LR4 crossover, clean-path alignment ----

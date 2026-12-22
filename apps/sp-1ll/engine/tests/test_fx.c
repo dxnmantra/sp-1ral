@@ -1551,6 +1551,46 @@ static double bank_ring(double hz, int t0, int ms, double *all)
 	return 2.0 * (re * re + im * im) / (double)(t ? t : 1);
 }
 
+/* The bank's tail's end (fx_bank_quiet): a click, then silence in. It is not quiet while a block
+ * still holds a step of 16 bits, and once it is the bands are at rest.
+ */
+static void test_bank_quiet(void)
+{
+	static float l[N], r[N];
+
+	for (fx_hs = 0; fx_hs < 2; fx_hs++) {
+		int nb = N >> fx_hs, quiet_at = -1;
+		float last = 0.0f;
+
+		fx_bank_init(&BK);
+		BK.wet = 1.0f;
+		BK.decay = 0.8f;
+		for (int b = 0; b < 20000 && quiet_at < 0; b++) {
+			float pk = 0.0f;
+
+			memset(l, 0, sizeof(l));
+			memset(r, 0, sizeof(r));
+			memset(BK.in, 0, sizeof(BK.in));
+			BK.in[0] = BK.in[1] = b == 0 ? 20000.0f : 0.0f;
+			fx_bank_set(&BK, 1.0f);
+			fx_bank_run(&BK, l, r, nb);
+			for (int i = 0; i < nb; i++) {
+				pk = fabsf(l[i]) > pk ? fabsf(l[i]) : pk;
+				pk = fabsf(r[i]) > pk ? fabsf(r[i]) : pk;
+			}
+			CHECK(b == 0 || pk < 1.0f || !fx_bank_quiet(&BK)); /* a block that can be heard: not quiet after it */
+			if (b > 0 && fx_bank_quiet(&BK)) {
+				quiet_at = b;
+				last = pk;
+			}
+		}
+		CHECK(quiet_at > 500 && last < 1.0f && BK.peak == 0.0f && BK.y[0][0] == 0.0f && BK.y[9][1] == 0.0f);
+		printf("  band bank%s: a full-scale click's tail is over after %d ms (the last block's peak %.3f of a 16-bit step)\n",
+		       fx_hs ? " 24k" : "", 2 * quiet_at, (double)last);
+	}
+	fx_hs = 0;
+}
+
 static void test_bank(void)
 {
 	static float l[N], r[N];
@@ -1675,6 +1715,7 @@ int main(void)
 	test_clicks();
 	test_verb();
 	test_bank();
+	test_bank_quiet();
 	test_duck();
 	test_pow();
 	test_extremes();

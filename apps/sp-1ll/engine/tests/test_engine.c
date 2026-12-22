@@ -8619,6 +8619,61 @@ static void test_bake_guard(void)
 	bake_grp = 3;
 }
 
+/* The owner's song: 4 lo-fi stems, other and vocals washed, 4 levels, the device's cost table. */
+static void bk_owner(void)
+{
+	struct eng_cfg c;
+
+	eng_cfg_default(&c);
+	c.half = true;
+	c.pads = ENG_PAD_GRAIN;
+	bake_grp = 12;
+	lofi_half = true;
+	lofi_hiss = 1;
+	bake_songs(4);
+	lofi_hiss = 0;
+	setup_cfg(0, &c);
+	faders(1023, 1023, 1023, 1023);
+	play_from_start();
+	run_to(60000);
+}
+
+static int bk_model(void)
+{
+	return eng_fx_cycles(&E) + ENG_CPU_FRAME * 85 / 100 - eng_fx_budget(&E);
+}
+
+/* The ring with nothing to ring on is neither run nor counted; its tail rings out first. */
+static void test_bake_ring_rest(void)
+{
+	int rest, tail = 0;
+
+	bk_owner();
+	rest = bk_model();
+	fn_to(true);
+	bk_fader(3, 255);
+	run(50);
+	CHECK(E.gr.bon && E.gr.bidle && bk_model() == rest && E.nacks == 0);
+	/* the wash up: the ring is asked for with the first stem's move, and runs */
+	bk_fader(1, 255);
+	run(1500);
+	CHECK(E.bk.cur == 4 && !E.gr.bidle && bk_model() == rest + ENG_BANK_CY && E.nacks == 0);
+	/* the wash down: the ring runs on until its tail is over, then rests */
+	bk_fader(1, 0);
+	for (int b = 0; b < 6000 && !(E.bk.cur == 0 && !E.bk.st && E.gr.bidle); b++) {
+		step();
+		tail += E.bk.cur == 0 && !E.bk.st && bk_at(2) == 0 && bk_at(3) == 0;
+	}
+	CHECK(E.gr.bidle && tail > 100 && E.bank.peak == 0.0f && bk_model() == rest && E.nacks == 0 && E.underruns == 0);
+	/* the ring's fader to its bottom at rest: off, and gone from the wash's bus */
+	bk_fader(3, 0);
+	run(50);
+	CHECK(!E.gr.bon && E.bank.w1 == 0.0f);
+	fn_to(false);
+	bk_done();
+	bake_grp = 3;
+}
+
 /* A wash wanted while stopped is what Play starts on: the washed stems' voices go to their bakes
  * where they stand, with no second voice, no crossfade and nothing asked of the player at Play.
  * Before the first Play: drums and bass cut, Function + fader 2 to the top, Play: the two washed
@@ -8859,8 +8914,8 @@ static void test_bake_route(void)
 }
 
 /* The CPU model with the wash up, ring, color and space on it: at rest what the song costs dry
- * with the same devices (4 voices), in a move one crossfading slot more; inside the budget, and
- * no refusal.
+ * with the same devices (4 voices) and the ring, which rests while the song is dry; in a move one
+ * crossfading slot more; inside the budget, and no refusal.
  */
 static void test_bake_model(void)
 {
@@ -8886,9 +8941,9 @@ static void test_bake_model(void)
 		}
 		fx = eng_fx_cycles(&E);
 		b = eng_fx_budget(&E);
-		CHECK(E.bk.cur == 2 && !E.bk.st && bk_voices() == 4 && vmax == 5 && fx == fx0 && b == b0 && bmin < b &&
+		CHECK(E.bk.cur == 2 && !E.bk.st && bk_voices() == 4 && vmax == 5 && fx == fx0 + ENG_BANK_CY && b == b0 && bmin < b &&
 		      E.nacks == 0 && E.underruns == 0);
-		printf("  baked wash model, %d washed stems, ring + color + space up (24 kHz): the devices %d of a budget of %d at rest (as dry: %d of %d), of %d in a move (a crossfading slot: %d); %d voices at most\n",
+		printf("  baked wash model, %d washed stems, ring + color + space up (24 kHz): the devices %d of a budget of %d at rest (dry, the ring resting: %d of %d), of %d in a move (a crossfading slot: %d); %d voices at most\n",
 		       __builtin_popcount((unsigned)grp), fx, b, fx0, b0, bmin, b - bmin, vmax);
 		key(ENG_FN, false);
 		run(5);
@@ -12231,6 +12286,7 @@ int main(int argc, char **argv)
 	test_bake_speed();
 	test_bake_start();
 	test_bake_stall();
+	test_bake_ring_rest();
 	test_bake_guard();
 	test_bake_model();
 	test_bake_layer();

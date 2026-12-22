@@ -712,7 +712,10 @@ and coefficients move once a block (2 ms), the sum has a soft ceiling, and it is
 design. It runs while its wet is above 0 and the grains are on, admitted on its own at
 `ENG_BANK_CY` (200 cycles a frame at 48 kHz and at 24: 197 measured on a device, not halved at 24 kHz
 since its rate does not change); refused, the double flash, and it stays out until its wet
-has been back at 0. It goes with the grains.
+has been back at 0. It goes with the grains. As a baked wash's ring it rests while it has
+nothing to ring on: no stem reads a bake and its tail is over (no band can put a quarter of a
+16-bit step into the sum: about 5 s after a full-scale click at a long decay). At rest it is
+neither run nor counted; the first stem's move onto a bake is asked for with the ring it starts.
 
 The CPU: granular is admitted at `cy_grain` (270) like any latch; refused, the double flash
 once, and the macro stays out until it has been back at its bottom. Rolling over four 48 kHz

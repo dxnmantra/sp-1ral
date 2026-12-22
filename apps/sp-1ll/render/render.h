@@ -78,14 +78,17 @@ void sp1ll_bake_run(int n);
  * The cut curve on what the grains get (not on the dry share) at SP1LL_WASH_CUT: the count of
  * its points (2 .. SP1LL_WASH_CUT_PTS; fewer: no cut), the join (0 stepped, 1 linear,
  * 2 curved), then 3 B a point, by rising frequency: the frequency (u16 LE: 20 Hz x 1000 ^
- * (v / 65535)) and the cut (a byte: 48 dB x v / 255 down; 255 is the floor). The filter:
- * between two neighbors a shelf, half way between them (by octaves), as deep as they differ;
- * its steepness is the join: stepped as steep as one shelf goes (12 dB an octave at most),
- * linear the slope that spans the two points, curved 1.6 x that (flat at the points). Below
- * the first point and above the last the curve stays where they are. A first point on the
- * floor is not a shelf: below the second point everything is cut to nothing, 12 dB an octave
- * (two one-pole high-passes at the second point's frequency, 6 dB down there). One shelf can't
- * be steeper than 12 dB an octave nor place its ends exactly: the response is what
+ * (v / 65535)) and the cut (a byte: 48 dB x v / 255 down; 255 is the floor). The points and
+ * the join are a line: linear straight from point to point (by octaves and dB), curved flat at
+ * the two points and steepest half way (1.5 x the straight line there), stepped flat from each
+ * point and the whole step half way between them (over half an octave, or as long as 24 dB an
+ * octave takes); below the first point and above the last it stays where they are. The filter
+ * is a cascade fitted to that line by least squares: a shelf every quarter octave from 16 Hz
+ * and three peaks around each point, their gains found so the response lies on the line
+ * (between neighbors up to 24 dB an octave apart: within 1 dB at the points, 2 dB between them,
+ * never 0.5 dB over the highest point; the studio lets no point be put steeper). A first point
+ * on the floor is the corner the line leaves the floor at: below it everything goes on down
+ * to nothing (two one-pole high-passes an octave under it). The response is what
  * sp1ll_wash_cut's coefficients give, and that is the line the studio draws.
  * Each run: the group's sum (in) and the other stems' (rest) in, n frames at the engine's rate;
  * out: the mix the player hears (the dry group or the bakes by fader 2, the ring on them, the
@@ -97,7 +100,8 @@ void sp1ll_bake_run(int n);
 #define SP1LL_WASH_PAR 224
 #define SP1LL_WASH_CUT 192 /* par: the cut curve */
 #define SP1LL_WASH_CUT_PTS 6
-#define SP1LL_WASH_CUT_F (4 + 5 * (SP1LL_WASH_CUT_PTS - 1)) /* floats sp1ll_wash_cut gives */
+#define SP1LL_WASH_CUT_SECS (42 + 3 * SP1LL_WASH_CUT_PTS) /* the filter's sections at most */
+#define SP1LL_WASH_CUT_F (4 + 5 * SP1LL_WASH_CUT_SECS) /* doubles sp1ll_wash_cut gives */
 #define SP1LL_WASH_MK  160 /* par: the make-up's gains, a byte a washed stem and level (8 a stem; engine/wash.h WASH_MK_DB) */
 #define SP1LL_WASH_STEMS 4 /* the player: a wash a washed stem (par 5: how many, 0 = 1; par 6: the muted ones, a bit each); sp1ll_wash_stem(s): stem s's share in, sp1ll_wash_in = stem 0's; bake k is stem 0's level k */
 uint8_t *sp1ll_wash_par(void);
@@ -109,9 +113,10 @@ int16_t *sp1ll_wash_bake(int k);
 void sp1ll_wash_begin(int hs);
 /* The cut curve's filter for the par as it is, at 48 kHz >> hs: the gain all through, the
  * high-pass's two numbers (a, b of y = a (x - x') + b y', twice; a = 0: none), the count of
- * shelves, then 5 a shelf (b0 b1 b2 a1 a2; y = b0 x + b1 x' + b2 x" - a1 y' - a2 y").
+ * sections, then 5 a section (b0 b1 b2 a1 a2; y = b0 x + b1 x' + b2 x" - a1 y' - a2 y"; one
+ * with nothing to do is 1 0 0 0 0). Doubles: a section at 16 Hz is not a float's to hold.
  */
-const float *sp1ll_wash_cut(int hs);
+const double *sp1ll_wash_cut(int hs);
 /* For the tests: n (<= SP1LL_WASH_N) frames of sp1ll_wash_in through the cut alone, in place. */
 void sp1ll_wash_cut_run(int n);
 void sp1ll_wash_at(uint32_t blocks); /* after begin, the params set: the levels' scans as after that many blocks (96 >> hs frames each) */

@@ -427,10 +427,9 @@ export function show() {
   fit();
   pv.size = ctx.size?.(); // (read when the plate is drawn, not at every knob's step)
   const grp = $("wash-group");
-  grp.style.setProperty("--n", Math.max(1, names.length));
-  // (no stems: no rows named for columns that are not there)
-  const row = (t) => (names.length ? el("span", { className: "engr rl", textContent: t }) : el("span"));
-  grp.replaceChildren(names.length ? el("span") : el("span", { className: "muted", textContent: "a column a stem, once stems are loaded", style: "grid-column: 1 / -1" }), ...names.map((n) => el("span", { className: "engr", textContent: n })),
+  // (no stems: no rows named for columns that are not there, but their room kept: the group is as wide and as tall with nothing loaded)
+  const row = (t) => el("span", { className: "engr rl", textContent: t, style: names.length ? "" : "visibility: hidden" });
+  grp.replaceChildren(names.length ? el("span", { className: "rl" }) : el("span", { className: "muted", textContent: "a column a stem, once stems are loaded", style: "grid-column: 1 / -1" }), ...names.map((n) => el("span", { className: "engr", textContent: n })),
     row("in the wash"), ...names.map(amount),
     row("mute · listening only"), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })));
   cutShow();
@@ -452,7 +451,7 @@ for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { dr
 // ---- the cut curve: what is taken out of what goes into the wash (wash.mjs CUT; render.h: the filter) ----
 // A graph over the stems' columns, as wide as they are: frequency along it (20 Hz .. 20 kHz, by octaves), the cut
 // down it (0 dB at the top, the floor at the bottom). The line is the filter's own response (cutDb of the numbers
-// the renderer made of the points), so where one shelf can't reach a point the line says so. A point is held and
+// the renderer made of the points and the join: fitted to them, it passes through the points). A point is held and
 // moved (the pointer; focused: the arrows, a semitone or a dB a step, delete takes it away); a double click on the
 // graph adds one where the line is, on a point takes it away (2 .. 6 points). Under it the join.
 const CUT_H = 96, CUT_PAD = 5; // the graph's height; the rows left above 0 dB and under the floor, and the columns left of 20 Hz and right of 20 kHz (rack.css: the ticks' places)
@@ -472,12 +471,15 @@ function cutEdit(f) {
   edited(); changed(); tell();
   cutPlace();
 }
-/** Point i to hz and db: between its neighbors (CUT.APART apart), on the graph; near the top it is 0 dB, near the bottom the floor. */
+/** Point i to hz and db: between its neighbors (CUT.APART apart), on the graph; near the top it is 0 dB, near the
+ *  bottom the floor; and no further up or down from a neighbor than the filter follows (wash.mjs cutReach): the point
+ *  stops there, it is not put where the line can't come. */
 function cutMove(i, hz, db) {
   cutEdit((cut) => {
     const p = cut.pts, lo = i ? p[i - 1].hz * WA.CUT.APART : WA.CUT.LO, hi = i + 1 < p.length ? p[i + 1].hz / WA.CUT.APART : WA.CUT.HI;
-    const d = Math.round(2 * db) / 2;
-    p[i] = { hz: Math.max(lo, Math.min(hi, hz)), db: d > -0.75 ? 0 : d < WA.CUT.FLOOR + 0.75 ? WA.CUT.FLOOR : d };
+    const half = Math.round(2 * db) / 2, at = { hz: Math.max(lo, Math.min(hi, hz)), db: half > -0.75 ? 0 : half < WA.CUT.FLOOR + 0.75 ? WA.CUT.FLOOR : half };
+    for (const near of [p[i - 1], p[i + 1]]) if (near) at.db = Math.max(near.db - WA.cutReach(near, at), Math.min(near.db + WA.cutReach(near, at), at.db));
+    p[i] = { hz: at.hz, db: Math.max(WA.CUT.FLOOR, Math.min(0, at.db)) };
   });
 }
 /** A point more at hz, where the line is; false: no room for one there, or there are 6. */
@@ -516,10 +518,11 @@ function cutDraw() {
       last = y;
     }
   }
-  cut.pts.forEach((p, i) => { // a point: a square, the one in the hand full
-    const x = col(p.hz), y = Math.round(cutY(p.db));
-    ink(i === cutHeld ? 1 : 0.75); g.fillRect(x - 3, y - 3, 7, 7);
-    g.fillStyle = "#000"; g.fillRect(x - 1, y - 1, 3, 3);
+  cut.pts.forEach((p, i) => { // a point: a square at half strength with the graph's black in it; the one in the hand or in focus larger, full and whole
+    const x = col(p.hz), y = Math.round(cutY(p.db)), held = i === cutHeld;
+    g.fillStyle = "#000"; g.fillRect(x - 5, y - 5, 11, 11); // (the line and the grid kept off it)
+    ink(held ? 1 : 0.5); g.fillRect(x - (held ? 4 : 3), y - (held ? 4 : 3), held ? 9 : 7, held ? 9 : 7);
+    if (!held) { g.fillStyle = "#000"; g.fillRect(x - 2, y - 2, 5, 5); }
   });
 }
 /** The points' places to hold put where the points are, each saying its point; the readout; the graph drawn. */
@@ -564,7 +567,7 @@ function cutShow() {
     b.setAttribute("aria-pressed", String(j === cut.join));
     return b;
   }));
-  $("wash-cut-keys").replaceChildren(el("span", { className: "engr", textContent: "cut · join" }), join, el("span", { className: "engr mono", id: "wash-cut-read" }));
+  $("wash-cut-keys").replaceChildren(el("span", { className: "grp" }, el("span", { className: "engr", textContent: "cut · join" }), join), el("span", { className: "engr mono", id: "wash-cut-read" }));
   cutPlace();
   if (!cutEng) cutEngine();
 }

@@ -29,18 +29,32 @@ const SCENES = {
  *  three devices, each an amount (its fader), the scene that is on and its two scenes. */
 // ---- the cut curve: what is taken out of what the grains get (render.h: the filter; here its points) ----
 /** The curve's limits: its points (2 .. 6, { hz, db }: 20 Hz .. 20 kHz, 0 .. -48 dB, the floor), the joins. */
-export const CUT = { MIN: 2, MAX: 6, LO: 20, HI: 20000, FLOOR: -48, JOINS: ["stepped", "linear", "curved"], APART: 1.12 };
-/** The curve that is the low cut knob of before at v (0 off, 1 .. 255: 20 Hz .. 400 Hz, 12 dB an octave): a first
- *  point on the floor and the second at the knob's frequency (render.h: the same two high-passes). */
-export const cutOfKnob = (v) => ({ join: "linear", pts: v ? [{ hz: CUT.LO, db: CUT.FLOOR }, { hz: CUT.LO * 20 ** (v / 255), db: 0 }] : [{ hz: CUT.LO, db: 0 }, { hz: CUT.HI, db: 0 }] });
+export const CUT = { MIN: 2, MAX: 6, LO: 20, HI: 20000, FLOOR: -48, JOINS: ["stepped", "linear", "curved"], APART: 1.12, SLOPE: 24 };
+/** The curve that is the low cut knob of before at v (0 off, 1 .. 255: 20 Hz .. 400 Hz): the knob was two one-pole
+ *  high-passes at its frequency fc, 20 log10(1 + (fc / f)^2) dB down at f; the curve is six points on that (0.2 dB
+ *  over it, the line between two of them passing as much under), closer where it bends (evenly by atan(f / fc)), from
+ *  where it meets the floor (or 20 Hz, if that comes first) to 6 fc, where it is at 0. */
+export function cutOfCorner(fc) {
+  const down = (r) => -20 * Math.log10(1 + 1 / (r * r)), from = Math.atan(Math.max(CUT.LO / fc, 1 / Math.sqrt(10 ** (-CUT.FLOOR / 20) - 1))), to = Math.atan(6);
+  const pts = [0, 1, 2, 3, 4, 5].map((i) => { const r = Math.tan(from + (to - from) * i / 5); return { hz: fc * r, db: i === 5 ? 0 : Math.max(CUT.FLOOR, Math.min(0, down(r) + (i ? 0.2 : 0))) }; });
+  return { v: 2, join: "linear", pts };
+}
+export const cutOfKnob = (v) => (v ? cutOfCorner(CUT.LO * 20 ** (v / 255)) : { v: 2, join: "linear", pts: [{ hz: CUT.LO, db: 0 }, { hz: CUT.HI, db: 0 }] });
 export const LOWCUT = 153; // the cut a fresh wash has: the knob's 120 Hz
 export const cutDef = () => cutOfKnob(LOWCUT);
-/** A wash's (or a preset's) curve, whole and in order: its own, or the one its low cut knob was (a wash kept before
- *  the curve). A copy. */
+/** How far (dB) point b may be from its neighbor a: CUT.SLOPE dB an octave between them (render.h: what the filter follows). */
+export const cutReach = (a, b) => CUT.SLOPE * Math.abs(Math.log2(b.hz / a.hz));
+/** A wash's (or a preset's) curve, whole, in order and no steeper than the filter follows (a point too far from the one
+ *  before it is brought as near as it has to be): its own, or the one its low cut knob was (a wash kept before the
+ *  curve; one kept with the curve's first form, a point on the floor at 20 Hz and one at the knob's frequency at 0, which
+ *  was the knob's high-pass and not a line). A copy. */
 export function cutOf(w) {
-  const c = w?.cut?.pts?.length >= CUT.MIN ? w.cut : cutOfKnob(w?.lowcut || 0), clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, +v || 0));
+  const own = w?.cut?.pts?.length >= CUT.MIN ? w.cut : null, clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, +v || 0));
+  const first = own && !own.v && own.pts.length === 2 && own.pts[0].hz === CUT.LO && own.pts[0].db === CUT.FLOOR && own.pts[1].db === 0;
+  const c = first ? cutOfCorner(own.pts[1].hz) : own || cutOfKnob(w?.lowcut || 0);
   const pts = c.pts.slice(0, CUT.MAX).map((p) => ({ hz: clamp(p.hz, CUT.LO, CUT.HI), db: clamp(p.db, CUT.FLOOR, 0) })).sort((a, b) => a.hz - b.hz);
-  return { join: CUT.JOINS.includes(c.join) ? c.join : "linear", pts };
+  pts.forEach((p, i) => { if (i) p.db = clamp(p.db, pts[i - 1].db - cutReach(pts[i - 1], p), pts[i - 1].db + cutReach(pts[i - 1], p)); });
+  return { v: 2, join: CUT.JOINS.includes(c.join) ? c.join : "linear", pts };
 }
 /** The curve as the renderer's par has it (render.h): the count, the join, 3 B a point. */
 export function cutBytes(cut) {
@@ -56,7 +70,7 @@ export function cutBytes(cut) {
  *  renderer's par is left with this curve in it: w is one kept for this, not a player's. */
 export function cutFilter(w, cut, hs) {
   new Uint8Array(w.memory.buffer, w.sp1ll_wash_par() + PAR_CUT, 2 + 3 * CUT.MAX).set(cutBytes(cut));
-  return new Float32Array(w.memory.buffer, w.sp1ll_wash_cut(hs ? 1 : 0), 4 + 5 * (CUT.MAX - 1)).slice();
+  return new Float64Array(w.memory.buffer, w.sp1ll_wash_cut(hs ? 1 : 0), 4 + 5 * (42 + 3 * CUT.MAX)).slice();
 }
 /** What that filter does at hz, in dB (-Infinity: nothing left): the response its numbers have, at their rate. */
 export function cutDb(f, hz, hs) {
@@ -72,13 +86,25 @@ export function cutDb(f, hz, hs) {
   }
   return 10 * Math.log10(p);
 }
-/** How much of the song a curve takes, 0 .. 1: its points' line, by its depth of the floor's, a mean over the
- *  octaves 20 Hz .. 20 kHz (a first point on the floor: everything below the second gone). For the picture. */
+/** The line a curve's points and join are, in dB at hz (render.h: what the filter is fitted to): linear straight from
+ *  point to point, curved flat at the two points, stepped flat from each and the whole step half way. */
+export function cutLine(cut, hz) {
+  const p = cut.pts, x = Math.log2(hz), i = p.findIndex((q) => q.hz > hz) - 1;
+  if (hz <= p[0].hz) return p[0].db;
+  if (i < 0) return p[p.length - 1].db;
+  const from = Math.log2(p[i].hz), wide = Math.log2(p[i + 1].hz) - from, d = p[i + 1].db - p[i].db, smooth = (t) => t * t * (3 - 2 * t);
+  let t = (x - from) / wide;
+  if (cut.join === "curved") t = smooth(t);
+  if (cut.join === "stepped") t = smooth(Math.max(0, Math.min(1, (t - 0.5) / Math.min(1, Math.max(Math.abs(d) / CUT.SLOPE, 0.5) / wide) + 0.5)));
+  return p[i].db + d * t;
+}
+/** How much of the song a curve takes, 0 .. 1: its line, by its depth of the floor's, a mean over the octaves
+ *  20 Hz .. 20 kHz. For the picture. */
 export function cutShare(cut) {
-  const x = (hz) => Math.log(hz / CUT.LO) / Math.log(CUT.HI / CUT.LO), p = cut.pts, y = (q) => q.db / CUT.FLOOR;
-  let sum = x(p[0].hz) * y(p[0]) + (1 - x(p[p.length - 1].hz)) * y(p[p.length - 1]);
-  for (let i = 0; i + 1 < p.length; i++) sum += (x(p[i + 1].hz) - x(p[i].hz)) * (i === 0 && p[0].db <= CUT.FLOOR ? 1 : (y(p[i]) + y(p[i + 1])) / 2);
-  return sum;
+  const n = 200;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += cutLine(cut, CUT.LO * (CUT.HI / CUT.LO) ** ((i + 0.5) / n)) / CUT.FLOOR;
+  return sum / n;
 }
 export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, cut: cutDef(), fader: 255, preset: "default", edited: false, levels: levelsDef(n),
   devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, scenes: SCENES[d].map((s) => ({ ...s })) }])) });

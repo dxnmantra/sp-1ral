@@ -221,7 +221,7 @@ try {
     const lowcut = () => js(DB);
     const turn = (v) => `for (let k = 0; k < 60 && ${DB} !== ${v}; k++) document.querySelectorAll("#wash-cut-box .cp")[1].dispatchEvent(new KeyboardEvent("keydown", { key: ${DB} < ${v} ? "ArrowDown" : "ArrowUp" }));`;
     const stored = () => js(`new Promise((res) => { const r = indexedDB.open("sp-1ll", 2); r.onsuccess = () => { const q = r.result.transaction("settings").objectStore("settings").get("wash"); q.onsuccess = () => res(q.result?.cut ? -q.result.cut.pts[1].db : null); }; })`);
-    let v = (await lowcut()) === 11 ? 21 : 11;
+    let v = (await lowcut()) === 9.5 ? 5.5 : 9.5; // (half dBs: the arrows keep to them from where a fresh wash's point is; the four turns and the other page's stay within the neighbors' reach)
     for (const wait of [0, 100]) {
       for (const how of ["page", "script"]) {
         v += 3;
@@ -854,9 +854,10 @@ try {
     assert.deepEqual(await js(`[window.__ww0().amt, window.__ww0().group]`), [[0, 255], 2]);
     await setv("wash-g1", 0);
     assert.deepEqual(await js(`[window.__ww0().amt, window.__ww0().group]`), [[0, 0], 0]);
-    // the cut curve: a graph over the stems' columns, as wide as they are; a fresh wash has the low cut of before (two points:
-    // the floor, then 120 Hz); a point dragged: the wash has it, the line is another, a bake of the wash is other bytes; the
-    // arrows; a double click on the graph is a point more, on a point one less; the join
+    // the cut curve: a graph over the stems' columns, as wide as four of them; a fresh wash has the low cut knob of before as
+    // six points; a point dragged: the wash has it, the line is another, a bake of the wash is other bytes; it stops where
+    // its neighbor is 24 dB an octave off; the line goes through the points; the arrows; a double click on the graph is a
+    // point more, on a point one less; the join
     { const cutNow = () => js(`import("/sp-1ll/wash.mjs").then(async (m) => { const c = document.getElementById("wash-cut"), d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, w = window.__ww0();
         const sum = (x, step) => { let h = 0; for (let i = 0; i < x.length; i += step) h = (h * 31 + x[i]) >>> 0; return h; };
         window.__cutEng ||= await m.washEngine(await (await fetch("/sp-1ll/render.wasm")).arrayBuffer());
@@ -867,33 +868,59 @@ try {
       const hold = (i) => js(`(() => { const h = document.querySelectorAll("#wash-cut-box .cp")[${i}]; h.scrollIntoView({ block: "center" }); const b = h.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
       const mouse = (type, x, y, more = {}) => cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1, ...more });
       await until(`!!document.getElementById("wash-cut").getContext("2d").getImageData(0, 0, 400, 96).data.some((v, i) => i % 4 === 2 && v > 250)`, "the line drawn");
+      await js(`Promise.all([import("/sp-1ll/wash.mjs"), import("/sp-1ll/washpanel.mjs")]).then(([m, p]) => { window.__ww0().cut = m.cutDef(); p.show(); })`);
       const a = await cutNow();
-      assert.deepEqual([a.cut.join, a.cut.pts.length, a.cut.pts[0], Math.round(a.cut.pts[1].hz), a.cut.pts[1].db, a.holds, a.join], ["linear", 2, { hz: 20, db: -48 }, 121, 0, 2, "steppedfalse lineartrue curvedfalse"], JSON.stringify(a));
-      assert.equal(a.wide, a.cols, "the graph is as wide as the stems' columns");
+      assert.deepEqual([a.cut.join, a.cut.pts.length, Math.round(a.cut.pts[0].hz), Math.round(a.cut.pts[5].hz), a.cut.pts[5].db, a.holds, a.join], ["linear", 6, 20, 724, 0, 6, "steppedfalse lineartrue curvedfalse"], JSON.stringify(a));
+      assert.equal(a.wide, a.cols, "the graph is as wide as the group");
       assert.equal(await js(`document.getElementById("wash-lowcut")`), null, "the low cut knob is gone");
-      const [x, y] = await hold(1);
+      // the line the graph draws against the line the points and the join are (wash.mjs cutLine): the lit rows of each column clear of the points' squares, the worst of them in dB
+      const lineOff = (cut) => js(`import("/sp-1ll/wash.mjs").then((m) => { const c = document.getElementById("wash-cut"), g = c.getContext("2d"), span = c.width - 11, cut = ${JSON.stringify(cut)};
+        const cols = cut.pts.map((p) => 5 + Math.round(Math.log(p.hz / 20) / Math.log(1000) * span)); let worst = 0;
+        for (let x = 5; x <= 5 + span; x++) { if (cols.some((q) => Math.abs(q - x) < 7)) continue;
+          const want = m.cutLine(cut, 20 * 1000 ** ((x - 5) / span)), d = g.getImageData(x, 0, 1, 96).data, lit = []; for (let y = 0; y < 96; y++) if (d[4 * y + 2] > 250) lit.push(-48 * (y - 5) / 85);
+          if (want > -44 && lit.length) worst = Math.max(worst, Math.min(...lit.map((v) => Math.abs(v - want)))); }
+        return worst; })`);
+      const [x, y] = await hold(5);
       await mouse("mousePressed", x, y);
+      // (the light of the 9 x 9 dots around a point's place on the graph)
+      const light = (i) => js(`(() => { const c = document.getElementById("wash-cut"), b = c.getBoundingClientRect(), h = document.querySelectorAll("#wash-cut-box .cp")[${i}].getBoundingClientRect();
+        const d = c.getContext("2d").getImageData(Math.round(h.x + h.width / 2 - b.left) - 4, Math.round(h.y + h.height / 2 - b.top) - 4, 9, 9).data; let sum = 0; for (let k = 2; k < d.length; k += 4) sum += d[k]; return sum; })()`);
+      assert.ok(await light(5) > 3 * await light(1), `the point in the hand is the bright one: ${await light(5)} to another's ${await light(1)}`);
       for (let k = 1; k <= 5; k++) await mouse("mouseMoved", x + 12 * k, y + 6 * k);
       await mouse("mouseReleased", x + 60, y + 30);
       const b = await cutNow();
-      assert.ok(b.cut.pts[1].hz > 200 && b.cut.pts[1].hz < 1200 && b.cut.pts[1].db < -10 && b.cut.pts[1].db > -24 && b.own, `the point dragged right and down: ${JSON.stringify(b.cut.pts)}`);
+      assert.ok(b.cut.pts[5].hz > a.cut.pts[5].hz * 1.5 && b.cut.pts[5].hz < 4000 && b.cut.pts[5].db < -10 && b.cut.pts[5].db > -24 && b.own, `the point dragged right and down: ${JSON.stringify(b.cut.pts)}`);
       assert.ok(b.line !== a.line && b.bake !== a.bake, "the line moved and the bake is other bytes");
-      assert.match(b.read, /^point 2: \d+ hz · -\d+\.\d db$/);
-      await js(`(() => { const h = document.querySelectorAll("#wash-cut-box .cp")[1]; for (const key of ["ArrowUp", "ArrowUp", "ArrowLeft"]) h.dispatchEvent(new KeyboardEvent("keydown", { key })); })()`);
+      assert.match(b.read, /^point 6: [\d.]+( k)? hz · -\d+\.\d db$/);
+      // the fifth point dragged far down: it stops 24 dB an octave from the nearer neighbor, and the line is still on the points
+      const [x4, y4] = await hold(4);
+      await mouse("mousePressed", x4, y4);
+      for (let k = 1; k <= 5; k++) await mouse("mouseMoved", x4, y4 + 14 * k);
+      await mouse("mouseReleased", x4, y4 + 70);
+      const far = await cutNow(), slope = (p, q) => Math.abs(p.db - q.db) / Math.log2(q.hz / p.hz);
+      assert.ok(far.cut.pts[4].db < b.cut.pts[4].db - 10 && far.cut.pts[4].db > -40 && Math.abs(Math.max(slope(far.cut.pts[3], far.cut.pts[4]), slope(far.cut.pts[4], far.cut.pts[5])) - 24) < 0.01, `the point stops where the line can follow: ${JSON.stringify(far.cut.pts)}`);
+      await js(`document.activeElement.blur()`);
+      { const worst = await lineOff(far.cut); assert.ok(worst < 2.6, `the line drawn is on the points' line: ${worst.toFixed(1)} dB off at most (2 dB and a row)`); }
+      await js(`(() => { const h = document.querySelectorAll("#wash-cut-box .cp")[4]; for (const key of ["ArrowUp", "ArrowUp", "ArrowLeft"]) h.dispatchEvent(new KeyboardEvent("keydown", { key })); })()`);
       const c = await cutNow();
-      assert.ok(c.cut.pts[1].db === b.cut.pts[1].db + 2 && Math.abs(c.cut.pts[1].hz / b.cut.pts[1].hz - 2 ** (-1 / 12)) < 1e-6 && c.bake !== b.bake, `the arrows: 2 dB up, a semitone down: ${JSON.stringify(c.cut.pts)}`);
-      // a double click on the graph at 3 kHz: a point there, on the line; on the point: gone
+      assert.ok(Math.abs(c.cut.pts[4].db - far.cut.pts[4].db - 2) <= 0.5 && Math.abs(c.cut.pts[4].hz / far.cut.pts[4].hz - 2 ** (-1 / 12)) < 1e-6 && c.bake !== far.bake, `the arrows: 2 dB up (to the half dB), a semitone down: ${JSON.stringify(c.cut.pts)}`);
+      // six points are the most: no seventh; one taken away (a double click on it), then a double click on the graph at 3 kHz: a point there, on the line
+      await js(`(() => { const g = document.getElementById("wash-cut"), r = g.getBoundingClientRect(); g.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: r.left + 5 + (r.width - 11) * Math.log(3000 / 20) / Math.log(1000), clientY: r.top + 40 })); })()`);
+      assert.equal((await cutNow()).holds, 6, "six points are the most");
+      await js(`document.querySelectorAll("#wash-cut-box .cp")[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
       await js(`(() => { const g = document.getElementById("wash-cut"), r = g.getBoundingClientRect(); g.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: r.left + 5 + (r.width - 11) * Math.log(3000 / 20) / Math.log(1000), clientY: r.top + 40 })); })()`);
       const d = await cutNow();
-      assert.ok(d.holds === 3 && d.cut.pts.length === 3 && Math.abs(d.cut.pts[2].hz / 3000 - 1) < 0.05 && Math.abs(d.cut.pts[2].db - c.cut.pts[1].db) <= 1, `a point more, where the line was: ${JSON.stringify(d.cut.pts)}`);
-      // the new point 12 dB further down (a shelf between it and the one before), then the join: another line, another bake
-      await js(`(() => { const h = document.querySelectorAll("#wash-cut-box .cp")[2]; for (let k = 0; k < 12; k++) h.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" })); })()`);
+      assert.ok(d.holds === 6 && Math.abs(d.cut.pts[5].hz / 3000 - 1) < 0.05 && Math.abs(d.cut.pts[5].db - c.cut.pts[5].db) <= 1, `a point more, where the line was: ${JSON.stringify(d.cut.pts)}`);
+      // the new point 12 dB down, then the joins: three lines, three bakes
+      await js(`(() => { const h = document.querySelectorAll("#wash-cut-box .cp")[5]; for (let k = 0; k < 12; k++) h.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" })); })()`);
       const d2 = await cutNow();
       await js(`[...document.querySelectorAll("#wash-cut-join button")].find((q) => q.textContent === "stepped").click()`);
       const e = await cutNow();
-      assert.ok(e.join === "steppedtrue linearfalse curvedfalse" && e.cut.join === "stepped" && e.line !== d2.line && e.bake !== d2.bake && d2.bake !== d.bake, "the join: another line, another bake");
-      await js(`document.querySelectorAll("#wash-cut-box .cp")[2].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
-      await js(`document.querySelectorAll("#wash-cut-box .cp")[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`); // (two are the fewest)
+      await js(`[...document.querySelectorAll("#wash-cut-join button")].find((q) => q.textContent === "curved").click()`);
+      const e2 = await cutNow();
+      assert.ok(e.join === "steppedtrue linearfalse curvedfalse" && e.cut.join === "stepped" && new Set([d2.line, e.line, e2.line]).size === 3 && new Set([d2.bake, e.bake, e2.bake]).size === 3 && d2.bake !== d.bake, "the joins: three lines, three bakes");
+      assert.equal(await js(`(() => { const k = document.getElementById("wash-cut-keys").firstElementChild.getBoundingClientRect(), j = document.getElementById("wash-cut-join").getBoundingClientRect(); return k.height < 1.5 * j.height; })()`), true, "the join's name and its three choices on one line");
+      for (let k = 0; k < 6; k++) await js(`document.querySelectorAll("#wash-cut-box .cp")[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`); // (two are the fewest)
       assert.equal((await cutNow()).holds, 2);
       // back to a fresh wash's curve: the first line and the first bake again
       await js(`Promise.all([import("/sp-1ll/wash.mjs"), import("/sp-1ll/washpanel.mjs")]).then(([m, p]) => { window.__ww0().cut = m.cutDef(); p.show(); })`);

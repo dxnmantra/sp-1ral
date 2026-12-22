@@ -374,9 +374,9 @@ static struct {
 	struct fx_bank b;
 	int16_t in[SP1LL_WASH_STEMS][2 * SP1LL_WASH_N], rest[2 * SP1LL_WASH_N], out[2 * SP1LL_WASH_N];
 	int16_t bake[WASH_LEVELS][2 * SP1LL_WASH_N];
-	float lc[SP1LL_WASH_STEMS][2][4]; /* the cut's high-pass: a channel's two stages, each its last input and output */
-	float cz[SP1LL_WASH_STEMS][2][SP1LL_WASH_CUT_PTS - 1][2]; /* the cut's shelves: a channel's, two numbers each */
-	float cut[SP1LL_WASH_CUT_F]; /* the cut's filter (sp1ll_wash_cut), for cutb at hs */
+	double lc[SP1LL_WASH_STEMS][2][4]; /* the cut's high-pass: a channel's two stages, each its last input and output */
+	double cz[SP1LL_WASH_STEMS][2][SP1LL_WASH_CUT_SECS][2]; /* the cut's sections: a channel's, two numbers each */
+	double cut[SP1LL_WASH_CUT_F]; /* the cut's filter (sp1ll_wash_cut), for cutb at hs */
 	uint8_t cutb[2 + 3 * SP1LL_WASH_CUT_PTS], cuths;
 	int16_t mem[SP1LL_WASH_STEMS][2 * WASH_MEMN]; /* the memory: what the grains got, the last 5.5 s of it */
 	uint32_t mw;
@@ -443,107 +443,437 @@ void sp1ll_wash_at(uint32_t blocks)
 }
 
 /* ---- the cut curve (render.h) ---- */
-static float cut_hz(const uint8_t *q, int i)
+#define CUT_PER    4    /* shelves an octave */
+#define CUT_FIRST  16.0 /* the lowest shelf, Hz */
+#define CUT_SHELVES 42  /* (16 Hz .. 20 kHz) */
+#define CUT_PEAKS  3    /* peaks a point, a sixth of an octave apart */
+#define CUT_GRID   184  /* the frequencies the fit looks at: 16 an octave, 8 Hz .. 20 kHz */
+#define CUT_ITER   12
+#define CUT_AFTER  3    /* steps more, once the sections with under CUT_LEAST dB to do are out */
+#define CUT_LEAST  0.1
+#define CUT_LN2    0.69314718055994531
+#define CUT_LN10   2.30258509299404568
+#define CUT_PI     3.14159265358979324
+
+/* (no libm here: e ^ x, ln x, cos and sin, to a double's last digits over the ranges the design asks) */
+static double cut_exp(double x)
 {
-	return 20.0f * fx_exp2(9.9657843f * (float)(q[2 + 3 * i] | q[3 + 3 * i] << 8) * (1.0f / 65535.0f));
+	double y = x * (1.0 / 256.0), t = 1.0, sum = 1.0;
+
+	for (int i = 1; i < 12; i++) {
+		t *= y / (double)i;
+		sum += t;
+	}
+	for (int i = 0; i < 8; i++) {
+		sum *= sum;
+	}
+	return sum;
 }
 
-static float cut_db(const uint8_t *q, int i)
+static double cut_ln(double x)
 {
-	return -48.0f * (float)q[4 + 3 * i] * (1.0f / 255.0f);
+	double e = 0.0;
+
+	if (!(x > 1e-300)) {
+		return -690.0;
+	}
+	while (x > 1.5) {
+		x *= 0.5;
+		e += 1.0;
+	}
+	while (x < 0.75) {
+		x *= 2.0;
+		e -= 1.0;
+	}
+	double t = (x - 1.0) / (x + 1.0), t2 = t * t, p = t, sum = 0.0;
+
+	for (int i = 1; i < 24; i += 2) {
+		sum += p / (double)i;
+		p *= t2;
+	}
+	return 2.0 * sum + e * CUT_LN2;
 }
 
-/* A shelf: 1 below f0, d dB above it, slope S (1: as steep as it goes without a bump), by the
- * bilinear transform of A (A s^2 + (sqrt A / Q) s + 1) / (s^2 + (sqrt A / Q) s + A), A = 10 ^
- * (d / 40), 1 / Q = sqrt((A + 1 / A)(1 / S - 1) + 2), in k = tan(pi f0 / fs).
+static double cut_sqrt(double x)
+{
+	return x > 0.0 ? cut_exp(0.5 * cut_ln(x)) : 0.0;
+}
+
+static void cut_cs(double x, double *c, double *s)
+{
+	double y = x * 0.125, y2 = y * y, tc = 1.0, ts = y, co = 1.0, si = y;
+
+	for (int i = 1; i < 8; i++) {
+		tc *= -y2 / (double)((2 * i - 1) * (2 * i));
+		ts *= -y2 / (double)((2 * i) * (2 * i + 1));
+		co += tc;
+		si += ts;
+	}
+	for (int i = 0; i < 3; i++) {
+		double c2 = co * co - si * si;
+
+		si = 2.0 * si * co;
+		co = c2;
+	}
+	*c = co;
+	*s = si;
+}
+
+static double cut_hz(const uint8_t *q, int i)
+{
+	return 20.0 * cut_exp(3.0 * CUT_LN10 * (double)(q[2 + 3 * i] | q[3 + 3 * i] << 8) * (1.0 / 65535.0));
+}
+
+static double cut_db(const uint8_t *q, int i)
+{
+	return -48.0 * (double)q[4 + 3 * i] * (1.0 / 255.0);
+}
+
+/* The line the filter is fitted to: the points (x: octaves, log2 Hz; d: dB) and the join. */
+typedef struct {
+	int n, join;
+	double x[SP1LL_WASH_CUT_PTS], d[SP1LL_WASH_CUT_PTS];
+} cut_line;
+
+static double cut_target(const cut_line *l, double x)
+{
+	int i = 0;
+
+	if (x <= l->x[0]) {
+		return l->d[0];
+	}
+	if (x >= l->x[l->n - 1]) {
+		return l->d[l->n - 1];
+	}
+	while (l->x[i + 1] <= x) {
+		i++;
+	}
+	double w = l->x[i + 1] - l->x[i], d = l->d[i + 1] - l->d[i], t = w > 1e-9 ? (x - l->x[i]) / w : 1.0;
+
+	if (l->join == 2) { /* curved: flat at the two points */
+		t = t * t * (3.0 - 2.0 * t);
+	} else if (l->join == 0) { /* stepped: flat from the points, the whole step half way, over half an octave or 24 dB an octave */
+		double ad = d < 0.0 ? -d : d, ramp = ad * (1.0 / 24.0) > 0.5 ? ad * (1.0 / 24.0) : 0.5;
+
+		ramp = ramp < w ? ramp / w : 1.0;
+		t = (t - 0.5) / ramp + 0.5;
+		t = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
+		t = t * t * (3.0 - 2.0 * t);
+	}
+	return l->d[i] + d * t;
+}
+
+/* A section of the cascade (b0 b1 b2 a1 a2) at w = 2 pi f / fs, g dB. The shelf: g below w, 0
+ * above (the cookbook's low shelf at slope 2.5, steeper than one without a bump: the fit's
+ * neighbors take the bumps off). The peak: g at w, a quarter octave wide where it is at 0.4 g.
  */
-static void cut_shelf(float *c, float k, float d, float S)
+static void cut_shelf(double *c, double w, double g)
 {
-	float A = fx_exp2(d * (3.3219281f / 40.0f)), rA = fx_exp2(d * (3.3219281f / 80.0f));
-	float q = rA * fx_pow((A + 1.0f / A) * (1.0f / S - 1.0f) + 2.0f, 0.5f) * k, k2 = k * k;
-	float a0 = 1.0f + q + A * k2, n = 1.0f / a0;
+	double A = cut_exp(g * (CUT_LN10 / 40.0)), co, si, in = (A + 1.0 / A) * (1.0 / 2.5 - 1.0) + 2.0;
 
-	c[0] = A * (A + q + k2) * n;
-	c[1] = 2.0f * A * (k2 - A) * n;
-	c[2] = A * (A - q + k2) * n;
-	c[3] = 2.0f * (A * k2 - 1.0f) * n;
-	c[4] = (1.0f - q + A * k2) * n;
+	cut_cs(w, &co, &si);
+	double q = cut_sqrt(A) * si * cut_sqrt(in > 0.01 ? in : 0.01), n = 1.0 / ((A + 1.0) + (A - 1.0) * co + q);
+
+	c[0] = A * ((A + 1.0) - (A - 1.0) * co + q) * n;
+	c[1] = 2.0 * A * ((A - 1.0) - (A + 1.0) * co) * n;
+	c[2] = A * ((A + 1.0) - (A - 1.0) * co - q) * n;
+	c[3] = -2.0 * ((A - 1.0) + (A + 1.0) * co) * n;
+	c[4] = ((A + 1.0) + (A - 1.0) * co - q) * n;
 }
 
-static void cut_design(const uint8_t *q, float fs, float *v)
+static void cut_peak(double *c, double w, double g)
 {
-	int n = q[0] > SP1LL_WASH_CUT_PTS ? SP1LL_WASH_CUT_PTS : q[0], first = 0, shelves = 0;
-	const float top = 0.45f * fs; /* (a frequency past what the rate holds: designed there) */
+	double G = cut_exp(g * (CUT_LN10 / 20.0)), GB = cut_exp(0.4 * g * (CUT_LN10 / 20.0)), co, si, hc, hs;
+	double B = w * 0.17350449, be = 1.0, up = GB * GB - 1.0, dn = G * G - GB * GB;
 
-	memset(v, 0, sizeof(float) * SP1LL_WASH_CUT_F);
-	v[0] = 1.0f;
-	if (n < 2) {
-		return;
+	B = B < 0.9 * CUT_PI ? B : 0.9 * CUT_PI;
+	cut_cs(w, &co, &si);
+	cut_cs(0.5 * B, &hc, &hs);
+	if (g > 1e-6 || g < -1e-6) {
+		be = cut_sqrt((up < 0.0 ? -up : up) / (dn < 0.0 ? -dn : dn));
 	}
-	if (q[4] == 255) { /* the first point on the floor: the high-pass, at the second point */
-		float f = cut_hz(q, 1), k = fx_tan(3.1415927f * (f < top ? f : top) / fs);
+	be *= hs / hc;
+	double n = 1.0 / (1.0 + be);
 
-		v[1] = 1.0f / (1.0f + k);
-		v[2] = (1.0f - k) * v[1];
-		first = 1;
+	c[0] = (1.0 + G * be) * n;
+	c[1] = -2.0 * co * n;
+	c[2] = (1.0 - G * be) * n;
+	c[3] = c[1];
+	c[4] = (1.0 - be) * n;
+}
+
+/* The fit's table: the sections' places (w; the shelves first), the grid's cos w, sin w, cos 2w,
+ * sin 2w and target, and the least squares' own room.
+ */
+static struct {
+	int secs, shelves, grid;
+	uint8_t off[SP1LL_WASH_CUT_SECS]; /* a section the fit found next to nothing for: left out, the others fitted again without it */
+	double w[SP1LL_WASH_CUT_SECS], g[SP1LL_WASH_CUT_SECS], best[SP1LL_WASH_CUT_SECS], all[SP1LL_WASH_CUT_SECS];
+	double trig[CUT_GRID][4], want[CUT_GRID], fixed[CUT_GRID], is[CUT_GRID], err[CUT_GRID], wt[CUT_GRID];
+	double jac[SP1LL_WASH_CUT_SECS][CUT_GRID], eq[SP1LL_WASH_CUT_SECS][SP1LL_WASH_CUT_SECS + 1];
+} CF;
+
+static void cut_section(double *c, int k, double g)
+{
+	if (k < CF.shelves) {
+		cut_shelf(c, CF.w[k], g);
+	} else {
+		cut_peak(c, CF.w[k], g);
 	}
-	v[0] = fx_exp2(cut_db(q, first) * (3.3219281f / 20.0f));
-	for (int i = first; i + 1 < n; i++) {
-		float d = cut_db(q, i + 1) - cut_db(q, i), ad = d < 0.0f ? -d : d;
-		float lo = fx_log2(cut_hz(q, i)), oct = fx_log2(cut_hz(q, i + 1)) - lo;
+}
 
-		if (ad < 0.01f) {
+/* 10 log10 |H|^2 of a section at grid frequency i */
+static double cut_sec_db(const double *c, int i)
+{
+	const double *t = CF.trig[i];
+	double nr = c[0] + c[1] * t[0] + c[2] * t[2], ni = c[1] * t[1] + c[2] * t[3];
+	double dr = 1.0 + c[3] * t[0] + c[4] * t[2], di = c[3] * t[1] + c[4] * t[3];
+
+	return (10.0 / CUT_LN10) * cut_ln((nr * nr + ni * ni) / (dr * dr + di * di));
+}
+
+/* The cascade's response at gains g over the grid (CF.is), and what the fit pays for it: the
+ * squares of what is off the target, 30 x for anything over the highest point, and under a
+ * target on the floor next to nothing (deeper is as good).
+ */
+static double cut_cost(const double *g, double top)
+{
+	double c[5], cost = 0.0;
+
+	for (int i = 0; i < CF.grid; i++) {
+		CF.is[i] = CF.fixed[i];
+	}
+	for (int k = 0; k < CF.secs; k++) {
+		if (g[k] == 0.0) {
 			continue;
 		}
-		oct = oct < 0.05f ? 0.05f : oct;
-		/* a shelf's slope half way is S x 12 (G - 1) / (G + 1) dB an octave, G = 10 ^ (|d| / 20) */
-		float G = fx_exp2(ad * (3.3219281f / 20.0f)), span = ad / oct / (12.0f * (G - 1.0f) / (G + 1.0f));
-		float S = q[1] == 0 ? 1.0f : q[1] == 1 ? span : 1.6f * span, f = fx_exp2(lo + 0.5f * oct);
-
-		S = S > 1.0f ? 1.0f : S < 0.02f ? 0.02f : S;
-		cut_shelf(v + 4 + 5 * shelves++, fx_tan(3.1415927f * (f < top ? f : top) / fs), d, S);
+		cut_section(c, k, g[k]);
+		for (int i = 0; i < CF.grid; i++) {
+			CF.is[i] += cut_sec_db(c, i);
+		}
 	}
-	v[3] = (float)shelves;
+	for (int i = 0; i < CF.grid; i++) {
+		double e = CF.want[i] - CF.is[i];
+
+		CF.err[i] = e;
+		CF.wt[i] = CF.want[i] < -47.5 ? (e < 0.0 ? 1.0 : 0.05) : CF.is[i] > top ? 30.0 : 1.0;
+		cost += CF.wt[i] * e * e;
+	}
+	return cost;
 }
 
-const float *sp1ll_wash_cut(int hs)
+/* One step of the least squares: the response's slope by each gain (a dB up less a dB down,
+ * half each), the normal equations (a little weight on the step itself), solved in place.
+ */
+static void cut_step(double *g)
+{
+	const int n = CF.secs;
+	double up[5], dn[5];
+
+	for (int k = 0; k < n; k++) {
+		cut_section(up, k, g[k] + 0.5);
+		cut_section(dn, k, g[k] - 0.5);
+		for (int i = 0; i < CF.grid; i++) {
+			CF.jac[k][i] = CF.off[k] ? 0.0 : cut_sec_db(up, i) - cut_sec_db(dn, i);
+		}
+	}
+	for (int a = 0; a < n; a++) {
+		for (int b = 0; b <= n; b++) {
+			const double *other = b < n ? CF.jac[b] : CF.err;
+			double sum = 0.0;
+
+			for (int i = 0; i < CF.grid; i++) {
+				sum += CF.wt[i] * CF.jac[a][i] * other[i];
+			}
+			CF.eq[a][b] = sum;
+		}
+		CF.eq[a][a] += 0.3;
+	}
+	for (int col = 0; col < n; col++) {
+		int p = col;
+
+		for (int r = col + 1; r < n; r++) {
+			double x = CF.eq[r][col], y = CF.eq[p][col];
+
+			if ((x < 0.0 ? -x : x) > (y < 0.0 ? -y : y)) {
+				p = r;
+			}
+		}
+		for (int b = col; b <= n && p != col; b++) {
+			double t = CF.eq[col][b];
+
+			CF.eq[col][b] = CF.eq[p][b];
+			CF.eq[p][b] = t;
+		}
+		for (int r = 0; r < n; r++) {
+			double m = r == col ? 0.0 : CF.eq[r][col] / CF.eq[col][col];
+
+			for (int b = col; b <= n && m != 0.0; b++) {
+				CF.eq[r][b] -= m * CF.eq[col][b];
+			}
+		}
+	}
+	for (int k = 0; k < n; k++) {
+		double v = g[k] + CF.eq[k][n] / CF.eq[k][k];
+
+		g[k] = v > 60.0 ? 60.0 : v < -60.0 ? -60.0 : v;
+	}
+}
+
+/* The least squares from CF.g, n steps: the best gains met in CF.best, and their cost. */
+static double cut_fit(int n, double top)
+{
+	double cost = cut_cost(CF.g, top);
+
+	memcpy(CF.best, CF.g, sizeof(CF.g));
+	for (int it = 0; it < n; it++) {
+		cut_step(CF.g);
+		double now = cut_cost(CF.g, top);
+
+		if (now < cost) {
+			cost = now;
+			memcpy(CF.best, CF.g, sizeof(CF.g));
+		}
+	}
+	return cost;
+}
+
+static void cut_design(const uint8_t *q, double fs, double *v)
+{
+	cut_line l = { .n = q[0] > SP1LL_WASH_CUT_PTS ? SP1LL_WASH_CUT_PTS : q[0], .join = q[1] };
+	const double top = 0.45 * fs < 20000.0 ? 0.45 * fs : 20000.0, most = 0.47 * fs;
+	double highest = -48.0, base, cost, was;
+
+	memset(v, 0, sizeof(double) * SP1LL_WASH_CUT_F);
+	v[0] = 1.0;
+	if (l.n < 2) {
+		return;
+	}
+	for (int i = 0; i < l.n; i++) {
+		l.x[i] = cut_ln(cut_hz(q, i)) * (1.0 / CUT_LN2);
+		l.d[i] = cut_db(q, i);
+		highest = l.d[i] > highest ? l.d[i] : highest;
+	}
+	base = cut_target(&l, cut_ln(top) * (1.0 / CUT_LN2)); /* (the line at the top of what the rate holds: the cascade is 0 dB up there) */
+	v[0] = cut_exp(base * (CUT_LN10 / 20.0));
+	if (q[4] == 255) { /* the first point on the floor: the high-pass, an octave under it */
+		double co, si;
+
+		cut_cs(CUT_PI * 0.5 * cut_hz(q, 0) / fs, &co, &si);
+		v[1] = 1.0 / (1.0 + si / co);
+		v[2] = (1.0 - si / co) * v[1];
+	}
+	/* the sections: a shelf every quarter octave, and three peaks around each point */
+	CF.shelves = 0;
+	for (double f = CUT_FIRST; f <= top && CF.shelves < CUT_SHELVES; f *= 1.189207115002721) {
+		CF.w[CF.shelves++] = 2.0 * CUT_PI * f / fs;
+	}
+	CF.secs = CF.shelves;
+	for (int i = 0; i < l.n; i++) {
+		for (int j = 0; j < CUT_PEAKS; j++) {
+			double f = cut_exp((l.x[i] + (double)(j - 1) * (1.0 / 6.0)) * CUT_LN2);
+
+			CF.w[CF.secs++] = 2.0 * CUT_PI * (f < most ? f : most) / fs;
+		}
+	}
+	/* the grid: its target, and what the high-pass does there already */
+	CF.grid = 0;
+	for (double x = 3.0; x <= cut_ln(top) * (1.0 / CUT_LN2) && CF.grid < CUT_GRID; x += 1.0 / 16.0) {
+		double w = 2.0 * CUT_PI * cut_exp(x * CUT_LN2) / fs, *t = CF.trig[CF.grid];
+
+		cut_cs(w, &t[0], &t[1]);
+		cut_cs(2.0 * w, &t[2], &t[3]);
+		CF.want[CF.grid] = cut_target(&l, x);
+		CF.fixed[CF.grid] = base;
+		if (v[1] > 0.0) {
+			CF.fixed[CF.grid] += (20.0 / CUT_LN10) * cut_ln(v[1] * v[1] * (2.0 - 2.0 * t[0]) / (1.0 - 2.0 * v[2] * t[0] + v[2] * v[2]));
+		}
+		CF.grid++;
+	}
+	/* a start: each shelf the step the line takes across it; then the least squares, the best kept */
+	was = base;
+	for (int k = CF.secs - 1; k >= 0; k--) {
+		CF.g[k] = 0.0;
+		if (k < CF.shelves) {
+			double at = cut_target(&l, cut_ln(CF.w[k] * fs / (2.0 * CUT_PI)) * (1.0 / CUT_LN2) - 0.5 / CUT_PER);
+
+			CF.g[k] = at - was;
+			was = at;
+		}
+	}
+	memset(CF.off, 0, sizeof(CF.off));
+	cost = cut_fit(CUT_ITER, highest);
+	/* the sections with next to nothing to do taken out and the rest fitted to that: a shorter
+	 * run, kept if the line is as good without them (a tenth of a dB, as a mean)
+	 */
+	memcpy(CF.all, CF.best, sizeof(CF.g));
+	memcpy(CF.g, CF.best, sizeof(CF.g));
+	for (int k = 0; k < CF.secs; k++) {
+		if (CF.g[k] < CUT_LEAST && CF.g[k] > -CUT_LEAST) {
+			CF.off[k] = 1;
+			CF.g[k] = 0.0;
+		}
+	}
+	if (cut_fit(CUT_AFTER, highest) > cost + 0.01 * (double)CF.grid) {
+		memcpy(CF.best, CF.all, sizeof(CF.g));
+	}
+	v[3] = (double)CF.secs;
+	for (int k = 0; k < CF.secs; k++) {
+		double *c = v + 4 + 5 * k, g = CF.best[k];
+
+		c[0] = 1.0; /* (a section with nothing to do: left out of the run) */
+		if (g != 0.0) {
+			cut_section(c, k, g);
+		}
+	}
+}
+
+const double *sp1ll_wash_cut(int hs)
 {
 	uint8_t h = (uint8_t)(hs ? 1 : 0);
 
 	if (h != W.cuths || memcmp(W.cutb, W.par + SP1LL_WASH_CUT, sizeof(W.cutb))) {
 		W.cuths = h;
 		memcpy(W.cutb, W.par + SP1LL_WASH_CUT, sizeof(W.cutb));
-		cut_design(W.cutb, (float)(48000 >> h), W.cut);
+		cut_design(W.cutb, (double)(48000 >> h), W.cut);
 	}
 	return W.cut;
 }
 
 /* Stem s's channel c through the cut, in place. */
-static void cut_run(const float *v, int s, int c, float *x, int nb)
+static void cut_run(const double *v, int s, int c, float *x, int nb)
 {
-	float *z = W.lc[s][c], a = v[1], b = v[2], g = v[0];
-	int shelves = (int)v[3];
+	double *z = W.lc[s][c], a = v[1], b = v[2];
+	float g = (float)v[0];
+	int secs = (int)v[3];
 
-	for (int i = 0; i < nb && a > 0.0f; i++) {
-		float y = a * (x[i] - z[0]) + b * z[1];
+	for (int i = 0; i < nb && a > 0.0; i++) {
+		double y = a * ((double)x[i] - z[0]) + b * z[1], o = a * (y - z[2]) + b * z[3];
 
-		z[0] = x[i];
+		z[0] = (double)x[i];
 		z[1] = y;
-		x[i] = a * (y - z[2]) + b * z[3];
 		z[2] = y;
-		z[3] = x[i];
+		z[3] = o;
+		x[i] = (float)o;
 	}
-	for (int j = 0; j < shelves; j++) {
-		const float *k = v + 4 + 5 * j;
-		float *t = W.cz[s][c][j];
+	for (int j = 0; j < secs; j++) {
+		const double *k = v + 4 + 5 * j;
+		double *t = W.cz[s][c][j];
 
-		for (int i = 0; i < nb; i++) {
-			float y = k[0] * x[i] + t[0];
-
-			t[0] = k[1] * x[i] - k[3] * y + t[1];
-			t[1] = k[2] * x[i] - k[4] * y;
-			x[i] = y;
+		if (k[1] == 0.0 && k[2] == 0.0) {
+			t[0] = t[1] = 0.0;
+			continue;
 		}
+		for (int i = 0; i < nb; i++) {
+			double in = (double)x[i], y = k[0] * in + t[0];
+
+			t[0] = k[1] * in - k[3] * y + t[1];
+			t[1] = k[2] * in - k[4] * y;
+			x[i] = (float)y;
+		}
+		/* (a tail run down to nothing is nothing: numbers that small cost the processor) */
+		t[0] = t[0] < 1e-30 && t[0] > -1e-30 ? 0.0 : t[0];
+		t[1] = t[1] < 1e-30 && t[1] > -1e-30 ? 0.0 : t[1];
 	}
 	for (int i = 0; i < nb && g != 1.0f; i++) {
 		x[i] *= g;
@@ -580,7 +910,7 @@ static int16_t wash_master16(float v)
 
 void sp1ll_wash_cut_run(int n)
 {
-	const float *cut = sp1ll_wash_cut(W.hs);
+	const double *cut = sp1ll_wash_cut(W.hs);
 	float x[2][SP1LL_WASH_N];
 
 	n = n < 0 ? 0 : n > SP1LL_WASH_N ? SP1LL_WASH_N : n;
@@ -603,7 +933,7 @@ static void wash_block(int o, int nb)
 	float il[96], ir[96], l[96], r[96], bl[WASH_LEVELS + 1][96], br[WASH_LEVELS + 1][96], ga, gb;
 	int lo = wash_xf((float)p[1] * u, n, &ga, &gb), hi = lo < n ? lo + 1 : lo;
 	bool only = p[4] & 1u; /* the audition's "wash only": no dry part (the stems' dry shares, the rest) */
-	const float *cut = sp1ll_wash_cut(W.hs);
+	const double *cut = sp1ll_wash_cut(W.hs);
 
 	memset(bl, 0, sizeof(bl));
 	memset(br, 0, sizeof(br));

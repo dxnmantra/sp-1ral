@@ -217,7 +217,8 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
       const a = amount / 255, g = WA.measureGains(eng, wash, segs, a, 1), g2 = WA.measureGains(await WA.washEngine(wasm), wash, WA.gainSegments(long, 1), a, 1);
       assert.deepEqual([...g], [...g2], "the same gains from another engine: the bake's are the audition's");
       const tr = WA.renderStemBakes(eng, wash, [long], 1, [amount], 1, 0), off = tr.map((t) => +dB(rms(t), rms(long)).toFixed(2));
-      assert.ok(off.every((d, k) => Math.abs(d) <= 1 || g[k] === 255), `amount ${amount}: the tracks against the stem ${off} dB (gains ${[...g.subarray(0, 3)]} of 255 = 12 dB)`);
+      // (1.25 dB: the gain is measured on pieces of the stem, the track is the whole of it; the deepest level's long memory is 1.1 dB apart on this signal)
+      assert.ok(off.every((d, k) => Math.abs(d) <= 1.25 || g[k] === 255), `amount ${amount}: the tracks against the stem ${off} dB (gains ${[...g.subarray(0, 3)]} of 255 = 12 dB)`);
       if (amount !== 255) continue;
       // a seek: the gain is there from the first frame, the same number (the audition with it against without it)
       const afterSeek = async (gains) => {
@@ -270,16 +271,19 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     assert.ok(Math.abs(hi[1] / hi[0] - 1) < 0.1, `5 kHz: ${hi.map((v) => v.toFixed(0))}`);
     const q = new WA.WashPlayer(eng, sine(60), null, 1), dry = new Int16Array(2 * F); q.set(WA.washPar({ ...wash, lowcut: 255 }, 0, 0)); while (q.pos < F) { const at = q.pos; dry.set(q.run(), 2 * at); }
     assert.ok(Math.abs(rms(dry) / rms(sine(60).map(M)) - 1) < 0.01, "the dry group is not cut"); }
-  // the cut curve (render.h): the knob of before is its curve to a hundredth of a dB; the line the plate draws (cutDb
-  // of the renderer's numbers) is what the filter does to a sine; how far the line is from the points, by the join;
-  // it never lifts; a bake's bytes change with the curve and with nothing else
+  // the cut curve (render.h): the knob of before against its curve (the two high-passes it was, where they are above
+  // the floor); the line the plate draws (cutDb of the renderer's numbers) is what the filter does to a sine; the line
+  // goes through the points and along the join's line between them, for every curve the plate lets be drawn (24 dB an
+  // octave between neighbors); it never lifts; a bake's bytes change with the curve and with nothing else
   { const eng = await WA.washEngine(wasm), FREQ = [20, 31, 50, 80, 120, 200, 400, 1000, 3000, 9000];
+    let knobOff = 0;
     for (const hs of [0, 1]) for (const v of [1, 100, 153, 255]) {
       const fc = 20 * 20 ** (v / 255), rate = 48000 >> hs, k = Math.tan(Math.PI * fc / rate), a = 1 / (1 + k), b = (1 - k) * a, f = WA.cutFilter(eng, WA.cutOfKnob(v), hs);
       const knob = (hz) => { const c = Math.cos(2 * Math.PI * hz / rate); return 20 * Math.log10(a * a * (2 - 2 * c) / (1 - 2 * b * c + b * b)); }; // (two one-pole high-passes at fc)
-      for (const hz of FREQ) assert.ok(Math.abs(WA.cutDb(f, hz, hs) - knob(hz)) < 0.01, `the knob at ${v}, ${hz} Hz, ${rate} Hz: ${WA.cutDb(f, hz, hs).toFixed(3)} for ${knob(hz).toFixed(3)} dB`);
+      for (const hz of FREQ) if (knob(hz) > WA.CUT.FLOOR) knobOff = Math.max(knobOff, Math.abs(WA.cutDb(f, hz, hs) - knob(hz)));
     }
-    assert.ok(WA.cutDb(WA.cutFilter(eng, WA.cutOfKnob(153), 0), 1, 0) < -80, "a first point on the floor: on down to nothing (1 Hz: 80 dB under)");
+    assert.ok(knobOff < 0.5, `the knob of before against its curve: ${knobOff.toFixed(2)} dB at most`);
+    assert.ok(WA.cutDb(WA.cutFilter(eng, WA.cutOfKnob(255), 0), 1, 0) < -80, "a first point on the floor: on down to nothing (1 Hz: 80 dB under)");
     const through = (cut, hz, hs) => { // a sine through the cut alone: its level at the end, dB
       const rate = 48000 >> hs, n = Math.round(rate * Math.max(0.6, 30 / hz)), out = new Float64Array(n), per = Math.round(Math.round(n / 2 * hz / rate) * rate / hz);
       eng.sp1ll_wash_begin(hs); WA.cutFilter(eng, cut, hs);
@@ -293,17 +297,32 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
       return 10 * Math.log10(e / per / (30000 * 30000 / 2));
     };
     let seed = 11; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-    const off = { stepped: 0, linear: 0, curved: 0 };
-    for (const join of WA.CUT.JOINS) for (let t = 0; t < 30; t++) {
-      const n = 2 + Math.floor(rnd() * 5), hz = [...Array(n)].map(() => 20 * 1000 ** rnd()).sort((a, b) => a - b);
-      if (hz.some((f, i) => i && f / hz[i - 1] < 1.26)) { t--; continue; }
-      const cut = { join, pts: hz.map((f) => ({ hz: f, db: -Math.round(rnd() * 47) })) }, hs = t & 1, f = WA.cutFilter(eng, cut, hs), top = 0.4 * (48000 >> hs);
-      const gentle = cut.pts.every((p, i) => !i || Math.abs(p.db - cut.pts[i - 1].db) / Math.log2(p.hz / cut.pts[i - 1].hz) <= 9); // (9 dB an octave at most between two points)
-      for (const p of cut.pts) if (gentle && p.hz < top) off[join] = Math.max(off[join], Math.abs(WA.cutDb(f, p.hz, hs) - p.db));
-      for (let x = 20; x < top; x *= 1.1) assert.ok(WA.cutDb(f, x, hs) < Math.max(...cut.pts.map((p) => p.db)) + 0.2, `${join}: no lift at ${x.toFixed(0)} Hz: ${JSON.stringify(cut.pts)}`);
+    // (the points as the renderer has them: the par's bytes round them)
+    const kept = (cut) => { const b = WA.cutBytes(cut); return { join: cut.join, pts: cut.pts.map((_, i) => ({ hz: 20 * 1000 ** ((b[2 + 3 * i] | b[3 + 3 * i] << 8) / 65535), db: -48 * b[4 + 3 * i] / 255 })) }; };
+    const drawn = () => { // a curve as the plate lets one be drawn: 2 .. 6 points, CUT.APART apart, a neighbor within CUT.SLOPE dB an octave, often right at it
+      for (;;) {
+        const n = 2 + Math.floor(rnd() * 5), hz = [...Array(n)].map(() => 20 * 1000 ** rnd()).sort((a, b) => a - b), pts = [{ hz: hz[0], db: rnd() < 0.3 ? -48 : -Math.round(rnd() * 96) / 2 }];
+        if (hz.some((f, i) => i && f / hz[i - 1] < WA.CUT.APART)) continue;
+        for (let i = 1; i < n; i++) { const reach = WA.cutReach(pts[i - 1], { hz: hz[i] }), lo = Math.max(-48, pts[i - 1].db - reach), hi = Math.min(0, pts[i - 1].db + reach); pts.push({ hz: hz[i], db: rnd() < 0.5 ? (rnd() < 0.5 ? lo : hi) : lo + rnd() * (hi - lo) }); }
+        return pts;
+      }
+    };
+    const off = { points: 0, between: 0, over: -9 };
+    for (const join of WA.CUT.JOINS) for (let t = 0; t < 40; t++) {
+      const cut = kept({ join, pts: drawn() }), hs = t & 1, f = WA.cutFilter(eng, cut, hs), top = 0.4 * (48000 >> hs), highest = Math.max(...cut.pts.map((p) => p.db));
+      // (a point on the floor, and the line there: the filter may be under it, it goes on down)
+      for (const p of cut.pts) if (p.hz < top) { const d = WA.cutDb(f, p.hz, hs) - p.db; off.points = Math.max(off.points, p.db <= -48 ? d : Math.abs(d)); }
+      for (let x = 20; x < Math.min(top, 20000); x *= 1.01) { const line = WA.cutLine(cut, x), d = WA.cutDb(f, x, hs) - line; off.between = Math.max(off.between, line > -47 ? Math.abs(d) : d); off.over = Math.max(off.over, WA.cutDb(f, x, hs) - highest); }
       if (t < 4) for (const x of [25, 150, 1000, 9000]) { const line = WA.cutDb(f, x, hs); if (line > -50) assert.ok(Math.abs(through(cut, x, hs) - line) < 0.1, `${join}: a sine at ${x} Hz comes out at ${through(cut, x, hs).toFixed(2)} dB, the line says ${line.toFixed(2)}: ${JSON.stringify(cut.pts)}`); }
     }
-    assert.ok(off.stepped < 2 && off.curved < 3.5 && off.linear < 6.5, `the line off the points, slopes up to 9 dB an octave: ${JSON.stringify(off)}`);
+    assert.ok(off.points < 1 && off.between < 2 && off.over < 0.5, `the filter's line off the points, off the join's line between them, over the highest point: ${JSON.stringify(off)} dB`);
+    // the joins are three lines: half way between two points linear is half way down, stepped and curved too, but a quarter of the way stepped has not left yet and curved is well behind linear
+    { const two = (join) => ({ join, pts: [{ hz: 100, db: 0 }, { hz: 1600, db: -24 }] }), quarter = (join) => WA.cutDb(WA.cutFilter(eng, two(join), 0), 200, 0);
+      assert.ok(Math.abs(quarter("linear") + 6) < 0.5 && quarter("stepped") > -0.5 && Math.abs(quarter("curved") + 3.75) < 0.5, `an octave into four, 24 dB down: linear ${quarter("linear").toFixed(1)}, stepped ${quarter("stepped").toFixed(1)}, curved ${quarter("curved").toFixed(1)} dB`); }
+    // a point lifted off the floor: the line stays where it was (under the floor it goes on down, above it nothing moves)
+    { const at = (db) => WA.cutFilter(eng, kept({ join: "linear", pts: [{ hz: 60, db }, { hz: 240, db: 0 }] }), 0), on = at(-48), lifted = at(-48 + 48 / 255);
+      for (const hz of [60, 85, 120, 240, 1000]) assert.ok(Math.abs(WA.cutDb(on, hz, 0) - WA.cutDb(lifted, hz, 0)) < 0.5, `off the floor, ${hz} Hz: ${WA.cutDb(on, hz, 0).toFixed(2)} to ${WA.cutDb(lifted, hz, 0).toFixed(2)} dB`);
+      assert.ok(WA.cutDb(on, 60, 0) < -47.5 && WA.cutDb(on, 60, 0) > -51 && WA.cutDb(on, 1, 0) < -80 && WA.cutDb(lifted, 1, 0) > -49, "the floor point is the corner the line leaves the floor at; under it on down to nothing"); }
     const bytes = (w) => WA.renderBakes(eng, { levels: wash.levels, ...w }, group, 1)[2], moved = WA.cutOfKnob(153); moved.pts[1].hz *= 2;
     const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
     assert.ok(same(bytes({ lowcut: 153 }), bytes({ cut: WA.cutOfKnob(153) })), "a wash kept with the knob bakes as its curve");
@@ -312,8 +331,12 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     // a kept wash or preset with only the knob loads as its curve; the par has the points
     assert.deepEqual(WA.cutOf({ lowcut: 153 }), WA.cutDef()); assert.deepEqual(WA.cutOf({}).pts.map((p) => p.db), [0, 0]);
     assert.deepEqual(WA.applyPreset(WA.washDef(4), { lowcut: 200, levels: WA.levelsDef(4) }, "old").cut, WA.cutOfKnob(200));
-    assert.deepEqual([...WA.washPar(WA.washDef(4)).subarray(WA.PAR_CUT, WA.PAR_CUT + 8)], [2, 1, 0, 0, 255, ...[Math.round(65535 * 0.6 * Math.log(20) / Math.log(1000))].flatMap((v) => [v & 255, v >> 8]), 0]);
-    assert.ok(WA.cutShare(WA.cutOf({})) === 0 && Math.abs(WA.cutShare(WA.cutDef()) - 0.26) < 0.01 && WA.cutShare({ pts: [{ hz: 20, db: -48 }, { hz: 20000, db: -48 }] }) === 1, "the share a curve takes"); }
+    assert.deepEqual([...WA.washPar(WA.washDef(4)).subarray(WA.PAR_CUT, WA.PAR_CUT + 20)], [...WA.cutBytes(WA.cutDef())]); assert.deepEqual([...WA.cutBytes(WA.cutDef()).subarray(0, 5)], [6, 1, 0, 0, 167]);
+    // a curve kept steeper than the filter follows is brought within reach; one kept in the curve's first form (the knob's high-pass as two points) is the knob's curve
+    assert.deepEqual(WA.cutOf({ cut: { join: "curved", pts: [{ hz: 100, db: 0 }, { hz: 200, db: -40 }, { hz: 400, db: -40 }] } }).pts.map((p) => p.db), [0, -24, -40]);
+    assert.deepEqual(WA.cutOf({ cut: { join: "linear", pts: [{ hz: 20, db: -48 }, { hz: 250, db: 0 }] } }), WA.cutOfCorner(250));
+    assert.deepEqual(WA.cutOf({ cut: { v: 2, join: "linear", pts: [{ hz: 20, db: -48 }, { hz: 250, db: 0 }] } }).pts.length, 2);
+    assert.ok(WA.cutShare(WA.cutOf({})) === 0 && Math.abs(WA.cutShare(WA.cutDef()) - 0.105) < 0.01 && WA.cutShare({ pts: [{ hz: 20, db: -48 }, { hz: 20000, db: -48 }] }) === 1, "the share a curve takes"); }
   // a level's memory: the grains get the song's earlier moments too (1.9 s, 3.7 s, 5.3 s back); at 0 the bake is as without
   // it; a seek fills the memory from the seconds before, as the bake has it there
   { const n = 24000 * 9, burst = new Int16Array(2 * n); for (let i = 24000 * 3; i < 24000 * 3.5; i++) burst[2 * i] = burst[2 * i + 1] = Math.round(9000 * Math.sin(2 * Math.PI * 440 * i / 24000));

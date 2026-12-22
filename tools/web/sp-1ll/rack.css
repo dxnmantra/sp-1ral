@@ -415,7 +415,8 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 /* its rows: the transport and its strip, the presets, the group (a column a stem), the fader over its stops, the pages over a
    knob grid of one pitch (a group of knobs a block, a column between two) */
 .studio .choice button[aria-pressed=mixed]::before { background: rgb(var(--led-rgb) / .5); }
-#wash-group { display: grid; grid-template-columns: minmax(0, max-content) repeat(var(--n, 4), minmax(30px, 68px)); justify-content: start; align-items: center; justify-items: center; gap: 6px 10px; margin-top: 12px; }
+#wash-group { display: grid; grid-template-columns: minmax(0, max-content) repeat(4, minmax(30px, 68px)); justify-content: start; align-items: center; justify-items: center; gap: 6px 10px; margin-top: 12px; }
+#wash-group > .rl { grid-column: 1; } /* (a row starts at its name: four columns always, a song of fewer stems fills the first of them) */
 #wash-group > :is(.rl, .ro) { justify-self: start; display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 #wash-fad { max-width: 620px; margin-top: 14px; }
 #wash-fad .strip { margin: 6px 14px 0; height: 16px; }
@@ -436,6 +437,8 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 #wash-cut-ticks span:nth-child(3) { left: calc(5px + (100% - 11px) * .566); transform: translateX(-50%); }
 #wash-cut-ticks span:nth-child(4) { left: calc(5px + (100% - 11px) * .9); transform: translateX(-50%); }
 #wash-cut-keys { margin-top: 6px; }
+#wash-cut-read { flex-basis: 100%; } /* (its own line: the row is as tall with a point in the hand as without) */
+#wash-cut-keys .grp { display: inline-flex; align-items: center; gap: 10px; flex-wrap: nowrap; white-space: nowrap; }
 /* the plate's sections, in the order it is worked: a numbered heading each; the stems beside the depth */
 .studio #wash .sec { display: block; margin: 18px 0 6px; font-weight: 500; }
 #wash-mid { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: 68px; align-items: start; }

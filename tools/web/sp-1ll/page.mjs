@@ -321,7 +321,7 @@ function packOptions() {
     opts: { title: $("title").value, artist: $("artist").value, bpm, downbeat, beats_per_bar: bpb, key,
       key_conf: keyHand ? 255 : st.det?.key_conf || 0, tflags,
       roles: mix ? [0] : order.map((s) => s.role), names: mix ? ["mix"] : order.map((s) => G.ROLES[s.role]),
-      trims: order.map((s) => Math.round(s.trim * 4)), chord, chains: order.map((s) => s.chain),
+      trims: order.map((s) => Math.round(s.trim * 4)), chord, chains: order.map((s) => s.chain.slice()), // (a copy: a chain edited while the song is packed is the next upload's)
       notes: noteTracks(order, bpm, downbeat, tflags)?.map((t) => ST.transposeNotes(t, shift)) ?? null, notes_cents: noteCents(order),
       lofi: lofiOf(order), bits: +$("bits").value,
       hot_cues: tflags & G.T_GRID ? hotCues($("hotcues").value, bpb) : undefined,
@@ -874,15 +874,27 @@ function washStems(pcm, po) {
 const washMask = () => (1 << slots().length) - 1;
 const washKey = () => { const { opts } = packOptions(); return opts.tflags & G.T_KEYHAND || st.det ? opts.key & 0x8F : 0x40; };
 
-/** The loaded song, packed (pre-stretched to the project tempo where it says so): progress 0..0.4; tell(status). */
+/** The wash as a song is baked with it, a copy taken now: the stems in it (of those loaded now), each one's amount,
+ *  the levels, the low cut, the key; null when the song gets no bakes. What is turned on the page later is not in it. */
+function washNow() {
+  const w = st.wash, group = w.group & washMask();
+  if (!w.on || !group) return null;
+  return { group, amt: w.amt ? [...w.amt] : null, levels: w.levels.map((l) => ({ ...l })), lowcut: w.lowcut, key: washKey() };
+}
+
+/** The loaded song, packed (pre-stretched to the project tempo where it says so): progress 0..0.4; tell(status).
+ *  The song is the one on the page when this is called: its options and its wash are copied before the first wait
+ *  (songPcm takes the stems and the options at once too), and the tracks and their table are both made from that
+ *  copy, so a control moved while it bakes changes the next upload, not this one. */
 async function packImage(p, tell = (t) => say("up-status", t)) {
+  const wash = washNow();
   const { pcm, po } = await songPcm(p, tell);
-  if (st.wash.on && st.wash.group & washMask()) { // the baked wash: every level's track of the group, by the wash's own code
+  if (wash) { // the baked wash: every level's track of the group, by the wash's own code
     const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(pcm, po);
-    tell(`baking the wash: ${st.wash.levels.length} level${st.wash.levels.length > 1 ? "s" : ""} of each washed stem…`);
+    tell(`baking the wash: ${wash.levels.length} level${wash.levels.length > 1 ? "s" : ""} of each washed stem…`);
     const wp = w.pcm.map((x, i) => (x.buffer === pcm[i].buffer ? x.slice() : x)); // (a stem the packer gets as it is goes to both workers: a copy to this one)
-    const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: st.wash.group, amt: st.wash.amt, levels: st.wash.levels, lowcut: st.wash.lowcut, hs: w.hs, key: washKey() }, wp.map((x) => x.buffer));
-    po.wash = { group: st.wash.group & washMask(), amt: st.wash.amt, shift: w.hs, tracks };
+    const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: wash.group, amt: wash.amt, levels: wash.levels, lowcut: wash.lowcut, hs: w.hs, key: wash.key }, wp.map((x) => x.buffer));
+    po.wash = { group: wash.group, amt: wash.amt, shift: w.hs, tracks };
   }
   tell("encoding…");
   const p0 = p.value;

@@ -1014,6 +1014,26 @@ try {
     await js(`document.getElementById("upload").click()`);
     await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded with its wash", 90000);
     assert.equal(G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))).bakes, 4);
+    // a control moved while the wash bakes is the next upload's: this one is the song as it was at the press (a stem's
+    // amount turned the moment the bake begins: the header's group is the pressed one, and the upload is whole)
+    { const pressed = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))), n1 = await js(`window.__packed.length`);
+      await until(`!document.getElementById("upload").disabled`, "upload ready again");
+      await js(`(() => {
+        const status = document.getElementById("up-status"), knob = document.getElementById("wash-g0");
+        const turn = new MutationObserver(() => {
+          if (!/^baking the wash/.test(status.textContent)) return;
+          turn.disconnect();
+          window.__g0 = +knob.value; knob.value = window.__g0 ? 0 : 255; knob.dispatchEvent(new Event("change"));
+        });
+        turn.observe(status, { childList: true, characterData: true, subtree: true });
+        document.getElementById("upload").click();
+      })()`);
+      await until(`/^(uploaded|upload stopped)/.test(document.getElementById("up-status").textContent) && !document.getElementById("upload").disabled`, "the upload over", 90000);
+      assert.match(await js(`document.getElementById("up-status").textContent`), /^uploaded/);
+      assert.notEqual(await js(`+document.getElementById("wash-g0").value`), await js(`window.__g0`), "the knob was turned while it baked");
+      const got = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n1}]]`)));
+      assert.deepEqual([got.bakes, got.bake_group], [pressed.bakes, pressed.bake_group], "the song as pressed: its levels and its washed stems");
+      await js(`(() => { const knob = document.getElementById("wash-g0"); knob.value = window.__g0; knob.dispatchEvent(new Event("change")); })()`); }
     { const mib = +(await js(`document.getElementById("up-status").textContent`)).match(/\(([\d.]+) mib\)/i)[1];
       assert.ok(Math.abs(mib - lineMib) <= 0.1 + 0.01 * mib, `the size line's song (${lineMib} mib) is the upload's (${mib.toFixed(2)} mib)`); }
     await js(`document.getElementById("wash-on").click()`);

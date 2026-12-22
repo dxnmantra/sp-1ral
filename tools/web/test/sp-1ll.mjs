@@ -2077,6 +2077,12 @@ test("s: the processor check: what it lists the engine at the device's cap refus
     assert.ok(worst(set, songs) < 3.3, `${set}: ${worst(set, songs)} %`);
     assert.equal(ST.splitTempo([]), 0); assert.equal(ST.splitTempo([{ bpm: 0 }]), 0);
     assert.equal(ST.splitTempo([{ bpm: 123.45 }]), 123.45);
+    // a ratio by hand is in force over the whole scan: the tempo is found where that ratio puts it, not near the songs' own
+    assert.equal(ST.splitTempo([{ bpm: 120, ratio: 1.5 }]), 80);
+    const half = ST.splitTempo([{ bpm: 120, ratio: 2 }, { bpm: 124, ratio: 2 }]);
+    assert.ok(Math.abs(half - 60.99) < 0.02 && Math.abs(ST.stretchPct(124, half, 2)) < 1.7, `${half}`);
+    const mixed = [{ bpm: 148.03 }, { bpm: 100.44, ratio: 4 / 3 }, { bpm: 119.68, ratio: 1.5 }], at = ST.splitTempo(mixed);
+    assert.ok(Math.max(...mixed.map((x) => Math.abs(ST.stretchPct(x.bpm, at, ST.ratioOf(x.bpm, at, x.ratio))))) < 3.9, `${at}`);
   });
 
   test("set tempo: the key check (same, relative, a fifth) and the smallest shift that fits", () => {

@@ -24,20 +24,21 @@ export const autoRatio = (own, set) => candidates(own, set).slice(0, AUTO).reduc
 /** The ratio a song is counted at: its own choice, else auto. */
 export const ratioOf = (own, set, choice) => (RATIOS.some(([r]) => r === choice) ? choice : autoRatio(own, set));
 
-/** Split the difference: the set tempo whose worst stretch over the songs is the least.
- *  songs: [{ bpm, ratio (a choice, or none: auto) }]. Between tempos an octave apart, the one nearest the songs. -> bpm, 0 with no song. */
-export function splitTempo(songs) {
+/** Split the difference: the set tempo whose worst stretch over the songs is the least, each at the ratio it is
+ *  counted at there. songs: [{ bpm, ratio (a choice, or none: auto) }]. Of tempos as good (an octave apart, with
+ *  every song on auto), the one nearest the songs at their ratios. -> bpm, 0 with no song. */
+export function splitTempo(songs, min = 30, max = 300) {
   const list = songs.filter((s) => s.bpm > 0);
   if (!list.length) return 0;
-  const center = Math.exp(list.reduce((a, s) => a + Math.log(s.bpm), 0) / list.length);
+  const chosen = (s) => (RATIOS.some(([r]) => r === s.ratio) ? s.ratio : 1);
+  const center = Math.exp(list.reduce((a, s) => a + Math.log(s.bpm / chosen(s)), 0) / list.length);
   const worst = (set) => Math.max(...list.map((s) => Math.abs(Math.log(set * ratioOf(s.bpm, set, s.ratio) / s.bpm))));
-  let best = 0, least = Infinity;
-  // a plain scan in 0.01 bpm steps over the octave around the songs; an exact minimax when sets get large
-  for (let c = Math.round(center / Math.SQRT2 * 100); c <= center * Math.SQRT2 * 100; c++) {
-    const w = worst(c / 100);
-    if (w < least - 1e-9) { least = w; best = c / 100; }
-  }
-  return best;
+  const far = (set) => Math.abs(Math.log(set / center));
+  // a plain scan in 0.01 bpm steps over the tempos a set can have: the dips of the worst stretch, and of those as
+  // deep as the deepest (within what a step changes at the slowest tempo) the one nearest the songs
+  const steps = Array.from({ length: (max - min) * 100 + 1 }, (_, i) => min + i / 100), w = steps.map(worst), least = Math.min(...w);
+  const dips = steps.filter((_, i) => w[i] <= least + 4e-4 && w[i] <= (w[i - 1] ?? Infinity) && w[i] <= (w[i + 1] ?? Infinity));
+  return +dips.reduce((a, b) => (far(b) < far(a) ? b : a)).toFixed(2);
 }
 
 // ---- key -----------------------------------------------------------------------------------------

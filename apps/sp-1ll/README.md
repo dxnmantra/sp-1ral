@@ -726,8 +726,9 @@ The bank's shedding ladder hides refusals that are a few cycles short: where the
 the bank gets cheaper instead, a step at a time. Step 1: its bands at 12 kHz (the same notes and
 ring, no step in the sound; counted 40 cycles less, free at once). Step 2 and 3: 8, then 5 of the
 10 bands driven, the quietest let go first (the bank has no pluck, so no oldest string); a band let
-go rings out and counts until it rests (5 a band at 12 kHz), so these two free their share only
-seconds later. It is taken by a washed stem's crossfade that does not fit, by a device of the
+go fades out in 30 ms and is then neither run nor counted (5 a band at 12 kHz: 10 and 15 more
+cycles; what asked waits the 30 ms for them), and rings up from silence when it is driven again.
+It is taken by a washed stem's crossfade that does not fit, by a device of the
 wash's layer (or the bank itself) coming up with no room, and by the CPU guard before it fades or
 cuts anything (no flash). A step comes back 1 s after the last step down when no washed stem is
 crossfading and the cap has room for it (10 s after a guard's step); the bank off: all of it. The

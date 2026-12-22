@@ -1444,6 +1444,9 @@ void fx_bank_init(struct fx_bank *b)
 	b->rng = 0x9E3779B9u;
 	b->kd = -1.0f; /* coefficients at the first set */
 	b->drv = (1u << FX_BANK_N) - 1u;
+	for (int k = 0; k < FX_BANK_N; k++) {
+		b->fd[k] = FX_BANK_FADE;
+	}
 	fx_bank_key(b, 0, false, true);
 }
 
@@ -1562,12 +1565,14 @@ void fx_bank_shed(struct fx_bank *b, bool half, int bands)
 			}
 		}
 		b->drv &= (uint16_t)~(1u << low);
+		if (b->y[low][0] == 0.0f && b->y[low][1] == 0.0f) {
+			b->fd[low] = 0; /* silent: nothing to fade */
+		}
 	}
 }
 
 void fx_bank_run(struct fx_bank *b, float *l, float *r, int n)
 {
-	static const float none[48];
 	float x[48], acc[2][48] = {{0}};
 	int m = fx_hs ? n : n / 2;
 	float pk = 0.0f;
@@ -1585,19 +1590,20 @@ void fx_bank_run(struct fx_bank *b, float *l, float *r, int n)
 	for (int k = 0; k < FX_BANK_N; k++) {
 		float y1 = b->y[k][0], y2 = b->y[k][1], c1 = b->c1[k], c2 = b->c2, lv = b->lv[k];
 		float *o = acc[k & 1];
-		bool on = b->drv >> k & 1u;
-		const float *xi = on ? x : none;
-
-		if ((!on && y1 == 0.0f && y2 == 0.0f) || (b->half && b->fh[k] == 0.0f)) {
-			continue; /* let go and rung out; no such band at 12 kHz */
+		b->fd[k] = b->drv >> k & 1u ? FX_BANK_FADE : (uint8_t)(b->fd[k] ? b->fd[k] - 1 : 0);
+		/* let go and faded out; no such band at 12 kHz */
+		if (!b->fd[k] || (b->half && b->fh[k] == 0.0f)) {
+			b->y[k][0] = b->y[k][1] = 0.0f;
+			continue;
 		}
+		lv *= (float)b->fd[k] * (1.0f / FX_BANK_FADE);
 		b->live++;
 		if (b->half) {
 			c1 = b->c1h[k];
 			c2 = b->c2h;
 			lv *= b->fh[k];
 			for (int j = 0; j < mh; j++) {
-				float y = xi[j] + c1 * y1 - c2 * y2;
+				float y = x[j] + c1 * y1 - c2 * y2;
 
 				o[j] += lv * (y - y1); /* (y1: two 24 kHz samples back, as y2 is there) */
 				y2 = y1;
@@ -1605,16 +1611,14 @@ void fx_bank_run(struct fx_bank *b, float *l, float *r, int n)
 			}
 		} else {
 			for (int j = 0; j < m; j++) {
-				float y = xi[j] + c1 * y1 - c2 * y2;
+				float y = x[j] + c1 * y1 - c2 * y2;
 
 				o[j] += lv * (y - y2);
 				y2 = y1;
 				y1 = y;
 			}
 		}
-		/* both, or neither: one alone is a kick. A band let go: at rest once it cannot be heard */
-		if ((absf(y1) < TINY && absf(y2) < TINY) ||
-		    (!on && 2.0f * b->gm * (absf(y1) + absf(y2)) * (b->half ? b->fh[k] : 1.0f) < 0.025f)) {
+		if (absf(y1) < TINY && absf(y2) < TINY) { /* both, or neither: one alone is a kick */
 			y1 = y2 = 0.0f;
 		}
 		b->y[k][0] = y1;
@@ -1666,6 +1670,7 @@ bool fx_bank_quiet(struct fx_bank *b)
 	}
 	memset(b->y, 0, sizeof(b->y));
 	b->ox[0] = b->ox[1] = b->peak = 0.0f;
+	b->live = 0; /* (nothing fading: it starts with its driven bands) */
 	return true;
 }
 

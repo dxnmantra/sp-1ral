@@ -294,6 +294,9 @@ void fx_grain_run(struct fx_grain *g, float *l, float *r, int n);
  */
 #define FX_BANK_N    10
 #define FX_BANK_RATE 24000.0f
+#ifndef FX_BANK_FADE
+#define FX_BANK_FADE 15 /* blocks (2 ms each) a band let go takes to fade out */
+#endif
 
 struct fx_bank {
 	float pitch, decay, tone, wet, waves, noise, nrate;
@@ -310,7 +313,8 @@ struct fx_bank {
 	float gm;                 /* the most a band's level can be (the tail's end: fx_bank_quiet) */
 	/* shed (fx_bank_shed): the bands at 12 kHz, and fewer of them driven */
 	bool half;
-	uint16_t drv;             /* the bands that are driven (bits); another rings out, then rests */
+	uint16_t drv;             /* the bands that are driven (bits); another fades out, then rests */
+	uint8_t fd[FX_BANK_N];    /* a band's fade, blocks left: FX_BANK_FADE driven, 0 at rest */
 	uint8_t live;             /* bands run in the last block */
 	float c1h[FX_BANK_N], c2h; /* 12 kHz: the coefficients */
 	float fh[FX_BANK_N];      /* ... a band's state there is its 24 kHz state over this (0: no such band at 12 kHz) */
@@ -332,7 +336,8 @@ void fx_bank_run(struct fx_bank *b, float *l, float *r, int n);
 bool fx_bank_quiet(struct fx_bank *b);
 /* Less of it for less CPU, between two blocks: half = the bands run at 12 kHz (the same notes
  * and ring; a band over 5 kHz, a top pitch on a song sped up, is left out there); bands = how many
- * are driven, the quietest let go first. A band let go rings out and then rests; nothing steps.
+ * are driven, the quietest let go first. A band let go fades out in FX_BANK_FADE blocks and then
+ * rests (not run); driven again it rings up from silence. Nothing steps.
  */
 void fx_bank_shed(struct fx_bank *b, bool half, int bands);
 void fx_grain_recap(struct fx_grain *g);

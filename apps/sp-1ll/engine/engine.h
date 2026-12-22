@@ -1086,6 +1086,8 @@ struct eng {
 		bool bidle;     /* a baked wash's ring with nothing to ring on and its tail over: not run, not counted */
 		uint8_t lad;    /* the band bank's shedding ladder: the step it is on (engine.c lad_tab), 0 = all of it */
 		uint32_t lad_at; /* the block of its last step down: a step back up waits LAD_BACK after it */
+		bool lad_wait;  /* lad_fit: no room yet, there is once the bands let go have faded out */
+		bool lad_dev;   /* a device of the layer waits for the same: lad_tick asks again */
 		uint8_t bkey;   /* the key its bands are on: the lead's key byte, + 0x40 none; 0xFF unset */
 		int32_t mark;   /* the freeze's marker: the lead's song frame at its bar line, -1 none */
 	} gr;

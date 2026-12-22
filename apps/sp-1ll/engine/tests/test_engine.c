@@ -8741,6 +8741,17 @@ static void test_bake_ladder(void)
 	CHECK(lad_deep == 1 && lad_worst <= ENG_CPU_FRAME * 85 / 100 && lad_worst > rest + ENG_BANK_CY);
 	printf("  the ring's ladder: space + color + ring up, the wash up, 4 moves between levels and down: 0 refusals, the model %d at most of %d, the ladder's step %d at most and 0 after each move (dry, the ring resting: %d)\n",
 	       lad_worst, ENG_CPU_FRAME * 85 / 100, lad_deep, rest);
+	/* 30 cycles less room: a move is 45 over, the ladder's step 2 (50) makes it a fade later */
+	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(E.cfg.cost[ENG_CY_LIMIT] + 30);
+	lad_worst = lad_deep = 0;
+	lad_fader(1, 255);
+	lad_run(1500);
+	CHECK(E.bk.cur == 4 && bk_one_level() && E.nacks == 0 && lad_deep == 2 && E.gr.lad == 0 &&
+	      lad_worst <= ENG_CPU_FRAME * 85 / 100);
+	lad_fader(1, 0);
+	lad_run(1500);
+	CHECK(E.bk.cur == 0 && bk_one_level() && E.nacks == 0 && lad_deep == 2 && lad_worst <= ENG_CPU_FRAME * 85 / 100);
+	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(E.cfg.cost[ENG_CY_LIMIT] - 30);
 	/* the guard: a step down the ladder, no flash, nothing faded or cut; back after 10 s */
 	lad_fader(1, 255);
 	lad_run(1500);
@@ -8778,6 +8789,31 @@ static void test_bake_ladder(void)
 	lad_run(1500);
 	CHECK(E.bk.cur == 2 && bk_one_level() && E.gr.con && E.gr.lad == 0 && E.nacks == 0 && lad_deep == 1 &&
 	      lad_worst <= ENG_CPU_FRAME * 85 / 100);
+	fn_to(false);
+	bk_done();
+	/* the same with 30 cycles less room: step 1 is 5 short, the color waits for the bands let go */
+	bk_owner();
+	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(E.cfg.cost[ENG_CY_LIMIT] + 30);
+	fn_to(true);
+	bk_fader(0, 255);
+	bk_fader(3, 255);
+	bk_fader(1, 255);
+	run(1500);
+	fader(1, 400);
+	for (int b = 0; b < 400 && E.slot[2].vb < 0 && E.slot[3].vb < 0; b++) {
+		step();
+	}
+	lad_worst = lad_deep = 0;
+	fader(2, 0);
+	lad_run(2);
+	lad_fader(2, 255);
+	CHECK(!E.gr.con && !E.gr.cref && E.gr.lad_dev && E.gr.lad > 1 && E.nacks == 0);
+	lad_run(FX_BANK_FADE);
+	CHECK(E.gr.con && E.nacks == 0);
+	lad_run(1500);
+	CHECK(E.bk.cur == 2 && bk_one_level() && E.gr.con && E.gr.lad == 0 && E.nacks == 0 &&
+	      lad_worst <= ENG_CPU_FRAME * 85 / 100);
+	printf("  the ring's ladder, 30 less room: a device waits %d ms for the bands let go (step %d)\n", 2 * FX_BANK_FADE, lad_deep);
 	fn_to(false);
 	bk_done();
 	bake_grp = 3;

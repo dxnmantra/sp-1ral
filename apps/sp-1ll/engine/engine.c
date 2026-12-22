@@ -1485,6 +1485,7 @@ static int read_cost(const struct eng *e)
 
 static bool cpu_ok(struct eng *e);
 static bool lad_fit(struct eng *e);
+static bool lad_fading(const struct eng *e);
 static bool lad_down(struct eng *e);
 static void lad_tick(struct eng *e);
 static bool room(const struct eng *e);
@@ -1719,7 +1720,9 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 	if (!(at > e->M && e->playing) && !(own == X_BAKE ? lad_fit(e) : cpu_ok(e))) {
 		voice_free(e, m);
 		s->vb = -1;
-		nack(e, ENG_NK_CPU);
+		if (!(own == X_BAKE && e->gr.lad_wait)) { /* (the room is a fade away: bk_step tries again) */
+			nack(e, ENG_NK_CPU);
+		}
 		return false;
 	}
 	tl_start(e, j, at > e->M ? at : e->M);
@@ -6369,7 +6372,8 @@ static bool bank_runs(const struct eng *e)
  * the order they are least heard: the bands at 12 kHz, then 8 of the 10 bands, then 5 (the
  * quietest let go first; fx_bank_shed). The model: of ENG_BANK_CY about half is the bands, 10 a
  * band, half of that at 12 kHz less the lines between the samples; a band let go counts until it
- * has rung out (bank.live), so only the first step frees its share at once.
+ * has faded out (bank.live: FX_BANK_FADE blocks, 30 ms), so the first step's 40 are free at once
+ * and the next two's 10 and 15 a fade later (lad_fit: the asker waits for them).
  */
 #define LAD_N      4
 static bool fits(struct eng *e, int more);
@@ -6411,11 +6415,24 @@ static bool lad_down(struct eng *e)
 	return true;
 }
 
-/* The cap has room, after as many steps down the ladder as it takes. */
+/* The cap has room, after as many steps down the ladder as it takes. No room yet, but there will
+ * be once the bands let go have faded out: gr.lad_wait, and the asker tries again then.
+ */
+static bool lad_fading(const struct eng *e)
+{
+	return bank_runs(e) && e->bank.live > __builtin_popcount(e->bank.drv);
+}
+
+static bool lad_faded(struct eng *e)
+{
+	return bank_runs(e) && fits(e, lad_cy(e->bank.half, __builtin_popcount(e->bank.drv)) - bank_cy(e));
+}
+
 static bool lad_fit(struct eng *e)
 {
-	while (!cpu_ok(e) && lad_down(e)) {
+	while (!cpu_ok(e) && !lad_faded(e) && lad_down(e)) {
 	}
+	e->gr.lad_wait = !cpu_ok(e) && lad_faded(e);
 	return cpu_ok(e);
 }
 
@@ -6426,6 +6443,10 @@ static void lad_tick(struct eng *e)
 {
 	int up = e->gr.lad - 1;
 
+	if (e->gr.lad_dev && !lad_fading(e)) { /* a device that waited for the bands let go */
+		e->gr.lad_dev = false;
+		gr_apply(e);
+	}
 	if (!e->gr.lad || (bank_runs(e) && (int32_t)(e->blk - e->gr.lad_at) < (int32_t)LAD_BACK)) {
 		return;
 	}
@@ -7086,7 +7107,9 @@ static bool gm_fx(struct eng *e, int id, bool want, bool *on, bool *ref)
 			e->nk.over = 0;
 			*on = (x->tgt < 0 || x->tgt == ENG_TGT_MASTER) && latch(e, id, ENG_TGT_MASTER, -1, -1);
 		} while (!*on && e->nk.over && lad_down(e));
-		if (!*on && !gr_take(e)) { /* the stems are dry and it does not fit (or the guard holds it) */
+		if (!*on && lad_fading(e)) { /* the room may be a fade away: lad_tick asks again */
+			e->gr.lad_dev = true;
+		} else if (!*on && !gr_take(e)) { /* the stems are dry and it does not fit (or the guard holds it) */
 			*ref = true;
 			nack(e, ENG_NK_BUSY);
 		}
@@ -7876,6 +7899,9 @@ static void bk_step(struct eng *e)
 		}
 		e->bk.st = e->bk.st == 1 ? 2 : e->bk.st;
 		e->bk.rf = 0; /* on its way again */
+	} else if (e->gr.lad_wait) { /* the ring's ladder is making the room: its bands fade out */
+		e->gr.lad_wait = false;
+		e->bk.retry = e->blk + FX_BANK_FADE + 1;
 	} else if (e->bk.st == 1) { /* refused before a stem went: the level stays */
 		e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
 		e->bk.to = -1;

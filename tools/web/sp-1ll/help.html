@@ -130,12 +130,12 @@
           <tr><td><kbd>rwd</kbd> held, then <kbd>function</kbd></td><td></td><td>the <a href="#gesture-loops">gesture loop</a> goes, on the snap grid</td></tr>
           <tr><td><kbd>fwd</kbd> / <kbd>rwd</kbd> tap, no loop on</td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held</td><td></td><td>where the set has it (<a href="#rocker-settings">rocker settings</a>; a granular set always): <a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock</td></tr>
-          <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>the song speed one step down / up on the next beat (an octave, a fifth, a fourth below .. above; the pitch moves with it). a chord set: the chords' rocker instead</td></tr>
+          <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>the song speed one step down / up on the next beat (an octave, a fifth, a fourth below .. above; the pitch moves with it). a chord set: the chords' rocker instead (below)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td>nothing</td></tr>
           <tr><td><kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>the <kbd>play</kbd> loop on: its length /2 / x2 (1/32 beat .. 4 bars). no loop: the cue, unless the set turns it off (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>fwd</kbd> held (<kbd>rwd</kbd> held)</td><td colspan="2"><a href="#mix-in">mix-in</a> toward the cued song (back to each slot's previous song)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>track n</kbd></td><td>strike a chord of the song's key: tracks 1 .. 4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting <code>chord layout</code> steps: chord n, pairs 5 / 6 / 7)</td><td>same, snapped to 1/16; or a hot cue, a loop roll, a punch (<a href="#pad-modes">pad modes</a>)</td></tr>
-          <tr><td><kbd>function</kbd> held, after a strike: rocker</td><td colspan="2">tap: strum the next chord of the <a href="#chords">phrase</a> (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain, arpeggiate or ratchet</td></tr>
+          <tr><td>chord set: <kbd>function</kbd> + rocker</td><td colspan="2">always chords, with or without a strike first. tap: strum the next chord of the <a href="#chords">phrase</a> (fwd up, rwd down), a voicing walk or an octave (<a href="#rocker-settings">rocker settings</a>); hold: sustain, arpeggiate or ratchet. no strike yet: the last phrase goes on, or chord 1</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike, rocker held: fader 1 / fader 2</td><td colspan="2">an arpeggio's or ratchet's rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / gate (<a href="#rocker-settings">rocker settings</a>)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: <kbd>vol+</kbd> / <kbd>vol-</kbd></td><td colspan="2">the song's two quality picks (tap latches, hold momentary)</td></tr>
           <tr><td><kbd>function</kbd> held, after a strike: fader 4 / fader 3</td><td colspan="2">color (triad, 7th, 9th) / the chord's filter, or bend (set setting <code>chord fader 3</code>)</td></tr>
@@ -152,7 +152,7 @@
       <p>the same keys do different things depending on what you hold. let go and you are home again.</p>
       <dl class="kv">
         <dt>home</dt><dd>nothing held: faders are volumes, tracks cut, play loops.</dd>
-        <dt><kbd>function</kbd> held</dt><dd>faders play the flavor macros; tracks strike chords; rocker taps step the song speed, <kbd>rwd</kbd> held brakes where the set has it.</dd>
+        <dt><kbd>function</kbd> held</dt><dd>faders play the flavor macros; tracks strike chords; rocker taps step the song speed, <kbd>rwd</kbd> held brakes where the set has it; in a chord set the rocker plays chords.</dd>
         <dt><kbd>function</kbd> tap + hold</dt><dd>draw: the faders draw a lane's 4 points.</dd>
         <dt>rocker held</dt><dd>mix-in: the faders become crossfaders to the cued song.</dd>
         <dt><kbd>play</kbd> held</dt><dd>loop length and loop position.</dd>
@@ -328,7 +328,7 @@
       <p>set settings, the choices for the rocker. the rocker hold stays <a href="#mix-in">mix-in</a>.</p>
       <dl class="kv">
         <dt>rocker tap</dt><dd>with no <kbd>play</kbd> loop on: cue (the default: <kbd>fwd</kbd> = the next set-list item, <kbd>rwd</kbd> = the previous), or nothing. with the loop on a tap is its length.</dd>
-        <dt>function + rwd held</dt><dd>nothing (the default), or the <a href="#brake">brake</a>. a granular set brakes either way, and the grains go with it (the brake lift); a chord set's rocker stays the chords'.</dd>
+        <dt>function + rwd held</dt><dd>nothing (the default), or the <a href="#brake">brake</a>. a granular set brakes either way, and the grains go with it (the brake lift); a chord set never brakes: its rocker is always the chords'.</dd>
         <dt>rocker after a chord</dt><dd>with <kbd>function</kbd> held after a strike: strum (the default), voicing walk (<kbd>fwd</kbd>: the lowest tone an octave up, <kbd>rwd</kbd>: the highest an octave down) or octave (up / down).
           a walk retunes the sounding chord at once, and later strikes start from it.</dd>
         <dt>rocker hold</dt><dd>after a strike: sustain the chord (the default), arpeggiate it, or ratchet: the whole chord struck again every step.
@@ -509,7 +509,8 @@
       <p>play chords in the key of the song, in a sound the song names: pad, pluck, stem harmonizer (a stem shifted onto the chord notes) or stem arpeggio (the same, one note at a time).</p>
       <h3 class="sub">how to</h3>
       <ul><li><kbd>function</kbd> + <kbd>track 1 .. 4</kbd>: chords 1, 4, 5, 6 of the key. pairs 1+2 / 3+4 / 2+3 give chords 2 / 3 / 7 (the set's <code>chord layout</code> set to steps: chord n, pairs 5 / 6 / 7). while playing it lands on the next 1/16.</li>
-        <li>the phrase: every chord you strike while <kbd>function</kbd> stays held is remembered, in order (the first 8). each rocker tap then strums the next chord of that phrase, <kbd>fwd</kbd> up or <kbd>rwd</kbd> down, and starts again from the first after the last. strike another chord and it joins the phrase; the next tap starts from the first chord. one strike only: every tap strums that chord. letting <kbd>function</kbd> go forgets the phrase.</li>
+        <li>the phrase: every chord you strike while <kbd>function</kbd> stays held is remembered, in order (the first 8). each rocker tap then strums the next chord of that phrase, <kbd>fwd</kbd> up or <kbd>rwd</kbd> down, and starts again from the first after the last. strike another chord and it joins the phrase; the next tap starts from the first chord. one strike only: every tap strums that chord. the phrase stays when <kbd>function</kbd> is let go: the next strike starts a new one.</li>
+        <li>no strike needed: <kbd>function</kbd> + rocker alone plays the last phrase on from where it stood, or chord 1 of the key when nothing has been struck yet (a song with no key: c major).</li>
         <li>keep <kbd>function</kbd> held after a strike: rocker tap strums (<kbd>fwd</kbd> up, <kbd>rwd</kbd> down), hold sustains, arpeggiates or ratchets (then fader 1 is the rate, fader 2 the gate);
           <kbd>vol+</kbd> / <kbd>vol-</kbd> pick the song's two chord qualities; fader 4 adds color (triad, 7th, 9th), fader 3 closes a filter on the chord (or bends it: the set's <code>chord fader 3</code>).</li>
         <li>in the studio's chords panel: pick the sound and its settings. the note track (found from the pitched stems) lets the harmonizer follow the melody.</li></ul>
@@ -731,7 +732,7 @@
       <h3 class="sub">how to</h3>
       <p>the song plate: play, stop, loop (four bars, or a marked stretch). drag the position strip to move; shift + drag marks the loop.
         while it plays, the device picture is live: faders, track cuts, <kbd>function</kbd> for the macros, the leds and the cpu meter are the engine's, and a refusal flashes.
-        the rocker is on the device's far side, so its two sides, <kbd>rwd</kbd> and <kbd>fwd</kbd>, are printed by the play key while it plays. the keyboard plays the keys too: 1 to 4 the track keys, f <kbd>function</kbd> (it latches, as a click does), comma <kbd>rwd</kbd>, period <kbd>fwd</kbd>.</p>
+        the rocker is on the device's far side, so its two sides, <kbd>rwd</kbd> and <kbd>fwd</kbd>, are printed by the play key while it plays. the keyboard plays the keys too: 1 to 4 the track keys, f <kbd>function</kbd> (it latches, as a click does), comma <kbd>rwd</kbd>, period <kbd>fwd</kbd>. in a chord set f, then comma or period, plays chords with no track key first.</p>
       <h3 class="sub">why</h3>
       <p>a chain or macro edit goes in without stopping; an edit that changes the audio repacks and starts again where it was. what you hear is what uploads.</p>
     </section>

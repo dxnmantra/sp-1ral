@@ -117,8 +117,8 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + play 1 s | | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |
 | function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
 | fwd / rwd tap, no Play loop on | cue the next / previous song, around past either end (a set can turn the cue off; the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
-| function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a tap tempo is x 1 again). A chord set: the chords' rocker instead |
-| function + rwd held | | where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock. In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
+| function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a tap tempo is x 1 again). A chord set: the chords' rocker instead (the two rows below) |
+| function + rwd held | | never in a chord set (the rocker is the chords'). In the other pad modes where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock. In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
 | function + vol+ / vol- | master volume, as anywhere (draw: tap tempo / morph; after a chord strike: the quality picks) | same |
 | function + fwd held | | nothing |
 | rwd / fwd tap | | the Play loop on: its length /2 / x2 (1/32 beat .. 4 bars; shorter: the loop is the part the song is in, no jump). No loop: the cue (the row above) |
@@ -129,7 +129,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | granular set: function + fader 1 / 2 / 3 / 4 | | the set's macros; default: the playhead / granulate (a light echo .. the wash) / tone / ring (the band bank) |
 | granular set: function + track 1 / 2 / 3 held | | the set's actions on the grains; default: stutter / ring swell / crush (snapped) |
 | granular set: function + track 4 | | the hold: the songs loop from the next bar line, again lets the loop go at its end (or, by the set: the freeze) |
-| function held, after a strike: rocker | tap: strum the phrase's next chord (fwd up, rwd down; one strike: that chord); hold: sustain, arpeggiate or ratchet it | same |
+| chord set: function + rocker | the chords' rocker, with or without a strike first. Tap: strum the phrase's next chord (fwd up, rwd down; one strike: that chord); hold: sustain, arpeggiate or ratchet it. No strike in this Function hold: the last phrase goes on from where it stood, and with nothing played yet it is chord 1 of the song's key | same |
 | function held, after a strike, rocker held (arpeggio / ratchet): fader 1 / fader 2 | the rate (1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32) / the gate | same, steps on the bar grid |
 | function held, after a strike: vol+ / vol- | the song's two quality picks (tap latches, hold momentary) | same |
 | function held, after a strike: fader 4 / fader 3 | color (triad, 7th, 9th) / the chord filter or bend (set setting `chord fader 3`) | same |
@@ -686,7 +686,7 @@ it stands it brings nothing in; the first time, before any refusal or fade, a mo
 pickup up or down from wherever it stands takes it). In a granular set the wash brake plays as crush.
 
 The home rocker tap with no Play loop on (byte 165): **cue** (default: fwd = next set-list item,
-rwd = previous) or **nothing** (the rocker hold stays mix-in; with the loop on the tap is its length). Function + rwd held (byte 172): **nothing** (default) or the **brake**; a granular set brakes either way (the brake lift), and a chord set's Function + rocker stays the chords'. The rocker tap after a chord strike (byte 166):
+rwd = previous) or **nothing** (the rocker hold stays mix-in; with the loop on the tap is its length). Function + rwd held (byte 172): **nothing** (default) or the **brake**; a granular set brakes either way (the brake lift), and a chord set's Function + rocker is always the chords' (no brake there, whatever byte 172 says). A chord set's rocker needs no strike first: the press takes the chord layer as a strike does (the sound admitted, faders 3 and 4 the chord's), and plays the next chord of the last phrase (the phrase and the place in it are kept from the Function hold before; a strike starts a new phrase), or chord 1 when nothing has been struck since the song was loaded. The song and the set store no first chord, so it is always chord 1; a song with no key plays it in C major, as its strikes do. The first press is a strum in every tap setting (a walk has no voicing to move before a chord sounds) and starts no arpeggio in a walk setting. The rocker tap in a chord set (byte 166):
 **strum** (default), **voicing walk** (fwd = the lowest tone an octave up, rwd = the highest an
 octave down) or **octave** (up / down); in the two walks the press moves the voicing at once (the
 sounding chord retunes, later strikes lead from it) and the rocker does not strum or arpeggiate.
@@ -792,8 +792,9 @@ struck (a pair is one; a 9th strike sounds and is not kept), and each rocker pre
 phrase's next chord, fwd up and rwd down alike stepping on, around at the end; the first press
 after a strike plays the phrase from its first chord. With one strike that is the same chord
 at every press, as before the phrase. A rocker hold (sustain, arpeggio, ratchet), the faders
-and the quality picks act on the chord the press stepped to; a new Function hold starts a
-fresh phrase. A jam's log needs nothing new for it (the keys replay). Fader 3 after a strike is
+and the quality picks act on the chord the press stepped to; the first strike of a new
+Function hold starts a fresh phrase, and a rocker press before any strike plays the kept one on
+(the rocker settings, above). A jam's log needs nothing new for it (the keys replay). Fader 3 after a strike is
 the set's `chord fader 3` (studio: set settings; set byte 171): filter (a set packed now) or
 bend (a set from before the setting). The chord filter is a resonant low-pass (a 2-pole state
 variable filter) on the chord alone: the fader's top is open, its bottom closed, 70 Hz x 2^(8
@@ -948,7 +949,8 @@ cut comes back by itself (a jam whose guard cut stems replays with them back a s
 the pad is admitted at 320 (a jam that struck it over four playing stems replays the refusal);
 a re-voice leaves a releasing tone alone (a jam where one rang on replays it ending). Version 24:
 a baked wash is a track a washed stem, moved to a stem at a time (a jam that raised a baked wash
-replays differently, and its song has to be baked again).
+replays differently, and its song has to be baked again). Version 25: a chord set's Function +
+rocker plays chords with no strike before it (a jam that pressed it there replays with chords).
 
 **Snap.** A snapped action (a loop, a chord or strum, a beat repeat, a loop roll, a
 hot cue, a punch and its release, a snap-back hold's return) waits for the next point of the grid (default 1/16), except within the late window

@@ -163,6 +163,7 @@ async function mountDevice() {
     }
   }
   // previewing, the keyboard plays the keys too: 1-4 the track keys, f function (as a click: it latches), , and . the rocker's rwd and fwd
+  // (a chord set: f then , or . plays chords with no track key first)
   const kb = (e, v) => {
     const id = { 1: "track_1", 2: "track_2", 3: "track_3", 4: "track_4", f: "fn", ",": "rwd", ".": "fwd" }[e.key], b = id && keyHits.find((x) => x.dataset.key === id);
     if (!live || !b || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input, select, textarea, [contenteditable]")) return;

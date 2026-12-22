@@ -4553,6 +4553,10 @@ static void chord_strum(struct eng *e, int arg, int off)
 	if (!c->on || !c->voiced) {
 		return;
 	}
+	if (c->xs >= 0 && !e->slot[c->xs].cut) { /* the rocker with no strike before it: as a strike */
+		e->slot[c->xs].cut = true;
+		update_mutes(e);
+	}
 	if (deg != c->deg) {
 		c->deg = (uint8_t)deg;
 		c->ql[0] = c->ql[1] = false; /* as at a strike */
@@ -4589,6 +4593,51 @@ static void phrase_set(struct eng_chord *c, int i, int deg)
 static int phrase_at(const struct eng_chord *c, int i)
 {
 	return c->ph[i >> 1] >> (i & 1 ? 4 : 0) & 15u;
+}
+
+/* The chord layer taken for this Function hold: the sound admitted (the cap), the arm. A strike
+ * starts a fresh phrase; the rocker's arm (a chord set, no strike before it) keeps the last one.
+ * false = refused (the nack).
+ */
+static bool chord_arm(struct eng *e, bool strike)
+{
+	struct eng_chord *c = &e->ch;
+
+	if (!c->armed || !c->on) {
+		if (!chord_admit(e)) {
+			nack(e);
+			return false;
+		}
+	} else if (ch_stem(c->type)) {
+		int src = chord_source(e); /* a source change applies from this strike */
+
+		if (src < 0) {
+			nack(e);
+			return false;
+		}
+		c->csrc = (int8_t)src;
+	}
+	if (!c->armed) { /* the arm: color triad, bend 0, faders 3 / 4 leave their macros */
+		c->armed = true;
+		c->zone = 0;
+		c->cwait = c->bwait = true;
+		c->bglide = false;
+		c->cref = e->fpos[3];
+		c->bref = e->fpos[2];
+		c->rate = c->gate = 0; /* the song's rate, half a step: until fader 1 / 2 moves */
+		c->fref[0] = e->fpos[0];
+		c->fref[1] = e->fpos[1];
+		c->bend = (struct eng_ramp){.v = 0.5f, .tgt = 0.5f};
+		if (e->cfg.ch_f3 == ENG_F3_FILTER) { /* open; a tail still ringing opens at the slew */
+			c->bend = (struct eng_ramp){.v = 1.0f, .tgt = 1.0f};
+			c->dsp.fc = ch_silent(&c->dsp) ? 65535u : c->dsp.fc;
+		}
+		c->voiced = c->voiced && !ch_silent(&c->dsp);
+		ramp_hold(&e->slot[2].mac);
+		ramp_hold(&e->slot[3].mac);
+		c->phn = strike ? 0 : c->phn; /* a fresh phrase; the rocker's arm goes on with the last one */
+	}
+	return true;
 }
 
 /* Function + Track n (Function first): a degree, a pair re-voices; Track up. The degrees by
@@ -4629,39 +4678,8 @@ static void chord_key(struct eng *e, int k, bool dn)
 		chord_revoice(e, e->T);
 		return;
 	}
-	if (!c->armed || !c->on) {
-		if (!chord_admit(e)) {
-			nack(e);
-			return;
-		}
-	} else if (ch_stem(c->type)) {
-		int src = chord_source(e); /* a source change applies from this strike */
-
-		if (src < 0) {
-			nack(e);
-			return;
-		}
-		c->csrc = (int8_t)src;
-	}
-	if (!c->armed) { /* the arm: color triad, bend 0, faders 3 / 4 leave their macros */
-		c->armed = true;
-		c->zone = 0;
-		c->cwait = c->bwait = true;
-		c->bglide = false;
-		c->cref = e->fpos[3];
-		c->bref = e->fpos[2];
-		c->rate = c->gate = 0; /* the song's rate, half a step: until fader 1 / 2 moves */
-		c->fref[0] = e->fpos[0];
-		c->fref[1] = e->fpos[1];
-		c->bend = (struct eng_ramp){.v = 0.5f, .tgt = 0.5f};
-		if (e->cfg.ch_f3 == ENG_F3_FILTER) { /* open; a tail still ringing opens at the slew */
-			c->bend = (struct eng_ramp){.v = 1.0f, .tgt = 1.0f};
-			c->dsp.fc = ch_silent(&c->dsp) ? 65535u : c->dsp.fc;
-		}
-		c->voiced = c->voiced && !ch_silent(&c->dsp);
-		ramp_hold(&e->slot[2].mac);
-		ramp_hold(&e->slot[3].mac);
-		c->phn = 0; /* a fresh phrase */
+	if (!chord_arm(e, true)) {
+		return;
 	}
 	/* the phrase takes the strike (the first 8), and starts over at the next rocker press */
 	c->phn &= 0x7Fu;
@@ -5277,7 +5295,10 @@ static void chord_walk(struct eng *e, int dir)
 	chord_retune(e, old, oh, e->T);
 }
 
-/* The rocker while Function is held: armed = strum / hold, else the tape (false). */
+/* The rocker while Function is held: armed = strum / hold, else the tape (false). A chord set
+ * needs no strike first: the press arms, and plays the last phrase on from where it was, or with
+ * nothing played yet chord 1.
+ */
 static bool chord_rocker(struct eng *e, int k, bool dn)
 {
 	struct eng_chord *c = &e->ch;
@@ -5304,13 +5325,25 @@ static bool chord_rocker(struct eng *e, int k, bool dn)
 	if (c->rkdead) {
 		return true;
 	}
-	if (!c->armed || !c->on) {
-		return false;
+	bool first = !c->armed || !c->on;
+
+	if (first) {
+		if (e->cfg.pads != ENG_PAD_CHORDS) {
+			return false;
+		}
+		if (!chord_arm(e, false)) {
+			return true;
+		}
+		int n = c->phn & 0x7F;
+
+		c->deg = (uint8_t)(n ? phrase_at(c, c->phi % n) : c->deg ? c->deg : 1);
+		c->ql[0] = c->ql[1] = false;
+		chord_calc(e); /* voiced before the strum's point (a stepping hold reads the tones) */
 	}
 	if (c->rk >= 0) {
 		return true; /* the other rocker key: one strum at a time */
 	}
-	if (e->cfg.rk_atap != ENG_RA_STRUM) { /* walk: the press moves the voicing, no strum */
+	if (e->cfg.rk_atap != ENG_RA_STRUM && !first) { /* walk: the press moves the voicing, no strum */
 		chord_walk(e, dir);
 		c->rk = (int8_t)k;
 		c->rk_at = e->blk;
@@ -5321,7 +5354,7 @@ static bool chord_rocker(struct eng *e, int k, bool dn)
 	c->rk = (int8_t)k;
 	c->rk_at = e->blk;
 	c->gate_min = e->T + GATE_MIN;
-	if (mode == ENG_HOLD_ARP || mode == ENG_HOLD_RATCHET) {
+	if ((mode == ENG_HOLD_ARP || mode == ENG_HOLD_RATCHET) && e->cfg.rk_atap == ENG_RA_STRUM) {
 		arp_start(e, 1, dir, e->T + GATE_MIN);
 	}
 	/* the phrase's next chord (one strike: that chord every time), around at the end */

@@ -1391,7 +1391,10 @@ static void test_brake(void)
 }
 
 /* Function + fwd does nothing (echo out is gone): the same session with and without the press
- * is the same samples, no double flash, no brake; granular's window is not written.
+ * is the same samples, no double flash, no brake; granular's window is not written. Run in a hot
+ * cue set, which stands for the pad modes whose rocker is not their own (hot cues, loop rolls,
+ * punch pads): in a chord set the rocker is the chords' (test_chord_rocker_first), in a granular
+ * set fwd is the wash's.
  */
 static void test_fwd_nothing(void)
 {
@@ -1400,6 +1403,7 @@ static void test_fwd_nothing(void)
 
 	for (int r = 0; r < 2; r++) {
 		setup(1, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
 		play_from_start();
 		run(1000);
 		key(ENG_FN, true);
@@ -4260,6 +4264,109 @@ static void test_chord_phrase(void)
 	CHECK(!E.ch.on && E.nacks == n);
 	printf("  chord phrase: taps step 1 4 2 around, a strike joins and starts it over, 8 at most, "
 	       "a new hold a fresh one\n");
+}
+
+/* Function + a rocker key pressed between two 1/16 points, no strike before it in this hold:
+ * the chord sounds on the next point, with no double flash; returns its degree.
+ */
+static int rocker_first(int k)
+{
+	uint32_t nk = E.nacks;
+
+	key(ENG_FN, true);
+	step();
+	between_points();
+	int64_t want = (E.M / 6000 + 1) * 6000;
+
+	key(k, true);
+	CHECK(onset_from(want, 4) == want);
+	CHECK(E.ch.armed && E.ch.on && E.nacks == nk);
+	return E.ch.deg;
+}
+
+static void rocker_done(int k)
+{
+	key(k, false);
+	step();
+	key(ENG_FN, false);
+	run(600);
+	CHECK(ch_silent(&E.ch.dsp));
+}
+
+/* A chord set: Function + rocker plays chords with no strike before it. Nothing played yet: chord
+ * 1 (a song with no key: of C major); after a phrase: the phrase goes on from where it was. It
+ * is never the brake (the set's brake option on) nor a speed step. The press is the one after a
+ * strike: a tap strums, a hold arpeggiates by the set. With the tap a voicing walk the first
+ * press strums (there is no voicing to move yet) and starts no arpeggio; the next one walks.
+ */
+static void test_chord_rocker_first(void)
+{
+	static const uint8_t pluck[16] = {CH_PLUCK};
+	uint8_t vo[4];
+
+	songs_plain();
+	song_chord(0, pluck, 0);
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_CHORDS, 0x2545F491u);
+	E.cfg.fn_brake = true;
+	chord_start();
+	CHECK(rocker_first(ENG_FWD) == 1 && E.ch.key == 0);
+	CHECK(E.ch.dsp.nev >= 3 && E.ch.dsp.ev[0].kind == CH_EV_ON); /* a strum: the tones to come */
+	rocker_done(ENG_FWD);
+	CHECK(rocker_first(ENG_RWD) == 1); /* rwd held: the chord sustains, no brake */
+	run(300);
+	CHECK(!E.tape && E.tape_v == 1.0f && E.spd_i == 0 && !ch_silent(&E.ch.dsp));
+	rocker_done(ENG_RWD);
+	CHECK(E.spd_i == 0);
+
+	key(ENG_FN, true); /* a phrase: chords 2, 3 and one strum (chord 2: the phrase stands at 3) */
+	step();
+	phrase_strike(ENG_T2);
+	phrase_strike(ENG_T3);
+	phrase_tap(ENG_FWD, 2);
+	key(ENG_FN, false);
+	run(600);
+	CHECK(rocker_first(ENG_FWD) == 3); /* the next hold: the phrase goes on */
+	key(ENG_FWD, false);
+	phrase_tap(ENG_RWD, 2); /* ... and around */
+	rocker_done(ENG_RWD);
+	printf("  chord rocker, no strike: chord 1 first, then the last phrase goes on; no brake, no speed step\n");
+
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_ARP, 0x2545F491u); /* a hold arpeggiates, as after a strike */
+	chord_start();
+	CHECK(rocker_first(ENG_FWD) == 1 && E.ch.arp == 1);
+	run(400);
+	CHECK(E.ch.arp == 1 && E.ch.astep > 2 && !ch_silent(&E.ch.dsp));
+	rocker_done(ENG_FWD);
+	CHECK(!E.ch.arp);
+
+	setup_chords(ENG_SRC_SONG, ENG_HOLD_ARP, 0x2545F491u); /* the tap a voicing walk */
+	E.cfg.rk_atap = ENG_RA_INV;
+	chord_start();
+	CHECK(rocker_first(ENG_FWD) == 1 && !E.ch.arp);
+	CHECK(E.ch.dsp.nev >= 3 && E.ch.dsp.ev[0].kind == CH_EV_ON);
+	memcpy(vo, E.ch.vo, sizeof(vo));
+	key(ENG_FWD, false);
+	run(10);
+	key(ENG_FWD, true);
+	step();
+	CHECK(E.ch.vo[3] == vo[0] + 12 && E.ch.vo[0] == vo[1] && !E.ch.arp); /* the walk */
+	rocker_done(ENG_FWD);
+	printf("  chord rocker, no strike: a hold arpeggiates; a voicing walk strums first, then walks\n");
+	CHECK(E.underruns == 0 && P.bad == 0);
+
+	song_chord(0, NULL, 0x87); /* the set's `chord replaces` (as test_chord_replaces): the slot */
+	setup_cap(0);              /* drops with the rocker's chord and is back after it */
+	E.cfg.cost[ENG_CY_OVERHEAD] += 14;
+	chord_set(0, 2, 0);
+	chord_start();
+	faders(1023, 1023, 1023, 1023);
+	run(20);
+	strike(ENG_FWD, 70); /* (the stems sound: no onset to find) */
+	CHECK(E.ch.xs == 2 && E.slot[2].cut && eng_fx_cycles(&E) <= eng_fx_budget(&E));
+	key(ENG_FWD, false);
+	key(ENG_FN, false);
+	run(1500);
+	CHECK(!E.ch.on && !E.slot[2].cut && E.slot[2].mute.v == 1.0f);
 }
 
 /* The CPU guard (or a late I2S block) takes a held chord: the double flash, as a refused strike
@@ -11436,6 +11543,7 @@ int main(int argc, char **argv)
 	test_chord_keys();
 	test_chord_layout();
 	test_chord_phrase();
+	test_chord_rocker_first();
 	test_chord_guard();
 	test_guard_chord_tail();
 	test_chord_revoice_release();

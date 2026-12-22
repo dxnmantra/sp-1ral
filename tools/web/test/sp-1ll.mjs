@@ -2129,6 +2129,29 @@ test("s: the processor check: what it lists the engine at the device's cap refus
     }
   });
 
+  test("set tempo: the stretcher anchors a hit that swells, and a hit 44 ms before a louder one rides with it: both copied whole", () => {
+    const r = rnd(12), x = new Float32Array(SR * 12), swells = [], pairs = [];
+    for (let i = 0; i < x.length; i++) x[i] = 0.004 * ((r() & 0xffff) / 32768 - 1); // a floor of noise
+    /** A hit whose attack takes 15 ms: no loud block of it is 8x the four before it. */
+    const swell = (at) => { for (let i = 0; i < 6000; i++) x[at + i] += 0.6 * Math.min(1, i / 720) * Math.exp(-i / 2880) * Math.sin(2 * Math.PI * 180 * i / SR); };
+    for (let t = SR / 2; t < x.length - SR; t += 48000) {
+      swell(t); swells.push(t);
+      for (let i = 0; i < 1200; i++) x[t + 24000 - 2112 + i] += 0.3 * Math.exp(-i / 240) * Math.sin(2 * Math.PI * 300 * i / SR); // 44 ms before the kick
+      kick(x, t + 24000); pairs.push(t + 24000 - 2112);
+    }
+    for (const pct of [-10, -4, 4, 10]) {
+      const alpha = 1 / (1 + pct / 100), [y] = Z.stretch([x], alpha, "wsola");
+      for (const t of swells) {
+        const c = copyOf(x, t + 480, y, Math.round((t + 480) * alpha), 600);
+        assert.ok(c.left < -40 && Math.abs(c.at - (t + 480) * alpha) <= 720 * Math.abs(alpha - 1) + 24, `${pct} %: the swell at ${t}: ${((c.at - (t + 480) * alpha) / 48).toFixed(2)} ms off, ${c.left.toFixed(0)} dB left`);
+      }
+      for (const t of pairs) { // off by its distance to the kick x (alpha - 1) at most: 44 ms x 10 % = 4.4 ms, not the search's 10
+        const c = copyOf(x, t, y, Math.round(t * alpha), 600);
+        assert.ok(c.left < -40 && Math.abs(c.at - t * alpha) <= 2112 * Math.abs(alpha - 1) + 24, `${pct} %: the hit before the kick at ${t}: ${((c.at - t * alpha) / 48).toFixed(2)} ms off, ${c.left.toFixed(0)} dB left`);
+      }
+    }
+  });
+
   test("set tempo: the stems of a song stay aligned: equal lengths, a beat at the same place in each, no drift", () => {
     const beats = [1, 5, 9, 13, 17].map((s) => s * SR), n = 19 * SR, drums = new Float32Array(n);
     // a 2 ms tick on every beat, at another pitch in each of the three other stems

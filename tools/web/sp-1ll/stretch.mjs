@@ -10,10 +10,11 @@
 //   wsola: 32 ms Hann grains at a 16 ms synthesis hop; each grain's source is searched +-10 ms
 //          around the time map for the best match (normalized cross-correlation on the mid) with
 //          the natural continuation of the previous grain. Strong onsets (the rise of the energy,
-//          or of the differenced energy, in 2.7 ms blocks; where two are too close, the louder)
-//          anchor the time map at (onset * alpha, onset): grains within -15..+15 ms of it copy
-//          1:1, searched grains may not contain it, so a transient is played once, intact, at
-//          its stretched time. Both channels use the same grain positions
+//          or of the differenced energy, in 2.7 ms blocks, sharp or over 8 ms) anchor the time map
+//          at (onset * alpha, onset): grains within -15..+15 ms of it copy 1:1, searched grains may
+//          not contain it, so a transient is played once, intact, at its stretched time. Where two
+//          are too close for a span each, the quieter rides in the louder's span (within 62 ms of
+//          it: off by its distance x (alpha - 1)). Both channels use the same grain positions
 
 /** Stretch 1-2 channels (Float32Array each, 48 kHz, equal length) to round(len * alpha) frames, pitch kept.
  *  alpha = output length / input length (a song at 120 BPM stored at 126: alpha = 120 / 126). mode "pv" | "wsola".
@@ -114,10 +115,13 @@ function pv(ch, alpha, outLen, progress) {
   return out;
 }
 
-const L = 1536, WH = L / 2, TOL = 480, B = 128, PRE = 720, POST = 720, GAP = L, PAD = 2 * L + TOL + 16;
+const L = 1536, WH = L / 2, TOL = 480, B = 128, PRE = 720, POST = 720, GAP = L, ROOM = PRE + POST + GAP, PAD = 2 * L + TOL + 16;
+const AHEAD = 4, SWELL = 3; // blocks: an onset reaches the stem's mean level within AHEAD; a slow attack takes SWELL (8 ms)
 
-/** Strong onsets: [{ t (input frame), level }]. A block's energy rising 8x over the last 4 blocks, in the signal
- *  as it is (a low hit: a kick, a tom) or in its first difference (a bright one: a hat, a snare's wires). */
+/** Strong onsets: [{ t (input frame), level }], one an attack. A block's energy 8x the mean of four blocks before it:
+ *  the four just before (a sharp hit), or the four before a slow attack's SWELL blocks (a hit that swells: its first
+ *  blocks are low, the loud ones follow their own rise). In the signal as it is (a low hit: a kick, a tom) or in its
+ *  first difference (a bright one: a hat, a snare's wires). */
 function transients(x, off, len) {
   const nb = Math.floor(len / B), full = new Float64Array(nb), high = new Float64Array(nb);
   let fullSum = 0, highSum = 0;
@@ -126,10 +130,12 @@ function transients(x, off, len) {
     for (let i = off + b * B, end = i + B; i < end; i++) { const v = x[i] - x[i - 1]; f += x[i] * x[i]; h += v * v; }
     full[b] = f; high[b] = h; fullSum += f; highSum += h;
   }
-  const rises = (e, b, mean) => e[b] > mean && e[b] > 2 * (e[b - 1] + e[b - 2] + e[b - 3] + e[b - 4]) + 1e-12; // 8x their mean
+  const peak = (e, b) => { let p = 0; for (let k = b; k <= b + AHEAD && k < nb; k++) p = Math.max(p, e[k]); return p; };
+  const over = (e, b, from) => e[b] > 2 * (e[from - 1] + e[from - 2] + e[from - 3] + e[from - 4]) + 1e-12; // 8x their mean
+  const rises = (e, b, mean) => peak(e, b) > mean && (over(e, b, b) || (e[b] > e[b - 1] && over(e, b, b - SWELL)));
   const out = [];
-  for (let b = 4; b < nb; b++) {
-    if (rises(full, b, fullSum / (nb || 1)) || rises(high, b, highSum / (nb || 1))) out.push({ t: b * B, level: full[b] });
+  for (let b = 4 + SWELL; b < nb; b++) {
+    if (rises(full, b, fullSum / nb) || rises(high, b, highSum / nb)) { out.push({ t: b * B, level: peak(full, b) }); b += AHEAD; }
   }
   return out;
 }
@@ -140,30 +146,41 @@ function wsola(ch, alpha, outLen, progress) {
   for (let i = 0; i < mid.length; i++) mid[i] = src.length > 1 ? (src[0][i] + src[1][i]) / 2 : src[0][i];
   const d = new Float32Array(mid.length >> 2); // 12 kHz copy for the coarse search
   for (let j = 0; j < d.length; j++) d[j] = (mid[4 * j] + mid[4 * j + 1] + mid[4 * j + 2] + mid[4 * j + 3]) / 4;
-  // time map out -> in through the kept onsets, slope 1 across each [onset - PRE, onset + POST]
-  // the loudest first: where two onsets are too close for both (in the input or in the output), the louder is kept
-  const room = (PRE + POST + GAP) / Math.min(1, alpha), on = [];
-  const inside = (t, end) => t - PRE >= GAP && end - t - POST >= GAP;
+  // time map out -> in through the kept onsets, slope 1 across each one's span [a, b) (PRE before it to POST after),
+  // the loudest first. An onset too close to a kept one for a span of its own (in the input or in the output) rides
+  // in that one's span, widened to hold it, when it is within ROOM of it: copied whole, off by its distance
+  // x (alpha - 1). Farther, or with no room to widen, it is left to the search.
+  const spans = [], marks = [];
+  const outA = (s) => s.t * alpha - (s.t - s.a), outB = (s) => s.t * alpha + (s.b - s.t);
+  const apart = (p, q) => { const [lo, hi] = p.t < q.t ? [p, q] : [q, p]; return hi.a - lo.b >= GAP && outA(hi) - outB(lo) >= GAP; };
+  const fits = (s, but) => s.a >= GAP && len - s.b >= GAP && outA(s) >= GAP && outLen - outB(s) >= GAP && spans.every((q) => q === but || apart(s, q));
   for (const { t } of transients(mid, PAD, len).sort((p, q) => q.level - p.level)) {
-    if (inside(t, len) && inside(t * alpha, outLen) && on.every((k) => Math.abs(k - t) >= room)) on.push(t);
+    const own = { t, a: t - PRE, b: t + POST };
+    if (fits(own)) { spans.push(own); marks.push(t); continue; }
+    const host = spans.find((q) => Math.abs(q.t - t) <= ROOM && !apart(own, q));
+    if (!host) continue;
+    const wide = { t: host.t, a: Math.min(host.a, own.a), b: Math.max(host.b, own.b) };
+    if (fits(wide, host)) { host.a = wide.a; host.b = wide.b; marks.push(t); }
   }
-  on.sort((p, q) => p - q);
+  spans.sort((p, q) => p.t - q.t);
+  marks.sort((p, q) => p - q);
   const X = [0], Y = [0];
-  for (const t of on) { X.push(t * alpha - PRE, t * alpha + POST); Y.push(t - PRE, t + POST); }
+  for (const s of spans) { X.push(outA(s), outB(s)); Y.push(s.a, s.b); }
   X.push(outLen); Y.push(len);
   const out = ch.map(() => new Float32Array(outLen)), win = hann(L), grains = Math.ceil(outLen / WH) + 1;
-  const clear = (p, k0) => { // span of a grain at p holds no kept onset
-    for (let k = Math.max(0, k0 - 1); k < on.length && on[k] - B < p + WH; k++) if (on[k] + 2 * B > p - WH) return false;
-    return true;
+  const clear = (p) => { // a grain at p holds no kept onset
+    let lo = 0, hi = marks.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (marks[m] + 2 * B > p - WH) hi = m; else lo = m + 1; }
+    return lo === marks.length || marks[lo] - B >= p + WH;
   };
   let prev = 0, seg = 0, oi = 0;
   for (let m = 0; m < grains; m++) {
     const c = m * WH;
     while (seg + 2 < X.length && X[seg + 1] <= c) seg++;
     const nom = Math.round(Y[seg] + (c - X[seg]) * (Y[seg + 1] - Y[seg]) / (X[seg + 1] - X[seg]));
-    while (oi < on.length && on[oi] * alpha + POST <= c - WH) oi++;
+    while (oi < spans.length && outB(spans[oi]) <= c - WH) oi++;
     let p = nom;
-    if (oi < on.length && c + WH > on[oi] * alpha - PRE) p = c + Math.round(on[oi] * (1 - alpha)); // copy 1:1
+    if (oi < spans.length && c + WH > outA(spans[oi])) p = c + Math.round(spans[oi].t * (1 - alpha)); // copy 1:1
     else if (m) { // coarse search at 12 kHz nearest-first, then +-3 at 48 kHz
       const ra = (prev + PAD) >> 2, n4 = L >> 2;
       let best = -Infinity;
@@ -174,7 +191,7 @@ function wsola(ch, alpha, outLen, progress) {
       };
       for (let k = 0; k <= TOL >> 2; k = k > 0 ? -k : 1 - k) {
         const q = nom + 4 * k;
-        if (!clear(q, oi)) continue;
+        if (!clear(q)) continue;
         const s = score((q - WH + PAD) >> 2, d, ra, n4);
         if (s > best) { best = s; p = q; }
       }
@@ -182,7 +199,7 @@ function wsola(ch, alpha, outLen, progress) {
         const c0 = p;
         best = -Infinity;
         for (let q = c0 - 3; q <= c0 + 3; q++) {
-          if (!clear(q, oi)) continue;
+          if (!clear(q)) continue;
           const s = score(q - WH + PAD, mid, prev + PAD, L);
           if (s > best) { best = s; p = q; }
         }

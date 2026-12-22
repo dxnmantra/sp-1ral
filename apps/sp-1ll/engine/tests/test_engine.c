@@ -5732,6 +5732,9 @@ static uint32_t jam_t0;            /* the recorded jam's first block (the unreco
 static bool jam_sb;                /* jam_gestures: with a snap-back hold over blocks 3782-4200 */
 static bool jam_gl;                /* jam_gestures: with a gesture loop (taken 1000-3000, gone at 4350) */
 static uint32_t jam_gln;           /* blocks a gesture loop played in the run */
+static bool jam_bk;                /* jam_record: a granular set; the wash raised to a bake alone at 2000-2400 */
+static uint32_t jam_bkn;           /* blocks a bake played alone in the run */
+static void bake_songs(int nb);
 
 /* step() with the app's side: the ring drained every block, a stop committed at once. */
 static void jstep(void)
@@ -5765,6 +5768,15 @@ static void jam_gestures(uint32_t b)
 	}
 	if (b % 700 == 100 || b % 700 == 105 || b % 700 == 400 || b % 700 == 405) {
 		key(ENG_PLAY, b % 700 == 100 || b % 700 == 400); /* loop latch, then release */
+	}
+	if (jam_bk && b >= 1990 && b <= 2710) { /* Function held: fader 2 to the top (past its pickup), back down */
+		if (b == 2000 || b == 2700) {
+			key(ENG_FN, b == 2000);
+		}
+		if (b == 2002 || b == 2004 || b == 2400) {
+			fader(1, b == 2004 ? 1020 : 0);
+		}
+		return;
 	}
 	if (b % 53 == 0 && (b < 1490 || b > 1620) && !(jam_sb && b >= 3650 && b <= 3790)) {
 		fader((int)(b / 53) % 4, (int)(b * 37) % 1024);
@@ -5844,6 +5856,9 @@ static uint32_t jam_record(bool arm)
 	E.jam.blk = jst;
 	E.jam.room = arm;
 	jlen = 0;
+	if (jam_bk) {
+		E.cfg.pads = ENG_PAD_GRAIN;
+	}
 	play_from_start();
 	run(700);
 	fn_play_tap();
@@ -5856,6 +5871,7 @@ static uint32_t jam_record(bool arm)
 		CHECK(!arm || E.jam.mode != ENG_JAM_REC || E.jam.at == b);
 		jam_gestures(b);
 		jstep();
+		jam_bkn += E.bk.park && E.bk.cur > 0;
 		h = hash_block(h);
 	}
 	return h;
@@ -5898,6 +5914,7 @@ static uint32_t jam_replay(int pre)
 		m0 = E.M;
 		step();
 		jam_gln += E.gl.st == ENG_GL_PLAY;
+		jam_bkn += E.jam.mode == ENG_JAM_PLAY && E.bk.park && E.bk.cur > 0;
 		if (E.jam.want == 2) {
 			bar = E.jam.bar; /* playing: the take waits, the mix plays on */
 			CHECK(E.playing && E.jam.mode == ENG_JAM_IDLE);
@@ -5973,6 +5990,39 @@ static void test_jam_chord_settings(void)
 	}
 	CHECK(E.jam.mode == ENG_JAM_IDLE);
 	printf("  a jam's start state carries the chord settings\n");
+}
+
+/* A jam of a granular set with the wash raised in it (Function, fader 2 to its top: a bake alone,
+ * its group not read; back down): the replay plays the bake alone for as long as the live run
+ * did, the same twice, with every checkpoint of the live run. (A jam armed while the wash is up
+ * waits for it to be down: a start state holds no wash.)
+ */
+static void test_jam_bk(void)
+{
+	uint32_t a, b, ck;
+
+	lofi_half = true;
+	bake_songs(3);
+	jam_bk = true;
+	jam_bkn = 0;
+	(void)jam_record(true);
+	uint32_t live = jam_bkn;
+
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0 && jlen > 100 && jlog[jlen - 1] == ENG_JE_END);
+	CHECK(live > 200 && live < 500 && !E.bk.park && E.bk.cur == 0);
+	jam_items();
+	jam_bkn = 0;
+	a = jam_replay(0);
+	CHECK(jam_bkn == live);
+	ck = E.jam.ck;
+	CHECK(E.jam.ck >= 8 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0 && E.jam.late == 0);
+	b = jam_replay(900);
+	CHECK(a == b && E.jam.ck == ck && E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
+	printf("  jam with the wash raised: %u B log, a bake alone for %u blocks, %u checkpoints matched twice, replay %08x %s\n", jlen, live, ck, a,
+	       a == b ? "=" : "!=");
+	jam_bk = false;
+	lofi_half = false;
+	make_songs();
 }
 
 static void test_jam_replay(void)
@@ -11115,6 +11165,7 @@ int main(int argc, char **argv)
 	test_lane_bind_more();
 	test_snapback();
 	test_jam_replay();
+	test_jam_bk();
 	test_jam_chord_settings();
 	test_jam_size();
 	test_jam_overflow();

@@ -26,11 +26,17 @@ const post = (m) => { if (pv.on) node.port.postMessage(m); };
 const tell = () => { if (pv.on) node.port.postMessage({ op: "par", par: par() }); };
 // a change: heard at once (a few bytes to the audio thread, nothing made or reset there); kept a moment later
 let keep = 0;
+const washed = () => { const m = W().group & ctx.mask(); return (m & 1) + (m >> 1 & 1) + (m >> 2 & 1) + (m >> 3 & 1); };
 const changed = () => { tell(); info(); clearTimeout(keep); keep = setTimeout(ctx.changed, 400); };
 
 function info() {
-  const w = W(), n = w.levels.length, f = ctx.frames() >> pv.hs;
-  $("wash-info").textContent = !w.on ? "not baked" : !(w.group & ctx.mask()) ? "no stem in the group" : `${n} level${n > 1 ? "s" : ""} · ${(Math.ceil(f / 505) * n * 512 / 1048576).toFixed(1)} mib`;
+  const w = W(), n = w.levels.length, f = ctx.frames() >> pv.hs, ws = washed(), mib = (b) => (b / 1048576).toFixed(1), box = $("wash-info");
+  // what the bakes cost: a track a washed stem and level; the song with them, the card's set with it, and what is left at this song's rate
+  const bakes = Math.ceil(f / 505) * n * ws * 512, z = pv.size, song = (z?.stems || 0) + bakes + 1024, min = ctx.frames() / 48000 / 60, left = z ? z.total - z.used - song : 0;
+  const cap = n >= WA.maxLevels(ws) && n < WA.LEVELS ? ` · ${n} levels at most with ${ws} washed stems (${WA.TRACKS} tracks a song)` : "";
+  box.classList.toggle("error", !!(w.on && ws && z && left < 0));
+  box.textContent = !w.on ? "not baked" : !ws ? "no stem in the wash" : `${n} level${n > 1 ? "s" : ""} x ${ws} stem${ws > 1 ? "s" : ""} · bakes ${mib(bakes)} mib` +
+    (z ? ` · song ${mib(song)} mib · ${z.known ? "set" : "an empty card"} ${mib(z.used + song)} of ${mib(z.total)} mib · ${left < 0 ? "more than the card's song region holds" : `${Math.floor(left / (song / min))} min left at this rate`}` : "") + cap;
 }
 
 /** The audition's audio died: said on the plate, and the next audition starts on a new one. */
@@ -264,7 +270,7 @@ export function show() {
   const w = W(), names = ctx.names(), top = $("wash-top");
   if (pv.len !== ctx.frames()) { pv.len = ctx.frames(); pv.at = 0; pv.pos = 0; } // another song: from its start
   const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed(); } });
-  const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); edited(); changed(); refill(); show(); });
+  const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].slice(0, WA.maxLevels(washed())).map((n) => [n, String(n)]), w.levels.length, (n) => { w.levels = WA.relevel(w.levels, n); edited(); changed(); refill(); show(); });
   lv.id = "wash-levels";
   top.replaceChildren(el("div", { className: "keys" }, ...presetRow(), el("span", { className: "grp" }, on, el("label", { htmlFor: "wash-on", textContent: "bake into the upload" })),
     el("span", { className: "grp" }, el("label", { htmlFor: "wash-levels", textContent: "levels" }), lv)));
@@ -274,7 +280,11 @@ export function show() {
   const mix = sendMix;
   // a stem's amount: how much of it goes into the wash (the rest of it stays as it is). A wash that has none yet: drums and bass out, the others all in
   if (!w.amt || w.amt.length !== names.length) { w.amt = names.map((n, i) => (w.amt?.[i] ?? (w.group ? (w.group >> i & 1) * 255 : /drum|bass/.test(n) ? 0 : 255))); w.group = WA.groupOf(w.amt); }
-  const amount = (n, i) => { const x = ctx.num(w.amt[i], 255, (v) => { w.amt[i] = v; w.group = WA.groupOf(w.amt); changed(); mix(); tell(); }); x.id = `wash-g${i}`; x.dataset.knob = "amount"; x.ariaLabel = `${n}: its amount in the wash`; return x; };
+  // (a stem more in the wash: the levels it leaves room for, 28 tracks a song)
+  const fit = () => { const m = WA.maxLevels(washed()); if (w.levels.length > m) { w.levels = WA.relevel(w.levels, m); pv.level = Math.min(pv.level, m - 1); edited(); refill(); } };
+  const amount = (n, i) => { const x = ctx.num(w.amt[i], 255, (v) => { const g = w.group; w.amt[i] = v; w.group = WA.groupOf(w.amt); if (w.group !== g) { fit(); if (drag) late = true; else queueMicrotask(() => { const id = document.activeElement?.id; show(); if (id) $(id)?.focus(); }); } changed(); mix(); tell(); }); x.id = `wash-g${i}`; x.dataset.knob = "amount"; x.ariaLabel = `${n}: its amount in the wash`; return x; };
+  fit();
+  pv.size = ctx.size?.(); // (read when the plate is drawn, not at every knob's step)
   const grp = $("wash-group");
   grp.style.setProperty("--n", names.length + 1);
   // the low cut: on what the grains get, the whole wash's (a knob beside the amounts)

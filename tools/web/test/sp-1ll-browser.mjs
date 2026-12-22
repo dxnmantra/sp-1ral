@@ -947,7 +947,8 @@ try {
     await js(`document.getElementById("wash-stop").click()`);
     // baked into the upload: header byte 499 = the count
     await js(`document.getElementById("wash-on").click()`);
-    assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 levels · /);
+    assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 levels x 1 stem · bakes [\d.]+ mib · song [\d.]+ mib · (set|an empty card) [\d.]+ of [\d.]+ mib · \d+ min left at this rate$/);
+    assert.ok(!(await js(`document.getElementById("wash-info").classList.contains("error")`)), "the set fits");
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
@@ -1038,6 +1039,9 @@ try {
     await until(`/^4 stems, 4:2/.test(document.getElementById("stem-status").textContent)`, "the long song's 4 stems", 180000);
     await js(`[...document.querySelectorAll("#lofi + .hw-sel button")].find((b) => b.textContent === "24k").click()`);
     for (const g of [1, 2, 3]) await js(`(() => { const x = document.getElementById("wash-g${g}"); x.value = 255; x.dispatchEvent(new Event("change")); })()`);
+    // a fourth stem in the wash: 7 levels at most (28 tracks a song), 8 again with it out
+    { const opts = () => js(`document.getElementById("wash-levels").options.length`), g0 = (v) => js(`(() => { const x = document.getElementById("wash-g0"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
+      assert.equal(await opts(), 8); await g0(200); await sleep(100); assert.equal(await opts(), 7, "4 washed stems: 7 levels"); await g0(0); await sleep(100); assert.equal(await opts(), 8); }
     await js(`document.getElementById("wash-play").click()`);
     await until(`window.__wp().on && window.__wp().runs > 5`, "the audition of the long song", 240000);
     // the storm, in the page: a change every few ms, on a random knob, selector or page, for 65 s
@@ -1052,8 +1056,26 @@ try {
         await new Promise((r) => setTimeout(r, 4));
       }
       return n; })()`);
+    // meanwhile, by the mouse: the stems' amounts and the low cut dragged up and down (a stem in and out of the wash: the plate is drawn again at the release)
+    const knobAt = (id) => js(`(() => { const k = document.getElementById("${id}")?.nextElementSibling; if (!k) return null; k.scrollIntoView({ block: "center" }); const b = k.getBoundingClientRect(); return b.width ? [b.x + b.width / 2, b.y + b.height / 2] : null; })()`);
+    const dragKnob = async (id, dy) => { const r = await knobAt(id); if (!r) return false;
+      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: r[0], y: r[1], button: "left", buttons: 1, clickCount: 1 });
+      for (let k = 1; k <= 5; k++) await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: r[0], y: r[1] + dy * k / 5, button: "left", buttons: 1 });
+      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: r[0], y: r[1] + dy, button: "left", buttons: 0, clickCount: 1 });
+      return true; };
+    let drags = 0;
+    for (const t0 = Date.now(); Date.now() - t0 < 50000;) { drags += await dragKnob(["wash-g0", "wash-g1", "wash-g2", "wash-g3", "wash-lowcut"][drags % 5], [90, -70, 150, -150][(drags >> 1) % 4]) ? 1 : 0; await sleep(120); }
     const n = await js(`window.__storm`);
-    assert.ok(n > 5000, `${n} changes`);
+    assert.ok(n > 3000, `${n} changes`); // (in the page, beside the mouse's drags)
+    assert.ok(drags > 100, `${drags} drags of the amounts and the low cut`);
+    // a drag does move them: an amount and the low cut from the top, dragged down
+    for (const id of ["wash-g1", "wash-lowcut"]) {
+      await js(`(() => { const x = document.getElementById("${id}"); x.value = 255; x.dispatchEvent(new Event("change")); })()`);
+      assert.ok(await dragKnob(id, 60), `${id}: no knob`);
+      const v = await js(`Number(document.getElementById("${id}").value)`);
+      assert.ok(v < 255 && v > 0, `${id} dragged down: ${v}`);
+    }
+    for (const g of [1, 2, 3]) await js(`(() => { const x = document.getElementById("wash-g${g}"); x.value = 255; x.dispatchEvent(new Event("change")); })()`);
     assert.equal(await js(`window.__wp().error || ""`), "");
     assert.ok(!(await js(`document.getElementById("wash-status").classList.contains("error")`)), await js(`document.getElementById("wash-status").textContent`));
     assert.ok(await js(`window.__wp().on`), "still playing");

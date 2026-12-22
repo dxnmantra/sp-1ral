@@ -848,7 +848,7 @@ async function packImage(p, tell = (t) => say("up-status", t)) {
   const { pcm, po } = await songPcm(p, tell);
   if (st.wash.on && st.wash.group & washMask()) { // the baked wash: every level's track of the group, by the wash's own code
     const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(pcm, po);
-    tell(`baking the wash: ${st.wash.levels.length} track${st.wash.levels.length > 1 ? "s" : ""}…`);
+    tell(`baking the wash: ${st.wash.levels.length} level${st.wash.levels.length > 1 ? "s" : ""} of each washed stem…`);
     const wp = w.pcm.map((x, i) => (x.buffer === pcm[i].buffer ? x.slice() : x)); // (a stem the packer gets as it is goes to both workers: a copy to this one)
     const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: st.wash.group, amt: st.wash.amt, levels: st.wash.levels, lowcut: st.wash.lowcut, hs: w.hs, key: washKey() }, wp.map((x) => x.buffer));
     po.wash = { group: st.wash.group & washMask(), amt: st.wash.amt, shift: w.hs, tracks };
@@ -1597,6 +1597,9 @@ WP.init({
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   grid: () => (st.match && st.bpm ? { beat: 60 / st.bpm * RATE, down: st.downbeat, bpb: st.bpb } : null), mark: (x) => { if (x !== waveAt) waveMark(x); },
   names: () => slots().map((x) => x.name), ready: () => st.stems.length > 0 && !stemError(),
+  // the song's stems as packed (bytes), and the card's song region: what its catalog holds (read: known) of what it has room for
+  size: () => { const f = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0, lo = G.lofiList(packOptions().opts.lofi), sp = st.lib ? G.space(st.lib.entries, st.lib.info.data_end) : null;
+    return { stems: slots().reduce((a, _, i) => a + Math.ceil((f >> lo[i]) / 505) * 512, 512), used: sp ? sp.used : 0, total: sp ? sp.total : 3684 * 1048576, known: !!sp }; },
   stopOther: () => PV.stop(),
   presets: () => st.washPresets, savePresets: (p) => { st.washPresets = p; setting("washPresets", p).catch(() => {}); },
   inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },

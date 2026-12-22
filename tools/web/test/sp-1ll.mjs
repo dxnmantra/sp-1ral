@@ -103,19 +103,25 @@ for f in sys.argv[2:]:
 img = s.pack(st[:2], title="bk", bpm=120, lofi=1, bakes=st[2:], bake_group=3, bake_shift=1, bake_amounts=[128, 255, 9, 9])
 assert s.parse_bake_table(img)["amounts"] == [128, 255, 0, 0]
 assert s.parse_bake_table(s.pack(st[:2], bakes=st[2:], bake_group=1))["amounts"] == [255, 0, 0, 0]
+assert [(x["stem"], x["level"]) for x in s.parse_bake_table(img)["bakes"]] == [(0, 1), (1, 1)] and s.parse_bake_table(img)["levels"] == 1
 s.check(img)
 open(sys.argv[1], "wb").write(img)`, out, ...pcm.map(raw), ...bakes.map(raw));
   eqBytes(js, fs.readFileSync(out), "image bytes (bakes)");
   const t = G.parseBakeTable(js), h = G.parseSongHeader(js, js.length / 512);
-  assert.equal(h.bakes, 2);
-  assert.deepEqual([t.group, t.amt, t.shift, t.bakes.map((x) => x.mono)], [3, [128, 255, 0, 0], 1, [false, true]]); // (a stem's amount: its share in the wash; outside the group none, none given all of it)
-  assert.deepEqual(G.parseBakeTable(G.packSong(pcm, { lofi: 1, wash: { group: 1, shift: 1, tracks: bakes } })).amt, [255, 0, 0, 0]);
+  assert.equal(h.bakes, 1); // (the levels: a track a washed stem and level)
+  assert.deepEqual([t.group, t.amt, t.shift, t.levels, t.bakes.map((x) => [x.mono, x.stem, x.level])], [3, [128, 255, 0, 0], 1, 1, [[false, 0, 1], [true, 1, 1]]]); // (a stem's amount: its share in the wash; outside the group none, none given all of it)
+  { const one = G.parseBakeTable(G.packSong(pcm, { lofi: 1, wash: { group: 1, shift: 1, tracks: bakes } })); assert.deepEqual([one.amt, one.levels, one.bakes.map((x) => [x.stem, x.level])], [[255, 0, 0, 0], 2, [[0, 1], [0, 2]]]); }
+  assert.throws(() => G.packSong(pcm, { lofi: 1, wash: { group: 3, shift: 1, tracks: [bakes[0]] } }), /bake tracks/); // (a track short of a level)
+  // tracks encoded already (the studio's worker) pack as their samples do
+  eqBytes(G.packSong(pcm, { title: "bk", bpm: 120, tflags: G.T_GRID, lofi: 1, wash: { group: 3, amt: [128, 255], shift: 1, tracks: [A.encodeStem(bakes[0]), bakes[1]] } }), js, "an encoded track");
   assert.equal(t.bakes[1].start + t.bakes[1].len, js.length / 512 - 1);
   eqBytes(new Uint8Array(A.decodeStem(js.subarray(t.bakes[0].start * 512, (t.bakes[0].start + t.bakes[0].len) * 512)).buffer).subarray(0, 4 * 600),
     new Uint8Array(A.decodeStem(A.encodeStem(bakes[0])).buffer).subarray(0, 4 * 600), "bake 1's blocks");
   assert.equal(G.parseBakeTable(G.packSong(pcm, {})), null);
   const bad = js.slice(); bad[bad.length - 500] ^= 1;
   assert.equal(G.parseBakeTable(bad), null);
+  // a table from before a track a stem (its magic): no bakes, the studio bakes the song again
+  { const old = js.slice(), b = old.subarray(old.length - 512); b[7] = 0x31; new DataView(b.buffer, b.byteOffset).setUint32(508, G.crc32(b.subarray(0, 508)), true); assert.equal(G.parseBakeTable(old), null); }
 });
 
 test("w: the wash: bakes from render.wasm, the same twice; the audition's samples are the baked track's; the fader's ends; a seek", async () => {
@@ -1673,7 +1679,7 @@ function previewSong(o = {}) { // 4 stems, 6 s, 120 bpm on the grid; chains on s
   });
   const ch = (types) => { const c = C.fromRecord(new Uint8Array(48)); types.forEach((t, k) => { c.nodes[k] = C.node(t, true); }); return G.chainRecord(c); };
   const chains = o.dry ? [] : [ch(["filter", "color"]), ch(["space"]), ch(["whammy"]), null];
-  return G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, chains, lofi: o.lofi || 0, wash: o.wash === "tone" ? { group: 3, shift: 0, tracks: [stems[0]] } : o.wash ? { group: 15, shift: 0, tracks: [new Int16Array(2 * F)] } : undefined });
+  return G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, chains, lofi: o.lofi || 0, wash: o.wash === "tone" ? { group: 3, shift: 0, tracks: [stems[0], stems[0]] } : o.wash ? { group: 15, shift: 0, tracks: [0, 1, 2, 3].map(() => new Int16Array(2 * F)) } : undefined });
 }
 /** The live API through events [block, type (1 key, 2 fader, 3 header hdrs[a]), a, v]: n blocks of int16 stereo. */
 function liveRun(L, ev, n, at = 0, hdrs = []) {
@@ -1745,6 +1751,28 @@ int main(int argc, char **argv) {
     eqBytes(new Uint8Array(w.buffer), host, `at ${at}: wasm and host differ`);
     assert.ok(w.some((v) => v !== 0), "silent");
   }
+});
+
+test("w: a washed stem's bakes are its dry share and its wash in one track, a track a stem and level; the device plays them at the audition's level (a stem half in)", async () => {
+  const F = 48000 * 8, mod = WASM(), eng = await WA.washEngine(mod), amt = [128, 255], levels = WA.levelsDef(2);
+  let z = 7;
+  const stems = [220, 331, 0, 0].map((hz, i) => { const x = new Int16Array(2 * F); for (let k = 0; hz && k < F; k++) { z = (z * 1103515245 + 12345) >>> 0; x[2 * k] = x[2 * k + 1] = Math.round(5000 * Math.sin(2 * Math.PI * hz * k / 48000) * (0.5 + 0.5 * Math.sin(2 * Math.PI * (2 + i) * k / 48000)) + ((z >>> 16) % 600 - 300)); } return x; });
+  const tracks = WA.renderStemBakes(eng, { levels, lowcut: 0 }, stems, 3, amt, 0);
+  assert.equal(tracks.length, 4, "2 washed stems x 2 levels");
+  assert.deepEqual([1, 2, 3, 4].map(WA.maxLevels), [8, 8, 8, 7], "the levels a wash of 1 .. 4 stems can have (28 tracks)");
+  // stem 1's level 2: (1 - a) x stem + wash(a x stem); stem 2 (all in): its wash alone
+  { const a = 128 / 255, w = WA.renderBakes(eng, { levels, lowcut: 0 }, stems[0].map((v) => Math.round(a * v)), 0)[1], w2 = WA.renderBakes(eng, { levels, lowcut: 0 }, stems[1], 0)[1];
+    for (let k = 96000; k < 96000 + 20000; k++) assert.equal(tracks[1][k], Math.max(-32768, Math.min(32767, w[k] + Math.round((1 - a) * stems[0][k]))), `frame ${k >> 1}`);
+    eqBytes(new Uint8Array(tracks[3].buffer), new Uint8Array(w2.buffer), "a stem all in"); }
+  // the device (a granular song: Function held, fader 2 to the top) against the audition (the wash at the top), each over its own dry mix
+  const img = G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, wash: { group: 3, amt, shift: 0, tracks } }), n = 3500;
+  assert.deepEqual([G.parseSongHeader(img).bakes, G.parseBakeTable(img).bakes.length], [2, 4]);
+  const rms = (x, a, b) => Math.sqrt(x.subarray(a * 192, b * 192).reduce((q, v) => q + v * v, 0) / ((b - a) * 192));
+  const dry = liveRun(new LV.Live(mod, img.slice(0)), [], n), dev = liveRun(new LV.Live(mod, img.slice(0)), [[100, 1, 9, 1], [110, 2, 1, 0], [112, 2, 1, 1023]], n);
+  const { group, rest } = WA.sums(stems.slice(0, 2), 3, amt), aud = (f) => { const q = new WA.WashPlayer(eng, group, rest, 0), out = new Int16Array(n * 192); q.set(WA.washPar({ levels, lowcut: 0 }, 0x40, f)); while (q.pos < n * 96) { const at = q.pos; out.set(q.run(Math.min(WA.N, n * 96 - at)), 2 * at); } return out; };
+  const d = 20 * Math.log10(rms(dev, 2500, n) / rms(dry, 2500, n)), a = 20 * Math.log10(rms(aud(255), 2500, n) / rms(aud(0), 2500, n));
+  assert.ok(Math.abs(rms(dev, 2500, n) - rms(dry, 2500, n)) > 0.02 * rms(dry, 2500, n), "the device plays the bakes");
+  assert.ok(Math.abs(d - a) < 1, `the wash over the dry mix: device ${d.toFixed(2)} dB, audition ${a.toFixed(2)} dB`);
 });
 
 test("p: a fader event changes the output from its block on; a new header's chain takes effect and plays on; a lo-fi song mixes at 24 kHz", () => {

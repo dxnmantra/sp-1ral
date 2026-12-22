@@ -276,25 +276,28 @@ export function isMono(x) {
   return true;
 }
 
-/** The bake table (CONTRACTS 12.2, the baked wash): { group (bit n: stem n is in the wash's group), amt ([stem n's
- *  amount, 1 .. 255: its share in the wash]; none: all of it), shift (the
- *  tracks' rate: 0 = 48 kHz, 1 = 24), bakes: [{ start, len (blocks from the song start), mono }] }. */
-export const BAKES = 8, BAKE_MAGIC = "SP1LBAK1";
+/** The bake table (CONTRACTS 12.2, the baked wash): { group (bit n: stem n is washed), amt ([stem n's amount, 1 .. 255:
+ *  its share in the wash]; none: all of it), shift (the tracks' rate: 0 = 48 kHz, 1 = 24), levels, bakes: [{ start, len
+ *  (blocks from the song start), mono, stem, level }]: a track a washed stem and level, stem by stem, each its levels
+ *  up (levels x washed stems, BAKE_TRACKS at most). */
+export const BAKES = 8, BAKE_TRACKS = 28, BAKE_MAGIC = "SP1LBAK2";
+const bits4 = (m) => (m & 1) + (m >> 1 & 1) + (m >> 2 & 1) + (m >> 3 & 1);
 export function bakeTable(t) {
   const b = new Uint8Array(BLOCK), d = dv(b);
   b.set(enc.encode(BAKE_MAGIC), 0);
-  b[8] = t.bakes.length; b[9] = (t.group || 0) & 15; b[10] = t.shift || 0;
+  b[8] = t.levels; b[9] = (t.group || 0) & 15; b[10] = t.shift || 0;
   for (let n = 0; n < 4; n++) b[11 + n] = b[9] >> n & 1 ? (t.amt?.[n] ?? 255) % 255 : 0; // (0 in the group: all of it, as a table from before the field)
-  t.bakes.forEach((x, i) => { d.setUint32(16 + 16 * i, x.start, true); d.setUint32(20 + 16 * i, x.len, true); b[24 + 16 * i] = x.mono ? 1 : 0; });
+  t.bakes.forEach((x, i) => { d.setUint32(16 + 16 * i, x.start, true); d.setUint32(20 + 16 * i, x.len, true); b[24 + 16 * i] = x.mono ? 1 : 0; b[25 + 16 * i] = x.stem; b[26 + 16 * i] = x.level; });
   d.setUint32(508, crc32(b.subarray(0, 508)), true);
   return b;
 }
 /** A song image's bake table (its last block), or null: no bakes, or the table does not check out. */
 export function parseBakeTable(song) {
   const n = song.length / BLOCK, b = song.subarray((n - 1) * BLOCK, n * BLOCK), d = dv(b);
-  if (!(song[499] & 15) || ascii(b, 0, 8) !== BAKE_MAGIC || b[8] !== (song[499] & 15) || b[9] !== song[499] >> 4 || b[8] > BAKES || d.getUint32(508, true) !== crc32(b.subarray(0, 508))) return null;
-  const bakes = [...Array(b[8]).keys()].map((i) => ({ start: d.getUint32(16 + 16 * i, true), len: d.getUint32(20 + 16 * i, true), mono: !!(b[24 + 16 * i] & 1) }));
-  return bakes.every((x) => x.len && x.start >= 1 && x.start + x.len <= n - 1) ? { group: b[9], amt: [0, 1, 2, 3].map((k) => (b[9] >> k & 1 ? b[11 + k] || 255 : 0)), shift: b[10], bakes } : null;
+  if (!(song[499] & 15) || ascii(b, 0, 8) !== BAKE_MAGIC || b[8] !== (song[499] & 15) || b[9] !== song[499] >> 4 || b[8] > BAKES || b[8] * bits4(b[9]) > BAKE_TRACKS ||
+    d.getUint32(508, true) !== crc32(b.subarray(0, 508))) return null; // (a table from before a track a stem: another magic, no bakes)
+  const bakes = [...Array(b[8] * bits4(b[9])).keys()].map((i) => ({ start: d.getUint32(16 + 16 * i, true), len: d.getUint32(20 + 16 * i, true), mono: !!(b[24 + 16 * i] & 1), stem: b[25 + 16 * i], level: b[26 + 16 * i] }));
+  return bakes.length && bakes.every((x) => x.len && x.start >= 1 && x.start + x.len <= n - 1) ? { group: b[9], amt: [0, 1, 2, 3].map((k) => (b[9] >> k & 1 ? b[11 + k] || 255 : 0)), shift: b[10], levels: b[8], bakes } : null;
 }
 
 export function packSong(pcm, o = {}, progress) {
@@ -323,17 +326,19 @@ export function packSong(pcm, o = {}, progress) {
     parts.push(nt); at += nt.length / BLOCK;
   }
   const bakes = o.wash?.tracks || [];
-  if (bakes.length) { // the baked wash: its tracks, then their table in the image's last block
-    if (bakes.length > BAKES) throw new Error(`${bakes.length} bakes (max ${BAKES})`);
-    const ext = bakes.map((t) => {
-      const e = encodeStem(t), x = { start: at, len: e.length / BLOCK, mono: isMono(t) };
+  const washed = [0, 1, 2, 3].filter((i) => (o.wash?.group || 0) >> i & 1), levels = bakes.length / (washed.length || 1);
+  if (bakes.length) { // the baked wash: its tracks (a washed stem's levels, then the next one's; PCM, or encoded already), then their table in the image's last block
+    if (!washed.length || levels % 1 || levels > BAKES || bakes.length > BAKE_TRACKS) throw new Error(`${bakes.length} bake tracks for ${washed.length} washed stems (a track a stem and level, ${BAKES} levels and ${BAKE_TRACKS} tracks at most)`);
+    const ext = bakes.map((t, i) => {
+      const e = t instanceof Uint8Array ? t : encodeStem(t), x = { start: at, len: e.length / BLOCK, mono: !(t instanceof Uint8Array) && isMono(t), stem: washed[Math.floor(i / levels)], level: i % levels + 1 };
       parts.push(e); at += x.len;
       return x;
     });
-    parts.push(bakeTable({ group: o.wash.group, amt: o.wash.amt, shift: o.wash.shift, bakes: ext })); at += 1;
+    if (ext.some((x) => x.len !== ext[0].len)) throw new Error("bake tracks of different lengths");
+    parts.push(bakeTable({ group: o.wash.group, amt: o.wash.amt, shift: o.wash.shift, levels, bakes: ext })); at += 1;
   }
   const img = new Uint8Array(at * BLOCK);
-  img.set(songHeader({ ...o, frames, stems, notes, mono, bakes: bakes.length, bake_group: bakes.length ? o.wash.group : 0 }), 0);
+  img.set(songHeader({ ...o, frames, stems, notes, mono, bakes: bakes.length ? levels : 0, bake_group: bakes.length ? o.wash.group : 0 }), 0);
   let off = BLOCK;
   for (const p of parts) { img.set(p, off); off += p.length; }
   return img;

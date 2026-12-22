@@ -994,7 +994,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals); u8 mono stems (sp-1ll 0.17.0: bit n = stem n stored mono, its blocks carry L = R and the device decodes the left only; bits 4-7 0; older firmware plays the same blocks as stereo); u8 stem rates (version 2 only, else 0: 2 bits per stem, stem n in bits 2n..2n+1: 0 / 1 / 2 = 48 / 24 / 12 kHz, 3 refused; `rate` at 12 is then the fastest stem's, and stem n's blocks hold 505 frames at its own rate); 1 × 0 |
 | 200 | u8 chain[4][48] |
 | 392 | u8 macro[4][25] |
-| 492 | u32 notes start, u16 notes len, u8 notes bits, u8 bakes (the baked wash: bits 0-3 the track count, 0 = none; bits 4-7 the group, bit 4 + n = stem n: the bake table below) |
+| 492 | u32 notes start, u16 notes len, u8 notes bits, u8 bakes (the baked wash: bits 0-3 the levels, 0 = none; bits 4-7 the washed stems, bit 4 + n = stem n; a track a washed stem and level: the bake table below) |
 | 500 | u32 orig_bpm, Q16.16 (pre-stretched songs) |
 | 504 | u8 tape bed (0 none; not 0: brown noise on the master while this song leads and plays, at the tuning record's `bed_lvl` (§11.1; by default about -46 dBFS rms before the master volume), added after the effects, the grains and the echoes. The packers set 1 on a song with a lo-fi stem. Before sp-1ll 0.24.0: a level 1-255 under the "other" stem); u24 stem pans (sp-1ll 0.19.0; 0 = all centered, older firmware plays them centered): 6 bits per stem, stem n in bits 6n..6n+5, two's complement -31 (left) .. 31 (right), -32 reads as -31; a mono stem (byte 197) pans as a point (constant power, +3 dB at either end), a stereo one as a balance (the far side down to off, the near side at 1) |
 | 508 | u32 crc32 of bytes [0, 508) |
@@ -1002,22 +1002,33 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 A reader accepts a header when magic, version (1 or 2; version 2 with no stem rate of 3), codec, rate (one of the three) and crc pass and every stem with
 len > 0 lies inside the entry's len (`sprl_song_hdr_ok`). Fields a host does not set are 0.
 
-**Bake table** (a song whose header byte 499 has a count N > 0: the song extent's last block).
-The baked wash: N tracks ("bakes", 1-8), each the wash of the group's stems at one level,
-rendered before the upload; the player's wash fader picks among them (bottom: the dry group,
-bake k around k / N of the travel; a move from one to the next is an equal-power crossfade). A
-bake is a run of ADPCM blocks like a stem, stereo, at the table's rate (24 kHz when every stem
-is lo-fi, else 48 kHz), padded to the song's length at that rate. The bakes are the same length
-and lie one after the other, the last one ending at the table: the player finds them from the
-header alone (bake k starts at the table's block - (N - k + 1) × len, len = (the table's block -
-the end of the stems and the note track) / N; a division with a remainder: no bakes).
+**Bake table** (a song whose header byte 499 has a level count N > 0: the song extent's last block).
+The baked wash: a track ("bake") for every washed stem and level, N levels (1-8) of each of the
+W washed stems (N × W tracks, 28 at most: 7 levels with 4 washed stems). A stem's bake at a level
+is the stem's dry share and its wash in one track, (1 - a) × stem + wash(a × stem), a the stem's
+amount, rendered before the upload: the player plays it in the stem's place, in the stem's slot
+(its fader, its cut, its LED). The player's wash fader picks the level (bottom: the stems
+themselves, level k around k / N of the travel); a move takes the washed stems to the level one
+at a time, each an equal-power crossfade from the track it plays to the new one. A bake is a run
+of ADPCM blocks like a stem, stereo, at the table's rate (24 kHz when every stem is lo-fi, else
+48 kHz), padded to the song's length at that rate. The bakes are the same length and lie one
+after the other, the last one ending at the table, a washed stem's levels 1 .. N and then the
+next washed stem's (in stem order): the player finds them from the header alone (len = (the
+table's block - the end of the stems and the note track) / (N × W); the track of washed stem w
+(0 ..) at level k starts at the table's block - (N × W - (w × N + k - 1)) × len; a division with
+a remainder, or a len shorter than the song: no bakes).
 
 | Off | Field |
 |---|---|
-| 0 | char magic[8] = `SP1LBAK1` |
-| 8 | u8 count, u8 group (both as in header byte 499) (bit n: stem n is in the wash's group: its dry signal is what the bakes replace), u8 rate shift (0 = 48 kHz, 1 = 24 kHz: the song's engine rate), u8 × 4 the stems' amounts (byte 11 + n: how much of stem n went into the wash, 1 .. 254 of 255; 0: all of it for a stem of the group (a table from before the field), none for one outside it. The bakes were rendered so; the player does not read the field yet: it replaces the whole dry signal of a stem of the group), 1 × 0 |
-| 16 + 16 k | bake k + 1: u32 start, u32 len (blocks from the song start, inside the extent, before the table), u8 flags (bit 0: stored mono, L = R), 7 × 0 |
+| 0 | char magic[8] = `SP1LBAK2` |
+| 8 | u8 levels, u8 washed stems (both as in header byte 499) (bit n: stem n is washed: its bakes are played in its place), u8 rate shift (0 = 48 kHz, 1 = 24 kHz: the song's engine rate), u8 × 4 the stems' amounts (byte 11 + n: how much of stem n went into its wash, 1 .. 254 of 255, the rest of it is in its bakes dry; 0: all of it for a washed stem, none for another), 1 × 0 |
+| 16 + 16 t | track t (0 ..): u32 start, u32 len (blocks from the song start, inside the extent, before the table), u8 flags (bit 0: stored mono, L = R), u8 stem, u8 level (1 ..), 5 × 0 |
 | 508 | u32 crc32 of bytes [0, 508) |
+
+An older song has one track a level for all its washed stems together (magic `SP1LBAK1`, header
+byte 499 the track count): it plays dry on this player (its tracks do not divide into a track a
+stem, or are too short for it; one washed stem alone: its tracks are its levels, as here) and the
+studio does not read its table; bake it again.
 
 A reader ignores the bakes of a song whose table does not check out (magic, count, crc, extents).
 
@@ -1148,7 +1159,7 @@ Block 0:
 | 479 | the color's and the space's two scenes in the wash's layer, 9 B a scene: color drive, wow, crush, tone, then space decay, tone, smear, time, wet (read when 173 = 1) |
 | 497, 499 | u8 the color's noise in its first and its second scene in the wash's layer (read when 173 = 1) |
 | 500 | u8 what the color and the space of the wash's layer are on: 0 default (the whole mix), 1 the whole mix, 2 the wash only (the bake, after its ring) |
-| 498 | u8 a song change while a bake plays (the next song the lead with a slot still on the song before, outside the wash's group): 0 default (that stem plays on), 1 the same, 2 it fades out with the old wash over the 2 bars and is back at the lift |
+| 498 | u8 was: a song change while a bake plays, what a slot still on the song before does. No effect now (a washed stem's bake is in its slot and changes song with it; every other stem plays on); written as set, not read |
 | 508 | u32 crc32 of bytes 0-507 |
 
 Lane record (16 B): u8 source (0 off, 1 shape, 2 follow, 3 random, 4 envelope); u8 rate (0-7 =

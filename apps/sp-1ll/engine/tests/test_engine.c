@@ -36,7 +36,7 @@ static int fails, checks;
 #define SECS   30
 #define FRAMES (SECS * ENG_RATE)
 #define SBLK   ((FRAMES + ENG_FPB - 1) / ENG_FPB)
-#define SLEN   (1 + 4 * SBLK) /* blocks per song */
+#define SLEN   (2 + 6 * SBLK) /* blocks per song (4 stems; a baked song's tracks after them) */
 #define NSONG  3
 #define LBA0   20000 /* the first song's first block on the "card" */
 #define LBA(i) (LBA0 + (i) * SLEN)
@@ -279,7 +279,7 @@ static void test_parse(void)
 	memcpy(bad, img, 512);
 	bad[100] ^= 1;
 	CHECK(eng_song_parse(bad, LBA0, SLEN, &s) != 0); /* crc */
-	CHECK(eng_song_parse(img, LBA0, SLEN - 1, &s) != 0);     /* stems past the extent */
+	CHECK(eng_song_parse(img, LBA0, 4 * SBLK, &s) != 0);     /* stems past the extent */
 }
 
 /* Slot 0 alone, then all four: every frame equals the decoded stems' sum at 1.0x. */
@@ -5871,7 +5871,7 @@ static uint32_t jam_record(bool arm)
 		CHECK(!arm || E.jam.mode != ENG_JAM_REC || E.jam.at == b);
 		jam_gestures(b);
 		jstep();
-		jam_bkn += E.bk.park && E.bk.cur > 0;
+		jam_bkn += E.bk.cur > 0 && !E.bk.st;
 		h = hash_block(h);
 	}
 	return h;
@@ -5914,7 +5914,7 @@ static uint32_t jam_replay(int pre)
 		m0 = E.M;
 		step();
 		jam_gln += E.gl.st == ENG_GL_PLAY;
-		jam_bkn += E.jam.mode == ENG_JAM_PLAY && E.bk.park && E.bk.cur > 0;
+		jam_bkn += E.jam.mode == ENG_JAM_PLAY && E.bk.cur > 0 && !E.bk.st;
 		if (E.jam.want == 2) {
 			bar = E.jam.bar; /* playing: the take waits, the mix plays on */
 			CHECK(E.playing && E.jam.mode == ENG_JAM_IDLE);
@@ -6009,7 +6009,7 @@ static void test_jam_bk(void)
 	uint32_t live = jam_bkn;
 
 	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0 && jlen > 100 && jlog[jlen - 1] == ENG_JE_END);
-	CHECK(live > 200 && live < 500 && !E.bk.park && E.bk.cur == 0);
+	CHECK(live > 100 && live < 500 && E.bk.cur == 0);
 	jam_items();
 	jam_bkn = 0;
 	a = jam_replay(0);
@@ -7656,11 +7656,16 @@ static void test_grain_latch(void)
 /* ---- the baked wash ---- */
 
 /* Song 0 with a baked wash: lo-fi stems (24 kHz) one after the other, then nb bakes and the
- * table's block. Bake k is stem k's blocks (what slot k alone plays); the group is stems 0 and 1.
+ * table's block. The washed stems are 0 and 1, a track a stem and level (stem 0's levels, then stem 1's); track t is
+ * stem (t + 2) % 4's blocks: at level 2 of 3 slot 1 plays what slot 4 plays dry, slot 2 what slot 3 does.
  */
 #define BK_H ((SBLK + 1) >> 1)
+static int bake_grp = 3; /* the washed stems (bits) */
+
 static void bake_songs(int nb)
 {
+	int w = __builtin_popcount((unsigned)bake_grp);
+
 	lofi_sh = 1;
 	make_songs();
 	lofi_sh = 0;
@@ -7671,12 +7676,12 @@ static void bake_songs(int nb)
 			memmove(h + 512 * (1 + n * BK_H), h + 512 * (1 + n * SBLK), 512 * BK_H);
 			le32(h + 48 + 16 * n, 1 + (uint32_t)n * BK_H);
 		}
-		for (int k = 0; k < nb; k++) {
-			memcpy(h + 512 * (1 + (4 + k) * BK_H), h + 512 * (1 + (k % 4) * BK_H), 512 * BK_H);
+		for (int k = 0; k < w * nb; k++) {
+			memcpy(h + 512 * (1 + (4 + k) * BK_H), h + 512 * (1 + ((k + 2) % 4) * BK_H), 512 * BK_H);
 		}
-		h[499] = (uint8_t)(nb | 3 << 4);
+		h[499] = (uint8_t)(nb | bake_grp << 4);
 		le32(h + 508, eng_crc32(h, 508));
-		items[i].blocks = 1 + (4 + (uint32_t)nb) * BK_H + 1;
+		items[i].blocks = 1 + (4 + (uint32_t)(w * nb)) * BK_H + 1;
 	}
 }
 
@@ -7706,44 +7711,85 @@ static void bk_fader(int n, int v)
 	run(2);
 }
 
-/* The header's bakes; fader 2 picks one: the track is opened and crossfaded to once the fader has
- * rested, then the group's stems are neither read nor rendered, and what plays is the bake's
- * track, sample for sample; back at the bottom the stems are read again and come back in place;
- * a fast sweep opens only the level it ends on.
+/* the level slot n's voice reads (0: its stem; -1: no voice, or one in a freeze's loop) */
+static int bk_at(int n)
+{
+	return E.slot[n].va < 0 || E.voice[E.slot[n].va].bk & 0x80 ? -1 : E.voice[E.slot[n].va].bk;
+}
+
+/* every slot's voice on its song, the washed ones (slots 0 and 1 of a song with bakes) at level lv */
+static bool bk_all(int lv)
+{
+	bool ok = true;
+
+	for (int n = 0; n < 4; n++) {
+		const struct eng_voice *v = &E.voice[E.slot[n].va];
+
+		ok = ok && E.slot[n].vb < 0 && !v->under && !v->det && v->ipos == E.tl[v->tl].S &&
+		     v->bk == (v->stem < 2 && E.tl[v->tl].song.nbake ? lv : 0);
+	}
+	return ok;
+}
+
+static int bk_voices(void)
+{
+	int c = 0;
+
+	for (int i = 0; i < ENG_VOICES; i++) {
+		c += E.voice[i].tl >= 0;
+	}
+	return c;
+}
+
+/* The header's bakes: a track a washed stem and level. Fader 2 picks the level: once it has rested
+ * the washed stems go there one at a time, in the roll order (a stem's new track opened in its
+ * slot, crossfaded to once its ring is full: one voice above the slots' at most), and then each
+ * slot plays its stem's track, sample for sample, the stems themselves unread; a Track key at home
+ * cuts its stem's bake, a home fader levels it; back at the bottom the stems come back in place; a
+ * fast sweep opens only the level it ends on. A song baked the old way (a track a level for the
+ * whole group) has no bakes.
  */
 static void test_bake(void)
 {
 	static int16_t want[50][ENG_BLOCK * 2];
 	struct eng_song s;
-	int seen = 0, same = 0;
+	int seen = 0, same = 0, first = -1, vmax = 0, t0 = 0, t1 = 0, pk = 0;
 
 	bake_songs(3);
 	CHECK(eng_song_parse(img, LBA0, items[0].blocks, &s) == 0 && s.nbake == 3 && s.bgrp == 3 &&
 	      s.blen == BK_H && s.bake == LBA0 + 1 + 4 * BK_H);
-	CHECK(eng_song_parse(img, LBA0, items[0].blocks + 1, &s) == 0 && !s.nbake); /* not N tracks of one length */
-	/* the reference: slot 1 alone, no wash */
+	CHECK(eng_song_parse(img, LBA0, items[0].blocks + 1, &s) == 0 && !s.nbake); /* not its tracks of one length */
+	CHECK(eng_song_parse(img, LBA0, 1 + (4 + 3) * BK_H + 1, &s) == 0 && !s.nbake); /* 3 tracks for 2 stems: the old way */
+	/* the reference: slots 3 and 4 alone, no wash */
 	bk_setup(3, false);
-	faders(0, 1023, 0, 0);
+	faders(0, 0, 1023, 1023);
 	run_to(200000);
 	for (int i = 0; i < 50; i++) {
 		step();
 		memcpy(want[i], out, sizeof(out));
 	}
-	CHECK(E.bk.tl < 0 && E.bk.va < 0);
-	/* the wash: bake 2 (stem 1's blocks) */
+	CHECK(E.bk.tl < 0 && bk_all(0));
+	/* the wash: level 2 (stem 0's track: stem 3's blocks, stem 1's: stem 2's) */
 	bk_setup(3, true);
 	faders(1023, 1023, 0, 0);
 	run(10);
 	key(ENG_FN, true);
 	step();
-	CHECK(E.bk.tl == 0 && !E.bk.cur && E.bk.d1 == 1.0f && E.grain.w == 0); /* (no rolling window in a bake set) */
+	CHECK(E.bk.tl == 0 && !E.bk.cur && bk_all(0) && E.grain.w == 0); /* (no rolling window in a bake set) */
 	bk_fader(1, 170);
-	CHECK(E.bk.want == 2 && !E.bk.st && E.bk.vb < 0); /* the fader has to rest first */
-	run(40);
-	CHECK(E.bk.to == 2 && E.bk.vb >= 0 && E.voice[E.bk.vb].stem == ENG_SLOTS + 1);
-	run(200);
-	CHECK(E.bk.cur == 2 && !E.bk.st && E.bk.park && E.bk.vb < 0 && E.bk.d1 == 0.0f && E.underruns == 0);
-	CHECK(E.voice[E.bk.va].ipos == E.tl[0].S);
+	CHECK(E.bk.want == 2 && !E.bk.st && bk_voices() == 4); /* the fader has to rest first */
+	for (int b = 0; b < 600; b++) {
+		step();
+		first = first < 0 && (E.slot[0].vb >= 0 || E.slot[1].vb >= 0) ? (E.slot[0].vb >= 0 ? 0 : 1) : first;
+		vmax = bk_voices() > vmax ? bk_voices() : vmax;
+		t0 = !t0 && E.bk.st ? b : t0;
+		t1 = !t1 && t0 && !E.bk.st ? b : t1;
+		CHECK(b != 40 || (E.bk.to == 2 && E.bk.st && E.slot[0].vb >= 0 && E.voice[E.slot[0].vb].bk == 2 && E.slot[1].vb < 0));
+	}
+	CHECK(first == 0 && vmax == 5 && t1 > t0 && E.bk.cur == 2 && !E.bk.st && bk_all(2) && E.underruns == 0 && E.nacks == 0);
+	CHECK(E.voice[E.slot[0].va].lba == LBA0 + 1 + (4 + 1) * BK_H && E.voice[E.slot[1].va].lba == LBA0 + 1 + (4 + 3 + 1) * BK_H);
+	printf("  baked wash: a level change of 2 washed stems takes %d ms (a stem's track opened, %d ms of crossfade, then the next)\n",
+	       2 * (t1 - t0), 250 / 2);
 	P.lo = LBA0 + 1;
 	P.hi = LBA0 + 1 + 2 * BK_H;
 	P.hits = 0;
@@ -7752,24 +7798,53 @@ static void test_bake(void)
 		step();
 		same += !memcmp(want[i], out, sizeof(out));
 	}
-	CHECK(same == 50);       /* the bake is its track */
-	CHECK(P.hits == 0);      /* the group's stems are not read */
+	CHECK(same == 50);  /* each washed stem plays its track */
+	CHECK(P.hits == 0); /* the washed stems are not read */
 	P.hi = 0;
 	CHECK(E.led[0] < 500 && E.led[1] > 500); /* the layer: Track 2 the wash, on; a device at its bottom dim */
 	key(ENG_FN, false);
 	run(5);
-	CHECK(E.led[0] > 500 && E.led[1] == 0); /* home: the group is one lit Track LED */
+	CHECK(E.led[0] > 500 && E.led[1] > 500); /* home: a washed stem's LED is its slot's */
+	/* at home a Track key cuts its stem's bake, its fader levels it */
+	tap(ENG_T1);
+	tap(ENG_T2);
+	run(100);
+	for (int b = 0; b < 50; b++) {
+		step();
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			pk = abs(out[i]) > pk ? abs(out[i]) : pk;
+		}
+	}
+	CHECK(pk == 0 && bk_all(2));
+	tap(ENG_T1);
+	tap(ENG_T2);
+	run(100);
+	faders(0, 0, 0, 0);
+	run(100);
+	for (int b = 0; b < 50; b++) {
+		step();
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			pk = abs(out[i]) > pk ? abs(out[i]) : pk;
+		}
+	}
+	CHECK(pk == 0);
+	faders(1023, 1023, 0, 0);
+	run(100);
+	for (int b = 0; b < 50; b++) {
+		step();
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			pk = abs(out[i]) > pk ? abs(out[i]) : pk;
+		}
+	}
+	CHECK(pk > 100);
 	key(ENG_FN, true);
 	step();
-	/* back to the bottom: the stems are read again, then the crossfade */
+	/* back to the bottom: the stems, one at a time */
 	bk_fader(1, 0);
 	run(40);
-	CHECK(E.bk.to == 0 && !E.bk.park && E.bk.va >= 0);
-	run(250);
-	CHECK(!E.bk.cur && !E.bk.st && E.bk.va < 0 && E.bk.d1 == 1.0f && E.underruns == 0);
-	for (int n = 0; n < 4; n++) {
-		CHECK(E.voice[E.slot[n].va].ipos == E.tl[0].S && !E.voice[E.slot[n].va].under);
-	}
+	CHECK(E.bk.to == 0 && E.bk.st && E.slot[0].vb >= 0 && !E.voice[E.slot[0].vb].bk);
+	run(500);
+	CHECK(!E.bk.cur && !E.bk.st && bk_all(0) && bk_voices() == 4 && E.underruns == 0);
 	/* a sweep to the top in 20 ms: only the level it ends on is opened */
 	no_thaw();
 	for (int i = 0; i <= 10; i++) {
@@ -7777,20 +7852,120 @@ static void test_bake(void)
 		step();
 		seen |= E.bk.to > 0 ? 1 << E.bk.to : 0;
 	}
-	for (int i = 0; i < 300; i++) {
+	for (int i = 0; i < 500; i++) {
 		step();
 		seen |= E.bk.to > 0 ? 1 << E.bk.to : 0;
+		for (int n = 0; n < 4; n++) {
+			seen |= bk_at(n) > 0 ? 1 << bk_at(n) : 0;
+		}
 	}
-	CHECK(seen == 1 << 3 && E.bk.cur == 3 && E.underruns == 0);
-	printf("  baked wash: 3 bakes; a level is its track sample for sample, its group's stems unread; a sweep opens one\n");
+	CHECK(seen == 1 << 3 && E.bk.cur == 3 && bk_all(3) && E.underruns == 0);
+	printf("  baked wash: 3 levels of 2 washed stems; a level is each stem's track sample for sample, the stems unread; 5 voices at most; a sweep opens one\n");
 	bk_done();
+}
+
+/* Four washed stems, two levels: the stems go one at a time in the roll order, 5 voices at most
+ * (at rest 4, as with no wash); a reversed slot's bake comes in where the slot is; a move with no
+ * voice to be had is refused, the level stays.
+ */
+static void test_bake_four(void)
+{
+	int order[4] = {-1, -1, -1, -1}, no = 0, vmax = 0, t0 = 0, t1 = 0;
+
+	bake_grp = 15;
+	bk_setup(2, true);
+	CHECK(E.tl[0].song.nbake == 2 && E.tl[0].song.bgrp == 15);
+	key(ENG_FN, true);
+	step();
+	bk_fader(1, 255);
+	for (int b = 0; b < 900; b++) {
+		step();
+		for (int n = 0; n < 4; n++) {
+			if (E.slot[n].vb >= 0 && (!no || order[no - 1] != n) && no < 4) {
+				order[no++] = n;
+			}
+		}
+		vmax = bk_voices() > vmax ? bk_voices() : vmax;
+		t0 = !t0 && E.bk.st ? b : t0;
+		t1 = !t1 && t0 && !E.bk.st ? b : t1;
+	}
+	CHECK(no == 4 && order[0] == 0 && order[1] == 1 && order[2] == 2 && order[3] == 3 && vmax == 5 && bk_voices() == 4);
+	CHECK(E.bk.cur == 2 && !E.bk.st && E.underruns == 0 && E.nacks == 0);
+	for (int n = 0; n < 4; n++) {
+		CHECK(bk_at(n) == 2 && E.voice[E.slot[n].va].lba == (uint32_t)(LBA0 + 1 + (4 + 2 * n + 1) * BK_H) && E.voice[E.slot[n].va].ipos == E.tl[0].S);
+	}
+	printf("  baked wash: a level change of 4 washed stems takes %d ms (62 ms of crossfade a stem), 5 voices at most\n", 2 * (t1 - t0));
+	/* no voice free: the move down is refused (the nack), the level stays; with one again it goes */
+	int held[4], nh = 0;
+	uint32_t n0 = E.nacks, r0 = E.refusals;
+
+	for (int i = 0; i < ENG_VOICES; i++) {
+		if (E.voice[i].tl < 0) {
+			E.voice[i].tl = 0; /* (taken: no blocks, not read) */
+			held[nh++] = i;
+		}
+	}
+	bk_fader(1, 0);
+	run(100);
+	CHECK(E.bk.cur == 2 && !E.bk.st && E.bk.ref && E.nacks > n0 && E.refusals == r0 + 1 && bk_at(0) == 2);
+	for (int i = 0; i < nh; i++) {
+		E.voice[held[i]].tl = -1;
+	}
+	bk_fader(1, 255);
+	bk_fader(1, 0);
+	run(600);
+	CHECK(!E.bk.cur && !E.bk.st && !E.bk.ref && bk_at(0) == 0 && bk_at(3) == 0 && E.underruns == 0);
+	key(ENG_FN, false);
+	run(5);
+	bk_done();
+	bake_grp = 3;
+}
+
+/* The CPU model with the wash up, ring, color and space on it: at rest what the song costs dry
+ * with the same devices (4 voices), in a move one crossfading slot more; inside the budget, and
+ * no refusal.
+ */
+static void test_bake_model(void)
+{
+	for (int grp = 3; grp <= 15; grp += 12) {
+		int fx0, b0, fx, b, bmin, vmax = 0;
+
+		bake_grp = grp;
+		bk_setup(2, true);
+		key(ENG_FN, true);
+		step();
+		bk_fader(0, 255);
+		bk_fader(2, 255);
+		bk_fader(3, 255);
+		run(300);
+		fx0 = eng_fx_cycles(&E);
+		bmin = b0 = eng_fx_budget(&E);
+		bk_fader(1, 255);
+		for (int k = 0; k < 900; k++) {
+			step();
+			bmin = eng_fx_budget(&E) < bmin ? eng_fx_budget(&E) : bmin;
+			vmax = bk_voices() > vmax ? bk_voices() : vmax;
+			CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+		}
+		fx = eng_fx_cycles(&E);
+		b = eng_fx_budget(&E);
+		CHECK(E.bk.cur == 2 && !E.bk.st && bk_voices() == 4 && vmax == 5 && fx == fx0 && b == b0 && bmin < b &&
+		      E.nacks == 0 && E.underruns == 0);
+		printf("  baked wash model, %d washed stems, ring + color + space up (24 kHz): the devices %d of a budget of %d at rest (as dry: %d of %d), of %d in a move (a crossfading slot: %d); %d voices at most\n",
+		       __builtin_popcount((unsigned)grp), fx, b, fx0, b0, bmin, b - bmin, vmax);
+		key(ENG_FN, false);
+		run(5);
+		bk_done();
+	}
+	bake_grp = 3;
 }
 
 /* The layer's devices: fader 1 space, 3 color, 4 ring, each an amount on its scene; the Track key
  * under the fader swaps the scene at the press (a tap stays, a hold is momentary). Track 2: a tap
- * the bar-loop hold, held 2 s the lift armed, fired by the Function release: every device at its
- * bottom and in its first scene, the wash back to the dry group, the loop let go. The brake
- * (Function + rwd held) lifts too.
+ * the bar-loop hold (the bakes loop with the song), held 2 s the lift armed, fired by the Function
+ * release: every device at its bottom and in its first scene, the stems dry again, the loop let
+ * go. The brake (Function + rwd held) lifts too: the devices at once, the bakes brake as stems do
+ * and the stems are dry again after the tape start.
  */
 static void test_bake_layer(void)
 {
@@ -7805,8 +7980,8 @@ static void test_bake_layer(void)
 	CHECK(E.fx[ENG_FX_COLOR].k[4] == 0.0f); /* the first scene: no noise */
 	CHECK(E.fx[ENG_FX_VERB].k[0] == 150.0f * (1.0f / 255.0f) && E.fx[ENG_FX_VERB].k[8] == 160.0f * (1.0f / 255.0f) && !E.bk.sc);
 	bk_fader(1, 255);
-	run(400);
-	CHECK(E.bk.cur == 3 && E.fx[ENG_FX_GRAIN].tgt < 0 && !E.gr.in);
+	run(500);
+	CHECK(E.bk.cur == 3 && bk_all(3) && E.fx[ENG_FX_GRAIN].tgt < 0 && !E.gr.in);
 	run(50);
 	CHECK(E.bank.w1 > 0.0f); /* the ring runs on the wash */
 	/* a tap: the second scene, at the press, and it stays */
@@ -7816,7 +7991,7 @@ static void test_bake_layer(void)
 	run(20);
 	key(ENG_T1, false);
 	run(20);
-	CHECK(E.bk.sc == 1 && E.fx[ENG_FX_VERB].egn == 10);
+	CHECK(E.bk.sc == 1 && E.fx[ENG_FX_VERB].egn == 10 && E.slot[0].mute.tgt == 1.0f); /* (no cut in the layer) */
 	for (int i = 0, lo = 0, hi = 0; i < 300; i++) { /* the second scene: a blink on the beat */
 		step();
 		lo += E.led[0] == 0;
@@ -7843,7 +8018,7 @@ static void test_bake_layer(void)
 	run(5);
 	CHECK(E.gr.lp);
 	run(2100);
-	CHECK(E.loop_on && !E.bk.lift);
+	CHECK(E.loop_on && !E.bk.lift && bk_all(3) && E.tl[0].lp && E.tl[0].S < E.tl[0].lz); /* the bakes loop with the song */
 	key(ENG_T2, true);
 	run(900);
 	CHECK(!E.bk.lift);
@@ -7855,8 +8030,8 @@ static void test_bake_layer(void)
 	key(ENG_FN, false);
 	run(5);
 	CHECK(!E.bk.lift && !E.bk.sc && !E.gr.von && !E.gr.con && !E.gr.bon && !E.gr.lp && !E.loop_on && !E.bk.want);
-	run(400);
-	CHECK(!E.bk.cur && E.bk.va < 0 && E.bk.d1 == 1.0f && E.underruns == 0);
+	run(500);
+	CHECK(!E.bk.cur && bk_all(0) && E.underruns == 0);
 	CHECK(E.fx[ENG_FX_VERB].tgt < 0 && E.fx[ENG_FX_COLOR].tgt < 0);
 	/* armed with the layer latched: the next Function tap; by itself 2 bars on */
 	fn_tap();
@@ -7864,32 +8039,32 @@ static void test_bake_layer(void)
 	CHECK(E.gr.layer);
 	bk_fader(1, 255);
 	bk_fader(0, 200);
-	run(400);
+	run(500);
 	CHECK(E.bk.cur == 3 && E.gr.von);
 	key(ENG_T2, true);
 	run(1010);
 	key(ENG_T2, false);
 	CHECK(E.bk.lift == 1);
-	run(1900); /* 2 bars at 120: 4 s */
+	run(1800); /* 2 bars at 120: 4 s */
 	CHECK(E.bk.lift == 1 && E.bk.cur == 3);
-	run(120);
+	run(220);
 	CHECK(!E.bk.lift && !E.bk.want && !E.gr.von && E.gr.layer);
-	run(400);
+	run(500);
 	bk_fader(1, 255);
-	run(400);
+	run(500);
 	key(ENG_T2, true);
 	run(1010);
 	key(ENG_T2, false);
 	fn_tap();
 	CHECK(!E.bk.lift && !E.bk.want && E.gr.layer);
-	run(400);
-	/* the brake lifts: the wash goes, the dry group is what brakes and comes back */
+	run(500);
+	/* the brake lifts: the devices go at once, the stems are dry again after the tape start */
 	bk_fader(1, 255);
 	bk_fader(2, 255);
 	key(ENG_T3, true);
 	run(5);
 	key(ENG_T3, false);
-	run(400);
+	run(500);
 	CHECK(E.bk.cur == 3 && E.bk.sc == 4 && E.gr.con);
 	key(ENG_FN, true);
 	key(ENG_RWD, true);
@@ -7898,18 +8073,15 @@ static void test_bake_layer(void)
 	key(ENG_RWD, false);
 	run(600);
 	key(ENG_FN, false);
-	run(600);
-	CHECK(!E.tape && !E.bk.cur && E.bk.va < 0 && E.bk.d1 == 1.0f && E.gr.layer);
-	for (int n = 0; n < 4; n++) {
-		CHECK(E.voice[E.slot[n].va].ipos == E.tl[0].S);
-	}
+	run(800);
+	CHECK(!E.tape && !E.bk.cur && bk_all(0) && E.gr.layer);
 	CHECK(E.underruns == 0);
 	bk_done();
 }
 
-/* A song change under a bake: when the lead becomes the next song (3 of its stems in), its bake at
- * the same level comes in over 2 bars; neither song's group is read or heard; the lift lands in
- * the new song.
+/* A song change under a bake: each slot the roll takes to the next song plays that song's bake of
+ * its stem at the level the wash is at, from its first sample there (no stem of either song's
+ * washed ones is read); the fader's bottom lands in the new song.
  */
 static void test_bake_song_change(void)
 {
@@ -7917,46 +8089,37 @@ static void test_bake_song_change(void)
 	key(ENG_FN, true);
 	step();
 	bk_fader(1, 170);
-	run(400);
+	run(500);
 	key(ENG_FN, false);
 	run(5);
-	CHECK(E.bk.cur == 2 && E.bk.park && E.bk.tl == 0 && E.bk.tl0 < 0);
+	CHECK(E.bk.cur == 2 && bk_all(2) && E.bk.tl == 0);
 	cue_next(1);
-	int j = E.cue, old = E.bk.va;
+	int j = E.cue;
 
 	CHECK(j > 0 && E.tl[j].song.nbake == 3);
+	P.lo = LBA(1) + 1; /* the new song's washed stems: never read */
+	P.hi = LBA(1) + 1 + 2 * BK_H;
+	P.hits = 0;
 	take_all(ENG_FWD);
 	for (int b = 0; b < 8000 && E.lead != j; b++) {
 		step();
+		CHECK(!E.bk.st && E.bk.cur == 2);
 	}
 	CHECK(E.lead == j);
-	run(2);
-	CHECK(E.bk.tl == j && E.bk.tl0 == 0 && E.bk.to == 2 && E.bk.vb >= 0 && E.voice[E.bk.vb].tl == j && E.bk.va == old &&
-	      E.bk.len == 2000); /* 2 bars at 120 */
-	P.lo = LBA(0) + 1; /* the old song's group, the new one's: unread from here on */
-	P.hi = LBA(0) + 1 + 2 * BK_H;
-	P.hits = 0;
-	run(1000);
-	CHECK(E.bk.st == 2 && E.bk.x > 0.3f && E.bk.x < 0.7f && E.bk.d1 == 0.0f);
-	run(1200);
-	CHECK(E.bk.cur == 2 && !E.bk.st && E.bk.park && E.bk.vb < 0 && E.voice[E.bk.va].tl == j && E.voice[E.bk.va].ipos == E.tl[j].S);
-	CHECK(P.hits == 0 && E.underruns == 0);
-	P.lo = LBA(1) + 1;
-	P.hi = LBA(1) + 1 + 2 * BK_H;
-	run(300);
-	CHECK(P.hits == 0);
+	run(2500);
+	CHECK(E.bk.tl == j && E.bk.cur == 2 && !E.bk.st && bk_all(2) && bk_voices() == 4);
+	for (int n = 0; n < 4; n++) {
+		CHECK(E.voice[E.slot[n].va].tl == j);
+	}
+	CHECK(E.voice[E.slot[0].va].lba == LBA(1) + 1 + (4 + 1) * BK_H);
+	CHECK(P.hits == 0 && E.underruns == 0 && E.nacks == 0);
 	P.hi = 0;
-	/* the fader's bottom: the new song's group comes back */
+	/* the fader's bottom: the new song's stems */
 	key(ENG_FN, true);
 	step();
 	bk_fader(1, 0);
-	run(400);
-	CHECK(!E.bk.cur && E.bk.va < 0 && E.bk.d1 == 1.0f && E.bk.tl0 < 0 && E.underruns == 0);
-	for (int n = 0; n < 4; n++) {
-		const struct eng_voice *v = &E.voice[E.slot[n].va];
-
-		CHECK(!v->under && v->ipos == E.tl[v->tl].S);
-	}
+	run(500);
+	CHECK(!E.bk.cur && bk_all(0) && E.underruns == 0);
 	bk_done();
 }
 
@@ -8012,33 +8175,9 @@ static void mix_in(int n)
 	step();
 }
 
-/* The fade a song change under a bake makes: the new song's group, dry until now, goes down all
- * the way under its bake, never up, no step, and is read until the bake is in, then not.
- */
-static void bake_fade(int j)
-{
-	float o = 1.0f;
-	int up = 0;
-
-	P.lo = LBA(1) + 1;
-	P.hi = LBA(1) + 1 + 2 * BK_H;
-	P.hits = 0;
-	for (int b = 0; b < 2300; b++) {
-		step();
-		up += E.bk.sw && (E.bk.o1 > o || o - E.bk.o1 > 0.01f);
-		o = E.bk.sw ? E.bk.o1 : o;
-		CHECK(b != 1000 || (E.bk.st == 2 && o > 0.3f && o < 0.9f && !E.voice[E.slot[0].va].under));
-	}
-	CHECK(up == 0 && o < 0.02f && E.bk.o1 == (E.bk.xs ? 0.0f : 1.0f) && !E.bk.sw && E.bk.cur == 2 && !E.bk.st && E.bk.tl == j && P.hits > 30);
-	P.hits = 0;
-	run(300);
-	CHECK(P.hits == 0 && E.underruns == 0);
-	P.hi = 0;
-}
-
 /* The same by hand, slot by slot: the lead stays the song before (it changes at a take's end, or
- * with a scene), so its wash plays on and the slots mixed in play the next song dry, the group's
- * too. The take of the last slot makes the next song the lead: its group fades out under its bake.
+ * with a scene); a slot mixed in plays the next song's bake of its stem at the wash's level if
+ * that stem is washed there, else the stem.
  */
 static void test_bake_mix_in(void)
 {
@@ -8046,35 +8185,34 @@ static void test_bake_mix_in(void)
 	key(ENG_FN, true);
 	step();
 	bk_fader(1, 170);
-	run(400);
+	run(500);
 	key(ENG_FN, false);
 	run(5);
-	CHECK(E.bk.cur == 2 && E.bk.park);
+	CHECK(E.bk.cur == 2 && bk_all(2));
 	cue_next(1);
-	int j = E.cue, va = E.bk.va;
+	int j = E.cue;
 
 	CHECK(j > 0 && E.tl[j].song.nbake == 3);
 	for (int n = 0; n < 3; n++) {
 		mix_in(n);
 		run(50);
 		CHECK(E.lead == 0 && E.slot[n].vb < 0 && E.voice[E.slot[n].va].tl == j && !E.voice[E.slot[n].va].under);
-		CHECK(E.bk.tl == 0 && E.bk.cur == 2 && E.bk.va == va && !E.bk.sw && !E.bk.st && E.bk.o1 == 1.0f && E.bk.park);
+		CHECK(E.bk.tl == 0 && E.bk.cur == 2 && !E.bk.st && bk_at(n) == (n < 2 ? 2 : 0));
 	}
 	CHECK(E.voice[E.slot[3].va].tl == 0 && E.underruns == 0);
 	take_all(ENG_FWD);
 	for (int b = 0; b < 8000 && E.lead != j; b++) {
 		step();
 	}
-	run(2);
-	CHECK(E.lead == j && E.bk.tl == j && E.bk.tl0 == 0 && E.bk.sw && !E.bk.xs && E.bk.to == 2 && E.bk.o1 == 1.0f);
-	bake_fade(j);
+	run(2500);
+	CHECK(E.lead == j && E.bk.tl == j && E.bk.cur == 2 && bk_all(2));
 	key(ENG_FN, true);
 	step();
 	bk_fader(1, 0);
-	run(400);
+	run(500);
 	key(ENG_FN, false);
 	run(5);
-	CHECK(!E.bk.cur && E.bk.va < 0 && E.bk.d1 == 1.0f && E.bk.o1 == 1.0f && E.bk.tl0 < 0 && E.underruns == 0);
+	CHECK(!E.bk.cur && bk_all(0) && E.underruns == 0);
 	bk_done();
 }
 
@@ -8084,25 +8222,24 @@ static void scene_make(int k, const int *song, const int *stem, const uint8_t *f
 static void scene_list(int n);
 static void cue_scene(void);
 
-/* A scene makes the next song the lead with a slot left on the song before (its fourth: no stem
- * of the wash's group): that stem plays on, or with set byte 498 = fade goes out with the old
- * wash and is back at the lift.
+/* A scene makes the next song the lead with a slot left on the song before (its fourth: no washed
+ * stem): that stem plays on, the washed ones play the next song's bakes.
  */
-static void bake_scene(bool fade)
+static void test_bake_scene(void)
 {
 	static const int song[4] = {1, 1, 1, -1}, stem[4] = {0, 1, 2, 0};
+	int pk = 0;
 
 	bk_setup(3, true);
-	E.cfg.w_xstems = fade;
 	scene_make(0, song, stem, NULL, NULL, 0, 0, 0, 0, NULL, NULL);
 	scene_list(1);
 	key(ENG_FN, true);
 	step();
 	bk_fader(1, 170);
-	run(400);
+	run(500);
 	key(ENG_FN, false);
 	run(5);
-	CHECK(E.bk.cur == 2 && E.bk.park);
+	CHECK(E.bk.cur == 2 && bk_all(2));
 	cue_scene();
 	take_all(ENG_FWD);
 	for (int b = 0; b < 8000 && E.lead == 0; b++) {
@@ -8110,13 +8247,10 @@ static void bake_scene(bool fade)
 	}
 	int j = E.lead;
 
-	run(2);
-	CHECK(j > 0 && E.tl[j].song.lba == LBA(1) && E.bk.tl == j && E.bk.tl0 == 0 && E.bk.sw && E.bk.xs == fade);
-	bake_fade(j);
-	CHECK(E.voice[E.slot[3].va].tl == 0 && E.voice[E.slot[3].va].stem == 3 && !E.voice[E.slot[3].va].under && E.bk.xs == fade);
-	int pk = 0;
-
-	for (int n = 0; n < 3; n++) { /* the others cut (the first is the wash's cut): it alone is heard */
+	run(2500);
+	CHECK(j > 0 && E.tl[j].song.lba == LBA(1) && E.bk.tl == j && E.bk.cur == 2 && bk_all(2));
+	CHECK(E.voice[E.slot[0].va].tl == j && E.voice[E.slot[3].va].tl == 0 && E.voice[E.slot[3].va].stem == 3);
+	for (int n = 0; n < 3; n++) { /* the others cut: it alone is heard */
 		tap(ENG_T1 + n);
 	}
 	run(100);
@@ -8126,7 +8260,7 @@ static void bake_scene(bool fade)
 			pk = abs(out[i]) > pk ? abs(out[i]) : pk;
 		}
 	}
-	CHECK(fade ? pk == 0 : pk > 100);
+	CHECK(pk > 100);
 	for (int n = 0; n < 3; n++) {
 		tap(ENG_T1 + n);
 	}
@@ -8134,70 +8268,68 @@ static void bake_scene(bool fade)
 	key(ENG_FN, true);
 	step();
 	bk_fader(1, 0);
-	run(400);
+	run(500);
 	key(ENG_FN, false);
 	run(5);
-	CHECK(!E.bk.cur && E.bk.va < 0 && E.bk.d1 == 1.0f && E.bk.o1 == 1.0f && !E.bk.xs && E.bk.tl0 < 0 && E.underruns == 0);
+	CHECK(!E.bk.cur && bk_all(0) && E.underruns == 0);
 	bk_done();
 }
 
-static void test_bake_scene(void)
-{
-	bake_scene(false);
-	bake_scene(true);
-}
-
-/* The next song has no bakes: the wash of the song before plays on over it (its track read on its
- * own timeline, the fader still picks its levels) until the lift; then the layer is the plain one.
+/* The next song has no bakes: a washed stem a scene leaves on the song before plays its bake on
+ * (the layer stays, the fader still picks that song's levels) until the lift; then the layer is
+ * the plain one.
  */
 static void test_bake_keep(void)
 {
+	static const int song[4] = {-1, 2, 2, 2}, stem[4] = {0, 1, 2, 3};
+
 	if (NSONG < 3) {
 		return;
 	}
 	bk_setup(3, true);
+	scene_make(0, song, stem, NULL, NULL, 0, 0, 0, 0, NULL, NULL);
+	scene_list(1);
 	key(ENG_FN, true);
 	step();
 	bk_fader(1, 170);
-	run(400);
+	run(500);
 	key(ENG_FN, false);
 	run(5);
-	CHECK(E.bk.cur == 2 && E.bk.park);
-	cue_next(1);
-	run(20);
-	cue_next(1);
-	int j = E.cue, va = E.bk.va;
-
-	CHECK(j > 0 && E.tl[j].song.nbake == 0);
+	CHECK(E.bk.cur == 2 && bk_all(2));
+	cue_scene();
 	take_all(ENG_FWD);
-	for (int b = 0; b < 8000 && E.lead != j; b++) {
+	for (int b = 0; b < 8000 && E.lead == 0; b++) {
 		step();
 	}
+	int j = E.lead;
+
 	run(2500);
-	CHECK(E.lead == j && E.bk.keep && E.bk.tl == 0 && E.bk.cur == 2 && E.bk.va == va && E.voice[va].tl == 0 && E.tl[0].used);
-	CHECK(!E.voice[va].under && E.voice[va].ipos == E.tl[0].S && E.underruns == 0);
-	for (int n = 0; n < 4; n++) { /* the new song's stems all play (it has no group) */
-		CHECK(E.voice[E.slot[n].va].tl == j && !E.voice[E.slot[n].va].under);
+	CHECK(j > 0 && E.tl[j].song.nbake == 0 && E.bk.tl >= 0 && E.bk.kn == 3 && E.bk.cur == 2 && E.tl[0].used);
+	CHECK(E.voice[E.slot[0].va].tl == 0 && bk_at(0) == 2 && bk_all(2) && E.underruns == 0);
+	for (int n = 1; n < 4; n++) { /* the new song's stems all play (it has no bakes) */
+		CHECK(E.voice[E.slot[n].va].tl == j && !E.voice[E.slot[n].va].bk);
 	}
 	/* the fader still picks the song before's levels */
 	key(ENG_FN, true);
 	step();
 	bk_fader(1, 255);
-	run(400);
-	CHECK(E.bk.keep && E.bk.cur == 3 && E.voice[E.bk.va].tl == 0);
+	run(500);
+	CHECK(E.bk.cur == 3 && bk_at(0) == 3 && E.voice[E.slot[0].va].tl == 0);
 	/* the lift: the wash goes, and the layer with it */
 	bk_fader(1, 0);
-	run(400);
+	run(500);
 	key(ENG_FN, false);
 	run(5);
-	CHECK(!E.bk.keep && E.bk.tl < 0 && !E.bk.cur && E.bk.va < 0 && E.underruns == 0 && E.nacks == 0);
+	CHECK(E.bk.tl < 0 && !E.bk.cur && !E.bk.kn && bk_at(0) == 0 && E.underruns == 0 && E.nacks == 0);
 	bk_done();
 }
 
-/* Function + fwd held. The wash off: it comes in over a beat at the fader's level, or with the
- * fader at its bottom at the deepest bake, which the fader takes over when it reaches it. The wash
- * on: the freeze while held (the bake loops where it is, the other stems play on); let go, the
- * bake is back on the song. The gesture neither latches the layer nor lets it go.
+/* Function + fwd held. The wash off: it comes in over a beat (shared out among the washed stems)
+ * at the fader's level, or with the fader at its bottom at the deepest level, which the fader
+ * takes over when it reaches it. The wash on: the freeze while held (each washed stem's bake loops
+ * its next quarter second there and back, no other voice; the other stems play on); let go, the
+ * bakes are back on the song, a stem at a time. The gesture neither latches the layer nor lets it
+ * go.
  */
 static void test_bake_fwd(void)
 {
@@ -8218,12 +8350,12 @@ static void test_bake_fwd(void)
 		run(40);
 		CHECK(E.bk.want == 3 && E.bk.pick && E.bk.to == 3); /* the entry: the deepest */
 		run(150);
-		CHECK(E.bk.st == 2 && E.bk.x > 0.4f && E.bk.x < 1.0f && E.bk.len == 250); /* a beat at 120 */
+		CHECK(E.bk.st == 2 && E.bk.len == 250); /* a beat at 120 */
 		key(ENG_FWD, false);
 		run(5);
 		key(ENG_FN, false);
-		run(300);
-		CHECK(E.bk.cur == 3 && !E.bk.st && E.gr.layer == !!lat && E.spd_i == 0 && E.nacks == n0);
+		run(400);
+		CHECK(E.bk.cur == 3 && !E.bk.st && bk_all(3) && E.gr.layer == !!lat && E.spd_i == 0 && E.nacks == n0);
 		/* the fader takes over when it reaches the level */
 		key(ENG_FN, true);
 		step();
@@ -8233,23 +8365,32 @@ static void test_bake_fwd(void)
 		bk_fader(1, 250);
 		CHECK(!E.bk.pick);
 		bk_fader(1, 170);
-		run(400);
-		CHECK(E.bk.cur == 2);
+		run(500);
+		CHECK(E.bk.cur == 2 && bk_all(2));
 		/* the freeze */
-		int64_t s0 = E.voice[E.slot[2].va].ipos;
+		int64_t s0 = E.voice[E.slot[2].va].ipos, lo = 0, hi = 0;
+		int turns = 0, d = 1;
 
 		key(ENG_FWD, true);
 		run(130);
-		CHECK(E.bk.frz && E.bk.vf >= 0 && E.voice[E.bk.va].br && E.brp.slot < 0);
-		run(500);
-		CHECK(E.bk.frz && !E.voice[E.bk.vf].under && E.voice[E.bk.va].ipos < E.brp.lz && E.voice[E.bk.va].ipos >= E.brp.la);
-		CHECK(E.voice[E.slot[2].va].ipos == E.tl[0].S && E.tl[0].S > s0 + 60000); /* the song plays on */
+		const struct eng_voice *v = &E.voice[E.slot[0].va];
+
+		CHECK(E.bk.frz && v->bk == (2 | 0x80) && v->det && E.voice[E.slot[1].va].bk == (2 | 0x80) && bk_voices() == 4);
+		lo = hi = v->ipos;
+		for (int b = 0; b < 500; b++) {
+			step();
+			lo = v->ipos < lo ? v->ipos : lo;
+			hi = v->ipos > hi ? v->ipos : hi;
+			turns += v->dir != d;
+			d = v->dir;
+		}
+		CHECK(E.bk.frz && lo >= E.bk.fz[0] - 200 && hi <= E.bk.fz[0] + 12 * 2 * ENG_FPB + 200 && hi - lo > 11 * 2 * ENG_FPB && turns >= 3);
+		CHECK(E.voice[E.slot[2].va].ipos == E.tl[0].S && E.tl[0].S > s0 + 60000 && bk_voices() == 4); /* the song plays on */
 		key(ENG_FWD, false);
 		run(3);
-		CHECK(!E.bk.frz && E.bk.st && E.bk.vb >= 0);
-		run(200);
-		CHECK(!E.bk.st && E.bk.vf < 0 && E.bk.cur == 2 && E.brp.v < 0 && !E.voice[E.bk.va].br &&
-		      E.voice[E.bk.va].ipos == E.tl[0].S);
+		CHECK(!E.bk.frz && (E.slot[0].vb >= 0 || E.slot[1].vb >= 0));
+		run(300);
+		CHECK(!E.bk.st && E.bk.cur == 2 && bk_all(2) && bk_voices() == 4);
 		key(ENG_FN, false);
 		run(50);
 		CHECK(E.gr.layer == !!lat && E.underruns == 0 && E.nacks == n0);
@@ -9887,7 +10028,7 @@ static void scene_make(int k, const int *song, const int *stem, const uint8_t *f
 
 		le32(p, s >= 0 ? song_uid(s) : s == -2 ? 0xDEADBEEFu : 0);
 		le32(p + 4, s >= 0 ? LBA(s) : s == -2 ? LBA(0) : 0);
-		le32(p + 8, s >= 0 || s == -2 ? SLEN : 0);
+		le32(p + 8, s >= 0 ? items[s].blocks : s == -2 ? items[0].blocks : 0); /* (a baked song: its own extent) */
 		p[12] = (uint8_t)stem[n];
 		p[13] = (uint8_t)(fl ? fl[n] : 0) | (s == -1 ? ENG_SF_KEEP : 0) |
 			(chains && s >= 0 ? ENG_SF_CHAIN : 0);
@@ -11110,6 +11251,8 @@ int main(int argc, char **argv)
 	test_grain_acts_lofi();
 	test_grain_brake_lift();
 	test_bake();
+	test_bake_four();
+	test_bake_model();
 	test_bake_layer();
 	test_bake_fwd();
 	test_bake_song_change();

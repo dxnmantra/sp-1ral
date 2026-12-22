@@ -101,6 +101,25 @@ export function sums(pcm, mask, amt) {
   return { group, rest };
 }
 
+/** The most levels a wash of that many stems can have: a track a washed stem and level, 28 in a song's table. */
+export const TRACKS = 28;
+export const maxLevels = (washed) => Math.min(LEVELS, Math.floor(TRACKS / Math.max(1, washed)));
+/** A song's bakes: for each washed stem (in stem order) its levels' tracks, each the stem's dry share and its wash,
+ *  (1 - a) x stem + wash(a x stem), a the stem's amount: what its slot plays in the stem's place at that level.
+ *  pcm: the stems at the engine's rate; each(track) -> what is kept of it (the packer's: its encoding). */
+export function renderStemBakes(w, wash, pcm, mask, amt, hs, key = 0x40, progress, each = (t) => t) {
+  const n = Math.max(...pcm.map((p) => p.length)), ws = pcm.map((_, i) => i).filter((i) => share(mask, amt, i) > 0), out = [];
+  ws.forEach((i, q) => {
+    const a = share(mask, amt, i), p = pcm[i], inp = new Int16Array(n);
+    for (let k = 0; k < p.length; k++) inp[k] = Math.round(a * p[k]);
+    for (const t of renderBakes(w, wash, inp, hs, key, progress && ((f) => progress((q + f) / ws.length)))) {
+      if (a < 1) for (let k = 0; k < p.length; k++) t[k] = Math.max(-32768, Math.min(32767, t[k] + Math.round((1 - a) * p[k])));
+      out.push(each(t));
+    }
+  });
+  return out;
+}
+
 /** Instantiate render.wasm (its bytes, or a compiled module). */
 export async function washEngine(wasm) {
   const mod = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);

@@ -153,18 +153,20 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 		s->stem[i].gain = trim_gain((int8_t)st[9]);
 		end = start + len > end ? start + len : end;
 	}
-	/* the baked wash (byte 499: the count, the group): N tracks of one length, the last one
-	 * ending at the extent's last block (their table, not read here)
+	/* the baked wash (byte 499: the levels, the washed stems): a track a washed stem and level,
+	 * all of one length, the last one ending at the extent's last block (their table, not read
+	 * here). A song baked as one track a level for its whole group does not pass (its tracks
+	 * are too few for its stems): it plays dry.
 	 */
-	uint32_t nb = h[499] & 15u, room = blocks - 1 > end ? blocks - 1 - end : 0;
+	uint32_t nb = h[499] & 15u, nt = nb * (uint32_t)__builtin_popcount(h[499] >> 4), room;
 
 	end = s->notes && s->notes + s->notes_len > end ? s->notes + s->notes_len : end;
 	room = blocks - 1 > end ? blocks - 1 - end : 0;
-	if (nb && nb <= 8 && h[499] >> 4 && room && room % nb == 0 &&
-	    room / nb >= (((s->frames + bsh) >> bsh) + ENG_FPB - 1) / ENG_FPB) {
+	if (nt && nb <= 8 && nt <= 28 && room && room % nt == 0 &&
+	    room / nt >= (((s->frames + bsh) >> bsh) + ENG_FPB - 1) / ENG_FPB) {
 		s->nbake = nb;
 		s->bgrp = h[499] >> 4;
-		s->blen = room / nb;
+		s->blen = room / nt;
 		s->bake = lba + end;
 	}
 	return 0;

@@ -271,19 +271,37 @@ export class WashPlayer {
     return new Int16Array(w.memory.buffer, w.sp1ll_wash_out(), 2 * n);
   }
   bake(k, n = N) { return new Int16Array(this.w.memory.buffer, this.w.sp1ll_wash_bake(k), 2 * n); }
-  /** Start again at frame f: the grains' windows filled from the second before it. */
+  /** Start again at frame f: the grains' windows filled from the seconds before it. */
   seek(f) { this.pos = f; this.fresh = true; }
-  /** The grains' windows filled (with the settings as they are at the first run) from the 1.1 s before pos; at the
-   *  song's start, where there is none, from its first 1.1 s: a wash starts with sound, a bake as the audition. */
+  /** The player made as a bake is at pos (with the settings as they are at the first run). A bake begins by running
+   *  the song's first 1.1 s (PRE.start) before its frame 0, so a wash starts with sound. Near the start the player
+   *  comes the same way, from the start: the bake's samples. Further in, it starts PRE's seconds back with every
+   *  level's scan where the bake's is there (sp1ll_wash_at) and runs up to pos: what the grains hold is then the
+   *  bake's but for what they kept from before that. */
   fill() {
-    const f = this.pos, pre = Math.ceil((48000 >> this.hs) * (this.long ? 6.5 : 1.1) / N) * N; // (a level with memory: its 5.3 s too)
+    const f = this.pos, rate = 48000 >> this.hs, block = 96 >> this.hs;
+    const frames = (secs) => Math.ceil(rate * secs / N) * N;
+    const lead = frames(this.long ? PRE.memory : PRE.start), back = frames(this.long ? PRE.memory : PRE.seek);
     this.fresh = false;
     this.w.sp1ll_wash_begin(this.hs);
-    this.pos = Math.max(0, f - pre);
-    for (const end = this.pos + pre; this.pos < end;) this.run(Math.min(N, end - this.pos));
+    if (f <= back) {
+      this.pos = 0; this.skip(lead);
+      this.pos = 0; this.skip(f);
+    } else {
+      this.w.sp1ll_wash_at(Math.round((lead + f - back) / block));
+      this.pos = f - back; this.skip(f);
+    }
     this.pos = f;
   }
+  /** Run on to frame `to`, unheard. */
+  skip(to) { while (this.pos < to) this.run(Math.min(N, to - this.pos)); }
 }
+
+/** Seconds a player runs unheard to be as the bake is at a place: start, what a bake itself runs of the song's first
+ *  second before its frame 0; seek, how far back a player begins after a seek (the deep levels keep what they read:
+ *  with 1.1 s the deepest of the default ladder was 3 to 4 dB low for a quarter second and level only after 3 s);
+ *  memory, the same with a level's memory on (its 5.3 s). The time a seek takes grows with them. */
+export const PRE = { start: 1.1, seek: 4, memory: 6.5 };
 
 /** Every level's track: [Int16Array] (interleaved stereo, the group's length), from the song's start. */
 export function renderBakes(w, wash, group, hs, key = 0x40, progress, gains = null) {

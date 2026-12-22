@@ -230,6 +230,26 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
       const first = dB(rms(made, 0, 960), rms(plain, 0, 960)), all = dB(rms(made), rms(plain));
       assert.ok(Math.abs(first - want) < 0.5 && Math.abs(all - want) < 0.5, `after a seek the make-up is ${want.toFixed(2)} dB at once (${first.toFixed(2)}) and stays (${all.toFixed(2)})`);
     } }
+  // a seek: near the song's start the player comes as the bake came, from the start (the bake's samples); further in it
+  // starts PRE.seek back with every level's scan where the bake's is there (a song loud and quiet by turns, the deepest
+  // level: half a second after the seek the audition is the track's level; with 1.1 s and the scans at rest it was 5 to 8 dB under)
+  { const turns = Int16Array.from({ length: 2 * 24000 * 20 }, (_, i) => Math.round(pcm[0][i % pcm[0].length] * ((i / 48000 | 0) % 2 ? 1 : 0.15)));
+    const w4 = WA.washDef(4), eng = await WA.washEngine(wasm), g = WA.measureGains(eng, w4, WA.gainSegments(turns, 1), 1, 1);
+    const track = WA.renderStemBakes(eng, w4, [turns], 1, null, 1, 0)[3], second = 2 * 24000;
+    const rms = (x, a, b) => { let e = 0; for (let i = a; i < b; i++) e += x[i] * x[i]; return Math.sqrt(e / (b - a)); };
+    const after = async (at) => { // the second after a seek to `at` seconds, the wash alone at the top
+      const q = new WA.WashPlayer(await WA.washEngine(wasm), null, null, 1), out = new Int16Array(second);
+      q.mix([turns], 1, 0, null); q.set(WA.washPar(w4, 0, 255, true, [g])); q.seek(24000 * at);
+      for (let f = 0; f < 24000; f += WA.N) out.set(q.run(Math.min(WA.N, 24000 - f)), 2 * f);
+      return out;
+    };
+    const there = (at) => Int16Array.from(track.subarray(second * at, second * (at + 1)), M);
+    assert.ok(2 < WA.PRE.seek && WA.PRE.seek < 7);
+    eqBytes(new Uint8Array((await after(2)).buffer), new Uint8Array(there(2).buffer), "a seek 2 s in == the bake there");
+    for (const at of [7, 8, 12.5]) {
+      const d = 20 * Math.log10(rms(await after(at), second / 2, second) / rms(there(at), second / 2, second));
+      assert.ok(Math.abs(d) < 2.5, `a seek to ${at} s: half a second on the audition is ${d.toFixed(2)} dB from the track`);
+    } }
   // a fader's stop is its level alone: with 4 levels the byte nearest level 1 (64 of 255) plays bake 1 and nothing of bake 2
   { const w4 = WA.washDef(4), b4 = WA.renderBakes(await WA.washEngine(wasm), w4, group, 1, 0), q = new WA.WashPlayer(await WA.washEngine(wasm), group, null, 1), out = new Int16Array(2 * F);
     q.set(WA.washPar(w4, 0, 64)); while (q.pos < F) { const at = q.pos; out.set(q.run(), 2 * at); }

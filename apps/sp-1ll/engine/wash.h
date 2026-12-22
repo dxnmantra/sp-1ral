@@ -52,6 +52,11 @@ void wash_lv_init(struct wash_lv *w, uint32_t idx);
  */
 void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const float *ir, float *ol,
 		 float *orr, int nb, float mk);
+/* A level just begun, put where its scan and its drift's clock are after that many blocks with
+ * these settings (a player that starts inside the song: its read point is where the bake's is
+ * there; what the grains hold is the player's to fill by running the seconds before).
+ */
+void wash_lv_at(struct wash_lv *w, const uint8_t *rec, uint32_t blocks);
 
 /* Fader 2 (f, 0..1) over n bakes: the bottom is the dry group, bake k sits at k / n, and
  * between two neighbors the lower one fades out as the upper comes in, at equal power (the

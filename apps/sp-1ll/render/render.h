@@ -92,6 +92,7 @@ int16_t *sp1ll_wash_rest(void);
 int16_t *sp1ll_wash_out(void);
 int16_t *sp1ll_wash_bake(int k);
 void sp1ll_wash_begin(int hs);
+void sp1ll_wash_at(uint32_t blocks); /* after begin, the params set: the levels' scans as after that many blocks (96 >> hs frames each) */
 void sp1ll_wash_run(int n);
 int sp1ll_wash_master(int v); /* a sample of a sum through the player's last step */
 

@@ -10,6 +10,49 @@ void wash_lv_init(struct wash_lv *w, uint32_t idx)
 	}
 }
 
+/* The scan's reach in the window (the most the read point falls behind) and its step a block. */
+static float scan_reach(const uint8_t *rec)
+{
+	float max = (float)(FX_GRAIN_LEN - 2 * FX_GRAIN_BLK);
+
+	return max - (1.0f - (float)rec[WASH_HEAD] * (1.0f / 255.0f)) * max;
+}
+
+static float scan_step(const uint8_t *rec)
+{
+	return (float)(255 - rec[WASH_SCAN]) * (FX_GRAIN_BLK * (1.0f / 255.0f));
+}
+
+/* One block of the scan, as the granular mode's: below the song's speed the read point falls
+ * behind the playhead, turns at the window's oldest audio and comes back.
+ */
+static void scan_next(float *lag, bool *back, float d, float reach)
+{
+	*lag += *back ? -d : d;
+	if (*lag >= reach) {
+		*lag = reach;
+		*back = true;
+	} else if (*lag <= 0.0f) {
+		*lag = 0.0f;
+		*back = false;
+	}
+}
+
+void wash_lv_at(struct wash_lv *w, const uint8_t *rec, uint32_t blocks)
+{
+	float d = scan_step(rec), reach = scan_reach(rec), lag = 0.0f;
+	bool back = false;
+
+	for (uint32_t b = 0; b < blocks; b++) {
+		scan_next(&lag, &back, d, reach);
+	}
+	for (int j = 0; j < WASH_LAYERS; j++) {
+		w->lag[j] = lag;
+		w->back[j] = back;
+	}
+	w->blk = blocks;
+}
+
 void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const float *ir, float *ol,
 		 float *orr, int nb, float mk)
 {
@@ -35,7 +78,7 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 	w->dr += 0.01f * (w->drt - w->dr);
 	for (int j = 0; j < nl; j++) {
 		struct fx_grain *g = &w->g[j];
-		float l[96] = {0}, r[96] = {0}, d = (float)(255 - rec[WASH_SCAN]) * (FX_GRAIN_BLK * u);
+		float l[96] = {0}, r[96] = {0}, d = scan_step(rec);
 
 		g->speed = 0.5f;
 		g->pitch = (float)rec[WASH_PITCH] * u;
@@ -61,17 +104,7 @@ void wash_lv_run(struct wash_lv *w, const uint8_t *rec, const float *il, const f
 
 		g->fbg = g->fbg > lim ? lim : g->fbg;
 		g->fbg *= ctl;
-		/* the scan, as the granular mode's: below the song's speed the read point falls
-		 * behind the playhead, turns at the window's oldest audio and comes back
-		 */
-		w->lag[j] += w->back[j] ? -d : d;
-		if (w->lag[j] >= max - base) {
-			w->lag[j] = max - base;
-			w->back[j] = true;
-		} else if (w->lag[j] <= 0.0f) {
-			w->lag[j] = 0.0f;
-			w->back[j] = false;
-		}
+		scan_next(&w->lag[j], &w->back[j], d, scan_reach(rec));
 		float c = (float)g->w - base - w->lag[j] - w->dr * (float)rec[WASH_DRIFT] * (0.25f * u) * max;
 		float top = (float)g->w, low = (float)g->w - max;
 

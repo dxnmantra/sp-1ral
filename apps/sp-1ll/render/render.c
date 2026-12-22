@@ -428,6 +428,15 @@ void sp1ll_wash_begin(int hs)
 	fx_hs = 0;
 }
 
+void sp1ll_wash_at(uint32_t blocks)
+{
+	for (int s = 0; s < SP1LL_WASH_STEMS; s++) {
+		for (uint32_t k = 0; k < WASH_LEVELS; k++) {
+			wash_lv_at(&W.lv[s][k], W.par + 8 + WASH_REC * k, blocks);
+		}
+	}
+}
+
 static int16_t wash_i16(float v)
 {
 	float a = v < 0.0f ? v - 0.5f : v + 0.5f;

@@ -87,6 +87,9 @@ void sp1ll_bake_run(int n);
  * and three peaks around each point, their gains found so the response lies on the line
  * (between neighbors up to 24 dB an octave apart: within 1 dB at the points, 2 dB between them,
  * never 0.5 dB over the highest point; the studio lets no point be put steeper). A first point
+ * Under all of it, whatever the curve (and with none), a high-pass at 14 Hz, 24 dB an octave:
+ * nothing under 20 Hz reaches the grains (on top of the fitted line: a quarter of a dB at
+ * 20 Hz). A first point
  * on the floor is the corner the line leaves the floor at: below it everything goes on down
  * to nothing (two one-pole high-passes an octave under it). The response is what
  * sp1ll_wash_cut's coefficients give, and that is the line the studio draws.
@@ -100,7 +103,7 @@ void sp1ll_bake_run(int n);
 #define SP1LL_WASH_PAR 224
 #define SP1LL_WASH_CUT 192 /* par: the cut curve */
 #define SP1LL_WASH_CUT_PTS 6
-#define SP1LL_WASH_CUT_SECS (42 + 3 * SP1LL_WASH_CUT_PTS) /* the filter's sections at most */
+#define SP1LL_WASH_CUT_SECS (2 + 42 + 3 * SP1LL_WASH_CUT_PTS) /* the filter's sections at most (the first two: the high-pass under 20 Hz) */
 #define SP1LL_WASH_CUT_F (4 + 5 * SP1LL_WASH_CUT_SECS) /* doubles sp1ll_wash_cut gives */
 #define SP1LL_WASH_MK  160 /* par: the make-up's gains, a byte a washed stem and level (8 a stem; engine/wash.h WASH_MK_DB) */
 #define SP1LL_WASH_STEMS 4 /* the player: a wash a washed stem (par 5: how many, 0 = 1; par 6: the muted ones, a bit each); sp1ll_wash_stem(s): stem s's share in, sp1ll_wash_in = stem 0's; bake k is stem 0's level k */

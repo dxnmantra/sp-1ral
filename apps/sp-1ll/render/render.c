@@ -449,6 +449,7 @@ void sp1ll_wash_at(uint32_t blocks)
 #define CUT_PEAKS  3    /* peaks a point, a sixth of an octave apart */
 #define CUT_GRID   184  /* the frequencies the fit looks at: 16 an octave, 8 Hz .. 20 kHz */
 #define CUT_ITER   12
+#define CUT_UNDER  14.0 /* the high-pass that is always there, Hz (24 dB an octave: a quarter of a dB down at 20 Hz, 12 at 10, 36 at 5) */
 #define CUT_AFTER  3    /* steps more, once the sections with under CUT_LEAST dB to do are out */
 #define CUT_LEAST  0.1
 #define CUT_LN2    0.69314718055994531
@@ -602,6 +603,27 @@ static void cut_peak(double *c, double w, double g)
 	c[4] = (1.0 - be) * n;
 }
 
+/* The high-pass under everything, whatever the curve: nothing under 20 Hz reaches the grains.
+ * Two sections (c[0 .. 9]) at w, a fourth-order Butterworth's (Q 0.5412 and 1.3066). It is not
+ * part of what the curve is fitted to (the fit would lift what it takes back up).
+ */
+static void cut_under(double *c, double w)
+{
+	static const double q[2] = { 0.54119610, 1.30656296 };
+	double co, si;
+
+	cut_cs(w, &co, &si);
+	for (int j = 0; j < 2; j++, c += 5) {
+		double al = si / (2.0 * q[j]), n = 1.0 / (1.0 + al);
+
+		c[0] = 0.5 * (1.0 + co) * n;
+		c[1] = -(1.0 + co) * n;
+		c[2] = c[0];
+		c[3] = -2.0 * co * n;
+		c[4] = (1.0 - al) * n;
+	}
+}
+
 /* The fit's table: the sections' places (w; the shelves first), the grid's cos w, sin w, cos 2w,
  * sin 2w and target, and the least squares' own room.
  */
@@ -746,7 +768,9 @@ static void cut_design(const uint8_t *q, double fs, double *v)
 
 	memset(v, 0, sizeof(double) * SP1LL_WASH_CUT_F);
 	v[0] = 1.0;
-	if (l.n < 2) {
+	if (l.n < 2) { /* no curve: nothing but the high-pass under 20 Hz */
+		cut_under(v + 4, 2.0 * CUT_PI * CUT_UNDER / fs);
+		v[3] = 2.0;
 		return;
 	}
 	for (int i = 0; i < l.n; i++) {
@@ -763,6 +787,7 @@ static void cut_design(const uint8_t *q, double fs, double *v)
 		v[1] = 1.0 / (1.0 + si / co);
 		v[2] = (1.0 - si / co) * v[1];
 	}
+	cut_under(v + 4, 2.0 * CUT_PI * CUT_UNDER / fs);
 	/* the sections: a shelf every quarter octave, and three peaks around each point */
 	CF.shelves = 0;
 	for (double f = CUT_FIRST; f <= top && CF.shelves < CUT_SHELVES; f *= 1.189207115002721) {
@@ -817,9 +842,9 @@ static void cut_design(const uint8_t *q, double fs, double *v)
 	if (cut_fit(CUT_AFTER, highest) > cost + 0.01 * (double)CF.grid) {
 		memcpy(CF.best, CF.all, sizeof(CF.g));
 	}
-	v[3] = (double)CF.secs;
+	v[3] = (double)(2 + CF.secs);
 	for (int k = 0; k < CF.secs; k++) {
-		double *c = v + 4 + 5 * k, g = CF.best[k];
+		double *c = v + 4 + 5 * (2 + k), g = CF.best[k];
 
 		c[0] = 1.0; /* (a section with nothing to do: left out of the run) */
 		if (g != 0.0) {

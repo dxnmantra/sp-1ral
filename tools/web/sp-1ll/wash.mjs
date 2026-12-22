@@ -70,7 +70,7 @@ export function cutBytes(cut) {
  *  renderer's par is left with this curve in it: w is one kept for this, not a player's. */
 export function cutFilter(w, cut, hs) {
   new Uint8Array(w.memory.buffer, w.sp1ll_wash_par() + PAR_CUT, 2 + 3 * CUT.MAX).set(cutBytes(cut));
-  return new Float64Array(w.memory.buffer, w.sp1ll_wash_cut(hs ? 1 : 0), 4 + 5 * (42 + 3 * CUT.MAX)).slice();
+  return new Float64Array(w.memory.buffer, w.sp1ll_wash_cut(hs ? 1 : 0), 4 + 5 * (2 + 42 + 3 * CUT.MAX)).slice();
 }
 /** What that filter does at hz, in dB (-Infinity: nothing left): the response its numbers have, at their rate. */
 export function cutDb(f, hz, hs) {

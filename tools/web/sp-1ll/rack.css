@@ -433,8 +433,8 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 #wash-dep-box { margin-top: 6px; }
 #wash-fstrip { position: absolute; left: 5px; right: 6px; bottom: 0; height: 15px; cursor: ew-resize; touch-action: none; }
 #wash-fstrip:focus-visible { outline: 2px solid rgb(var(--accent-rgb)); outline-offset: 1px; }
-#wash-dep-box .dl { position: absolute; left: 10px; top: 9px; pointer-events: none; } /* (where a curve that rises to the right leaves room) */
-#wash-dep-box .dl + .dl { left: auto; right: 10px; top: auto; bottom: 22px; }
+#wash-dep-box .dl { position: absolute; left: 10px; top: 9px; pointer-events: none; }
+#wash-dep-box .dl + .dl { top: auto; bottom: 30px; } /* (both at the left: they name the way up; a fresh wash's curve runs along the bottom under this one, clear of it) */
 #wash-hand { display: block; margin-top: 6px; }
 #wash-hand:empty { display: none; }
 #wash-cut-box .cp, #wash-dep-box .cp { position: absolute; width: 17px; height: 17px; transform: translate(-50%, -50%); cursor: grab; }

@@ -217,8 +217,7 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
       const a = amount / 255, g = WA.measureGains(eng, wash, segs, a, 1), g2 = WA.measureGains(await WA.washEngine(wasm), wash, WA.gainSegments(long, 1), a, 1);
       assert.deepEqual([...g], [...g2], "the same gains from another engine: the bake's are the audition's");
       const tr = WA.renderStemBakes(eng, wash, [long], 1, [amount], 1, 0), off = tr.map((t) => +dB(rms(t), rms(long)).toFixed(2));
-      // (1.25 dB: the gain is measured on pieces of the stem, the track is the whole of it; the deepest level's long memory is 1.1 dB apart on this signal)
-      assert.ok(off.every((d, k) => Math.abs(d) <= 1.25 || g[k] === 255), `amount ${amount}: the tracks against the stem ${off} dB (gains ${[...g.subarray(0, 3)]} of 255 = 12 dB)`);
+      assert.ok(off.every((d, k) => Math.abs(d) <= 1 || g[k] === 255), `amount ${amount}: the tracks against the stem ${off} dB (gains ${[...g.subarray(0, 3)]} of 255 = 12 dB)`);
       if (amount !== 255) continue;
       // a seek: the gain is there from the first frame, the same number (the audition with it against without it)
       const afterSeek = async (gains) => {
@@ -322,7 +321,11 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
     // a point lifted off the floor: the line stays where it was (under the floor it goes on down, above it nothing moves)
     { const at = (db) => WA.cutFilter(eng, kept({ join: "linear", pts: [{ hz: 60, db }, { hz: 240, db: 0 }] }), 0), on = at(-48), lifted = at(-48 + 48 / 255);
       for (const hz of [60, 85, 120, 240, 1000]) assert.ok(Math.abs(WA.cutDb(on, hz, 0) - WA.cutDb(lifted, hz, 0)) < 0.5, `off the floor, ${hz} Hz: ${WA.cutDb(on, hz, 0).toFixed(2)} to ${WA.cutDb(lifted, hz, 0).toFixed(2)} dB`);
-      assert.ok(WA.cutDb(on, 60, 0) < -47.5 && WA.cutDb(on, 60, 0) > -51 && WA.cutDb(on, 1, 0) < -80 && WA.cutDb(lifted, 1, 0) > -49, "the floor point is the corner the line leaves the floor at; under it on down to nothing"); }
+      assert.ok(WA.cutDb(on, 60, 0) < -47.5 && WA.cutDb(on, 60, 0) > -51 && WA.cutDb(on, 1, 0) < -80 && WA.cutDb(lifted, 30, 0) > -49, "the floor point is the corner the line leaves the floor at; under it on down to nothing"); }
+    // nothing under 20 Hz reaches the grains, whatever the curve (a high-pass under it all, a quarter of a dB at 20 Hz): with no cut drawn, and under a fresh wash's first point (which is off the floor)
+    { const none = WA.cutFilter(eng, WA.cutOfKnob(0), 0), fresh = WA.cutFilter(eng, WA.cutDef(), 0);
+      assert.ok(WA.cutDb(none, 20, 0) > -0.5 && WA.cutDb(none, 30, 0) > -0.1 && WA.cutDb(none, 10, 0) < -10 && WA.cutDb(none, 5, 0) < -30, `no cut drawn: ${[5, 10, 20, 30].map((hz) => WA.cutDb(none, hz, 0).toFixed(2))} dB at 5, 10, 20, 30 Hz`);
+      assert.ok(WA.cutDb(fresh, 10, 0) < -40 && WA.cutDb(fresh, 5, 0) < -60 && WA.cutDb(fresh, 1, 0) < -100, `a fresh wash: ${[1, 5, 10].map((hz) => WA.cutDb(fresh, hz, 0).toFixed(1))} dB at 1, 5, 10 Hz`); }
     const bytes = (w) => WA.renderBakes(eng, { levels: wash.levels, ...w }, group, 1)[2], moved = WA.cutOfKnob(153); moved.pts[1].hz *= 2;
     const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
     assert.ok(same(bytes({ lowcut: 153 }), bytes({ cut: WA.cutOfKnob(153) })), "a wash kept with the knob bakes as its curve");

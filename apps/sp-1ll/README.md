@@ -627,8 +627,12 @@ the faders are the mode's, each waiting for a move like a macro (the flavor macr
 are not played in this mode). On a song with a baked wash
 the layer finds its faders where they stood as volumes, mostly at the top, so one pulled down from
 there is not taken on its way (its device would come up near full for the length of the pull): it
-is taken at the bottom, or once it turns up by the pickup from the lowest place it reached. One
-moved up is taken from where it stands. The same for space, the wash's level, color and ring. Each fader is a macro and Track 1 / 2 / 3 held are actions, both
+is taken at the bottom, once it turns up by the pickup from the lowest place it reached, or where
+it comes to rest: left 120 ms above the bottom it means "this much", and the device's amount
+glides there over 150 ms (the wash's level goes there by its move), never a jump. A steady pull
+slower than the pickup in 120 ms (20 of 1023: the whole travel in about 6 s) rests on its way.
+One moved up is taken from where it stands. The same for space, the wash's level, color and ring.
+(A jam recorded before this rule with such a pull in it replays differently from there.) Each fader is a macro and Track 1 / 2 / 3 held are actions, both
 defined by the set (the studio's set settings, `granular fader n` / `granular track n`); a set
 that defines none plays these:
 

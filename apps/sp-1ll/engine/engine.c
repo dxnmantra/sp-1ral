@@ -7507,7 +7507,8 @@ static void gr_key(struct eng *e)
 /* Fader n under Function in the mode: its control, once it has moved the pickup from where
  * the layer found it. The wash's layer finds its faders where they stood as volumes, mostly at
  * the top: one pulled down from there is not taken on its way (the device would come up near
- * full for the length of the pull) but at the bottom, or once it turns up by the pickup.
+ * full for the length of the pull) but at the bottom, once it turns up by the pickup, or where
+ * it comes to rest (bk_pull).
  */
 static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 {
@@ -7524,9 +7525,11 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 	}
 	if (s->mwait && bk_n(e) && d < 0 && (int)val > pickup) {
 		s->mref = val;
+		e->bk.pull[n] = e->blk ? e->blk : 1;
 		return;
 	}
 	s->mwait = false;
+	e->bk.pull[n] = e->bk.g0[n] = 0;
 	(bk_n(e) ? e->bk.v : e->gr.v)[n] = (uint8_t)(val >> 2);
 	gl_put(e, GL_MAC + n, val); /* a gesture loop takes the ride as it takes a flavor macro's */
 	gr_apply(e);
@@ -7804,6 +7807,38 @@ static void bk_fwd(struct eng *e)
 	e->flash_fire = e->blk + ENG_MS(40);
 }
 
+/* Per block: a layer's fader pulled down and left. At rest BK_STILL above the bottom it means
+ * "this much" and is taken there: a device's amount glides up to it (PULL_GLIDE, no jump), the
+ * wash's level goes there by its move. (A steady pull slower than a pickup in BK_STILL rests.)
+ */
+#define PULL_GLIDE ENG_MS(150)
+
+static void bk_pull(struct eng *e)
+{
+	bool lay = e->ctx == C_FN || gr_lay(e);
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+		uint32_t k = e->blk - e->bk.g0[n];
+
+		if (!lay || !s->mwait) {
+			e->bk.pull[n] = 0;
+		} else if (e->bk.pull[n] && e->blk - e->bk.pull[n] >= BK_STILL) {
+			s->mwait = false;
+			e->bk.pull[n] = 0;
+			e->bk.gt[n] = (uint8_t)(s->mref >> 2);
+			e->bk.g0[n] = e->blk;
+			gl_put(e, GL_MAC + n, s->mref);
+			k = n == 1 ? PULL_GLIDE : 0;
+		}
+		if (e->bk.g0[n]) {
+			e->bk.v[n] = (uint8_t)(k >= PULL_GLIDE ? e->bk.gt[n] : e->bk.gt[n] * k / PULL_GLIDE);
+			e->bk.g0[n] = k >= PULL_GLIDE ? 0 : e->bk.g0[n];
+			gr_apply(e);
+		}
+	}
+}
+
 /* Per block (tick): Track 2 held arms the lift, which fires 2 bars on by itself; Function + fwd held. */
 static void bk_tick(struct eng *e)
 {
@@ -7814,6 +7849,7 @@ static void bk_tick(struct eng *e)
 		e->bk.t2 = false;
 		return;
 	}
+	bk_pull(e);
 	if (e->bk.t2 && e->blk - e->kdown[ENG_T2] >= BK_ARM) {
 		e->bk.t2 = false;
 		e->bk.lift = 1;

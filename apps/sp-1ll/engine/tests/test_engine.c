@@ -9081,12 +9081,44 @@ static void test_bake_ride(void)
 /* The wash's layer finds its faders where they stood as volumes. One pulled down from there is
  * not taken on its way (its device came up near full for the length of the pull: the color 4 dB
  * up over the whole mix): it is taken at the bottom, or once it turns up by the pickup from the
- * lowest place it reached. One moved up is taken from where it stands, as ever. Space, the wash's
- * level, color and ring; the devices on the whole mix and on the wash only.
+ * lowest place it reached, or where it comes to rest for 120 ms above the bottom ("this much"):
+ * a device's amount glides there over 150 ms, the wash's level goes there by its move. One moved
+ * up is taken from where it stands, as ever. Space, the wash's level, color and ring; the
+ * devices on the whole mix and on the wash only.
  */
 static bool pull_up(int n)
 {
 	return n == 0 ? E.gr.von : n == 1 ? E.bk.want != 0 : n == 2 ? E.gr.con : E.gr.bon;
+}
+
+/* Fader n from 1000 to 0 in ms, an event a block, with a pause of hes blocks at 600: was
+ * anything taken or up on the way (above the bottom's 20 of 1023), or left up at the end?
+ */
+static int pull_steady(int n, int ms, int hes)
+{
+	int up = 0, blocks = ms / 2;
+
+	fn_to(true);
+	no_thaw();
+	for (int b = 0; b <= blocks; b++) {
+		int v = 1000 - 1000 * b / blocks;
+
+		fader(n, v);
+		run(1);
+		up += v > 20 && (E.bk.v[n] != 0 || pull_up(n) || !E.slot[n].mwait); /* (the last 20: taken, the fader's) */
+		for (int k = 0; v <= 600 && hes && k < hes; k++) {
+			run(1);
+			up += E.bk.v[n] != 0 || !E.slot[n].mwait;
+		}
+		hes = v <= 600 ? 0 : hes;
+	}
+	run(100);
+	up += E.bk.v[n] != 0 || pull_up(n);
+	fn_to(false);
+	run(100);
+	faders(1023, 1023, 1023, 1023);
+	run(50);
+	return up;
 }
 
 static void test_bake_pull(void)
@@ -9129,6 +9161,44 @@ static void test_bake_pull(void)
 		run(2);
 		CHECK(!E.slot[n].mwait && E.bk.v[n] == 625 >> 2);
 		fn_to(false);
+		bk_done();
+		bk_setup(2, true);
+		E.cfg.w_grp = k >= 4;
+		/* a steady pull to the bottom in 1 s, 4 s and 5 s, and one that stops 80 ms on its way: not
+		 * taken, nothing up; slower than a pickup (20 of 1023) in 120 ms it rests: one of 8 s is taken
+		 */
+		CHECK(pull_steady(n, 1000, 0) == 0);
+		CHECK(pull_steady(n, 4000, 0) == 0);
+		CHECK(pull_steady(n, 5000, 0) == 0);
+		CHECK(pull_steady(n, 1000, 40) == 0);
+		CHECK(pull_steady(n, 8000, 0) > 0);
+		bk_done();
+		/* down to the middle and left there: taken after the rest, the amount gliding in */
+		bk_setup(2, true);
+		E.cfg.w_grp = k >= 4;
+		fn_to(true);
+		no_thaw();
+		for (int v = 1000; v >= 520; v -= 40) {
+			fader(n, v);
+			run(2);
+		}
+		run(56);
+		CHECK(E.slot[n].mwait && E.bk.v[n] == 0 && !pull_up(n));
+		int was = 0, step_max = 0, over = 0, b = 0;
+
+		for (; b < 200 && E.bk.v[n] != 130; b++) {
+			run(1);
+			step_max = E.bk.v[n] - was > step_max ? E.bk.v[n] - was : step_max;
+			over += E.bk.v[n] > 130 || E.bk.v[n] < was;
+			was = E.bk.v[n];
+		}
+		run(200);
+		CHECK(!E.slot[n].mwait && E.bk.v[n] == 130 && pull_up(n) && over == 0 && E.nacks == 0);
+		CHECK(n == 1 ? b <= 4 && E.bk.cur == 1 && E.bk.want == 1 : b >= 70 && b <= 80 && step_max <= 2);
+		fn_to(false);
+		run(100);
+		faders(1023, 1023, 1023, 1023);
+		run(50);
 		bk_done();
 		/* up from where it stands: taken at the pickup */
 		bk_setup(2, true);

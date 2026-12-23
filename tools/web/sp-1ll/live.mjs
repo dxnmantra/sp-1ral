@@ -22,10 +22,12 @@ export class Live {
     this.image = image; this.tune = tune;
     this.x = new WebAssembly.Instance(mod, { env: { sp1ll_card_read: (a, n, dst) => {
       if ((a + n) * 512 > this.image.length) return 1;
+      this.reads.push(a); if (this.reads.length > 32) this.reads.shift(); // (the last blocks read: which of the image's tracks are playing)
       new Uint8Array(this.x.memory.buffer, dst, n * 512).set(this.image.subarray(a * 512, (a + n) * 512));
       return 0;
     } } }).exports;
     this.faders = [1023, 1023, 1023, 1023];
+    this.reads = [];
   }
 
   /** Start at 48 kHz song frame `at` (whole stem blocks), the faders where they are; the next step is the first
@@ -74,7 +76,7 @@ export class Live {
     const s = new Uint32Array(this.x.memory.buffer, this.x.sp1ll_live_stat(), 21);
     const refused = s[17] | (this.held || 0);
     this.held = 0;
-    return { pos: s[0], model: s[1], cap: s[2], mean: s[3], nacks: s[4], refusals: s[5], playing: !!s[6], hs: s[7],
+    return { reads: [...this.reads], pos: s[0], model: s[1], cap: s[2], mean: s[3], nacks: s[4], refusals: s[5], playing: !!s[6], hs: s[7],
       leds: [...s.subarray(8, 16)], blocks: s[16], refused, nack: { why: s[19] & 15, wash: s[19] >>> 4 & 3, line: s[19] >>> 8, ask: s[20] },
       // the baked wash: the level each slot's voice reads (0: its stem; -1: none), and the one it crossfades to (-1: none)
       wash: [0, 1, 2, 3].map((n) => ((s[18] >>> (4 * n) & 15) + 1 & 15) - 1), washTo: [0, 1, 2, 3].map((n) => ((s[18] >>> (16 + 4 * n) & 15) + 1 & 15) - 1) };

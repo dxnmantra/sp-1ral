@@ -57,7 +57,7 @@ async function load(at) {
   pv.busy = true; pv.pos = at; draw(); // (a seek while the song is packed moves pv.pos: the song starts there)
   tell("packing the song as the device gets it…");
   try {
-    const { image, key, frames } = await ctx.pack();
+    const { image, key, frames } = await ctx.pack((t) => { if (g === gen) tell(t); }); // (a long pack says what it is at: a stem stretched for a baked speed, a wash baked)
     if (g !== gen) return; // a newer load or a stop came in
     await audio();
     if (g !== gen) return; // (or while the audio came up: a stop pressed then stays a stop, a newer load is the one heard)

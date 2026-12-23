@@ -194,7 +194,7 @@ export const wash = () => W();
 let starts = 0;
 export async function stop(why = "") {
   if (pv.busy && !pv.off) { starts++; pv.off = true; pv.again = false; show(); return; }
-  if (pv.off) pv.again = false;
+  if (pv.off) { pv.again = false; show(); } // (a start called off that was to begin again: it will not, and the line no longer says so)
   if (!pv.on) return;
   pv.on = false; pv.note = why ? `the audition stopped: ${why}.` : "";
   node?.port.postMessage({ op: "stop" });

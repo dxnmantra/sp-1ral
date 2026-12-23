@@ -949,7 +949,7 @@ function setSpeeds(p) {
   const t = $("title").value;
   if (p.steps.length || p.pitch || p.method !== SPD.METHODS[0]) st.speedPlans[t] = p; else delete st.speedPlans[t];
   keepQuick("speeds", st.speedPlans);
-  showSpeeds(); WP.speedsChanged();
+  showSpeeds(); WP.speedsChanged(); PV.touch(); // (a preview that plays is packed again: its image carries the speeds)
 }
 /** The last stems made pitch kept, kept (one step's): a stop and a play, a seek, the upload after a listen do not wait
  *  for them again. key: the step, each stem's stretcher and the stems as the packer gets them (stemsMark). */
@@ -1773,6 +1773,7 @@ function previewKeys() {
   const { order, opts } = packOptions(), { chains, macros, notes, notes_cents, ...rest } = opts;
   const sound = JSON.stringify({ ...rest, stems: order.map((s) => [s.buf.length, s.buf.numberOfChannels, s.name]),
     wash: st.wash.on && st.wash.group & washMask() ? [st.wash.group, st.wash.amt, WA.cutOf(st.wash), st.wash.levels] : null,
+    speeds: st.speeds.steps.length ? [st.speeds.steps, st.speeds.pitch, st.speeds.pitch ? st.speeds.method : null] : null, // (the baked speeds are in the image)
     stretch: st.stretch, project: st.project, baked: rest.bake.map((m, i) => (m ? [[...chains[i]], macros[i] ? [...macros[i]] : null] : null)) });
   return { sound, key: sound + JSON.stringify([(notes || []).map((t) => (t ? [...t] : null)), notes_cents]), notes: { notes, notes_cents, bpm: opts.bpm, tflags: opts.tflags } };
 }
@@ -1792,13 +1793,15 @@ function previewHeader(image) {
  *  wash key): a play after a stop is the kept one, and a press while it packs waits for that pack, not a second one.
  *  A pack can't be stopped; one whose song has changed since is left to end unheard. */
 let previewPack = null; // { key, sound, stems, wash, made: a promise of { image, key, frames } }
-function previewImage() {
+let previewSay = () => {}; // the line of the preview start that waits for the pack (the last one to ask)
+function previewImage(say = () => {}) {
+  previewSay = say;
   const { key, sound, notes } = previewKeys(), stems = st.stems.map((s) => s.buf), wash = washKey(), kept = previewPack;
   const same = kept && kept.sound === sound && kept.wash === wash && kept.stems.length === stems.length && kept.stems.every((b, i) => b === stems[i]);
   if (same && kept.key === key) return kept.made;
   // only the note track is another (an analysis landed): the kept image with the new one put in, nothing baked or encoded again
   const made = same ? kept.made.then(({ image, frames }) => ({ image: G.withNotes(image, notes), key, frames }))
-    : packImage({ value: 0 }, () => {}).then((image) => ({ image, key, frames: G.parseSongHeader(image).frames }));
+    : packImage({ value: 0 }, (t) => previewSay(t)).then((image) => ({ image, key, frames: G.parseSongHeader(image).frames }));
   previewPack = { key, sound, stems, wash, made };
   made.catch(() => { if (previewPack?.made === made) previewPack = null; }); // (a pack that failed is not kept)
   return made;

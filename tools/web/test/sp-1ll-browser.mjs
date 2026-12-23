@@ -98,6 +98,10 @@ function wavOf(file, secs, bpm) {
 }
 const wav = path.join(tmp, "groove-drums.wav"), vox = path.join(tmp, "groove-vocals.wav");
 wavOf(wav, 12, BPM); wavOf(vox, 12, 0);
+// a short song of four stems (a baked speed's step is driven on it in the preview)
+const FOUR = ["drums", "bass", "other", "vocals"].map((name) => path.join(tmp, "four", `${name}.wav`));
+fs.mkdirSync(path.join(tmp, "four"), { recursive: true });
+FOUR.forEach((f, k) => wavOf(f, 12, k ? 0 : BPM));
 // a full-length song: 4 stereo 44.1 kHz stems of 4.4 min (drums a click track, the others tones with a slow beat between the channels)
 const LONG = ["drums", "bass", "other", "vocals"].map((name, k) => {
   const f = path.join(tmp, "long", `${name}.wav`), secs = 264, n = SR * secs, pcm = Buffer.alloc(4 * n), h = Buffer.alloc(44);
@@ -1606,6 +1610,20 @@ try {
     await shown("tape-style picked in the start for x 0.75 pitch kept", plain.frames, 0.75, m0);
     m0 = await loads();
     await pick("spd-pitch", "kept"); await shown("pitch kept again", kept.frames, 1, m0);
+    // a start that is to begin again says so; stop pressed then: it does not begin, the line no longer says it, and the next play plays
+    await js(`document.getElementById("wash-stop").click()`); await idle();
+    m0 = await loads();
+    const pend = await js(`(async () => { document.getElementById("wash-play").click(); document.getElementById("wash-slower").click();
+      for (let k = 0; k < 8; k++) await Promise.resolve(); // (the step's own stop, then its play: a few turns of the same task)
+      const a = document.getElementById("wash-status").textContent;
+      document.getElementById("wash-stop").click(); return [a, document.getElementById("wash-status").textContent, document.getElementById("wash-play").getAttribute("aria-pressed")]; })()`);
+    assert.equal(pend[0], "starting again as soon as the stems on their way are made…");
+    assert.ok(!/^starting again/.test(pend[1]) && pend[2] === "false", `stop on a start that was to begin again: ${JSON.stringify(pend)}`);
+    await idle(); await sleep(500);
+    assert.deepEqual(await js(`[window.__wp().on, window.__wp().busy]`), [false, false], "it stays stopped");
+    assert.equal(await loads(), m0, "nothing was loaded");
+    await js(`document.getElementById("wash-faster").click(); document.getElementById("wash-play").click()`);
+    await shown("the next play, at x 0.75 pitch kept", kept.frames, 1, m0);
     kept = await last();
     await js(`document.getElementById("wash-slower").click()`);
     assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.67 · listening only");
@@ -2012,6 +2030,65 @@ try {
     assert.equal(await shown(), want);
     await js(`document.getElementById("spd-k-2").click(); document.getElementById("spd-k1").click()`); await pick("spd-pitch", "tape"); await pick("spd-method", "vocoder");
     assert.equal(JSON.parse(await shown())[0].length, 0);
+  });
+  await check("the preview with baked speeds: its image carries the plan as it is now (not a kept one from before the keys); a long pack says what it is at; function + rwd plays the step's own tracks, tape-style and pitch kept; stop while it packs leaves it whole", async () => {
+    const P = `import("/sp-1ll/preview.mjs")`;
+    const pick = (id, v) => js(`(() => { const s = document.getElementById("${id}"); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    const on = (what) => until(`${P}.then((m) => m.state().on && !m.state().busy && m.state().since > 2)`, what, 60000, `document.getElementById("bar").textContent`);
+    const stop = async () => { await js(`document.getElementById("stop").click()`); await sleep(300); };
+    const byte199 = () => js(`${P}.then((m) => m.state().image[199])`);
+    // a step down on the engine (function + rwd, as the rack's keys send them), then: which of the image's tracks its last reads lie in
+    // (between the keys the engine must have run: two of its reports are waited for, since one may have been on its way before the key;
+    // a fixed 30 ms was not enough on a busy machine, where the audio thread took the three keys in one go and no step was made)
+    const stepDown = () => js(`Promise.all([${P}, import("/sp-1ll/live.mjs")]).then(async ([m, L]) => {
+      const ran = async () => { const n = m.state().since + 2; while (m.state().on && m.state().since < n) await new Promise((r) => setTimeout(r, 10)); };
+      m.key(L.K.fn, true); await ran(); m.key(L.K.rwd, true); await ran(); m.key(L.K.rwd, false); await ran(); m.key(L.K.fn, false); })`);
+    const tracks = () => js(`Promise.all([${P}, import("/sp-1ll/song.mjs")]).then(([m, G]) => { const img = m.state().image, t = G.parseBakeTable(img), h = G.parseSongHeader(img);
+      const ext = [...h.stems.filter((s) => s.len).map((s, i) => ["x1 stem " + i, s.start, s.len]), ...(t ? t.speeds : []).map((x) => ["step " + x.step + " stem " + x.stem, x.start, x.len])];
+      return [...new Set(m.state().stat.reads.slice(-8).map((a) => (ext.find((e) => a >= e[1] && a < e[1] + e[2]) || ["other"])[0]))].sort(); })`);
+    const sum = () => js(`Promise.all([${P}, import("/sp-1ll/song.mjs")]).then(([m, G]) => { const img = m.state().image, x = G.parseBakeTable(img).speeds[0]; return G.crc32(img.subarray(x.start * 512, (x.start + x.len) * 512)); })`);
+    const atStep = async (what) => { await stepDown();
+      for (const t0 = Date.now(); Date.now() - t0 < 8000 && JSON.stringify(await tracks()) !== JSON.stringify(["step -1 stem 0", "step -1 stem 1", "step -1 stem 2", "step -1 stem 3"]);) await sleep(100);
+      assert.deepEqual(await tracks(), ["step -1 stem 0", "step -1 stem 1", "step -1 stem 2", "step -1 stem 3"], `${what}: the tracks the engine reads after function + rwd (${await js(`${P}.then((m) => JSON.stringify({ nacks: m.state().stat.nacks, nack: m.state().stat.nack, tflags: m.state().image[31], bpm: new DataView(m.state().image.buffer).getUint32(20, true) / 65536, pos: m.state().stat.pos }))`)})`); };
+    // (the song speed's steps are function + rwd / fwd in every set but a chord set, where the rocker is the chords': hot cues here)
+    const mode = (v) => js(`(() => { const s = document.getElementById([...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track").htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await mode("hot cues");
+    while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
+    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: FOUR });
+    await until(`/^4 stems/.test(document.getElementById("stem-status").textContent) && !/detecting/.test(document.getElementById("detect-status").textContent)`, "the song of four stems", 60000);
+    await js(`(() => { window.__bar = []; new MutationObserver(() => window.__bar.push(document.getElementById("bar").textContent)).observe(document.getElementById("bar"), { childList: true, characterData: true, subtree: true }); })()`);
+    await js(`import("/sp-1ll/preview.mjs").then((m) => m.seek(0, true))`);
+    await js(`document.getElementById("play").click()`); await on("the preview, no speeds");
+    assert.equal(await byte199(), 0);
+    assert.deepEqual(await tracks(), ["x1 stem 0", "x1 stem 1", "x1 stem 2", "x1 stem 3"]);
+    await stop();
+    // a key lit after that preview: the next one's image has the step
+    await js(`document.getElementById("spd-k-1").click()`);
+    await js(`import("/sp-1ll/preview.mjs").then((m) => m.seek(0, true))`);
+    await js(`document.getElementById("play").click()`); await on("the preview with x 0.75 baked");
+    assert.equal(await byte199(), 1 << 2, "the image packed for this preview carries the step");
+    await atStep("tape-style");
+    const tape = await sum();
+    // pitch kept picked while it plays: packed again (the line says the stem on its way), and the step's tracks are other ones
+    await js(`window.__bar.length = 0`);
+    await pick("spd-pitch", "kept");
+    await until(`${P}.then((m) => m.state().on && !m.state().busy && m.state().image[199] === 0x84)`, "packed again, pitch kept", 60000, `document.getElementById("bar").textContent`);
+    assert.ok((await js(`window.__bar`)).some((t) => /^stretching (drums|bass|other|vocals) to x 0\.75, pitch kept: stem \d of 4, \d+ %…$/.test(t)), `the bar while it packed: ${JSON.stringify(await js(`window.__bar.slice(0, 8)`))}`);
+    await js(`import("/sp-1ll/preview.mjs").then((m) => m.seek(0))`); await sleep(400);
+    await atStep("pitch kept");
+    assert.notEqual(await sum(), tape, "the step's first track is not the tape-style one");
+    await stop();
+    // stop while it packs (in the task of the play press, a new pack: another method): stopped, and the next play plays that song
+    await pick("spd-method", "overlap-add");
+    const off = await js(`(async () => { document.getElementById("play").click(); document.getElementById("stop").click(); const m = await import("/sp-1ll/preview.mjs"); return [m.state().on, m.state().busy, document.getElementById("bar").textContent, document.getElementById("play").getAttribute("aria-pressed")]; })()`);
+    assert.deepEqual(off, [false, false, "stopped", "false"]);
+    await sleep(1500);
+    assert.deepEqual(await js(`${P}.then((m) => [m.state().on, m.state().busy, document.getElementById("bar").textContent])`), [false, false, "stopped"], "it stays stopped, and its pack writes nothing on the bar");
+    await js(`import("/sp-1ll/preview.mjs").then((m) => m.seek(0, true))`);
+    await js(`document.getElementById("play").click()`); await on("the next play");
+    assert.equal(await byte199(), 0x84);
+    await stop();
+    await js(`document.getElementById("spd-k-1").click()`); await pick("spd-pitch", "tape"); await pick("spd-method", "vocoder"); await mode("");
   });
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);

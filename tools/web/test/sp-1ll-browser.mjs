@@ -1828,6 +1828,49 @@ try {
     await js(`(() => { for (const b of [...document.querySelectorAll("#set-items button")].filter((b) => b.textContent === "remove").reverse()) b.click(); })()`);
     await put("#project", project0);
   });
+  await check("the wash audition: a start called off at any of its points leaves the next start whole, on the first play after a page load and on a later one; after an error line the next play plays, with no reload", async () => {
+    const ready = `document.readyState === "complete" && document.getElementById("key").options.length === 25 && !!document.getElementById("cpu-stems")`;
+    const cold = async () => { // a page just loaded, the short song in it, nothing played yet
+      await cdp("Page.reload"); await sleep(300); await until(ready, "page ready again");
+      await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, vox] });
+      await until(`/^2 stems/.test(document.getElementById("stem-status").textContent)`, "the short song", 60000);
+      await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; })`);
+      await until(`!document.getElementById("wash-play").disabled`, "the wash plate ready");
+      // the points of a start, each a place where stop can be pressed: window.__off names the one armed
+      await js(`(() => { const stop = (at) => { if (window.__off !== at) return; window.__off = ""; window.__offs = (window.__offs || 0) + 1; document.getElementById("wash-stop").click(); };
+        new MutationObserver(() => { if (/^measuring the levels/.test(document.getElementById("wash-status").textContent)) stop("worklet"); }).observe(document.getElementById("wash-status"), { childList: true, characterData: true, subtree: true });
+        const resume = AudioContext.prototype.resume;
+        AudioContext.prototype.resume = function () { return resume.call(this).then(() => { stop("resume"); if (window.__off === "yield") setTimeout(() => stop("yield")); }); };
+        const send = MessagePort.prototype.postMessage; // (and a load the audio thread cannot take, for the error line)
+        MessagePort.prototype.postMessage = function (m, ...rest) { if (m?.op === "load" && window.__badLoad) { window.__badLoad = false; m = { ...m, stems: null }; } return send.call(this, m, ...rest); };
+        window.__stop = stop; })()`);
+    };
+    const idle = () => until(`!window.__wp().busy && !window.__wp().on`, "the start called off", 60000, `document.getElementById("wash-status").textContent`);
+    // a start, called off at a point: nothing plays; then play: frames flow and the position moves
+    const callOff = async (at, when) => {
+      const n0 = await js(`window.__offs || 0`);
+      await js(`window.__off = ${JSON.stringify(at)}; document.getElementById("wash-play").click(); window.__stop("stems")`); // ("stems": stop in the task of the play press, the line at "getting the stems…")
+      if (at === "on") { await until(`window.__wp().on`, "on", 60000); await js(`window.__stop("on")`); }
+      await until(`(window.__offs || 0) === ${n0 + 1}`, `stop pressed at "${at}" (${when})`, 60000, `document.getElementById("wash-status").textContent`);
+      await idle();
+      await sleep(150);
+      assert.equal(await js(`window.__wp().on`), false, `${when}, called off at "${at}": stays off`);
+      await js(`document.getElementById("wash-play").click()`);
+      const seen = `JSON.stringify([document.getElementById("wash-status").textContent, window.__wp().runs, window.__wp().pos])`;
+      await until(`window.__wp().on && window.__wp().runs > 5 && window.__wp().pos > 2000`, `${when}, called off at "${at}": the next play plays`, 20000, seen);
+      await js(`document.getElementById("wash-stop").click()`); await idle();
+    };
+    const POINTS = ["stems", "worklet", "resume", "yield", "on"];
+    for (const at of POINTS) { await cold(); await callOff(at, "the first play"); }
+    for (const at of POINTS) await callOff(at, "a later play");
+    // an error line (the audio thread could not take a load): said, and the next play plays
+    await js(`window.__badLoad = true; document.getElementById("wash-play").click()`);
+    await until(`/^the audition stopped: /.test(document.getElementById("wash-status").textContent)`, "the error line", 20000, `document.getElementById("wash-status").textContent`);
+    assert.equal(await js(`window.__wp().on || document.getElementById("wash-play").getAttribute("aria-pressed") === "true"`), false, "an audition that failed is shown off");
+    await js(`document.getElementById("wash-play").click()`);
+    await until(`window.__wp().on && window.__wp().runs > 5 && window.__wp().pos > 2000`, "after the error line the next play plays", 20000, `document.getElementById("wash-status").textContent`);
+    await js(`document.getElementById("wash-stop").click()`); await idle();
+  });
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);
     assert.deepEqual(await js(`window.__dialogs`), []);

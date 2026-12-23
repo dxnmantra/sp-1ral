@@ -19,7 +19,8 @@ class Wash extends AudioWorkletProcessor {
     this.ph = 0; this.r = 1; this.g = 1; this.gd = 0; this.to = null;
     this.n = 0; this.ton = 0; // the move (a load, a seek: the page counts them) the position is from; the one a seek on its way is
     this.peak = [0, 0]; this.k = 0; this.stuck = 0;
-    this.port.onmessage = ({ data: m }) => this.msg(m);
+    // (a message that cannot be taken, a load above all: said to the page, which then drops this node and starts whole)
+    this.port.onmessage = ({ data: m }) => { try { this.msg(m); } catch (e) { this.on = false; this.p = null; this.port.postMessage({ error: String(e.message || e) }); } };
   }
 
   msg(m) {

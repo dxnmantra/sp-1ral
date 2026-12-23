@@ -17,6 +17,7 @@ const KNOBS = [["grains", ["size", "density", "spread"]], ["how it reads the son
   ["pitch", ["octaves", "pitch", "tone"]], ["thickness", ["layers"]], ["level trim", ["gain"]]];
 
 let ctx = null, ac = null, node = null, wasm = null;
+let fed = null; // the audio node that has the engine's bytes (they go with its first load: a start called off before it has sent none)
 /** at: the position, 0..1 of the song (kept while stopped); spd: the speed's step (SPEEDS); mute: the stems muted for the
  *  listener (a mask); only: "wash only", no dry part. The last three are the audition's alone: nothing of them is baked. */
 const pv = { on: false, busy: false, page: "wash", end: "deep", pos: 0, frames: 0, at: 0, spd: 3, mute: 0, only: false, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {}, key: 0x40, error: "" };
@@ -218,8 +219,7 @@ export async function play() {
       node = null;
     }
     wasm ||= await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer();
-    const first = !node;
-    if (first) {
+    if (!node) {
       node = new AudioWorkletNode(ac, "sp1ll-wash", { numberOfInputs: 0, outputChannelCount: [2] });
       node.port.onmessage = ({ data: m }) => { if (m.error) return failed(m.error); pv.peak = m.peak; pv.runs++; if (!moving && pv.on && m.n === moves) { pv.pos = m.pos; pv.at = m.pos / pv.frames; where(); } };
       node.onprocessorerror = (e) => failed(e.message || "the audio thread stopped");
@@ -238,7 +238,8 @@ export async function play() {
     // The load carries the whole of what the plate shows now, and the audition is on in the same task: there is no
     // time between the two in which a control could be shown and not sent (nothing is sent to an audition that is not
     // on; that time was the audio's resume, and a speed step, a level, a mute, wash only, a preset pressed in it was lost).
-    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, ...mixNow(), hs, par: par(), at: pv.pos, n: ++moves }, pcm.map((x) => x.buffer));
+    node.port.postMessage({ op: "load", wasm: fed === node ? undefined : wasm.slice(0), stems: pcm, ...mixNow(), hs, par: par(), at: pv.pos, n: ++moves }, pcm.map((x) => x.buffer));
+    fed = node;
     node.port.postMessage({ op: "speed", r: SPEEDS[pv.spd][0] });
     pv.on = true;
     regain(); // (the levels were measured before the page's thread was let go: a sound changed since, a preset or a knob, is measured again)

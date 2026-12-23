@@ -374,6 +374,14 @@ export function withNotes(song, o) {
   return img;
 }
 
+/** A step's supplied track k (its stems as stored, then its wash tracks; one given encoded is decoded): refused unless
+ *  the step has a track a stem and a wash track, each of the frames the tape-style one has (speedFrames). */
+function givenTrack(g, k, stems, washes, frames) {
+  if (g.stems?.length !== stems || (g.wash?.length || 0) !== washes) throw new Error(`speed tracks at step ${g.step}: ${g.stems?.length || 0} stems and ${g.wash?.length || 0} wash tracks given, ${stems} and ${washes} wanted`);
+  const t = k < stems ? g.stems[k] : g.wash[k - stems], x = t instanceof Uint8Array ? decodeStem(t).subarray(0, 2 * frames) : t;
+  if (x.length !== 2 * frames) throw new Error(`speed tracks at step ${g.step}: track ${k + 1} has ${x.length >> 1} frames, ${frames} wanted`);
+  return x;
+}
 export function packSong(pcm, o = {}, progress) {
   if (!(pcm.length >= 1 && pcm.length <= 4)) throw new Error("want 1 to 4 stems");
   const frames = Math.max(...pcm.map((s) => s.length >> 1));
@@ -411,8 +419,11 @@ export function packSong(pcm, o = {}, progress) {
   // wash's rate: 24 kHz when every stem is lo-fi, as the player counts; a track given encoded is decoded for it)
   const wsh = pcm.every((_, i) => lofiList(o.lofi)[i]) ? 1 : 0, wf = (frames + wsh) >> wsh;
   const wash = steps.length ? bakes.map((t) => { const x = new Int16Array(2 * wf); x.set((t instanceof Uint8Array ? decodeStem(t) : t).subarray(0, 2 * wf)); return x; }) : [];
-  const sext = steps.flatMap((step) => [...stored.map((x, stem) => ({ x, stem, level: 0 })), ...wash.map((x, j) => ({ x, stem: ext[j].stem, level: ext[j].level }))].map(({ x, stem, level }) => {
-    const t = speedTrack(x, step), e = encodeStem(t), r = { start: at, len: e.length / BLOCK, mono: isMono(t), stem, level, step };
+  // (o.speedTracks: a step's tracks made elsewhere, a time stretch with the pitch kept, stored in place of the tape-style ones)
+  const given = new Map((o.speedTracks || []).map((g) => [g.step, g]));
+  for (const k of given.keys()) if (!steps.includes(k)) throw new Error(`speed tracks for step ${k}, which is not among the speeds to bake`);
+  const sext = steps.flatMap((step) => [...stored.map((x, stem) => ({ x, stem, level: 0 })), ...wash.map((x, j) => ({ x, stem: ext[j].stem, level: ext[j].level }))].map(({ x, stem, level }, k) => {
+    const t = given.has(step) ? givenTrack(given.get(step), k, stored.length, wash.length, speedFrames(x.length >> 1, step)) : speedTrack(x, step), e = encodeStem(t), r = { start: at, len: e.length / BLOCK, mono: isMono(t), stem, level, step };
     parts.push(e); at += r.len;
     return r;
   }));

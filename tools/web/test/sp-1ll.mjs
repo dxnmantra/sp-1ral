@@ -2499,6 +2499,59 @@ test("s: the processor check: what it lists the engine at the device's cap refus
 
 // ---- run ---------------------------------------------------------------------------------------
 let fail = 0;
+test("w: speed tracks supplied to the packer are stored in place of the tape-style ones (the same places and lengths) == sprl_song.pack; the engine's parse finds each where the table says; a wrong count or length is refused", () => {
+  const pcm = [stem(1300, 1), stem(1300, 2)], bakes = [stem(650, 3), stem(650, 4)], o = { title: "sk", bpm: 120, tflags: G.T_GRID, lofi: 1, wash: { group: 3, shift: 1, tracks: bakes } };
+  // step -1 supplied (2 stems as stored: 650 frames at x 1, then the 2 wash tracks), step 2 left to the packer
+  const n = G.speedFrames(650, -1), given = [5, 6, 7, 8].map((seed) => stem(n, seed)), tracks = [{ step: -1, stems: given.slice(0, 2), wash: given.slice(2) }];
+  const tape = G.packSong(pcm, { ...o, speeds: [2, -1], speedPitch: true }), js = G.packSong(pcm, { ...o, speeds: [2, -1], speedPitch: true, speedTracks: tracks });
+  const out = path.join(TMP, "sk.sp1l"), t = G.parseBakeTable(js);
+  py(`import array, sprl_song as s
+st = []
+for f in sys.argv[2:]:
+    a = array.array("h"); a.frombytes(open(f, "rb").read()); st.append(a)
+img = s.pack(st[:2], title="sk", bpm=120, lofi=1, speeds=[2, -1], speed_pitch=True, bakes=st[2:4], bake_group=3, bake_shift=1,
+             speed_tracks=[dict(step=-1, stems=st[4:6], wash=st[6:8])])
+s.check(img)
+for bad in (dict(step=-1, stems=st[4:5], wash=st[6:8]), dict(step=-1, stems=st[4:6], wash=None), dict(step=-1, stems=[st[4], st[5][:-2]], wash=st[6:8]), dict(step=1, stems=st[4:6], wash=st[6:8])):
+    try:
+        s.pack(st[:2], lofi=1, speeds=[2, -1], bakes=st[2:4], bake_group=3, bake_shift=1, speed_tracks=[bad]); raise SystemExit("bad speed tracks passed")
+    except s.SongError:
+        pass
+open(sys.argv[1], "wb").write(img)`, out, ...pcm.map(raw), ...bakes.map(raw), ...given.map(raw));
+  eqBytes(js, fs.readFileSync(out), "image bytes (supplied speed tracks)");
+  // the same table as with tape-style tracks (places, lengths), the header's bit 7; the supplied step's blocks are the given tracks, the other step's are the packer's
+  assert.equal(js[199], tape[199]); assert.equal(js[199] & 0x80, 0x80); assert.equal(js.length, tape.length);
+  assert.deepEqual(t.speeds.map((x) => [x.step, x.stem, x.level, x.start, x.len]), G.parseBakeTable(tape).speeds.map((x) => [x.step, x.stem, x.level, x.start, x.len]));
+  t.speeds.forEach((x, i) => { const got = js.subarray(x.start * 512, (x.start + x.len) * 512);
+    if (x.step === -1) { eqBytes(got, A.encodeStem(given[i]), `supplied track ${i}`); }
+    else eqBytes(got, tape.subarray(x.start * 512, (x.start + x.len) * 512), `the packer's own track ${i}`); });
+  for (const bad of [{ step: -1, stems: given.slice(0, 1), wash: given.slice(2) }, { step: -1, stems: given.slice(0, 2), wash: null }, { step: -1, stems: [given[0], given[1].subarray(2)], wash: given.slice(2) }])
+    assert.throws(() => G.packSong(pcm, { ...o, speeds: [2, -1], speedTracks: [bad] }), /speed tracks at step -1: /);
+  assert.throws(() => G.packSong(pcm, { ...o, speeds: [2, -1], speedTracks: [{ ...tracks[0], step: 1 }] }), /not among the speeds to bake/);
+  eqBytes(G.packSong(pcm, { ...o, speeds: [2, -1], speedPitch: true, speedTracks: [] }), tape, "no supplied tracks: the bytes of before");
+  // the engine's parse: every speed track at the block the table names
+  const src = path.join(TMP, "sk.c"), exe = path.join(TMP, "sk"), eng = path.join(REPO, "apps/sp-1ll/engine");
+  fs.writeFileSync(src, `#include <stdio.h>
+#include "engine.h"
+static uint8_t img[1 << 20];
+int main(void) {
+	struct eng_song s;
+	size_t n = fread(img, 1, sizeof(img), stdin);
+	if (eng_song_parse(img, 100, (uint32_t)(n / 512), &s)) return 1;
+	printf("%d", s.spd);
+	for (int k = 0; k < 6; k++) for (int lv = 0; s.spd >> k & 1 && lv <= 1; lv++) for (int i = 0; i < 2; i++) {
+		uint32_t b = 0, at = eng_spd_track(&s, i, lv, eng_spd_step[k], &b);
+		printf(" %d,%d,%d,%u,%u", eng_spd_step[k], i, lv, at, b);
+	}
+	return 0;
+}
+`);
+  execFileSync("cc", ["-std=c11", "-Wall", "-Werror", "-I" + eng, src, path.join(eng, "song.c"), "-o", exe]);
+  const got = execFileSync(exe, { input: Buffer.from(js), encoding: "utf8" }).split(" ");
+  assert.equal(+got[0], js[199]);
+  assert.deepEqual(got.slice(1), t.speeds.map((x) => [x.step, x.stem, x.level, 100 + x.start, x.len].join(",")));
+});
+
 test("speeds: a song's plan (steps, tape-style or pitch kept, the method), what it adds on the card, why it cannot be uploaded", () => {
   assert.deepEqual(SPD.plan(null), { steps: [], pitch: false, method: "vocoder" });
   assert.deepEqual(SPD.plan({ steps: [3, 0, -3, 9, -1], pitch: 1, method: "tape" }), { steps: [-3, -1, 3], pitch: true, method: "vocoder" });

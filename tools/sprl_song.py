@@ -931,6 +931,19 @@ def speed_track(x, step):
     return out
 
 
+def _given_track(g, k, stems, washes, frames):
+    """A step's supplied track k (its stems as stored, then its wash tracks): refused unless the
+    step has a track a stem and a wash track, each of the frames the tape-style one has."""
+    gs, gw = g.get("stems") or (), g.get("wash") or ()
+    if len(gs) != stems or len(gw) != washes:
+        raise SongError(f"speed tracks at step {g['step']}: {len(gs)} stems and {len(gw)} wash tracks given, "
+                        f"{stems} and {washes} wanted")
+    t = list(gs[k] if k < stems else gw[k - stems])
+    if len(t) != 2 * frames:
+        raise SongError(f"speed tracks at step {g['step']}: track {k + 1} has {len(t) // 2} frames, {frames} wanted")
+    return t
+
+
 def bake_table(group, shift, bakes, amounts=None, speeds=()) -> bytes:
     """The baked wash's and the baked speeds' table (CONTRACTS 12.2), the song image's last
     blocks (table_blocks). bakes: a track a washed stem and level (start, len, mono), a stem's
@@ -997,7 +1010,7 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
          roles=None, names=None, trims=None, cue=0, roll=ROLL_DEFAULT, chains=None,
          chord=None, notes=None, notes_cents=0, orig_bpm=0.0, lofi=0, pan=None,
          hot_cues=None, bakes=None, bake_group=0, bake_shift=0, bake_amounts=None, speeds=(),
-         speed_pitch=False) -> bytes:
+         speed_pitch=False, speed_tracks=None) -> bytes:
     """stems: interleaved stereo int16 arrays (1-4). bakes: the baked wash's tracks (interleaved
     stereo int16 at the song's engine rate, 48 kHz >> bake_shift), bake_group: bit n = stem n is
     in the wash's group. speeds: the song speed's steps to bake (-3 .. 3 without 0): every stem
@@ -1050,10 +1063,15 @@ def pack(stems, title="", artist="", bpm=0.0, downbeat=0, beats_per_bar=4, key=0
     wf = (frames + wsh) >> wsh
     levels = len(bext) // max(1, bin(bake_group & 15).count("1"))
     wash = [(list(t) + [0] * (2 * wf))[:2 * wf] for t in bakes or ()]
+    given = {g["step"]: g for g in speed_tracks or ()}
+    for k in given:
+        if k not in speeds:
+            raise SongError(f"speed tracks for step {k}, which is not among the speeds to bake")
     for step in sorted(speeds):
-        for stem, level, x in [(i, 0, x) for i, x in enumerate(stored)] + \
-                [([n for n in range(4) if bake_group >> n & 1][j // levels], j % levels + 1, x) for j, x in enumerate(wash)]:
-            t = speed_track(x, step)
+        for k, (stem, level, x) in enumerate([(i, 0, x) for i, x in enumerate(stored)] +
+                [([n for n in range(4) if bake_group >> n & 1][j // levels], j % levels + 1, x) for j, x in enumerate(wash)]):
+            t = _given_track(given[step], k, len(stored), len(wash), speed_frames(len(x) // 2, step)) \
+                if step in given else speed_track(x, step)
             enc = encode_stem(t)
             sext.append(dict(start=at, len=len(enc) // BLOCK, stem=stem, level=level, step=step,
                              mono=all(t[k] == t[k + 1] for k in range(0, len(t), 2))))

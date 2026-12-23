@@ -90,6 +90,10 @@ enum { TH_MOVE, TH_LEFT, TH_TAKE };  /* follow(): a read; left under the keys; t
 #define READ_BATCH     4
 #define BATCH_SLACK    (8 * ENG_FPB)
 #define DEADBAND       2             /* of 1024 */
+/* A fader's read moves less than this by itself (the scan's noise, to be measured on the device):
+ * inside it a layer's waiting fader has not moved and the wash's ride is at rest.
+ */
+#define FAD_NOISE      20            /* of 1024 */
 #define MAC_BOTTOM     0.02f         /* flavor macro bottom zone: exactly dry */
 #define NOMINAL_BEAT   24000         /* frames: loop / crossfade unit without a tempo */
 #define MVOL_STEPS     ENG_MVOL_STEPS
@@ -7601,10 +7605,7 @@ static void gr_key(struct eng *e)
 }
 
 /* Fader n under Function in the mode: its control, once it has moved the pickup from where
- * the layer found it. The wash's layer finds its faders where they stood as volumes, mostly at
- * the top: one pulled down from there is not taken on its way (the device would come up near
- * full for the length of the pull) but at the bottom, once it turns up by the pickup, or where
- * it comes to rest (bk_pull).
+ * the layer found it. On a song with a baked wash the layer's faders are taken by bk_pull.
  */
 static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 {
@@ -7616,22 +7617,19 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 		s->mref = val;
 		return;
 	}
-	if (n == 1 && ((int)val - e->bk.fref >= pickup || e->bk.fref - (int)val >= pickup)) {
+	if (n == 1 && ((int)val - e->bk.fref >= FAD_NOISE || e->bk.fref - (int)val >= FAD_NOISE)) {
 		e->bk.fref = val; /* the wash's fader moved (more than its noise): not at rest (bk_step) */
 		e->bk.fat = e->blk;
 	}
-	if (s->mwait && d < pickup && d > -pickup) {
-		return;
-	}
-	if (s->mwait && bk_n(e) && d < 0 && (int)val > pickup) {
-		s->mref = val;
-		e->bk.pull[n] = e->blk ? e->blk : 1;
+	if (s->mwait && (bk_n(e) || (d < pickup && d > -pickup))) {
 		return;
 	}
 	s->mwait = false;
-	e->bk.pull[n] = e->bk.g0[n] = 0;
-	(bk_n(e) ? e->bk.v : e->gr.v)[n] = (uint8_t)(val >> 2);
 	gl_put(e, GL_MAC + n, val); /* a gesture loop takes the ride as it takes a flavor macro's */
+	if (bk_n(e)) {
+		return; /* its amount follows the fader (bk_pull) */
+	}
+	e->gr.v[n] = (uint8_t)(val >> 2);
 	gr_apply(e);
 }
 
@@ -7774,6 +7772,7 @@ static void bk_lift(struct eng *e, bool fast)
 {
 	bk_unfreeze(e);
 	memset(e->bk.v, 0, sizeof(e->bk.v));
+	memset(e->bk.gt, 0, sizeof(e->bk.gt));
 	e->bk.swc |= e->bk.sc;
 	e->bk.sc = e->bk.lift = 0;
 	e->bk.pick = e->bk.ref = e->bk.t2 = false;
@@ -7907,11 +7906,28 @@ static void bk_fwd(struct eng *e)
 	e->flash_fire = e->blk + ENG_MS(40);
 }
 
-/* Per block: a layer's fader pulled down and left. At rest BK_STILL above the bottom it means
- * "this much" and is taken there: a device's amount glides up to it (PULL_GLIDE, no jump), the
- * wash's level goes there by its move. (A steady pull slower than a pickup in BK_STILL rests.)
+/* Per block: the layer's faders on a song with a baked wash. The layer finds them where they
+ * stood as volumes, mostly at the top, and takes one only by a deliberate move: FAD_NOISE away
+ * from where it was found for FAD_HOLD blocks (a scan's spike is no move; a drift is followed,
+ * a count each FAD_LEAK). Turned up, or pulled to the bottom: taken then. Pulled down: not on
+ * its way (the device would come up near full for the length of the pull) but where it has
+ * rested FAD_REST. Taken, a device's amount goes to its fader FAD_GLIDE a block from where it
+ * is, the fader moving on or not; there, it follows the fader FAD_FOLLOW a block at most (a
+ * hand is not faster): never a step. The wash's level goes there by its move.
  */
-#define PULL_GLIDE ENG_MS(150)
+#define FAD_HOLD   3
+#define FAD_REST   ENG_MS(250)
+#define FAD_LEAK   ENG_MS(100)
+#define FAD_GLIDE  2 /* of 255 */
+#define FAD_FOLLOW 8
+
+static void bk_take(struct eng *e, int n)
+{
+	e->slot[n].mwait = false;
+	e->bk.pull[n] = 0;
+	e->bk.glide |= (uint8_t)(1u << n);
+	gl_put(e, GL_MAC + n, e->fpos[n]);
+}
 
 static void bk_pull(struct eng *e)
 {
@@ -7919,22 +7935,36 @@ static void bk_pull(struct eng *e)
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
-		uint32_t k = e->blk - e->bk.g0[n];
+		int x = e->fpos[n], d = x - (int)s->mref;
 
-		if (!lay || !s->mwait) {
+		if (!lay || !s->mwait || !bk_n(e) || e->fpos[n] == 0xFFFFu) {
 			e->bk.pull[n] = 0;
-		} else if (e->bk.pull[n] && e->blk - e->bk.pull[n] >= BK_STILL) {
-			s->mwait = false;
-			e->bk.pull[n] = 0;
-			e->bk.gt[n] = (uint8_t)(s->mref >> 2);
-			e->bk.g0[n] = e->blk;
-			gl_put(e, GL_MAC + n, s->mref);
-			k = n == 1 ? PULL_GLIDE : 0;
+			e->bk.moved[n] = 0;
+		} else if (d > -FAD_NOISE && d < FAD_NOISE) {
+			e->bk.moved[n] = 0;
+			s->mref = (uint16_t)(s->mref + (e->blk % FAD_LEAK ? 0 : (d > 0) - (d < 0)));
+			if (e->bk.pull[n] && e->blk - e->bk.pull[n] >= FAD_REST) {
+				bk_take(e, n);
+			}
+		} else if (++e->bk.moved[n] >= FAD_HOLD) {
+			s->mref = (uint16_t)x;
+			e->bk.moved[n] = 0;
+			e->bk.pull[n] = e->blk ? e->blk : 1;
+			if (d > 0 || x <= FAD_NOISE) {
+				bk_take(e, n);
+			}
 		}
-		if (e->bk.g0[n]) {
-			e->bk.v[n] = (uint8_t)(k >= PULL_GLIDE ? e->bk.gt[n] : e->bk.gt[n] * k / PULL_GLIDE);
-			e->bk.g0[n] = k >= PULL_GLIDE ? 0 : e->bk.g0[n];
+		if (lay && !s->mwait && bk_n(e) && e->fpos[n] != 0xFFFFu) {
+			e->bk.gt[n] = (uint8_t)(e->fpos[n] >> 2); /* the layer has the fader: where its amount goes */
+		}
+		if (bk_n(e) && e->bk.v[n] != e->bk.gt[n]) {
+			int to = e->bk.gt[n], v = e->bk.v[n], by = n == 1 ? 255 : e->bk.glide >> n & 1u ? FAD_GLIDE : FAD_FOLLOW;
+
+			v += to - v > by ? by : to - v < -by ? -by : to - v;
+			e->bk.v[n] = (uint8_t)v;
 			gr_apply(e);
+		} else {
+			e->bk.glide &= (uint8_t)~(1u << n);
 		}
 	}
 }

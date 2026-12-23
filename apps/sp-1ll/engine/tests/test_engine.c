@@ -7979,9 +7979,9 @@ static void bk_fader(int n, int v)
 {
 	no_thaw();
 	fader(n, 0); /* (taken at the bottom: a fader pulled down from where it stood is not, on its way) */
-	run(2);
+	run(4);
 	fader(n, 4 * v);
-	run(2);
+	run(4);
 }
 
 /* the level slot n's voice reads (0: its stem; -1: no voice, or one in a freeze's loop) */
@@ -8847,7 +8847,7 @@ static void test_bake_down(void)
 		model = bk_model();
 		n0 = E.nacks;
 		(void)dn_step(1);
-		before = dn_step(1000);
+		before = dn_step(1000 - 3); /* (the fader at its bottom is taken 3 blocks on) */
 		fn_to(true);
 		fader(1, 0);
 		over = dn_step(4);
@@ -9436,17 +9436,38 @@ static void test_bake_ride(void)
 	bake_grp = 3;
 }
 
-/* The wash's layer finds its faders where they stood as volumes. One pulled down from there is
- * not taken on its way (its device came up near full for the length of the pull: the color 4 dB
- * up over the whole mix): it is taken at the bottom, or once it turns up by the pickup from the
- * lowest place it reached, or where it comes to rest for 120 ms above the bottom ("this much"):
- * a device's amount glides there over 150 ms, the wash's level goes there by its move. One moved
- * up is taken from where it stands, as ever. Space, the wash's level, color and ring; the
- * devices on the whole mix and on the wash only.
+/* The wash's layer finds its faders where they stood as volumes, and takes one only by a
+ * deliberate move: 20 of 1023 away for 3 blocks. One pulled down is not taken on its way (its
+ * device came up near full for the length of the pull: the color 4 dB up over the whole mix):
+ * at the bottom, or turned up again, or where it has rested 250 ms ("this much"). Taken by any
+ * of these a device's amount goes to its fader 2 of 255 a block from where it is, the fader
+ * moving on or not; the wash's level goes there by its move. A spike of one scan, a drift and
+ * noise inside the 20 take nothing. Space, the wash's level, color and ring; the devices on the
+ * whole mix and on the wash only.
  */
 static bool pull_up(int n)
 {
 	return n == 0 ? E.gr.von : n == 1 ? E.bk.want != 0 : n == 2 ? E.gr.con : E.gr.bon;
+}
+
+static int pull_step; /* the largest step of fader n's amount in a block, since pull_begin */
+static int pull_was;
+
+static void pull_begin(int n)
+{
+	pull_step = 0;
+	pull_was = E.bk.v[n];
+}
+
+static void pull_run(int n, int blocks)
+{
+	for (int b = 0; b < blocks; b++) {
+		step();
+		int d = E.bk.v[n] - pull_was;
+
+		pull_step = d > pull_step ? d : -d > pull_step ? -d : pull_step;
+		pull_was = E.bk.v[n];
+	}
 }
 
 /* Fader n from 1000 to 0 in ms, an event a block, with a pause of hes blocks at 600: was
@@ -9479,31 +9500,38 @@ static int pull_steady(int n, int ms, int hes)
 	return up;
 }
 
+static void pull_setup(int k)
+{
+	bake_grp = 12;
+	bk_setup(2, true);
+	E.cfg.w_grp = k >= 4;
+	fn_to(true);
+	no_thaw();
+}
+
 static void test_bake_pull(void)
 {
+	uint32_t lcg = 1;
+
 	for (int k = 0; k < 8; k++) {
 		int n = k & 3, up = 0;
 
-		bake_grp = 12;
-		bk_setup(2, true);
-		E.cfg.w_grp = k >= 4;
-		fn_to(true);
-		no_thaw();
 		/* down from the top to the bottom: nothing on the way, taken there */
+		pull_setup(k);
 		for (int v = 1000; v >= 0; v -= 40) {
 			fader(n, v);
 			run(2);
-			up += E.bk.v[n] != 0 || pull_up(n);
-			CHECK(E.slot[n].mwait == (v > 20));
+			up += v > 20 && (E.bk.v[n] != 0 || pull_up(n) || !E.slot[n].mwait);
 		}
 		run(100);
-		CHECK(up == 0 && E.bk.v[n] == 0 && !pull_up(n) && E.nacks == 0);
+		CHECK(up == 0 && !E.slot[n].mwait && E.bk.v[n] == 0 && !pull_up(n) && E.nacks == 0);
+		pull_begin(n);
 		fader(n, 500); /* ... and it is the fader's from there */
-		run(100);
-		CHECK(E.bk.v[n] == 125 && pull_up(n));
+		pull_run(n, 100);
+		CHECK(E.bk.v[n] == 125 && pull_up(n) && (n == 1 || pull_step <= 8)); /* (it follows the fader) */
 		fn_to(false);
 		run(300);
-		/* down part of the way, then up: taken a pickup above the lowest place */
+		/* down part of the way, then up: taken once it is 20 above the lowest place */
 		faders(1023, 1023, 1023, 1023);
 		run(50);
 		fn_to(true);
@@ -9512,53 +9540,81 @@ static void test_bake_pull(void)
 			fader(n, v);
 			run(2);
 		}
+		run(4);
 		fader(n, 615);
-		run(2);
+		run(6);
 		CHECK(E.slot[n].mwait && E.bk.v[n] == 125);
+		pull_begin(n);
 		fader(n, 625);
-		run(2);
-		CHECK(!E.slot[n].mwait && E.bk.v[n] == 625 >> 2);
+		pull_run(n, 6);
+		CHECK(!E.slot[n].mwait);
+		pull_run(n, 100);
+		CHECK(E.bk.v[n] == 625 >> 2 && (n == 1 || pull_step <= 2));
 		fn_to(false);
 		bk_done();
 		bk_setup(2, true);
 		E.cfg.w_grp = k >= 4;
-		/* a steady pull to the bottom in 1 s, 4 s and 5 s, and one that stops 80 ms on its way: not
-		 * taken, nothing up; slower than a pickup (20 of 1023) in 120 ms it rests: one of 8 s is taken
+		/* a steady pull to the bottom in 1 s, 4 s and 8 s, and one that stops 80 or 130 ms on its
+		 * way: not taken, nothing up; slower than 20 of 1023 in 250 ms it rests: one of 20 s is taken
 		 */
 		CHECK(pull_steady(n, 1000, 0) == 0);
 		CHECK(pull_steady(n, 4000, 0) == 0);
-		CHECK(pull_steady(n, 5000, 0) == 0);
+		CHECK(pull_steady(n, 8000, 0) == 0);
 		CHECK(pull_steady(n, 1000, 40) == 0);
-		CHECK(pull_steady(n, 8000, 0) > 0);
+		CHECK(pull_steady(n, 1000, 65) == 0);
+		CHECK(pull_steady(n, 20000, 0) > 0);
 		bk_done();
 		/* down to the middle and left there: taken after the rest, the amount gliding in */
-		bk_setup(2, true);
-		E.cfg.w_grp = k >= 4;
-		fn_to(true);
-		no_thaw();
+		pull_setup(k);
 		for (int v = 1000; v >= 520; v -= 40) {
 			fader(n, v);
 			run(2);
 		}
-		run(56);
+		run(110);
 		CHECK(E.slot[n].mwait && E.bk.v[n] == 0 && !pull_up(n));
-		int was = 0, step_max = 0, over = 0, b = 0;
+		int over = 0, b = 0;
 
-		for (; b < 200 && E.bk.v[n] != 130; b++) {
-			run(1);
-			step_max = E.bk.v[n] - was > step_max ? E.bk.v[n] - was : step_max;
-			over += E.bk.v[n] > 130 || E.bk.v[n] < was;
-			was = E.bk.v[n];
+		pull_begin(n);
+		for (; b < 300 && E.bk.v[n] != 130; b++) {
+			pull_run(n, 1);
+			over += E.bk.v[n] > 130;
 		}
 		run(200);
 		CHECK(!E.slot[n].mwait && E.bk.v[n] == 130 && pull_up(n) && over == 0 && E.nacks == 0);
-		CHECK(n == 1 ? b <= 4 && E.bk.cur == 1 && E.bk.want == 1 : b >= 70 && b <= 80 && step_max <= 2);
+		CHECK(n == 1 ? b <= 20 && E.bk.cur == 1 && E.bk.want == 1 : b >= 65 && b <= 85 && pull_step <= 2);
+		/* Function let go and held again, the fader down from there and left: its amount goes
+		 * there from where it is (it glided up from 0: the device out for a block, the ring off)
+		 */
+		fn_to(false);
+		run(50);
+		fn_to(true);
+		no_thaw();
+		pull_begin(n);
+		fader(n, 300);
+		for (b = 0, over = 0; b < 300; b++) {
+			pull_run(n, 1);
+			over += E.bk.v[n] < 75 || !pull_up(n);
+		}
+		CHECK(E.bk.v[n] == 75 && over == 0 && (n == 1 || pull_step <= 2));
 		fn_to(false);
 		run(100);
 		faders(1023, 1023, 1023, 1023);
 		run(50);
 		bk_done();
-		/* up from where it stands: taken at the pickup */
+		/* a pull that rests 300 ms on its way and goes on: taken at the rest, and the amount
+		 * follows the hand from there with no step
+		 */
+		pull_setup(k);
+		pull_begin(n);
+		for (int v = 1000; v >= 500; v -= 4) {
+			fader(n, v);
+			pull_run(n, v == 800 ? 150 : 1);
+		}
+		pull_run(n, 300);
+		CHECK(!E.slot[n].mwait && E.bk.v[n] == 125 && (n == 1 || pull_step <= 2));
+		fn_to(false);
+		bk_done();
+		/* up from where it stands: taken 20 above it */
 		bk_setup(2, true);
 		E.cfg.w_grp = k >= 4;
 		fader(n, 300);
@@ -9566,11 +9622,33 @@ static void test_bake_pull(void)
 		fn_to(true);
 		no_thaw();
 		fader(n, 315);
-		run(2);
+		run(6);
 		CHECK(E.slot[n].mwait && E.bk.v[n] == 0);
+		pull_begin(n);
 		fader(n, 330);
-		run(2);
-		CHECK(!E.slot[n].mwait && E.bk.v[n] == 330 >> 2 && E.nacks == 0);
+		pull_run(n, 100);
+		CHECK(!E.slot[n].mwait && E.bk.v[n] == 330 >> 2 && E.nacks == 0 && (n == 1 || pull_step <= 2));
+		fn_to(false);
+		bk_done();
+		/* no move: a spike of 30 for one scan; a drift of 43 in 10 s; noise of +-8, 10 s */
+		pull_setup(k);
+		run(200);
+		fader(n, 993);
+		run(1);
+		fader(n, 1023);
+		run(500);
+		CHECK(E.slot[n].mwait && E.bk.v[n] == 0 && !pull_up(n));
+		for (b = 0; b < 5000; b++) {
+			fader(n, 1023 - 43 * b / 5000);
+			run(1);
+		}
+		CHECK(E.slot[n].mwait && E.bk.v[n] == 0 && !pull_up(n));
+		for (b = 0; b < 5000; b++) {
+			lcg = lcg * 1664525u + 1013904223u;
+			fader(n, 980 - 8 + (int)(lcg >> 16) % 17);
+			run(1);
+		}
+		CHECK(E.slot[n].mwait && E.bk.v[n] == 0 && !pull_up(n) && E.nacks == 0);
 		fn_to(false);
 		bk_done();
 	}
@@ -9881,7 +9959,7 @@ static void test_bake_ladder(void)
 	}
 	lad_worst = lad_deep = 0;
 	fader(2, 0);
-	lad_run(2);
+	lad_run(4);
 	lad_fader(2, 255);
 	CHECK(E.gr.con && E.gr.lad == 1 && E.nacks == 0);
 	lad_run(1500);
@@ -9903,7 +9981,7 @@ static void test_bake_ladder(void)
 	}
 	lad_worst = lad_deep = 0;
 	fader(2, 0);
-	lad_run(2);
+	lad_run(4);
 	lad_fader(2, 255);
 	CHECK(!E.gr.con && !E.gr.cref && E.gr.lad_dev && E.gr.lad > 1 && E.nacks == 0);
 	lad_run(FX_BANK_FADE);
@@ -10731,6 +10809,7 @@ static void test_bake_layer(void)
 	bk_fader(0, 255);
 	bk_fader(2, 255);
 	bk_fader(3, 255);
+	run(130); /* (the amounts glide to the faders) */
 	CHECK(E.gr.von && E.fx[ENG_FX_VERB].tgt == ENG_TGT_MASTER && E.gr.con && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER && E.gr.bon);
 	CHECK(E.fx[ENG_FX_COLOR].k[4] == 0.0f); /* the first scene: no noise */
 	CHECK(E.fx[ENG_FX_VERB].k[0] == 150.0f * (1.0f / 255.0f) && E.fx[ENG_FX_VERB].k[8] == 160.0f * (1.0f / 255.0f) && !E.bk.sc);

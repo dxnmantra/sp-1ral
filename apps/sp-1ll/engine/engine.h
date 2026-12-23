@@ -1157,8 +1157,9 @@ struct eng {
 		bool shh;        /* a try after the first: its refusal is not shown */
 		bool tight; /* a level went in place: no room for a crossfade (the BK_EIGHTH trial) */
 		uint32_t pull[4]; /* a waiting fader pulled down: the block of its last step (0: none) */
-		uint32_t g0[4];   /* ... taken where it rested: its amount glides there from this block (0: none) */
-		uint8_t gt[4];    /* ... to this, of 255 */
+		uint8_t moved[4]; /* ... the blocks it has now been away from where it was found */
+		uint8_t gt[4];    /* a taken fader's amount goes to this, of 255 */
+		uint8_t glide;    /* ... on its way there from where it was taken, a bit a fader */
 		bool rty;        /* a level was refused for room: asked again, not shown, until it lands */
 		uint8_t dip;     /* slots on their way down to the stem in place (bits): cut, switched, back */
 		float bw[ENG_SLOTS]; /* each slot's share on the wash's bus at the last block's end */

@@ -612,6 +612,14 @@ stays off for the set). A device the cap refused or the guard took is not moved 
 A set that names none gets a floor from the packers: the level over 12.9 s by 2 dB, the pan at
 random over 50 s, the space over 21.5 s; `"movers": []` is none, and so is a set packed before.
 
+The drift, under the movers and always there on a song with a baked wash: the layer's devices are
+never quite still. Three slow triangles at paces that do not line up move the space's wet (19 s,
+10 % of its amount each way), the color's drive, wow and crush (27.1 s, 8 %) and the ring's wet
+(41.3 s, 10 %) around where the faders have them, in proportion: a fader at its bottom is not
+moved, nothing is brought up, and so nothing is asked of the cap and nothing can be refused. It
+runs on the engine's blocks as the movers do; the movers act on top of it. Over a minute of a
+held wash on the host the mix's level moves by less than half a dB against the same without.
+
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
 before the rest of the master chain: cut a stem and it stays out of the grains. While the set
 plays, the 1.02 s window keeps rolling as a history of the mix,

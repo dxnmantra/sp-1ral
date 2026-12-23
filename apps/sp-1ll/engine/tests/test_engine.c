@@ -9077,6 +9077,75 @@ static void test_bake_ride(void)
 	bake_grp = 3;
 }
 
+/* The drift, the floor under the movers: with the wash's layer there (a song with bakes) the
+ * space's wet, the color's amounts and the ring's wet are never still: each within its depth of
+ * where the fader has it (10, 8, 10 %), most of that way inside a minute, and nothing asked: the
+ * model stands, no nack. A device at its bottom is not moved, nor anything on a song with no bake.
+ */
+static float drift_off(int id, int p)
+{
+	float off = 0.0f;
+
+	for (int i = 0; i < E.nlk; i++) {
+		off += E.lk[i].id == id && E.lk[i].p == p ? E.lk[i].off : 0.0f;
+	}
+	return off;
+}
+
+static void test_bake_drift(void)
+{
+	static const uint8_t none[6] = {0};
+	float lo[3] = {1.0f, 1.0f, 1.0f}, hi[3] = {-1.0f, -1.0f, -1.0f};
+	int model;
+
+	bake_grp = 12;
+	bk_setup(2, true);
+	movers(none);
+	fn_to(true);
+	bk_fader(1, 255);
+	bk_fader(0, 255);
+	bk_fader(2, 255);
+	bk_fader(3, 255);
+	fn_to(false);
+	run(1500);
+	model = bk_model();
+	CHECK(E.gr.von && E.gr.con && E.gr.bon && E.bk.cur == 2);
+	for (int b = 0; b < 30000; b++) {
+		float v[3];
+
+		step();
+		v[0] = drift_off(ENG_FX_VERB, 8) / E.fx[ENG_FX_VERB].k[8];
+		v[1] = drift_off(ENG_FX_COLOR, 0) / E.fx[ENG_FX_COLOR].k[0];
+		v[2] = E.mv_ring;
+		for (int i = 0; i < 3; i++) {
+			lo[i] = v[i] < lo[i] ? v[i] : lo[i];
+			hi[i] = v[i] > hi[i] ? v[i] : hi[i];
+		}
+		if (bk_model() != model) {
+			model = -1;
+		}
+	}
+	CHECK(lo[0] >= -0.1001f && hi[0] <= 0.1001f && hi[0] - lo[0] > 0.19f);
+	CHECK(lo[1] >= -0.0801f && hi[1] <= 0.0801f && hi[1] - lo[1] > 0.15f);
+	CHECK(lo[2] >= -0.1001f && hi[2] <= 0.1001f && hi[2] - lo[2] > 0.19f);
+	CHECK(model > 0 && model <= ENG_CPU_FRAME * 85 / 100 && E.nacks == 0 && E.underruns == 0);
+	printf("  the drift over a minute: the space's wet %+.3f .. %+.3f of its amount, the color %+.3f .. %+.3f, the ring %+.3f .. %+.3f; the model %d throughout\n",
+	       (double)lo[0], (double)hi[0], (double)lo[1], (double)hi[1], (double)lo[2], (double)hi[2], model);
+	/* the space's fader at its bottom: not moved */
+	fn_to(true);
+	bk_fader(0, 0);
+	fn_to(false);
+	run(500);
+	CHECK(drift_off(ENG_FX_VERB, 8) == 0.0f && E.nacks == 0);
+	bk_done();
+	/* a song with no bake: nothing */
+	bk_setup(0, true);
+	run(500);
+	CHECK(E.nlk == 0 && E.mv_ring == 0.0f);
+	bk_done();
+	bake_grp = 3;
+}
+
 /* A tempo change with an action waiting for its bar (the owner's song, Function + Track 2 tapped
  * 0.3 and 0.8 of a bar in: the layer's bar loop; then a speed step by the guard, at once, or by
  * the hand, on the next beat): the loop starts on the bar it was tapped for, the song where that
@@ -13304,6 +13373,7 @@ int main(int argc, char **argv)
 	test_bake_ring_order();
 	test_bake_orders();
 	test_bake_ride();
+	test_bake_drift();
 	test_retime();
 	test_roll_slip();
 	test_bake_stall();

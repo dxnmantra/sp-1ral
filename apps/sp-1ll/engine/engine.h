@@ -1176,10 +1176,10 @@ struct eng {
 	struct {                  /* node param bindings this block: instance, knob, offset */
 		int8_t id, p;
 		float off;
-	} lk[ENG_LANES + 3 * ENG_MOVERS]; /* (+ the movers': the space's wet, the color's three amounts) */
+	} lk[ENG_LANES + 3 * ENG_MOVERS + 4]; /* (+ the movers' and the drift's: the space's wet, the color's three amounts) */
 	uint8_t nlk;
 	struct eng_mover mv[ENG_MOVERS];
-	float mv_ring;            /* a mover's share of the ring's wet this block, -0.5 .. 0.5 */
+	float mv_ring;            /* the movers' and the drift's share of the ring's wet this block, -0.6 .. 0.6 */
 	float lmac[ENG_SLOTS];    /* the lanes' offset on each flavor macro this block */
 	struct {                  /* the draw context (Function tap, then hold) */
 		bool on;

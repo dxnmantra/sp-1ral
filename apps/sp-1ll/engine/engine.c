@@ -9788,6 +9788,46 @@ static float mov_val(const struct eng *e, int i)
 	return a + (mov_rnd(k + 1, i) - a) * ph * ph * (3.0f - 2.0f * ph);
 }
 
+/* A device of the wash's layer moved by bi of where its fader has it (a fader at its bottom, a
+ * device the cap refused: nothing).
+ */
+static void dev_move(struct eng *e, int target, float bi)
+{
+	if (target == ENG_MT_SPACE && e->gr.von) {
+		e->lk[e->nlk].id = ENG_FX_VERB;
+		e->lk[e->nlk].p = 8;
+		e->lk[e->nlk++].off = e->fx[ENG_FX_VERB].k[8] * bi;
+	}
+	for (int p = 0; target == ENG_MT_COLOR && e->gr.con && p < 3; p++) {
+		e->lk[e->nlk].id = ENG_FX_COLOR;
+		e->lk[e->nlk].p = (int8_t)p;
+		e->lk[e->nlk++].off = e->fx[ENG_FX_COLOR].k[p] * bi;
+	}
+	e->mv_ring += target == ENG_MT_RING ? bi : 0.0f;
+}
+
+/* The floor under the movers: the wash's devices are never quite still. Three slow triangles at
+ * paces that do not line up, one a device, each moving its amount around where the fader has it,
+ * in proportion: nothing is brought up, so nothing is asked of the cap. On the engine's blocks,
+ * as the movers: a jam's replay drifts as its take did.
+ */
+#define DRIFT_INC(sec) ((uint32_t)(4294967296.0 * ENG_BLOCK / ((sec) * ENG_RATE)))
+
+static void drift_apply(struct eng *e)
+{
+	static const struct {
+		uint8_t target;
+		uint32_t inc;
+		float depth; /* of the amount, each way */
+	} d[3] = {{ENG_MT_SPACE, DRIFT_INC(19.0), 0.10f}, {ENG_MT_COLOR, DRIFT_INC(27.1), 0.08f}, {ENG_MT_RING, DRIFT_INC(41.3), 0.10f}};
+
+	for (int i = 0; i < 3; i++) {
+		float ph = (float)((uint32_t)((uint64_t)e->blk * d[i].inc) >> 8) * (1.0f / 16777216.0f);
+
+		dev_move(e, d[i].target, d[i].depth * (ph < 0.5f ? 4.0f * ph - 1.0f : 3.0f - 4.0f * ph));
+	}
+}
+
 /* The movers on what they move, with the lanes (lv: the slots' level offsets). A stem is moved by
  * the share of its slot that reads a bake (bk_w): nothing with the wash down, in and out with a
  * level move's crossfade. A device is moved around where its fader has it.
@@ -9795,6 +9835,9 @@ static float mov_val(const struct eng *e, int i)
 static void movers_apply(struct eng *e, float *lv)
 {
 	e->mv_ring = 0.0f;
+	if (bk_n(e)) {
+		drift_apply(e);
+	}
 	for (int i = 0; i < ENG_MOVERS; i++) {
 		const struct eng_mover *m = &e->mv[i];
 
@@ -9815,17 +9858,7 @@ static void movers_apply(struct eng *e, float *lv)
 				s->dj = clampf(s->dj - 0.8f * m->amt * v * w, -1.0f, 1.0f);
 			}
 		}
-		if (m->target == ENG_MT_SPACE && e->gr.von) {
-			e->lk[e->nlk].id = ENG_FX_VERB;
-			e->lk[e->nlk].p = 8;
-			e->lk[e->nlk++].off = e->fx[ENG_FX_VERB].k[8] * bi;
-		}
-		for (int p = 0; m->target == ENG_MT_COLOR && e->gr.con && p < 3; p++) {
-			e->lk[e->nlk].id = ENG_FX_COLOR;
-			e->lk[e->nlk].p = (int8_t)p;
-			e->lk[e->nlk++].off = e->fx[ENG_FX_COLOR].k[p] * bi;
-		}
-		e->mv_ring += m->target == ENG_MT_RING ? bi : 0.0f;
+		dev_move(e, m->target, bi);
 	}
 }
 

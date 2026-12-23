@@ -86,7 +86,9 @@ void sp1ll_bake_run(int n);
  * is a cascade fitted to that line by least squares: a shelf every quarter octave from 16 Hz
  * and three peaks around each point, their gains found so the response lies on the line
  * (between neighbors up to 24 dB an octave apart: within 1 dB at the points, 2 dB between them,
- * never 0.5 dB over the highest point; the studio lets no point be put steeper). A first point
+ * never 0.5 dB over the highest point; the places next to a point weigh 4 x in the fit, so a
+ * corner at the top of what a 24 kHz song holds is met too; the studio lets no point be put
+ * steeper).
  * Under all of it, whatever the curve (and with none), a high-pass at 14 Hz, 24 dB an octave:
  * nothing under 20 Hz reaches the grains (on top of the fitted line: a quarter of a dB at
  * 20 Hz). A first point

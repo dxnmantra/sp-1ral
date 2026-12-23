@@ -976,9 +976,25 @@ try {
       await js(`import("/sp-1ll/washpanel.mjs").then((p) => { const w = window.__ww0(); w.levels[1].size = 7; for (const k of ["depth", "shallow", "deep"]) delete w[k]; p.show(); })`);
       const h = await depNow();
       assert.ok(h.sizes[1] === 7 && /set one by one/.test(h.hand) && !h.filled, `levels set by hand are kept: ${JSON.stringify(h)}`);
+      // the join that is already lit pressed (the depth's and the cut's): nothing changes, the levels stay; the status line says nothing of them
+      const status = () => js(`document.getElementById("wash-status").textContent`);
+      for (const id of ["wash-dep-join", "wash-cut-join"]) await js(`[...document.querySelectorAll("#${id} button")].find((q) => q.getAttribute("aria-pressed") === "true").click()`);
+      const h2 = await depNow();
+      assert.deepEqual([h2.sizes, h2.hand, h2.join, h2.depth], [h.sizes, h.hand, h.join, h.depth], "the lit join pressed: the levels set by hand stay");
+      assert.doesNotMatch(await status(), /set one by one/);
       await size(60);
       const i = await depNow();
       assert.ok(i.filled && i.hand === "" && i.sizes[1] !== 7, `a knob turned: filled from the curve: ${JSON.stringify(i)}`);
+      assert.match(await status(), /^the levels set one by one are gone: this change filled them from the curve\.$/);
+      // another join: a real change, it gives them up too, and says so
+      await js(`import("/sp-1ll/washpanel.mjs").then((p) => { const w = window.__ww0(); w.levels[1].size = 7; for (const k of ["depth", "shallow", "deep"]) delete w[k]; p.state().note = ""; p.show(); })`);
+      assert.doesNotMatch(await status(), /set one by one/);
+      await js(`[...document.querySelectorAll("#wash-dep-join button")].find((q) => q.getAttribute("aria-pressed") !== "true").click()`);
+      const j = await depNow();
+      assert.ok(j.filled && j.hand === "" && j.sizes[1] !== 7, `another join: filled from the curve: ${JSON.stringify(j)}`);
+      assert.match(await status(), /^the levels set one by one are gone/);
+      await js(`document.getElementById("wash-reset-all").click()`);
+      assert.doesNotMatch(await status(), /set one by one/, "reset all: another wash, the line is gone");
       await js(`document.getElementById("wash-reset-all").click()`);
       assert.match((await depNow()).sound, /^4 · the shallow sound/); await js(`[...document.querySelectorAll("#wash-ends button")][1].click()`); }
     // the wash fader: the device's fader 2, the depth graph's bottom edge; its stops under it (dry, then the levels at k / n); the knobs are a sound's, not a level's
@@ -1196,17 +1212,34 @@ try {
       assert.equal(await js(`${pads}.value`), "granular", "bake on: the set's pad mode");
       assert.match(await js(`document.getElementById("wash-status").textContent`), /^bake on: the set's function \+ track is now granular/);
       await js(`(() => { const s = ${pads}; s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-      assert.equal(await js(`${pads}.value`), "", "and back by hand"); }
+      assert.equal(await js(`${pads}.value`), "", "and back by hand");
+      // the line holds only while it is so: gone once the set is changed back, and once bake is off
+      const status = () => js(`document.getElementById("wash-status").textContent`), bake = (t) => js(`[...document.querySelectorAll("#wash-bake button")].find((b) => b.textContent === "${t}").click()`);
+      assert.doesNotMatch(await status(), /^bake on/, "the set changed back: the line is gone");
+      await bake("off"); await bake("on");
+      assert.equal(await js(`${pads}.value`), "granular"); assert.match(await status(), /^bake on: the set's function \+ track is now granular/);
+      await bake("off");
+      assert.doesNotMatch(await status(), /^bake on/, "bake off: the line is gone");
+      await bake("on");
+      await js(`(() => { const s = ${pads}; s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()`); }
     assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 levels x 1 stem · bakes [\d.]+ mib · song [\d.]+ mib · (set|an empty card) [\d.]+ of [\d.]+ mib · \d+ min left at this rate$/);
     assert.ok(!(await js(`document.getElementById("wash-info").classList.contains("error")`)), "the set fits");
     // the size line follows a lo-fi change at once (the bakes at 24 kHz when every stem is lo-fi), and says when the card's song region is too small
     { const mibs = async () => (await js(`document.getElementById("wash-info").textContent`)).match(/bakes ([\d.]+) mib · song ([\d.]+) mib/).slice(1).map(Number);
-      const lo0 = await js(`document.getElementById("lofi").value`), a = await mibs();
+      // (and the cut graph's line: drawn again at the song's new rate, up to what that holds: 12 kHz of the graph's 20 at 24 kHz)
+      const lineEnd = () => js(`(() => { const c = document.getElementById("wash-cut"), span = c.width - 11, d = c.getContext("2d").getImageData(0, 0, c.width, 96).data; let end = 0;
+        for (let x = 5; x <= 5 + span; x++) for (let y = 0; y < 96; y++) if (d[4 * (y * c.width + x) + 2] > 250) end = x;
+        return (end - 5) / span; })()`);
+      const endAt = (lo) => (lo === "0" ? 1 : Math.log(12000 / 20) / Math.log(1000)), flip = (lo) => (lo === "0" ? "1" : "0");
+      const lo0 = await js(`document.getElementById("lofi").value`), a = await mibs(), end0 = await lineEnd();
+      assert.ok(Math.abs(end0 - endAt(lo0)) < 0.01, `the cut line ends at ${end0.toFixed(3)} of the graph (lo-fi ${lo0})`);
       await js(`(() => { const x = document.getElementById("lofi"); x.value = ${JSON.stringify("__LO__")} === "0" ? "1" : "0"; x.dispatchEvent(new Event("change")); })()`.replace("__LO__", lo0));
-      const b = await mibs();
+      const b = await mibs(), end1 = await lineEnd();
+      assert.ok(Math.abs(end1 - endAt(flip(lo0))) < 0.01, `lo-fi changed: the cut line drawn again at once, to ${end1.toFixed(3)} of the graph (was ${end0.toFixed(3)})`);
       assert.ok(lo0 === "0" ? b[0] < 0.6 * a[0] && b[1] < 0.6 * a[1] : b[0] > 1.6 * a[0] && b[1] > 1.6 * a[1], `a lo-fi change: the size line at once (bakes, song ${a} -> ${b} mib)`);
       await js(`(() => { const x = document.getElementById("lofi"); x.value = ${JSON.stringify(lo0)}; x.dispatchEvent(new Event("change")); })()`);
       assert.deepEqual(await mibs(), a, "and back");
+      assert.equal(await lineEnd(), end0, "and the cut line back");
       await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const z = m.state().size; m.state().was = { ...z }; z.used = z.total - 1048576; z.known = true; const x = document.getElementById("wash-g0"); x.dispatchEvent(new Event("input")); x.dispatchEvent(new Event("change")); })`);
       assert.match(await js(`document.getElementById("wash-info").textContent`), /· set [\d.]+ of [\d.]+ mib · more than the card's song region holds/);
       assert.ok(await js(`document.getElementById("wash-info").classList.contains("error")`), "a set that does not fit: the size line warns");

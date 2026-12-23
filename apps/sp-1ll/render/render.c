@@ -452,6 +452,8 @@ void sp1ll_wash_at(uint32_t blocks)
 #define CUT_UNDER  14.0 /* the high-pass that is always there, Hz (24 dB an octave: a quarter of a dB down at 20 Hz, 12 at 10, 36 at 5) */
 #define CUT_AFTER  3    /* steps more, once the sections with under CUT_LEAST dB to do are out */
 #define CUT_LEAST  0.1
+#define CUT_NEAR   (1.0 / 16.0) /* the grid's places this near a point (octaves) weigh CUT_AT in the fit: the point is what was drawn */
+#define CUT_AT     4.0
 #define CUT_LN2    0.69314718055994531
 #define CUT_LN10   2.30258509299404568
 #define CUT_PI     3.14159265358979324
@@ -631,7 +633,7 @@ static struct {
 	int secs, shelves, grid;
 	uint8_t off[SP1LL_WASH_CUT_SECS]; /* a section the fit found next to nothing for: left out, the others fitted again without it */
 	double w[SP1LL_WASH_CUT_SECS], g[SP1LL_WASH_CUT_SECS], best[SP1LL_WASH_CUT_SECS], all[SP1LL_WASH_CUT_SECS];
-	double trig[CUT_GRID][4], want[CUT_GRID], fixed[CUT_GRID], is[CUT_GRID], err[CUT_GRID], wt[CUT_GRID];
+	double trig[CUT_GRID][4], want[CUT_GRID], fixed[CUT_GRID], is[CUT_GRID], err[CUT_GRID], wt[CUT_GRID], at[CUT_GRID];
 	double jac[SP1LL_WASH_CUT_SECS][CUT_GRID], eq[SP1LL_WASH_CUT_SECS][SP1LL_WASH_CUT_SECS + 1];
 } CF;
 
@@ -655,7 +657,7 @@ static double cut_sec_db(const double *c, int i)
 }
 
 /* The cascade's response at gains g over the grid (CF.is), and what the fit pays for it: the
- * squares of what is off the target, 30 x for anything over the highest point, and under a
+ * squares of what is off the target, CUT_AT x next to a point, 30 x for anything over the highest point, and under a
  * target on the floor next to nothing (deeper is as good).
  */
 static double cut_cost(const double *g, double top)
@@ -678,7 +680,7 @@ static double cut_cost(const double *g, double top)
 		double e = CF.want[i] - CF.is[i];
 
 		CF.err[i] = e;
-		CF.wt[i] = CF.want[i] < -47.5 ? (e < 0.0 ? 1.0 : 0.05) : CF.is[i] > top ? 30.0 : 1.0;
+		CF.wt[i] = CF.want[i] < -47.5 ? (e < 0.0 ? 1.0 : 0.05) : CF.is[i] > top ? 30.0 : CF.at[i];
 		cost += CF.wt[i] * e * e;
 	}
 	return cost;
@@ -810,6 +812,14 @@ static void cut_design(const uint8_t *q, double fs, double *v)
 		cut_cs(2.0 * w, &t[2], &t[3]);
 		CF.want[CF.grid] = cut_target(&l, x);
 		CF.fixed[CF.grid] = base;
+		CF.at[CF.grid] = 1.0;
+		for (int i = 0; i < l.n; i++) {
+			double d = x - l.x[i];
+
+			if (d < CUT_NEAR && d > -CUT_NEAR) {
+				CF.at[CF.grid] = CUT_AT;
+			}
+		}
 		if (v[1] > 0.0) {
 			CF.fixed[CF.grid] += (20.0 / CUT_LN10) * cut_ln(v[1] * v[1] * (2.0 - 2.0 * t[0]) / (1.0 - 2.0 * v[2] * t[0] + v[2] * v[2]));
 		}

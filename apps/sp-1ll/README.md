@@ -506,7 +506,7 @@ sounds (a shallow one and a deep one, a set of knobs each) and a depth curve bet
 the fader (level k of n at the fader's k / n; the device knows only the levels); what the grains get has first gone through the wash's cut
 curve (2 to 6 points, 20 Hz to 20 kHz and 0 to 48 dB down, joined stepped, linear or curved, a
 neighbor no more than 24 dB an octave away: a cascade of up to 60 sections fitted to that line
-by least squares, so the response goes through the points, and a high-pass to nothing below a
+by least squares (the places next to a point weighing 4 x), so the response goes through the points, also at a corner near the top of what a 24 kHz song holds, and a high-pass to nothing below a
 first point on the floor, and under any curve a fixed one at 14 Hz so nothing below 20 Hz
 reaches the grains; the low cut knob of before is six points on its own response;
 `render/render.h` has the filter, and the studio draws its response from the same numbers); the studio's audition makes a wash a stem the same way,

@@ -22,6 +22,8 @@ let ctx = null, ac = null, node = null, wasm = null;
 const pv = { on: false, busy: false, page: "wash", end: "deep", pos: 0, frames: 0, at: 0, spd: 3, mute: 0, only: false, hs: 1, t: 0, runs: 0, peak: [0, 0], held: {}, key: 0x40, error: "" };
 export const state = () => pv;
 const W = () => ctx.get();
+// (said while bake is on and the set is where bake put it: pv.bake)
+const BAKE_SET = "bake on: the set's function + track is now granular, the wash's layer (the set plate changes it back). upload the set with the song.";
 const say = (t, error = false) => { const s = $("wash-status"); s.textContent = t; s.classList.toggle("error", error); };
 /** The make-up's gains as the audio thread gets them: those of the washed stems, in their order. */
 function washedGains() {
@@ -148,7 +150,12 @@ function fromOtherPage(e) {
 addEventListener("storage", fromOtherPage);
 
 /** The song's size changed outside the plate (a stem's lo-fi, the card read): the size line again. */
-export function sized() { if ($("wash-info")) { pv.size = ctx.size?.(); info(); } }
+export function sized() {
+  if (!$("wash-info")) return;
+  const was = cutHs();
+  pv.size = ctx.size?.(); info();
+  if (cutHs() !== was) cutGraph.draw(); // lo-fi on or off: the line is the filter's at the song's new rate, up to what that holds
+}
 function info() {
   const w = W(), n = w.levels.length, fr = pv.size?.frames ?? ctx.frames(), f = fr >> (pv.size?.hs ?? pv.hs), ws = washed(), mib = (b) => (b / 1048576).toFixed(1), box = $("wash-info");
   // what the bakes cost: a track a washed stem and level; the song with them, the card's set with it, and what is left at this song's rate
@@ -186,7 +193,7 @@ export async function stop(why = "") {
 /** Play from the position: the stems as the upload packs them, the group through the wash. */
 export async function play() {
   if (pv.busy || !ctx.ready()) return;
-  pv.busy = true; pv.note = ""; show();
+  pv.busy = true; pv.note = ""; pv.bake = false; show();
   try {
     ctx.stopOther();
     say("getting the stems as the device plays them…");
@@ -252,7 +259,7 @@ function presetRow() {
   // (the plate anew first: a fresh wash gets its stems' amounts there; then everything to the audio thread)
   const again = (levels) => { show(); changed(); sendMix(); if (levels) refill(); };
   const menu = ctx.sel([...(cur ? [] : [["", "no preset"]]), ...[...all.keys()].map((k) => [k, k === cur && w.edited ? `${k} · edited` : k])], cur,
-    (k) => { if (!all.has(k)) return; const n = w.levels.length; WA.applyPreset(w, all.get(k), k); again(w.levels.length !== n); });
+    (k) => { if (!all.has(k)) return; const n = w.levels.length; WA.applyPreset(w, all.get(k), k); newWash(); again(w.levels.length !== n); });
   menu.id = "wash-preset"; menu.ariaLabel = "wash preset";
   const tape = el("label", { className: "tape" }), nm = el("input", { type: "text", id: "wash-preset-name", maxLength: 24, placeholder: "name this wash", ariaLabel: "wash preset name" });
   tape.append(nm);
@@ -267,9 +274,9 @@ function presetRow() {
     ctx.savePresets(Object.fromEntries(Object.entries(own).filter(([n]) => n !== cur))); w.preset = ""; again(false); say(`"${cur}" deleted: the wash stays as it is.`);
   } });
   const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "wash" ? `reset the ${pv.end} sound to the preset's` : `reset this ${pv.page} scene to the preset's`,
-    onclick: () => { WA.resetPage(w, pv.page, pv.end, all.get(cur)); again(false); } });
+    onclick: () => { const had = w.hand; WA.resetPage(w, pv.page, pv.end, all.get(cur)); handGone(had); again(false); } });
   const all0 = el("button", { type: "button", id: "wash-reset-all", textContent: "reset all", ariaLabel: "reset the whole wash: levels, scenes, group",
-    onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); again(n !== 4); } });
+    onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); newWash(); again(n !== 4); } });
   return [el("span", { className: "engr", textContent: "preset" }), menu, tape, save, del, reset, all0];
 }
 
@@ -365,7 +372,7 @@ function fields() {
   const w = W(), box = $("wash-fields"), d = pv.page;
   box.replaceChildren(); live = [];
   if (d === "wash") { // the knobs edit one of the two sounds; the levels are filled from them and the curve
-    const l = w[pv.end], put = (k) => (v) => { l[k] = v; WA.refill(w); handNote(); warm(k); edited(); changed(); };
+    const l = w[pv.end], put = (k) => (v) => { l[k] = v; fill(w); warm(k); edited(); changed(); };
     box.setAttribute("aria-label", `the ${pv.end} sound`);
     $("wash-sound").textContent = `4 · the ${pv.end} sound (the curve in 3 fills the levels between the two sounds)`;
     box.append(...KNOBS.map(([name, ks]) => named(name, ...ks.map((k) => (k === "layers" ? layers(l, put(k)) : knob(k, l[k], put(k)))))));
@@ -394,8 +401,9 @@ export function show() {
   if (pv.len !== ctx.frames()) { pv.len = ctx.frames(); pv.at = 0; pv.pos = 0; } // another song: from its start
   const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed();
     // a baked wash is played from the granular layer: the set's pad mode goes there with it (the set plate changes it back)
-    if (w.on && ctx.baked?.()) { pv.note = "bake on: the set's function + track is now granular, the wash's layer (the set plate changes it back). upload the set with the song."; say(pv.note); } } });
-  const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].slice(0, WA.maxLevels(washed())).map((n) => [n, String(n)]), w.levels.length, (n) => { WA.refill(w, n); edited(); changed(); refill(); show(); });
+    if (w.on && ctx.baked?.()) { pv.bake = true; pv.note = ""; say(BAKE_SET); } } });
+  if (pv.bake && !(w.on && ctx.granular?.())) pv.bake = false; // bake off again, or the set plate changed it back: the line below no longer holds
+  const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].slice(0, WA.maxLevels(washed())).map((n) => [n, String(n)]), w.levels.length, (n) => { fill(w, n); edited(); changed(); refill(); show(); });
   lv.id = "wash-levels";
   // bake: a setting (the next upload carries the wash's tracks), shown as a choice of two so it is not read as a key
   on.hidden = true;
@@ -419,7 +427,7 @@ export function show() {
     w.group = WA.groupOf(w.amt);
   }
   // (a stem more in the wash: the levels it leaves room for, 28 tracks a song)
-  const fit = () => { const m = WA.maxLevels(washed()); if (w.levels.length > m) { WA.refill(w, m); edited(); refill(); } };
+  const fit = () => { const m = WA.maxLevels(washed()); if (w.levels.length > m) { fill(w, m); edited(); refill(); } };
   const amount = (n, i) => { const x = ctx.num(w.amt[i], 255, (v) => { const g = w.group; w.amt[i] = v; w.group = WA.groupOf(w.amt); if (w.group !== g) { fit(); if (drag) late = true; else queueMicrotask(() => { const id = document.activeElement?.id; show(); if (id) $(id)?.focus(); }); } changed(); mix(); tell(); }); x.id = `wash-g${i}`; x.dataset.knob = "amount"; x.ariaLabel = `${n}: its amount in the wash`; return x; };
   fit();
   pv.size = ctx.size?.(); // (read when the plate is drawn, not at every knob's step)
@@ -438,7 +446,7 @@ export function show() {
   }));
   $("wash-pages").replaceChildren(pages);
   fader(); fields(); info(); where();
-  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (ctx.ready() ? "play hears the wash live, before anything is baked." : "load stems first."));
+  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (pv.bake ? BAKE_SET : ctx.ready() ? "play hears the wash live, before anything is baked." : "load stems first."));
 }
 
 let drag = false, late = false, live = [];
@@ -534,7 +542,7 @@ function curveGraph(o) {
 /** A join's three choices, lit on the one in use; pick(join) on a press. */
 function joinChoice(id, now, pick) {
   return el("span", { className: "choice", id, role: "group", ariaLabel: "how the curve goes from a point to the next" }, ...WA.CUT.JOINS.map((j) => {
-    const b = el("button", { type: "button", textContent: j, onclick: () => pick(j) });
+    const b = el("button", { type: "button", textContent: j, onclick: () => { if (j !== now) pick(j); } }); // (the lit one pressed: nothing changes)
     b.setAttribute("aria-pressed", String(j === now));
     return b;
   }));
@@ -625,7 +633,7 @@ const depText = (p) => `fader ${Math.round(100 * p.x)} % · ${Math.round(100 * p
 function depEdit(f) {
   const w = WA.sounds(W());
   f(w.depth);
-  WA.refill(w); handNote();
+  fill(w);
   hot.key = "wash.depth"; hot.until = performance.now() + 500;
   edited(); changed();
   depGraph.place();
@@ -670,6 +678,21 @@ const depGraph = curveGraph({ id: "wash-dep", foot: DEP_FOOT, name: "depth point
   say: (i) => depText(WA.sounds(W()).depth.pts[i]), idle: () => `${W().depth.pts.length} points · a square: a level the device gets`,
   move: (i, x, y) => depMove(i, x, 1 - y),
   step: (i, dx, dy) => { const p = W().depth.pts[i]; depMove(i, p.x + 0.01 * dx, p.y + 0.02 * dy); } }); // (the arrows: a hundredth of the fader's way, a fiftieth of the depth)
+/** The levels filled from the two sounds and the curve (n of them): after a change of a knob, the curve or the count. */
+function fill(w, n) {
+  const had = w.hand;
+  WA.refill(w, n);
+  handGone(had); handNote();
+}
+const HAND_GONE = "the levels set one by one are gone: this change filled them from the curve.";
+/** Levels set one by one that a change just filled from the curve: the status line says they are gone. */
+function handGone(had) {
+  if (!had || W().hand) return;
+  pv.note = HAND_GONE;
+  say(pv.note);
+}
+/** Another wash altogether (a preset picked, reset all): what was said of the one before no longer holds. */
+const newWash = () => { if (pv.note === HAND_GONE) pv.note = ""; };
 /** A wash whose levels were set one by one (before the curve) says so, until a change here fills them. */
 function handNote() {
   $("wash-hand").textContent = W().hand ? "levels set one by one: kept until a knob, the curve or the count is changed, then filled from the curve" : "";

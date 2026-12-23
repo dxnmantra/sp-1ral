@@ -315,6 +315,14 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
       if (t < 4) for (const x of [25, 150, 1000, 9000]) { const line = WA.cutDb(f, x, hs); if (line > -50) assert.ok(Math.abs(through(cut, x, hs) - line) < 0.1, `${join}: a sine at ${x} Hz comes out at ${through(cut, x, hs).toFixed(2)} dB, the line says ${line.toFixed(2)}: ${JSON.stringify(cut.pts)}`); }
     }
     assert.ok(off.points < 1 && off.between < 2 && off.over < 0.5, `the filter's line off the points, off the join's line between them, over the highest point: ${JSON.stringify(off)} dB`);
+    // a corner at the top of what a 24 kHz song holds, come to at the full slope (the last point at 0 dB, 7.2 .. 7.5 kHz):
+    // the line is at the point there too (the fit weighs the places next to a point: it rounded this corner 1.17 dB under)
+    { const corners = [["linear", [35.8, -41.98, 49, -48, 78.2, -48, 195.8, -27.86, 1359.4, -48, 7191.3, 0]], ["linear", [448, -33.5, 1479, -48, 7405, 0]], ["stepped", [310, -48, 1861, -48, 7533, 0]]];
+      for (const [join, flat] of corners) {
+        const cut = kept({ join, pts: flat.flatMap((hz, i) => (i & 1 ? [] : [{ hz, db: flat[i + 1] }])) }), f = WA.cutFilter(eng, cut, 1), last = cut.pts.at(-1), at = WA.cutDb(f, last.hz, 1);
+        let over = -9; for (let x = 20; x < 9600; x *= 1.01) over = Math.max(over, WA.cutDb(f, x, 1));
+        assert.ok(Math.abs(at - last.db) < 1 && over < 0.5, `${join}, lo-fi, the last point at ${last.hz.toFixed(0)} Hz: ${at.toFixed(2)} dB there, ${over.toFixed(2)} dB over at most`);
+      } }
     // the joins are three lines: half way between two points linear is half way down, stepped and curved too, but a quarter of the way stepped has not left yet and curved is well behind linear
     { const two = (join) => ({ join, pts: [{ hz: 100, db: 0 }, { hz: 1600, db: -24 }] }), quarter = (join) => WA.cutDb(WA.cutFilter(eng, two(join), 0), 200, 0);
       assert.ok(Math.abs(quarter("linear") + 6) < 0.5 && quarter("stepped") > -0.5 && Math.abs(quarter("curved") + 3.75) < 0.5, `an octave into four, 24 dB down: linear ${quarter("linear").toFixed(1)}, stepped ${quarter("stepped").toFixed(1)}, curved ${quarter("curved").toFixed(1)} dB`); }

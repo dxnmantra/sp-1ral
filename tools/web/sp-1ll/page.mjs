@@ -730,7 +730,7 @@ function showSet() {
       (v) => { s.settings.key_routing = v === "stock" ? undefined : v; saveSet(); }),
       "a broken vol key: the other one taps its own action and holds the broken one's; restart = track 2 + track 3 + the working vol key, 2 s"),
     field("function + track", sel([["", "device default"], ...["chords", "hot cues", "loop rolls", "punch pads", "granular"].map((t) => [t, t])], SET.padMode(s.settings.pads) || "",
-      (v) => { s.settings.pads = v || undefined; saveSet(); }),
+      (v) => { s.settings.pads = v || undefined; saveSet(); WP.show(); }), // (the wash plate: its line about the set bake chose)
       "one at a time: chords (default); hot cues = the song jumps to cue n on the snap grid (pairs 1+2, 3+4, 2+3 = cues 5-7); loop rolls = 1/4 .. 1/32 while held, the song slips on; punch pads = slot n's macro at its stored depth while held (a macro that is up: out while held); granular = the master mix in grains under function (faders: playhead, macro, size, pitch; track 1-3 actions, track 4 the hold)"),
     field("granular hold", sel([["", "device default"], ...SET.GRAIN_HOLDS.map((t) => [t, t])], s.settings.grain_hold || "",
       (v) => { s.settings.grain_hold = v || undefined; saveSet(); }),
@@ -1668,6 +1668,7 @@ PV.init({
   onStat: RK.liveStat, onState: (on) => { if (on) WP.stop("the engine preview plays"); RK.preview(on); },
 });
 WP.init({
+  granular: () => SET.padMode(st.set.settings.pads) === "granular",
   baked: () => { if (SET.padMode(st.set.settings.pads) === "granular") return false; st.set.settings.pads = "granular"; saveSet(); showSet(); return true; },
   get: () => st.wash, changed: () => { SM.show(); return setting("wash", st.wash).catch(() => {}); }, key: washKey, mask: washMask,
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),

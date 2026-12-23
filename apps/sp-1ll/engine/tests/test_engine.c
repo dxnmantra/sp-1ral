@@ -9632,6 +9632,42 @@ static void test_bake_start(void)
 	bake_grp = 3;
 }
 
+/* A washed stem's bake is read where its stem would be: the voice's place is the stem's own (a
+ * bake changes the track, not the place). Pinned elsewhere: level moves, the start after a stop,
+ * song changes, mix-ins, scenes, a jam's replay. Here the master loop's wraps and the reset: block
+ * for block the washed voices stand where a dry stem's does.
+ */
+static void test_bake_place(void)
+{
+	int same = 0, wraps = 0;
+	int64_t last = 0;
+
+	bk_setup(2, true);
+	fn_to(true);
+	bk_fader(1, 255);
+	fn_to(false);
+	run(700);
+	CHECK(bk_all(2));
+	tap(ENG_PLAY);
+	for (int b = 0; b < 1500; b++) {
+		const struct eng_voice *w0 = &E.voice[E.slot[0].va], *w1 = &E.voice[E.slot[1].va], *d = &E.voice[E.slot[3].va];
+
+		step();
+		same += w0->bk == 2 && w1->bk == 2 && !d->bk && w0->ipos == d->ipos && w1->ipos == d->ipos;
+		wraps += d->ipos < last;
+		last = d->ipos;
+	}
+	CHECK(E.loop_on && wraps >= 3 && same == 1500);
+	tap(ENG_PLAY);
+	run(300);
+	CHECK(!E.loop_on && bk_all(2));
+	play_triple();
+	run(600);
+	CHECK(bk_all(2) && E.nacks == 0 && E.underruns == 0);
+	bk_done();
+	printf("  baked wash: through %d wraps of the master loop the washed voices stand where a dry stem's does\n", wraps);
+}
+
 /* A washed stem's bake goes where its stem goes: its slot's chain, pan and send. A slot panned
  * left plays its bake as it would the stem the track was made of, sample for sample; a wah on
  * the slot is heard on the bake. With something on the wash's bus (the layer's color and space on
@@ -13121,6 +13157,7 @@ int main(int argc, char **argv)
 	test_bake_four();
 	test_bake_speed();
 	test_bake_start();
+	test_bake_place();
 	test_bake_movers();
 	test_lofi_resample();
 	test_guard_speed();

@@ -558,7 +558,10 @@ has gone (the nack, once), and is asked again every 250 ms without one for as lo
 has that level: when the room is back (the song speed back to x 1, a device down, a stem cut) it
 goes by itself. The way down to the dry stems is never refused. So the wash, the ring, space,
 color and the song speed can come in any order: where they fit together the end is the same and
-nothing is refused; where they do not, the one asked last is. The song speed's step takes the
+nothing is refused; where they do not, the first that does not fit when it is asked is refused,
+and what is asked after it goes in if it fits. The ring is asked with its whole cost when its
+fader comes up; up and at rest with no stem on a bake it is not in the count of what is asked
+next, and the wash then asks for the ring it starts. The song speed's step takes the
 ring down its ladder too. While a move is on its way (a stem between two
 levels, a freeze held, the stems on their way back from one: about a second) what would raise the
 read rate or take a voice is refused as busy, the double flash: the song speed's step up, a slot back

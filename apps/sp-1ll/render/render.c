@@ -1207,6 +1207,7 @@ int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t
 				s.stem[i].blocks -= k;
 			}
 		}
+		s.bake += k; /* (each bake's track starts as far on: the tracks are one length) */
 		s.frames = s.frames > LV.skip ? s.frames - LV.skip : 1;
 		if (s.bpm) { /* the grid where it was: downbeat - skip, modulo a bar */
 			double bar = (double)ENG_RATE * 60.0 * 65536.0 * (s.beats_per_bar ? s.beats_per_bar : 4) / s.bpm;

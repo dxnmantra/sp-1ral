@@ -555,7 +555,8 @@ static int64_t retime(const struct eng *e, int64_t m, int64_t pivot, uint32_t wa
 }
 
 /* ... so what waits for a grid point still fires on it: the queued actions, the voices held for
- * them, a speed return's point, an armed jam's bar, the lift's two bars, an arp's next note.
+ * them, a speed return's point, an armed jam's bar, the lift's two bars, an arp's next note;
+ * and a held roll pad's start, which its release counts the songs' way from.
  */
 static void grid_moved(struct eng *e, int64_t pivot, uint32_t was)
 {
@@ -577,6 +578,9 @@ static void grid_moved(struct eng *e, int64_t pivot, uint32_t was)
 	e->rejoin = e->rejoin ? retime(e, e->rejoin, pivot, was) : 0;
 	if ((e->jam.mode == ENG_JAM_ARMED || e->jam.want == 2) && e->jam.bar != INT64_MIN) {
 		e->jam.bar = retime(e, e->jam.bar, pivot, was);
+	}
+	if (e->pad.key && e->pad.fired) { /* a roll pad's slip: the songs' way since, as long at this tempo */
+		e->pad.m = (pivot - tempo_scale(e, pivot - (int64_t)((uint64_t)e->pad.m << 32), was)) >> 32;
 	}
 	if (e->bk.lift) {
 		e->bk.lift_at = (uint32_t)retime(e, e->M + (int32_t)(e->bk.lift_at - (uint32_t)e->M), pivot, was);

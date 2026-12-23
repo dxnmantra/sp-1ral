@@ -9023,6 +9023,53 @@ static void test_retime(void)
 	bake_grp = 3;
 }
 
+/* A roll pad held across a speed step (the owner's song, its pads made loop rolls after the speed
+ * was set; Function + Track 1 and 3, the guard's step inside the roll): at the release the songs
+ * go on where the same run without the roll has them.
+ */
+static void test_roll_slip(void)
+{
+	static const int8_t from[] = {2, 1, -1, -2};
+	double worst = 0.0;
+
+	for (unsigned k = 0; k < 2 * sizeof(from); k++) {
+		int f = from[k / 2], pad = k & 1 ? ENG_T3 : ENG_T1;
+		int64_t place[2];
+		double beat = 0.0;
+
+		for (int roll = 0; roll < 2; roll++) {
+			bk_owner();
+			speed_taps(f < 0 ? ENG_RWD : ENG_FWD, f < 0 ? -f : f);
+			run(300);
+			E.cfg.pads = ENG_PAD_ROLL;
+			fn_to(true);
+			if (roll) {
+				key(pad, true);
+			}
+			run(200);
+			CHECK(E.spd_i == f && E.loop_on == (roll != 0));
+			guard_voices();
+			run(2000);
+			CHECK(E.spd_i == (f < 0 ? f + 1 : f - 1));
+			if (roll) {
+				key(pad, false);
+			}
+			run(1500);
+			CHECK(!E.loop_on);
+			place[roll] = E.tl[0].S;
+			beat = (double)E.beat_q / 4294967296.0 * (double)E.tl[0].inc_q / 4294967296.0;
+			fn_to(false);
+			bk_done();
+		}
+		double d = fabs((double)(place[1] - place[0])) / beat;
+
+		CHECK(d < 0.01);
+		worst = d > worst ? d : worst;
+	}
+	printf("  a roll pad held across the guard's speed step: the songs rejoin at most %.4f beat from where they would be\n", worst);
+	bake_grp = 3;
+}
+
 /* The ring with nothing to ring on is neither run nor counted; its tail rings out first. */
 static void test_bake_ring_rest(void)
 {
@@ -12885,6 +12932,7 @@ int main(int argc, char **argv)
 	test_bake_ring_order();
 	test_bake_orders();
 	test_retime();
+	test_roll_slip();
 	test_bake_stall();
 	test_bake_ring_rest();
 	test_bake_ladder();

@@ -810,7 +810,10 @@ it, so after a level move the ring is full again about 0.6 s after the fader (it
 second move inside that half second finds the ring still out: it does not come back between the
 two and go out again. Always a rung at a time, on a move to the dry stems (where the ring rests)
 too; 10 s after a guard's step, where the model was wrong: a wash move inside those 10 s takes
-the ring out and back to the guard's rung, no further. The bank off: all of it. The
+the ring out and back to the guard's rung, no further. The bank off: all of it. The ring's fader
+brought up on a song with a baked wash where the ring has no room: the ring is on and out (the
+ladder's last rung, no band), said with the double flash once, and comes back by itself as the
+room allows, as a ring the wash took out does; it is not refused until the fader has been down. The
 console's cpu line shows the step as `lad=`. With space, color and ring up on a 24 kHz song of
 four stems a level move is 15 over the cap at the full bank and 25 under at step 1.
 

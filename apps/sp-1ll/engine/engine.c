@@ -7387,16 +7387,22 @@ static void gr_devs(struct eng *e)
 {
 	const uint8_t *p = e->gr.p;
 
-	/* the band bank: on with its wet, while the grains are; admitted on its own */
+	/* the band bank: on with its wet, while the grains are; admitted on its own. On a song with
+	 * a baked wash down to the ladder's last rung: no band, so it is on and out, said with the
+	 * flash once, and back by itself as the room allows (lad_tick), as when the wash took it out
+	 */
 	e->gr.bref = e->gr.bref && p[ENG_GP_BANK + ENG_BK_WET];
 	if (!e->gr.bon && p[ENG_GP_BANK + ENG_BK_WET] && !e->gr.bref) {
 		e->gr.bon = true;
-		if (!lad_fit(e, LAD_LOW)) {
+		if (!lad_fit(e, bk_n(e) ? LAD_N - 1 : LAD_LOW)) {
 			e->gr.bon = false;
 			if (!gr_take(e)) {
 				e->gr.bref = true;
 				nack(e, ENG_NK_CPU);
 			}
+		} else if (!lad_tab[e->gr.lad].bands) {
+			e->refusals++;
+			nack(e, ENG_NK_CPU);
 		}
 	} else if (e->gr.bon && !p[ENG_GP_BANK + ENG_BK_WET]) {
 		e->gr.bon = false;

@@ -8991,6 +8991,40 @@ static void test_bake_guard_out(void)
 	bake_grp = 3;
 }
 
+/* The ring's fader taken down and up while the ring is out for the wash (the owner's song at
+ * x 0.75; ring, space, color, then the wash: no room for the ring beside it, so it is out, no
+ * flash): asked again it is on and out as before, said with one flash, and comes back by itself
+ * when there is room (the song back at x 1). (It was refused, the bank off until the fader had
+ * been down and up once more with room.)
+ */
+static void test_bake_ring_again(void)
+{
+	bk_owner();
+	speed_taps(ENG_RWD, 1);
+	fn_to(true);
+	bk_fader(3, 255);
+	run(300);
+	bk_fader(0, 255);
+	run(300);
+	bk_fader(2, 255);
+	run(300);
+	bk_fader(1, 255);
+	run(2000);
+	CHECK(E.bk.cur == 4 && E.gr.bon && E.gr.lad == 4 && E.nacks == 0);
+	fader(3, 0);
+	run(100);
+	CHECK(!E.gr.bon);
+	fader(3, 1023);
+	run(500);
+	CHECK(E.gr.bon && !E.gr.bref && E.gr.lad == 4 && E.nacks == 1 && E.nk.why == ENG_NK_CPU);
+	fn_to(false);
+	speed_taps(ENG_FWD, 1);
+	run(1000);
+	CHECK(E.spd_i == 0 && E.gr.bon && E.gr.lad == 0 && E.nacks == 1 && bk_model() <= ENG_CPU_FRAME * 85 / 100);
+	bk_done();
+	bake_grp = 3;
+}
+
 /* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
  * and the space up, a tap, then the ring / the color / both): counted at the speed the step
  * lands on, so the model is never over the cap, in the wait or after the landing.
@@ -13725,6 +13759,7 @@ int main(int argc, char **argv)
 	test_bake_ring_pair();
 	test_bake_guard_hold();
 	test_bake_guard_out();
+	test_bake_ring_again();
 	test_bake_orders();
 	test_bake_ride();
 	test_bake_pull();

@@ -8371,6 +8371,10 @@ static void bk_pull(struct eng *e)
 		int x = e->fpos[n], d = x - (int)*ref;
 
 		e->bk.hand[n] = (uint8_t)(e->bk.hand[n] - (e->bk.hand[n] && e->blk % 2u == 0));
+		if (!lay && s->mwait && e->bk.pull[n]) { /* Function let go inside a pull's rest: taken now */
+			bk_take(e, n);
+			e->bk.gt[n] = (uint8_t)(e->fpos[n] >> 2);
+		}
 		if (!(lay ? s->mwait : s->wait && e->ctx == C_HOME) || e->fpos[n] == 0xFFFFu) {
 			e->bk.pull[n] = 0;
 			e->bk.moved[n] = 0;

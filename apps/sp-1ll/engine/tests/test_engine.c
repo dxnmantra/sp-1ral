@@ -10734,6 +10734,35 @@ static void test_bake_pull_spike(void)
 	}
 }
 
+/* Function let go before a pull is taken (60 ms after its stop, inside its rest): the pull is
+ * taken then, and its device glides to the fader with Function up (the pull was lost: back in
+ * the layer the device stood at 0 with its fader at 125).
+ */
+static void test_bake_pull_fn_up(void)
+{
+	for (int n = 0; n < 4; n += 2) {
+		pull_setup(n);
+		fader(n, 1000);
+		run(50);
+		for (int v = 1000; v >= 500; v -= 20) {
+			fader(n, v);
+			run(2);
+		}
+		run(30);
+		CHECK(E.slot[n].mwait && E.bk.pull[n] && E.bk.v[n] == 0);
+		pull_begin(n);
+		key(ENG_FN, false);
+		pull_run(n, 100);
+		CHECK(E.ctx == 0 && !E.slot[n].mwait && E.bk.v[n] == 125 && pull_step <= 2 && E.nacks == 0);
+		fn_to(true);
+		pull_run(n, 100);
+		CHECK(E.bk.v[n] == 125 && pull_step <= 2);
+		fn_to(false);
+		bk_done();
+		bake_grp = 3;
+	}
+}
+
 static void test_bake_pull_ease(void)
 {
 	int hand = pull_ease(0, 400, true), creep = pull_ease(0, 1500, false);
@@ -15559,6 +15588,7 @@ int main(int argc, char **argv)
 	test_bake_dip_loop();
 	test_bake_pull();
 	test_bake_pull_spike();
+	test_bake_pull_fn_up();
 	test_bake_pull_ease();
 	test_bake_drift();
 	test_bake_mover_cost();

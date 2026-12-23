@@ -8659,6 +8659,109 @@ static int bk_model(void)
 	return eng_fx_cycles(&E) + ENG_CPU_FRAME * 85 / 100 - eng_fx_budget(&E);
 }
 
+/* The lead song's place in its beat less the master grid's, in beats (-0.5 .. 0.5). */
+static double beat_off(void)
+{
+	double m = ((double)E.M * 4294967296.0 - (double)E.g0_q) / (double)E.beat_q;
+	double sb = (double)E.beat_q / 4294967296.0 * ((double)E.tl[0].inc_q / 4294967296.0);
+	double s = ((double)E.tl[0].S + (double)E.tl[0].sfrac / 4294967296.0) / sb;
+	double d = (s - floor(s)) - (m - floor(m));
+
+	return d - floor(d + 0.5);
+}
+
+/* The guard's turn at the stems: two events inside 250 ms. */
+static void guard_voices(void)
+{
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(30);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+}
+
+static void speed_taps(int k, int n)
+{
+	fn_to(true);
+	for (int i = 0; i < n; i++) {
+		bk_tap(k);
+		run(400);
+	}
+	fn_to(false);
+}
+
+/* The guard takes the song speed a step back toward x 1 where it would cut a stem (the owner's
+ * song, its 4 lo-fi stems resampling at x 1.5; at x 0.75 with the ring up on a wash).
+ */
+static void test_guard_speed(void)
+{
+	double off;
+
+	bk_owner();
+	speed_taps(ENG_FWD, 2);
+	CHECK(E.spd_i == 2 && E.nacks == 0 && E.tl[0].inc_q == 3ull << 31);
+	off = beat_off();
+	guard_voices();
+	CHECK(E.spd_i == 1 && E.nacks == 1 && E.nk.why == ENG_NK_GUARD && E.cpu_fades == 1 && !E.gcut && !E.bpm_steps);
+	CHECK(E.tl[0].inc_q == (uint64_t)87381u << 16 && fabs(beat_off() - off) < 1e-4);
+	run(700);
+	CHECK(fabs(beat_off() - off) < 1e-4 && E.underruns == 0);
+	speed_taps(ENG_FWD, 1); /* the hand's step up again: held for 5 s */
+	CHECK(E.spd_i == 1 && E.nacks == 2 && E.nk.why == ENG_NK_CPU);
+	guard_voices();
+	CHECK(E.spd_i == 0 && E.nacks == 3 && E.cpu_fades == 2 && E.tl[0].inc_q == 1ull << 32 && fabs(beat_off() - off) < 1e-4);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		CHECK(E.slot[n].va >= 0 && !E.slot[n].cut && E.slot[n].mute.v == 1.0f);
+	}
+	run(2500);
+	speed_taps(ENG_FWD, 1); /* the hold over: the hand's step is taken */
+	CHECK(E.spd_i == 1 && E.nacks == 3 && E.underruns == 0);
+	guard_voices();
+	CHECK(E.spd_i == 0 && E.nacks == 4);
+	guard_voices(); /* at x 1 with nothing else left: the last stem is cut, and comes back */
+	CHECK(E.spd_i == 0 && E.slot[3].cut && E.gcut == 8 && E.nacks == 5);
+	run(600);
+	CHECK(!E.slot[3].cut && !E.gcut);
+	bk_done();
+	/* the wash and its ring up, then x 0.75: the ladder, the ring, then the speed; no stem */
+	bk_owner();
+	fn_to(true);
+	bk_fader(3, 255);
+	bk_fader(1, 255);
+	run(1500);
+	speed_taps(ENG_RWD, 1);
+	CHECK(E.spd_i == -1 && E.bk.cur == 4 && E.gr.bon && !E.gr.bidle && E.nacks == 0);
+	off = beat_off();
+	for (int i = 0; i < 8 && E.spd_i; i++) {
+		guard_voices();
+	}
+	CHECK(E.spd_i == 0 && !E.gr.bon && E.nacks == 2 && !E.gcut && E.bk.cur == 4 && fabs(beat_off() - off) < 1e-4);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		CHECK(E.slot[n].va >= 0 && !E.slot[n].cut && E.slot[n].mute.v == 1.0f);
+	}
+	run(700);
+	CHECK(E.underruns == 0 && bk_one_level() && fabs(beat_off() - off) < 1e-4);
+	bk_done();
+	bake_grp = 3;
+	/* x 1 in a 48 kHz mix, a slot at half speed (resampling): back to full speed, no stem cut */
+	lofi_sh = 1;
+	make_songs();
+	lofi_sh = 0;
+	setup(0, 65536);
+	E.cfg.cost[ENG_CY_VOICE] = eng_cycles[ENG_CY_VOICE]; /* the device's table: a resampling voice costs more */
+	E.cfg.cost[ENG_CY_RESAMPLE] = eng_cycles[ENG_CY_RESAMPLE];
+	play_from_start();
+	run(300);
+	bk_half(2);
+	CHECK(E.slot[2].half && E.nacks == 0);
+	guard_voices();
+	CHECK(!E.slot[2].half && E.nacks == 1 && E.nk.why == ENG_NK_GUARD && E.cpu_fades == 1 && !E.gcut);
+	run(300);
+	CHECK(E.underruns == 0);
+	guard_voices(); /* (nothing left: the cut) */
+	CHECK(E.gcut == 8);
+	make_songs();
+}
+
 /* The ring with nothing to ring on is neither run nor counted; its tail rings out first. */
 static void test_bake_ring_rest(void)
 {
@@ -12490,6 +12593,7 @@ int main(int argc, char **argv)
 	test_bake_speed();
 	test_bake_start();
 	test_lofi_resample();
+	test_guard_speed();
 	test_bake_stall();
 	test_bake_ring_rest();
 	test_bake_ladder();

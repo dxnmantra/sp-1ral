@@ -3171,6 +3171,11 @@ static void speed_step(struct eng *e, int dir)
 	if (dir > 0 && bk_busy(e)) {
 		return;
 	}
+	if (to * dir > 0 && e->spd_hold && (int32_t)(e->blk - e->spd_hold) < 0) {
+		e->refusals++;
+		nack(e, ENG_NK_CPU); /* the guard took a step back: not away from x 1 again yet */
+		return;
+	}
 	if (!was) {
 		e->spd_base = e->bpm_steps ? e->bpm_tgt : e->bpm; /* the tempo the steps scale */
 	}
@@ -3205,6 +3210,46 @@ static void speed_step(struct eng *e, int dir)
 		e->bpm_steps = 0;
 		retempo(e);
 	}
+}
+
+/* The guard's step: the song a step back toward x 1, at once and with the double flash (the
+ * caller's). A gridded song's beat keeps its phase: the grid's last point moves by what the part
+ * of the beat played is longer or shorter at the new tempo. Then the hand's steps away from x 1
+ * are refused for SPD_HOLD. false: the song is at x 1, a MIDI clock holds the tempo, the wash is
+ * moving (a step up) or the reads do not fit.
+ */
+#define SPD_HOLD ENG_MS(5000)
+
+static bool speed_back(struct eng *e)
+{
+	int was = e->spd_i, to = was > 0 ? was - 1 : was + 1;
+	uint32_t bpm = e->bpm;
+
+	if (!was || e->ck.on || (to > was && bk_busy(e))) {
+		return false;
+	}
+	if (bpm && e->playing && e->started) {
+		grid_rebase(e);
+	}
+	int64_t d = (int64_t)((uint64_t)e->M << 32) - e->g0_q; /* into the beat, at the old tempo */
+
+	e->spd_i = (int8_t)to;
+	e->bpm = bpm ? spd_mul(e, e->spd_base) : 0;
+	retempo(e);
+	if (!admit(e, -1, false, 0)) {
+		e->spd_i = (int8_t)was;
+		e->bpm = bpm;
+		retempo(e);
+		return false;
+	}
+	if (bpm && e->playing && e->started) {
+		uint64_t q = (uint64_t)(d >> 24) * bpm; /* d x bpm / e->bpm in 64 bits */
+
+		e->g0_q += d - (int64_t)((q / e->bpm << 24) + ((q % e->bpm << 24) + (uint64_t)(d & 0xFFFFFF) * bpm) / e->bpm);
+	}
+	e->bpm_steps = 0;
+	e->spd_hold = e->blk + SPD_HOLD ? e->blk + SPD_HOLD : 1;
+	return true;
 }
 
 /* A single vol press, after the pair window (raw = its press block). */
@@ -8222,6 +8267,38 @@ static int cpu_shed(struct eng *e, bool live)
  */
 #define GDRY_BLOCKS ENG_MS(250)
 
+/* A slot at half speed back to full speed, where that takes its voices off the resampler and the
+ * reads fit: the one that adds the fewest reads. false: there is none.
+ */
+static bool shed_half(struct eng *e)
+{
+	int best = -1, over = eng_fx_cycles(e) - eng_fx_budget(e);
+	uint64_t br = 0;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		if (!s->half || s->va < 0) {
+			continue;
+		}
+		const struct eng_voice *v = &e->voice[s->va];
+		uint64_t r = vrate(e->tl[v->tl].inc_q, true) >> v->sh;
+
+		s->half = false;
+		bool less = eng_fx_cycles(e) - eng_fx_budget(e) < over && room(e);
+
+		s->half = true;
+		if (less && admit(e, n, false, 0) && (best < 0 || r < br)) {
+			best = n;
+			br = r;
+		}
+	}
+	if (best >= 0) {
+		slot_play(e, best, e->slot[best].rev, false, true);
+	}
+	return best >= 0;
+}
+
 static void shed_voice(struct eng *e)
 {
 	int best = -1;
@@ -8253,7 +8330,7 @@ static void shed_voice(struct eng *e)
 		s->xown = X_FADER; /* xdone frees the voice at 0 */
 		s->xroll = false;
 		ramp_to(&s->x, 0.0f, (uint32_t)ENG_MS(20) * ENG_BLOCK);
-	} else {
+	} else if (!speed_back(e) && !shed_half(e)) {
 		for (best = ENG_SLOTS - 1; best >= 0; best--) {
 			struct eng_slot *s = &e->slot[best];
 

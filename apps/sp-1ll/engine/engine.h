@@ -956,6 +956,7 @@ struct eng {
 	uint32_t roll_idle; /* block the roll's idle bar counts from */
 	int8_t spd_i;        /* the song speed's step, -3 .. 3 (engine.c spd_tab), 0 = x 1 */
 	uint32_t spd_base;   /* the master tempo the steps scale (Q16.16) */
+	uint32_t spd_hold;   /* the block the guard's hold on the steps away from x 1 ends (0: none) */
 	uint32_t brk_arm;    /* block a held Function + rwd starts the brake at (0: none) */
 	uint8_t tape;   /* TAPE_* in engine.c: the brake and its start */
 	uint32_t tape_t, tape_T; /* frames into the ramp, ramp length */

@@ -117,7 +117,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + play 1 s | | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |
 | function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
 | fwd / rwd tap, no Play loop on | cue the next / previous song, around past either end (a set can turn the cue off; the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
-| function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a tap tempo is x 1 again). A chord set: the chords' rocker instead (the two rows below) |
+| function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a tap tempo is x 1 again; the CPU guard takes it a step back toward x 1 before it cuts a stem, and then holds the steps away from x 1 for 5 s). A chord set: the chords' rocker instead (the two rows below) |
 | function + rwd held | | never in a chord set (the rocker is the chords'). In the other pad modes where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock. In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
 | function + vol+ / vol- | master volume, as anywhere (draw: tap tempo / morph; after a chord strike: the quality picks) | same |
 | function + fwd held | | nothing |
@@ -368,8 +368,11 @@ repeat) leaves it alone until the macro has been back to its bottom. A chord alr
 passed over while anything else is left (its release costs what the held chord did); with
 nothing else left its tail is cut. When the guard finds nothing left to fade twice within
 250 ms, the voices are the overload: the roll stops, the least-done crossfade's incoming stem fades
-out (its fader is inert until the next mix-in), else the last uncut slot is cut; each with the
-double flash. A slot the guard cut comes back by itself: one slot each second the guard has
+out (its fader is inert until the next mix-in); else the song speed goes one step back toward x 1,
+at once (the beat keeps its place), and the hand's steps away from x 1 are refused for 5 s after
+(the double flash, as a refusal for the CPU); at x 1, a slot at half speed whose voices resample
+goes back to full speed (the one that adds the fewest reads, if they fit); only with none of that
+left is the last uncut slot cut; each with the double flash. A slot the guard cut comes back by itself: one slot each second the guard has
 stayed quiet, when the cap has room for it (no flash); a Track key pressed meanwhile makes the
 cut the hand's, and a jam's arm waits for the last one. Through 0.23.0 a releasing chord was
 passed over to the end, so the guard cut all four stems while a pad rang out, and they stayed

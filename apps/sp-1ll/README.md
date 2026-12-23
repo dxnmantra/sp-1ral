@@ -564,9 +564,11 @@ has that level: when the room is back (the song speed back to x 1, a device down
 goes by itself. The way down to the dry stems is never refused. So the wash, the ring, space,
 color and the song speed can come in any order: where they fit together the end is the same and
 nothing is refused; where they do not, the first that does not fit when it is asked is refused,
-and what is asked after it goes in if it fits. The ring is asked with its whole cost when its
-fader comes up; up and at rest with no stem on a bake it is not in the count of what is asked
-next, and the wash then asks for the ring it starts. The song speed's step takes the
+and what is asked after it goes in if it fits, except that the wash is never refused for the
+ring: where the stems on a level do not fit beside the ring (running, or at rest and started by
+them) the ring goes out for them, no flash, and is back by itself when there is room. Space and
+color are a hand's amounts and are not taken away for the wash. The ring is asked with its whole
+cost when its fader comes up. The song speed's step takes the
 ring down its ladder too. While a move is on its way (a stem between two
 levels, a freeze held, the stems on their way back from one: about a second) what would raise the
 read rate or take a voice is refused as busy, the double flash: the song speed's step up, a slot back
@@ -777,8 +779,11 @@ first, and the first stem's move onto a bake was asked for with the whole ring a
 speed but x 1; the wash first, and it was not): the ring is out for the crossfades where they do
 not fit beside it. The ladder is taken by a washed stem's crossfade that does not fit, by a device of the
 wash's layer (or the bank itself) coming up with no room, and by the CPU guard before it fades or
-cuts anything (no flash). A step comes back 1 s after the last step down when no washed stem is
-crossfading and the cap has room for it (10 s after a guard's step); the bank off: all of it. The
+cuts anything (no flash). A step comes back 40 ms after the last step either way (a band's fade
+of 30 ms and 10 more: sooner, a step would be counted on bands still fading) when no wash move
+or song speed is on its way and the cap has room for it, so after a level move the ring is full
+again 120 ms after the last stem's crossfade (it was 4 s); 10 s after a guard's step, where the
+model was wrong. The bank off: all of it. The
 console's cpu line shows the step as `lad=`. With space, color and ring up on a 24 kHz song of
 four stems a level move is 15 over the cap at the full bank and 25 under at step 1.
 

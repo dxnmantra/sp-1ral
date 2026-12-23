@@ -6510,7 +6510,7 @@ static const struct {
 	uint8_t half, bands;
 } lad_tab[LAD_N] = {{0, FX_BANK_N}, {1, FX_BANK_N}, {1, 8}, {1, 5}, {1, 0}};
 
-#define LAD_BACK   ENG_MS(1000)  /* a step back up: this long after the last step down, and if it fits */
+#define LAD_BACK   (FX_BANK_FADE + ENG_MS(10)) /* a step back up: a band fade and 10 ms after the last step either way, and if it fits */
 #define LAD_GUARD  ENG_MS(10000) /* ... after the CPU guard took one (the model said it fit) */
 
 static int lad_cy(bool half, int live)
@@ -6573,8 +6573,9 @@ static bool lad_fit(struct eng *e, int last)
 	return cpu_ok(e);
 }
 
-/* Per block: a step back up once the last step down is LAD_BACK old, no washed stem is
- * crossfading or going in place and the cap has room for it; all the way with the bank off.
+/* Per block: a step back up once the last step is LAD_BACK old, no washed stem is crossfading
+ * or going in place, no wash move or song speed is on its way and the cap has room for it; all
+ * the way with the bank off.
  */
 static void lad_tick(struct eng *e)
 {
@@ -6586,6 +6587,9 @@ static void lad_tick(struct eng *e)
 	}
 	if (!e->gr.lad || (bank_runs(e) && (int32_t)(e->blk - e->gr.lad_at) < (int32_t)LAD_BACK)) {
 		return;
+	}
+	if (e->bk.st || e->bpm_steps) {
+		return; /* (a wash move or a song speed on its way: the step was taken for where it lands) */
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		if ((e->slot[n].vb >= 0 && e->slot[n].xown == X_BAKE) || e->bk.dip >> n & 1u) {
@@ -7948,7 +7952,8 @@ static int bk_fits(struct eng *e)
 			v->bk = (uint8_t)to; /* (the ring a first stem on a bake starts is in the count) */
 		}
 	}
-	int why = !admit(e, -1, false, 0) ? ENG_NK_READ : !lad_fit(e, LAD_LOW) ? ENG_NK_CPU : 0;
+	/* (the wash is not refused for the ring: the ring goes out for the level, lad_tick brings it back) */
+	int why = !admit(e, -1, false, 0) ? ENG_NK_READ : !lad_fit(e, LAD_N - 1) ? ENG_NK_CPU : 0;
 
 	for (int i = 0; i < ENG_VOICES; i++) {
 		e->voice[i].sh = was[i][0];
@@ -8118,14 +8123,7 @@ static void bk_step(struct eng *e)
 		e->gr.lad_wait = false;
 		e->bk.retry = e->blk + FX_BANK_FADE + 1;
 	} else {
-		int why = e->bk.lvl ? bk_fits(e) : 0;
-
-		if (why && e->gr.lad_wait) { /* the level's room is a band fade away */
-			e->gr.lad_wait = false;
-			e->bk.retry = e->blk + FX_BANK_FADE + 1;
-			return;
-		}
-		if (!why && e->blk - e->bk.at < BK_STILL) {
+		if (e->blk - e->bk.at < BK_STILL) {
 			/* in place is a cut: not while the fader rides through the levels; it goes once
 			 * to the level the fader has come to rest on
 			 */
@@ -8135,6 +8133,13 @@ static void bk_step(struct eng *e)
 				e->bk.st = 0;
 			}
 			e->bk.retry = e->bk.at + BK_STILL;
+			return;
+		}
+		int why = e->bk.lvl ? bk_fits(e) : 0;
+
+		if (why && e->gr.lad_wait) { /* the level's room is a band fade away */
+			e->gr.lad_wait = false;
+			e->bk.retry = e->blk + FX_BANK_FADE + 1;
 			return;
 		}
 		if (!why) {

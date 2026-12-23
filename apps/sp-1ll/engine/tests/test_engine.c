@@ -8835,8 +8835,9 @@ static void test_bake_down(void)
 		fn_to(false);
 		bk_done();
 	}
-	/* a level refused for room (the stems on it would not fit: the ring it starts, with space up at
-	 * x 1.5) is asked again when the room is back, no hand on the fader: the speed back to x 1
+	/* the wash is not refused for the ring: where the stems on a level would not fit with the ring
+	 * they start (space up at x 1.5) the ring goes out for them, no nack, and is back by itself
+	 * when there is room: the speed back to x 1
 	 */
 	bk_owner();
 	speed_taps(ENG_FWD, 2);
@@ -8849,10 +8850,11 @@ static void test_bake_down(void)
 	bk_fader(1, 255);
 	run(1500);
 	fn_to(false);
-	CHECK(E.bk.cur == 0 && E.bk.rty && E.nacks == n0 + 1 && E.nk.why == ENG_NK_CPU && bk_one_level() && E.gr.lad == 0);
+	CHECK(E.bk.cur == 4 && !E.bk.rty && E.nacks == n0 && bk_one_level() && E.gr.lad == 4 &&
+	      bk_model() <= ENG_CPU_FRAME * 85 / 100);
 	speed_taps(ENG_RWD, 2);
 	run(1500);
-	CHECK(E.spd_i == 0 && E.bk.cur == 4 && !E.bk.rty && bk_one_level() && E.nacks == n0 + 1 && E.underruns == 0);
+	CHECK(E.spd_i == 0 && E.bk.cur == 4 && bk_one_level() && E.gr.lad == 0 && E.nacks == n0 && E.underruns == 0);
 	bk_done();
 	bake_grp = 3;
 }
@@ -8885,12 +8887,20 @@ static void test_bake_ring_order(void)
 			      E.bank.drv == 0x3FF && E.gr.bduck == 0.0f && E.nacks == 0 && E.underruns == 0);
 			end[ring_first] = bk_model();
 			/* a level move there: the ring's last step for the crossfades, and back */
+			int under = 0, steps = 0;
+
 			fader(1, 400);
 			for (int b = 0; b < 4000; b++) {
+				int was = E.gr.lad;
+
 				step();
 				deep = E.gr.lad > deep ? E.gr.lad : deep;
+				under += E.gr.lad != 0;
+				steps += E.gr.lad != was;
 			}
+			/* out for the crossfades only: full again 250 ms after the last, each step taken once */
 			CHECK(E.bk.cur == 2 && bk_one_level() && E.gr.lad == 0 && E.nacks == 0 && deep <= 4);
+			CHECK(under < (int)ENG_MS(650) && steps <= 2 * deep);
 			fn_to(false);
 			bk_done();
 		}

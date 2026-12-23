@@ -2,12 +2,12 @@
 // Baked speeds, the studio's side: which of the song speed's steps a song carries its tracks for, tape-style (the
 // pitch moves, as the device's own resampling) or pitch kept (a time stretch), what that adds on the card, and the
 // pitch-kept tracks themselves. The song format's side (the tracks' place in the image, the header's byte) is
-// song.mjs's; this file meets it in one place, forPack() and formatHas(), and knows nothing else of it.
+// song.mjs's: the steps, their ratios and a track's frames come from there, and forPack() makes its packer's options.
 import { stretch } from "./stretch.mjs";
+import { SPEED_STEPS, SPEED_Q16, speedFrames, tableBlocks, speedPad, lofi, lofiList, toMono } from "./song.mjs";
 
-/** The steps, the device's (function + rwd / fwd), and each one's speed: Q16 as the engine counts it, and its name. */
-export const STEPS = [-3, -2, -1, 1, 2, 3];
-export const Q16 = { "-3": 32768, "-2": 43691, "-1": 49152, 1: 87381, 2: 98304, 3: 131072 };
+/** The steps, the device's (function + rwd / fwd), and each one's speed (the format's: Q16 as the engine counts it), and its name. */
+export const STEPS = SPEED_STEPS, Q16 = SPEED_Q16;
 export const NAMES = { "-3": "x 0.5", "-2": "x 0.67", "-1": "x 0.75", 1: "x 1.33", 2: "x 1.5", 3: "x 2" };
 export const ratio = (step) => Q16[step] / 65536;
 /** How pitch kept is made: the phase vocoder on every stem, overlap-add on every stem, or overlap-add on the drums
@@ -26,45 +26,51 @@ export function plan(v) {
 export const toggled = (p, step) => plan({ ...p, steps: p.steps.includes(step) ? p.steps.filter((k) => k !== step) : [...p.steps, step] });
 
 /** A track of n frames at a step: its frames, as the player counts them. */
-export const framesAt = (n, step) => Math.floor((n * 65536 + Q16[step] - 1) / Q16[step]);
+export const framesAt = speedFrames;
 /** A stored track's bytes on the card (4-bit stereo: 505 frames a 512-byte block). */
 export const trackBytes = (frames) => Math.ceil(frames / 505) * 512;
 
 /** What a plan adds on the card. stems: each stem's stored frames at x 1; wash: each wash track's stored frames at
  *  x 1 (levels x washed stems; none: no baked wash). A baked speed is the whole song at that speed: every stem's
- *  track and every wash track. -> { steps: [{ step, bytes, tracks }], bytes, tracks }. */
+ *  track and every wash track; and beside the tracks, what the packer adds for them: the table's blocks past the one
+ *  a baked wash has anyway, and its empty block (song.mjs tableBlocks, speedPad).
+ *  -> { steps: [{ step, bytes, tracks }], table (bytes), bytes (all of it), tracks }. */
 export function sizes(p, stems, wash = []) {
   const all = [...stems, ...wash];
   const steps = p.steps.map((step) => ({ step, tracks: all.length, bytes: all.reduce((a, n) => a + trackBytes(framesAt(n, step)), 0) }));
-  return { steps, bytes: steps.reduce((a, x) => a + x.bytes, 0), tracks: steps.reduce((a, x) => a + x.tracks, 0) };
+  const tracks = steps.reduce((a, x) => a + x.tracks, 0), track = steps.reduce((a, x) => a + x.bytes, 0);
+  const tb = tableBlocks(wash.length + tracks), table = tracks ? (tb - (wash.length ? 1 : 0) + speedPad(track / 512, wash.length, tb)) * 512 : 0;
+  return { steps, table, bytes: track + table, tracks };
 }
-const mib = (b) => (b / 1048576).toFixed(1);
-/** The size line under the keys. free: bytes left in the card's song region after the song at x 1 (null: no card read). */
-export function sizeLine(p, z, free = null) {
+const mib = (b) => `${(b / 1048576).toFixed(1)} mib`;
+/** The size line under the keys. */
+export function sizeLine(p, z) {
   if (!p.steps.length) return "no speed baked: every step is played live on the device (it resamples; a step with no room is refused).";
   const each = z.steps.map((x) => `${NAMES[x.step]} ${mib(x.bytes)}`).join(" · ");
-  const over = free !== null && z.bytes > free ? ` · ${mib(z.bytes - free)} mib more than the card's song region holds` : "";
-  return `${p.pitch ? "pitch kept" : "tape-style"} · ${each}${p.steps.length > 1 ? ` · ${mib(z.bytes)} mib in all` : " mib"}, ${z.tracks} track${z.tracks === 1 ? "" : "s"}${over}`;
+  return `${p.pitch ? "pitch kept" : "tape-style"} · ${each}${p.steps.length > 1 ? ` · ${mib(z.bytes)} in all` : ""}, ${z.tracks} track${z.tracks === 1 ? "" : "s"}`;
 }
 
-// ---- the song format's side: one place -----------------------------------------------------------
-/** What the format in this build can carry (G: song.mjs as imported). tape: the steps by number, their tracks made by
- *  the packer from the stored stems (packSong({ speeds, speedPitch })). tracks: tracks handed to it (pitch kept, and
- *  the wash at a step): packSong({ speedTracks }), told by its SPEED_TRACKS. room: the tracks a song can carry beside
- *  its wash's (0: no limit known). */
-export const formatHas = (G) => ({ tape: typeof G.speedBits === "function", tracks: G.SPEED_TRACKS === true, room: G.SPEED_TRACKS === true ? 0 : G.BAKE_TRACKS || 0 });
-/** The packer's options for a plan. made: the tracks made here, for a format that takes them: [{ step, stems:
- *  [Int16Array, interleaved stereo at 48 kHz, a stem each], wash: the wash's tracks at that step or null }]. */
+/** The packer's options for a plan. made: a pitch-kept plan's tracks, made here: [{ step, stems: [a stem each, as
+ *  stored: storedAt()], wash: the wash's tracks at that step or null }]. */
 export const forPack = (p, made = null) => (p.steps.length ? { speeds: [...p.steps], speedPitch: p.pitch, ...(made ? { speedTracks: made } : {}) } : {});
-/** Why a plan cannot be uploaded, in plain words; "": it can. has: formatHas(); z: sizes(); washTracks: the wash's
- *  tracks at x 1; free: bytes left on the card after the song at x 1 (null: unknown). */
-export function refusal(p, has, z, washTracks = 0, free = null) {
-  if (!p.steps.length) return "";
-  if (!has.tape) return "baked speeds are not in this build's song format yet: turn the speed keys off to upload.";
-  if ((p.pitch || washTracks) && !has.tracks) return `${p.pitch ? "pitch kept speeds" : "a baked wash at a baked speed"} ${p.pitch ? "are" : "is"} not in this build's song format yet (it takes tape-style speeds of a song without a baked wash): ${p.pitch ? "choose tape-style, or " : ""}turn the speed keys off to upload.`;
-  if (has.room && washTracks + z.tracks > has.room) return `${z.tracks} speed tracks${washTracks ? ` and ${washTracks} wash tracks` : ""}: a song carries ${has.room} at most. bake fewer speeds.`;
-  if (free !== null && z.bytes > free) return `the baked speeds are ${mib(z.bytes)} mib, ${mib(z.bytes - free)} more than the card's song region holds. bake fewer speeds, or make room on the card.`;
-  return "";
+/** Why a plan cannot be uploaded, in plain words; "": it can. z: sizes(); free: bytes left in the card's song region
+ *  after the song at x 1 (null: no card read). */
+export function refusal(p, z, free = null) {
+  if (!p.steps.length || free === null || z.bytes <= free) return "";
+  return `the baked speeds are ${mib(z.bytes)}, ${mib(z.bytes - free)} more than the card's song region holds. bake fewer speeds, or make room on the card.`;
+}
+
+/** x (interleaved stereo int16) at exactly n frames: cut, or silence after it (a stretched track is a frame or two off the player's count). */
+export function fit(x, n) {
+  if (x.length === 2 * n) return x;
+  const y = new Int16Array(2 * n); y.set(x.subarray(0, 2 * n));
+  return y;
+}
+/** A stretched stem (48 kHz, of stem i) as the packer stores that stem at a step: mono, lo-fi and bits as its x 1
+ *  track has them (po: the packer's options), of the frames the player counts there. frames: the song's, at 48 kHz. */
+export function storedAt(kept, step, frames, po, i) {
+  const sh = lofiList(po.lofi)[i], bits = (Array.isArray(po.bits) ? po.bits[i] : po.bits) || 16;
+  return fit(lofi(po.mono >> i & 1 ? toMono(kept) : kept, sh, bits), speedFrames(Math.ceil(frames / (1 << sh)), step));
 }
 
 // ---- pitch kept: a stem at a step ------------------------------------------------------------------

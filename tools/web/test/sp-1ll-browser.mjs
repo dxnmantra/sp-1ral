@@ -1525,6 +1525,7 @@ try {
     await setv("wash-mv0-target", "filter"); await setv("wash-mv0-amount", 31); await setv("wash-mv0-period", 31);
     assert.match(await note(0), /^once every 60 s\. costs nothing with the wash down; with it up, 5 cycles a frame and a dj filter on (each washed stem \(28 cycles each\)|\d washed stems? \(28 cycles each: \d+\))\. no room: that stem's filter is not moved\.$/);
     await setv("wash-mv2-shape", "random"); await setv("wash-mv2-target", "space"); await setv("wash-mv2-period", 0);
+    assert.deepEqual(await js(`[0, 1, 2].map((i) => document.querySelector("#wash-mv" + i + "-period + .knob em").textContent)`), ["60 s", "4.6 s", "0.3 s"], "a period knob reads its seconds");
     assert.equal(await note(2), "once every 0.3 s. 2 cycles a frame on the space; it moves the space down from where its fader has it and back, never above.");
     // sine 1 | 31 << 3, filter 3 | 31 << 3; the second off (shape 0; its amount and period kept); random 4 | 16 << 3, space 4 | 0
     await until(`${bytes}.then((x) => x === "249,251,128,129,132,4")`, "the movers in the set's record", 5000, bytes);
@@ -1534,8 +1535,7 @@ try {
     await until(`${bytes}.then((x) => x === "0,0,0,0,0,0")`, "reset: none", 5000, bytes);
     await press("wash");
   });
-  await check("baked speeds: six keys on the song plate, tape-style or pitch kept and the method, the size they add; what this build's format cannot carry is said and not uploaded; the wash audition at a step baked pitch kept plays the stretched stems at x 1", async () => {
-    const has = await js(`Promise.all([import("/sp-1ll/speeds.mjs"), import("/sp-1ll/song.mjs")]).then(([S, G]) => S.formatHas(G))`);
+  await check("baked speeds: six keys on the song plate, tape-style or pitch kept and the method, the size they add; the upload carries them; no room on the card for them is said and not uploaded; the wash audition at a step baked pitch kept plays the stretched stems at x 1", async () => {
     const key = (k) => js(`document.getElementById("spd-k${k}").click()`), note = () => js(`document.getElementById("spd-note").textContent`);
     const pick = (id, v) => js(`(() => { const s = document.getElementById("${id}"); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     assert.deepEqual(await js(`[...document.querySelectorAll("#spd-keys button")].map((b) => b.textContent + " " + b.getAttribute("aria-pressed"))`),
@@ -1544,25 +1544,35 @@ try {
     assert.equal(await js(`document.getElementById("spd-method-row").hidden`), true);
     await key(-1); await key(3);
     assert.deepEqual(await js(`[...document.querySelectorAll("#spd-keys button")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent)`), ["x 0.75", "x 2"]);
-    assert.match(await note(), /^tape-style · x 0\.75 [\d.]+ · x 2 [\d.]+ · [\d.]+ mib in all, \d+ tracks/, "the size the two steps add, a step each and in all");
-    { const [a, b, all] = (await note()).match(/x 0\.75 ([\d.]+) · x 2 ([\d.]+) · ([\d.]+) mib/).slice(1).map(Number);
+    assert.match(await note(), /^tape-style · x 0\.75 [\d.]+ mib · x 2 [\d.]+ mib · [\d.]+ mib in all, \d+ tracks$/, "the size the two steps add, a step each and in all");
+    { const [a, b, all] = (await note()).match(/x 0\.75 ([\d.]+) mib · x 2 ([\d.]+) mib · ([\d.]+) mib/).slice(1).map(Number);
       assert.ok(a / b > 2 && a / b < 3.5 && Math.abs(a + b - all) < 0.15, `x 0.75 is about 8/3 of x 2 (a line of tenths of a mib), and the two are the total (${a}, ${b}, ${all})`); }
     await pick("spd-pitch", "kept");
     assert.equal(await js(`document.getElementById("spd-method-row").hidden`), false, "pitch kept: the method shows");
     assert.match(await note(), /^pitch kept · x 0\.75 /);
     assert.equal(await js(`[...document.querySelectorAll("#spd-keys ~ * select")].filter((x) => getComputedStyle(x).display !== "none" && x.offsetWidth > 2).length`), 0, "no native select shows");
-    // what the format here cannot carry: said under the keys and by the upload, which sends nothing
-    if (!has.tracks) {
-      assert.match(await note(), has.tape ? /\. pitch kept speeds are not in this build's song format yet/ : /\. baked speeds are not in this build's song format yet: turn the speed keys off to upload\.$/);
-      assert.equal(await js(`document.getElementById("spd-note").classList.contains("error")`), true);
-      await until(`!document.getElementById("upload").disabled`, "upload ready");
-      const n0 = await js(`window.__packed.length`);
-      await js(`document.getElementById("upload").click()`);
-      await until(`/^not uploaded: /.test(document.getElementById("up-status").textContent)`, "the upload refused", 20000, UP_STATUS);
-      assert.match(await js(`document.getElementById("up-status").textContent`), /^not uploaded: (pitch kept|baked) speeds are not in this build's song format yet/);
-      await sleep(300);
-      assert.equal(await js(`window.__packed.length`), n0, "nothing packed, nothing sent");
-    }
+    // the upload carries them: the header's byte 199 (x 0.75, x 2, pitch kept)
+    assert.equal(await js(`document.getElementById("spd-note").classList.contains("error")`), false);
+    await until(`!document.getElementById("upload").disabled`, "upload ready");
+    const n0 = await js(`window.__packed.length`);
+    await js(`document.getElementById("upload").click()`);
+    await until(`window.__packed.length > ${n0} && /^uploaded /.test(document.getElementById("up-status").textContent)`, "uploaded with two speeds, pitch kept", 120000, UP_STATUS);
+    assert.equal(await js(`window.__packed[${n0}][199]`), 0x80 | 1 << 2 | 1 << 5);
+    // no room on the card for them: said under the keys and by the upload, which sends nothing. (The card nearly full: the
+    // size the wash plate's line counts from, changed for one task: the line drawn and upload pressed in it, before a card read puts it back.)
+    await sleep(500);
+    const n1 = await js(`window.__packed.length`);
+    const full = await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const z = m.state().size, was = { ...z }; z.used = z.total - z.stems - 4096; z.known = true;
+      const s = document.getElementById("spd-method"); s.dispatchEvent(new Event("change", { bubbles: true }));
+      const note = document.getElementById("spd-note"), seen = [note.textContent, note.classList.contains("error")];
+      document.getElementById("upload").click(); seen.push(document.getElementById("up-status").textContent);
+      Object.assign(z, was); s.dispatchEvent(new Event("change", { bubbles: true })); seen.push(note.classList.contains("error"));
+      return seen; })`);
+    assert.match(full[0], /^pitch kept · x 0\.75 [\d.]+ mib · x 2 [\d.]+ mib · [\d.]+ mib in all, \d+ tracks\. the baked speeds are [\d.]+ mib, [\d.]+ mib more than the card's song region holds\. bake fewer speeds, or make room on the card\.$/);
+    assert.deepEqual(full.slice(1), [true, full[2], false]);
+    assert.match(full[2], /^not uploaded: the baked speeds are [\d.]+ mib, /);
+    await sleep(500);
+    assert.equal(await js(`window.__packed.length`), n1, "nothing packed, nothing sent");
     // the audition: a step baked pitch kept is played from the stretched stems at x 1; a step not baked, and x 1, by the stems as they are
     await js(`(() => { if (window.__loads) return; const send = MessagePort.prototype.postMessage; window.__loads = [];
       MessagePort.prototype.postMessage = function (m, ...rest) { if (m?.op === "load" && m.stems) window.__loads.push({ frames: m.stems[0].length }); if (m?.op === "speed") window.__loads.push({ r: m.r }); return send.call(this, m, ...rest); }; })()`);
@@ -1961,6 +1971,26 @@ try {
     await js(`document.getElementById("wash-play").click()`);
     await until(`window.__wp().on && window.__wp().runs > 5 && window.__wp().pos > 2000`, "after the error line the next play plays", 20000, `document.getElementById("wash-status").textContent`);
     await js(`document.getElementById("wash-stop").click()`); await idle();
+  });
+  await check("baked speeds: a song's plan (its keys, pitch kept, the method) is there after a reload, with the song loaded again", async () => {
+    const ready = `document.readyState === "complete" && document.getElementById("key").options.length === 25 && !!document.getElementById("cpu-stems")`;
+    const shown = () => js(`JSON.stringify([[...document.querySelectorAll('#spd-keys button[aria-pressed="true"]')].map((b) => b.textContent), document.getElementById("spd-pitch").value, document.getElementById("spd-method").value, document.getElementById("spd-method-row").hidden, document.getElementById("spd-note").textContent.split(" · ")[0]])`);
+    const load = async () => {
+      await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, vox] });
+      await until(`/^2 stems/.test(document.getElementById("stem-status").textContent)`, "the short song", 60000);
+    };
+    const pick = (id, v) => js(`(() => { const s = document.getElementById("${id}"); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    assert.equal(await shown(), JSON.stringify([[], "tape", "vocoder", true, "no speed baked: every step is played live on the device (it resamples; a step with no room is refused)."]));
+    await js(`document.getElementById("spd-k-2").click(); document.getElementById("spd-k1").click()`); await pick("spd-pitch", "kept"); await pick("spd-method", "overlap-add on drums");
+    const want = JSON.stringify([["x 0.67", "x 1.33"], "kept", "overlap-add on drums", false, "pitch kept"]);
+    assert.equal(await shown(), want);
+    await cdp("Page.reload"); await sleep(300); await until(ready, "page ready again");
+    assert.equal(JSON.parse(await shown())[4], "", "no song: no size line");
+    await load();
+    await until(`document.querySelectorAll('#spd-keys button[aria-pressed="true"]').length === 2`, "the plan back with its song", 5000, `document.getElementById("spd-note").textContent`);
+    assert.equal(await shown(), want);
+    await js(`document.getElementById("spd-k-2").click(); document.getElementById("spd-k1").click()`); await pick("spd-pitch", "tape"); await pick("spd-method", "vocoder");
+    assert.equal(JSON.parse(await shown())[0].length, 0);
   });
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);

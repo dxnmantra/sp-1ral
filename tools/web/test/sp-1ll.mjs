@@ -2562,22 +2562,29 @@ test("speeds: a song's plan (steps, tape-style or pitch kept, the method), what 
   assert.deepEqual([-3, -2, -1, 1, 2, 3].map((k) => SPD.framesAt(48000, k)), [96000, 72000, 64000, 36001, 32000, 24000]);
   // the whole song at each step: every stem and every wash track; a 505-frame block
   const z = SPD.sizes(SPD.plan({ steps: [-3, 3] }), [505000, 505000, 505000, 505000], [505000, 505000]);
-  assert.deepEqual(z, { steps: [{ step: -3, tracks: 6, bytes: 6 * 2000 * 512 }, { step: 3, tracks: 6, bytes: 6 * 500 * 512 }], bytes: 6 * 2500 * 512, tracks: 12 });
-  assert.equal(SPD.sizeLine(SPD.plan({ steps: [-3, 3] }), z), "tape-style · x 0.5 5.9 · x 2 1.5 · 7.3 mib in all, 12 tracks");
-  assert.match(SPD.sizeLine(SPD.plan({ steps: [-3, 3], pitch: true }), z, 1048576), /^pitch kept · .* · 6\.3 mib more than the card's song region holds$/);
+  assert.deepEqual(z, { steps: [{ step: -3, tracks: 6, bytes: 6 * 2000 * 512 }, { step: 3, tracks: 6, bytes: 6 * 500 * 512 }], table: 512, bytes: 6 * 2500 * 512 + 512, tracks: 12 }); // (table: the empty block before it, where the tracks' blocks divide by the wash's 2)
+  assert.equal(SPD.sizeLine(SPD.plan({ steps: [-3, 3] }), z), "tape-style · x 0.5 5.9 mib · x 2 1.5 mib · 7.3 mib in all, 12 tracks");
+  assert.match(SPD.sizeLine(SPD.plan({ steps: [-3, 3], pitch: true }), z), /^pitch kept · x 0\.5 5\.9 mib · /);
   assert.equal(SPD.sizeLine(SPD.plan({ steps: [3] }), SPD.sizes(SPD.plan({ steps: [3] }), [505000])), "tape-style · x 2 0.2 mib, 1 track");
   assert.match(SPD.sizeLine(SPD.plan(null), SPD.sizes(SPD.plan(null), [1])), /^no speed baked: every step is played live/);
-  // the format's side: what this build's song.mjs can carry decides what is refused, in words
-  const none = { tape: false, tracks: false, room: 0 }, tape = { tape: true, tracks: false, room: 28 }, all = { tape: true, tracks: true, room: 0 };
-  assert.equal(SPD.refusal(SPD.plan(null), none, SPD.sizes(SPD.plan(null), [1])), "", "no step: nothing to refuse");
-  assert.match(SPD.refusal(SPD.plan({ steps: [1] }), none, z), /^baked speeds are not in this build's song format yet/);
-  assert.match(SPD.refusal(SPD.plan({ steps: [1], pitch: true }), tape, z), /^pitch kept speeds are not in this build's song format yet .*: choose tape-style, or turn the speed keys off to upload\.$/);
-  assert.match(SPD.refusal(SPD.plan({ steps: [1] }), tape, z, 8), /^a baked wash at a baked speed is not in this build's song format yet/);
-  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3] }), tape, { ...z, tracks: 32 }), "32 speed tracks: a song carries 28 at most. bake fewer speeds.");
-  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3] }), tape, { ...z, tracks: 8 }), "");
-  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), all, z, 8, 1048576), "the baked speeds are 7.3 mib, 6.3 more than the card's song region holds. bake fewer speeds, or make room on the card.");
-  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), all, z, 8, 1e9), "");
-  assert.deepEqual(SPD.formatHas(G), { tape: typeof G.speedBits === "function", tracks: G.SPEED_TRACKS === true, room: G.SPEED_TRACKS === true ? 0 : G.BAKE_TRACKS });
+  // the numbers are the format's own, and the size is what the packer adds: the tracks, the table's further blocks, its empty block
+  assert.ok(SPD.STEPS === G.SPEED_STEPS && SPD.Q16 === G.SPEED_Q16 && SPD.framesAt === G.speedFrames);
+  { const pcm = [stem(1300, 1), stem(1300, 2)], bakes = [stem(650, 3), stem(650, 4), stem(650, 5), stem(650, 6)], o = { lofi: 1 };
+    for (const [wash, steps] of [[null, [2]], [null, [-3, -2, -1, 1, 2, 3]], [{ group: 3, shift: 1, tracks: bakes.slice(0, 2) }, [-2]], [{ group: 3, shift: 1, tracks: bakes }, [-3, -2, -1, 1, 2, 3]], [{ group: 3, shift: 1, tracks: bakes }, [-1, 2]]]) {
+      const base = G.packSong(pcm, { ...o, wash }).length, with_ = G.packSong(pcm, { ...o, wash, speeds: steps }).length;
+      assert.equal(SPD.sizes(SPD.plan({ steps }), [650, 650], wash ? wash.tracks.map(() => 650) : []).bytes, with_ - base, `the size of steps ${steps} with ${wash ? wash.tracks.length : 0} wash tracks`);
+    }
+    // a stretched stem as its x 1 track is stored (lo-fi, mono), of the player's frames: the packer takes it, a frame off it does not
+    const kept = stem(SPD.framesAt(1300, -1) + 3, 9), given = [0, 1].map((i) => SPD.storedAt(kept, -1, 1300, { lofi: 1, mono: 2 }, i));
+    assert.deepEqual(given.map((x) => x.length / 2), [G.speedFrames(650, -1), G.speedFrames(650, -1)]); assert.ok(!G.isMono(given[0]) && G.isMono(given[1]));
+    const img = G.packSong(pcm, { lofi: 1, mono: 2, speeds: [-1], speedPitch: true, speedTracks: [{ step: -1, stems: given, wash: null }] });
+    assert.equal(img.length, G.packSong(pcm, { lofi: 1, mono: 2, speeds: [-1] }).length);
+    assert.deepEqual([SPD.fit(kept, 2).length, SPD.fit(kept.subarray(0, 4), 5).length, SPD.fit(kept, kept.length / 2) === kept], [4, 10, true]); }
+  // refused only for the card's room
+  assert.equal(SPD.refusal(SPD.plan(null), SPD.sizes(SPD.plan(null), [1]), 0), "", "no step: nothing to refuse");
+  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), z, 1048576), "the baked speeds are 7.3 mib, 6.3 mib more than the card's song region holds. bake fewer speeds, or make room on the card.");
+  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), z, 1e9), "");
+  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3] }), z), "", "no card read: not refused here");
   assert.deepEqual(SPD.forPack(SPD.plan(null)), {});
   assert.deepEqual(SPD.forPack(SPD.plan({ steps: [2, -1], pitch: true }), [{ step: -1 }]), { speeds: [-1, 2], speedPitch: true, speedTracks: [{ step: -1 }] });
 });

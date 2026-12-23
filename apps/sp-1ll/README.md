@@ -514,6 +514,23 @@ ahead: it is cut where the step lands until its ring is full (20 to 26 ms with a
 not carry is resampled as before and may be refused. The card pays: a song with all six steps is
 about 8 times its size.
 
+In the studio the song plate has them ("baked speeds"): six keys, a step each, lit where the song
+carries it, and a line with what each lit step and all of them add on the card (the tracks, the
+wash's among them, and the table's further blocks); an upload the card has no room for is refused
+with the size, and sends nothing. A choice beside the keys says how the tracks are made.
+Tape-style: the packer's resampling, above. Pitch kept: a time stretch made in the studio, the key
+stays (header byte 199 bit 7): the phase vocoder on every stem, or by choice overlap-add on every
+stem, or overlap-add on the drums and the vocoder on the rest; each stretched stem is brought to
+its stem's level, its peaks held under full scale by a limiter (never clipped), and stored as its
+x 1 track is (mono, lo-fi, bits). The wash at such a step is rendered from the stretched stems, so
+its grains follow the stretched song; it is not the x 1 wash stretched. The packers take such
+tracks as `speedTracks` (`packSong`) / `speed_tracks` (`sprl_song.pack`): a step's stems and wash
+tracks, of the frames the tape-style ones have, stored in their place. The player plays a baked
+step's tracks as they are, whichever way they were made. The plan is the song's, kept in the
+browser by its title. The wash plate's audition says where its speed step is baked, and plays a
+step baked pitch kept from the stretched stems (made once, kept until the song, the step or the
+method changes).
+
 **Baked wash.** A song uploaded from the studio with a wash baked in (its wash plate, "bake into
 the upload") carries, for each stem that is in the wash, up to 8 tracks ("bakes") of that stem
 washed ever deeper: each is the stem's dry share and its wash together, so the device plays it in
@@ -638,7 +655,11 @@ flash once and that mover stays off for the set), and the DJ filters again each 
 has come up (no room then: no flash, that slot's filter is not moved until there is; the ring
 comes first: no filter is taken while the ring is down its ladder or a device waits for room). A device
 the cap refused or the guard took is not moved until it is back. A set that names none has none;
-a mover whose shape or target is `null` is off, in both packers.
+a mover whose shape or target is `null` is off, in both packers. In the studio they are the wash
+plate's "movers" page (section 4, beside wash, ring, color and space): a group a mover with its
+shape (off turns it off), what it moves, its amount and its period in seconds, and a line under
+each with how often it comes round and what it costs. They are the set's: sent with the set
+upload, not with a song.
 
 The drift, under the movers and always there on a song with a baked wash: the layer's devices are
 never quite still. Three slow triangles at paces that do not line up move the space's wet (19 s,

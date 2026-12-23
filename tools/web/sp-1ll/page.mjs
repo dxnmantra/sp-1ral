@@ -915,16 +915,16 @@ function sized() { WP.sized(); showSpeeds(); }
 /** What the plan's size is counted from: each stem's stored frames and each wash track's (levels x washed stems, where
  *  a wash is baked), at x 1; and the bytes the card's song region has left after the song (null: no card read). */
 function speedFacts() {
-  const z = washSize(), w = washNow(), lo = G.lofiList(packOptions().opts.lofi), n = slots().length;
+  const z = WP.state().size || washSize(), w = washNow(), lo = G.lofiList(packOptions().opts.lofi), n = slots().length; // (the size the wash plate's line counts from)
   const washed = w ? [0, 1, 2, 3].filter((i) => w.group >> i & 1).length : 0;
-  const stems = [...Array(n).keys()].map((i) => z.frames >> lo[i]), wash = Array(washed * (w ? w.levels.length : 0)).fill(z.frames >> z.hs);
+  const stems = [...Array(n).keys()].map((i) => Math.ceil(z.frames / (1 << lo[i]))), wash = Array(washed * (w ? w.levels.length : 0)).fill((z.frames + z.hs) >> z.hs); // (as the packer counts them)
   const song = z.stems + wash.reduce((a, f) => a + SPD.trackBytes(f), 0);
   return { stems, wash, free: z.known ? z.total - z.used - song : null };
 }
 /** Why the loaded song's baked speeds cannot be uploaded ("": they can), and what they add. */
 function speedState() {
   const f = speedFacts(), z = SPD.sizes(st.speeds, f.stems, f.wash);
-  return { f, z, why: st.stems.length ? SPD.refusal(st.speeds, SPD.formatHas(G), z, f.wash.length, f.free) : "" };
+  return { f, z, why: st.stems.length ? SPD.refusal(st.speeds, z, f.free) : "" };
 }
 function showSpeeds() {
   const p = st.speeds, box = $("spd-keys");
@@ -951,30 +951,47 @@ function setSpeeds(p) {
   keepQuick("speeds", st.speedPlans);
   showSpeeds(); WP.speedsChanged();
 }
-/** The stems at a step, pitch kept, made off the page's thread: [{ pcm, gain, limited, peak }], a stem each. */
-async function keptStems(pcm, po, step, method, tell, p = null) {
-  const out = [];
-  for (const [i, x] of pcm.entries()) {
-    tell(`stretching ${po.names[i]} to ${SPD.NAMES[step]}, pitch kept…`);
-    const copy = x.slice();
-    out.push(await work({ op: "speed", pcm: copy, step, mode: SPD.modeOf(method, po.roles[i] === 0) }, [copy.buffer], p && ((f) => { p.value = (i + f) / pcm.length; })));
-  }
-  return out;
+/** The last stems made pitch kept, kept (one step's): a stop and a play, a seek, the upload after a listen do not wait
+ *  for them again. key: the step, each stem's stretcher and the stems as the packer gets them (stemsMark). */
+let keptLast = null;
+/** What tells a song's stems as packed from others: each one's length and a sum over samples taken through it. */
+function stemsMark(pcm) {
+  return pcm.map((x) => { let h = x.length | 0; for (let k = 0; k < x.length; k += 499) h = (Math.imul(h, 31) + x[k]) | 0; return h; }).join(",");
 }
-/** A pitch-kept plan's tracks, for a format that takes them (SPD.formatHas().tracks): each step's stems stretched, and
- *  the wash at that step rendered from the stretched stems (its grains follow the stretched song), not a stretched wash. */
+/** The stems at a step, pitch kept, made off the page's thread: a stem each (48 kHz). They are the kept ones: a caller
+ *  that hands one on to another thread hands on a copy. tell: the line, with how far the stem on its way is. */
+async function keptStems(pcm, po, step, method, tell) {
+  const modes = pcm.map((_, i) => SPD.modeOf(method, po.roles[i] === 0)), key = `${step} ${modes} ${stemsMark(pcm)}`;
+  if (keptLast?.key === key) return keptLast.stems;
+  const stems = [];
+  for (const [i, x] of pcm.entries()) {
+    const line = (f) => tell(`stretching ${po.names[i]} to ${SPD.NAMES[step]}, pitch kept: stem ${i + 1} of ${pcm.length}, ${Math.round(100 * f)} %…`);
+    line(0);
+    const copy = x.slice();
+    stems.push((await work({ op: "speed", pcm: copy, step, mode: modes[i] }, [copy.buffer], line)).pcm);
+  }
+  keptLast = { key, stems };
+  return stems;
+}
+/** The wash's input stems from stretched ones (washStems), none of them a kept array itself (they go to another thread). */
+function keptWashStems(kept, po) {
+  const w = washStems(kept, po);
+  return { hs: w.hs, pcm: w.pcm.map((x, i) => (x.buffer === kept[i].buffer ? x.slice() : x)) };
+}
+/** A pitch-kept plan's tracks for the packer: each step's stems stretched and stored as their x 1 tracks are (SPD.storedAt),
+ *  and the wash at that step rendered from the stretched stems (its grains follow the stretched song), not a stretched wash. */
 async function speedTracks(plan, pcm, po, wash, tell) {
-  const made = [];
+  const made = [], frames = Math.max(...pcm.map((x) => x.length)) >> 1;
   for (const step of plan.steps) {
-    const stems = (await keptStems(pcm, po, step, plan.method, tell)).map((x) => x.pcm);
+    const kept = await keptStems(pcm, po, step, plan.method, tell);
     let tracks = null;
     if (wash) {
-      const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(stems, po);
+      const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = keptWashStems(kept, po);
       tell(`baking the wash at ${SPD.NAMES[step]}: ${wash.levels.length} level${wash.levels.length > 1 ? "s" : ""} of each washed stem…`);
-      const wp = w.pcm.map((x, i) => (x.buffer === stems[i].buffer ? x.slice() : x));
+      const wp = w.pcm.map((x) => SPD.fit(x, SPD.framesAt((frames + w.hs) >> w.hs, step))); // (the frames the player counts for a wash track there)
       tracks = (await work({ op: "wash", wasm, pcm: wp, mask: wash.group, amt: wash.amt, levels: wash.levels, cut: wash.cut, hs: w.hs, key: wash.key }, wp.map((x) => x.buffer))).tracks;
     }
-    made.push({ step, stems, wash: tracks });
+    made.push({ step, stems: kept.map((x, i) => SPD.storedAt(x, step, frames, po, i)), wash: tracks });
   }
   return made;
 }
@@ -984,10 +1001,8 @@ async function speedTracks(plan, pcm, po, wash, tell) {
  *  (songPcm takes the stems and the options at once too), and the tracks and their table are both made from that
  *  copy, so a control moved while it bakes changes the next upload, not this one. */
 async function packImage(p, tell = (t) => say("up-status", t)) {
-  const wash = washNow(), speeds = SPD.plan(st.speeds), has = SPD.formatHas(G);
+  const wash = washNow(), speeds = SPD.plan(st.speeds);
   const { pcm, po } = await songPcm(p, tell);
-  // the baked speeds: the format's packer makes tape-style tracks from the steps; pitch-kept tracks (and the wash at a step) are made here and handed over
-  if (speeds.steps.length) Object.assign(po, SPD.forPack(speeds, has.tracks && speeds.pitch ? await speedTracks(speeds, pcm, po, wash, tell) : null));
   if (wash) { // the baked wash: every level's track of the group, by the wash's own code
     const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(pcm, po);
     tell(`baking the wash: ${wash.levels.length} level${wash.levels.length > 1 ? "s" : ""} of each washed stem…`);
@@ -995,6 +1010,8 @@ async function packImage(p, tell = (t) => say("up-status", t)) {
     const { tracks } = await work({ op: "wash", wasm, pcm: wp, mask: wash.group, amt: wash.amt, levels: wash.levels, cut: wash.cut, hs: w.hs, key: wash.key }, wp.map((x) => x.buffer));
     po.wash = { group: wash.group, amt: wash.amt, shift: w.hs, tracks };
   }
+  // the baked speeds: the packer makes tape-style tracks from the steps; pitch-kept tracks (and the wash at such a step) are made here and handed over
+  if (speeds.steps.length) Object.assign(po, SPD.forPack(speeds, speeds.pitch ? await speedTracks(speeds, pcm, po, wash, tell) : null));
   tell("encoding…");
   const p0 = p.value;
   const { image } = await work({ op: "pack", pcm, opts: po }, pcm.map((x) => x.buffer), (f) => { p.value = p0 + f * (0.4 - p0); });
@@ -1815,7 +1832,7 @@ WP.init({
   inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },
   // the baked speeds: the loaded song's plan, and the audition's stems at a pitch-kept step (as the upload makes them)
   speeds: () => st.speeds,
-  keptInputs: async (step, tell) => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems((await keptStems(pcm, po, step, st.speeds.method, tell)).map((x) => x.pcm), po); },
+  keptInputs: async (step, tell) => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return keptWashStems(await keptStems(pcm, po, step, st.speeds.method, tell), po); },
   field, num, sel,
 });
 // ---- the summary (summary.mjs): the signal chain in words and the processor check, from what would be uploaded now ----

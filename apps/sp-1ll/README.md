@@ -111,7 +111,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | track held + vol+ / vol- | master volume, as anywhere (the vol keys only change the volume) | same |
 | play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases. A reversed or half-speed slot is not in the loop: it plays on through the song |
 | play triple tap | | reset on the next beat: loop off, full speed, forward; cuts, effects and macros stay |
-| play held + rocker | | move the loop back / forward by its length |
+| play held + rocker | | move the loop back / forward by its length, with no gap: where it goes is read first, so the move comes 16 ms or more after its snap point (longer on a slow card), in time whenever it comes |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
 | function + fader | the slot's flavor macro (absolute) | same |
 | function + play 1 s | | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |

@@ -1787,6 +1787,44 @@ static void test_speed_baked_loop(void)
 	make_songs();
 }
 
+/* Play held and the rocker tapped: the loop moves by its length, and the stems go on with no gap:
+ * where it goes is read ahead and the move waits for it, 8 ms at a time (it jumped at once to
+ * blocks not read: 7 taps of 10 underran on every slot). Taps at 20 places in the beat, fwd and
+ * rwd, a read every block and every 4: every tap moves the loop, no underrun, no voice silent.
+ */
+static void test_loop_move_read(void)
+{
+	for (int k = 0; k < 40; k++) {
+		int quiet = 0, moves = 0;
+
+		make_songs();
+		setup(k & 1 ? 3 : 0, 65536);
+		play_from_start();
+		run(900 + 13 * (k / 2));
+		key(ENG_PLAY, true);
+		run(300);
+		CHECK(E.loop_on && E.tl[0].lp);
+		for (int i = 0; i < 4; i++) {
+			int64_t la = E.tl[0].la;
+
+			key(i < 2 ? ENG_FWD : ENG_RWD, true);
+			for (int b = 0; b < 300 + 7 * (k / 2); b++) {
+				step();
+				if (b == 3) {
+					key(i < 2 ? ENG_FWD : ENG_RWD, false);
+				}
+				for (int n = 0; n < 4; n++) {
+					quiet += E.voice[E.slot[n].va].under || E.voice[E.slot[n].va].uf < 1.0f;
+				}
+			}
+			moves += E.tl[0].la == la + (i < 2 ? 1 : -1) * (E.tl[0].lz - E.tl[0].la);
+		}
+		key(ENG_PLAY, false);
+		run(50);
+		CHECK(moves == 4 && quiet == 0 && E.underruns == 0 && E.nacks == 0 && E.npend == 0);
+	}
+}
+
 /* A slot at half speed keeps playing through a speed step: it is off the timeline, but its
  * place on the beat is known (where it is, on at half the song's rate), so its new track is
  * read ahead as the others' are (it was cut for the turn and silent until its ring was full
@@ -15852,6 +15890,7 @@ int main(int argc, char **argv)
 	test_speed_baked_rev_wait();
 	test_speed_baked_loop();
 	test_speed_baked_lands();
+	test_loop_move_read();
 	test_speed_baked_half();
 	test_speed_baked_rev();
 	test_speed_baked_play();

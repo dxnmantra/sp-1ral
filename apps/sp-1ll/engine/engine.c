@@ -1457,8 +1457,8 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	if (v->bk & BK_FROZEN) {
 		return frz_path(e, v, pb, max);
 	}
-	if (max > v->npath - (SPD_AHEAD - 4) && spd_ahead(e, n, &to, &toff)) {
-		max = v->npath - (SPD_AHEAD - 4); /* a speed's step on its way: room for its tracks' blocks */
+	if (max > v->npath - (SPD_AHEAD - 4) && (spd_ahead(e, n, &to, &toff) || pending_on(e, A_LROLL, -1))) {
+		max = v->npath - (SPD_AHEAD - 4); /* a speed's step, a Play loop's move on its way: room for the blocks it goes to */
 	}
 	if (f < 0 && v->dir > 0) {
 		f = 0; /* the song's first frames: h[0] is silence before the start */
@@ -1538,6 +1538,57 @@ static bool snb_hint(const struct eng *e, const struct eng_voice *v, const struc
 	return jump;
 }
 
+/* A Play loop moved by its length (Play held + rocker, dir the way) at master frame `at`: the
+ * blocks voice n plays from there, on through the moved loop's end to its start. They are read
+ * ahead of the move (hint), and the move waits for them (lroll_ready): it is asked again 16 ms
+ * on, then 32, 64 .. (the action's arg counts the times), so that a slow card has the time too.
+ * The loop moves by its own length, so whenever it goes it is in time.
+ */
+#define LROLL_AHEAD SPD_AHEAD /* (as a speed step's: the 4 beside the ring and 4 of the ring's last) */
+
+static int lroll_path(const struct eng *e, int n, int dir, int64_t at, int32_t *pb)
+{
+	const struct eng_voice *v = &e->voice[n];
+	const struct eng_tl *t = &e->tl[v->tl];
+	int64_t len = t->lz - t->la, fpb = (int64_t)ENG_FPB << v->sh, p = tl_pos(e, v->tl, at);
+	int cnt = 0;
+
+	if (!t->lp || len <= 0 || !aligned(e, n) || v->hold) {
+		return 0;
+	}
+	p = (p >= t->lz ? t->la + (p - t->la) % len : p) + len * dir;
+	p = p > SPD_LEAD ? p - SPD_LEAD : 0; /* (the frames before it that its interpolator reads) */
+	int64_t blk = p / fpb;
+
+	for (int k = 0; k < LROLL_AHEAD; k++, blk++) {
+		if (blk * fpb >= t->lz + len * dir + 2) {
+			blk = (t->la + len * dir) / fpb; /* (block by block through the loop's end, as its path goes) */
+		}
+		if (blk >= 0 && blk * fpb < (int64_t)v->frames) {
+			pb[cnt++] = (int32_t)blk;
+		}
+	}
+	return cnt;
+}
+
+static bool lroll_ready(const struct eng *e, int dir)
+{
+	int32_t pb[LROLL_AHEAD];
+
+	for (int n = 0; n < ENG_VOICES; n++) {
+		const struct eng_voice *v = &e->voice[n];
+
+		for (int k = v->tl >= 0 && v->frames ? lroll_path(e, n, dir, e->M, pb) : 0; k--;) {
+			int c = cache_slot(v, pb[k]);
+
+			if (c < 0 || v->st[c] != ST_READY) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 /* Jump prefetch: where a voice goes next. A hot cue jump due on its grid point; a Track setup held (the timeline when it rejoins,
  * else the same place in its new direction); a brake about to land (the
  * timeline at the landing); a slot the snap-back hold will put back at full speed
@@ -1552,6 +1603,11 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	int32_t toff = 0;
 	bool on = false;
 
+	for (int i = 0; i < e->npend; i++) { /* a Play loop's move on its grid point */
+		if (e->pend[i].act == A_LROLL) {
+			return lroll_path(e, n, e->pend[i].arg < 0 ? -1 : 1, e->pend[i].at, pb);
+		}
+	}
 	for (int i = 0; v->tl == e->lead && i < e->npend; i++) { /* a hot cue jump on its grid point */
 		if (e->pend[i].act == A_HCUE) {
 			base = hcue_frame(&e->tl[v->tl].song, e->pend[i].arg);
@@ -3458,6 +3514,9 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 		return;
 	}
 	if (a == A_LROLL && e->loop_on) {
+		int tries = (arg < 0 ? -arg : arg) - 1;
+
+		arg = arg < 0 ? -1 : 1;
 		for (int j = 0; j < ENG_SONGS; j++) {
 			const struct eng_tl *t = &e->tl[j];
 			int64_t d = (t->lz - t->la) * arg;
@@ -3466,6 +3525,11 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 				nack(e, ENG_NK_RANGE);
 				return;
 			}
+		}
+		if (e->playing && !lroll_ready(e, arg) && e->npend < ENG_PEND && tries < 8) {
+			/* where it goes is not read yet (it jumped there and underran): later, read ahead meanwhile */
+			pend_add(e, A_LROLL, (int8_t)(arg * (tries + 2)), e->M + ((int64_t)(8 * ENG_BLOCK) << tries), anchor);
+			return;
 		}
 		for (int j = 0; j < ENG_SONGS; j++) {
 			struct eng_tl *t = &e->tl[j];

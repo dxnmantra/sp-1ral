@@ -1203,7 +1203,7 @@ static bool snb_hint(const struct eng *e, const struct eng_voice *v, const struc
 /* Jump prefetch: where a voice goes next. A hot cue jump due on its grid point; a Track setup held (the timeline when it rejoins,
  * else the same place in its new direction); a brake about to land (the
  * timeline at the landing); a slot the snap-back hold will put back at full speed
- * forward (the timeline).
+ * forward (the timeline); a held loop that may be let go at its end (the song past it).
  */
 static int hint(const struct eng *e, int n, int32_t *pb)
 {
@@ -1211,6 +1211,7 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	const struct eng_slot *s = vslot(e, v);
 	int64_t base = -1, wa = 0, wl = 0;
 	int dir = 1, cnt = 0;
+	bool on = false;
 
 	for (int i = 0; v->tl == e->lead && i < e->npend; i++) { /* a hot cue jump on its grid point */
 		if (e->pend[i].act == A_HCUE) {
@@ -1242,6 +1243,9 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 		int64_t at = e->M + (int64_t)(e->tape_T - e->tape_t);
 
 		base = tl_pos(e, v->tl, at);
+	} else if (e->gr.lp && e->loop_on && e->tl[v->tl].lp && aligned(e, n) && !s->setup) {
+		base = e->tl[v->tl].lz; /* a held loop let go at its end plays on past it: the blocks from there on */
+		on = true;
 	} else {
 		bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;
 
@@ -1254,7 +1258,7 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	static const int8_t ord[ENG_CACHE - 24] = {0, 1, -1, 2}; /* fits beside the path */
 
 	for (int k = 0; k < ENG_CACHE - 24; k++) {
-		int64_t f = base + (int64_t)ord[k] * dir * (ENG_FPB << v->sh);
+		int64_t f = base + (int64_t)(on ? k : ord[k]) * dir * (ENG_FPB << v->sh);
 
 		if (wl > 0) { /* the loop that comes back: its next blocks in play order, around its end */
 			int64_t bs = ENG_FPB << v->sh, lo = wa / bs, nb = (wa + wl - 1) / bs - lo + 1;

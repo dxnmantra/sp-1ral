@@ -11164,6 +11164,39 @@ static void test_grain_hold(void)
 	CHECK(!E.loop_on && !E.gr.lp);
 }
 
+/* The held loop let go with the song a step up (reads a block late): the song plays on past the
+ * loop's end on blocks read ahead while the loop was held, whenever the key came: no underrun.
+ * (The voices read the wrap only, and a loop let go landed on blocks not read.)
+ */
+static void test_grain_hold_out(void)
+{
+	for (int late = 0; late < 4; late++) {
+		setup(2, 65536);
+		E.cfg.pads = ENG_PAD_GRAIN;
+		gr_plain();
+		E.cfg.ghold = 0;
+		E.cfg.gbars = 2;
+		play_from_start();
+		run_to(60000);
+		key(ENG_FN, true);
+		step();
+		bk_tap(ENG_FWD);
+		run(400);
+		CHECK(E.spd_i == 1 && !E.bpm_steps);
+		gr_tap(ENG_T4);
+		run(1700); /* some passes: the blocks past its end are long out of the rings */
+		CHECK(E.gr.lp && E.loop_on && E.underruns == 0);
+		while (E.tl[0].lz - E.tl[0].S > (int64_t)(late * 30 + 2) * 2 * ENG_BLOCK) {
+			step();
+		}
+		gr_tap(ENG_T4);
+		run(600);
+		CHECK(!E.loop_on && !E.gr.lp && E.tl[0].S > E.tl[0].lz && E.underruns == 0 && P.bad == 0);
+		key(ENG_FN, false);
+		run(2);
+	}
+}
+
 /* A loop whose end is a block's last frame: the voices fetch 2 frames past the end before they
  * wrap, so that next block is read too. (It was not on the path: an underrun at every wrap.)
  */
@@ -13916,6 +13949,7 @@ int main(int argc, char **argv)
 	test_grain_cue();
 	test_grain_stems();
 	test_grain_hold();
+	test_grain_hold_out();
 	test_loop_block_end();
 	test_grain_soup();
 	test_grain_chords_inert();

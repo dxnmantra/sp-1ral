@@ -10602,12 +10602,14 @@ static void test_bake_place(void)
 }
 
 /* Back from the wash's layer a slot's volume does not jump to its fader (left where the layer had
- * it): at the fader's first move the volume goes to it over 150 ms, following the hand on the way.
+ * it): it holds until the fader's first deliberate move (20 of 1023 for 3 blocks: not a spike,
+ * not the fader's noise), then goes to it over 150 ms, following the hand on the way.
  */
 static void test_bake_catch(void)
 {
 	float worst = 0.0f, was, v0 = 500.0f / 1023.0f;
 	int there = -1;
+	uint32_t lcg = 7;
 
 	bk_setup(2, true);
 	faders(1023, 500, 1023, 1023);
@@ -10618,8 +10620,18 @@ static void test_bake_catch(void)
 	fn_to(false);
 	run(700);
 	CHECK(E.bk.cur == 2 && E.slot[1].wait && fabsf(E.slot[1].vol.v - v0) < 0.002f);
+	fader(1, 990); /* a spike of one scan, then 4 s of the fader's noise (+-8): not a move */
+	run(1);
+	fader(1, 1020);
+	run(300);
+	for (int b = 0; b < 2000; b++) {
+		lcg = lcg * 1664525u + 1013904223u;
+		fader(1, 1012 - 8 + (int)(lcg >> 16) % 17);
+		run(1);
+	}
+	CHECK(E.slot[1].wait && E.slot[1].vol.v == E.slot[1].vol.tgt && fabsf(E.slot[1].vol.v - v0) < 0.002f);
 	was = E.slot[1].vol.v;
-	fader(1, 1000);
+	fader(1, 980);
 	for (int b = 0; b < 100; b++) {
 		step();
 		if (b == 20) {

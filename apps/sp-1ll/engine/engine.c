@@ -3919,6 +3919,21 @@ static bool follow(struct eng *e, struct eng_ramp *r, bool *wait, bool *glide, u
 
 #define VOL_CATCH (ENG_MS(150) * ENG_BLOCK) /* output frames */
 
+/* Back from the wash's layer the fader is where the layer left it, far from the volume: the
+ * volume holds until the fader is moved, and goes to it then over VOL_CATCH, following the hand
+ * on the way (not by the next 1/16).
+ */
+static void vol_catch(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+
+	s->wait = false;
+	s->glide = true;
+	s->glide_end = e->T + VOL_CATCH;
+	ramp_to(&s->vol, (float)e->fpos[n] / 1023.0f, VOL_CATCH);
+	gl_put(e, GL_VOL + n, e->fpos[n]);
+}
+
 /* Fader n's read to what the fader means on this layer. True: left under the keys, to take. */
 static bool fader_route(struct eng *e, int n, uint16_t prev, uint16_t val, int thaw)
 {
@@ -3955,13 +3970,12 @@ static bool fader_route(struct eng *e, int n, uint16_t prev, uint16_t val, int t
 	}
 	bool held = s->wait;
 
+	if (held && thaw == TH_MOVE && bk_n(e)) {
+		return false; /* a song with a baked wash: taken by a deliberate move (bk_pull) */
+	}
 	left = follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, &s->fref, val, ENG_BLOCK, pickup, thaw);
 	if (held && !s->wait && e->cfg.pads == ENG_PAD_GRAIN) {
-		/* back from the wash's layer the fader is where the layer left it, far from the
-		 * volume: the volume goes to it over VOL_CATCH, not by the next 1/16
-		 */
-		s->glide_end = e->T + VOL_CATCH;
-		ramp_to(&s->vol, (float)val / 1023.0f, VOL_CATCH);
+		vol_catch(e, n);
 	}
 	if (s->vol.tgt != was) {
 		gl_put(e, GL_VOL + n, val);
@@ -7913,7 +7927,8 @@ static void bk_fwd(struct eng *e)
  * its way (the device would come up near full for the length of the pull) but where it has
  * rested FAD_REST. Taken, a device's amount goes to its fader FAD_GLIDE a block from where it
  * is, the fader moving on or not; there, it follows the fader FAD_FOLLOW a block at most (a
- * hand is not faster): never a step. The wash's level goes there by its move.
+ * hand is not faster): never a step. The wash's level goes there by its move. Back home a
+ * volume waits for the same deliberate move (vol_catch).
  */
 #define FAD_HOLD   3
 #define FAD_REST   ENG_MS(250)
@@ -7935,23 +7950,27 @@ static void bk_pull(struct eng *e)
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
-		int x = e->fpos[n], d = x - (int)s->mref;
+		uint16_t *ref = lay ? &s->mref : &s->fref; /* (home: the volume waits the same way) */
+		int x = e->fpos[n], d = x - (int)*ref;
 
-		if (!lay || !s->mwait || !bk_n(e) || e->fpos[n] == 0xFFFFu) {
+		if (!(lay ? s->mwait : s->wait && e->ctx == C_HOME) || e->fpos[n] == 0xFFFFu) {
 			e->bk.pull[n] = 0;
 			e->bk.moved[n] = 0;
 		} else if (d > -FAD_NOISE && d < FAD_NOISE) {
 			e->bk.moved[n] = 0;
-			s->mref = (uint16_t)(s->mref + (e->blk % FAD_LEAK ? 0 : (d > 0) - (d < 0)));
+			*ref = (uint16_t)(*ref + (e->blk % FAD_LEAK ? 0 : (d > 0) - (d < 0)));
 			if (e->bk.pull[n] && e->blk - e->bk.pull[n] >= FAD_REST) {
 				bk_take(e, n);
 			}
 		} else if (++e->bk.moved[n] >= FAD_HOLD) {
-			s->mref = (uint16_t)x;
+			*ref = (uint16_t)x;
 			e->bk.moved[n] = 0;
-			e->bk.pull[n] = e->blk ? e->blk : 1;
-			if (d > 0 || x <= FAD_NOISE) {
+			if (!lay) {
+				vol_catch(e, n);
+			} else if (d > 0 || x <= FAD_NOISE) {
 				bk_take(e, n);
+			} else {
+				e->bk.pull[n] = e->blk ? e->blk : 1;
 			}
 		}
 		if (lay && !s->mwait && bk_n(e) && e->fpos[n] != 0xFFFFu) {

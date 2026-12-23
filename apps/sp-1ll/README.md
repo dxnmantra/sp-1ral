@@ -564,8 +564,8 @@ second, half a 48 kHz voice's). Two things can still take that room inside a mov
 measured read rate dropping, and an effect that takes the last of the processor's cap between two
 stems. Then the rest of the move is refused: it nacks once and tries again every 250 ms without,
 after 2 s it is given up and the stems that went come back to the level the others are on (to
-the dry stems: in place where a crossfade has no room; the fader to its bottom first before the
-wash is asked again), tried every 250 ms too until it lands. While the move stands
+the dry stems: in place where a crossfade has no room), and the level the fader has then is asked again every
+250 ms without a nack, as a move refused before a stem went: it lands when the room is back. While the move stands
 still like this (no stem crossfading) nothing is refused as busy: what is asked then may be what
 makes its room (the song speed back to x 1). The triple-tap reset is never refused as busy. Until the rate (or the
 cap's room) is back the stems may rest on two levels; they are on one within 2.5 s of that. At a

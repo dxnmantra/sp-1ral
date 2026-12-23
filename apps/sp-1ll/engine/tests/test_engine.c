@@ -8169,21 +8169,20 @@ static void test_bake_four(void)
 	}
 	CHECK(E.nacks == n0 + 1 && E.refusals == r0 && E.bk.lvl == 2 && E.bk.st == 2 && moved >= 1 && moved < 4);
 	run(150); /* 2 s after the first refusal */
-	CHECK(E.nacks == n0 + 1 && E.refusals == r0 + 1 && E.bk.lvl == 0 && E.bk.want == 0 && E.bk.ref && E.bk.to < 0);
+	CHECK(E.nacks == n0 + 1 && E.refusals == r0 + 1 && E.bk.lvl == 0 && E.bk.want == 0 && E.bk.rty && E.bk.to < 0);
 	CHECK(E.nk.why == ENG_NK_VOICE && E.nk.wash == 2); /* the read-out: no voice, a move on its way */
-	for (int i = 0; i < nh; i++) {
-		E.voice[held[i]].tl = -1;
-	}
 	run(400);
-	CHECK(!E.bk.cur && !E.bk.st && E.nacks == n0 + 1 && bk_voices() == 4 && E.underruns == 0);
+	CHECK(!E.bk.cur && !E.bk.st && E.nacks == n0 + 1 && E.underruns == 0);
 	for (int n = 0; n < 4; n++) {
 		CHECK(bk_at(n) == 0 && E.voice[E.slot[n].va].ipos == E.tl[0].S);
 	}
 	printf("  baked wash: a move refused on its way nacks once, tries again in silence, is given up after 2 s (%d of 4 stems came back)\n", moved);
-	bk_fader(1, 0); /* the fader back at its bottom: in again */
-	bk_fader(1, 255);
-	run(700);
-	CHECK(E.bk.cur == 2 && !E.bk.st && !E.bk.ref && bk_at(3) == 2);
+	/* a voice again: the level the fader still has is asked again and lands, no hand on it */
+	for (int i = 0; i < nh; i++) {
+		E.voice[held[i]].tl = -1;
+	}
+	run(900);
+	CHECK(E.bk.cur == 2 && !E.bk.st && !E.bk.rty && bk_at(3) == 2 && E.nacks == n0 + 1 && bk_voices() == 4);
 	key(ENG_FN, false);
 	run(5);
 	bk_done();
@@ -8425,16 +8424,24 @@ static void test_bake_speed(void)
 	bk_done();
 
 	/* the card's rate drops inside a move: the rest is refused (shown once), given up after 2 s, and
-	 * the stem that went comes down in place (the way down is never refused)
+	 * the stem that went comes down in place (the way down is never refused); the level is asked
+	 * again without a nack (6 s: no stem moves), and with the rate back it lands, the fader not touched
 	 */
 	bk_moving();
 	n0 = E.nacks;
 	E.capacity = 300;
 	run(4000);
 	CHECK(E.nacks == n0 + 1 && E.nk.why == ENG_NK_READ && bk_one_level() && E.bk.cur == 0 && E.underruns == 0);
+	int still = 0;
+
+	for (int b = 0; b < 3000; b++) {
+		step();
+		still += bk_one_level() && E.bk.cur == 0 && E.bk.rty;
+	}
+	CHECK(still == 3000);
 	E.capacity = 900;
 	run(1250);
-	CHECK(E.nacks == n0 + 1 && bk_one_level());
+	CHECK(E.nacks == n0 + 1 && bk_one_level() && E.bk.cur == 2 && !E.bk.rty && E.underruns == 0);
 	fn_to(false);
 	bk_done();
 	printf("  baked wash: inside a level move the speed up, a slot back from half speed, a mix-in, a swap, a take and the master record are refused as busy; a roll on its way waits; the rate dropped and back: one level\n");

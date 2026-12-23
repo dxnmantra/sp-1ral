@@ -8050,7 +8050,6 @@ static void bk_step(struct eng *e)
 		}
 		e->bk.st = e->bk.st == 1 ? 2 : e->bk.st;
 		e->bk.rf = 0; /* on its way again */
-		e->bk.rty = false;
 	} else if (e->gr.lad_wait) { /* the ring's ladder is making the room: its bands fade out */
 		e->gr.lad_wait = false;
 		e->bk.retry = e->blk + FX_BANK_FADE + 1;
@@ -8058,7 +8057,6 @@ static void bk_step(struct eng *e)
 		bk_dip(e);
 		e->bk.st = 2;
 		e->bk.rf = 0;
-		e->bk.rty = false;
 	} else if (e->bk.st == 1) { /* refused before a stem went: the level stays, and is asked again */
 		e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
 		e->bk.to = -1;
@@ -8075,7 +8073,7 @@ static void bk_step(struct eng *e)
 			e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
 			e->bk.to = -1;
 			e->bk.len = 0;
-			e->bk.ref = true;
+			e->bk.rty = true; /* asked again, as a move refused before a stem went */
 			e->refusals++;
 		}
 		e->bk.retry = e->blk + BK_XF;

@@ -6,6 +6,7 @@
 // steps) over its position strip; the presets, bake into the upload, the levels; the group (a column a stem: in the
 // wash, muted for the listener); the wash fader over its stops, which are the level picker; the pages over the knobs.
 import * as WA from "./wash.mjs";
+import * as SET from "./set.mjs";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -299,8 +300,8 @@ function presetRow() {
   const del = el("button", { type: "button", id: "wash-preset-del", textContent: "delete", disabled: !Object.hasOwn(own, cur), onclick: () => {
     ctx.savePresets(Object.fromEntries(Object.entries(own).filter(([n]) => n !== cur))); w.preset = ""; again(false); say(`"${cur}" deleted: the wash stays as it is.`);
   } });
-  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "wash" ? `reset the ${pv.end} sound to the preset's` : `reset this ${pv.page} scene to the preset's`,
-    onclick: () => { const had = w.hand; WA.resetPage(w, pv.page, pv.end, all.get(cur)); handGone(had); again(false); } });
+  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "movers" ? "reset the movers: all three off" : pv.page === "wash" ? `reset the ${pv.end} sound to the preset's` : `reset this ${pv.page} scene to the preset's`,
+    onclick: () => { if (pv.page === "movers") { ctx.setMovers([]); show(); return; } const had = w.hand; WA.resetPage(w, pv.page, pv.end, all.get(cur)); handGone(had); again(false); } });
   const all0 = el("button", { type: "button", id: "wash-reset-all", textContent: "reset all", ariaLabel: "reset the whole wash: levels, scenes, group",
     onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); newWash(); again(n !== 4); } });
   return [el("span", { className: "engr", textContent: "preset" }), menu, tape, save, del, reset, all0];
@@ -401,9 +402,31 @@ function layers(l, put) {
 }
 const kg = (...rows) => el("div", { className: "kg" }, ...rows);
 const named = (name, ...rows) => el("div", { className: "kgn" }, el("span", { className: "engr", textContent: name }), kg(...rows));
+/** The movers' page: the set's three slow movements of the wash (ctx.movers(): up to 3 of { shape, target, amount
+ *  0 .. 31, period in seconds }; a shape of null: off), a group each, and under each what it does and costs. */
+function moverFields(box) {
+  const list = [0, 1, 2].map((i) => ({ shape: null, target: "level", amount: 16, period: SET.moverPeriod(16), ...(ctx.movers()[i] || {}) }));
+  const said = (m) => { const secs = m.period < 10 ? m.period.toFixed(1) : m.period.toFixed(0);
+    return !m.shape ? "off." : !m.amount ? "amount 0: off." : `once every ${secs} s. ${SET.moverCost(m, washed(), ctx.size?.().hs === 1)}`; };
+  // a change: the set's movers (those up to the last one that is on), and each mover's line; the knob in the hand is not rebuilt
+  const put = () => { let n = 3; while (n && !list[n - 1].shape) n--; ctx.setMovers(list.slice(0, n)); list.forEach((m, i) => { $(`wash-mv${i}-note`).textContent = said(m); }); };
+  box.setAttribute("aria-label", "movers");
+  $("wash-sound").textContent = "4 · the movers: up to three slow movements of the wash, the set's (they go with the set upload)";
+  box.append(...list.map((m, i) => {
+    const amount = ctx.num(m.amount, 31, (v) => { m.amount = v; put(); }), period = ctx.num(SET.moverStep(m.period), 31, (v) => { m.period = SET.moverPeriod(v); put(); });
+    amount.id = `wash-mv${i}-amount`; period.id = `wash-mv${i}-period`;
+    const shape = ctx.sel([["", "off"], ...SET.MOVER_SHAPES.map((x) => [x, x])], m.shape || "", (v) => { m.shape = v || null; put(); });
+    const target = ctx.sel(SET.MOVER_TARGETS.map((t) => [t, t]), m.target, (v) => { m.target = v; put(); });
+    shape.id = `wash-mv${i}-shape`; target.id = `wash-mv${i}-target`;
+    return el("div", { className: "kgn" }, el("span", { className: "engr", textContent: `mover ${i + 1}` }),
+      kg(ctx.field("shape", shape), ctx.field("moves", target), ctx.field("amount", amount), ctx.field("period", period)),
+      el("p", { className: "note mono", id: `wash-mv${i}-note`, textContent: said(m) }));
+  }));
+}
 function fields() {
   const w = W(), box = $("wash-fields"), d = pv.page;
   box.replaceChildren(); live = [];
+  if (d === "movers") return moverFields(box);
   if (d === "wash") { // the knobs edit one of the two sounds; the levels are filled from them and the curve
     const l = w[pv.end], put = (k) => (v) => { l[k] = v; fill(w); warm(k); edited(); changed(); };
     box.setAttribute("aria-label", `the ${pv.end} sound`);
@@ -472,7 +495,7 @@ export function show() {
     row("mute · listening only"), ...names.map((n, i) => tick(`wash-m${i}`, `${n}: muted in the audition (listening only, not baked)`, !!(pv.mute >> i & 1), (v) => { pv.mute = bit(pv.mute, i, v); mix(); })));
   cutShow(); depShow();
   $("wash-only-slot").replaceChildren(tick("wash-only", "wash only: no dry part in the audition (listening only, not baked)", pv.only, (v) => { pv.only = v; tell(); }), el("label", { htmlFor: "wash-only", textContent: "wash only · listening only" }));
-  const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...WA.ORDER.map((d) => {
+  const pages = el("span", { className: "choice", role: "group", ariaLabel: "device" }, ...[...WA.ORDER, ...(ctx.movers ? ["movers"] : [])].map((d) => {
     const b = el("button", { type: "button", textContent: d, onclick: () => { pv.page = d; show(); } });
     b.setAttribute("aria-pressed", String(d === pv.page));
     return b;

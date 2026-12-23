@@ -1729,6 +1729,7 @@ WP.init({
     return { stems: slots().reduce((a, _, i) => a + Math.ceil((f >> lo[i]) / 505) * 512, 512), used: sp ? sp.used : 0, total: sp ? sp.total : 3684 * 1048576, known: !!sp, frames: f,
       hs: slots().length && lo.slice(0, slots().length).every((s) => s) ? 1 : 0 }; }, // (hs: the bakes' rate, 24 kHz when every stem is lo-fi)
   stopOther: () => PV.stop(),
+  movers: () => st.set.settings.wash?.movers || [], setMovers: (list) => washOpt("movers", list.length ? list : undefined),
   presets: () => st.washPresets, savePresets: (p) => { st.washPresets = p; setting("washPresets", p).catch(() => {}); },
   inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },
   field, num, sel,

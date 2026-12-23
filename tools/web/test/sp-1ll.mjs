@@ -1551,6 +1551,14 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   for (const bad of [[{ period: 0.2, amount: 1 }], [{ period: 1, amount: 32 }], [{ period: 1, amount: 1, shape: "tri" }], [{ period: 1, amount: 1, target: "pitch" }], Array(4).fill({ period: 1, amount: 1 })])
     assert.throws(() => setRecord(wm(bad)), /wash\.movers/);
   assert.throws(() => setRecord({ settings: { wash: { scenes: { ring: [[1], [2]] } } } }), /two scenes of 7/);
+  // a mover's period byte from seconds and back; what a mover costs, in words; off: nothing
+  assert.deepEqual([0.3, 60, 4].map((x) => SETM.moverStep(x)), [0, 31, 15]);
+  assert.ok([0, 7, 16, 31].every((n) => SETM.moverStep(SETM.moverPeriod(n)) === n));
+  assert.deepEqual([SETM.moverCost({ shape: null, target: "level", amount: 9 }), SETM.moverCost({ shape: "sine", target: "level", amount: 0 })], ["", ""]);
+  assert.equal(SETM.moverCost({ shape: "saw", target: "pan", amount: 9 }, 2), "costs nothing with the wash down; with it up, 9 cycles a frame (5, and 2 a washed stem: 2).");
+  assert.match(SETM.moverCost({ shape: "saw", target: "filter", amount: 9 }, 3, false), /a dj filter on 3 washed stems\. no room/, "a 48 kHz song: the filter's cycles are not known, none given");
+  assert.match(SETM.moverCost({ shape: "square", target: "ring", amount: 1 }), /^2 cycles a frame on the ring;/);
+  assert.deepEqual([...setRecord({ settings: { wash: { movers: [{ shape: "sine", target: "filter", amount: 31, period: 60 }, { shape: null, target: "level", amount: 16, period: 6.4 }, { shape: "random", target: "space", amount: 16, period: 0.3 }] } } }).subarray(501, 507)], [249, 251, 0 | 16 << 3, 1 | SETM.moverStep(6.4) << 3, 132, 4]);
   // a set of songs with and without a baked wash is told; all with, all without, none: nothing to tell
   assert.match(SETM.washMixNote([3, 0, 4]), /^2 of 3 songs have a baked wash/);
   assert.deepEqual([SETM.washMixNote([3, 4]), SETM.washMixNote([0, 0]), SETM.washMixNote([])], ["", "", ""]);

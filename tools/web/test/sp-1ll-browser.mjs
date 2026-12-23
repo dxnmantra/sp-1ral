@@ -894,7 +894,7 @@ try {
     await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; window.__wd = m.devices; window.__wf = m.fast; window.__ww0 = m.wash; })`);
     const setv = (id, v) => js(`(() => { const x = document.getElementById("${id}"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
     const page = (d) => js(`[...document.querySelectorAll("#wash-pages button")].find((b) => b.textContent === "${d}").click()`);
-    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-pages button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["washtrue", "ringfalse", "colorfalse", "spacefalse"]);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-pages button")].map((b) => b.textContent + b.getAttribute("aria-pressed"))`), ["washtrue", "ringfalse", "colorfalse", "spacefalse", "moversfalse"]);
     assert.equal(await js(`getComputedStyle(document.getElementById("wash-sand")).imageRendering`), "pixelated");
     // the picture: per window (wash, ring, color, space) the lit cells inside the frame: [count, those over 2 cells off the center column]; the colors in it; fun: lit cells in the funnel's rows
     const sand = () => js(`(() => { const c = document.getElementById("wash-sand"), W = c.width, H = c.height, d = c.getContext("2d").getImageData(0, 0, W, H).data, col = new Set(), win = [0, 1, 2, 3].map(() => [0, 0, 0]);
@@ -1508,6 +1508,32 @@ try {
     await js(`(() => { const x = document.getElementById("wash-g0"); x.value = +x.value ? 0 : 255; x.dispatchEvent(new Event("change")); })()`);
   }, washAsNew);
 
+  await check("the wash's movers: a page of the wash plate sets the set's three (shape, what it moves, amount, period), each with what it costs; they pack into set bytes 501-506; reset clears them", async () => {
+    const press = (t) => js(`[...document.querySelectorAll("#wash-pages button")].find((b) => b.textContent === ${JSON.stringify(t)}).click()`);
+    const setv = (id, v) => js(`(() => { const x = document.getElementById("${id}"); x.value = ${JSON.stringify(String(v))}; x.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    const note = (i) => js(`document.getElementById("wash-mv${i}-note").textContent`);
+    const bytes = `(async () => { const d = await new Promise((res, rej) => { const r = indexedDB.open("sp-1ll"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const set = await new Promise((res, rej) => { const r = d.transaction("settings").objectStore("settings").get("set"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      d.close();
+      return [...(await import(new URL("set.mjs", location.href).href)).setRecord({ settings: set.settings }).subarray(501, 507)].join(","); })()`;
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-pages button")].map((b) => b.textContent)`), ["wash", "ring", "color", "space", "movers"]);
+    await press("movers");
+    assert.match(await js(`document.getElementById("wash-sound").textContent`), /^4 · the movers: up to three slow movements of the wash/);
+    assert.deepEqual(await js(`[0, 1, 2].map((i) => document.getElementById("wash-mv" + i + "-note").textContent)`), ["off.", "off.", "off."]);
+    await setv("wash-mv0-shape", "sine");
+    assert.match(await note(0), /^once every 4\.\d s\. costs nothing with the wash down; with it up, 5 cycles a frame\.$/, "a mover on: the level, amount 16, its period and cost");
+    await setv("wash-mv0-target", "filter"); await setv("wash-mv0-amount", 31); await setv("wash-mv0-period", 31);
+    assert.match(await note(0), /^once every 60 s\. costs nothing with the wash down; with it up, 5 cycles a frame and a dj filter on (each washed stem \(28 cycles each\)|\d washed stems? \(28 cycles each: \d+\))\. no room: that stem's filter is not moved\.$/);
+    await setv("wash-mv2-shape", "random"); await setv("wash-mv2-target", "space"); await setv("wash-mv2-period", 0);
+    assert.equal(await note(2), "once every 0.3 s. 2 cycles a frame on the space; it moves the space down from where its fader has it and back, never above.");
+    // sine 1 | 31 << 3, filter 3 | 31 << 3; the second off (shape 0; its amount and period kept); random 4 | 16 << 3, space 4 | 0
+    await until(`${bytes}.then((x) => x === "249,251,128,129,132,4")`, "the movers in the set's record", 5000, bytes);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#wash-fields select")].filter((x) => getComputedStyle(x).display !== "none" && x.offsetWidth > 2).length`), 0, "no native select shows");
+    await js(`document.getElementById("wash-reset").click()`);
+    assert.deepEqual(await js(`[0, 1, 2].map((i) => document.getElementById("wash-mv" + i + "-note").textContent)`), ["off.", "off.", "off."]);
+    await until(`${bytes}.then((x) => x === "0,0,0,0,0,0")`, "reset: none", 5000, bytes);
+    await press("wash");
+  });
   await check("the wash under a storm: a full-length song (4 stereo stems, 4.4 min), every wash control and the level selector moved many times a second for over a minute of audio: frames still flow, it still sounds, no error", async () => {
     while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
     const { root } = await cdp("DOM.getDocument");

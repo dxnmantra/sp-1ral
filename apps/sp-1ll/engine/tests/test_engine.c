@@ -9074,6 +9074,46 @@ static void test_bake_ring_again(void)
 	bake_grp = 3;
 }
 
+/* A device asked while a wash move goes in place (its stems cut for some blocks): counted with
+ * the stems where they land, so the model is never over the cap, in the move or after it. (The
+ * cut stems counted as cut: the space got in on a model the landing went over, for good.)
+ */
+static void test_bake_dip_ask(void)
+{
+	int dips = 0;
+
+	for (int d = 52; d < 72; d++) {
+		int over = 0;
+
+		bk_owner();
+		speed_taps(ENG_RWD, 1);
+		fn_to(true);
+		bk_fader(3, 255);
+		run(300);
+		bk_fader(2, 255);
+		run(300);
+		bk_fader(1, 255);
+		run(2000);
+		no_thaw();
+		fader(1, 500); /* the wash 4 > 2: no room for a crossfade, in place */
+		for (int b = 0; b < 1500; b++) {
+			if (b == d - 2) {
+				fader(0, 0); /* (taken at the bottom) */
+			} else if (b == d) {
+				dips += E.bk.dip != 0;
+				fader(0, 1023);
+			}
+			step();
+			over += bk_model() > ENG_CPU_FRAME * 85 / 100;
+		}
+		CHECK(E.bk.cur == 2 && !E.bk.st && over == 0);
+		fn_to(false);
+		bk_done();
+		bake_grp = 3;
+	}
+	CHECK(dips > 0);
+}
+
 /* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
  * and the space up, a tap, then the ring / the color / both): counted at the speed the step
  * lands on, so the model is never over the cap, in the wait or after the landing.
@@ -13917,6 +13957,7 @@ int main(int argc, char **argv)
 	test_guard_speed();
 	test_bake_down();
 	test_bake_ring_order();
+	test_bake_dip_ask();
 	test_bake_step_wait();
 	test_bake_ring_pair();
 	test_bake_land();

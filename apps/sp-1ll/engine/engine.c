@@ -6701,6 +6701,11 @@ static int voice_cost(const struct eng *e, int n, int h)
 	 */
 	bool cut = s->mute.tgt == 0.0f || (e->ch.xs == v->slot && !s->cut && pending_on(e, A_CHORD, -1));
 
+	/* (a wash move in place cuts the stem for some blocks: it counts as where it lands, so what
+	 * is asked meanwhile is asked for the move's end)
+	 */
+	cut = cut && !(e->bk.dip >> v->slot & 1u && !s->cut && !s->setup && !e->gr.hold);
+
 	if (cut && !v->br && !(e->ch.on && ch_stem(e->ch.type) && e->ch.csrc == v->slot)) {
 		return rc(cy[ENG_CY_CUT], h); /* (a stem chord's source renders: its tap is before the cut) */
 	}

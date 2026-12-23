@@ -1588,8 +1588,25 @@ try {
     await js(`document.getElementById("wash-slower").click()`);
     assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.75 · baked, pitch kept: as the device plays it");
     await until(`window.__loads.filter((x) => x.frames !== undefined).length > ${plain.loads}`, "the audition loaded again for the step", 60000, `document.getElementById("wash-status").textContent`); await on("the audition at the baked step");
-    const kept = await last();
+    let kept = await last();
     assert.ok(Math.abs(kept.frames / plain.frames - 4 / 3) < 0.001 && kept.r === 1, `a step baked pitch kept: the stems 4/3 as long, played at x 1 (${JSON.stringify(kept)}, x 1: ${JSON.stringify(plain)})`);
+    // pressed while such a start is still making its stems (in the task of the play press): a speed step away, the plan to
+    // tape-style: what plays is what the plate then shows, not the stretched stems the start was for
+    const idle = () => until(`!window.__wp().busy && !window.__wp().on`, "stopped", 60000);
+    const loads = () => js(`window.__loads.filter((x) => x.frames !== undefined).length`);
+    const shown = async (what, frames, r, n0) => { await until(`window.__loads.filter((x) => x.frames !== undefined).length > ${n0} && !window.__wp().busy && window.__wp().on`, what, 60000, `document.getElementById("wash-status").textContent`);
+      const l = await last(); assert.ok(l.frames === frames && Math.abs(l.r - r) < 1e-9, `${what}: ${JSON.stringify(l)}, wanted ${frames} frames at ${r}`); };
+    await js(`document.getElementById("wash-stop").click()`); await idle();
+    let m0 = await loads();
+    await js(`document.getElementById("wash-play").click(); document.getElementById("wash-slower").click()`);
+    await shown("a step to x 0.67 pressed in the start for x 0.75 pitch kept", plain.frames, 2 / 3, m0);
+    await js(`document.getElementById("wash-stop").click()`); await idle(); await js(`document.getElementById("wash-faster").click()`);
+    m0 = await loads();
+    await js(`document.getElementById("wash-play").click(); const s = document.getElementById("spd-pitch"); s.value = "tape"; s.dispatchEvent(new Event("change", { bubbles: true }))`);
+    await shown("tape-style picked in the start for x 0.75 pitch kept", plain.frames, 0.75, m0);
+    m0 = await loads();
+    await pick("spd-pitch", "kept"); await shown("pitch kept again", kept.frames, 1, m0);
+    kept = await last();
     await js(`document.getElementById("wash-slower").click()`);
     assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.67 · listening only");
     await until(`window.__loads.filter((x) => x.frames !== undefined).length > ${kept.loads}`, "loaded again for a step not baked", 60000); await on("the audition at a step not baked");

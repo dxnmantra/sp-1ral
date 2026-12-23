@@ -204,7 +204,7 @@ export async function stop(why = "") {
 
 /** Play from the position: the stems as the upload packs them, the group through the wash. */
 export async function play() {
-  if (pv.off) { pv.again = true; show(); return; }
+  if (pv.off) { pv.again = true; show(); say("starting again as soon as the stems on their way are made…"); return; }
   if (pv.busy || !ctx.ready()) return;
   const start = ++starts, off = () => start !== starts;
   pv.busy = true; pv.note = ""; pv.bake = false; show();
@@ -212,9 +212,11 @@ export async function play() {
     ctx.stopOther();
     say("getting the stems as the device plays them…");
     // a step that is baked pitch kept: the stems as the upload stores them at that step (stretched), played at x 1
+    // (which stems this start is for is known before they are made: a speed step or a change of the plan pressed while
+    // they are stretched sees it, and starts again with the stems that step has)
     const kept = keptStep();
-    const { pcm, hs } = kept ? await ctx.keptInputs(kept, say) : await ctx.inputs(), rate = 48000 >> hs;
     pv.kept = kept; pv.keptKey = keptKey();
+    const { pcm, hs } = kept ? await ctx.keptInputs(kept, (t) => { if (!off()) say(t); }) : await ctx.inputs(), rate = 48000 >> hs; // (called off: its line is no longer this start's to write)
     if (off()) return;
     if (!ac || ac.sampleRate !== rate) {
       await ac?.close();
@@ -364,12 +366,12 @@ const keptStep = () => { const p = ctx.speeds?.(), k = stepNow(); return p?.pitc
 const keptKey = () => (keptStep() ? `${keptStep()} ${ctx.speeds().method}` : "");
 /** The song's baked speeds were changed on the song plate: the line by the speed keys, and an audition whose stems are
  *  no longer the ones the step has (baked pitch kept now, or no longer, or by another method) starts again. */
-export function speedsChanged() { where(); if (pv.on && keptKey() !== (pv.keptKey || "")) stop().then(play); }
+export function speedsChanged() { where(); if ((pv.on || (pv.busy && !pv.off)) && keptKey() !== (pv.keptKey || "")) stop().then(play); }
 async function speed(d) {
   pv.spd = Math.max(0, Math.min(SPEEDS.length - 1, pv.spd + d));
   where();
   // to or from a step baked pitch kept: other stems, so the audition starts again where it is (a moment: they are made first)
-  if ((pv.on || pv.busy) && (keptStep() || pv.kept)) { await stop(); return play(); }
+  if ((pv.on || (pv.busy && !pv.off)) && (keptStep() || pv.kept)) { await stop(); return play(); }
   post({ op: "speed", r: SPEEDS[pv.spd][0] });
 }
 /** A strip under the pointer: on(x 0..1, the last) as it is dragged; the arrow keys call key(d). */

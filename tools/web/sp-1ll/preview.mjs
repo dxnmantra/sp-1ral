@@ -54,7 +54,7 @@ function heard(m) {
 /** Pack the song as the upload would and start it at frame `at`. */
 async function load(at) {
   const g = ++gen;
-  pv.busy = true; draw();
+  pv.busy = true; pv.pos = at; draw(); // (a seek while the song is packed moves pv.pos: the song starts there)
   tell("packing the song as the device gets it…");
   try {
     const { image, key, frames } = await ctx.pack();
@@ -64,8 +64,8 @@ async function load(at) {
     pv.image = image; pv.key = key; pv.frames = frames;
     image.set(ctx.header(image), 0); // (a kept image: the chains and macros as they are now)
     const first = !node.loaded; node.loaded = true;
-    post({ op: "load", wasm: first ? wasm.slice(0) : undefined, image: image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), set: ctx.set?.(), at, frames, faders: ctx.faders(), loop: pv.looping ? pv.loop : null, n: ++loads });
-    pv.on = true; pv.pos = at;
+    post({ op: "load", wasm: first ? wasm.slice(0) : undefined, image: image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), set: ctx.set?.(), at: pv.pos, frames, faders: ctx.faders(), loop: pv.looping ? pv.loop : null, n: ++loads });
+    pv.on = true;
     tell("playing");
     ctx.onState(true);
   } catch (e) {

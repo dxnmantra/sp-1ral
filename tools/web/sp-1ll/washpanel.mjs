@@ -219,11 +219,12 @@ export async function play() {
     say("measuring the levels…");
     await firstGains(pcm, hs, wasm);
     pv.hs = hs; pv.frames = Math.max(...pcm.map((x) => x.length)) >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
-    pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
-    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, amt: W().amt, mute: pv.mute, hs, par: par(), at: pv.pos, n: ++moves }, pcm.map((x) => x.buffer));
+    const at = pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
+    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, amt: W().amt, mute: pv.mute, hs, par: par(), at, n: ++moves }, pcm.map((x) => x.buffer));
     node.port.postMessage({ op: "speed", r: SPEEDS[pv.spd][0] });
     await ac.resume();
     pv.on = true;
+    if (pv.pos !== at) refill(); // a press on the waveform, the strip or a bar key while the audio came up: the audition goes there
     say("playing: the group through the wash, the other stems and the devices on top.");
   } catch (e) {
     say(`can't play: ${e.message}`.toLowerCase(), true);
@@ -293,7 +294,8 @@ const bar = (g) => g.beat * g.bpb;
 // audio thread fades out before it moves: taken as the head's place, the head went back to where it was, and a bar
 // on / back pressed right after a press on the waveform went from there.)
 let moves = 0;
-const refill = () => post({ op: "seek", at: pv.pos, n: ++moves });
+// (counted only when it is sent: a move counted and not sent would leave every report after it out)
+const refill = () => { if (pv.on) post({ op: "seek", at: pv.pos, n: ++moves }); };
 /** The readouts: bar.beat (no grid: the time), the strip's head, the grid plate's marker, the speed's step. */
 function where() {
   const g = ctx.grid(), L = ctx.frames(), o = pv.at * L, k = g ? Math.floor((o - g.down) / g.beat + 1e-6) : 0, s = o / 48000;

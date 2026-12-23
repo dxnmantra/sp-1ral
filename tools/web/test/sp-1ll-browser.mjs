@@ -824,6 +824,14 @@ try {
     await js(`(() => { const t = performance.now(); while (performance.now() - t < 150); document.getElementById("stop").click(); })()`);
     await sleep(300);
     assert.deepEqual(await js(`[window.__pv().pos, document.getElementById("pv-time").textContent.split(" / ")[0]]`), [0, "0:00.0"], "reports that come in after a stop are not the song's place");
+    // a seek while the play is on its way (the song being packed): the song starts at the sought place (it started
+    // where play was pressed, and the place shown went back there)
+    { const half = await js(`import("/sp-1ll/preview.mjs").then((m) => { const f = Math.round(m.state().frames / 2); window.__since = m.state().since; document.getElementById("play").click(); m.seek(f); return f; })`);
+      await playing("a seek while it packs");
+      await until(`window.__pv().since > window.__since + 2`, "reports of the new start", 20000, pvSeen);
+      const pos = await js(`window.__pv().pos`);
+      assert.ok(pos >= half && pos < half + 3 * 48000, `a seek while the play was on its way: the song at ${pos}, sought ${half}`);
+      await click("stop"); }
     await js(`(() => { const x = document.getElementById("bits"); x.dataset.was = x.dataset.was || x.value; x.value = "8"; x.dispatchEvent(new Event("change")); })()`);
     await click("play"); await click("stop"); await click("play"); await playing("the bits changed");
     assert.equal(await js(`window.__pv().image === window.__img`), false, "an option changed: a new image");
@@ -1217,6 +1225,18 @@ try {
     assert.ok(Math.abs(at1 - 0.6) < barF / L / 2 + 1e-6 && Math.abs(((at1 - hop[0]) * L / barF) - Math.round((at1 - hop[0]) * L / barF)) < 1e-4, `a press on the grid plate's waveform: to the bar nearest (${at1})`);
     await until(`window.__wp().runs > ${runs0} + 8 && window.__wp().at > ${at1}`, "it plays on from there", 5000);
     assert.ok(await js(`window.__wp().on && !window.__wp().busy`));
+    // a press on the waveform while the audition starts (its load gone to the audio thread, the audio not yet up: the
+    // press is made inside the audio's resume): the audition goes to the pressed place and the head runs on from it
+    // (the page of before: the head stood at the press and the song played from the start, no report taken)
+    { await js(`document.getElementById("wash-stop").click()`);
+      await js(`(() => { const resume = AudioContext.prototype.resume; window.__pressed = null;
+        AudioContext.prototype.resume = function () { AudioContext.prototype.resume = resume; if (window.__wp().busy) window.__pressed = ${press}; return resume.call(this); }; })()`);
+      await js(`document.getElementById("wash-play").click()`);
+      await until(`window.__wp().on && !window.__wp().busy`, "the audition on again");
+      const pressed = await js(`window.__pressed`);
+      assert.ok(pressed > 0.5, `the press was made while the audition started (${pressed})`);
+      await until(`window.__wp().at > ${pressed}`, "the head runs on from a press made while the audition started", 5000, `[window.__wp().at, window.__wp().runs]`);
+      assert.ok(await js(`window.__wp().at`) < pressed + 3 * 48000 / L, "and from there, not from elsewhere"); }
     // the speed's steps, the device's; listening only
     await js(`document.getElementById("wash-slower").click()`);
     assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.75 · listening only");

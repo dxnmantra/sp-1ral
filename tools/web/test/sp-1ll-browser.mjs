@@ -247,6 +247,23 @@ try {
     await until(`${DB} === ${v + 1}`, "the wash back");
     assert.deepEqual(await amounts(), [10, 20, 30, 40], "the amounts after a reload");
     await setAmounts(null, v);
+    // lo-fi and bits, and a tempo typed (the set tempo plate's field, the project's), are there after a reload in the
+    // same task as the change: they are put down at once, not only into the store
+    { const put = (id, val) => `(() => { const e = document.getElementById("${id}"); e.value = "${val}"; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); })();`;
+      const reloaded = async (script) => { await js(`${script} location.reload(); 0`).catch(() => {}); await sleep(300); await until(ready, "page ready again"); };
+      const lit = (id) => js(`document.querySelector("#${id} + .hw-sel [aria-pressed=true]").textContent`);
+      for (const [lofi, bits, name] of [["0", "16", "off"], ["1", "8", "24k"], ["0", "12", "off"], ["1", "12", "24k"]]) { // (the last: the default again)
+        await reloaded(put("lofi", lofi) + put("bits", bits));
+        await until(`document.getElementById("lofi").value === "${lofi}" && document.getElementById("bits").value === "${bits}"`, `lo-fi ${name}, ${bits} bits after a reload`, 5000);
+        assert.deepEqual([await lit("lofi"), await lit("bits")], [name, bits], "and the lit choices");
+      }
+      for (const id of ["st-bpm", "project"]) for (let i = 0; i < 10; i++) {
+        const bpm = 91 + i + (id === "project" ? 20 : 0);
+        await reloaded(put(id, bpm));
+        await until(`+document.getElementById("${id}").value === ${bpm}`, `${id} ${bpm} after a reload in the task it was typed in (try ${i + 1})`, 5000);
+      }
+      await reloaded(put("project", ""));
+      assert.equal(await js(`+document.getElementById("project").value || 0`), 0, "no project tempo again"); }
     // two pages: a change in one is in the other before the other's next change, so the store's last write has both
     { const { targetId } = await cdp("Target.createTarget", { url: await js(`location.href`) }, undefined);
       const other = (await cdp("Target.attachToTarget", { targetId, flatten: true }, undefined)).sessionId;
@@ -811,6 +828,30 @@ try {
       window.__late = { on: window.__pv().on, bar: document.getElementById("bar").textContent }; })()`);
     await until(`window.__late`, "the late stop's outcome", 5000);
     assert.deepEqual(await js(`window.__late`), { on: false, bar: "stopped" }, "a stop while the audio comes up");
+    // play after a stop when only the note track is another (a stem's analysis lands long after the song is there): the
+    // kept image with the new notes put in, no second pack; the same notes again: the first image, byte for byte
+    { const pick = (id, v) => js(`(() => { const x = document.getElementById("${id}"); x.value = "${v}"; x.dispatchEvent(new Event("change")); })()`);
+      const was = await js(`["chord-type", "nt-mode"].map((id) => document.getElementById(id).value)`);
+      const sum = `((b) => { let h = 0; for (let i = 0; i < b.length; i++) h = (h * 31 + b[i]) >>> 0; return h; })(window.__pv().image)`;
+      const play = async (what, first = "") => {
+        await js(`${first} document.getElementById("play").click()`);
+        await until(`window.__pv().on && !window.__pv().busy`, `playing (${what})`, 60000);
+        const r = await js(`(() => { const p = window.__pv(), d = new DataView(p.image.buffer); return { key: p.key, blocks: p.image.length / 512, notes: d.getUint16(496, true), sum: ${sum}, packs: window.__packed.length }; })()`);
+        await js(`document.getElementById("stop").click()`);
+        await until(`!window.__pv().on`, "stopped");
+        return r;
+      };
+      await pick("chord-type", 3); await pick("nt-mode", "pitched");
+      await until(`/stems? analyzed/.test(document.getElementById("nt-status").textContent)`, "the note track analyzed", 30000);
+      const b = await play("with the note track");
+      assert.ok(b.notes > 0, `a note track in the image: ${JSON.stringify(b)}`);
+      // (re-analyze: the stems' analyses are gone until they land again; play pressed in the same task packs with none)
+      const c = await play("no analysis yet", `document.getElementById("nt-run").click();`);
+      assert.deepEqual([c.packs, c.notes, c.blocks, c.key !== b.key], [b.packs, 0, b.blocks - b.notes, true], `the note track taken out of the kept image, nothing packed: ${JSON.stringify(c).slice(-90)}`);
+      await until(`/stems? analyzed/.test(document.getElementById("nt-status").textContent)`, "analyzed again", 30000);
+      const d = await play("the analysis landed");
+      assert.deepEqual([d.packs, d.notes, d.blocks, d.sum, d.key], [b.packs, b.notes, b.blocks, b.sum, b.key], "and put back: the first image, nothing packed");
+      await pick("nt-mode", was[1]); await pick("chord-type", was[0]); }
     await js(`(() => { const x = document.getElementById("bits"); x.dataset.was = x.dataset.was || x.value; x.value = x.dataset.was; x.dispatchEvent(new Event("change")); })()`);
   });
 

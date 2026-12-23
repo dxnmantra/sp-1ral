@@ -121,6 +121,19 @@ open(sys.argv[1], "wb").write(img)`, out, ...pcm.map(raw), ...bakes.map(raw));
   eqBytes(new Uint8Array(A.decodeStem(js.subarray(t.bakes[0].start * 512, (t.bakes[0].start + t.bakes[0].len) * 512)).buffer).subarray(0, 4 * 600),
     new Uint8Array(A.decodeStem(A.encodeStem(bakes[0])).buffer).subarray(0, 4 * 600), "bake 1's blocks");
   assert.equal(G.parseBakeTable(G.packSong(pcm, {})), null);
+  // another note track put into a packed song (song.mjs withNotes: a stem's analysis that landed after the pack): the
+  // image packSong makes with those notes, byte for byte, with bakes (their tracks move, the table says where to) and without
+  { const few = [[G.noteEntry(2, 3), G.noteEntry(2, 3)], null], many = [[...Array(700)].map((_, i) => G.noteEntry(i % 12, 3 + i % 4)), [G.noteEntry(9, 7), G.noteEntry(null)]];
+    const base = (wash) => ({ title: "bk", bpm: 120, tflags: G.T_GRID, lofi: 1, ...(wash ? { wash: { group: 3, amt: [128, 255], shift: 1, tracks: bakes } } : {}) });
+    for (const wash of [true, false]) {
+      const of = (notes, more = {}) => G.packSong(pcm, { ...base(wash), ...more, ...(notes ? { notes, notes_cents: -7 } : {}) }), put = (img, notes, more = {}) => G.withNotes(img, { ...base(wash), ...more, notes, notes_cents: -7 });
+      const none = of(null), a = of(few), b = of(many);
+      assert.ok(b.length > a.length && a.length > none.length, "a longer note track: more blocks");
+      eqBytes(put(none, few), a, `no notes -> notes (bakes ${wash})`); eqBytes(put(a, many), b, `notes -> a longer track (bakes ${wash})`);
+      eqBytes(put(b, few), a, `-> a shorter one (bakes ${wash})`); eqBytes(put(b, null), none, `-> none (bakes ${wash})`); eqBytes(put(a, few), a, "the same notes: the same image");
+      eqBytes(put(of(null, { bpm: 0, tflags: 0 }), few, { bpm: 0, tflags: 0 }), of(few, { bpm: 0, tflags: 0 }), "a song with no grid: its 50 ms segments' bit");
+      if (wash) assert.deepEqual(G.parseBakeTable(put(a, many)).bakes.map((x) => x.start - (b.length - a.length) / 512), G.parseBakeTable(a).bakes.map((x) => x.start), "the bake tracks moved by the note track's blocks");
+    } }
   const bad = js.slice(); bad[bad.length - 500] ^= 1;
   assert.equal(G.parseBakeTable(bad), null);
   // a table from before a track a stem (its magic): no bakes, the studio bakes the song again
@@ -2031,6 +2044,7 @@ test("s: the summary's cards: a fader's source, chain, pan, send and keys; funct
   assert.match(row(chords, 4, "played"), /^not played: this set's function \+ track mode is chords/);
   assert.match(row(gran, 5, "wash devices"), /^none here/);
   assert.match(row(gran, 5, "tape bed"), /^on /);
+  assert.ok(/brake style says \(tape, crush or wash\)/.test(JSON.stringify(gran)) && !/tuning record/.test(JSON.stringify(gran)), "the brake's row names the setting as the page does (device tuning, brake style)");
   assert.match(row(gran, 5, "volume keys"), /the master volume, 16 steps, on the whole mix after all of the above/);
   assert.match(row(chords, 5, "brake"), /^off/);
   // a chord set has no brake whatever the setting says (function + rocker is the chords'): the card and the moves asked

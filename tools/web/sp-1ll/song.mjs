@@ -300,6 +300,32 @@ export function parseBakeTable(song) {
   return bakes.length && bakes.every((x) => x.len && x.start >= 1 && x.start + x.len <= n - 1) ? { group: b[9], amt: [0, 1, 2, 3].map((k) => (b[9] >> k & 1 ? b[11 + k] || 255 : 0)), shift: b[10], levels: b[8], bakes } : null;
 }
 
+/** A song's note track as its image holds it (o.notes: a stem's segments or null, o.notes_cents): its blocks (none:
+ *  empty), and the header's byte for it (the stems that have one; the 50 ms segments of a song with no grid). */
+const notesPart = (o) => (o.notes?.some(Boolean) ? noteTrack(o.notes, o.notes_cents || 0) : new Uint8Array(0));
+const notesBits = (o) => o.notes.slice(0, 4).reduce((a, t, i) => a | (t ? 1 << i : 0), 0) | (o.bpm && (o.tflags & T_GRID) ? 0 : NOTES_SEG50);
+
+/** A packed song with another note track (o: notes, notes_cents, and bpm, tflags as packSong takes them; no notes:
+ *  the track taken out): the image packSong makes of the same stems with those notes, with nothing encoded again.
+ *  The note track lies after the stems; the bake tracks behind it move, and their table says where to. */
+export function withNotes(song, o) {
+  const was = { start: dv(song).getUint32(492, true), len: dv(song).getUint16(496, true) };
+  const stemsEnd = [0, 1, 2, 3].reduce((a, i) => Math.max(a, dv(song).getUint32(48 + 16 * i, true) + dv(song).getUint32(52 + 16 * i, true)), 1);
+  const at = was.len ? was.start : stemsEnd, nt = notesPart(o), len = nt.length / BLOCK, move = len - was.len;
+  const img = new Uint8Array(song.length + move * BLOCK), d = dv(img);
+  img.set(song.subarray(0, at * BLOCK), 0);
+  img.set(nt, at * BLOCK);
+  img.set(song.subarray((at + was.len) * BLOCK), (at + len) * BLOCK);
+  d.setUint32(492, len ? at : 0, true); d.setUint16(496, len, true); img[498] = len ? notesBits(o) : 0;
+  d.setUint32(508, crc32(img.subarray(0, 508)), true);
+  if (move && parseBakeTable(song)) { // (the tracks' starts: blocks from the song's start)
+    const t = img.subarray(img.length - BLOCK), td = dv(t), tracks = t[8] * bits4(t[9]);
+    for (let i = 0; i < tracks; i++) td.setUint32(16 + 16 * i, td.getUint32(16 + 16 * i, true) + move, true);
+    td.setUint32(508, crc32(t.subarray(0, 508)), true);
+  }
+  return img;
+}
+
 export function packSong(pcm, o = {}, progress) {
   if (!(pcm.length >= 1 && pcm.length <= 4)) throw new Error("want 1 to 4 stems");
   const frames = Math.max(...pcm.map((s) => s.length >> 1));
@@ -318,13 +344,8 @@ export function packSong(pcm, o = {}, progress) {
       name: o.names ? o.names[i] : pcm.length > 1 ? ROLES[i] : "mix" });
     parts.push(e); at += n;
   });
-  let notes = [0, 0, 0];
-  if (o.notes?.some(Boolean)) {
-    const nt = noteTrack(o.notes, o.notes_cents || 0);
-    const bits = o.notes.slice(0, 4).reduce((a, t, i) => a | (t ? 1 << i : 0), 0);
-    notes = [at, nt.length / BLOCK, bits | (o.bpm && (o.tflags & T_GRID) ? 0 : NOTES_SEG50)];
-    parts.push(nt); at += nt.length / BLOCK;
-  }
+  const nt = notesPart(o), notes = nt.length ? [at, nt.length / BLOCK, notesBits(o)] : [0, 0, 0];
+  if (nt.length) { parts.push(nt); at += nt.length / BLOCK; }
   const bakes = o.wash?.tracks || [];
   const washed = [0, 1, 2, 3].filter((i) => (o.wash?.group || 0) >> i & 1), levels = bakes.length / (washed.length || 1);
   if (bakes.length) { // the baked wash: its tracks (a washed stem's levels, then the next one's; PCM, or encoded already), then their table in the image's last block

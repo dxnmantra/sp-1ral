@@ -42,6 +42,18 @@ async function idb(store, key, value) {
   return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 }
 const setting = (key, value) => idb("settings", key, value);
+// A small setting a reload right after the change must not lose (a typed tempo, lo-fi, bits): the store's write is
+// not done when it returns, so the value is kept in localStorage too (a write that is done when it returns) and is
+// read from there first.
+const quick = (key) => `sp1ll-${key}`;
+function keepQuick(key, value) {
+  try { localStorage.setItem(quick(key), JSON.stringify(value)); } catch { /* no storage: the store's write is all there is */ }
+  return setting(key, value).catch(() => {});
+}
+async function keptQuick(key) {
+  try { const s = localStorage.getItem(quick(key)); if (s !== null) return JSON.parse(s); } catch { /* not ours: the store's */ }
+  return setting(key);
+}
 
 // ---- worker ------------------------------------------------------------------------------------
 const worker = new Worker(new URL("./worker.mjs", import.meta.url), { type: "module" });
@@ -1593,7 +1605,7 @@ $("project").onchange = () => {
   st.project = Math.max(0, Math.min(300, Math.round(+$("project").value * 100) / 100 || 0));
   $("project").value = st.project;
   st.stretch = st.project && st.match ? "stretched" : "original";
-  setting("projectTempo", st.project).catch(() => {});
+  keepQuick("projectTempo", st.project);
   showStale(); show(); WP.sized();
 };
 $("chord-type").onchange = () => { st.chord = +$("chord-type").value; chordFields(); };
@@ -1603,7 +1615,9 @@ $("nt-run").onclick = () => { for (const s of st.stems) s.an = null; runNotes();
 $("preset-export").onclick = presetExport;
 $("preset-import").onchange = (e) => { if (e.target.files[0]) presetImport(e.target.files[0]); e.target.value = ""; };
 $("first-ok").onchange = update;
-$("lofi").onchange = () => { if ($("lofi").value !== "mix") for (const s of st.stems) s.lofi = +$("lofi").value; RK.draw(); update(); WP.sized(); }; // all stems
+const keepQuality = () => { if ($("lofi").value !== "mix") keepQuick("quality", { lofi: $("lofi").value, bits: $("bits").value }); }; // (stems set apart are a song's own, not a setting)
+$("lofi").onchange = () => { if ($("lofi").value !== "mix") for (const s of st.stems) s.lofi = +$("lofi").value; keepQuality(); RK.draw(); update(); WP.sized(); }; // all stems
+$("bits").addEventListener("change", keepQuality);
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
 $("refresh").onclick = () => task("lib-status", "library read", refresh);
@@ -1623,12 +1637,17 @@ RK.init({ slots, cost: costTable, opts: costOpts, played, setStemLofi, set: () =
 // ---- the preview (preview.mjs): the upload's image through the device's engine ----
 /** What the stems' audio in the image depends on (all of the packing but the chains and macros of unbaked stems): the
  *  same key, an edit is a new header; another, a repack. */
-function audioKey() {
-  const { order, opts } = packOptions(), { chains, macros, ...rest } = opts;
-  return JSON.stringify({ ...rest, notes: (rest.notes || []).map((t) => (t ? [...t] : null)), stems: order.map((s) => [s.buf.length, s.buf.numberOfChannels, s.name]),
+/** The preview's keys: sound, what the stems' and the bakes' encoded audio depends on; key, that and the note track
+ *  (a stem's analysis lands when it is done, long after the song is there: it changes the notes alone); notes, the
+ *  note track as song.mjs withNotes takes it. */
+function previewKeys() {
+  const { order, opts } = packOptions(), { chains, macros, notes, notes_cents, ...rest } = opts;
+  const sound = JSON.stringify({ ...rest, stems: order.map((s) => [s.buf.length, s.buf.numberOfChannels, s.name]),
     wash: st.wash.on && st.wash.group & washMask() ? [st.wash.group, st.wash.amt, WA.cutOf(st.wash), st.wash.levels] : null,
     stretch: st.stretch, project: st.project, baked: rest.bake.map((m, i) => (m ? [[...chains[i]], macros[i] ? [...macros[i]] : null] : null)) });
+  return { sound, key: sound + JSON.stringify([(notes || []).map((t) => (t ? [...t] : null)), notes_cents]), notes: { notes, notes_cents, bpm: opts.bpm, tflags: opts.tflags } };
 }
+const audioKey = () => previewKeys().key;
 /** The image's header with the unbaked stems' chains and macros as they are now (a baked stem's are the bake's). */
 function previewHeader(image) {
   const { opts } = packOptions(), h = image.slice(0, G.BLOCK), z = new Uint8Array(48);
@@ -1643,13 +1662,15 @@ function previewHeader(image) {
 /** The preview's image, kept while nothing that feeds it has changed (the same stems, the same audio key, the same
  *  wash key): a play after a stop is the kept one, and a press while it packs waits for that pack, not a second one.
  *  A pack can't be stopped; one whose song has changed since is left to end unheard. */
-let previewPack = null; // { key, stems, wash, made: a promise of { image, key, frames } }
+let previewPack = null; // { key, sound, stems, wash, made: a promise of { image, key, frames } }
 function previewImage() {
-  const key = audioKey(), stems = st.stems.map((s) => s.buf), wash = washKey(), kept = previewPack;
-  const same = kept && kept.key === key && kept.wash === wash && kept.stems.length === stems.length && kept.stems.every((b, i) => b === stems[i]);
-  if (same) return kept.made;
-  const made = packImage({ value: 0 }, () => {}).then((image) => ({ image, key, frames: G.parseSongHeader(image).frames }));
-  previewPack = { key, stems, wash, made };
+  const { key, sound, notes } = previewKeys(), stems = st.stems.map((s) => s.buf), wash = washKey(), kept = previewPack;
+  const same = kept && kept.sound === sound && kept.wash === wash && kept.stems.length === stems.length && kept.stems.every((b, i) => b === stems[i]);
+  if (same && kept.key === key) return kept.made;
+  // only the note track is another (an analysis landed): the kept image with the new one put in, nothing baked or encoded again
+  const made = same ? kept.made.then(({ image, frames }) => ({ image: G.withNotes(image, notes), key, frames }))
+    : packImage({ value: 0 }, () => {}).then((image) => ({ image, key, frames: G.parseSongHeader(image).frames }));
+  previewPack = { key, sound, stems, wash, made };
   made.catch(() => { if (previewPack?.made === made) previewPack = null; }); // (a pack that failed is not kept)
   return made;
 }
@@ -1701,8 +1722,10 @@ setting("wash").then((w) => { w = WP.kept(w); if (w?.levels?.length && w.devices
 setting("washPresets").then((p) => { if (p && typeof p === "object") { st.washPresets = p; WP.show(); } }).catch(() => {});
 chordFields();
 loadPresets();
-Promise.all([setting("tempoMatch"), setting("projectTempo")]).then(([v, pt]) => {
+Promise.all([setting("tempoMatch"), keptQuick("projectTempo"), keptQuick("quality")]).then(([v, pt, q]) => {
   if (typeof v === "boolean") { $("match-default").checked = v; st.match = v; }
   if (pt > 0) { st.project = pt; $("project").value = pt; }
+  // the upload's lo-fi and bits as they were left (a song loaded before this is there keeps its own)
+  if (q && !st.stems.length && ["0", "1", "2"].includes(String(q.lofi)) && ["16", "12", "8"].includes(String(q.bits))) { $("lofi").value = q.lofi; $("bits").value = q.bits; }
   show();
 }).catch(() => show());

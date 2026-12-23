@@ -143,7 +143,7 @@ function masterCard(song, set, slots) {
       : mode === "granular" ? [["grains", "granular on the whole mix, then what its map turns on: the band bank, the echo-verb, tape color"]] : []),
     ...(mode === "chords" ? [["chords", `function + track: the chord sound over the mix${st.chord_replaces === "off" ? "" : "; while it sounds the other stem is cut"}`]] : []),
     ...(lanes.length ? [["lanes", lanes.join("; ")]] : []),
-    ["brake", brakeOn(set) ? "function + rwd held: the whole mix, in the tuning record's style" : mode === "chords" ? "off in a chord set: function + rocker is the chords'" : "off in this set"],
+    ["brake", brakeOn(set) ? "function + rwd held: the whole mix, braked as device tuning's brake style says (tape, crush or wash)" : mode === "chords" ? "off in a chord set: function + rocker is the chords'" : "off in this set"],
     ["tape bed", lofi ? "on (a lo-fi song): brown noise added to the finished mix, under the master volume" : "off: no lo-fi stem"],
     ...(hs ? [["rate", "every stem is lo-fi: the mix runs at 24 khz and goes to 48 khz before the master volume"]] : []),
     ["volume keys", `vol+ / vol-: the master volume, 16 steps, on the whole mix after all of the above${routed}; the same with track or function held`],

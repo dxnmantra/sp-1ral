@@ -1063,6 +1063,11 @@ the last S + P + B blocks. The player takes the speed tracks and the wash whole 
 fewer blocks than S + P, a wash that does not check out beside speed tracks, or (no wash) blocks
 left over: the song plays with neither, dry and resampling.
 
+The header is the player's authority and the table is the studio's: the player places every
+track from the header and never reads the table, so a table damaged in place (its CRC, its
+counts, a zeroed block) does not change what plays. `tools/sprl_song.py pack` makes no wash
+(it bakes speeds); the two packers are equal on stems and speeds.
+
 A player from before byte 199 takes all between the note track and the song's last block for the
 wash, one length a track, and only where that divides by the track count. What it sees there past
 the wash's own tracks is S + P + B − 1 blocks. With 2 wash tracks or more the pad block sees to

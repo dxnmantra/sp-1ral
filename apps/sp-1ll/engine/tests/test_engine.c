@@ -8975,6 +8975,70 @@ static void test_bake_orders(void)
 	bake_grp = 3;
 }
 
+/* A ride of the wash's fader where there is no room for a crossfade (the owner's song at x 1.5,
+ * space and color up): the stems go in place, and a cut on every level passed would be a tremolo
+ * (it was: 12 a second under a 2 Hz ride). They wait until the fader has rested 120 ms on a
+ * level and go there once. A slow ride, a level every 2 s, lands every level.
+ */
+static int ride_dips;
+
+static void ride_run(int blocks)
+{
+	for (int b = 0; b < blocks; b++) {
+		bool was = E.bk.dip != 0;
+
+		step();
+		ride_dips += E.bk.dip && !was;
+	}
+}
+
+static void test_bake_ride(void)
+{
+	static const uint8_t slow[] = {1, 2, 3, 4, 3, 2, 1, 0};
+
+	for (int hz = 2; hz <= 8; hz *= 4) {
+		int per = 500 / hz, moved = 0, held = 0;
+
+		bk_owner();
+		speed_taps(ENG_FWD, 2);
+		fn_to(true);
+		bk_fader(0, 255);
+		bk_fader(2, 255);
+		run(300);
+		ride_dips = 0;
+		for (int b = 0; b < 3000; b++) {
+			int ph = b % per, tri = ph < per / 2 ? ph * 2 : 2 * per - ph * 2;
+
+			fader(1, tri * 1023 / per);
+			ride_run(1);
+			moved += E.bk.cur != 0 || bk_at(2) != 0 || bk_at(3) != 0;
+			held += E.bk.st != 0;
+		}
+		CHECK(ride_dips == 0 && moved == 0 && held < 300 && E.nacks == 0); /* (not a move on its way for the ride's length) */
+		fader(1, 700); /* the fader comes to rest: level 3, once */
+		ride_run(300);
+		CHECK(ride_dips == 1 && E.bk.cur == 3 && bk_one_level() && E.nacks == 0 && E.underruns == 0);
+		fn_to(false);
+		bk_done();
+	}
+	bk_owner();
+	speed_taps(ENG_FWD, 2);
+	fn_to(true);
+	bk_fader(0, 255);
+	bk_fader(2, 255);
+	run(300);
+	ride_dips = 0;
+	for (unsigned i = 0; i < sizeof(slow); i++) {
+		fader(1, slow[i] * 1023 / 4);
+		ride_run(1000);
+		CHECK(E.bk.cur == slow[i] && bk_one_level() && !E.bk.st);
+	}
+	CHECK(ride_dips == (int)sizeof(slow) && E.nacks == 0 && E.underruns == 0);
+	fn_to(false);
+	bk_done();
+	bake_grp = 3;
+}
+
 /* A tempo change with an action waiting for its bar (the owner's song, Function + Track 2 tapped
  * 0.3 and 0.8 of a bar in: the layer's bar loop; then a speed step by the guard, at once, or by
  * the hand, on the next beat): the loop starts on the bar it was tapped for, the song where that
@@ -13201,6 +13265,7 @@ int main(int argc, char **argv)
 	test_bake_down();
 	test_bake_ring_order();
 	test_bake_orders();
+	test_bake_ride();
 	test_retime();
 	test_roll_slip();
 	test_bake_stall();

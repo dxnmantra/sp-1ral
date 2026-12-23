@@ -7525,6 +7525,7 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 /* ---- the baked wash (engine.h struct eng bk) ---- */
 
 #define BK_GLIDE ENG_MS(60)   /* the fader rests this long on a level before it is opened */
+#define BK_STILL ENG_MS(120)  /* ... this long before the stems go there in place: a ride does not flutter */
 #define BK_XF    ENG_MS(250)  /* a move, shared out among the washed stems */
 #define BK_XMIN  ENG_MS(12)   /* a stem's crossfade at least */
 #define BK_QUIT  ENG_MS(2000) /* a move refused on its way for this long is given up */
@@ -8057,12 +8058,15 @@ static void bk_step(struct eng *e)
 	}
 	/* a level refused for room is asked again (not shown) where the fader still has it */
 	if (n && e->bk.rty && !e->bk.st && (int32_t)(e->blk - e->bk.retry) >= 0) {
-		e->bk.want = (uint8_t)bk_level(e, n);
-		e->bk.rty = e->bk.want != e->bk.cur;
+		int lv = bk_level(e, n);
+
+		e->bk.at = lv != e->bk.want ? e->blk : e->bk.at; /* (the fader's rest counts from its arrival) */
+		e->bk.want = (uint8_t)lv;
+		e->bk.rty = lv != e->bk.cur;
 	}
 	/* (a tempo on its way up, a speed step before its beat: the move begins at the speed it will have) */
 	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && e->blk - e->bk.at >= BK_GLIDE &&
-	    !(e->bpm_steps && e->bpm_tgt > e->bpm)) {
+	    (int32_t)(e->blk - e->bk.retry) >= 0 && !(e->bpm_steps && e->bpm_tgt > e->bpm)) {
 		e->bk.lvl = e->bk.want;
 		e->bk.to = (int8_t)e->bk.want;
 		e->bk.st = 1;
@@ -8119,6 +8123,18 @@ static void bk_step(struct eng *e)
 		if (why && e->gr.lad_wait) { /* the level's room is a band fade away */
 			e->gr.lad_wait = false;
 			e->bk.retry = e->blk + FX_BANK_FADE + 1;
+			return;
+		}
+		if (!why && e->blk - e->bk.at < BK_STILL) {
+			/* in place is a cut: not while the fader rides through the levels; it goes once
+			 * to the level the fader has come to rest on
+			 */
+			if (e->bk.st == 1) {
+				e->bk.lvl = (uint8_t)e->bk.cur;
+				e->bk.to = -1;
+				e->bk.st = 0;
+			}
+			e->bk.retry = e->bk.at + BK_STILL;
 			return;
 		}
 		if (!why) {

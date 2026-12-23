@@ -9839,6 +9839,52 @@ static bool spd_wash_at(int lv, int step)
 	       E.voice[E.slot[1].va].lba == spd_wlba(1, lv, step);
 }
 
+/* A held freeze is a sustained sound: its stems loop there and back over 12 blocks with no hole,
+ * however slow the card. The loop's blocks are the frozen voice's path and stay in its cache for
+ * as long as the freeze is held (its path went straight on past the loop's end, the blocks behind
+ * fell out of the cache, and with a read every 4 blocks the voice was silent about 10 ms where
+ * the loop turned around).
+ */
+static void test_bake_freeze_hold(void)
+{
+	for (int lat = 0; lat < 8; lat += lat ? 4 : 3) {
+		int quiet = 0, turns = 0;
+		int8_t dir = 1;
+
+		lofi_half = true;
+		spd_bake_song(0x04, 3);
+		setup(lat, 65536);
+		E.cfg.pads = ENG_PAD_GRAIN;
+		play_from_start();
+		run_to(60000);
+		fn_to(true);
+		bk_fader(1, 170);
+		run(900);
+		CHECK(E.bk.cur == 2 && bk_one_level() && E.nacks == 0);
+		key(ENG_FWD, true);
+		run(200);
+		CHECK(E.bk.frz && bk_at(0) == -1 && bk_at(1) == -1);
+		for (int b = 0; b < 1500; b++) {
+			step();
+			for (int n = 0; n < 2; n++) {
+				const struct eng_voice *v = &E.voice[E.slot[n].va];
+
+				quiet += v->under || v->uf < 1.0f;
+			}
+			turns += E.voice[E.slot[0].va].dir != dir;
+			dir = E.voice[E.slot[0].va].dir;
+		}
+		CHECK(E.bk.frz && turns >= 10 && quiet == 0 && E.nacks == 0 && E.underruns == 0);
+		key(ENG_FWD, false);
+		run(1250);
+		CHECK(!E.bk.frz && bk_one_level() && E.bk.cur == 2 && E.nacks == 0);
+		fn_to(false);
+		bk_done();
+	}
+	lofi_half = false;
+	make_songs();
+}
+
 /* A speed step while the freeze is held does not touch the frozen stems: they stay on the loop
  * they hold, on the track it was made on, and take the step's tracks when the freeze lets go
  * (the step took them to the new track in place: cut 24 ms, 228 ms with a read every 8 blocks).
@@ -15498,6 +15544,7 @@ int main(int argc, char **argv)
 	test_bake_guard_hold();
 	test_bake_guard_out();
 	test_bake_speed_tracks();
+	test_bake_freeze_hold();
 	test_bake_speed_freeze();
 	test_speed_baked_brake();
 	test_speed_baked_guard();

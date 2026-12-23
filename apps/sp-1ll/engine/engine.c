@@ -676,6 +676,7 @@ static void grid_moved(struct eng *e, int64_t pivot, uint32_t was)
 }
 
 #define BK_FROZEN 0x80u /* voice.bk: in the freeze's loop */
+#define BK_FZ    12           /* the freeze's loop, stored blocks (252 ms at 24 kHz), played there and back */
 
 /* The first block of stem k's track: the stem (lv 0) or its wash's level lv, at a baked speed's
  * step (0: the song's own, x 1).
@@ -1412,6 +1413,27 @@ static inline float hermite(float x0, float x1, float x2, float x3, float t)
 	return ((a * t - b) * t + c) * t + x1;
 }
 
+/* The path of a voice in the freeze's loop: the loop's blocks, from where it is on to the end it
+ * plays toward and then back through the rest. All of them stay on the path, so in the cache,
+ * for as long as the freeze is held: the voice turns around on blocks it has.
+ */
+static int frz_path(const struct eng *e, const struct eng_voice *v, int32_t *pb, int max)
+{
+	int64_t fpb = (int64_t)ENG_FPB << v->sh, a = e->bk.fz[v->slot] - 3, z = a + BK_FZ * fpb + 6;
+	int32_t lo = (int32_t)((a > 0 ? a : 0) / fpb), hi = (int32_t)((z < (int64_t)v->frames ? z : (int64_t)v->frames - 1) / fpb);
+	int32_t at = (int32_t)((v->ipos > 0 ? v->ipos : 0) / fpb);
+	int cnt = 0;
+
+	at = at < lo ? lo : at > hi ? hi : at;
+	for (int32_t b = at; cnt < max && b >= lo && b <= hi; b += v->dir) {
+		pb[cnt++] = b;
+	}
+	for (int32_t b = at - v->dir; cnt < max && b >= lo && b <= hi; b -= v->dir) {
+		pb[cnt++] = b;
+	}
+	return cnt;
+}
+
 /* The play path of a voice: the source blocks it needs next, in order (loop wrap for
  * aligned voices). Returns the count.
  */
@@ -1429,6 +1451,9 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 
 	if (!v->frames) {
 		return 0;
+	}
+	if (v->bk & BK_FROZEN) {
+		return frz_path(e, v, pb, max);
 	}
 	if (max > v->npath - (SPD_AHEAD - 4) && spd_ahead(e, n, &to, &toff)) {
 		max = v->npath - (SPD_AHEAD - 4); /* a speed's step on its way: room for its tracks' blocks */
@@ -8046,7 +8071,6 @@ static bool bk_ride(const struct eng *e)
 #define BK_QUIT  ENG_MS(2000) /* a move refused on its way for this long is given up */
 #define BK_MOM   ENG_MS(300)  /* a scene key held this long swaps back when let go */
 #define BK_ARM   ENG_MS(2000) /* Track 2 held this long arms the lift */
-#define BK_FZ    12           /* the freeze's loop, stored blocks (252 ms at 24 kHz), played there and back */
 
 /* The default scenes (the studio's): ring (pitch, decay, tone, wet, waves, noise, rate), color
  * (drive, wow, crush, tone), space (decay, tone, smear, time, wet), the color's noise; the

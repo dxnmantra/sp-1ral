@@ -614,7 +614,8 @@ the wash down and, with it up, 5 cycles, 2 more a washed stem it pans, and for t
 filter on each washed stem's slot (28 each on a 24 kHz song), all in the cost model: asked for
 with the set as if the wash were up (the ring goes down its ladder first; no room: the double
 flash once and that mover stays off for the set), and the DJ filters again each time the wash
-has come up (no room then: no flash, that slot's filter is not moved until there is). A device
+has come up (no room then: no flash, that slot's filter is not moved until there is; the ring
+comes first: no filter is taken while the ring is down its ladder or a device waits for room). A device
 the cap refused or the guard took is not moved until it is back. A set that names none has none;
 a mover whose shape or target is `null` is off, in both packers.
 
@@ -633,13 +634,16 @@ plays, the 1.02 s window keeps rolling as a history of the mix,
 written the way granular writes it. Under Function
 the faders are the mode's, each waiting for a move like a macro (the flavor macros and chords
 are not played in this mode). On a song with a baked wash
-the layer finds its faders where they stood as volumes, mostly at the top, so one pulled down from
-there is not taken on its way (its device would come up near full for the length of the pull): it
-is taken at the bottom, once it turns up by the pickup from the lowest place it reached, or where
-it comes to rest: left 120 ms above the bottom it means "this much", and the device's amount
-glides there over 150 ms (the wash's level goes there by its move), never a jump. A steady pull
-slower than the pickup in 120 ms (20 of 1023: the whole travel in about 6 s) rests on its way.
-One moved up is taken from where it stands. The same for space, the wash's level, color and ring.
+the layer finds its faders where they stood as volumes, mostly at the top, and takes one only by a
+deliberate move: 20 of 1023 away from where it was found, for 6 ms (a spike of one scan is no move,
+a slow drift is followed and takes nothing). One pulled down is not taken on its way (its device
+would come up near full for the length of the pull): it is taken at the bottom, once it turns up
+again by 20, or where it comes to rest: left 250 ms above the bottom it means "this much". Taken
+by any of these, the device's amount goes to the fader from where it is, 2 of 255 a block (the
+whole range in a quarter second, less for less), whether the fader moves on or not, and then
+follows it (8 a block at most): never a jump. The wash's level goes there by its move. A steady
+pull slower than 20 of 1023 in 250 ms (the whole travel in about 13 s) rests on its way.
+The same for space, the wash's level, color and ring.
 (A jam recorded before this rule with such a pull in it replays differently from there.) Each fader is a macro and Track 1 / 2 / 3 held are actions, both
 defined by the set (the studio's set settings, `granular fader n` / `granular track n`); a set
 that defines none plays these:
@@ -810,7 +814,10 @@ it, so after a level move the ring is full again about 0.6 s after the fader (it
 second move inside that half second finds the ring still out: it does not come back between the
 two and go out again. Always a rung at a time, on a move to the dry stems (where the ring rests)
 too; 10 s after a guard's step, where the model was wrong: a wash move inside those 10 s takes
-the ring out and back to the guard's rung, no further. The bank off: all of it. The ring's fader
+the ring out and back to the guard's rung, no further. The same 10 s when the guard takes
+anything else while the ring is down its ladder: what it took is not room for the ring. A wash
+move the guard took is asked again by the fader's next move, and by itself after those 10 s.
+The bank off: all of it. The ring's fader
 brought up on a song with a baked wash where the ring has no room: the ring is on and out (the
 ladder's last rung, no band), said with the double flash once, and comes back by itself as the
 room allows, as a ring the wash took out does; it is not refused until the fader has been down. The

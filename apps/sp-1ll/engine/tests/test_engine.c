@@ -8962,6 +8962,35 @@ static void test_bake_guard_hold(void)
 	bake_grp = 3;
 }
 
+/* The guard while the ring is out for a wash move (the owner's song at x 0.75, the ring and the
+ * wash up, the wash to level 2: the ladder's last rung for the crossfades): the ring is not what
+ * it takes, a bank with no band frees nothing; no flash, and the ring is back after the move.
+ * (It took the bank off with the double flash.)
+ */
+static void test_bake_guard_out(void)
+{
+	bk_owner();
+	speed_taps(ENG_RWD, 1);
+	fn_to(true);
+	bk_fader(3, 255);
+	run(600);
+	bk_fader(1, 255);
+	run(1500);
+	fader(1, 512);
+	for (int b = 0; b < 200 && E.gr.lad < 4; b++) {
+		step();
+	}
+	CHECK(E.gr.lad == 4 && E.gr.bon);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(E.gr.bon && !E.gr.bref && E.nacks == 0 && E.cpu_fades == 0);
+	run(2000);
+	CHECK(E.gr.bon && E.gr.lad == 0 && E.bk.cur == 2 && bk_one_level() && E.nacks == 0);
+	fn_to(false);
+	bk_done();
+	bake_grp = 3;
+}
+
 /* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
  * and the space up, a tap, then the ring / the color / both): counted at the speed the step
  * lands on, so the model is never over the cap, in the wait or after the landing.
@@ -13695,6 +13724,7 @@ int main(int argc, char **argv)
 	test_bake_step_wait();
 	test_bake_ring_pair();
 	test_bake_guard_hold();
+	test_bake_guard_out();
 	test_bake_orders();
 	test_bake_ride();
 	test_bake_pull();

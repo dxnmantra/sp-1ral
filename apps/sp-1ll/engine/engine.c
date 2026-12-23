@@ -8500,15 +8500,16 @@ static int cpu_shed(struct eng *e, bool live)
 	}
 	if (e->cfg.pads == ENG_PAD_GRAIN) {
 		/* a granular set's order: the stems' effects until the stems are dry, then the band
-		 * bank, the echo-verb and tape color the mode put on the master, then the newest of
-		 * what is left (the grains); the voices last (shed_voice), as in any set
+		 * bank (not one that is out or at rest: it frees nothing), the echo-verb and tape
+		 * color the mode put on the master, then the newest of what is left (the grains); the
+		 * voices last (shed_voice), as in any set
 		 */
 		bool fading = false;
 		int g = gr_stem_fx(e, &fading);
 
 		if (g >= 0) {
 			best = g;
-		} else if (e->gr.bon) {
+		} else if (bank_runs(e) && lad_tab[e->gr.lad].bands) {
 			e->gr.bon = false;
 			e->gr.bref = true;
 			e->cpu_fades++;

@@ -802,7 +802,8 @@ first, and the first stem's move onto a bake was asked for with the whole ring a
 speed but x 1; the wash first, and it was not): the ring is out for the crossfades where they do
 not fit beside it. The ladder is taken by a washed stem's crossfade that does not fit, by a device of the
 wash's layer (or the bank itself) coming up with no room, and by the CPU guard before it fades or
-cuts anything (no flash). A step comes back 40 ms after the last step either way (a band's fade
+cuts anything (no flash; a ring that is out for a wash move or at rest is not what the guard
+takes next: it frees nothing). A step comes back 40 ms after the last step either way (a band's fade
 of 30 ms and 10 more: sooner, a step would be counted on bands still fading) when no wash move
 or song speed is on its way, the wash's fader has not moved for 500 ms and the cap has room for
 it, so after a level move the ring is full again about 0.6 s after the fader (it was 4 s), and a

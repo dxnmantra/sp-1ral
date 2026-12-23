@@ -32,6 +32,7 @@ class Preview extends AudioWorkletProcessor {
       this.qn = 0; this.ph = 0;
       this.on = this.live.begin(m.at || 0) === 0;
       this.pos = m.at || 0;
+      this.n = m.n || 0; // (the load the reports are from: the page counts them)
       if (!this.on) this.port.postMessage({ error: "not a song" });
     } else if (!this.live) return;
     else if (m.op === "key") this.live.key(m.k, m.down);
@@ -56,9 +57,9 @@ class Preview extends AudioWorkletProcessor {
     if (++this.k % REPORT) return;
     const stat = this.live.stat();
     this.pos = stat.pos;
-    this.port.postMessage({ stat, peak: this.peak });
+    this.port.postMessage({ stat, peak: this.peak, n: this.n });
     this.peak = [0, 0];
-    if (stat.pos >= this.frames || !stat.playing) { this.on = false; this.port.postMessage({ ended: true, stat }); }
+    if (stat.pos >= this.frames || !stat.playing) { this.on = false; this.port.postMessage({ ended: true, stat, n: this.n }); }
   }
 
   process(_, outputs) {

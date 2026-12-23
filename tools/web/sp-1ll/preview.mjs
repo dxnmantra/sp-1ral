@@ -34,8 +34,13 @@ async function audio() {
   await ac.resume();
 }
 
+// The loads asked of the audio thread (a play, a seek while it plays), counted: it says which load a report is from.
+// A report from before the last load, or one that comes in after a stop (it was on its way), is not where the song
+// is: taken, the time went back off 0:00.0 after a stop, and a seek's place back to where the song was.
+let loads = 0;
 function heard(m) {
   if (m.error) { tell(m.error, true); return stop(); }
+  if (m.stat && (!pv.on || m.n !== loads)) return;
   if (m.stat) {
     pv.stat = m.stat; pv.pos = m.stat.pos; pv.since++;
     if (m.peak) pv.peak = m.peak;
@@ -59,7 +64,7 @@ async function load(at) {
     pv.image = image; pv.key = key; pv.frames = frames;
     image.set(ctx.header(image), 0); // (a kept image: the chains and macros as they are now)
     const first = !node.loaded; node.loaded = true;
-    post({ op: "load", wasm: first ? wasm.slice(0) : undefined, image: image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), set: ctx.set?.(), at, frames, faders: ctx.faders(), loop: pv.looping ? pv.loop : null });
+    post({ op: "load", wasm: first ? wasm.slice(0) : undefined, image: image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), set: ctx.set?.(), at, frames, faders: ctx.faders(), loop: pv.looping ? pv.loop : null, n: ++loads });
     pv.on = true; pv.pos = at;
     tell("playing");
     ctx.onState(true);
@@ -84,7 +89,7 @@ export function stop() {
 /** Move to song frame f (playing: the engine starts there, unless `only` the strip moves; else the next play does). */
 export function seek(f, only = false) {
   pv.pos = Math.max(0, Math.min(F() - 1, Math.round(f)));
-  if (pv.on && !pv.busy && !only) post({ op: "load", image: pv.image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), set: ctx.set?.(), at: pv.pos, frames: pv.frames, loop: pv.looping ? pv.loop : null });
+  if (pv.on && !pv.busy && !only) post({ op: "load", image: pv.image.slice(0), tune: ctx.tune(), wash: ctx.wash?.(), set: ctx.set?.(), at: pv.pos, frames: pv.frames, loop: pv.looping ? pv.loop : null, n: ++loads });
   draw();
 }
 export function setLoop(a, b) {

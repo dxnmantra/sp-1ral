@@ -817,7 +817,13 @@ try {
     await js(`window.__img = window.__pv().image`);
     await click("play"); await playing("after a stop");
     assert.equal(await js(`window.__pv().image === window.__img`), true, "play after stop: the kept image");
-    await click("stop");
+    // stop with the audio thread's reports still on their way: the task is held 150 ms first, so reports of the playing
+    // song are waiting when stop is pressed, and they come in after it. The time stays at the start (the page of
+    // before took them as the song's place: '0:00.5' after a stop)
+    await until(`window.__pv().pos > 4800`, "the song under way", 20000, pvSeen);
+    await js(`(() => { const t = performance.now(); while (performance.now() - t < 150); document.getElementById("stop").click(); })()`);
+    await sleep(300);
+    assert.deepEqual(await js(`[window.__pv().pos, document.getElementById("pv-time").textContent.split(" / ")[0]]`), [0, "0:00.0"], "reports that come in after a stop are not the song's place");
     await js(`(() => { const x = document.getElementById("bits"); x.dataset.was = x.dataset.was || x.value; x.value = "8"; x.dispatchEvent(new Event("change")); })()`);
     await click("play"); await click("stop"); await click("play"); await playing("the bits changed");
     assert.equal(await js(`window.__pv().image === window.__img`), false, "an option changed: a new image");

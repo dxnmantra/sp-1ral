@@ -71,11 +71,19 @@ Flash map, handoff, boot rules and on-device formats: [docs/CONTRACTS.md](docs/C
 sp-1ral/
 ├── sprl.yaml             workspace manifest (Zephyr pinned)
 ├── apps/
-│   ├── spike/            hardware spike: day-1 read-only probes for a real unit
-│   └── template/         minimal SDK app (copy this to start)
+│   ├── template/         minimal SDK app (copy this to start)
+│   ├── installer/        receives packed apps over USB into the image library
+│   ├── sp-1ll/           stem player with effects, jams and a baked wash (engine/, render/, src/)
+│   ├── engine/           runs Lua mods
+│   ├── midi/ sp66/ wakes/  ports of community firmwares
+│   ├── emmcbench/        card read-rate bench
+│   └── spike/            hardware spike: day-1 read-only probes for a real unit
 ├── launcher/             the launcher firmware (0x20000)
 ├── sdk/                  Zephyr module: board sp1, drivers, handoff + safety kit
-├── tools/                host: sprl_pack.py (image packer), te_flash.py (fallback flasher)
+├── tools/                host tools (sprl_*.py), tools/web (studio pages), tools/desktop (window shell)
+├── emu/                  full-chip emulation of the launcher and apps (Renode)
+├── tests/sim/            native_sim builds driven from Python
+├── mods/examples/        Lua mods
 ├── zephyr/module.yml     makes this repo a Zephyr module
 ├── docs/
 │   ├── GETTING-STARTED.md  first flash, menu, recovery   ← start here
@@ -174,7 +182,121 @@ isolation is proven on hardware.
 
 New device? [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md): launcher + first app as one bundle, flashed in one go.
 
-Tests: `bash launcher/tests/run.sh` and `../.venv/bin/python -m unittest discover tools/tests`.
+## How to develop in this repo
+
+Everything below runs from the workspace root (`sp-1/`, the parent of this repo) with the venv
+active, unless a line starts with `cd`. No device is needed for any of it.
+
+### 1. One-time setup
+
+Follow [Setup](#setup). Beyond what `setup.sh` checks, the tests want:
+
+| Tool | Used by |
+|---|---|
+| `cc` (gcc or clang, with the address and undefined sanitizers) | host C tests: launcher, installer core, app store, the sp-1ll engine |
+| `clang` with the `wasm32` target, and `wasm-ld` | `apps/sp-1ll/render/build.sh` (the studio's `render.wasm`) |
+| `node` | every `tools/web/test/*.mjs`, `tools/desktop/test/run.mjs` |
+| Chrome or Chromium on `PATH` | the `*-browser.mjs` tests; always headless, no window opens. Without one they print `skip` and pass (they fail under `CI=true`), so check for that line |
+| `scripts/setup.sh --emu` (Renode) | `emu/gate.sh`, `emu/gate-apps.py` |
+
+### 2. Where things are
+
+| You want to change | Look in | Its tests |
+|---|---|---|
+| The launcher | `launcher/` | `bash sp-1ral/launcher/tests/run.sh`, then `emu/gate.sh` |
+| What every app shares (board, drivers, handoff, safety kit, app store) | `sdk/` | `sh sp-1ral/sdk/lib/sprl/tests/run.sh`, `sh sp-1ral/sdk/lib/sprl/debug/tests/run.sh` |
+| An app's firmware glue (keys, LEDs, card, USB) | `apps/<app>/src/` | `sh sp-1ral/tests/sim/run.sh` |
+| sp-1ll's sound and controls | `apps/sp-1ll/engine/` (plain C, no Zephyr: `engine.c` controls and voices, `fx.c` effects, `wash.c` the baked wash, `chord.c`, `tune.c`, `song.c`, `adpcm.c`) | `sh sp-1ral/apps/sp-1ll/engine/tests/run.sh` |
+| The same engine as the studio runs it | `apps/sp-1ll/render/` (builds `tools/web/sp-1ll/render.wasm`) | `node sp-1ral/tools/web/test/sp-1ll.mjs` |
+| The sp-1ll studio page | `tools/web/sp-1ll/` (`page.mjs` wires the plates; one `.mjs` a plate or a format) | `node sp-1ral/tools/web/test/sp-1ll.mjs` (no browser), `sp-1ll-browser.mjs` (headless), `help.mjs` (the help page's links) |
+| Host tools | `tools/sprl_*.py` | `.venv/bin/python -m unittest discover sp-1ral/tools/tests` |
+| An on-device or on-card format | `docs/CONTRACTS.md` first, then both writers (the Python tool and the page's `.mjs`), then the reader in C | the tests of all three; the packers must produce equal bytes |
+| A `sprl` command | `scripts/sprl_cmds/commands.py` and its entry in `scripts/sprl-commands.yml`; `tools/sprl_commands.py` is the registry the palette and `docs/CLI.md` come from | `.venv/bin/python -m unittest discover sp-1ral/tools/tests`, `node sp-1ral/tools/web/test/palette.mjs` |
+
+### 3. The loop for a change
+
+1. Read `docs/SAFETY.md` if the change is firmware, and `docs/CONTRACTS.md` if it touches a format,
+   the flash map or the handoff.
+2. Write the test first where you can; a bug fix comes with a test that fails without it.
+3. Run the narrowest test from the table while you work, the full list in step 5 before you commit.
+4. Changed anything under `apps/sp-1ll/engine/` or `apps/sp-1ll/render/`? The studio runs that code
+   as a committed binary, so rebuild it and commit it with the change:
+
+   ```sh
+   sh sp-1ral/apps/sp-1ll/render/build.sh /tmp/r        # an output dir is required for the next line
+   cp /tmp/r/render.wasm sp-1ral/tools/web/sp-1ll/render.wasm
+   ```
+
+   Without an output directory `build.sh` builds into a temp dir and the committed file stays old;
+   the page then runs the old engine and the tests compare against it.
+5. Before a commit that others will pull, run what CI runs (`.github/workflows/build.yml` is the
+   list of record; this is it at the time of writing):
+
+   ```sh
+   # firmware: every app must still build, with no warnings
+   for a in installer template midi sp66 wakes emmcbench sp-1ll; do
+     sprl build -p always -b sp1 -d build/$a sp-1ral/apps/$a
+   done
+   sprl build -p always -b sp1 -d build/launcher sp-1ral/launcher
+   sprl build -p always -b sp1 -S sp1-standalone -d build/template-sa sp-1ral/apps/template
+   sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike
+   # host
+   bash sp-1ral/launcher/tests/run.sh
+   sh sp-1ral/apps/installer/tests/run.sh
+   sh sp-1ral/sdk/lib/sprl/tests/run.sh
+   sh sp-1ral/apps/sp-1ll/engine/tests/run.sh
+   .venv/bin/python -m unittest discover sp-1ral/tools/tests
+   # sim
+   sh sp-1ral/tests/sim/run.sh
+   sh sp-1ral/tests/sim/run_engine.sh
+   sh sp-1ral/sdk/lib/sprl/debug/tests/run.sh
+   python -m unittest discover -s sp-1ral/tools/tests -p test_sprl_cmds.py
+   bash sp-1ral/docs/tutorials/check.sh
+   # pages
+   node sp-1ral/tools/web/test/run.mjs             # needs build/midi or build/template from above
+   node sp-1ral/tools/web/test/palette.mjs
+   node sp-1ral/tools/web/test/editors-browser.mjs
+   node sp-1ral/tools/web/test/sp-1ll.mjs
+   node sp-1ral/tools/web/test/sp-1ll-browser.mjs
+   node sp-1ral/tools/web/test/help.mjs
+   node sp-1ral/tools/web/test/flight.mjs
+   node sp-1ral/tools/desktop/test/run.mjs
+   ```
+
+   The browser tests start their own headless browser and a fake card in the temp directory; if
+   they time out on uploads, check that the temp directory has room (`TMPDIR` moves it).
+
+### 4. Trying a change without a device
+
+- A firmware: `sprl run <app>` builds it for the host and serves a preview (a model: no timing,
+  power, codec or real card).
+- The sp-1ll studio: serve `tools/web` over HTTP and open `sp-1ll/index.html`:
+  `python3 -m http.server -b 127.0.0.1 -d sp-1ral/tools/web 8765`. Its preview and wash audition
+  run the real engine (`render.wasm`), so what you hear is the device's arithmetic.
+- The launcher and the way out of every app, on the real image, in the emulator: `emu/README.md`.
+
+### 5. Before a build goes onto a real device
+
+Flashing a 0x20000 image wipes the stock firmware for good, and there is no reset pin: an app that
+hangs while it still feeds the watchdog leaves a unit that must be opened. So:
+
+- run `emu/gate-apps.py` on the exact image you will install; it holds Function and checks that
+  the watchdog brings the launcher back;
+- install through the launcher's library (`sprl install`), not over the launcher, whenever the
+  change is an app;
+- write down what you flashed and what happened; hardware reports are the most useful issue.
+
+### 6. Conventions
+
+- C: Zephyr style, tabs, no new warnings (`-Werror` on the host builds). The sp-1ll engine is
+  deterministic by test: same events in, same samples out, on the host, in wasm and on the device.
+- Comments say what the code is for and what a constant was measured as; commit messages say what
+  changed for the player first, then tests.
+- American spelling. Page text is lowercase; the pages use the studio's own parts
+  (`tools/web/sp-1ll/panel.mjs`, `rack.css`), no native selects or file inputs.
+- Generated files are committed with their source: `docs/CLI.md`, `tools/web/sp-1ll/render.wasm`.
+
+More on PRs and coverage: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 

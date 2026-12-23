@@ -369,7 +369,8 @@ passed over while anything else is left (its release costs what the held chord d
 nothing else left its tail is cut. When the guard finds nothing left to fade twice within
 250 ms, the voices are the overload: the roll stops, the least-done crossfade's incoming stem fades
 out (its fader is inert until the next mix-in); else the song speed goes one step back toward x 1,
-at once (the beat keeps its place), and the hand's steps away from x 1 are refused for 5 s after
+at once (the beat keeps its place; what waits for a bar
+or a beat still fires on it, at this and any tempo change: as many beats on as before), and the hand's steps away from x 1 are refused for 5 s after
 (the double flash, as a refusal for the CPU); at x 1, a slot at half speed whose voices resample
 goes back to full speed (the one that adds the fewest reads, if they fit); only with none of that
 left is the last uncut slot cut; each with the double flash. A slot the guard cut comes back by itself: one slot each second the guard has

@@ -538,6 +538,51 @@ static void grid_rebase(struct eng *e)
 	e->g0_k = (uint8_t)(((int64_t)e->g0_k + k % e->bpb + e->bpb) % e->bpb);
 }
 
+/* d (Q32.32 master frames) at the tempo that was, at the tempo now: as many beats. */
+static int64_t tempo_scale(const struct eng *e, int64_t d, uint32_t was)
+{
+	uint64_t q = (uint64_t)(d >> 24) * was; /* d x was / e->bpm in 64 bits */
+
+	return (int64_t)((q / e->bpm << 24) + ((q % e->bpm << 24) + (uint64_t)(d & 0xFFFFFF) * was) / e->bpm);
+}
+
+/* The tempo changed at pivot (Q32.32): master frame m after it, as many beats after it as before. */
+static int64_t retime(const struct eng *e, int64_t m, int64_t pivot, uint32_t was)
+{
+	int64_t d = (int64_t)((uint64_t)m << 32) - pivot;
+
+	return d > 0 ? (pivot + tempo_scale(e, d, was)) >> 32 : m;
+}
+
+/* ... so what waits for a grid point still fires on it: the queued actions, the voices held for
+ * them, a speed return's point, an armed jam's bar, the lift's two bars, an arp's next note.
+ */
+static void grid_moved(struct eng *e, int64_t pivot, uint32_t was)
+{
+	if (!was || !e->bpm || was == e->bpm) {
+		return;
+	}
+	for (int i = 0; i < e->npend; i++) {
+		e->pend[i].at = retime(e, e->pend[i].at, pivot, was);
+		e->pend[i].anchor = retime(e, e->pend[i].anchor, pivot, was);
+	}
+	for (int i = 0; i < ENG_VOICES; i++) {
+		if (e->voice[i].tl >= 0 && e->voice[i].hold) {
+			e->voice[i].start = retime(e, e->voice[i].start, pivot, was);
+		}
+	}
+	if (e->ch.arp && e->ch.amaster) {
+		e->ch.anext = retime(e, e->ch.anext, pivot, was);
+	}
+	e->rejoin = e->rejoin ? retime(e, e->rejoin, pivot, was) : 0;
+	if ((e->jam.mode == ENG_JAM_ARMED || e->jam.want == 2) && e->jam.bar != INT64_MIN) {
+		e->jam.bar = retime(e, e->jam.bar, pivot, was);
+	}
+	if (e->bk.lift) {
+		e->bk.lift_at = (uint32_t)retime(e, e->M + (int32_t)(e->bk.lift_at - (uint32_t)e->M), pivot, was);
+	}
+}
+
 /* Lead change glide: one BPM step on every beat point, the grid re-anchored on it. */
 static void tempo_step(struct eng *e)
 {
@@ -550,11 +595,14 @@ static void tempo_step(struct eng *e)
 	}
 	e->g0_q += (int64_t)e->beat_q;
 	e->g0_k = (uint8_t)((e->g0_k + 1) % e->bpb);
+	uint32_t was = e->bpm;
+
 	e->bpm = (uint32_t)((int64_t)e->bpm + ((int64_t)e->bpm_tgt - (int64_t)e->bpm) / e->bpm_steps);
 	if (--e->bpm_steps == 0) {
 		e->bpm = e->bpm_tgt;
 	}
 	retempo(e);
+	grid_moved(e, e->g0_q, was);
 }
 
 static void set_lead(struct eng *e, int j, bool glide)
@@ -3245,9 +3293,8 @@ static bool speed_back(struct eng *e)
 		return false;
 	}
 	if (bpm && e->playing && e->started) {
-		uint64_t q = (uint64_t)(d >> 24) * bpm; /* d x bpm / e->bpm in 64 bits */
-
-		e->g0_q += d - (int64_t)((q / e->bpm << 24) + ((q % e->bpm << 24) + (uint64_t)(d & 0xFFFFFF) * bpm) / e->bpm);
+		e->g0_q += d - tempo_scale(e, d, bpm);
+		grid_moved(e, (int64_t)((uint64_t)e->M << 32), bpm);
 	}
 	e->bpm_steps = 0;
 	e->spd_hold = e->blk + SPD_HOLD ? e->blk + SPD_HOLD : 1;

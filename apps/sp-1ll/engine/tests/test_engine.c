@@ -8902,6 +8902,70 @@ static void test_bake_ring_order(void)
 	bake_grp = 3;
 }
 
+/* A tempo change with an action waiting for its bar (the owner's song, Function + Track 2 tapped
+ * 0.3 and 0.8 of a bar in: the layer's bar loop; then a speed step by the guard, at once, or by
+ * the hand, on the next beat): the loop starts on the bar it was tapped for, the song where that
+ * bar is, at the new tempo. The song's place is the measure: a bar line's does not move with the tempo.
+ */
+static int64_t pend_loop(void)
+{
+	for (int i = 0; i < E.npend; i++) {
+		if (E.pend[i].act == 1) {
+			return E.pend[i].at;
+		}
+	}
+	return -1;
+}
+
+static int64_t next_bar_m(void)
+{
+	int64_t org = E.g0_q - (int64_t)E.g0_k * (int64_t)E.beat_q, st = (int64_t)E.beat_q * E.bpb;
+
+	return (org + (((int64_t)((uint64_t)E.M << 32) - org) / st + 1) * st) >> 32;
+}
+
+static void test_retime(void)
+{
+	static const int8_t from[] = {1, 2, -1, -2};
+	double worst = 0.0;
+
+	for (unsigned k = 0; k < 2 * sizeof(from); k++) {
+		for (int late = 0; late < 2; late++) {
+			bool hand = k >= sizeof(from);
+			int f = from[k % sizeof(from)];
+			double bar, target, got, beat;
+			int64_t at;
+
+			bk_owner();
+			speed_taps(f < 0 ? ENG_RWD : ENG_FWD, f < 0 ? -f : f);
+			run(700);
+			bar = (double)E.beat_q * E.bpb / 4294967296.0;
+			run_to(next_bar_m() + (int64_t)(bar * (late ? 0.8 : 0.3)));
+			fn_to(true);
+			tap(ENG_T2);
+			at = pend_loop();
+			CHECK(at > E.M && E.spd_i == f);
+			target = (double)E.tl[0].S + (double)(at - E.M) * (double)E.tl[0].inc_q / 4294967296.0;
+			if (hand) {
+				bk_tap(f < 0 ? ENG_FWD : ENG_RWD);
+			} else {
+				guard_voices();
+			}
+			fn_to(false);
+			for (int b = 0; b < 4000 && !E.loop_on; b++) {
+				step();
+			}
+			beat = (double)E.beat_q / 4294967296.0 * (double)E.tl[0].inc_q / 4294967296.0;
+			got = ((double)E.tl[0].S - target) / beat;
+			CHECK(E.loop_on && E.spd_i == (f < 0 ? f + 1 : f - 1) && got > -0.01 && got < 0.01);
+			worst = fabs(got) > worst ? fabs(got) : worst;
+			bk_done();
+		}
+	}
+	printf("  a speed step (the guard's, the hand's) with the bar loop waiting: the loop starts on its bar, at most %.4f beat off\n", worst);
+	bake_grp = 3;
+}
+
 /* The ring with nothing to ring on is neither run nor counted; its tail rings out first. */
 static void test_bake_ring_rest(void)
 {
@@ -12736,6 +12800,7 @@ int main(int argc, char **argv)
 	test_guard_speed();
 	test_bake_down();
 	test_bake_ring_order();
+	test_retime();
 	test_bake_stall();
 	test_bake_ring_rest();
 	test_bake_ladder();

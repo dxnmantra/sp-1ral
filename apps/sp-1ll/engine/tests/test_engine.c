@@ -9405,7 +9405,8 @@ static void test_bake_orders(void)
  * space and color up): the stems go in place, a cut, and a cut on every level passed would be a
  * tremolo off the beat (it was: 12 a second under a 2 Hz ride). Every such move begins in a
  * block with an eighth note of the master's grid in it, at the level the fader has then: rides
- * of 0.5, 1, 2 and 8 Hz cut in time, two a beat at most; the fader at rest: its level by the
+ * of 0.5, 1, 2, 4 and 8 Hz cut in time, two a beat at most (the fast ones rest on no level: the
+ * level under the fader at the eighth note); the fader at rest: its level by the
  * next eighth note. A walk, a level every 2 s, lands every level.
  */
 static int ride_dips, ride_off;
@@ -9432,9 +9433,9 @@ static void test_bake_ride(void)
 {
 	static const uint8_t slow[] = {1, 2, 3, 4, 3, 2, 1, 0};
 
-	static const uint16_t pers[] = {1000, 500, 250, 62}; /* a ride's period, blocks */
+	static const uint16_t pers[] = {1000, 500, 250, 125, 62}; /* a ride's period, blocks */
 
-	for (unsigned k = 0; k < 4; k++) {
+	for (unsigned k = 0; k < 5; k++) {
 		int per = pers[k], eighths = 0;
 
 		bk_owner();
@@ -9451,8 +9452,7 @@ static void test_bake_ride(void)
 			eighths += ride_eighth();
 			ride_run(1);
 		}
-		/* (the 8 Hz ride is on no level for the 60 ms a level asks: nothing moves, as with room) */
-		CHECK((ride_dips > 0) == (per > 100) && ride_dips <= eighths && ride_off == 0 && E.nacks == 0 && E.underruns == 0);
+		CHECK(ride_dips > eighths / 2 && ride_dips <= eighths && ride_off == 0 && E.nacks == 0 && E.underruns == 0);
 		printf("  a %g Hz ride of the wash with no room, 6 s: %d cuts, all on the %d eighth notes\n", 500.0 / per, ride_dips, eighths);
 		fader(1, 700); /* the fader comes to rest: level 3 by the next eighth note */
 		ride_run((int)(E.beat_q >> 33) / ENG_BLOCK + 30);
@@ -9460,6 +9460,24 @@ static void test_bake_ride(void)
 		fn_to(false);
 		bk_done();
 	}
+	bk_owner(); /* with room an 8 Hz ride moves nothing: a crossfade waits for the fader's rest */
+	fn_to(true);
+	run(300);
+	int moved = 0;
+
+	for (int b = 0; b < 1000; b++) {
+		int ph = b % 62;
+
+		fader(1, (ph < 31 ? ph * 2 : 124 - ph * 2) * 1023 / 62);
+		step();
+		moved += E.bk.st || E.bk.dip;
+	}
+	CHECK(!moved && E.bk.cur == 0);
+	fader(1, 700);
+	run(1000);
+	CHECK(E.bk.cur == 3 && bk_one_level() && E.nacks == 0);
+	fn_to(false);
+	bk_done();
 	bk_owner();
 	speed_taps(ENG_FWD, 2);
 	fn_to(true);

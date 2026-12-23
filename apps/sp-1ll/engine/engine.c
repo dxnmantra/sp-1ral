@@ -8207,6 +8207,33 @@ static bool bk_eighth(const struct eng *e)
 	return floordiv(m, st) != floordiv(m + ((int64_t)ENG_BLOCK << 32), st);
 }
 
+/* The move to the level the fader is on would go in place: its first stem's crossfade has no
+ * voice, no reads or no CPU (the ring out of the count: it makes way for one). Asked on an
+ * eighth note with the fader on no level for a crossfade's rest, so a fast ride cuts in time too.
+ */
+static bool bk_tight(struct eng *e)
+{
+	uint8_t was = e->bk.lvl;
+
+	e->bk.lvl = e->bk.want;
+	int m = bk_next(e);
+	bool ok = true;
+
+	if (m >= 0) {
+		struct eng_slot *s = &e->slot[m];
+		const struct eng_voice *v = &e->voice[s->va];
+		int j = v->tl, k = v->stem;
+
+		ok = admit(e, -1, false, vrate(e->tl[j].inc_q, s->half) >> e->tl[j].song.stem[k].sh);
+		s->vb = (int8_t)(ok ? voice_alloc(e, m, j, k) : -1);
+		ok = s->vb >= 0 && cy_over(e) <= (bank_runs(e) ? bank_cy(e) : 0);
+		voice_free(e, s->vb);
+		s->vb = -1;
+	}
+	e->bk.lvl = was;
+	return !ok;
+}
+
 /* Per block, before the mix: the lead's bakes or none; the freeze's loops turn; a move that is
  * due begins; a stem whose new track's ring is full crossfades to it, and the next stem's is
  * opened when that is over.
@@ -8284,7 +8311,7 @@ static void bk_step(struct eng *e)
 	}
 	/* (a tempo on its way up, a speed step before its beat: the move begins at the speed it will have) */
 	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && !(e->bpm_steps && e->bpm_tgt > e->bpm) &&
-	    ((e->bk.tight && bk_eighth(e)) || (e->blk - e->bk.at >= BK_GLIDE && (int32_t)(e->blk - e->bk.retry) >= 0))) {
+	    ((bk_eighth(e) && (e->bk.tight || bk_tight(e))) || (e->blk - e->bk.at >= BK_GLIDE && (int32_t)(e->blk - e->bk.retry) >= 0))) {
 		e->bk.lvl = e->bk.want;
 		e->bk.to = (int8_t)e->bk.want;
 		e->bk.st = 1;

@@ -553,12 +553,15 @@ frozen). A level is refused only where the stems on it would not fit, whatever w
 where a stem's crossfade has no voice, no read rate or no room under the cap, after the ring's
 whole ladder (its last step takes the ring out for the crossfades), the washed stems go to the
 level in place: cut as a Track key cuts, their voices put on the level's tracks where they stand
-(no second voice), and back when the track is read, 12 to 18 ms on the host. In place is a cut, so it is put in time:
+(no second voice), and back when the track is read: 16 to 28 ms after the eighth note with a read served every
+audio block (the host), about 12 ms more for every block a read takes longer. In place is a cut, so it is put in time:
 the stems go on the next eighth note of the master's grid (with no tempo known: of the nominal
 one), to the level the fader has then. A ride where there is no room cuts on the eighth notes,
 two a beat at most, about 4 a second at 120 BPM (a cut on every level passed was a tremolo off the
 beat, 12 a second under a 2 Hz ride); a fader that comes to rest has its level by the next eighth
-note. A ride too fast to stay 60 ms on a level (what a crossfade asks too) moves nothing. Stopped,
+note. A ride too fast to stay 60 ms on a level cuts on the eighth notes too, to the level under
+the fader then (with room it moves nothing: a crossfade waits for the fader's rest; a level holds
+until the fader is 0.6 of a step away, so noise at a level's edge does not flip it). Stopped,
 the stems are put on the level with no sound to cut. That needs only what
 the level itself needs: its tracks' read rate, and the ring it starts where the ring's fader is
 up (the ring down its ladder for it). Where that does not fit the level is refused before any stem

@@ -7996,6 +7996,21 @@ static void bk_dip_step(struct eng *e, int n)
 	}
 }
 
+/* A trial for the ear (-DBK_EIGHTH): where the stems go in place, a fader that rides lands them
+ * on the song's eighth notes, at the level it has then: cuts in time, two a beat at most.
+ */
+static bool bk_eighth(const struct eng *e)
+{
+#ifdef BK_EIGHTH
+	int64_t st = (int64_t)(e->beat_q / 2), m = (int64_t)((uint64_t)e->M << 32) - e->g0_q;
+
+	return e->bk.tight && st && floordiv(m, st) != floordiv(m + ((int64_t)ENG_BLOCK << 32), st);
+#else
+	(void)e;
+	return false;
+#endif
+}
+
 /* Per block, before the mix: the lead's bakes or none; the freeze's loops turn; a move that is
  * due begins; a stem whose new track's ring is full crossfades to it, and the next stem's is
  * opened when that is over.
@@ -8070,8 +8085,8 @@ static void bk_step(struct eng *e)
 		e->bk.rty = lv != e->bk.cur;
 	}
 	/* (a tempo on its way up, a speed step before its beat: the move begins at the speed it will have) */
-	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && e->blk - e->bk.at >= BK_GLIDE &&
-	    (int32_t)(e->blk - e->bk.retry) >= 0 && !(e->bpm_steps && e->bpm_tgt > e->bpm)) {
+	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && !(e->bpm_steps && e->bpm_tgt > e->bpm) &&
+	    (bk_eighth(e) || (e->blk - e->bk.at >= BK_GLIDE && (int32_t)(e->blk - e->bk.retry) >= 0))) {
 		e->bk.lvl = e->bk.want;
 		e->bk.to = (int8_t)e->bk.want;
 		e->bk.st = 1;
@@ -8094,7 +8109,7 @@ static void bk_step(struct eng *e)
 		e->bk.len = e->bk.want == e->bk.cur ? 0 : e->bk.len;
 		return;
 	}
-	if ((int32_t)(e->blk - e->bk.retry) < 0) {
+	if ((int32_t)(e->blk - e->bk.retry) < 0 && !bk_eighth(e)) {
 		return;
 	}
 	const struct eng_voice *v = &e->voice[e->slot[m].va];
@@ -8119,11 +8134,13 @@ static void bk_step(struct eng *e)
 		}
 		e->bk.st = e->bk.st == 1 ? 2 : e->bk.st;
 		e->bk.rf = 0; /* on its way again */
+		e->bk.tight = false;
 	} else if (e->gr.lad_wait) { /* the ring's ladder is making the room: its bands fade out */
 		e->gr.lad_wait = false;
 		e->bk.retry = e->blk + FX_BANK_FADE + 1;
 	} else {
-		if (e->blk - e->bk.at < BK_STILL) {
+		e->bk.tight = true;
+		if (e->blk - e->bk.at < BK_STILL && !bk_eighth(e)) {
 			/* in place is a cut: not while the fader rides through the levels; it goes once
 			 * to the level the fader has come to rest on
 			 */

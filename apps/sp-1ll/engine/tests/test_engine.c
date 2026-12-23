@@ -10224,6 +10224,37 @@ static void test_bake_mover_room(void)
 	bake_grp = 3;
 }
 
+/* A pan mover's pan is in the model the wash is asked with: the washed slots count as panned
+ * from the ask on. (The pan came with the mover's first block on the wash, after the admission:
+ * a wash that just fit was over the cap by the slots' pan for good.) Swept over the room left.
+ */
+static void test_bake_mover_pan(void)
+{
+	static const uint8_t pan[6] = {MV(ENG_MV_SINE, 31, ENG_MT_PAN, 3)};
+	int tight = 0, open = 0;
+
+	for (int more = 470; more < 500; more++) { /* (the wash down stays under the cap) */
+		int over = 0;
+
+		bk_owner();
+		movers(pan);
+		E.cfg.cost[ENG_CY_LIMIT] += (uint16_t)more;
+		fn_to(true);
+		bk_fader(1, 255);
+		for (int b = 0; b < 2500; b++) {
+			step();
+			over += bk_model() > ENG_CPU_FRAME * 85 / 100;
+		}
+		tight += E.bk.cur == 4 && bk_model() > ENG_CPU_FRAME * 85 / 100 - 2 * ENG_PAN_CY;
+		open += E.bk.cur == 0;
+		CHECK(over == 0);
+		fn_to(false);
+		bk_done();
+	}
+	CHECK(tight > 0 && open > 0); /* (the sweep crosses the last wash that fits) */
+	bake_grp = 3;
+}
+
 /* A wash wanted while stopped is what Play starts on: the washed stems' voices go to their bakes
  * where they stand, with no second voice, no crossfade and nothing asked of the player at Play.
  * Before the first Play: drums and bass cut, Function + fader 2 to the top, Play: the two washed
@@ -14048,6 +14079,7 @@ int main(int argc, char **argv)
 	test_bake_drift();
 	test_bake_mover_cost();
 	test_bake_mover_room();
+	test_bake_mover_pan();
 	test_retime();
 	test_roll_slip();
 	test_bake_stall();

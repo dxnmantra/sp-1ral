@@ -6661,6 +6661,18 @@ static void lad_tick(struct eng *e)
 	}
 }
 
+/* A pan mover pans slot n: one is on and the slot reads a bake (asked for: any slot may). */
+static bool mov_pans(const struct eng *e, int n)
+{
+	const struct eng_slot *s = &e->slot[n];
+	bool pan = false;
+
+	for (int i = 0; i < ENG_MOVERS; i++) {
+		pan = pan || (e->mv[i].on && e->mv[i].target == ENG_MT_PAN);
+	}
+	return pan && (e->mv_ask || (s->va >= 0 && e->voice[s->va].bk) || (s->vb >= 0 && e->voice[s->vb].bk));
+}
+
 int eng_fx_cycles(const struct eng *e)
 {
 	int h = eng_hs(e);
@@ -6674,7 +6686,7 @@ int eng_fx_cycles(const struct eng *e)
 		c += e->slot[n].sc ? rc(e->cfg.cost[e->slot[n].sc], h) : 0;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
-		c += e->slot[n].pan != 0.0f ? rc(ENG_PAN_CY, h) : 0;
+		c += e->slot[n].pan != 0.0f || mov_pans(e, n) ? rc(ENG_PAN_CY, h) : 0;
 	}
 	c += bank_runs(e) ? bank_cy(e) : 0; /* 24 kHz at either rate */
 	c += bed_on(e) ? rc(ENG_BED_CY, h) : 0;

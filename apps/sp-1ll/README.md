@@ -585,7 +585,7 @@ quarter second, there and back (no seam, no second voice), the other stems play 
 release the stems come back onto the song one at a time (a reversed or half-speed slot is not
 frozen). A level is refused only where the stems on it would not fit, whatever was brought up first:
 where a stem's crossfade has no voice, no read rate or no room under the cap, after the ring's
-whole ladder (its last step takes the ring out for the crossfades), the washed stems go to the
+whole ladder (its last step takes the ring out for the crossfades; a ride does not take the ladder at all), the washed stems go to the
 level in place: cut as a Track key cuts, their voices put on the level's tracks where they stand
 (no second voice), and back when the track is read: 16 to 28 ms after the eighth note with a read served every
 audio block (the host), about 12 ms more for every block a read takes longer. In place is a cut, so it is put in time:
@@ -850,7 +850,9 @@ fade, the bank then neither run nor counted; it comes back as the others do. So 
 with the ring up at any song speed, in whichever order the two faders came up (the ring's fader up
 first, and the first stem's move onto a bake was asked for with the whole ring and refused at any
 speed but x 1; the wash first, and it was not): the ring is out for the crossfades where they do
-not fit beside it. The ladder is taken by a washed stem's crossfade that does not fit, by a device of the
+not fit beside it. Never in a ride: a move asked while the wash's fader is on its way (it moved
+more than its noise within the last 60 ms) does not count the ring as room and goes in place on
+the eighth note, the ring untouched; only a move the fader has rested on takes the ring out. The ladder is taken by a washed stem's crossfade that does not fit, by a device of the
 wash's layer (or the bank itself) coming up with no room, and by the CPU guard before it fades or
 cuts anything (no flash; a ring that is out for a wash move or at rest is not what the guard
 takes next: it frees nothing). A step comes back 40 ms after the last step either way (a band's fade

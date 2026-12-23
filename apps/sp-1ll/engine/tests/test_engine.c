@@ -10233,6 +10233,15 @@ static bool ride_eighth(void)
 	return m / st != (m + ((int64_t)ENG_BLOCK << 32)) / st;
 }
 
+/* to just past an eighth note: the next is a rest's 60 ms away and more */
+static void ride_past_eighth(void)
+{
+	while (!ride_eighth()) {
+		step();
+	}
+	run(2);
+}
+
 static void ride_run(int blocks)
 {
 	for (int b = 0; b < blocks; b++) {
@@ -10310,6 +10319,54 @@ static void test_bake_ride(void)
 	fn_to(false);
 	bk_done();
 	bake_grp = 3;
+}
+
+/* A ride never takes the ring out (the owner's song at x 1.5 with the ring up: a level's
+ * crossfade has room only with the ring out). A move asked while the wash's fader is on its way
+ * goes in place on the eighth note, the ring untouched, at any ride's rate (a slow ride went by
+ * crossfades with the ring out for all of it, a fast one moved nothing). A move the fader has
+ * rested on takes the ring out for its crossfade, and the ring comes back.
+ */
+static void test_bake_ride_ring(void)
+{
+	static const uint16_t pers[] = {1000, 250, 62}; /* a ride's period, blocks: 0.5, 2, 8 Hz */
+
+	for (unsigned k = 0; k < 3; k++) {
+		int per = pers[k], eighths = 0, gone = 0, xf = 0;
+
+		bk_owner();
+		speed_taps(ENG_FWD, 2);
+		fn_to(true);
+		bk_fader(3, 255);
+		bk_fader(1, 128);
+		run(1500);
+		CHECK(E.gr.bon && E.gr.lad == 0 && E.bk.cur == 2 && E.nacks == 0);
+		ride_dips = ride_off = 0;
+		for (int b = 0; b < 3000; b++) {
+			int ph = b % per, tri = ph < per / 2 ? ph * 2 : 2 * per - ph * 2;
+
+			fader(1, tri * 1023 / per);
+			eighths += ride_eighth();
+			ride_run(1);
+			gone += E.gr.lad != 0;
+			for (int n = 0; n < ENG_SLOTS; n++) {
+				xf += E.slot[n].vb >= 0;
+			}
+		}
+		CHECK(ride_dips > eighths / 2 && ride_off == 0 && !gone && !xf && E.nacks == 0 && E.underruns == 0);
+		ride_past_eighth();
+		fader(1, E.bk.cur >= 3 ? 300 : 900); /* and comes to rest on another level: its crossfade, the ring out for it */
+		for (int b = 0; b < 1500; b++) {
+			step();
+			gone += E.gr.lad != 0;
+			for (int n = 0; n < ENG_SLOTS; n++) {
+				xf += E.slot[n].vb >= 0;
+			}
+		}
+		CHECK(gone && xf && E.gr.lad == 0 && bk_one_level() && !E.bk.st && E.nacks == 0 && E.underruns == 0);
+		fn_to(false);
+		bk_done();
+	}
 }
 
 /* The wash's layer finds its faders where they stood as volumes, and takes one only by a
@@ -10796,10 +10853,12 @@ static void test_bake_ladder(void)
 	/* 30 cycles less room: a move is 45 over, the ladder's step 2 (50) makes it a fade later */
 	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(E.cfg.cost[ENG_CY_LIMIT] + 30);
 	lad_worst = lad_deep = 0;
+	ride_past_eighth(); /* (the fader rests before the next eighth note: a move in a ride goes in place) */
 	lad_fader(1, 255);
 	lad_run(1500);
 	CHECK(E.bk.cur == 4 && bk_one_level() && E.nacks == 0 && lad_deep == 2 && E.gr.lad == 0 &&
 	      lad_worst <= ENG_CPU_FRAME * 85 / 100);
+	ride_past_eighth();
 	lad_fader(1, 0);
 	lad_run(1500);
 	CHECK(E.bk.cur == 0 && bk_one_level() && E.nacks == 0 && lad_deep == 2 && lad_worst <= ENG_CPU_FRAME * 85 / 100);
@@ -15160,6 +15219,7 @@ int main(int argc, char **argv)
 	test_bake_ring_again();
 	test_bake_orders();
 	test_bake_ride();
+	test_bake_ride_ring();
 	test_bake_dip_loop();
 	test_bake_pull();
 	test_bake_drift();

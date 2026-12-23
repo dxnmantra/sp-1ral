@@ -173,6 +173,7 @@ static void br_clear(struct eng *e);
 static void cpu_guard(struct eng *e);
 static void land_fit(struct eng *e);
 static void voice_track(struct eng *e, struct eng_voice *v, int32_t keep);
+static bool bk_ride(const struct eng *e);
 static bool aligned(const struct eng *e, int n);
 static int cache_slot(const struct eng_voice *v, int32_t b);
 static int64_t tl_pos(const struct eng *e, int j, int64_t at);
@@ -2098,7 +2099,7 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 	}
 	s->vb = (int8_t)m;
 	/* the CPU cap (queued: when it fires); a washed stem's move takes the ring down its ladder first */
-	if (!(at > e->M && e->playing) && !(own == X_BAKE ? lad_fit(e, LAD_N - 1) : cpu_ok(e))) {
+	if (!(at > e->M && e->playing) && !(own == X_BAKE && !bk_ride(e) ? lad_fit(e, LAD_N - 1) : cpu_ok(e))) {
 		voice_free(e, m);
 		s->vb = -1;
 		if (!(own == X_BAKE && e->gr.lad_wait)) { /* (the room is a fade away: bk_step tries again) */
@@ -7940,8 +7941,18 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 }
 
 /* ---- the baked wash (engine.h struct eng bk) ---- */
-
 #define BK_GLIDE ENG_MS(60)   /* the fader rests this long on a level before it is opened */
+
+/* The wash's fader is on its way (it moved more than its noise less than BK_GLIDE ago): a ride.
+ * A move asked in a ride never takes the ring out for its crossfade: without other room it goes
+ * in place on the eighth note. Only a move the fader has rested on may.
+ */
+static bool bk_ride(const struct eng *e)
+{
+	return e->blk - e->bk.fat < BK_GLIDE;
+}
+
+
 #define BK_XF    ENG_MS(250)  /* a move, shared out among the washed stems */
 #define BK_XMIN  ENG_MS(12)   /* a stem's crossfade at least */
 #define BK_QUIT  ENG_MS(2000) /* a move refused on its way for this long is given up */
@@ -8513,7 +8524,7 @@ static bool bk_tight(struct eng *e)
 
 		ok = admit(e, -1, false, vrate(e->tl[j].inc_q, s->half) >> e->tl[j].song.stem[k].sh);
 		s->vb = (int8_t)(ok ? voice_alloc(e, m, j, k) : -1);
-		ok = s->vb >= 0 && cy_over(e) <= (bank_runs(e) ? bank_cy(e) : 0);
+		ok = s->vb >= 0 && cy_over(e) <= (bank_runs(e) && !bk_ride(e) ? bank_cy(e) : 0);
 		voice_free(e, s->vb);
 		s->vb = -1;
 	}

@@ -1655,6 +1655,41 @@ static void spd_trace(int r, bool loop, bool cap)
 	CHECK(E.loop_on == loop && E.underruns == 0 && E.spd_i == 0 && E.tl[0].bstep == 0 && (P.hits > 0) == (r == 1));
 }
 
+/* Steps down two speeds and back over baked tracks: a track plays whole frames, so a voice drops
+ * the part of a frame its place has there; the timeline keeps it and the voices take their place
+ * from it at every turn, so back at x 1 they are where the resampled run's are, to the frame's
+ * part (taken from their own place they fell a frame's part behind at each turn).
+ */
+static void test_speed_baked_place(void)
+{
+	int64_t S[2];
+	uint32_t fr[2];
+
+	for (int r = 0; r < 2; r++) {
+		spd_song(r ? 0x06 : 0); /* steps -2 and -1 */
+		setup(1, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.fn_brake = false;
+		play_from_start();
+		for (int b = 0; b < 3000; b++) {
+			if (b == 300 || b == 1000 || b == 1700 || b == 2300) {
+				key(ENG_FN, true);
+				run(5);
+				tap(b < 1500 ? ENG_RWD : ENG_FWD);
+				key(ENG_FN, false);
+			}
+			step();
+		}
+		const struct eng_voice *v = &E.voice[E.slot[0].va];
+
+		CHECK(E.spd_i == 0 && E.tl[0].bstep == 0 && E.underruns == 0 && E.nacks == 0);
+		CHECK(v->ipos == E.tl[0].S && v->frac == E.tl[0].sfrac);
+		S[r] = E.tl[0].S;
+		fr[r] = E.tl[0].sfrac;
+	}
+	CHECK(S[0] == S[1] && fr[0] != 0 && abs((int32_t)(fr[0] - fr[1])) < 16); /* (2^-32 frames: the mapping's rounding) */
+}
+
 static void test_speed_baked(void)
 {
 	for (int loop = 0; loop < 2; loop++) {
@@ -14777,6 +14812,7 @@ int main(int argc, char **argv)
 	test_rocker_len();
 	test_speed_steps();
 	test_speed_baked();
+	test_speed_baked_place();
 	test_speed_baked_play();
 	test_speed_baked_cue();
 	test_track_rocker();

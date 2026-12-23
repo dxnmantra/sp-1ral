@@ -777,6 +777,10 @@ static void spd_turn(struct eng *e, int j, int to)
 		p = q_scale((int64_t)((uint64_t)v->ipos << 32) + (int64_t)v->frac * v->dir, a, b);
 		v->ipos = v->dir > 0 ? p >> 32 : -((-p) >> 32);
 		v->frac = to ? 0 : (uint32_t)((p - (int64_t)((uint64_t)v->ipos << 32)) * v->dir);
+		if (aligned(e, i) && !v->hold && !(v->bk & BK_FROZEN)) {
+			v->ipos = t->S; /* on the timeline: its place, so the frame's part a baked track drops is not lost a turn */
+			v->frac = to ? 0 : t->sfrac;
+		}
 		uint8_t frozen = v->bk & BK_FROZEN;
 
 		if (frozen) { /* the freeze's loop: its start on the new track */

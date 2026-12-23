@@ -805,8 +805,8 @@ static void spd_turn(struct eng *e, int j, int to)
 	for (int i = 0; i < ENG_VOICES; i++) {
 		struct eng_voice *v = &e->voice[i];
 
-		if (v->tl != j) {
-			continue;
+		if (v->tl != j || v->bk & BK_FROZEN) {
+			continue; /* (the freeze's loop stays on the track it was made on: frz_off) */
 		}
 		/* the new track as blocks from the old one: what was read ahead of the turn (spd_ahead) */
 		int32_t keep = spd_known(e, i) ? (int32_t)(track_at(&t->song, v->stem, v->bk, to) - v->lba) : 0;
@@ -814,17 +814,11 @@ static void spd_turn(struct eng *e, int j, int to)
 		p = q_scale((int64_t)((uint64_t)v->ipos << 32) + (int64_t)v->frac * v->dir, a, b);
 		v->ipos = v->dir > 0 ? p >> 32 : -((-p) >> 32);
 		v->frac = to ? 0 : (uint32_t)((p - (int64_t)((uint64_t)v->ipos << 32)) * v->dir);
-		if (aligned(e, i) && !v->hold && !(v->bk & BK_FROZEN)) {
+		if (aligned(e, i) && !v->hold) {
 			v->ipos = t->S; /* on the timeline: its place, so the frame's part a baked track drops is not lost a turn */
 			v->frac = to ? 0 : t->sfrac;
 		}
-		uint8_t frozen = v->bk & BK_FROZEN;
-
-		if (frozen) { /* the freeze's loop: its start on the new track */
-			e->bk.fz[v->slot] = (int32_t)(q_scale((int64_t)((uint64_t)e->bk.fz[v->slot] << 32), a, b) >> 32);
-		}
 		voice_track(e, v, keep);
-		v->bk |= frozen;
 		if (keep && reprime(e, v, v->ipos, v->frac)) { /* read ahead: it plays on */
 			v->fill = false;
 			v->uf = 1.0f;
@@ -832,6 +826,19 @@ static void spd_turn(struct eng *e, int j, int to)
 		} else {
 			v->uf = 0.0f;
 		}
+	}
+}
+
+/* A voice leaves the freeze's loop for its song, in place: on the track of the step the song
+ * has come to meanwhile.
+ */
+static void frz_off(struct eng *e, struct eng_voice *v)
+{
+	const struct eng_tl *t = &e->tl[v->tl];
+
+	v->bk &= (uint8_t)~BK_FROZEN;
+	if (v->lba != track_at(&t->song, v->stem, v->bk, t->bstep)) {
+		voice_track(e, v, 0);
 	}
 }
 
@@ -863,9 +870,10 @@ static bool spd_cut(struct eng *e, bool cut)
 		int64_t f;
 		int32_t off;
 
-		if (j < 0 || tl_bake(e, &e->tl[j]) == e->tl[j].bstep || e->spd_dip >> n & 1u) {
+		if (j < 0 || tl_bake(e, &e->tl[j]) == e->tl[j].bstep || e->spd_dip >> n & 1u || e->voice[s->va].bk & BK_FROZEN) {
 			continue;
 		}
+		wait |= e->tape != TAPE_OFF; /* a brake, a tape start: the step lands after it, read ahead */
 		if (!spd_ahead(e, s->va, &f, &off) || (s->vb >= 0 && !spd_ahead(e, s->vb, &f, &off))) {
 			blind |= 1u << n;
 		} else {
@@ -2914,6 +2922,9 @@ static void tape_land(struct eng *e)
 		v->det = false;
 		int8_t dir = vslot(e, v)->rev ? -1 : 1;
 
+		if (v->bk & BK_FROZEN) {
+			frz_off(e, v);
+		}
 		if (aligned(e, n)) {
 			v->dir = dir;
 			v->under = true; /* fade in from the landing */
@@ -8065,7 +8076,7 @@ static void bk_unfreeze(struct eng *e)
 		struct eng_voice *v = &e->voice[n];
 
 		if (v->tl >= 0 && v->bk & BK_FROZEN) {
-			v->bk &= (uint8_t)~BK_FROZEN;
+			frz_off(e, v);
 			v->det = false;
 			v->dir = 1;
 			v->under = true;

@@ -512,7 +512,10 @@ step whose blocks are not there on its beat lands on the next one (a tap closer 
 to a beat, 50 ms where a read takes 4 audio blocks). A half-speed slot is read ahead too, from
 its own place (where it will be on the beat at half the song's rate), and a Play loop's blocks
 through the loop's end to its start. A reversed slot cannot be read
-ahead: it is cut where the step lands until its ring is full. A step the song does
+ahead: it is cut where the step lands until its ring is full. Stems held in the freeze are not
+touched: they stay on their loop, on the track it was made on, and take the step's tracks when
+the freeze lets go. A step tapped into a brake waits for it: it lands on a beat after the tape
+start. A step the song does
 not carry is resampled as before and may be refused. The card pays: a song with all six steps is
 about 8 times its size.
 

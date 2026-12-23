@@ -9839,6 +9839,97 @@ static bool spd_wash_at(int lv, int step)
 	       E.voice[E.slot[1].va].lba == spd_wlba(1, lv, step);
 }
 
+/* A speed step while the freeze is held does not touch the frozen stems: they stay on the loop
+ * they hold, on the track it was made on, and take the step's tracks when the freeze lets go
+ * (the step took them to the new track in place: cut 24 ms, 228 ms with a read every 8 blocks).
+ */
+static void test_bake_speed_freeze(void)
+{
+	int quiet = 0;
+	uint32_t lba[3];
+
+	lofi_half = true;
+	spd_bake_song(0x04, 3);
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_GRAIN;
+	play_from_start();
+	run_to(60000);
+	fn_to(true);
+	bk_fader(1, 170);
+	run(900);
+	CHECK(spd_wash_at(2, 0) && E.nacks == 0);
+	key(ENG_FWD, true);
+	run(200);
+	CHECK(E.bk.frz);
+	lba[0] = E.voice[E.slot[0].va].lba;
+	lba[1] = E.voice[E.slot[1].va].lba;
+	lba[2] = E.voice[E.slot[2].va].lba;
+	key(ENG_RWD, true);
+	for (int b = 0; b < 700; b++) {
+		step();
+		if (b == 3) {
+			key(ENG_RWD, false);
+		}
+		for (int n = 0; n < 2; n++) {
+			const struct eng_voice *v = &E.voice[E.slot[n].va];
+
+			quiet += v->under || v->uf < 1.0f || E.slot[n].mute.v < 1.0f || E.spd_dip;
+		}
+	}
+	CHECK(E.tl[0].bstep == -1 && E.bk.frz && quiet == 0 && E.nacks == 0 && E.underruns == 0);
+	CHECK(E.voice[E.slot[0].va].lba == lba[0] && E.voice[E.slot[1].va].lba == lba[1]);
+	CHECK(E.voice[E.slot[2].va].lba != lba[2]); /* (a stem not in the wash: on the step's track) */
+	key(ENG_FWD, false);
+	run(1250);
+	CHECK(!E.bk.frz && spd_wash_at(2, -1) && E.nacks == 0 && E.underruns == 0);
+	fn_to(false);
+	bk_done();
+	lofi_half = false;
+	make_songs();
+}
+
+/* A speed step tapped just before a brake: the brake wins. Its stems are off the timeline for
+ * the brake and the tape start, so none can be read ahead; the step waits and lands on a beat
+ * after the tape start, read ahead as ever (it landed in the brake and cut all four slots).
+ */
+static void test_speed_baked_brake(void)
+{
+	int cut = 0, in_tape = 0, was = 0;
+
+	spd_song(0x08);
+	setup(1, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	play_from_start();
+	run(700);
+	for (int i = 0; i < 2000; i++) { /* to 200 blocks before a beat: the brake (rwd held 250 ms) is on by then */
+		int64_t ph = (((int64_t)E.M << 32) - E.g0_q) % (int64_t)E.beat_q;
+
+		if ((((int64_t)E.beat_q - (ph < 0 ? ph + (int64_t)E.beat_q : ph)) >> 32) / ENG_BLOCK == 200) {
+			break;
+		}
+		step();
+	}
+	key(ENG_FN, true);
+	run(5);
+	tap(ENG_FWD);
+	run(20);
+	CHECK(E.tl[0].bstep == 0 && E.spd_i == 1);
+	key(ENG_RWD, true); /* the brake, held 2 beats */
+	for (int b = 0; b < 1500; b++) {
+		step();
+		if (b == 600) {
+			key(ENG_RWD, false);
+			key(ENG_FN, false);
+		}
+		cut += E.spd_dip != 0;
+		in_tape += E.tl[0].bstep != was && E.tape != 0;
+		was = E.tl[0].bstep;
+	}
+	CHECK(E.tl[0].bstep == 1 && E.spd_i == 1 && cut == 0 && in_tape == 0 && E.tape == 0);
+	CHECK(E.underruns == 0 && E.nacks == 0);
+	make_songs();
+}
+
 static void test_bake_speed_tracks(void)
 {
 	lofi_half = true;
@@ -15373,6 +15464,8 @@ int main(int argc, char **argv)
 	test_bake_guard_hold();
 	test_bake_guard_out();
 	test_bake_speed_tracks();
+	test_bake_speed_freeze();
+	test_speed_baked_brake();
 	test_speed_baked_guard();
 	test_speed_baked_tap_tempo();
 	test_speed_baked_add();

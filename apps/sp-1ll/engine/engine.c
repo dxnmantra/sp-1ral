@@ -6536,6 +6536,7 @@ static const struct {
 } lad_tab[LAD_N] = {{0, FX_BANK_N}, {1, FX_BANK_N}, {1, 8}, {1, 5}, {1, 0}};
 
 #define LAD_BACK   (FX_BANK_FADE + ENG_MS(10)) /* a step back up: a band fade and 10 ms after the last step either way, and if it fits */
+#define LAD_HAND   ENG_MS(500)   /* ... not while the wash's fader moved this lately: its rest, a move's crossfade and a hand's next move */
 #define LAD_GUARD  ENG_MS(10000) /* ... after the CPU guard took one (the model said it fit) */
 
 static int lad_cy(bool half, int live)
@@ -6599,8 +6600,9 @@ static bool lad_fit(struct eng *e, int last)
 }
 
 /* Per block: a step back up once the last step is LAD_BACK old, no washed stem is crossfading
- * or going in place, no wash move or song speed is on its way and the cap has room for it; all
- * the way with the bank off.
+ * or going in place, no wash move or song speed is on its way, the wash's fader has not moved
+ * for LAD_HAND and the cap has room for it. A rung at a time, with the ring at rest (the wash
+ * down) too: when it starts again it climbs from where the ladder is. The bank off: all of it.
  */
 static void lad_tick(struct eng *e)
 {
@@ -6610,10 +6612,13 @@ static void lad_tick(struct eng *e)
 		e->gr.lad_dev = false;
 		gr_apply(e);
 	}
-	if (!e->gr.lad || (bank_runs(e) && (int32_t)(e->blk - e->gr.lad_at) < (int32_t)LAD_BACK)) {
+	if (e->gr.lad && !e->gr.bon) {
+		lad_set(e, 0);
+	}
+	if (!e->gr.lad || (int32_t)(e->blk - e->gr.lad_at) < (int32_t)LAD_BACK) {
 		return;
 	}
-	if (e->bk.st || e->bpm_steps) {
+	if (e->bk.st || e->bpm_steps || (bk_n(e) && e->blk - e->bk.fat < LAD_HAND)) {
 		return; /* (a wash move or a song speed on its way: the step was taken for where it lands) */
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -6621,9 +6626,7 @@ static void lad_tick(struct eng *e)
 			return; /* (in place: the step taken for the level it goes to) */
 		}
 	}
-	if (!bank_runs(e)) {
-		lad_set(e, 0);
-	} else if (fits(e, lad_cy(lad_tab[up].half, lad_tab[up].bands) - bank_cy(e))) {
+	if (!bank_runs(e) || fits(e, lad_cy(lad_tab[up].half, lad_tab[up].bands) - bank_cy(e))) {
 		lad_set(e, up);
 		e->gr.lad_at = e->blk;
 	}

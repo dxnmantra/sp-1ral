@@ -8887,6 +8887,45 @@ static void test_bake_down(void)
 	bake_grp = 3;
 }
 
+/* Two wash moves in a row with the ring up (the owner's song, x 0.75; the fader to a level and
+ * 300 or 400 ms later to another, by way of the dry stems too, where the ring rests): the ring
+ * is out for both and comes back once, after the second; it was out, back in one jump when the
+ * first was done, and out again 100 ms later. Back a rung at a time, on a move to the dry stems
+ * too.
+ */
+static void test_bake_ring_pair(void)
+{
+	static const uint8_t pair[][3] = {{2, 0, 4}, {4, 0, 4}, {1, 3, 1}, {0, 2, 4}, {4, 2, 0}};
+
+	for (unsigned k = 0; k < 2 * sizeof(pair) / 3; k++) {
+		const uint8_t *q = pair[k / 2];
+		int outs = 0, jumps = 0;
+
+		bk_owner();
+		speed_taps(ENG_RWD, 1);
+		fn_to(true);
+		bk_fader(3, 255);
+		run(600);
+		bk_fader(1, q[0] * 255 / 4);
+		run(1500);
+		CHECK(E.bk.cur == q[0] && E.gr.lad == 0 && E.gr.bon);
+		for (int b = 0; b < 2000; b++) {
+			int was = E.gr.lad;
+
+			if (b == 0 || b == (k & 1 ? 200 : 150)) {
+				fader(1, q[b ? 2 : 1] * 1023 / 4);
+			}
+			step();
+			outs += E.gr.lad > was && was < 4 && E.gr.lad == 4;
+			jumps += E.gr.lad < was - 1;
+		}
+		CHECK(outs == 1 && jumps == 0 && E.gr.lad == 0 && E.gr.bon && E.bk.cur == q[2] && E.nacks == 0);
+		fn_to(false);
+		bk_done();
+	}
+	bake_grp = 3;
+}
+
 /* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
  * and the space up, a tap, then the ring / the color / both): counted at the speed the step
  * lands on, so the model is never over the cap, in the wait or after the landing.
@@ -13561,6 +13600,7 @@ int main(int argc, char **argv)
 	test_bake_down();
 	test_bake_ring_order();
 	test_bake_step_wait();
+	test_bake_ring_pair();
 	test_bake_orders();
 	test_bake_ride();
 	test_bake_pull();

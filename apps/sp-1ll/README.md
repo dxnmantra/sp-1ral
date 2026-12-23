@@ -798,9 +798,11 @@ not fit beside it. The ladder is taken by a washed stem's crossfade that does no
 wash's layer (or the bank itself) coming up with no room, and by the CPU guard before it fades or
 cuts anything (no flash). A step comes back 40 ms after the last step either way (a band's fade
 of 30 ms and 10 more: sooner, a step would be counted on bands still fading) when no wash move
-or song speed is on its way and the cap has room for it, so after a level move the ring is full
-again 120 ms after the last stem's crossfade (it was 4 s); 10 s after a guard's step, where the
-model was wrong. The bank off: all of it. The
+or song speed is on its way, the wash's fader has not moved for 500 ms and the cap has room for
+it, so after a level move the ring is full again about 0.6 s after the fader (it was 4 s), and a
+second move inside that half second finds the ring still out: it does not come back between the
+two and go out again. Always a rung at a time, on a move to the dry stems (where the ring rests)
+too; 10 s after a guard's step, where the model was wrong. The bank off: all of it. The
 console's cpu line shows the step as `lad=`. With space, color and ring up on a 24 kHz song of
 four stems a level move is 15 over the cap at the full bank and 25 under at step 1.
 

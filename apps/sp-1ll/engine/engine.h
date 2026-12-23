@@ -262,6 +262,25 @@ struct eng_ev {
  * No set record (or a bad one): 4 shape lanes, unbound (drawable, silent).
  */
 #define ENG_LANES     4
+/* The wash's movers (set bytes 501-506, 2 B each; 0 0 = off, a set from before them): three
+ * free-running slow modulators that keep a held wash from standing still. Byte 0: the shape (bits
+ * 0-2, ENG_MV_*) and the amount (bits 3-7, 0-31); byte 1: what it moves (bits 0-2, ENG_MT_*) and
+ * the period (bits 3-7: 0.3 s x 200^(n / 31), to 60 s). They run on the engine's block count:
+ * never reset by a loop, a seek, a stop or a level change.
+ */
+#define ENG_MOVERS    3
+enum { ENG_MV_OFF, ENG_MV_SINE, ENG_MV_SAW, ENG_MV_SQUARE, ENG_MV_RANDOM };
+/* the washed stems' level (down to -12 dB), their pan (odd and even slots apart), their filter
+ * (the slots' DJ filter, down from open); the space's wet, the color's amounts, the ring's wet
+ * (each +- half of where its fader has it: a device at its bottom stays off)
+ */
+enum { ENG_MT_NONE, ENG_MT_LEVEL, ENG_MT_PAN, ENG_MT_FILTER, ENG_MT_SPACE, ENG_MT_COLOR, ENG_MT_RING };
+struct eng_mover {
+	uint8_t shape, target;
+	bool on;      /* admitted */
+	uint32_t inc; /* its phase's step a block, Q32 */
+	float amt;    /* 0 .. 1 */
+};
 #define ENG_LANE_REC  16
 #define ENG_SET_MAGIC "SP1LSET1"
 #define ENG_DRAWS     48 /* the device draws record: "SLD1", u32 set id, 4 x 8 B, u32 crc32 */
@@ -354,6 +373,7 @@ struct eng_cfg {
 	uint32_t seed;        /* the chance rolls' RNGs (one per action) start from it */
 	uint16_t glide_ms;    /* shortest layer-switch glide (30) */
 	uint16_t mac_pickup;  /* Function: a macro waits for a fader move this big, of 1023 (20) */	uint8_t budget_pct;   /* CPU cap, % of 1,333 cycles per frame (85) */
+	uint8_t mv[2 * ENG_MOVERS]; /* the wash's movers, the set's bytes 501-506 (0: none) */
 	uint16_t cost[ENG_CY_N]; /* cycles per frame (eng_cycles) */
 	uint16_t rd_req_us;   /* eMMC read CPU, us per request (130) ... */
 	uint16_t rd_blk_us;   /* ... + us per 512 B block (120): SPIM, measured */
@@ -1155,8 +1175,10 @@ struct eng {
 	struct {                  /* node param bindings this block: instance, knob, offset */
 		int8_t id, p;
 		float off;
-	} lk[ENG_LANES];
+	} lk[ENG_LANES + 3 * ENG_MOVERS]; /* (+ the movers': the space's wet, the color's three amounts) */
 	uint8_t nlk;
+	struct eng_mover mv[ENG_MOVERS];
+	float mv_ring;            /* a mover's share of the ring's wet this block, -0.5 .. 0.5 */
 	float lmac[ENG_SLOTS];    /* the lanes' offset on each flavor macro this block */
 	struct {                  /* the draw context (Function tap, then hold) */
 		bool on;

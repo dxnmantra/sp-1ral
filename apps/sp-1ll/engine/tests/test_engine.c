@@ -6034,11 +6034,17 @@ static uint32_t hash_block(uint32_t h)
 /* Record the jam (room = a pool; arm while playing, the next bar starts it). Returns the
  * hash of what was heard from the start to the end.
  */
+static const uint8_t *jam_mv; /* the wash's movers in the jam's set (NULL: none) */
+static void movers(const uint8_t *m);
+
 static uint32_t jam_record(bool arm)
 {
 	uint32_t h = 2166136261u;
 
 	setup(0, 65536);
+	if (jam_mv) {
+		movers(jam_mv);
+	}
 	E.jam.blk = jst;
 	E.jam.room = arm;
 	jlen = 0;
@@ -6081,6 +6087,9 @@ static uint32_t jam_replay(int pre)
 	bool landed = !pre;
 
 	setup(0, 65536);
+	if (jam_mv) {
+		movers(jam_mv);
+	}
 	E.jam.blk = jst;
 	E.jam.room = true;
 	eng_set_list(&E, jitems, NSONG + 1, 0);
@@ -6195,27 +6204,34 @@ static void test_jam_chord_settings(void)
  */
 static void test_jam_bk(void)
 {
-	uint32_t a, b, ck;
+	static const uint8_t mv[6] = {(uint8_t)(ENG_MV_SINE | 31 << 3), ENG_MT_LEVEL, (uint8_t)(ENG_MV_RANDOM | 31 << 3), ENG_MT_PAN | 2 << 3};
+	uint32_t a, b, ck, plain = 0;
 
 	lofi_half = true;
 	bake_songs(3);
 	jam_bk = true;
-	jam_bkn = 0;
-	(void)jam_record(true);
-	uint32_t live = jam_bkn;
+	for (int pass = 0; pass < 2; pass++) { /* 1: with the wash's movers; the replay moves as the take did */
+		jam_mv = pass ? mv : NULL;
+		jam_bkn = 0;
+		(void)jam_record(true);
+		uint32_t live = jam_bkn;
 
-	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0 && jlen > 100 && jlog[jlen - 1] == ENG_JE_END);
-	CHECK(live > 100 && live < 500 && E.bk.cur == 0);
-	jam_items();
-	jam_bkn = 0;
-	a = jam_replay(0);
-	CHECK(jam_bkn == live);
-	ck = E.jam.ck;
-	CHECK(E.jam.ck >= 8 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0 && E.jam.late == 0);
-	b = jam_replay(900);
-	CHECK(a == b && E.jam.ck == ck && E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
-	printf("  jam with the wash raised: %u B log, a bake alone for %u blocks, %u checkpoints matched twice, replay %08x %s\n", jlen, live, ck, a,
-	       a == b ? "=" : "!=");
+		CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0 && jlen > 100 && jlog[jlen - 1] == ENG_JE_END);
+		CHECK(live > 100 && live < 500 && E.bk.cur == 0);
+		jam_items();
+		jam_bkn = 0;
+		a = jam_replay(0);
+		CHECK(jam_bkn == live);
+		ck = E.jam.ck;
+		CHECK(E.jam.ck >= 8 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0 && E.jam.late == 0);
+		b = jam_replay(900);
+		CHECK(a == b && a != plain && E.jam.ck == ck && E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
+		CHECK(E.mv[0].on == (pass == 1));
+		printf("  jam with the wash raised%s: %u B log, a bake alone for %u blocks, %u checkpoints matched twice, replay %08x %s\n",
+		       pass ? " and its movers" : "", jlen, live, ck, a, a == b ? "=" : "!=");
+		plain = a;
+	}
+	jam_mv = NULL;
 	jam_bk = false;
 	lofi_half = false;
 	make_songs();
@@ -9287,6 +9303,185 @@ static void test_lofi_resample(void)
 	}
 	CHECK(bad == 0 && same == 0);
 	make_songs();
+}
+
+/* The wash's movers (set bytes 501-506). */
+#define MV(shape, amt, target, per) (uint8_t)((shape) | (amt) << 3), (uint8_t)((target) | (per) << 3)
+
+static void movers(const uint8_t *m)
+{
+	static uint8_t rec[512];
+
+	memset(rec, 0, sizeof(rec));
+	memcpy(rec, ENG_SET_MAGIC, 8);
+	rec[164] = 1 + ENG_PAD_GRAIN;
+	rec[172] = 2;
+	memcpy(rec + 192, E.cfg.gmac, sizeof(E.cfg.gmac));
+	memcpy(rec + 501, m, 2 * ENG_MOVERS);
+	le32(rec + 508, eng_crc32(rec, 508));
+	eng_lanes_set(&E, rec);
+}
+
+/* 300 blocks of a song with drums and bass dry, other and vocals washed: the movers m, the
+ * wash up or down, the layer's fader dev (-1: none) up with it.
+ */
+static void mv_run(const uint8_t *m, bool up, int dev, int16_t (*o)[ENG_BLOCK * 2])
+{
+	bk_setup(2, true);
+	movers(m);
+	if (up) {
+		fn_to(true);
+		bk_fader(1, 255);
+		if (dev >= 0) {
+			bk_fader(dev, 255);
+		}
+		fn_to(false);
+	}
+	run(1500);
+	for (int b = 0; b < 300; b++) {
+		step();
+		memcpy(o[b], out, sizeof(out));
+	}
+}
+
+/* A level mover's value now, 0 .. 1, read back from washed slot 2's level offset. */
+static float mv_seen(void)
+{
+	return -E.slot[2].lvol.tgt / (0.5f * E.mv[0].amt * E.slot[2].vol.v);
+}
+
+static void test_bake_movers(void)
+{
+	static int16_t dry[300][ENG_BLOCK * 2], got[300][ENG_BLOCK * 2];
+	static const uint8_t none[6] = {0}, zero[6] = {MV(ENG_MV_SINE, 0, ENG_MT_LEVEL, 0), MV(ENG_MV_SAW, 0, ENG_MT_PAN, 5),
+						       MV(ENG_MV_RANDOM, 0, ENG_MT_SPACE, 9)};
+	static const uint8_t stems[6] = {MV(ENG_MV_SINE, 31, ENG_MT_LEVEL, 0), MV(ENG_MV_SAW, 31, ENG_MT_PAN, 3),
+					 MV(ENG_MV_SQUARE, 31, ENG_MT_FILTER, 1)};
+	static const int8_t dev_of[7] = {-1, -1, -1, -1, 0, 2, 3};
+
+	bake_grp = 12;
+	/* an amount of 0 is no mover: the wash as without */
+	mv_run(none, true, -1, dry);
+	CHECK(E.bk.cur == 2 && !E.mv[0].on && !E.mv[1].on && !E.mv[2].on);
+	bk_done();
+	mv_run(zero, true, -1, got);
+	CHECK(!E.mv[0].on && !E.mv[1].on && !E.mv[2].on && E.nacks == 0 && !memcmp(dry, got, sizeof(dry)));
+	bk_done();
+	/* each target moves the wash, the washed stems only */
+	for (int tg = ENG_MT_LEVEL; tg <= ENG_MT_RING; tg++) {
+		uint8_t m[6] = {MV(ENG_MV_SINE, 31, tg, 0)};
+		int d = dev_of[tg];
+
+		if (d >= 0) { /* a device: up without the mover, and with the mover at its bottom */
+			mv_run(m, true, -1, got);
+			CHECK(!memcmp(dry, got, sizeof(dry)));
+			bk_done();
+			mv_run(none, true, d, dry);
+			bk_done();
+		}
+		mv_run(m, true, d, got);
+		CHECK(E.mv[0].on && E.nacks == 0 && E.underruns == 0 && bk_one_level() && memcmp(dry, got, sizeof(dry)));
+		CHECK(E.slot[0].lvol.tgt == 0.0f && E.slot[1].lvol.tgt == 0.0f && E.slot[0].pan == 0.0f && E.slot[0].dj == 0.0f);
+		bk_done();
+		if (d >= 0) {
+			mv_run(none, true, -1, dry);
+			bk_done();
+		}
+	}
+	/* the wash down: nothing moves */
+	mv_run(none, false, -1, dry);
+	bk_done();
+	mv_run(stems, false, -1, got);
+	CHECK(E.mv[0].on && E.mv[1].on && E.mv[2].on && E.bk.cur == 0);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		CHECK(E.slot[n].lvol.tgt == 0.0f && E.slot[n].pan == 0.0f && E.slot[n].dj == 0.0f);
+	}
+	/* ... and up, all three at once: a level move in and out ends on one level, nothing refused */
+	fn_to(true);
+	bk_fader(1, 255);
+	run(1500);
+	CHECK(E.bk.cur == 2 && bk_one_level() && E.slot[2].lvol.tgt < 0.0f && E.slot[3].pan != 0.0f);
+	bk_fader(1, 0);
+	run(1500);
+	fn_to(false);
+	CHECK(E.bk.cur == 0 && bk_one_level() && E.nacks == 0 && E.underruns == 0 && E.slot[2].lvol.tgt == 0.0f);
+	bk_done();
+	/* the shapes, over three cycles of 0.3 s: 0 .. 1, the square's edges and the random one's glide no steps */
+	for (int sh = ENG_MV_SINE; sh <= ENG_MV_RANDOM; sh++) {
+		uint8_t m[6] = {MV(sh, 31, ENG_MT_LEVEL, 0)};
+		float lo = 1.0f, hi = 0.0f, was, jump = 0.0f;
+		int ends = 0, falls = 0;
+
+		mv_run(m, true, -1, got);
+		was = mv_seen();
+		for (int b = 0; b < 3 * 14400 / ENG_BLOCK; b++) {
+			step();
+			float v = mv_seen(), d = v > was ? v - was : was - v;
+
+			lo = v < lo ? v : lo;
+			hi = v > hi ? v : hi;
+			ends += v < 0.001f || v > 0.999f;
+			falls += was - v > 0.5f;
+			jump = d > jump && d < 0.5f ? d : jump;
+			was = v;
+		}
+		CHECK(lo >= 0.0f && hi <= 1.0f && jump < 0.2f && falls == (sh == ENG_MV_SAW ? 3 : 0));
+		CHECK(sh == ENG_MV_RANDOM ? hi - lo > 0.05f : lo < 0.01f && hi > 0.99f);
+		CHECK(sh != ENG_MV_SQUARE || ends > 2 * 14400 / ENG_BLOCK);
+		bk_done();
+	}
+	/* free-running: a saw of 60 s stands where the block count has it after a level change and a stop and Play */
+	{
+		static const uint8_t m[6] = {MV(ENG_MV_SAW, 31, ENG_MT_LEVEL, 31)};
+
+		mv_run(m, true, -1, got);
+		CHECK(E.mv[0].inc > 0 && (uint64_t)E.mv[0].inc * (60u * ENG_RATE / ENG_BLOCK) / 4294967296.0 > 0.999 &&
+		      (uint64_t)E.mv[0].inc * (60u * ENG_RATE / ENG_BLOCK) / 4294967296.0 < 1.001);
+		for (int pass = 0; pass < 3; pass++) {
+			if (pass == 1) {
+				fn_to(true);
+				bk_fader(1, 100);
+				fn_to(false);
+				run(1500);
+				CHECK(E.bk.cur == 1);
+			} else if (pass == 2) {
+				fn_stop();
+				run(200);
+				tap(ENG_PLAY);
+				run(600);
+				CHECK(E.playing);
+			}
+			float want = (float)((uint32_t)((uint64_t)(E.blk - 1) * E.mv[0].inc) >> 8) * (1.0f / 16777216.0f);
+
+			CHECK(bk_at(2) > 0 && mv_seen() > want - 0.0001f && mv_seen() < want + 0.0001f);
+		}
+		bk_done();
+	}
+	/* no room: the mover is refused, shown once, and the wash plays as without; a filter mover leaves no filter on */
+	for (int pass = 0; pass < 2; pass++) {
+		uint8_t m[6] = {MV(ENG_MV_SINE, 31, pass ? ENG_MT_FILTER : ENG_MT_LEVEL, 0)};
+
+		mv_run(none, true, -1, dry);
+		bk_done();
+		bk_setup(2, true);
+		E.cfg.cost[pass ? ENG_CY_FILTER : ENG_CY_LANE] = 2000;
+		movers(m);
+		CHECK(!E.mv[0].on && E.nacks == 1 && E.nk.why == ENG_NK_CPU);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			CHECK(!(E.fx[ENG_FX_F1 + n].on && E.fx[ENG_FX_F1 + n].tgt == n));
+		}
+		fn_to(true);
+		bk_fader(1, 255);
+		fn_to(false);
+		run(1500);
+		for (int b = 0; b < 300; b++) {
+			step();
+			memcpy(got[b], out, sizeof(out));
+		}
+		CHECK(!memcmp(dry, got, sizeof(dry)) && E.nacks == 1);
+		bk_done();
+	}
+	bake_grp = 3;
 }
 
 /* A wash wanted while stopped is what Play starts on: the washed stems' voices go to their bakes
@@ -12926,6 +13121,7 @@ int main(int argc, char **argv)
 	test_bake_four();
 	test_bake_speed();
 	test_bake_start();
+	test_bake_movers();
 	test_lofi_resample();
 	test_guard_speed();
 	test_bake_down();

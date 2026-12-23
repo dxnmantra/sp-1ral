@@ -428,6 +428,13 @@ GRAIN_HOLDS = ("hold the song", "leave the song")
 GRAIN_BARS = ("4 bars", "2 bars", "1 bar")
 # the baked wash's layer (settings["wash"], bytes 173-175, 178-191, 479-500)
 WASH_ON = ("mix", "group")  # the layer's color and space: on the whole mix, or on the wash only
+# the wash's movers (settings["wash"]["movers"], bytes 501-506, 2 B each): up to 3 of shape, target,
+# period (seconds, 0.3-60), amount (0-31; 0: off); none given: the floor; []: none
+MOVER_SHAPES = ("sine", "saw", "square", "random")
+MOVER_TARGETS = ("level", "pan", "filter", "space", "color", "ring")
+WASH_FLOOR = ({"shape": "sine", "target": "level", "period": 12.9, "amount": 7},
+              {"shape": "random", "target": "pan", "period": 50, "amount": 2},
+              {"shape": "sine", "target": "space", "period": 21.5, "amount": 14})
 WASH_KEYS = {"ring": ("pitch", "decay", "tone", "wet", "waves", "noise", "rate"),
              "color": ("drive", "wow", "crush", "tone", "noise"), "space": ("decay", "tone", "smear", "time", "wet")}
 
@@ -504,6 +511,22 @@ def _opt_new(names, v, what):
     return _opt(names, names[1] if v is None else v, what)
 
 
+def wash_movers(mv):
+    mv = WASH_FLOOR if mv is None else mv
+    if not isinstance(mv, (list, tuple)) or len(mv) > 3:
+        raise ValueError("wash.movers: up to 3")
+    out = bytearray(6)
+    for i, m in enumerate(mv):
+        per = m.get("period")
+        if isinstance(per, bool) or not isinstance(per, (int, float)) or not 0.3 <= per <= 60:
+            raise ValueError("wash.movers.period: 0.3-60 s")
+        n = math.floor(31 * math.log(per / 0.3) / math.log(200) + 0.5)
+        out[2 * i] = (_opt(MOVER_SHAPES, m.get("shape", "sine"), "wash.movers.shape")
+                      | _u8(m.get("amount"), "wash.movers.amount", 31) << 3)
+        out[2 * i + 1] = _opt(MOVER_TARGETS, m.get("target", "level"), "wash.movers.target") | n << 3
+    return bytes(out)
+
+
 def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=(),
                scenes=()) -> bytes:
     """The set record: block 0 (magic, 4 lane records (missing = off), the transient threshold
@@ -545,6 +568,7 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
         b[479:497] = bytes(row("color", 0)[:4] + row("space", 0) + row("color", 1)[:4] + row("space", 1))
         b[497], b[499] = row("color", 0)[4], row("color", 1)[4]  # the color's noise
     b[500] = _opt(WASH_ON, w.get("on"), "wash.on")
+    b[501:507] = wash_movers(w.get("movers"))
     for i, s in enumerate(shapes):
         b[96 + 8 * i:104 + 8 * i] = s
     struct.pack_into("<I", b, 160, zlib.crc32(raw))

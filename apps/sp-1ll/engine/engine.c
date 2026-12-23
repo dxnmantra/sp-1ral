@@ -215,6 +215,7 @@ static void scene_fire(struct eng *e, int n);
 static bool scene_cued(const struct eng *e);
 static bool scene_src(const struct eng *e, int n, int *j, int *k);
 static void lane_load(struct eng *e, int i, const uint8_t *r);
+static float bk_w(const struct eng *e, const struct eng_slot *s);
 static void slot_play(struct eng *e, int n, bool rev, bool half, bool reset);
 static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off);
 static void update_mutes(struct eng *e);
@@ -9145,7 +9146,7 @@ static void gr_bank(struct eng *e, float *l, float *r, int nb)
 	b->waves = (float)v[ENG_BK_WAVES] * (1.0f / 255.0f);
 	b->noise = (float)v[ENG_BK_NOISE] * (1.0f / 255.0f);
 	b->nrate = (float)v[ENG_BK_NRATE] * (1.0f / 255.0f);
-	b->wet = e->gr.bon && (bk_n(e) ? !(e->bk.swc >> 3 & 1u) : e->fx[ENG_FX_GRAIN].on) ? (float)v[ENG_BK_WET] * (1.0f / 255.0f) : 0.0f;
+	b->wet = e->gr.bon && (bk_n(e) ? !(e->bk.swc >> 3 & 1u) : e->fx[ENG_FX_GRAIN].on) ? clampf((float)v[ENG_BK_WET] * (1.0f / 255.0f) * (1.0f + e->mv_ring), 0.0f, 1.0f) : 0.0f;
 	/* no band driven (the ladder's last step): the wet out and in with the bands' fade */
 	e->gr.bduck = clampf(e->gr.bduck + (b->drv ? -1.0f : 1.0f) / FX_BANK_FADE, 0.0f, 1.0f);
 	b->wet *= 1.0f - e->gr.bduck;
@@ -9369,6 +9370,9 @@ static int lane_cost(const struct eng *e)
 		     (r[4] == ENG_SLOTS && r[3] != ENG_LB_NODE ? 3 * cy[ENG_CY_LBIND] : 0);
 		bl |= r[3] == ENG_LB_BLEND ? (r[4] == ENG_SLOTS ? 15u : 1u << r[4]) : 0u;
 	}
+	for (int i = 0; i < ENG_MOVERS; i++) { /* a mover: a lane's, on every slot where it moves the stems */
+		c += !e->mv[i].on ? 0 : cy[ENG_CY_LANE] + (e->mv[i].target <= ENG_MT_FILTER ? 3 * cy[ENG_CY_LBIND] : 0);
+	}
 	for (int n = 0; n < ENG_SLOTS; n++) { /* a blend on a slot with no split runs the split */
 		c += bl >> n & 1u && !e->slot[n].sc ? cy[ENG_CY_BLEND] : 0;
 	}
@@ -9436,6 +9440,36 @@ static bool lane_latch(struct eng *e, const uint8_t *r)
 		got |= was ? 0u : 1u << n;
 	}
 	return true;
+}
+
+/* The wash's movers from the set's settings (cfg.mv), admitted in order like the lanes: a mover's
+ * cycles (the ring down its ladder first), and for the filter the slots' DJ filters; refused: the
+ * nack, and that mover is off. A mover on a device moves the amount the hand set and brings
+ * nothing up, so it asks for no more than its own cycles.
+ */
+static void movers_set(struct eng *e)
+{
+	const uint8_t *rec = e->cfg.mv;
+
+	static const uint8_t dj[ENG_LANE_REC] = {[3] = ENG_LB_DJ, [4] = ENG_SLOTS};
+
+	for (int i = 0; i < ENG_MOVERS; i++) {
+		struct eng_mover *m = &e->mv[i];
+		uint8_t a = rec[2 * i], b = rec[2 * i + 1];
+		float sec = 0.3f * fx_exp2((float)(b >> 3) * (7.643856f / 31.0f)); /* 0.3 s x 200^(n / 31) */
+
+		m->shape = a & 7u;
+		m->target = b & 7u;
+		m->amt = (float)(a >> 3) * (1.0f / 31.0f);
+		m->inc = (uint32_t)(4294967296.0f * ENG_BLOCK / (sec * ENG_RATE));
+		m->on = e->cfg.pads == ENG_PAD_GRAIN && m->shape >= ENG_MV_SINE && m->shape <= ENG_MV_RANDOM && m->target >= ENG_MT_LEVEL &&
+			m->target <= ENG_MT_RING && a >> 3;
+		if (m->on && (!lad_fit(e, LAD_LOW) || (m->target == ENG_MT_FILTER && !lane_latch(e, dj)))) {
+			m->on = false;
+			e->refusals++;
+			nack(e, ENG_NK_BUSY);
+		}
+	}
 }
 
 void eng_lanes_set(struct eng *e, const uint8_t *set)
@@ -9508,6 +9542,11 @@ void eng_lanes_set(struct eng *e, const uint8_t *set)
 			nack(e, ENG_NK_BUSY);
 		}
 	}
+	memset(e->cfg.mv, 0, sizeof(e->cfg.mv));
+	if (ok) {
+		memcpy(e->cfg.mv, set + 501, sizeof(e->cfg.mv));
+	}
+	movers_set(e);
 }
 
 /* A scene's lane override: lane i takes record r (the device draw on it is dropped), admitted
@@ -9664,6 +9703,83 @@ static void lanes_step(struct eng *e)
 	}
 }
 
+/* A random mover's value in cycle k: the same whenever the engine runs (no state to keep). */
+static float mov_rnd(uint32_t k, int i)
+{
+	uint32_t x = (k + 0x9E3779B9u * (uint32_t)(i + 1)) * 0x85EBCA6Bu;
+
+	x ^= x >> 13;
+	x *= 0xC2B2AE35u;
+	return (float)((x ^ x >> 16) >> 8) * (1.0f / 16777216.0f);
+}
+
+/* Mover i now, 0 .. 1: its phase is the block count times its step. The square's edges are ramps
+ * (4 % of the cycle), the random one glides from one cycle's value to the next.
+ */
+static float mov_val(const struct eng *e, int i)
+{
+	const struct eng_mover *m = &e->mv[i];
+	uint64_t x = (uint64_t)e->blk * m->inc;
+	float ph = (float)((uint32_t)x >> 8) * (1.0f / 16777216.0f);
+	uint32_t k = (uint32_t)(x >> 32);
+
+	if (m->shape == ENG_MV_SINE) {
+		return 0.5f + 0.5f * fx_sin1(ph);
+	}
+	if (m->shape == ENG_MV_SAW) {
+		return ph;
+	}
+	if (m->shape == ENG_MV_SQUARE) {
+		float edge = ph < 0.5f ? (ph < 0.25f ? ph : 0.5f - ph) : -(ph < 0.75f ? ph - 0.5f : 1.0f - ph);
+
+		return clampf(0.5f + 25.0f * edge, 0.0f, 1.0f);
+	}
+	float a = mov_rnd(k, i);
+
+	return a + (mov_rnd(k + 1, i) - a) * ph * ph * (3.0f - 2.0f * ph);
+}
+
+/* The movers on what they move, with the lanes (lv: the slots' level offsets). A stem is moved by
+ * the share of its slot that reads a bake (bk_w): nothing with the wash down, in and out with a
+ * level move's crossfade. A device is moved around where its fader has it.
+ */
+static void movers_apply(struct eng *e, float *lv)
+{
+	e->mv_ring = 0.0f;
+	for (int i = 0; i < ENG_MOVERS; i++) {
+		const struct eng_mover *m = &e->mv[i];
+
+		if (!m->on || !bk_n(e)) {
+			continue;
+		}
+		float v = mov_val(e, i), bi = m->amt * (v - 0.5f);
+
+		for (int n = 0; m->target <= ENG_MT_FILTER && n < ENG_SLOTS; n++) {
+			struct eng_slot *s = &e->slot[n];
+			float w = bk_w(e, s);
+
+			if (m->target == ENG_MT_LEVEL) {
+				lv[n] -= 0.5f * m->amt * v * w * s->vol.v; /* (the gain is the square: -12 dB at most) */
+			} else if (m->target == ENG_MT_PAN) {
+				s->pan = clampf(s->pan + (n & 1 ? -2.0f : 2.0f) * bi * w, -1.0f, 1.0f);
+			} else {
+				s->dj = clampf(s->dj - 0.8f * m->amt * v * w, -1.0f, 1.0f);
+			}
+		}
+		if (m->target == ENG_MT_SPACE && e->gr.von) {
+			e->lk[e->nlk].id = ENG_FX_VERB;
+			e->lk[e->nlk].p = 8;
+			e->lk[e->nlk++].off = e->fx[ENG_FX_VERB].k[8] * bi;
+		}
+		for (int p = 0; m->target == ENG_MT_COLOR && e->gr.con && p < 3; p++) {
+			e->lk[e->nlk].id = ENG_FX_COLOR;
+			e->lk[e->nlk].p = (int8_t)p;
+			e->lk[e->nlk++].off = e->fx[ENG_FX_COLOR].k[p] * bi;
+		}
+		e->mv_ring += m->target == ENG_MT_RING ? bi : 0.0f;
+	}
+}
+
 /* After the macros: the offsets on their bindings (base = what the fader or macro set). A
  * follower lane on all slots skips its source; an effect param binding idles while its node's
  * instance is not on that slot.
@@ -9736,6 +9852,7 @@ static void lanes_apply(struct eng *e)
 			}
 		}
 	}
+	movers_apply(e, lv);
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		if (lv[n] != e->slot[n].lvol.tgt) {
 			ramp_to(&e->slot[n].lvol, lv[n], ENG_BLOCK);
@@ -11997,6 +12114,7 @@ static void jam_recall(struct eng *e)
 	e->draw.drawn = (uint8_t)st[8];
 	e->ch.src = (int8_t)b[JST_EXT + 48];
 	e->cfg.pads = b[JST_EXT + 49] <= ENG_PAD_GRAIN ? b[JST_EXT + 49] : ENG_PAD_CHORDS;
+	movers_set(e); /* the set's: free-running on the block count, which is the take's (blk0) */
 	e->cfg.rk_tap = b[JST_EXT + 50] & 1u;
 	e->cfg.fn_brake = b[JST_EXT + 50] >> 6 & 1u;
 	e->spd_i = b[500] && b[500] <= 2 * SPD_N + 1 ? (int8_t)(b[500] - SPD_N - 1) : 0;

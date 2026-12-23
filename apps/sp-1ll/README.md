@@ -587,6 +587,21 @@ again. Set settings: the entry's level and length, the devices' scenes,
 and whether color and space are on the whole mix or on the wash only (CONTRACTS, set bytes
 173-175, 178-191, 479-500; byte 498 is reserved).
 
+The wash's movers: up to three slow movements a set gives the wash (`wash.movers`, set bytes
+501-506), each a shape (sine, saw, square with eased edges, random: a glide from one value to the
+next), a period from 0.3 s to 60 s, an amount and what it moves: the washed stems' level (down by
+up to 12 dB), their pan (odd and even slots opposite ways), their DJ filter, or the space's wet,
+the color's drive, wow and crush, the ring's wet. They are free-running: counted on the engine's
+blocks, so a loop, a seek, a level change or a stop does not start them again, and a jam's replay
+moves as its take did. A stem is moved by the share of it that plays a bake: nothing with the wash
+down, in and out with a level move's crossfade. A device is moved around where its fader has it,
+in proportion (a fader at its bottom: nothing), so a mover brings no device up and asks the cap
+for nothing but its own few cycles (a filter mover: the slots' DJ filters, admitted with the set
+like a lane's; the ring goes down its ladder first; no room: the double flash once and that mover
+stays off for the set). A device the cap refused or the guard took is not moved until it is back.
+A set that names none gets a floor from the packers: the level over 12.9 s by 2 dB, the pan at
+random over 50 s, the space over 21.5 s; `"movers": []` is none, and so is a set packed before.
+
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
 before the rest of the master chain: cut a stem and it stays out of the grains. While the set
 plays, the 1.02 s window keeps rolling as a history of the mix,

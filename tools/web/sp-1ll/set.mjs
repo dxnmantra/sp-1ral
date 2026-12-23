@@ -67,6 +67,21 @@ export const GRAIN_BARS = ["4 bars", "2 bars", "1 bar"];
 export const WASH_ON = ["mix", "group"]; // what the layer's color and space are on (byte 500): the whole mix, or the wash only
 export const WASH_KEYS = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone", "noise"], space: ["decay", "tone", "smear", "time", "wet"] };
 const u8of = (v, what, hi = 255) => { if (!Number.isInteger(v) || v < 0 || v > hi) throw new Error(`${what}: 0-${hi}`); return v; };
+// the wash's movers (settings.wash.movers, bytes 501-506, 2 B each): up to 3 of { shape, target, period (seconds, 0.3-60),
+// amount (0-31; 0: off) }; none given: the floor (WASH_FLOOR); []: none
+export const MOVER_SHAPES = ["sine", "saw", "square", "random"], MOVER_TARGETS = ["level", "pan", "filter", "space", "color", "ring"];
+export const WASH_FLOOR = [{ shape: "sine", target: "level", period: 12.9, amount: 7 }, { shape: "random", target: "pan", period: 50, amount: 2 }, { shape: "sine", target: "space", period: 21.5, amount: 14 }];
+export const moverPeriod = (n) => 0.3 * 200 ** (n / 31); // a period byte's seconds
+function washMovers(w) {
+  const mv = w?.movers ?? WASH_FLOOR, out = new Uint8Array(6);
+  if (!Array.isArray(mv) || mv.length > 3) throw new Error("wash.movers: up to 3");
+  mv.forEach((m, i) => {
+    if (typeof m?.period !== "number" || m.period < 0.3 || m.period > 60) throw new Error("wash.movers.period: 0.3-60 s");
+    out[2 * i] = opt(MOVER_SHAPES, m.shape ?? "sine", "wash.movers.shape") | u8of(m.amount, "wash.movers.amount", 31) << 3;
+    out[2 * i + 1] = opt(MOVER_TARGETS, m.target ?? "level", "wash.movers.target") | Math.round(31 * Math.log(m.period / 0.3) / Math.log(200)) << 3;
+  });
+  return out;
+}
 const washBytes = (w) => [w?.scenes ? 1 : 0, w?.ramp == null ? 0 : u8of(w.ramp, "wash.ramp", 64), w?.entry == null ? 0 : u8of(w.entry, "wash.entry", 8)];
 /** part 0: the ring's two scenes (7 + 7 B, at 178); part 1: the color's and the space's, scene by scene (9 + 9 B, at 479);
  *  part 2: the color's noise in each scene (bytes 497 and 499). */
@@ -185,7 +200,7 @@ export function setRecord(j) {
   out.set(grainMapBytes(st.grain_map), 192);
   out.set(washBytes(st.wash), 173); out.set(washScenes(st.wash, 0), 178); out.set(washScenes(st.wash, 1), 479);
   { const nz = washScenes(st.wash, 2); out[497] = nz[0]; out[499] = nz[1]; }
-  out[500] = opt(WASH_ON, st.wash?.on, "wash.on");
+  out[500] = opt(WASH_ON, st.wash?.on, "wash.on"); out.set(washMovers(st.wash), 501);
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);
   d.setUint32(508, crc32(out.subarray(0, 508)), true);

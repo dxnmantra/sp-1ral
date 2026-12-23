@@ -1438,6 +1438,14 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498], wr[497], wr[499], wr[500]],
     [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 0, 51, 52, 2]);
   assert.deepEqual([...setRecord({ settings: { wash: { entry: 0 } } }).subarray(173, 176)], [0, 0, 0]);
+  // the wash's movers (bytes 501-506): none given = the floor, [] = none; shape | amount << 3, target | period << 3
+  assert.deepEqual([...wr.subarray(501, 507)], [57, 177, 20, 242, 113, 204]);
+  const wm = (movers) => ({ settings: { wash: { movers } } });
+  assert.deepEqual([...setRecord(wm([])).subarray(501, 507)], [0, 0, 0, 0, 0, 0]);
+  { const m = wm([{ shape: "square", target: "ring", period: 0.3, amount: 31 }, { shape: "saw", target: "filter", period: 60, amount: 1 }]);
+    assert.deepEqual([...setRecord(m).subarray(501, 507)], [3 | 31 << 3, 6, 2 | 1 << 3, 3 | 31 << 3, 0, 0]); eqBytes(setRecord(m), pySet(m), "wash movers"); }
+  for (const bad of [[{ period: 0.2, amount: 1 }], [{ period: 1, amount: 32 }], [{ period: 1, amount: 1, shape: "tri" }], [{ period: 1, amount: 1, target: "pitch" }], Array(4).fill({ period: 1, amount: 1 })])
+    assert.throws(() => setRecord(wm(bad)), /wash\.movers/);
   assert.throws(() => setRecord({ settings: { wash: { scenes: { ring: [[1], [2]] } } } }), /two scenes of 7/);
   // a set of songs with and without a baked wash is told; all with, all without, none: nothing to tell
   assert.match(SETM.washMixNote([3, 0, 4]), /^2 of 3 songs have a baked wash/);

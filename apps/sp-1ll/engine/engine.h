@@ -1165,14 +1165,14 @@ struct eng {
 		uint32_t at;     /* the block the fader came to want */
 		uint32_t fat;    /* the block the wash's fader last moved (by the pickup, from fref) */
 		uint16_t fref;
+		bool shh;        /* a try after the first refused in a move: its refusal is not shown */
+		bool tight;      /* a level had no room for a crossfade: the next is tried on each eighth note */
 		uint32_t lift_at; /* the master frame the armed lift fires by itself (2 bars) */
 		uint32_t retry;  /* a stem's switch was refused in a move: not again before this block */
 		uint32_t rf;     /* ... first at this block (0: none): one refusal is shown, the tries after are not */
-		bool shh;        /* a try after the first: its refusal is not shown */
-		bool tight; /* a level had no room for a crossfade: the next is tried on each eighth note */
 		uint32_t pull[4]; /* a waiting fader pulled down: the block of its last step (0: none) */
 		uint8_t moved[4]; /* ... the blocks it has now been away from where it was found */
-		uint8_t fast;     /* ... its last two steps came at a hand's speed, a bit a fader */
+		uint8_t hand[4];  /* ... it moved at a hand's speed this lately: FAD_HAND's blocks left, in twos */
 		uint8_t gt[4];    /* a taken fader's amount goes to this, of 255 */
 		uint8_t glide;    /* ... on its way there from where it was taken, a bit a fader */
 		bool rty;        /* a level was refused for room: asked again, not shown, until it lands */

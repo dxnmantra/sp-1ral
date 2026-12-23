@@ -10443,6 +10443,44 @@ static void pull_setup(int k)
 	no_thaw();
 }
 
+/* A pull that slows into its stop is a hand's: it moved at a hand's speed within the last
+ * 300 ms, so it is taken 110 ms after its last step (its last two steps came slowly, and it
+ * waited a creep's 250 ms: late under the hand). A creep, never fast, waits the 250 ms.
+ * Returns the blocks from the pull's last step (20 counts further down) to the take.
+ */
+static int pull_ease(int n, int blocks, bool ease)
+{
+	int last = -1, taken = -1;
+	uint32_t at = 0;
+
+	pull_setup(n);
+	fader(n, 1000);
+	run(50);
+	for (int b = 1; b <= blocks + 300 && taken < 0; b++) {
+		float u = b >= blocks ? 1.0f : (float)b / (float)blocks;
+		int v = 1000 - (int)lrintf(500.0f * (ease ? 1.0f - (1.0f - u) * (1.0f - u) : u));
+
+		fader(n, v);
+		run(1);
+		last = E.bk.pull[n] && E.bk.pull[n] != at ? b : last; /* (the take clears it) */
+		at = E.bk.pull[n] ? E.bk.pull[n] : at;
+		taken = !E.slot[n].mwait ? b : taken;
+	}
+	CHECK(last > 0 && taken > 0 && E.nacks == 0);
+	fn_to(false);
+	bk_done();
+	bake_grp = 3;
+	return taken - last;
+}
+
+static void test_bake_pull_ease(void)
+{
+	int hand = pull_ease(0, 400, true), creep = pull_ease(0, 1500, false);
+
+	CHECK(hand >= 55 && hand <= 57 && creep >= 125 && creep <= 127);
+	printf("  a pull that slows into its stop over 800 ms: taken %d ms after its last step; a creep of 3 s: %d ms\n", 2 * hand, 2 * creep);
+}
+
 static void test_bake_pull(void)
 {
 	uint32_t lcg = 1;
@@ -15254,6 +15292,7 @@ int main(int argc, char **argv)
 	test_bake_ride_ring();
 	test_bake_dip_loop();
 	test_bake_pull();
+	test_bake_pull_ease();
 	test_bake_drift();
 	test_bake_mover_cost();
 	test_bake_mover_room();

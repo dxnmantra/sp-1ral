@@ -8272,7 +8272,8 @@ static void bk_fwd(struct eng *e)
  * volume waits for the same deliberate move (vol_catch).
  */
 #define FAD_HOLD   3
-#define FAD_FAST   ENG_MS(60)  /* two steps of a pull this close: a hand's pull, and its end a clear stop */
+#define FAD_FAST   ENG_MS(60)  /* two steps of a pull this close: a hand's pull ... */
+#define FAD_HAND   ENG_MS(300) /* ... for this long (it slows into its stop), and its end a clear stop */
 #define FAD_STOP   ENG_MS(110) /* ... taken after this rest */
 #define FAD_REST   ENG_MS(250) /* a creep (it may be going on): after this */
 #define FAD_LEAK   ENG_MS(100)
@@ -8296,13 +8297,14 @@ static void bk_pull(struct eng *e)
 		uint16_t *ref = lay ? &s->mref : &s->fref; /* (home: the volume waits the same way) */
 		int x = e->fpos[n], d = x - (int)*ref;
 
+		e->bk.hand[n] = (uint8_t)(e->bk.hand[n] - (e->bk.hand[n] && e->blk % 2u == 0));
 		if (!(lay ? s->mwait : s->wait && e->ctx == C_HOME) || e->fpos[n] == 0xFFFFu) {
 			e->bk.pull[n] = 0;
 			e->bk.moved[n] = 0;
 		} else if (d > -FAD_NOISE && d < FAD_NOISE) {
 			e->bk.moved[n] = 0;
 			*ref = (uint16_t)(*ref + (e->blk % FAD_LEAK ? 0 : (d > 0) - (d < 0)));
-			if (e->bk.pull[n] && e->blk - e->bk.pull[n] >= (e->bk.fast >> n & 1u ? FAD_STOP : FAD_REST)) {
+			if (e->bk.pull[n] && e->blk - e->bk.pull[n] >= (e->bk.hand[n] ? FAD_STOP : FAD_REST)) {
 				bk_take(e, n);
 			}
 		} else if (++e->bk.moved[n] >= FAD_HOLD) {
@@ -8315,9 +8317,9 @@ static void bk_pull(struct eng *e)
 			} else if (d > 0 || x <= FAD_NOISE) {
 				bk_take(e, n);
 			} else {
-				bool fast = e->bk.pull[n] && e->blk - e->bk.pull[n] < FAD_FAST;
-
-				e->bk.fast = (uint8_t)((e->bk.fast & ~(1u << n)) | (fast ? 1u << n : 0u));
+				if (e->bk.pull[n] && e->blk - e->bk.pull[n] < FAD_FAST) {
+					e->bk.hand[n] = FAD_HAND / 2;
+				}
 				e->bk.pull[n] = e->blk ? e->blk : 1;
 			}
 		}

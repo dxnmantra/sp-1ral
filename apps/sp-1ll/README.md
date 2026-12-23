@@ -681,7 +681,8 @@ deliberate move: 20 of 1023 away from where it was found, for 6 ms (a spike of o
 a slow drift is followed and takes nothing). One pulled down is not taken on its way (its device
 would come up near full for the length of the pull): it is taken at the bottom, once it turns up
 again by 20, or where it comes to rest above the bottom, which means "this much": 110 ms after a
-pull at a hand's speed (two steps of 20 within 60 ms: a clear stop), 250 ms after a slower one (a
+pull at a hand's speed (two steps of 20 within 60 ms anywhere in its last 300 ms: a hand that
+slows into its stop is still a hand, and its end a clear stop), 250 ms after a slower one (a
 creep, which may be going on). Taken
 by any of these, the device's amount goes to the fader from where it is, 2 of 255 a block (the
 whole range in a quarter second, less for less), whether the fader moves on or not, and then

@@ -1438,8 +1438,8 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498], wr[497], wr[499], wr[500]],
     [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 0, 51, 52, 2]);
   assert.deepEqual([...setRecord({ settings: { wash: { entry: 0 } } }).subarray(173, 176)], [0, 0, 0]);
-  // the wash's movers (bytes 501-506): none given = the floor, [] = none; shape | amount << 3, target | period << 3
-  assert.deepEqual([...wr.subarray(501, 507)], [57, 177, 20, 242, 113, 204]);
+  // the wash's movers (bytes 501-506): none given = none, as []; shape | amount << 3, target | period << 3
+  assert.deepEqual([...wr.subarray(501, 507)], [0, 0, 0, 0, 0, 0]);
   const wm = (movers) => ({ settings: { wash: { movers } } });
   assert.deepEqual([...setRecord(wm([])).subarray(501, 507)], [0, 0, 0, 0, 0, 0]);
   { const m = wm([{ shape: "square", target: "ring", period: 0.3, amount: 31 }, { shape: "saw", target: "filter", period: 60, amount: 1 }]);

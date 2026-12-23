@@ -68,12 +68,11 @@ export const WASH_ON = ["mix", "group"]; // what the layer's color and space are
 export const WASH_KEYS = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone", "noise"], space: ["decay", "tone", "smear", "time", "wet"] };
 const u8of = (v, what, hi = 255) => { if (!Number.isInteger(v) || v < 0 || v > hi) throw new Error(`${what}: 0-${hi}`); return v; };
 // the wash's movers (settings.wash.movers, bytes 501-506, 2 B each): up to 3 of { shape, target, period (seconds, 0.3-60),
-// amount (0-31; 0: off) }; none given: the floor (WASH_FLOOR); []: none
+// amount (0-31; 0: off) }; none given: none
 export const MOVER_SHAPES = ["sine", "saw", "square", "random"], MOVER_TARGETS = ["level", "pan", "filter", "space", "color", "ring"];
-export const WASH_FLOOR = [{ shape: "sine", target: "level", period: 12.9, amount: 7 }, { shape: "random", target: "pan", period: 50, amount: 2 }, { shape: "sine", target: "space", period: 21.5, amount: 14 }];
 export const moverPeriod = (n) => 0.3 * 200 ** (n / 31); // a period byte's seconds
 function washMovers(w) {
-  const mv = w?.movers ?? WASH_FLOOR, out = new Uint8Array(6);
+  const mv = w?.movers ?? [], out = new Uint8Array(6);
   if (!Array.isArray(mv) || mv.length > 3) throw new Error("wash.movers: up to 3");
   mv.forEach((m, i) => {
     if (typeof m?.period !== "number" || m.period < 0.3 || m.period > 60) throw new Error("wash.movers.period: 0.3-60 s");

@@ -609,8 +609,7 @@ in proportion (a fader at its bottom: nothing), so a mover brings no device up a
 for nothing but its own few cycles (a filter mover: the slots' DJ filters, admitted with the set
 like a lane's; the ring goes down its ladder first; no room: the double flash once and that mover
 stays off for the set). A device the cap refused or the guard took is not moved until it is back.
-A set that names none gets a floor from the packers: the level over 12.9 s by 2 dB, the pan at
-random over 50 s, the space over 21.5 s; `"movers": []` is none, and so is a set packed before.
+A set that names none has none.
 
 The drift, under the movers and always there on a song with a baked wash: the layer's devices are
 never quite still. Three slow triangles at paces that do not line up move the space's wet (19 s,

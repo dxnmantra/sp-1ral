@@ -1549,6 +1549,216 @@ static int model_now(void)
 	return eng_fx_cycles(&E) + ENG_CPU_FRAME * E.cfg.budget_pct / 100 - eng_fx_budget(&E);
 }
 
+/* Song 0 with its stems again at the song speed's steps `bits` names (header byte 199), over the
+ * other songs' blocks: each the decoded stem through the player's Hermite at the step's ratio, as
+ * the packers make them, then the table's block.
+ */
+static void spd_song(uint8_t bits)
+{
+	static int16_t pcm[ENG_FPB * 2];
+	struct eng_song s;
+	uint32_t at = 1 + 4 * SBLK;
+
+	make_songs();
+	CHECK(eng_song_parse(img, LBA0, SLEN, &s) == 0);
+	for (int k = 0; k < 6; k++) {
+		for (int n = 0; bits >> k & 1u && n < 4; n++) {
+			uint32_t q = eng_spd_q16[eng_spd_step[k] + 3], nb = eng_spd_blocks(&s, n, eng_spd_step[k]);
+			uint8_t idx[2] = {0, 0};
+
+			for (uint32_t j = 0; j < nb * ENG_FPB; j++) {
+				uint64_t p = (uint64_t)j * q;
+				int64_t i = (int64_t)(p >> 16);
+				float u = (float)(p & 0xFFFF) / 65536.0f;
+
+				for (int c = 0; c < 2; c++) {
+					const int16_t *x = &ref[0][n][c];
+					float x0 = x[2 * (i ? i - 1 : 0)], x1 = i < FRAMES ? x[2 * i] : 0.0f;
+					float x2 = i + 1 < FRAMES ? x[2 * i + 2] : 0.0f, x3 = i + 2 < FRAMES ? x[2 * i + 4] : 0.0f;
+					float cc = 0.5f * (x2 - x0), v = x1 - x2, w = cc + v, a = w + v + 0.5f * (x3 - x1);
+					float y = ((a * u - (w + a)) * u + cc) * u + x1;
+
+					pcm[2 * (j % ENG_FPB) + c] = (int16_t)(y > 32767.0f ? 32767 : y < -32768.0f ? -32768 : lrintf(y));
+				}
+				if (j % ENG_FPB == ENG_FPB - 1) {
+					adpcm_encode(pcm, img + 512 * (size_t)(at + j / ENG_FPB), idx);
+				}
+			}
+			at += nb;
+		}
+	}
+	memset(img + 512 * (size_t)at, 0, 512);
+	img[199] = bits;
+	le32(img + 508, eng_crc32(img, 508));
+	items[0].blocks = at + 1;
+}
+
+/* A step to a baked speed and back (Function + rwd, then fwd; the same song without the tracks
+ * beside it, resampled as before): the tempo, the grid and the song's place are the resampled
+ * run's in every block, the stems are read from the speed's tracks at x 1 (the model's cycles
+ * those of x 1), silent for the blocks their rings take to fill, and what plays is the
+ * resampled run's sound.
+ */
+#define SPD_BLK 2300
+static struct {
+	uint32_t bpm;
+	int64_t g0;
+	double pos;
+	float level;
+	int cy;
+	int8_t bstep;
+} spd_tr[2][SPD_BLK];
+static int16_t spd_out[2][SPD_BLK][ENG_BLOCK * 2];
+
+static void spd_trace(int r, bool loop, bool cap)
+{
+	spd_song(r ? 0x04 : 0); /* step -1 */
+	if (cap) {
+		setup_cap(1);
+	} else {
+		setup(1, 65536);
+	}
+	E.cfg.pads = ENG_PAD_HCUE;
+	E.cfg.fn_brake = false;
+	P.lo = LBA0 + 1 + 4 * SBLK;
+	P.hi = LBA0 + items[0].blocks;
+	play_from_start();
+	for (int b = 0; b < SPD_BLK; b++) {
+		const struct eng_tl *t = &E.tl[0];
+
+		if (loop && b == 100) {
+			tap(ENG_PLAY);
+			b += 2;
+		}
+		if (b == 500 || b == 1400) {
+			key(ENG_FN, true);
+			run(5);
+			tap(b == 500 ? ENG_RWD : ENG_FWD);
+			key(ENG_FN, false);
+			b += 7;
+		}
+		step();
+		spd_tr[r][b].bpm = E.bpm;
+		spd_tr[r][b].g0 = E.g0_q;
+		spd_tr[r][b].bstep = t->bstep;
+		spd_tr[r][b].pos = ((double)t->S + t->sfrac / 4294967296.0) * eng_spd_q16[t->bstep + 3] / 65536.0;
+		spd_tr[r][b].cy = model_now();
+		CHECK(!t->bstep || (E.voice[E.slot[0].va].frac == 0 && t->inc_q == (uint64_t)1 << 32)); /* whole frames: no interpolation */
+		spd_tr[r][b].level = 0.0f;
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			spd_tr[r][b].level += (float)out[i] * out[i];
+		}
+		memcpy(spd_out[r][b], out, sizeof(out));
+	}
+	CHECK(E.loop_on == loop && E.underruns == 0 && E.spd_i == 0 && E.tl[0].bstep == 0 && (P.hits > 0) == (r == 1));
+}
+
+static void test_speed_baked(void)
+{
+	for (int loop = 0; loop < 2; loop++) {
+		int gap = 0, turned = 0, land = 0;
+		double off = 0.0, e2 = 0.0, s2 = 0.0;
+
+		spd_trace(0, loop, false);
+		CHECK(E.nacks == 0);
+		spd_trace(1, loop, false);
+		CHECK(E.nacks == 0);
+		for (int b = 0; b < SPD_BLK; b++) {
+			const __typeof__(spd_tr[0][0]) *a = &spd_tr[0][b], *k = &spd_tr[1][b];
+			double d = fabs(a->pos - k->pos);
+
+			CHECK(a->bpm == k->bpm && a->g0 == k->g0 && a->bstep == 0);
+			off = d > off ? d : off;
+			turned += k->bstep == -1;
+			land = land || k->bstep != -1 ? land : b;
+			gap += k->bstep && a->level > 0.0f && k->level == 0.0f;
+		}
+		/* in place: a frame's fraction off at most (a loop's ends are whole frames of the track read) */
+		CHECK(turned > 600 && off < (loop ? 2.0 : 1e-6));
+		CHECK(gap > 0 && gap < 40);
+		/* the sound, once the rings are full: the resampled run's, the tracks' second coding apart */
+		for (int b = land + 60; b < land + 560; b++) {
+			for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+				double d = spd_out[0][b][i] - spd_out[1][b][i];
+
+				e2 += d * d;
+				s2 += (double)spd_out[0][b][i] * spd_out[0][b][i];
+			}
+		}
+		CHECK(s2 > 0.0 && e2 < 0.01 * s2);
+		for (int b = 2000; !loop && b < SPD_BLK; b++) { /* and back at x 1: the same samples */
+			for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+				CHECK(abs(spd_out[0][b][i] - spd_out[1][b][i]) <= 1);
+			}
+		}
+	}
+	/* the measured table: four stems resampled at x 0.75 are over the cap and the step is refused;
+	 * with the tracks it is taken, and costs what x 1 does (less while the stems are cut)
+	 */
+	spd_trace(0, false, true);
+	CHECK(E.nacks > 0 && E.nk.why == ENG_NK_CPU && spd_tr[0][1000].bpm == spd_tr[0][400].bpm);
+	spd_trace(1, false, true);
+	CHECK(E.nacks == 0 && spd_tr[1][1000].bstep == -1 && spd_tr[1][1000].cy == spd_tr[1][400].cy);
+	for (int b = 500; b < 1400; b++) {
+		CHECK(spd_tr[1][b].cy <= spd_tr[1][400].cy);
+	}
+	make_songs();
+}
+
+/* On a baked speed's tracks a slot's half speed and reverse and the brake are what they are at
+ * x 1 (the track read slower, backward, braked): nothing refused, no underrun, the tracks stay,
+ * and the voices come back to the timeline's frame. A step taken while stopped turns at once,
+ * and the song plays the tracks from its start.
+ */
+static void spd_tap(int k)
+{
+	key(ENG_FN, true);
+	run(5);
+	tap(k);
+	key(ENG_FN, false);
+}
+
+static void test_speed_baked_play(void)
+{
+	spd_song(0x04);
+	setup(1, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	spd_tap(ENG_RWD); /* stopped: at once */
+	CHECK(E.spd_i == -1 && E.tl[0].bstep == -1 && E.tl[0].inc_q == (uint64_t)1 << 32 && E.nacks == 0);
+	play_from_start();
+	run(700);
+	CHECK(E.tl[0].S == E.M && E.voice[E.slot[0].va].ipos == E.M && E.underruns == 0 && P.bad == 0);
+	key(ENG_T2, true);
+	run(5);
+	tap(ENG_RWD);
+	key(ENG_T2, false);
+	run(600);
+	CHECK(E.slot[1].half && E.tl[0].bstep == -1 && E.nacks == 0 && E.underruns == 0);
+	key(ENG_T2, true);
+	run(5);
+	tap(ENG_RWD);
+	tap(ENG_FWD);
+	key(ENG_T2, false);
+	run(600);
+	CHECK(!E.slot[1].half && E.slot[1].rev && E.voice[E.slot[1].va].dir == -1 && E.nacks == 0 && E.underruns == 0);
+	key(ENG_FN, true);
+	step();
+	brk_press();
+	run(900); /* (2 beats, a third longer at this speed) */
+	CHECK(E.tape_v == 0.0f && E.voice[E.slot[0].va].det);
+	key(ENG_RWD, false);
+	for (int b = 0; b < 400 && E.tape; b++) {
+		step();
+	}
+	key(ENG_FN, false);
+	run(200);
+	CHECK(!E.tape && E.tl[0].bstep == -1 && E.voice[E.slot[0].va].ipos == E.tl[0].S && E.voice[E.slot[0].va].frac == 0);
+	spd_tap(ENG_FWD);
+	run(700);
+	CHECK(E.spd_i == 0 && E.tl[0].bstep == 0 && E.nacks == 0 && E.underruns == 0 && P.bad == 0);
+	make_songs();
+}
+
 static void test_brake_refused(void)
 {
 	struct eng_cfg c;
@@ -5943,6 +6153,21 @@ static bool jam_len;               /* jam_record: the loop's length doubled and 
 static bool jam_bk;                /* jam_record: a granular set; the wash raised to a bake alone at 2000-2400 */
 static uint32_t jam_bkn;           /* blocks a bake played alone in the run */
 static void bake_songs(int nb);
+static void spd_bake_song(uint8_t bits, int nb);
+static int jam_spd;                /* jam_record: song 0 baked at x 0.75; the song speed a step down at 1200, back at 3300 (2: down before the take) */
+static uint32_t jam_spdn;          /* blocks the song played its speed's tracks in the run */
+
+static void jam_spd_tap(int k)
+{
+	key(ENG_FN, true);
+	step();
+	key(k, true);
+	run(6);
+	key(k, false);
+	run(6);
+	key(ENG_FN, false);
+	step();
+}
 
 /* step() with the app's side: the ring drained every block, a stop committed at once. */
 static void jstep(void)
@@ -5982,6 +6207,15 @@ static void jam_gestures(uint32_t b)
 		 * is not in the log: the replay's check leaves it out)
 		 */
 		key(b < 250 ? ENG_FWD : ENG_RWD, b == 200 || b == 300);
+	}
+	if (jam_spd == 1 && (b / 100 == 12 || b / 100 == 33)) { /* Function + rocker: a step down, later back up */
+		int k = b < 3000 ? ENG_RWD : ENG_FWD, at = (int)(b % 100);
+
+		if (at == 0 || at == 13) {
+			key(ENG_FN, at == 0);
+		} else if (at == 1 || at == 7) {
+			key(k, at == 1);
+		}
 	}
 	if (jam_bk && b >= 1990 && b <= 2710) { /* Function held: fader 2 to the top (past its pickup), back down */
 		if (b == 2000 || b == 2700) {
@@ -6081,6 +6315,10 @@ static uint32_t jam_record(bool arm)
 	}
 	play_from_start();
 	run(700);
+	if (jam_spd == 2) {
+		jam_spd_tap(ENG_RWD);
+		run(400);
+	}
 	fn_play_tap();
 	CHECK(E.jam.mode == (arm ? ENG_JAM_ARMED : ENG_JAM_IDLE));
 	for (int i = 0; i < 2000 && (E.jam.mode == ENG_JAM_ARMED || (!arm && E.blk <= jam_t0)); i++) {
@@ -6092,6 +6330,7 @@ static uint32_t jam_record(bool arm)
 		jam_gestures(b);
 		jstep();
 		jam_bkn += E.bk.cur > 0 && !E.bk.st;
+		jam_spdn += E.tl[0].bstep != 0;
 		h = hash_block(h);
 	}
 	return h;
@@ -6138,6 +6377,7 @@ static uint32_t jam_replay(int pre)
 		step();
 		jam_gln += E.gl.st == ENG_GL_PLAY;
 		jam_bkn += E.jam.mode == ENG_JAM_PLAY && E.bk.cur > 0 && !E.bk.st;
+		jam_spdn += E.jam.mode == ENG_JAM_PLAY && E.tl[0].bstep != 0;
 		if (E.jam.want == 2) {
 			bar = E.jam.bar; /* playing: the take waits, the mix plays on */
 			CHECK(E.playing && E.jam.mode == ENG_JAM_IDLE);
@@ -6260,6 +6500,36 @@ static void test_jam_bk(void)
 		plain = a;
 	}
 	jam_mv = NULL;
+	jam_bk = false;
+	lofi_half = false;
+	make_songs();
+}
+
+/* A jam on a song baked at a speed: the step down and back in the take (the wash raised while
+ * the song plays the step's tracks), and a take begun on the step: the replay is on the same
+ * tracks for the same blocks and its checkpoints match the take's.
+ */
+static void test_jam_spd(void)
+{
+	lofi_half = true;
+	jam_bk = true;
+	for (jam_spd = 1; jam_spd <= 2; jam_spd++) {
+		spd_bake_song(0x04, 3);
+		jam_spdn = jam_bkn = 0;
+		(void)jam_record(true);
+		uint32_t live = jam_spdn, wash = jam_bkn;
+
+		CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0 && jlog[jlen - 1] == ENG_JE_END && E.underruns == 0);
+		CHECK(live > 1500 && wash > 100 && E.tl[0].bstep == (jam_spd == 2 ? -1 : 0));
+		jam_items();
+		jam_spdn = jam_bkn = 0;
+		(void)jam_replay(0);
+		/* (begun on the step: on its tracks from the take's load, every block the replay plays) */
+		CHECK((jam_spd == 2 ? jam_spdn > 4400 && E.tl[0].bstep == -1 : jam_spdn == live) && jam_bkn == wash && E.jam.ck >= 8 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0 && E.jam.late == 0);
+		printf("  jam on a baked speed%s: on the speed's tracks for %u blocks, the wash up for %u, %u checkpoints matched\n",
+		       jam_spd == 2 ? ", begun on it" : "", live, wash, (unsigned)E.jam.ck);
+	}
+	jam_spd = 0;
 	jam_bk = false;
 	lofi_half = false;
 	make_songs();
@@ -7177,6 +7447,35 @@ static void hc_put(int k, int beat)
 		img[36 + bit / 8 + i] |= (uint8_t)(v >> 8 * i);
 	}
 	le32(img + 508, eng_crc32(img, 508));
+}
+
+/* A hot cue on a baked speed's tracks (x 0.75): the jump lands on the cue's place in the song,
+ * the track's frame of it, on its grid point, with no nack and no underrun.
+ */
+static void test_speed_baked_cue(void)
+{
+	spd_song(0x04);
+	hc_put(1, 4);
+	setup(1, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	spd_tap(ENG_RWD);
+	play_from_start();
+	run_to(18 * 8000 + 2000); /* 40 ms past a 1/16 point of the 90 BPM the song has now: past the late window */
+	CHECK(E.tl[0].bstep == -1 && E.tl[0].S == E.M);
+	key(ENG_FN, true);
+	step();
+	key(ENG_T1, true);
+	run_to(19 * 8000 - ENG_BLOCK);
+	CHECK(E.tl[0].S > 140000 && E.npend == 1); /* not yet: on the snap grid */
+	run_to(19 * 8000 + ENG_BLOCK);
+	int64_t past = E.tl[0].S * 3 / 4 - 4 * 24000; /* the song's frames past the cue */
+
+	CHECK(past >= 0 && past <= 2 * ENG_BLOCK && E.npend == 0);
+	key(ENG_T1, false);
+	key(ENG_FN, false);
+	run(300);
+	CHECK(E.tl[0].bstep == -1 && E.nacks == 0 && E.underruns == 0 && P.bad == 0);
+	make_songs();
 }
 
 /* Function + Track pad modes (set byte 164) and the rocker settings (165, 166). */
@@ -9279,6 +9578,136 @@ static void test_bake_ring_rung(void)
 	}
 	CHECK(rungs == 31); /* (the sweep has every rung) */
 	bake_grp = 3;
+}
+
+/* Song 0 of bake_songs(nb) with all of it again at the song speed's steps `bits` names: each
+ * step's stems, then its wash tracks, every one its x 1 track decoded and put through the
+ * player's Hermite at the step's ratio, as the packers make them; the pad, the table's blocks
+ * (not read by the player).
+ */
+static uint32_t spd_put(uint32_t src, uint32_t stored, uint32_t q, uint32_t at, uint32_t nb)
+{
+	static int16_t x[(SBLK + 1) * ENG_FPB * 2], pcm[ENG_FPB * 2];
+	uint8_t idx[2] = {0, 0};
+
+	memset(x, 0, sizeof(x));
+	for (uint32_t b = 0; b * ENG_FPB < stored; b++) {
+		(void)adpcm_decode(img + 512 * (size_t)(src + b), x + 2 * ENG_FPB * b);
+	}
+	for (uint32_t j = 0; j < nb * ENG_FPB; j++) {
+		uint64_t p = (uint64_t)j * q;
+		int64_t i = (int64_t)(p >> 16), n = stored;
+		float u = (float)(p & 0xFFFF) / 65536.0f;
+
+		for (int c = 0; c < 2; c++) {
+			float x0 = x[2 * (i ? i - 1 : 0) + c], x1 = i < n ? x[2 * i + c] : 0.0f;
+			float x2 = i + 1 < n ? x[2 * i + 2 + c] : 0.0f, x3 = i + 2 < n ? x[2 * i + 4 + c] : 0.0f;
+			float cc = 0.5f * (x2 - x0), v = x1 - x2, w = cc + v, a = w + v + 0.5f * (x3 - x1);
+			float y = ((a * u - (w + a)) * u + cc) * u + x1;
+
+			pcm[2 * (j % ENG_FPB) + c] = (int16_t)(y > 32767.0f ? 32767 : y < -32768.0f ? -32768 : lrintf(y));
+		}
+		if (j % ENG_FPB == ENG_FPB - 1) {
+			adpcm_encode(pcm, img + 512 * (size_t)(at + j / ENG_FPB), idx);
+		}
+	}
+	return nb;
+}
+
+static void spd_bake_song(uint8_t bits, int nb)
+{
+	struct eng_song s;
+	uint32_t nt = (uint32_t)(nb * __builtin_popcount((unsigned)bake_grp)), at, first, tracks = nt;
+
+	bake_songs(nb);
+	CHECK(eng_song_parse(img, LBA0, items[0].blocks, &s) == 0 && s.nbake == nb);
+	first = at = 1 + (4 + nt) * BK_H;
+	for (int k = 0; k < 6; k++) {
+		uint32_t q = eng_spd_q16[eng_spd_step[k] + 3], stored = (s.frames + 1) >> 1;
+
+		for (uint32_t n = 0; bits >> k & 1u && n < 4 + nt; n++) {
+			at += spd_put(1 + n * BK_H, stored, q, at, n < 4 ? eng_spd_blocks(&s, (int)n, eng_spd_step[k]) : eng_spd_wblocks(&s, eng_spd_step[k]));
+			tracks++;
+		}
+	}
+	uint32_t tb = 1 + (tracks > 28 ? (tracks - 28 + 30) / 31 : 0);
+
+	at += nt > 1 && (at - first + tb - 1) % nt == 0;
+	memset(img + 512 * (size_t)at, 0, 512 * (size_t)tb);
+	img[199] = bits;
+	le32(img + 508, eng_crc32(img, 508));
+	items[0].blocks = at + tb;
+	CHECK(eng_song_parse(img, LBA0, items[0].blocks, &s) == 0 && s.spd == bits && s.nbake == nb);
+}
+
+/* The wash at a baked speed is the wash at x 1: its tracks are baked for the step too. Raised on
+ * a baked step the washed stems go to the step's wash tracks (it read the x 1 tracks against the
+ * step's timeline); the step back takes them to the x 1 tracks with the stems; a wash asked
+ * between a speed's tap and its beat lands on the step's tracks, never over the cap; the freeze
+ * loops on the step's track and comes back. The model's cycles are those of x 1.
+ */
+static uint32_t spd_wlba(int slot, int lv, int step)
+{
+	const struct eng_song *g = &E.tl[0].song;
+	uint32_t nb;
+
+	return step ? eng_spd_track(g, slot, lv, step, &nb) : g->bake + (uint32_t)(slot * g->nbake + lv - 1) * g->blen;
+}
+
+static bool spd_wash_at(int lv, int step)
+{
+	return E.tl[0].bstep == step && bk_all(lv) && E.voice[E.slot[0].va].lba == spd_wlba(0, lv, step) &&
+	       E.voice[E.slot[1].va].lba == spd_wlba(1, lv, step);
+}
+
+static void test_bake_speed_tracks(void)
+{
+	lofi_half = true;
+	spd_bake_song(0x04, 3);
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_GRAIN;
+	play_from_start();
+	run_to(60000);
+	fn_to(true);
+	bk_fader(1, 170);
+	run(700);
+	int x1 = bk_model();
+
+	CHECK(spd_wash_at(2, 0) && E.nacks == 0);
+	bk_fader(1, 0);
+	run(700);
+	fn_to(false);
+	speed_taps(ENG_RWD, 1);
+	CHECK(E.tl[0].bstep == -1 && bk_all(0) && E.nacks == 0);
+	fn_to(true);
+	bk_fader(1, 170); /* raised on the baked step */
+	run(700);
+	CHECK(spd_wash_at(2, -1) && bk_model() == x1 && E.nacks == 0 && E.underruns == 0 && P.bad == 0);
+	key(ENG_FWD, true); /* the freeze, and back */
+	run(200);
+	CHECK(E.bk.frz && bk_at(0) == -1 && E.tl[0].bstep == -1);
+	key(ENG_FWD, false);
+	run(1250);
+	CHECK(!E.bk.frz && spd_wash_at(2, -1) && E.nacks == 0);
+	fn_to(false);
+	speed_taps(ENG_FWD, 1); /* the step back with the wash up */
+	CHECK(spd_wash_at(2, 0) && bk_model() == x1 && E.nacks == 0 && E.underruns == 0);
+	fn_to(true);
+	bk_fader(1, 0);
+	run(700);
+	CHECK(bk_all(0));
+	bk_tap(ENG_RWD); /* the wash asked between the tap and its beat */
+	CHECK(E.bpm_steps == 1 && E.tl[0].bstep == 0);
+	bk_fader(1, 170);
+	int over = 0;
+
+	for (int b = 0; b < 900; b++) {
+		step();
+		over += bk_model() > ENG_CPU_FRAME * 85 / 100;
+	}
+	CHECK(spd_wash_at(2, -1) && !over && bk_model() == x1 && E.nacks == 0 && E.underruns == 0 && P.bad == 0);
+	fn_to(false);
+	bk_done();
 }
 
 /* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
@@ -14344,6 +14773,9 @@ int main(int argc, char **argv)
 	test_rest();
 	test_rocker_len();
 	test_speed_steps();
+	test_speed_baked();
+	test_speed_baked_play();
+	test_speed_baked_cue();
 	test_track_rocker();
 	test_brake();
 	test_fwd_nothing();
@@ -14419,6 +14851,7 @@ int main(int argc, char **argv)
 	test_bake_land();
 	test_bake_guard_hold();
 	test_bake_guard_out();
+	test_bake_speed_tracks();
 	test_bake_ring_again();
 	test_bake_orders();
 	test_bake_ride();
@@ -14499,6 +14932,7 @@ int main(int argc, char **argv)
 	test_snapback();
 	test_jam_replay();
 	test_jam_bk();
+	test_jam_spd();
 	test_jam_release();
 	test_jam_chord_settings();
 	test_jam_size();

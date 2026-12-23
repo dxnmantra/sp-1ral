@@ -70,6 +70,36 @@ uint32_t eng_spd_lba(const struct eng_song *s)
 	return s->lba + end;
 }
 
+uint32_t eng_spd_track(const struct eng_song *s, int i, int lv, int step, uint32_t *blocks)
+{
+	uint32_t at = eng_spd_lba(s), nt = s->nbake * (uint32_t)__builtin_popcount(s->bgrp);
+
+	*blocks = 0;
+	for (int k = 0; k < 6; k++) {
+		int st = eng_spd_step[k];
+		uint32_t wb = eng_spd_wblocks(s, st);
+
+		if (!(s->spd >> k & 1u)) {
+			continue;
+		}
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			uint32_t nb = eng_spd_blocks(s, n, st);
+
+			if (st == step && !lv && n == i) {
+				*blocks = nb;
+				return at;
+			}
+			at += nb;
+		}
+		if (st == step && lv) {
+			*blocks = wb;
+			return at + (uint32_t)(i * s->nbake + lv - 1) * wb;
+		}
+		at += nt * wb;
+	}
+	return 0;
+}
+
 /* 10^(q / 80) (q in 0.25 dB steps) by repeated multiplication: deterministic, no libm. */
 static float trim_gain(int q)
 {

@@ -469,6 +469,9 @@ struct eng_tl {
 	bool used;
 	bool run;         /* started: advances from master frame run_at */
 	bool lp;          /* inside the master loop */
+	int8_t bstep;     /* its stems are read at this baked speed step (0: the song's own): S, la, lz and
+			   * its voices count that track's frames, 65536 / the step's ratio a song frame
+			   */
 	int64_t run_at;
 	int64_t S;        /* song frame */
 	uint32_t sfrac;
@@ -507,7 +510,7 @@ struct eng_voice {
 	uint8_t stem, slot;
 	uint8_t bk;     /* the bake level it reads in its stem's place (0: the stem), + 0x80 in the freeze's loop */
 	int64_t start;  /* master frame a held voice starts on */
-	uint32_t lba, blocks;
+	uint32_t lba, frames;   /* its track: the first block, its frames at the song's rate (0: no track) */
 	float trim;
 	int64_t ipos;   /* source frame of h[1] */
 	uint32_t frac;  /* Q0.32 between h[1] and h[2] */
@@ -965,6 +968,8 @@ struct eng {
 	uint32_t bpm_tgt;
 	uint8_t bpm_steps; /* lead change: glide steps left, one per beat */
 	bool land;         /* inside a count: the songs at the tempo the step on its way lands on */
+	bool spd_turn;     /* the step on its way is a song speed's: where it lands the songs go to that speed's tracks */
+	uint8_t spd_dip;   /* slots cut for it (bit n), until their voices' rings are full on the new track */
 	bool started;   /* the master grid origin is set */
 
 	/* transport */
@@ -1426,6 +1431,10 @@ uint32_t eng_spd_blocks(const struct eng_song *s, int i, int step);
 uint32_t eng_spd_wblocks(const struct eng_song *s, int step);
 /* The first speed track's block (absolute): after the wash's tracks; no wash: after the stems and the note track. */
 uint32_t eng_spd_lba(const struct eng_song *s);
+/* A track at a baked step: its first block (absolute), its blocks (0: the song has none). lv 0:
+ * stem i's; else the wash's track of level lv for its washed stem i (the i-th of the group).
+ */
+uint32_t eng_spd_track(const struct eng_song *s, int i, int lv, int step, uint32_t *blocks);
 /* Chain record <-> struct. parse: false = not custom (the default chain: c holds its
  * structure, filter > color > granular > space, the rest 0, blend 255, grids 1/16; the
  * engine fills each effect's default params).

@@ -172,6 +172,7 @@ static void br_wrap(struct eng *e, struct eng_voice *v);
 static void br_clear(struct eng *e);
 static void cpu_guard(struct eng *e);
 static void land_fit(struct eng *e);
+static void voice_track(struct eng *e, struct eng_voice *v);
 static void chord_strike(struct eng *e, int deg, int off);
 static void hcue_jump(struct eng *e, int k, int64_t late);
 static int64_t hcue_frame(const struct eng_song *s, int k);
@@ -418,17 +419,31 @@ static uint32_t spd_mul(const struct eng *e, uint32_t x)
 /* Song frames per output frame (Q32.32): gridded songs follow the master tempo, others
  * play at their native tempo; x the bench speed either way (in the master BPM).
  */
-static uint64_t ratio_at(const struct eng *e, const struct eng_song *s, uint32_t bpm)
+static uint64_t ratio_at(const struct eng *e, const struct eng_song *s, uint32_t bpm, int step)
 {
-	if (bpm && s->bpm && (s->tflags & T_GRID)) {
-		return ((uint64_t)bpm << 32) / s->bpm;
+	if (bpm && s->bpm && (s->tflags & T_GRID)) { /* (a baked step's track: the song at that step's tempo) */
+		return ((uint64_t)bpm << 32) / (uint32_t)((uint64_t)s->bpm * spd_tab[step + SPD_N] >> 16);
 	}
 	return (uint64_t)spd_mul(e, e->cfg.speed_q16) << 16;
 }
 
-static uint64_t ratio(const struct eng *e, const struct eng_song *s)
+/* The baked step timeline t's stems are read at where the song speed asked lands: the speed's
+ * own, where the song follows the tempo and carries its stems at it; 0: the song's own stems,
+ * resampled.
+ */
+static int tl_bake(const struct eng *e, const struct eng_tl *t)
 {
-	return ratio_at(e, s, e->bpm);
+	const struct eng_song *s = &t->song;
+
+	if (!e->spd_i || !s->bpm || !(s->tflags & T_GRID)) {
+		return 0;
+	}
+	for (int k = 0; k < 6; k++) {
+		if (eng_spd_step[k] == e->spd_i && s->spd >> k & 1u) {
+			return e->spd_i;
+		}
+	}
+	return 0;
 }
 
 /* Song j's ratio as the model counts it: as it is, or (e->land) where a tempo step on its way
@@ -437,17 +452,62 @@ static uint64_t ratio(const struct eng *e, const struct eng_song *s)
  */
 static uint64_t inc_cnt(const struct eng *e, int j)
 {
-	return e->land ? ratio_at(e, &e->tl[j].song, e->bpm_tgt) : e->tl[j].inc_q;
+	const struct eng_tl *t = &e->tl[j];
+
+	return e->land ? ratio_at(e, &t->song, e->bpm_tgt, e->spd_turn ? tl_bake(e, t) : t->bstep) : t->inc_q;
+}
+
+/* The songs' ratios at the tempo: as their tracks are, or (asked) as where a song speed lands. */
+static void retempo_as(struct eng *e, bool asked)
+{
+	e->beat_q = beat_of(e->bpm);
+	for (int j = 0; j < ENG_SONGS; j++) {
+		struct eng_tl *t = &e->tl[j];
+
+		if (t->used) {
+			t->inc_q = ratio_at(e, &t->song, e->bpm, asked ? tl_bake(e, t) : t->bstep);
+		}
+	}
 }
 
 static void retempo(struct eng *e)
 {
-	e->beat_q = beat_of(e->bpm);
-	for (int j = 0; j < ENG_SONGS; j++) {
-		if (e->tl[j].used) {
-			e->tl[j].inc_q = ratio(e, &e->tl[j].song);
-		}
-	}
+	retempo_as(e, false);
+}
+
+/* p (Q32.32) x a / b, rounded down. */
+static int64_t q_scale(int64_t p, uint32_t a, uint32_t b)
+{
+	int64_t hi = (p >> 32) * a, q = floordiv(hi, b);
+	uint64_t lo = ((uint64_t)(hi - q * b) << 32) + (uint64_t)(uint32_t)p * a;
+
+	return (int64_t)((uint64_t)q << 32) + (int64_t)(lo / b);
+}
+
+/* A timeline counts its track's frames (eng_tl.bstep): song frame f there, and back; its end. */
+static int64_t tl_in(const struct eng_tl *t, int64_t f)
+{
+	return t->bstep ? q_scale((int64_t)((uint64_t)f << 32), 65536u, spd_tab[t->bstep + SPD_N]) >> 32 : f;
+}
+
+static int64_t tl_out(const struct eng_tl *t, int64_t f)
+{
+	return t->bstep ? q_scale((int64_t)((uint64_t)f << 32), spd_tab[t->bstep + SPD_N], 65536u) >> 32 : f;
+}
+
+/* ... and its voices play whole frames of that track (no interpolation at the track's own
+ * tempo: x 1's cost), the timeline's fraction of a frame behind it.
+ */
+static uint32_t tl_frac(const struct eng_tl *t)
+{
+	return t->bstep ? 0 : t->sfrac;
+}
+
+static int64_t tl_end(const struct eng_tl *t)
+{
+	uint32_t q = spd_tab[t->bstep + SPD_N];
+
+	return t->bstep ? (int64_t)(((uint64_t)t->song.frames * 65536u + q - 1) / q) : (int64_t)t->song.frames;
 }
 
 static uint64_t beat_or_nominal(const struct eng *e)
@@ -608,15 +668,121 @@ static void grid_moved(struct eng *e, int64_t pivot, uint32_t was)
 	}
 }
 
+#define BK_FROZEN 0x80u /* voice.bk: in the freeze's loop */
+
+/* A song speed's step lands: every song goes to the tracks it has for that speed (tl_bake), in
+ * place, as a wash's level without room does: its timeline counts the new track's frames from
+ * where it stands (the same place of the song: S, the loop, a snap-back's and a freeze's mark, a
+ * beat repeat's window), its voices read the new track from there and are silent until their
+ * rings are full. So a baked speed costs what x 1 costs, and what a song has no tracks for is
+ * resampled as before.
+ */
+static void spd_turn(struct eng *e, int j, int to)
+{
+	struct eng_tl *t = &e->tl[j];
+	uint32_t a = spd_tab[t->bstep + SPD_N], b = spd_tab[to + SPD_N];
+	int64_t p = q_scale((int64_t)((uint64_t)t->S << 32) + t->sfrac, a, b);
+
+	t->S = p >> 32;
+	t->sfrac = (uint32_t)p;
+	t->la = q_scale((int64_t)((uint64_t)t->la << 32), a, b) >> 32;
+	t->lz = q_scale((int64_t)((uint64_t)t->lz << 32), a, b) >> 32;
+	e->snb.la[j] = (int32_t)(q_scale((int64_t)((uint64_t)e->snb.la[j] << 32), a, b) >> 32);
+	if (j == e->lead && e->gr.mark >= 0) {
+		e->gr.mark = (int32_t)(q_scale((int64_t)((uint64_t)e->gr.mark << 32), a, b) >> 32);
+	}
+	if (e->brp.v >= 0 && e->voice[e->brp.v].tl == j) {
+		e->brp.la = q_scale((int64_t)((uint64_t)e->brp.la << 32), a, b) >> 32;
+		e->brp.lz = q_scale((int64_t)((uint64_t)e->brp.lz << 32), a, b) >> 32;
+	}
+	t->bstep = (int8_t)to;
+	for (int i = 0; i < ENG_VOICES; i++) {
+		struct eng_voice *v = &e->voice[i];
+
+		if (v->tl != j) {
+			continue;
+		}
+		p = q_scale((int64_t)((uint64_t)v->ipos << 32) + (int64_t)v->frac * v->dir, a, b);
+		v->ipos = v->dir > 0 ? p >> 32 : -((-p) >> 32);
+		v->frac = to ? 0 : (uint32_t)((p - (int64_t)((uint64_t)v->ipos << 32)) * v->dir);
+		uint8_t frozen = v->bk & BK_FROZEN;
+
+		if (frozen) { /* the freeze's loop: its start on the new track */
+			e->bk.fz[v->slot] = (int32_t)(q_scale((int64_t)((uint64_t)e->bk.fz[v->slot] << 32), a, b) >> 32);
+		}
+		voice_track(e, v);
+		v->bk |= frozen;
+	}
+}
+
+static void spd_land(struct eng *e)
+{
+	for (int j = 0; e->spd_turn && j < ENG_SONGS; j++) {
+		if (e->tl[j].used && tl_bake(e, &e->tl[j]) != e->tl[j].bstep) {
+			spd_turn(e, j, tl_bake(e, &e->tl[j]));
+		}
+	}
+	e->spd_turn = false;
+}
+
+/* The slots whose songs go to other tracks where the song speed on its way lands: any (cut:
+ * cut now, a block's ramp, as a Track key cuts).
+ */
+static bool spd_cut(struct eng *e, bool cut)
+{
+	bool any = false;
+
+	for (int n = 0; e->spd_turn && n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+		int j = s->va >= 0 ? e->voice[s->va].tl : -1;
+
+		if (j < 0 || tl_bake(e, &e->tl[j]) == e->tl[j].bstep) {
+			continue;
+		}
+		any = true;
+		if (cut) {
+			e->spd_dip |= (uint8_t)(1u << n);
+			ramp_to(&s->mute, 0.0f, ENG_BLOCK);
+		}
+	}
+	return any;
+}
+
+/* ... and back, a slot when its voices' rings are full on the new track. */
+static void spd_dips(struct eng *e)
+{
+	for (int n = 0; n < ENG_SLOTS && !(e->spd_turn && e->bpm_steps == 1); n++) {
+		struct eng_slot *s = &e->slot[n];
+
+		if (!(e->spd_dip >> n & 1u) || (s->va >= 0 && e->voice[s->va].under) || (s->vb >= 0 && e->voice[s->vb].under)) {
+			continue;
+		}
+		e->spd_dip &= (uint8_t)~(1u << n);
+		if (!s->cut && !s->setup && !e->gr.hold && !(e->bk.dip >> n & 1u)) {
+			ramp_to(&s->mute, 1.0f, ENG_BLOCK);
+		}
+	}
+}
+
 /* Lead change glide: one BPM step on every beat point, the grid re-anchored on it. */
 static void tempo_step(struct eng *e)
 {
+	spd_dips(e);
 	if (!e->bpm_steps || !e->playing || !e->beat_q) {
 		return;
 	}
 	grid_rebase(e);
-	if (e->g0_q + (int64_t)e->beat_q >= (int64_t)((uint64_t)(e->M + ENG_BLOCK) << 32)) {
-		return; /* no beat point in this block */
+	bool turn = e->bpm_steps == 1 && spd_cut(e, false);
+	int64_t next = e->g0_q + (int64_t)e->beat_q;
+
+	if (next >= (int64_t)((uint64_t)(e->M + ENG_BLOCK) << 32)) { /* no beat point in this block */
+		if (turn && next < (int64_t)((uint64_t)(e->M + 2 * ENG_BLOCK) << 32)) {
+			(void)spd_cut(e, true); /* in the next one: silent by then */
+		}
+		return;
+	}
+	if (turn && !e->spd_dip) {
+		return; /* asked inside the block before its beat: no time for the cut, the next beat */
 	}
 	e->g0_q += (int64_t)e->beat_q;
 	e->g0_k = (uint8_t)((e->g0_k + 1) % e->bpb);
@@ -625,6 +791,7 @@ static void tempo_step(struct eng *e)
 	e->bpm = (uint32_t)((int64_t)e->bpm + ((int64_t)e->bpm_tgt - (int64_t)e->bpm) / e->bpm_steps);
 	if (--e->bpm_steps == 0) {
 		e->bpm = e->bpm_tgt;
+		spd_land(e);
 	}
 	retempo(e);
 	grid_moved(e, e->g0_q, was);
@@ -728,7 +895,7 @@ static void tl_start(struct eng *e, int j, int64_t at)
 	if (t->run) {
 		return;
 	}
-	t->S = cue_start(&t->song) + tl_frames(t, at - bar_at(e, at));
+	t->S = tl_in(t, cue_start(&t->song)) + tl_frames(t, at - bar_at(e, at));
 	t->sfrac = 0;
 	t->run = true;
 	t->run_at = at;
@@ -764,8 +931,9 @@ static int tl_add(struct eng *e, const void *s)
 			memset(t, 0, sizeof(*t));
 			memcpy(&t->song, s, sizeof(t->song));
 			t->used = true;
-			t->inc_q = ratio(e, &t->song);
-			t->S = cue_start(&t->song);
+			t->bstep = (int8_t)(e->spd_turn ? 0 : tl_bake(e, t)); /* (a step on its way: turned where it lands) */
+			t->inc_q = ratio_at(e, &t->song, e->bpm, t->bstep);
+			t->S = tl_in(t, cue_start(&t->song));
 			return j;
 		}
 	}
@@ -830,7 +998,6 @@ static int loop_emax(const struct eng *e)
 
 /* ---- voices: block cache, fetch, resampler ---- */
 
-#define BK_FROZEN 0x80u /* voice.bk: in the freeze's loop */
 
 /* The baked wash (engine.h struct eng bk): the levels of the lead's bakes, in a granular set (the
  * lead has none: of the song before's that are still read, whose wash plays on); 0 = none.
@@ -882,8 +1049,10 @@ static void bk_src(const struct eng *e, struct eng_voice *v, int lv)
 	for (int i = 0; i < v->stem; i++) {
 		w += s->bgrp >> i & 1u;
 	}
-	v->lba = s->bake + (uint32_t)(w * s->nbake + lv - 1) * s->blen;
-	v->blocks = s->blen;
+	uint32_t nb, at = e->tl[v->tl].bstep ? eng_spd_track(s, w, lv, e->tl[v->tl].bstep, &nb) : 0;
+
+	v->lba = at ? at : s->bake + (uint32_t)(w * s->nbake + lv - 1) * s->blen;
+	v->frames = (uint32_t)tl_end(&e->tl[v->tl]);
 	v->sh = bk_sh(s);
 	v->mono = false;
 }
@@ -948,7 +1117,7 @@ static int cache_slot(const struct eng_voice *v, int32_t b)
 
 static bool fetch_slow(struct eng *e, struct eng_voice *v, int64_t f, float *x)
 {
-	if (!v->blocks || f < 0 || f >= (int64_t)e->tl[v->tl].song.frames) {
+	if (f < 0 || f >= (int64_t)v->frames) {
 		x[0] = x[1] = 0.0f;
 		return true;
 	}
@@ -1008,8 +1177,7 @@ static inline __attribute__((always_inline)) bool fetch(struct eng *e, struct en
 {
 	int64_t k = f - dec_f0(v);
 
-	if ((uint64_t)k < (uint64_t)dec_len(v) && v->dec_id >= 0 && v->blocks &&
-	    f < (int64_t)e->tl[v->tl].song.frames) {
+	if ((uint64_t)k < (uint64_t)dec_len(v) && v->dec_id >= 0 && f < (int64_t)v->frames) {
 		k >>= v->sh;
 		x[0] = (float)v->dec[2 * k];
 		x[1] = (float)v->dec[2 * k + 1];
@@ -1123,7 +1291,7 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	int64_t fpb = (int64_t)ENG_FPB << v->sh;
 	int cnt = 0;
 
-	if (!v->blocks) {
+	if (!v->frames) {
 		return 0;
 	}
 	if (f < 0 && v->dir > 0) {
@@ -1132,7 +1300,7 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	int32_t b = f >= 0 ? (int32_t)(f / fpb) : 0; /* f's block, stepped (one divide) */
 
 	for (int guard = 0; cnt < max && guard < 2 * max; guard++) {
-		if (f < 0 || f >= (int64_t)t->song.frames) {
+		if (f < 0 || f >= (int64_t)v->frames) {
 			break;
 		}
 		bool dup = false;
@@ -1220,6 +1388,7 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 	for (int i = 0; v->tl == e->lead && i < e->npend; i++) { /* a hot cue jump on its grid point */
 		if (e->pend[i].act == A_HCUE) {
 			base = hcue_frame(&e->tl[v->tl].song, e->pend[i].arg);
+			base = base < 0 ? base : tl_in(&e->tl[v->tl], base);
 		}
 	}
 	if (base >= 0) {
@@ -1271,7 +1440,7 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 
 			f = (lo + b - floordiv(b, nb) * nb) * bs;
 		}
-		if (f >= 0 && f < (int64_t)e->tl[v->tl].song.frames) {
+		if (f >= 0 && f < (int64_t)v->frames) {
 			pb[cnt++] = (int32_t)(f / (ENG_FPB << v->sh));
 		}
 	}
@@ -1361,7 +1530,7 @@ static void schedule(struct eng *e)
 		struct eng_voice *v = &e->voice[n];
 
 		cnt[n] = 0;
-		if (v->tl < 0 || !v->blocks) {
+		if (v->tl < 0 || !v->frames) {
 			continue;
 		}
 		npath[n] = cnt[n] = path(e, n, pb[n], v->npath);
@@ -1549,7 +1718,7 @@ static uint64_t read_rate(const struct eng *e, int n, bool half, bool held)
 	for (int i = 0; i < ENG_VOICES; i++) {
 		const struct eng_voice *v = &e->voice[i];
 
-		if (v->tl < 0 || !v->blocks || (v->hold && !held)) {
+		if (v->tl < 0 || !v->frames || (v->hold && !held)) {
 			continue;
 		}
 		bool h = v->slot == n && v->stem < ENG_SLOTS ? half : vslot(e, v)->half;
@@ -1623,8 +1792,8 @@ static int voice_spare(const struct eng *e)
 	return -1;
 }
 
-/* Voice v reads the track its stem has now (the stem, or its bake at the wash's level), nothing
- * of another kept: silent until its ring is full.
+/* Voice v reads the track its stem has now (the stem, its track at the timeline's baked speed,
+ * or its bake at the wash's level), nothing of another kept: silent until its ring is full.
  */
 static void voice_track(struct eng *e, struct eng_voice *v)
 {
@@ -1639,8 +1808,10 @@ static void voice_track(struct eng *e, struct eng_voice *v)
 		v->st[i] = ST_EMPTY;
 	}
 	v->dec_id = -1;
-	v->lba = s->stem[k].lba;
-	v->blocks = s->stem[k].blocks;
+	uint32_t nb = s->stem[k].blocks;
+
+	v->lba = e->tl[v->tl].bstep ? eng_spd_track(s, k, 0, e->tl[v->tl].bstep, &nb) : s->stem[k].lba;
+	v->frames = nb ? (uint32_t)tl_end(&e->tl[v->tl]) : 0;
 	v->sh = s->stem[k].sh;
 	v->mono = s->mono >> k & 1u;
 	v->under = v->fill = true;
@@ -1679,7 +1850,7 @@ static void voice_free(struct eng *e, int n)
 		br_clear(e);
 	}
 	e->voice[n].tl = -1;
-	e->voice[n].blocks = 0;
+	e->voice[n].frames = 0;
 	if (e->rd.busy && e->rd.voice == n) {
 		e->rd.voice = RD_DROP;
 	}
@@ -1693,8 +1864,8 @@ static void voice_start(struct eng *e, int n)
 
 	v->hold = false;
 	v->ipos = t->S;
-	v->frac = t->sfrac;
-	if (ring_ready(e, n) && reprime(e, v, t->S, t->sfrac)) {
+	v->frac = tl_frac(t);
+	if (ring_ready(e, n) && reprime(e, v, t->S, tl_frac(t))) {
 		v->fill = false;
 		v->uf = 1.0f;
 		v->ufd = 0.0f;
@@ -2601,7 +2772,7 @@ static void tape_land(struct eng *e)
 			v->dir = dir;
 			v->under = true; /* fade in from the landing */
 			v->uf = 0.0f;
-			if (!reprime(e, v, e->tl[v->tl].S, e->tl[v->tl].sfrac)) {
+			if (!reprime(e, v, e->tl[v->tl].S, tl_frac(&e->tl[v->tl]))) {
 				v->fill = true;
 			}
 		} else if (v->dir != dir) {
@@ -2725,7 +2896,7 @@ static void br_rejoin(struct eng *e)
 	if (v->tl >= 0 && !v->det && !v->hold) {
 		v->under = true;
 		v->uf = 0.0f;
-		if (!reprime(e, v, e->tl[v->tl].S, e->tl[v->tl].sfrac)) {
+		if (!reprime(e, v, e->tl[v->tl].S, tl_frac(&e->tl[v->tl]))) {
 			v->fill = true;
 		}
 	}
@@ -2760,7 +2931,7 @@ static bool br_start(struct eng *e, int n, int ex, uint8_t max, bool half)
 	int64_t len = loop_len(e, t, ex - half);
 
 	if (v->hold || v->det || v->under || v->dir < 0 || len < 4 * (int64_t)BR_EDGE ||
-	    v->ipos + len > (int64_t)t->song.frames) {
+	    v->ipos + len > (int64_t)v->frames) {
 		return false;
 	}
 	e->brp.slot = (int8_t)n;
@@ -2844,8 +3015,8 @@ static void br_wrap(struct eng *e, struct eng_voice *v)
 	int64_t len = loop_len(e, t, br_ex(k[0]) - e->brp.half);
 
 	e->brp.lz = e->brp.la + len;
-	if (e->brp.lz > (int64_t)t->song.frames) {
-		e->brp.lz = (int64_t)t->song.frames;
+	if (e->brp.lz > tl_end(t)) {
+		e->brp.lz = tl_end(t);
 	}
 	e->brp.fin = true;
 	(void)reprime(e, v, e->brp.la + (over < len ? over : 0), v->frac);
@@ -2889,7 +3060,7 @@ static void reprime_aligned(struct eng *e, int j)
 		struct eng_voice *v = &e->voice[n];
 
 		if (v->tl == j && !v->hold && aligned(e, n)) {
-			(void)reprime(e, v, e->tl[j].S, e->tl[j].sfrac);
+			(void)reprime(e, v, e->tl[j].S, tl_frac(&e->tl[j]));
 		}
 	}
 }
@@ -2914,7 +3085,7 @@ static void transport(struct eng *e, bool on)
 		e->M = 0;
 		e->g0_k = 0;
 		if (e->beat_q) {
-			int64_t d = ((int64_t)t->song.downbeat - t->S) * 65536 /
+			int64_t d = (tl_in(t, t->song.downbeat) - t->S) * 65536 /
 				    (int64_t)(t->inc_q >> 16);
 			int64_t x = (int64_t)((uint64_t)(d < 0 ? -d : d) << 32) % (int64_t)e->beat_q;
 
@@ -2931,6 +3102,7 @@ static void transport(struct eng *e, bool on)
 		if (e->bpm_steps) { /* a glide in progress lands at once */
 			e->bpm_steps = 0;
 			e->bpm = e->bpm_tgt;
+			spd_land(e);
 			retempo(e);
 		}
 		if (e->tape != TAPE_OFF) {
@@ -3106,7 +3278,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 			const struct eng_tl *t = &e->tl[j];
 			int64_t d = (t->lz - t->la) * arg;
 
-			if (t->used && t->lp && (t->la + d < 0 || t->lz + d > (int64_t)t->song.frames)) {
+			if (t->used && t->lp && (t->la + d < 0 || t->lz + d > tl_end(t))) {
 				nack(e, ENG_NK_RANGE);
 				return;
 			}
@@ -3157,7 +3329,7 @@ static void update_mutes(struct eng *e)
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
-		float want = (n == solo || !(s->cut || s->setup)) && !e->gr.hold && !(e->bk.dip >> n & 1u) ? 1.0f : 0.0f;
+		float want = (n == solo || !(s->cut || s->setup)) && !e->gr.hold && !((e->bk.dip | e->spd_dip) >> n & 1u) ? 1.0f : 0.0f;
 
 		if (want > s->mute.tgt) { /* an un-cut takes its voices' cost back: the cap */
 			s->mute.tgt = want;
@@ -3218,7 +3390,7 @@ static void slot_play(struct eng *e, int n, bool rev, bool half, bool reset)
 
 		if (aligned(e, m)) { /* rejoin the song's timeline */
 			v->dir = 1;
-			(void)reprime(e, v, e->tl[v->tl].S, e->tl[v->tl].sfrac);
+			(void)reprime(e, v, e->tl[v->tl].S, tl_frac(&e->tl[v->tl]));
 		} else if (v->dir != (rev ? -1 : 1)) {
 			turn(e, v, rev ? -1 : 1);
 		}
@@ -3302,7 +3474,7 @@ static void speed_step(struct eng *e, int dir)
 	uint32_t want = spd_mul(e, e->spd_base);
 
 	e->bpm = bpm ? want : 0; /* as it would be: the admission's numbers */
-	retempo(e);
+	retempo_as(e, true);
 	/* (the ring down its ladder for it; room a band fade away will do: the step lands on a beat) */
 	bool rd = admit(e, -1, false, 0), ok = rd && (lad_fit(e, LAD_LOW) || e->gr.lad_wait);
 
@@ -3326,9 +3498,12 @@ static void speed_step(struct eng *e, int dir)
 		grid_rebase(e);
 		e->bpm_tgt = want;
 		e->bpm_steps = 1;
+		e->spd_turn = true;
 	} else {
 		e->bpm = want;
 		e->bpm_steps = 0;
+		e->spd_turn = true;
+		spd_land(e);
 		retempo(e);
 	}
 }
@@ -3356,13 +3531,16 @@ static bool speed_back(struct eng *e)
 
 	e->spd_i = (int8_t)to;
 	e->bpm = bpm ? spd_mul(e, e->spd_base) : 0;
-	retempo(e);
+	retempo_as(e, true);
 	if (!admit(e, -1, false, 0)) {
 		e->spd_i = (int8_t)was;
 		e->bpm = bpm;
 		retempo(e);
 		return false;
 	}
+	e->spd_turn = true; /* (at once: the guard's step does not wait for a beat) */
+	spd_land(e);
+	retempo(e);
 	if (bpm && e->playing && e->started) {
 		e->g0_q += d - tempo_scale(e, d, bpm);
 		grid_moved(e, (int64_t)((uint64_t)e->M << 32), bpm);
@@ -4102,7 +4280,7 @@ static void ck_locate(struct eng *e, int64_t m)
 		struct eng_tl *t = &e->tl[j];
 
 		if (t->used && t->run) {
-			t->S = cue_start(&t->song) + tl_frames(t, m);
+			t->S = tl_in(t, cue_start(&t->song)) + tl_frames(t, m);
 			t->sfrac = 0;
 		}
 	}
@@ -4987,12 +5165,13 @@ static void hcue_jump(struct eng *e, int k, int64_t late)
 	struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
 	int64_t f = t && t->used && t->run ? hcue_frame(&t->song, k) : -1;
 
+	f = f < 0 ? f : tl_in(t, f);
 	if (f < 0) {
 		nack(e, ENG_NK_EMPTY);
 		return;
 	}
 	gl_put(e, GL_HCUE, (unsigned)k);
-	f += f + tl_frames(t, late) < (int64_t)t->song.frames ? tl_frames(t, late) : 0;
+	f += f + tl_frames(t, late) < tl_end(t) ? tl_frames(t, late) : 0;
 	if (t->lp) {
 		t->la += f - t->S;
 		t->lz += f - t->S;
@@ -5756,7 +5935,7 @@ static bool note_where(const struct eng *e, int vn, int64_t *seg)
 	if (!t->song.notes || t->nt.st != 2 || !t->nt.at[v->stem] || v->stem >= 4) {
 		return false;
 	}
-	*seg = note_seg(&t->song, v->ipos - (int64_t)SRC_LAG * v->dir);
+	*seg = note_seg(&t->song, tl_out(t, v->ipos - (int64_t)SRC_LAG * v->dir));
 	return *seg >= 0 && *seg < (int64_t)t->nt.len[v->stem] * 512;
 }
 
@@ -6666,8 +6845,8 @@ static void lad_tick(struct eng *e)
 		return; /* (a wash move or a song speed on its way: the step was taken for where it lands) */
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
-		if ((e->slot[n].vb >= 0 && e->slot[n].xown == X_BAKE) || e->bk.dip >> n & 1u) {
-			return; /* (in place: the step taken for the level it goes to) */
+		if ((e->slot[n].vb >= 0 && e->slot[n].xown == X_BAKE) || (e->bk.dip | e->spd_dip) >> n & 1u) {
+			return; /* (in place: the step taken for the level, the speed's tracks it goes to) */
 		}
 	}
 	if (up < e->gr.lad_min) { /* the guard's rung: a wash move takes the ring out below it and back to it, no further */
@@ -7549,7 +7728,7 @@ static void gr_out(struct eng *e, bool back)
 	struct eng_tl *t = e->lead >= 0 ? &e->tl[e->lead] : NULL;
 	struct eng_inst *x = &e->fx[ENG_FX_GRAIN];
 
-	if (back && e->gr.mark >= 0 && t && t->used && t->run && e->gr.mark < (int64_t)t->song.frames) {
+	if (back && e->gr.mark >= 0 && t && t->used && t->run && e->gr.mark < tl_end(t)) {
 		if (t->lp) {
 			t->la += e->gr.mark - t->S;
 			t->lz += e->gr.mark - t->S;
@@ -7696,7 +7875,7 @@ static void bk_unfreeze(struct eng *e)
 			v->dir = 1;
 			v->under = true;
 			v->uf = 0.0f;
-			if (!reprime(e, v, e->tl[v->tl].S, e->tl[v->tl].sfrac)) {
+			if (!reprime(e, v, e->tl[v->tl].S, tl_frac(&e->tl[v->tl]))) {
 				v->fill = true;
 			}
 		}
@@ -7909,7 +8088,7 @@ static void bk_fwd(struct eng *e)
 		struct eng_voice *v = s->va >= 0 ? &e->voice[s->va] : NULL;
 
 		if (!v || !v->bk || s->vb >= 0 || v->under || v->hold || !aligned(e, s->va) ||
-		    v->ipos + (int64_t)BK_FZ * (ENG_FPB << v->sh) > (int64_t)e->tl[v->tl].song.frames) {
+		    v->ipos + (int64_t)BK_FZ * (ENG_FPB << v->sh) > (int64_t)v->frames) {
 			continue; /* (a reversed or half-speed slot, a song's last quarter second: plays on) */
 		}
 		v->bk |= BK_FROZEN;
@@ -8192,7 +8371,7 @@ static void bk_dip_step(struct eng *e, int n)
 		return;
 	}
 	e->bk.dip &= (uint8_t)~(1u << n);
-	if (!s->cut && !s->setup && !e->gr.hold) {
+	if (!s->cut && !s->setup && !e->gr.hold && !(e->spd_dip >> n & 1u)) {
 		ramp_to(&s->mute, 1.0f, ENG_BLOCK);
 	}
 }
@@ -10319,7 +10498,8 @@ static void tap_tempo(struct eng *e, uint32_t raw)
 
 	bpm = bpm < 40u << 16 ? 40u << 16 : bpm > 300u << 16 ? 300u << 16 : bpm;
 	e->tap_bpm = (uint32_t)bpm;
-	e->spd_i = 0; /* a tapped tempo is the tempo: the song speed's step ends */
+	e->spd_i = 0; /* a tapped tempo is the tempo: the song speed's step ends, its tracks with it */
+	e->spd_turn = true;
 	if (e->playing && e->started && e->bpm) {
 		grid_rebase(e);
 		e->bpm_tgt = e->tap_bpm;
@@ -10327,6 +10507,7 @@ static void tap_tempo(struct eng *e, uint32_t raw)
 	} else {
 		e->bpm = e->tap_bpm;
 		e->bpm_steps = 0;
+		spd_land(e);
 		retempo(e);
 	}
 }
@@ -10642,11 +10823,11 @@ static bool fast_bounds(const struct eng *e, int n, int64_t *lo, int64_t *hi)
 	const struct eng_tl *t = &e->tl[v->tl];
 	bool wrap = e->loop_on && t->lp && aligned(e, n);
 
-	if (v->br || v->under || v->dec_id < 0 || !v->blocks) {
+	if (v->br || v->under || v->dec_id < 0 || !v->frames) {
 		return false;
 	}
 	int64_t f0 = dec_f0(v), top = f0 + dec_len(v) - 1; /* the decoded part */
-	top = top < (int64_t)t->song.frames - 1 ? top : (int64_t)t->song.frames - 1;
+	top = top < (int64_t)v->frames - 1 ? top : (int64_t)v->frames - 1;
 	if (v->dir > 0) { /* fetches ipos + 2 */
 		*lo = v->ipos;
 		*hi = top - 2;
@@ -10692,7 +10873,7 @@ static void voice_seg(struct eng *e, int vn, int s0, int s1, const float *g, con
 			(void)reprime(e, v, v->ipos, v->frac);
 		}
 	}
-	bool pre = run && v->dir > 0 && !v->br && !v->under && v->dec_id >= 0 && v->blocks;
+	bool pre = run && v->dir > 0 && !v->br && !v->under && v->dec_id >= 0 && v->frames;
 
 	if (pre) {
 		/* the segment's frames decoded before it runs (to the stored block's end at most):
@@ -11289,7 +11470,7 @@ static void song_end(struct eng *e)
 
 		if (v->tl >= 0 && !v->hold) {
 			any = true;
-			all &= e->tl[v->tl].S >= (int64_t)e->tl[v->tl].song.frames;
+			all &= e->tl[v->tl].S >= tl_end(&e->tl[v->tl]);
 		}
 	}
 	if (!e->playing || !any || !all) {
@@ -12071,8 +12252,8 @@ static uint16_t jam_ck(const struct eng *e)
 			memset(b, 0, 20);
 			if (t) {
 				wr32(b, t->song.uid);
-				wr64(b + 4, (uint64_t)t->S);
-				wr32(b + 12, t->sfrac);
+				wr64(b + 4, (uint64_t)tl_out(t, t->S)); /* (the song's frame; a baked track's fraction is let go) */
+				wr32(b + 12, t->bstep ? 0 : t->sfrac);
 				b[16] = v->stem;
 				b[17] = (uint8_t)v->dir;
 			}
@@ -12127,8 +12308,8 @@ static void jam_capture(const struct eng *e, uint8_t *b)
 			wr32(p + 8, song_extent(&t->song));
 			p[12] = v->stem;
 			p[14] = (uint8_t)(clampf(s->mac.v, 0.0f, 1.0f) * 255.0f + 0.5f);
-			wr64(q, (uint64_t)t->S);
-			wr32(q + 8, t->sfrac);
+			wr64(q, (uint64_t)tl_out(t, t->S));
+			wr32(q + 8, t->bstep ? 0 : t->sfrac);
 			lead = v->tl == e->lead && lead == 255 ? n : lead;
 		}
 		wr32(q + 12, f2u(s->vol.v));
@@ -12434,6 +12615,7 @@ static void jam_recall(struct eng *e)
 			if (j >= 0) {
 				struct eng_tl *t = &e->tl[j];
 
+				t->bstep = 0; /* (the song's frame: on the speed's tracks below) */
 				t->S = (int64_t)rd64(q);
 				t->sfrac = rd32(q + 8);
 				t->run = true;
@@ -12481,6 +12663,9 @@ static void jam_recall(struct eng *e)
 	e->cfg.fn_brake = b[JST_EXT + 50] >> 6 & 1u;
 	e->spd_i = b[500] && b[500] <= 2 * SPD_N + 1 ? (int8_t)(b[500] - SPD_N - 1) : 0;
 	e->spd_base = rd32(b + 501);
+	e->spd_turn = true; /* the songs on the tracks they have for the step */
+	spd_land(e);
+	retempo(e);
 	e->cfg.ch_wide = b[JST_EXT + 51] & 1u;
 	e->cfg.ch_cut = b[JST_EXT + 51] >> 1 & 1u;
 	e->cfg.ch_f3 = b[JST_EXT + 51] >> 2 & 1u;

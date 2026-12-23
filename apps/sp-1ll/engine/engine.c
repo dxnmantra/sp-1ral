@@ -1484,9 +1484,11 @@ static int read_cost(const struct eng *e)
 }
 
 static bool cpu_ok(struct eng *e);
-static bool lad_fit(struct eng *e);
+#define LAD_N   5 /* the band bank's shedding ladder (lad_tab) */
+#define LAD_LOW 3 /* its last step for all but a washed stem's crossfade: 5 bands */
+static bool lad_fit(struct eng *e, int last);
 static bool lad_fading(const struct eng *e);
-static bool lad_down(struct eng *e);
+static bool lad_down(struct eng *e, int last);
 static void lad_tick(struct eng *e);
 static bool room(const struct eng *e);
 static void gr_reset(struct eng *e);
@@ -1717,7 +1719,7 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 	}
 	s->vb = (int8_t)m;
 	/* the CPU cap (queued: when it fires); a washed stem's move takes the ring down its ladder first */
-	if (!(at > e->M && e->playing) && !(own == X_BAKE ? lad_fit(e) : cpu_ok(e))) {
+	if (!(at > e->M && e->playing) && !(own == X_BAKE ? lad_fit(e, LAD_N - 1) : cpu_ok(e))) {
 		voice_free(e, m);
 		s->vb = -1;
 		if (!(own == X_BAKE && e->gr.lad_wait)) { /* (the room is a fade away: bk_step tries again) */
@@ -6418,20 +6420,24 @@ static bool bank_runs(const struct eng *e)
  * quietest let go first; fx_bank_shed). The model: of ENG_BANK_CY about half is the bands, 10 a
  * band, half of that at 12 kHz less the lines between the samples; a band let go counts until it
  * has faded out (bank.live: FX_BANK_FADE blocks, 30 ms), so the first step's 40 are free at once
- * and the next two's 10 and 15 a fade later (lad_fit: the asker waits for them).
+ * and the next two's 10 and 15 a fade later (lad_fit: the asker waits for them). The last step is
+ * a washed stem's crossfade's alone: no band driven and the wet faded out with them, the bank then
+ * neither run nor counted, until the crossfade is over and the cap has room for it again.
  */
-#define LAD_N      4
 static bool fits(struct eng *e, int more);
 
 static const struct {
 	uint8_t half, bands;
-} lad_tab[LAD_N] = {{0, FX_BANK_N}, {1, FX_BANK_N}, {1, 8}, {1, 5}};
+} lad_tab[LAD_N] = {{0, FX_BANK_N}, {1, FX_BANK_N}, {1, 8}, {1, 5}, {1, 0}};
 
 #define LAD_BACK   ENG_MS(1000)  /* a step back up: this long after the last step down, and if it fits */
 #define LAD_GUARD  ENG_MS(10000) /* ... after the CPU guard took one (the model said it fit) */
 
 static int lad_cy(bool half, int live)
 {
+	if (!live) {
+		return 0; /* (not run: gr_bank) */
+	}
 	return ENG_BANK_CY - (half ? 40 : 0) - (FX_BANK_N - live) * (half ? 5 : 10);
 }
 
@@ -6449,10 +6455,10 @@ static void lad_set(struct eng *e, int step)
 	fx_bank_shed(&e->bank, lad_tab[step].half, lad_tab[step].bands);
 }
 
-/* A step down, if the bank runs and has one left. */
-static bool lad_down(struct eng *e)
+/* A step down, if the bank runs and has one left above step last. */
+static bool lad_down(struct eng *e, int last)
 {
-	if (!bank_runs(e) || e->gr.lad >= LAD_N - 1) {
+	if (!bank_runs(e) || e->gr.lad >= last) {
 		return false;
 	}
 	lad_set(e, e->gr.lad + 1);
@@ -6473,9 +6479,9 @@ static bool lad_faded(struct eng *e)
 	return bank_runs(e) && fits(e, lad_cy(e->bank.half, __builtin_popcount(e->bank.drv)) - bank_cy(e));
 }
 
-static bool lad_fit(struct eng *e)
+static bool lad_fit(struct eng *e, int last)
 {
-	while (!cpu_ok(e) && !lad_faded(e) && lad_down(e)) {
+	while (!cpu_ok(e) && !lad_faded(e) && lad_down(e, last)) {
 	}
 	e->gr.lad_wait = !cpu_ok(e) && lad_faded(e);
 	return cpu_ok(e);
@@ -7151,7 +7157,7 @@ static bool gm_fx(struct eng *e, int id, bool want, bool *on, bool *ref)
 		do { /* (no room: the ring down its ladder, a step a try) */
 			e->nk.over = 0;
 			*on = (x->tgt < 0 || x->tgt == ENG_TGT_MASTER) && latch(e, id, ENG_TGT_MASTER, -1, -1);
-		} while (!*on && e->nk.over && lad_down(e));
+		} while (!*on && e->nk.over && lad_down(e, LAD_LOW));
 		if (!*on && lad_fading(e)) { /* the room may be a fade away: lad_tick asks again */
 			e->gr.lad_dev = true;
 		} else if (!*on && !gr_take(e)) { /* the stems are dry and it does not fit (or the guard holds it) */
@@ -7244,7 +7250,7 @@ static void gr_devs(struct eng *e)
 	e->gr.bref = e->gr.bref && p[ENG_GP_BANK + ENG_BK_WET];
 	if (!e->gr.bon && p[ENG_GP_BANK + ENG_BK_WET] && !e->gr.bref) {
 		e->gr.bon = true;
-		if (!lad_fit(e)) {
+		if (!lad_fit(e, LAD_LOW)) {
 			e->gr.bon = false;
 			if (!gr_take(e)) {
 				e->gr.bref = true;
@@ -8226,7 +8232,7 @@ static int cpu_shed(struct eng *e, bool live)
 {
 	int best = -1, c;
 
-	if (live && lad_down(e)) { /* the ring's ladder first: no flash, a step back waits LAD_GUARD */
+	if (live && lad_down(e, LAD_LOW)) { /* the ring's ladder first: no flash, a step back waits LAD_GUARD */
 		e->gr.lad_at = e->blk + LAD_GUARD - LAD_BACK;
 		return 1;
 	}
@@ -9032,6 +9038,9 @@ static void gr_bank(struct eng *e, float *l, float *r, int nb)
 	b->noise = (float)v[ENG_BK_NOISE] * (1.0f / 255.0f);
 	b->nrate = (float)v[ENG_BK_NRATE] * (1.0f / 255.0f);
 	b->wet = e->gr.bon && (bk_n(e) ? !(e->bk.swc >> 3 & 1u) : e->fx[ENG_FX_GRAIN].on) ? (float)v[ENG_BK_WET] * (1.0f / 255.0f) : 0.0f;
+	/* no band driven (the ladder's last step): the wet out and in with the bands' fade */
+	e->gr.bduck = clampf(e->gr.bduck + (b->drv ? -1.0f : 1.0f) / FX_BANK_FADE, 0.0f, 1.0f);
+	b->wet *= 1.0f - e->gr.bduck;
 	if (v[ENG_BK_WRATE] >= 128) {
 		b->ph = clock_phase(e, e->M, beat_or_nominal(e) * 16u >> ((v[ENG_BK_WRATE] - 128) >> 4));
 	} else {
@@ -9039,6 +9048,9 @@ static void gr_bank(struct eng *e, float *l, float *r, int nb)
 		b->ph -= b->ph >= 1.0f ? 1.0f : 0.0f;
 	}
 	fx_bank_set(b, 1.0f);
+	if (!b->drv && !b->live && b->w0 == 0.0f && b->w1 == 0.0f) {
+		return; /* at rest on the ladder's last step */
+	}
 	fx_bank_run(b, l, r, nb);
 }
 

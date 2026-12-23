@@ -8781,7 +8781,7 @@ static int dn_step(int blocks)
 
 static void test_bake_down(void)
 {
-	for (int way = 0; way < 3; way++) {
+	for (int way = 0; way < 4; way++) {
 		uint32_t n0;
 		int before, over, gone = 0, model;
 
@@ -8794,18 +8794,20 @@ static void test_bake_down(void)
 		fn_to(true);
 		bk_fader(1, 255);
 		run(1500);
-		bk_fader(3, 255);
-		run(100);
+		if (way != 3) {
+			bk_fader(3, 255);
+			run(100);
+		}
 		if (way != 1) {
 			bk_fader(0, 255);
 			bk_fader(2, 255);
 		}
 		fn_to(false);
-		if (way == 1) {
+		if (way == 1 || way == 3) {
 			speed_taps(ENG_FWD, 2);
 		}
 		run(700);
-		CHECK(E.bk.cur == 4 && !E.bk.st && E.spd_i == (way == 0 ? -1 : way == 1 ? 2 : 0));
+		CHECK(E.bk.cur == 4 && !E.bk.st && E.spd_i == (way == 0 ? -1 : way == 2 ? 0 : 2));
 		model = bk_model();
 		n0 = E.nacks;
 		(void)dn_step(1);
@@ -8823,21 +8825,24 @@ static void test_bake_down(void)
 		for (int n = 0; n < ENG_SLOTS; n++) {
 			CHECK(E.slot[n].va >= 0 && !E.slot[n].cut && E.slot[n].mute.tgt == 1.0f && bk_at(n) == 0);
 		}
-		CHECK(gone > 0 && gone < 40 && over <= before + before / 4);
-		printf("  the wash down with no room (%s; the model %d of %d before): dry in place, the washed stems cut for %d ms, the largest sample step %d (%d in the 2 s before), no refusal\n",
-		       way == 0 ? "x 0.75, space + color + ring" : way == 1 ? "the ring, then x 1.5" : "slot 1 at half speed, space + color + ring",
-		       model, ENG_CPU_FRAME * 85 / 100, 2 * gone, over, before);
+		/* with the ring up its last step makes the crossfade's room; with none: in place */
+		CHECK((way == 3 ? gone > 0 : way == 0 || gone == 0) && gone < 40 && over <= before + before / 4);
+		printf("  the wash down with no room (%s; the model %d of %d before): dry, %s (%d ms), the largest sample step %d (%d in the 2 s before), no refusal\n",
+		       way == 0 ? "x 0.75, space + color + ring" : way == 1 ? "the ring, then x 1.5" :
+		       way == 2 ? "slot 1 at half speed, space + color + ring" : "space + color, then x 1.5",
+		       model, ENG_CPU_FRAME * 85 / 100, gone ? "in place, the washed stems cut" : "by crossfades, the ring off for them", 2 * gone, over, before);
 		fn_to(false);
 		bk_done();
 	}
-	/* a level refused for room is asked again when the room is back, with no hand on the fader: the
-	 * ring up at x 1.5, the wash from 4 to 2 refused (shown once); the speed back to x 1: level 2
+	/* a level refused for room is asked again when the room is back, with no hand on the fader: space
+	 * and color up at x 1.5, the wash from 4 to 2 refused (shown once); the speed back to x 1: level 2
 	 */
 	bk_owner();
 	fn_to(true);
 	bk_fader(1, 255);
 	run(1500);
-	bk_fader(3, 255);
+	bk_fader(0, 255);
+	bk_fader(2, 255);
 	fn_to(false);
 	speed_taps(ENG_FWD, 2);
 	run(700);
@@ -8852,6 +8857,48 @@ static void test_bake_down(void)
 	run(1500);
 	CHECK(E.spd_i == 0 && E.bk.cur == 2 && !E.bk.rty && bk_one_level() && E.nacks == n0 + 1 && E.underruns == 0);
 	bk_done();
+	bake_grp = 3;
+}
+
+/* The wash with the ring up at a song speed, in either order (the owner's song): the ring's fader
+ * up first (resting) and then the wash, or the wash and then the ring: admitted both ways, on the
+ * same model after. A washed stem's crossfade takes the ring's last step (no band, not counted)
+ * where the others do not make its room, and the ring is back after it.
+ */
+static void test_bake_ring_order(void)
+{
+	static const int8_t spd[] = {-2, -1, 1, 2};
+	int end[2];
+
+	for (unsigned k = 0; k < sizeof(spd); k++) {
+		for (int ring_first = 0; ring_first < 2; ring_first++) {
+			int deep = 0;
+
+			bk_owner();
+			speed_taps(spd[k] < 0 ? ENG_RWD : ENG_FWD, spd[k] < 0 ? -spd[k] : spd[k]);
+			fn_to(true);
+			bk_fader(ring_first ? 3 : 1, 255);
+			run(ring_first ? 100 : 1500);
+			bk_fader(ring_first ? 1 : 3, 255);
+			for (int b = 0; b < 4000; b++) {
+				step();
+				deep = E.gr.lad > deep ? E.gr.lad : deep;
+			}
+			CHECK(E.spd_i == spd[k] && E.bk.cur == 4 && bk_one_level() && E.gr.bon && !E.gr.bidle && E.gr.lad == 0 &&
+			      E.bank.drv == 0x3FF && E.gr.bduck == 0.0f && E.nacks == 0 && E.underruns == 0);
+			end[ring_first] = bk_model();
+			/* a level move there: the ring's last step for the crossfades, and back */
+			fader(1, 400);
+			for (int b = 0; b < 4000; b++) {
+				step();
+				deep = E.gr.lad > deep ? E.gr.lad : deep;
+			}
+			CHECK(E.bk.cur == 2 && bk_one_level() && E.gr.lad == 0 && E.nacks == 0 && deep <= 4);
+			fn_to(false);
+			bk_done();
+		}
+		CHECK(end[0] == end[1] && end[0] <= ENG_CPU_FRAME * 85 / 100);
+	}
 	bake_grp = 3;
 }
 
@@ -12688,6 +12735,7 @@ int main(int argc, char **argv)
 	test_lofi_resample();
 	test_guard_speed();
 	test_bake_down();
+	test_bake_ring_order();
 	test_bake_stall();
 	test_bake_ring_rest();
 	test_bake_ladder();

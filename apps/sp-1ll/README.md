@@ -402,7 +402,7 @@ cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 r
   f2, f3, f4, fm, color, color2, verb, wah, duck, brep, shift, shift2, grain), bit 16 a
   sounding chord, 17 brake, 19 the live slot; `macros`: the four flavor macros, %.
 - `down`: 1 while the stream is down; `lost`: event lines dropped (more than 8 waiting).
-- `lad`: the band bank's shedding step, 0 (all of it) to 3 (12 kHz, 5 bands).
+- `lad`: the band bank's shedding step, 0 (all of it) to 3 (12 kHz, 5 bands), 4 (out for a washed stem's crossfade).
 - `sw`: of `mean`, the cycles a frame the render thread was switched out for the threads above
   it (the USB stack's cooperative threads); interrupts stay in `mean`. `mean - sw` is the
   engine's own (with interrupts).
@@ -548,7 +548,8 @@ frozen). A move up or between levels with no voice, no read rate or no room unde
 is refused before any stem has gone (the nack, once), and is asked again every 250 ms without one
 for as long as the fader has that level: when the room is back (the song speed back to x 1, a
 device down, a stem cut) it goes by itself. The way down to the dry stems is never refused: where
-a stem's crossfade has no room, after the ring's whole ladder, the washed stems come down in
+a stem's crossfade has no room, after the ring's whole ladder (its last step takes the ring out for
+the crossfades), the washed stems come down in
 place: cut as a Track key cuts, their voices put on the stems where they stand (no second voice),
 and back when the stem is read, 12 to 16 ms on the host. While a move is on its way (a stem between two
 levels, a freeze held, the stems on their way back from one: about a second) what would raise the
@@ -737,7 +738,12 @@ ring, no step in the sound; counted 40 cycles less, free at once). Step 2 and 3:
 10 bands driven, the quietest let go first (the bank has no pluck, so no oldest string); a band let
 go fades out in 30 ms and is then neither run nor counted (5 a band at 12 kHz: 10 and 15 more
 cycles; what asked waits the 30 ms for them), and rings up from silence when it is driven again.
-It is taken by a washed stem's crossfade that does not fit, by a device of the
+Step 4 is a washed stem's crossfade's alone: no band driven and the ring's wet out with their
+fade, the bank then neither run nor counted; it comes back as the others do. So the wash moves
+with the ring up at any song speed, in whichever order the two faders came up (the ring's fader up
+first, and the first stem's move onto a bake was asked for with the whole ring and refused at any
+speed but x 1; the wash first, and it was not): the ring is out for the crossfades where they do
+not fit beside it. The ladder is taken by a washed stem's crossfade that does not fit, by a device of the
 wash's layer (or the bank itself) coming up with no room, and by the CPU guard before it fades or
 cuts anything (no flash). A step comes back 1 s after the last step down when no washed stem is
 crossfading and the cap has room for it (10 s after a guard's step); the bank off: all of it. The

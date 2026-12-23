@@ -125,11 +125,39 @@ static void make_song(int i, uint32_t bpm, uint8_t roll)
 	items[i] = (struct eng_item){.lba = LBA(i), .blocks = SLEN};
 }
 
+/* The three songs. Encoding them is most of a test's time, and the tests ask for the same few
+ * kinds over and over: a kind made before is copied back.
+ */
 static void make_songs(void)
 {
+	static struct {
+		int key[8];
+		uint8_t *img;
+		int16_t *ref;
+		struct eng_item items[NSONG];
+	} memo[8], *m;
+	const int key[8] = {lofi_sh, lofi_hiss, kick_mode, sine_mode, stem_sh[0], stem_sh[1], stem_sh[2], stem_sh[3]};
+	const size_t len = (size_t)NSONG * SLEN * 512;
+
+	for (m = memo; m < memo + 8 && m->img; m++) {
+		if (!memcmp(m->key, key, sizeof(key))) {
+			memcpy(img, m->img, len);
+			memcpy(ref, m->ref, sizeof(ref));
+			memcpy(items, m->items, sizeof(items));
+			return;
+		}
+	}
 	make_song(0, 120, 0);
 	make_song(1, 120, 0x1B);
 	make_song(2, 100, 0);
+	if (m < memo + 8) {
+		memcpy(m->key, key, sizeof(key));
+		m->img = malloc(len);
+		m->ref = malloc(sizeof(ref));
+		memcpy(m->img, img, len);
+		memcpy(m->ref, ref, sizeof(ref));
+		memcpy(m->items, items, sizeof(items));
+	}
 }
 
 /* The port: one read in flight, answered `lat` blocks later (0 = before the next block). */

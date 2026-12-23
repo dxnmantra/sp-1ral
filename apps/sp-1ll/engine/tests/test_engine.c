@@ -11538,12 +11538,30 @@ static void test_bake_place(void)
 
 /* Back from the wash's layer a slot's volume does not jump to its fader (left where the layer had
  * it): it holds until the fader's first deliberate move (20 of 1023 for 3 blocks: not a spike,
- * not the fader's noise), then goes to it over 150 ms, following the hand on the way.
+ * not the fader's noise), then moves with the hand by the part of the travel left that way, never
+ * against it and never by a jump, and is the fader again once the two meet. The fader left low
+ * and pushed up does not pull the volume down (it glided to the fader: 1.00 fell to 0.39).
  */
+static float catch_walk(int from, int to, float *worst, int *against)
+{
+	float was = E.slot[1].vol.v;
+
+	for (int b = 0; b <= 60; b++) {
+		fader(1, from + (to - from) * (b < 40 ? b : 40) / 40);
+		step();
+		float d = E.slot[1].vol.v - was;
+
+		*worst = fabsf(d) > *worst ? fabsf(d) : *worst;
+		*against += to > from ? d < -1e-6f : d > 1e-6f;
+		was = E.slot[1].vol.v;
+	}
+	return was;
+}
+
 static void test_bake_catch(void)
 {
-	float worst = 0.0f, was, v0 = 500.0f / 1023.0f;
-	int there = -1;
+	float worst = 0.0f, v0 = 500.0f / 1023.0f, v;
+	int against = 0;
 	uint32_t lcg = 7;
 
 	bk_setup(2, true);
@@ -11565,23 +11583,37 @@ static void test_bake_catch(void)
 		run(1);
 	}
 	CHECK(E.slot[1].wait && E.slot[1].vol.v == E.slot[1].vol.tgt && fabsf(E.slot[1].vol.v - v0) < 0.002f);
-	was = E.slot[1].vol.v;
-	fader(1, 980);
-	for (int b = 0; b < 100; b++) {
-		step();
-		if (b == 20) {
-			fader(1, 950); /* the hand goes on inside the ramp: its end moves with it */
-		}
-		worst = fabsf(E.slot[1].vol.v - was) > worst ? fabsf(E.slot[1].vol.v - was) : worst;
-		was = E.slot[1].vol.v;
-		there = there < 0 && fabsf(was - 950.0f / 1023.0f) < 0.002f ? b : there;
-	}
-	CHECK(!E.slot[1].wait && there > 60 && there <= 76 && worst < 0.012f && E.bk.cur == 2 && E.nacks == 0);
-	fader(1, 900); /* there: the fader is followed as ever */
+	v = catch_walk(1012, 506, &worst, &against); /* down half the way: half the volume */
+	CHECK(!E.slot[1].wait && fabsf(v - v0 / 2.0f) < 0.01f && !against && worst < 0.03f); /* (0.024: the 3 blocks' travel that made it a move) */
+	v = catch_walk(506, 1000, &worst, &against); /* back up: where it was */
+	CHECK(fabsf(v - v0 * 1000.0f / 1012.0f) < 0.01f && !against && worst < 0.03f);
+	v = catch_walk(1000, 1023, &worst, &against); /* the top: the two meet (the travel left there is short and steep) */
+	CHECK(fabsf(v - 1.0f) < 0.002f && !E.slot[1].scale && !against);
+	fader(1, 900); /* the fader is followed as ever */
 	run(3);
-	CHECK(fabsf(E.slot[1].vol.v - 900.0f / 1023.0f) < 0.002f);
+	CHECK(fabsf(E.slot[1].vol.v - 900.0f / 1023.0f) < 0.002f && E.bk.cur == 2 && E.nacks == 0);
 	bk_done();
-	printf("  baked wash: back in the home layer the volume goes to its fader in %d ms, %.4f a block at most\n", 2 * there, worst);
+	/* the volume full, the fader left at 200 by the layer and pushed up 200: it stays full */
+	bk_setup(2, true);
+	faders(1023, 1023, 1023, 1023);
+	run(100);
+	fn_to(true);
+	bk_fader(1, 50);
+	fn_to(false);
+	run(700);
+	CHECK(E.slot[1].wait && E.slot[1].vol.v == 1.0f);
+	worst = 0.0f;
+	v = catch_walk(200, 400, &worst, &against);
+	CHECK(!E.slot[1].wait && v == 1.0f && !against);
+	v = catch_walk(400, 100, &worst, &against); /* down past where it was left: half of that travel, half the volume */
+	CHECK(fabsf(v - 0.5f) < 0.03f && !against && worst < 0.045f); /* (300 counts in 80 ms over 200 of travel) */
+	v = catch_walk(100, 0, &worst, &against); /* the bottom: the two meet */
+	CHECK(v == 0.0f && !E.slot[1].scale && !against);
+	fader(1, 300);
+	run(3);
+	CHECK(fabsf(E.slot[1].vol.v - 300.0f / 1023.0f) < 0.002f && E.nacks == 0);
+	bk_done();
+	printf("  baked wash: back in the home layer the volume moves with the hand, %.4f a block at most\n", worst);
 }
 
 /* A washed stem's bake goes where its stem goes: its slot's chain, pan and send. A slot panned

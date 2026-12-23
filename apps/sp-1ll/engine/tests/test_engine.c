@@ -10101,6 +10101,48 @@ static void test_speed_baked_brake(void)
 	make_songs();
 }
 
+/* A step tapped inside a brake (fwd, with rwd held) or in the tape start after its let-go is a
+ * step like one tapped before it: taken, and landing on a beat after the tape start (it was
+ * dropped with nothing shown until 400 ms after the let-go). On a song with the step's tracks and
+ * on one without (resampled).
+ */
+static void test_speed_in_brake(void)
+{
+	static const int16_t at[] = {100, 300, 400, 450, 500, 550, 590, 610, 650, 700}; /* (let go at 600) */
+
+	for (unsigned k = 0; k < 2 * sizeof(at) / sizeof(at[0]); k++) {
+		bool baked = k & 1;
+		int tap_at = at[k / 2], cut = 0, in_tape = 0, was = 0, braked = 0;
+
+		spd_song(baked ? 0x08 : 0);
+		setup(1, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		play_from_start();
+		run(900);
+		key(ENG_FN, true);
+		run(5);
+		key(ENG_RWD, true); /* the brake, held 1.2 s */
+		for (int b = 0; b < 2000; b++) {
+			step();
+			if (b == 600) {
+				key(ENG_RWD, false);
+			}
+			if (b == tap_at || b == tap_at + 6) {
+				key(ENG_FWD, b == tap_at);
+			}
+			braked += b == 400 && E.tape != 0;
+			cut += E.spd_dip != 0;
+			in_tape += E.tl[0].bstep != was && E.tape != 0;
+			was = E.tl[0].bstep;
+		}
+		key(ENG_FN, false);
+		run(50);
+		CHECK(braked && E.spd_i == 1 && E.tl[0].bstep == (int)baked && !E.bpm_steps && E.tape == 0);
+		CHECK(cut == 0 && in_tape == 0 && E.underruns == 0 && E.nacks == 0);
+	}
+	make_songs();
+}
+
 static void test_bake_speed_tracks(void)
 {
 	lofi_half = true;
@@ -15820,6 +15862,7 @@ int main(int argc, char **argv)
 	test_bake_level_edge();
 	test_bake_speed_freeze();
 	test_speed_baked_brake();
+	test_speed_in_brake();
 	test_speed_baked_guard();
 	test_speed_baked_tap_tempo();
 	test_speed_baked_add();

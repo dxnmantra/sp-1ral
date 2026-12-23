@@ -923,8 +923,8 @@ static void tempo_step(struct eng *e)
 		}
 		return;
 	}
-	if (e->bpm_steps == 1 && spd_cut(e, false)) {
-		return; /* the new tracks not read yet, or no time for a cut: the next beat */
+	if (e->bpm_steps == 1 && (e->tape != TAPE_OFF || spd_cut(e, false))) {
+		return; /* in a brake or its tape start (a resampled step too), the new tracks not read yet, or no time for a cut: the next beat */
 	}
 	e->g0_q += (int64_t)e->beat_q;
 	e->g0_k = (uint8_t)((e->g0_k + 1) % e->bpb);
@@ -4165,10 +4165,10 @@ static void on_key(struct eng *e, int k, bool dn)
 					     ? e->blk + TAP_BLOCKS : 0;
 			e->bk.fwd = k == ENG_FWD && bk_n(e) ? 1 : 0; /* fwd held: the wash's entry, its freeze */
 		} else if (!dn && e->ctx == C_FN) {
-			if (e->blk - e->kdown[k] < TAP_BLOCKS && e->tape == TAPE_OFF) {
-				speed_step(e, k == ENG_FWD ? 1 : -1); /* a tap: the song speed */
+			if (e->blk - e->kdown[k] < TAP_BLOCKS) {
+				speed_step(e, k == ENG_FWD ? 1 : -1); /* a tap: the song speed (in a brake too: it lands after the tape start) */
 			}
-			e->brk_arm = 0;
+			e->brk_arm = k == ENG_RWD ? 0 : e->brk_arm; /* (fwd tapped with rwd on its way to the brake: both) */
 			if (!(e->keys & ROCKER)) {
 				tape_off(e);
 			}

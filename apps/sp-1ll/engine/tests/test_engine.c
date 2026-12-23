@@ -9389,9 +9389,9 @@ static void test_bake_drift(void)
 			model = -1;
 		}
 	}
-	CHECK(lo[0] >= -0.1001f && hi[0] <= 0.1001f && hi[0] - lo[0] > 0.19f);
-	CHECK(lo[1] >= -0.0801f && hi[1] <= 0.0801f && hi[1] - lo[1] > 0.15f);
-	CHECK(lo[2] >= -0.1001f && hi[2] <= 0.1001f && hi[2] - lo[2] > 0.19f);
+	CHECK(lo[0] >= -0.2001f && hi[0] <= 0.0f && hi[0] - lo[0] > 0.19f); /* (never above the fader's amount) */
+	CHECK(lo[1] >= -0.1601f && hi[1] <= 0.0f && hi[1] - lo[1] > 0.15f);
+	CHECK(lo[2] >= -0.2001f && hi[2] <= 0.0f && hi[2] - lo[2] > 0.19f);
 	CHECK(model > 0 && model <= ENG_CPU_FRAME * 85 / 100 && E.nacks == 0 && E.underruns == 0);
 	printf("  the drift over a minute: the space's wet %+.3f .. %+.3f of its amount, the color %+.3f .. %+.3f, the ring %+.3f .. %+.3f; the model %d throughout\n",
 	       (double)lo[0], (double)hi[0], (double)lo[1], (double)hi[1], (double)lo[2], (double)hi[2], model);
@@ -9916,6 +9916,63 @@ static void test_bake_movers(void)
 		CHECK(!memcmp(dry, got, sizeof(dry)) && E.nacks == 1);
 		bk_done();
 	}
+	bake_grp = 3;
+}
+
+/* What the movers may do and cost. Three on one device (each as deep as it goes): the device is
+ * moved down from the amount the hand set and back, never above it. Three on the stems (level,
+ * pan, filter) with the wash down: the model of a set with none, and no DJ filter on; with the
+ * wash up: their cycles and a DJ filter on each washed stem's slot, in the model; down again: gone.
+ */
+static void test_bake_mover_cost(void)
+{
+	static const uint8_t none[6] = {0};
+	static const uint8_t dev[6] = {MV(ENG_MV_SINE, 31, ENG_MT_SPACE, 0), MV(ENG_MV_SAW, 31, ENG_MT_SPACE, 2),
+				       MV(ENG_MV_RANDOM, 31, ENG_MT_SPACE, 1)};
+	static const uint8_t stems[6] = {MV(ENG_MV_SINE, 31, ENG_MT_LEVEL, 0), MV(ENG_MV_SINE, 31, ENG_MT_PAN, 2),
+					 MV(ENG_MV_SINE, 31, ENG_MT_FILTER, 1)};
+	float lo = 0.0f, hi = -9.0f;
+	int model[2][3];
+
+	bake_grp = 12;
+	bk_setup(2, true);
+	movers(dev);
+	fn_to(true);
+	bk_fader(1, 255);
+	bk_fader(0, 255);
+	fn_to(false);
+	run(1500);
+	for (int b = 0; b < 6000; b++) {
+		step();
+		float v = drift_off(ENG_FX_VERB, 8) / E.fx[ENG_FX_VERB].k[8];
+
+		lo = v < lo ? v : lo;
+		hi = v > hi ? v : hi;
+	}
+	CHECK(E.gr.von && hi <= 0.0f && hi > -0.3f && lo < -1.5f && E.nacks == 0);
+	bk_done();
+	for (int k = 0; k < 2; k++) {
+		bk_setup(2, true);
+		movers(k ? stems : none);
+		CHECK(E.mv[2].on == (k == 1) && E.nacks == 0);
+		for (int w = 0; w < 3; w++) { /* the wash down, up, down again */
+			fn_to(true);
+			bk_fader(1, w == 1 ? 255 : 0);
+			fn_to(false);
+			run(1500);
+			model[k][w] = bk_model();
+			for (int n = 0; n < ENG_SLOTS; n++) {
+				bool on = E.fx[ENG_FX_F1 + n].on && E.fx[ENG_FX_F1 + n].tgt == n;
+
+				CHECK(on == (k == 1 && w == 1 && n >= 2));
+			}
+		}
+		bk_done();
+	}
+	CHECK(model[1][0] == model[0][0] && model[1][2] == model[0][2] && model[1][1] > model[0][1] &&
+	      model[1][1] <= ENG_CPU_FRAME * 85 / 100);
+	printf("  the stems' movers (level, pan, filter): the model %d with the wash down (none: %d), %d with it up (none: %d)\n",
+	       model[1][0], model[0][0], model[1][1], model[0][1]);
 	bake_grp = 3;
 }
 
@@ -13642,6 +13699,7 @@ int main(int argc, char **argv)
 	test_bake_ride();
 	test_bake_pull();
 	test_bake_drift();
+	test_bake_mover_cost();
 	test_retime();
 	test_roll_slip();
 	test_bake_stall();

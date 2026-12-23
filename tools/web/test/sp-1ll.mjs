@@ -1444,6 +1444,8 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   assert.deepEqual([...setRecord(wm([])).subarray(501, 507)], [0, 0, 0, 0, 0, 0]);
   { const m = wm([{ shape: "square", target: "ring", period: 0.3, amount: 31 }, { shape: "saw", target: "filter", period: 60, amount: 1 }]);
     assert.deepEqual([...setRecord(m).subarray(501, 507)], [3 | 31 << 3, 6, 2 | 1 << 3, 3 | 31 << 3, 0, 0]); eqBytes(setRecord(m), pySet(m), "wash movers"); }
+  { const m = wm([{ shape: null, period: 2, amount: 3 }, { target: null, period: 2, amount: 3 }, { period: 2, amount: 3 }]); // null: off, in both packers; not given: a sine on the level
+    assert.deepEqual([...setRecord(m).subarray(501, 507)], [3 << 3, 1 | 11 << 3, 1 | 3 << 3, 11 << 3, 1 | 3 << 3, 1 | 11 << 3]); eqBytes(setRecord(m), pySet(m), "wash movers, null"); }
   for (const bad of [[{ period: 0.2, amount: 1 }], [{ period: 1, amount: 32 }], [{ period: 1, amount: 1, shape: "tri" }], [{ period: 1, amount: 1, target: "pitch" }], Array(4).fill({ period: 1, amount: 1 })])
     assert.throws(() => setRecord(wm(bad)), /wash\.movers/);
   assert.throws(() => setRecord({ settings: { wash: { scenes: { ring: [[1], [2]] } } } }), /two scenes of 7/);

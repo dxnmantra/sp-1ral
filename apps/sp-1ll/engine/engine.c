@@ -6504,20 +6504,23 @@ static bool bed_on(const struct eng *e)
 	return e->lead >= 0 && e->tl[e->lead].used && e->tl[e->lead].song.hiss;
 }
 
-/* The band bank is run: on, and not a baked wash's ring at rest (bk_mix) with no voice on a bake
- * (a stem's first voice onto one is asked for with the ring it starts).
- */
-static bool bank_runs(const struct eng *e)
+/* A voice reads a bake: the wash is up (or on its way up or down). */
+static bool bk_up(const struct eng *e)
 {
-	if (!e->gr.bon || !e->gr.bidle) {
-		return e->gr.bon;
-	}
 	for (int i = 0; i < ENG_VOICES; i++) {
 		if (e->voice[i].tl >= 0 && e->voice[i].bk) {
 			return true;
 		}
 	}
 	return false;
+}
+
+/* The band bank is run: on, and not a baked wash's ring at rest (bk_mix) with no voice on a bake
+ * (a stem's first voice onto one is asked for with the ring it starts).
+ */
+static bool bank_runs(const struct eng *e)
+{
+	return e->gr.bon && (!e->gr.bidle || bk_up(e));
 }
 
 /* The band bank's shedding ladder: less of it where a refusal would be shown. The steps down, in
@@ -9525,7 +9528,9 @@ static int lane_cost(const struct eng *e)
 		bl |= r[3] == ENG_LB_BLEND ? (r[4] == ENG_SLOTS ? 15u : 1u << r[4]) : 0u;
 	}
 	for (int i = 0; i < ENG_MOVERS; i++) { /* a mover: a lane's, on every slot where it moves the stems */
-		c += !e->mv[i].on ? 0 : cy[ENG_CY_LANE] + (e->mv[i].target <= ENG_MT_FILTER ? 3 * cy[ENG_CY_LBIND] : 0);
+		bool stems = e->mv[i].target <= ENG_MT_FILTER; /* (those move what reads a bake: nothing with the wash down) */
+
+		c += !e->mv[i].on || (stems && !bk_up(e) && !e->mv_ask) ? 0 : cy[ENG_CY_LANE] + (stems ? 3 * cy[ENG_CY_LBIND] : 0);
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) { /* a blend on a slot with no split runs the split */
 		c += bl >> n & 1u && !e->slot[n].sc ? cy[ENG_CY_BLEND] : 0;
@@ -9597,15 +9602,16 @@ static bool lane_latch(struct eng *e, const uint8_t *r)
 }
 
 /* The wash's movers from the set's settings (cfg.mv), admitted in order like the lanes: a mover's
- * cycles (the ring down its ladder first), and for the filter the slots' DJ filters; refused: the
- * nack, and that mover is off. A mover on a device moves the amount the hand set and brings
- * nothing up, so it asks for no more than its own cycles.
+ * cycles (the ring down its ladder first); refused: the nack, and that mover is off. A mover on
+ * a device moves the amount the hand set and brings nothing up, so it asks for no more than its
+ * own cycles. One on the stems moves what reads a bake: with the wash down it does nothing and
+ * costs nothing (lane_cost; the filter's DJ filters: mov_filters), so it is asked for here as
+ * with the wash up (mv_ask): its cycles, and for the first filter mover a DJ filter a slot.
  */
 static void movers_set(struct eng *e)
 {
 	const uint8_t *rec = e->cfg.mv;
-
-	static const uint8_t dj[ENG_LANE_REC] = {[3] = ENG_LB_DJ, [4] = ENG_SLOTS};
+	bool filters = false;
 
 	for (int i = 0; i < ENG_MOVERS; i++) {
 		struct eng_mover *m = &e->mv[i];
@@ -9618,7 +9624,13 @@ static void movers_set(struct eng *e)
 		m->inc = (uint32_t)(4294967296.0f * ENG_BLOCK / (sec * ENG_RATE));
 		m->on = e->cfg.pads == ENG_PAD_GRAIN && m->shape >= ENG_MV_SINE && m->shape <= ENG_MV_RANDOM && m->target >= ENG_MT_LEVEL &&
 			m->target <= ENG_MT_RING && a >> 3;
-		if (m->on && (!lad_fit(e, LAD_LOW) || (m->target == ENG_MT_FILTER && !lane_latch(e, dj)))) {
+		e->mv_ask = true;
+		bool dj = m->on && m->target == ENG_MT_FILTER && !filters;
+		bool ok = !m->on || (lad_fit(e, LAD_LOW) && (!dj || fits(e, ENG_SLOTS * at_rate(e, e->cfg.cost[ENG_CY_FILTER]))));
+
+		e->mv_ask = false;
+		filters = filters || (dj && ok);
+		if (!ok) {
 			m->on = false;
 			e->refusals++;
 			nack(e, ENG_NK_BUSY);
@@ -9893,7 +9905,8 @@ static float mov_val(const struct eng *e, int i)
 	return a + (mov_rnd(k + 1, i) - a) * ph * ph * (3.0f - 2.0f * ph);
 }
 
-/* A device of the wash's layer moved by bi of where its fader has it (a fader at its bottom, a
+/* A device of the wash's layer moved by bi (<= 0) of where its fader has it: down from the
+ * amount the hand set and back, never above it, however many move it (a fader at its bottom, a
  * device the cap refused: nothing).
  */
 static void dev_move(struct eng *e, int target, float bi)
@@ -9912,8 +9925,8 @@ static void dev_move(struct eng *e, int target, float bi)
 }
 
 /* The floor under the movers: the wash's devices are never quite still. Three slow triangles at
- * paces that do not line up, one a device, each moving its amount around where the fader has it,
- * in proportion: nothing is brought up, so nothing is asked of the cap. On the engine's blocks,
+ * paces that do not line up, one a device, each moving its amount below where the fader has it
+ * and back, in proportion: nothing is brought up, so nothing is asked of the cap. On the engine's blocks,
  * as the movers: a jam's replay drifts as its take did.
  */
 #define DRIFT_INC(sec) ((uint32_t)(4294967296.0 * ENG_BLOCK / ((sec) * ENG_RATE)))
@@ -9923,23 +9936,48 @@ static void drift_apply(struct eng *e)
 	static const struct {
 		uint8_t target;
 		uint32_t inc;
-		float depth; /* of the amount, each way */
+		float depth; /* of the amount: down by twice this and back */
 	} d[3] = {{ENG_MT_SPACE, DRIFT_INC(19.0), 0.10f}, {ENG_MT_COLOR, DRIFT_INC(27.1), 0.08f}, {ENG_MT_RING, DRIFT_INC(41.3), 0.10f}};
 
 	for (int i = 0; i < 3; i++) {
 		float ph = (float)((uint32_t)((uint64_t)e->blk * d[i].inc) >> 8) * (1.0f / 16777216.0f);
 
-		dev_move(e, d[i].target, d[i].depth * (ph < 0.5f ? 4.0f * ph - 1.0f : 3.0f - 4.0f * ph));
+		dev_move(e, d[i].target, d[i].depth * (ph < 0.5f ? 4.0f * ph - 2.0f : 2.0f - 4.0f * ph));
+	}
+}
+
+/* A filter mover's DJ filters: one on each slot that reads a bake, for as long as it does (the
+ * wash down: let go, no cost). Asked for when the wash's move is over (in a move the stems cost
+ * less than they will: a cut voice, the ring out). No room for one: no flash, the mover does not
+ * move that slot's filter, and it is tried again each block.
+ */
+static void mov_filters(struct eng *e)
+{
+	bool any = false, still = !bk_move(e) && !e->bk.dip;
+
+	for (int i = 0; i < ENG_MOVERS; i++) {
+		any = any || (e->mv[i].on && e->mv[i].target == ENG_MT_FILTER);
+	}
+	for (int n = 0; n < ENG_SLOTS && (any || e->mv_dj); n++) {
+		bool want = any && bk_w(e, &e->slot[n]) > 0.0f, ours = e->mv_dj >> n & 1u;
+
+		if (want && !ours && still && e->fx[ENG_FX_F1 + n].tgt != n && latch(e, ENG_FX_F1 + n, n, -1, -1)) {
+			e->mv_dj |= (uint8_t)(1u << n);
+		} else if (!want && ours) {
+			e->fx[ENG_FX_F1 + n].on = false;
+			e->mv_dj &= (uint8_t)~(1u << n);
+		}
 	}
 }
 
 /* The movers on what they move, with the lanes (lv: the slots' level offsets). A stem is moved by
  * the share of its slot that reads a bake (bk_w): nothing with the wash down, in and out with a
- * level move's crossfade. A device is moved around where its fader has it.
+ * level move's crossfade. A device is moved down from where its fader has it, and back.
  */
 static void movers_apply(struct eng *e, float *lv)
 {
 	e->mv_ring = 0.0f;
+	mov_filters(e);
 	if (bk_n(e)) {
 		drift_apply(e);
 	}
@@ -9963,7 +10001,7 @@ static void movers_apply(struct eng *e, float *lv)
 				s->dj = clampf(s->dj - 0.8f * m->amt * v * w, -1.0f, 1.0f);
 			}
 		}
-		dev_move(e, m->target, bi);
+		dev_move(e, m->target, m->amt * (v - 1.0f));
 	}
 }
 

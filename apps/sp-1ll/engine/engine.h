@@ -1188,6 +1188,8 @@ struct eng {
 	uint8_t nlk;
 	struct eng_mover mv[ENG_MOVERS];
 	float mv_ring;            /* the movers' and the drift's share of the ring's wet this block, -0.6 .. 0.6 */
+	uint8_t mv_dj; /* the slots' DJ filters a filter mover latched (bits): let go with the wash down */
+	bool mv_ask;   /* inside movers_set: the stems' movers counted as with the wash up */
 	float lmac[ENG_SLOTS];    /* the lanes' offset on each flavor macro this block */
 	struct {                  /* the draw context (Function tap, then hold) */
 		bool on;

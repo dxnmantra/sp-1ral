@@ -606,20 +606,26 @@ up to 12 dB), their pan (odd and even slots opposite ways), their DJ filter, or 
 the color's drive, wow and crush, the ring's wet. They are free-running: counted on the engine's
 blocks, so a loop, a seek, a level change or a stop does not start them again, and a jam's replay
 moves as its take did. A stem is moved by the share of it that plays a bake: nothing with the wash
-down, in and out with a level move's crossfade. A device is moved around where its fader has it,
-in proportion (a fader at its bottom: nothing), so a mover brings no device up and asks the cap
-for nothing but its own few cycles (a filter mover: the slots' DJ filters, admitted with the set
-like a lane's; the ring goes down its ladder first; no room: the double flash once and that mover
-stays off for the set). A device the cap refused or the guard took is not moved until it is back.
-A set that names none has none.
+down, in and out with a level move's crossfade. A device is moved down from where its fader has
+it and back, in proportion (a fader at its bottom: nothing), never above the amount the hand
+set, however many movers and the drift move it; so a mover brings no device up and asks the cap
+for nothing but its own cycles (2 a frame on a device). A mover on the stems costs nothing with
+the wash down and, with it up, 5 cycles, 2 more a washed stem it pans, and for the filter a DJ
+filter on each washed stem's slot (28 each on a 24 kHz song), all in the cost model: asked for
+with the set as if the wash were up (the ring goes down its ladder first; no room: the double
+flash once and that mover stays off for the set), and the DJ filters again each time the wash
+has come up (no room then: no flash, that slot's filter is not moved until there is). A device
+the cap refused or the guard took is not moved until it is back. A set that names none has none;
+a mover whose shape or target is `null` is off, in both packers.
 
 The drift, under the movers and always there on a song with a baked wash: the layer's devices are
 never quite still. Three slow triangles at paces that do not line up move the space's wet (19 s,
-10 % of its amount each way), the color's drive, wow and crush (27.1 s, 8 %) and the ring's wet
-(41.3 s, 10 %) around where the faders have them, in proportion: a fader at its bottom is not
+down by 20 % of its amount and back), the color's drive, wow and crush (27.1 s, 16 %) and the
+ring's wet (41.3 s, 20 %) below where the faders have them, in proportion: a fader at its bottom is not
 moved, nothing is brought up, and so nothing is asked of the cap and nothing can be refused. It
 runs on the engine's blocks as the movers do; the movers act on top of it. Over a minute of a
-held wash on the host the mix's level moves by less than half a dB against the same without.
+held wash on the host the mix's level moved by less than half a dB against the same without
+(measured when the drift went both ways around the amount; not measured again since it goes down only).
 
 **Granular mode.** One granular voice on the whole mix, after the cuts and the slots' chains,
 before the rest of the master chain: cut a stem and it stays out of the grains. While the set

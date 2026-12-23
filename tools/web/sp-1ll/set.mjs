@@ -76,8 +76,8 @@ function washMovers(w) {
   if (!Array.isArray(mv) || mv.length > 3) throw new Error("wash.movers: up to 3");
   mv.forEach((m, i) => {
     if (typeof m?.period !== "number" || m.period < 0.3 || m.period > 60) throw new Error("wash.movers.period: 0.3-60 s");
-    out[2 * i] = opt(MOVER_SHAPES, m.shape ?? "sine", "wash.movers.shape") | u8of(m.amount, "wash.movers.amount", 31) << 3;
-    out[2 * i + 1] = opt(MOVER_TARGETS, m.target ?? "level", "wash.movers.target") | Math.round(31 * Math.log(m.period / 0.3) / Math.log(200)) << 3;
+    out[2 * i] = opt(MOVER_SHAPES, m.shape === undefined ? "sine" : m.shape, "wash.movers.shape") | u8of(m.amount, "wash.movers.amount", 31) << 3;
+    out[2 * i + 1] = opt(MOVER_TARGETS, m.target === undefined ? "level" : m.target, "wash.movers.target") | Math.round(31 * Math.log(m.period / 0.3) / Math.log(200)) << 3;
   });
   return out;
 }

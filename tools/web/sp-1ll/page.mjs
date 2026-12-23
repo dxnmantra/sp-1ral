@@ -921,10 +921,10 @@ function speedFacts() {
   const z = washSize(), card = WP.state().size || z, w = washNow(), lo = G.lofiList(packOptions().opts.lofi), n = slots().length; // (the song as it is now; the card as the wash plate's line has it)
   const washed = w ? [0, 1, 2, 3].filter((i) => w.group >> i & 1).length : 0;
   const stems = [...Array(n).keys()].map((i) => Math.ceil(z.frames / (1 << lo[i]))), wash = Array(washed * (w ? w.levels.length : 0)).fill((z.frames + z.hs) >> z.hs); // (as the packer counts them)
-  // the image without the speeds, as the packer lays it out: the header, the stems, the note track, a baked wash's tracks and their table's block
-  const o = packOptions().opts, notes = o.notes?.some(Boolean) ? G.noteTrack(o.notes, o.notes_cents || 0).length : 0;
-  const song = 512 + [...stems, ...wash].reduce((a, f) => a + SPD.trackBytes(f), 0) + notes + (wash.length ? 512 : 0);
-  return { stems, wash, blocks: song / 512, room: card.known ? { entries: card.entries, end: card.end } : null };
+  // the image without the speeds, by the packer's own layout: the header, the stems, the note track, a baked wash's tracks and their table
+  const o = packOptions().opts, notes = o.notes?.some(Boolean) ? G.noteTrack(o.notes, o.notes_cents || 0).length / 512 : 0;
+  const blocks = G.songLayout({ stems, notes, wash: wash.map((f) => SPD.trackBytes(f) / 512), washFrames: wash[0] || 0 }).total;
+  return { stems, wash, blocks, room: card.known ? { entries: card.entries, end: card.end } : null };
 }
 /** Why the loaded song's baked speeds cannot be uploaded ("": they can), and what they add. */
 function speedState() {

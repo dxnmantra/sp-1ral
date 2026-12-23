@@ -2124,8 +2124,15 @@ try {
     await pick("spd-pitch", "kept");
     await until(`${P}.then((m) => m.state().on && !m.state().busy && m.state().image[199] === 0x84)`, "packed again, pitch kept", 60000, `document.getElementById("bar").textContent`);
     assert.ok((await js(`window.__bar`)).some((t) => /^stretching (drums|bass|other|vocals) to x 0\.75, pitch kept: stem \d of [24], \d+ %…$/.test(t)), `the bar while it packed: ${JSON.stringify(await js(`window.__bar.slice(0, 8)`))}`);
-    await js(`import("/sp-1ll/preview.mjs").then((m) => m.seek(0))`); await sleep(400);
-    await atStep("pitch kept");
+    // (it was packed again while it played at the step: it is on at the step, with no key; after a seek too, which loads it again)
+    // (reports of the song as loaded now are waited for: the last one of the song before says the step it was at)
+    const fresh = async () => { const n = await js(`${P}.then((m) => m.state().since)`); await until(`${P}.then((m) => m.state().since >= ${n} + 3)`, "three reports of the song as loaded now", 10000); };
+    await fresh();
+    assert.equal(await js(`${P}.then((m) => m.state().stat.speed)`), -1, "the engine's step after the song was loaded again");
+    await reading(AT, "pitch kept, packed again while it played at the step");
+    await js(`import("/sp-1ll/preview.mjs").then((m) => m.seek(0))`); await fresh();
+    assert.equal(await js(`${P}.then((m) => m.state().stat.speed)`), -1, "the engine's step after a seek");
+    await reading(AT, "pitch kept, after a seek");
     assert.notEqual(await sum(), tape, "the step's first track is not the tape-style one");
     await stop();
     // stop while it packs (in the task of the play press, a new pack: another method): stopped, and the next play plays that song

@@ -374,6 +374,18 @@ export function withNotes(song, o) {
   return img;
 }
 
+/** The blocks of a song's image, part by part, as packSong lays it out (it takes the table and the pad from here and
+ *  checks its own count against the total): the header, the stems, the note track, a baked wash's tracks, the baked
+ *  speeds' tracks (every stem at a step, then every wash track at it), the pad and the table. stems: each stem's
+ *  stored frames (its own rate); notes: the note track's blocks; wash: each wash track's blocks; washFrames: the
+ *  frames a wash track has at the wash's rate (what a speed step's wash tracks are made from); steps: the speeds baked. */
+export function songLayout({ stems, notes = 0, wash = [], washFrames = 0, steps = [] }) {
+  const blocks = (frames) => Math.ceil(frames / FRAMES), sum = (a) => a.reduce((x, y) => x + y, 0);
+  const at1 = stems.map(blocks), speed = steps.flatMap((step) => [...stems, ...wash.map(() => washFrames)].map((f) => blocks(speedFrames(f, step))));
+  const tracks = wash.length + speed.length, table = tracks ? tableBlocks(tracks) : 0, pad = speedPad(sum(speed), wash.length, table);
+  return { stems: at1, notes, wash, speed, pad, table, total: 1 + sum(at1) + notes + sum(wash) + sum(speed) + pad + table };
+}
+
 /** A step's supplied track k (its stems as stored, then its wash tracks; one given encoded is decoded): refused unless
  *  the step has a track a stem and a wash track, each of the frames the tape-style one has (speedFrames). */
 function givenTrack(g, k, stems, washes, frames) {
@@ -427,7 +439,8 @@ export function packSong(pcm, o = {}, progress) {
     parts.push(e); at += r.len;
     return r;
   }));
-  const tb = tableBlocks(ext.length + sext.length), pad = speedPad(sext.reduce((a, x) => a + x.len, 0), ext.length, tb);
+  const lay = songLayout({ stems: stored.map((x) => x.length >> 1), notes: nt.length / BLOCK, wash: ext.map((x) => x.len), washFrames: wf, steps }), tb = lay.table, pad = lay.pad;
+  if (lay.total !== at + pad + tb) throw new Error(`the image is ${at + pad + tb} blocks where its layout counts ${lay.total}`); // (songLayout is what a card's room is asked for)
   if (pad) { parts.push(new Uint8Array(pad * BLOCK)); at += pad; }
   if (ext.length || sext.length) { parts.push(bakeTable({ group: ext.length ? o.wash.group : 0, amt: o.wash?.amt, shift: o.wash?.shift, levels: ext.length ? levels : 0, bakes: ext, speeds: sext })); at += tb; }
   const img = new Uint8Array(at * BLOCK);

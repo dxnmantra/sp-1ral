@@ -24,13 +24,15 @@ class Preview extends AudioWorkletProcessor {
     if (m.op === "load") {
       if (m.wasm) this.mod = new WebAssembly.Module(m.wasm);
       const faders = this.live?.faders;
+      // a song that plays, loaded again (an edit packed, a seek): on at the song speed's step and with the cuts it has
+      const keep = this.on && this.live ? this.live.stat() : null;
       this.live = new Live(this.mod, m.image, m.tune);
       this.live.wash = m.wash || null;
       this.live.set = m.set || null;
       if (m.faders || faders) this.live.faders = [...(m.faders || faders)];
       this.loop = m.loop || null; this.frames = m.frames;
       this.qn = 0; this.ph = 0;
-      this.on = this.live.begin(m.at || 0) === 0;
+      this.on = this.live.begin(m.at || 0, keep) === 0;
       this.pos = m.at || 0;
       this.n = m.n || 0; // (the load the reports are from: the page counts them)
       if (!this.on) this.port.postMessage({ error: "not a song" });
@@ -53,7 +55,7 @@ class Preview extends AudioWorkletProcessor {
       if (Math.abs(b) > this.peak[1]) this.peak[1] = Math.abs(b);
     }
     this.pos += BLOCK_FRAMES; // the song plays at its own tempo: a frame a frame
-    if (this.loop && this.pos >= this.loop[1]) { this.live.begin(this.loop[0]); this.pos = this.loop[0]; }
+    if (this.loop && this.pos >= this.loop[1]) { this.live.begin(this.loop[0], this.live.stat()); this.pos = this.loop[0]; } // (the loop's start: begun again, as it is played)
     if (++this.k % REPORT) return;
     const stat = this.live.stat();
     this.pos = stat.pos;

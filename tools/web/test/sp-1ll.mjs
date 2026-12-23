@@ -1971,7 +1971,7 @@ int sp1ll_card_read(uint32_t lba, uint32_t n, uint8_t *dst) {
 int main(int argc, char **argv) {
 	static int ev[4096][4];
 	static int16_t out[192];
-	uint32_t s[21], at = (uint32_t)strtoul(argv[2], 0, 0), n = (uint32_t)strtoul(argv[3], 0, 0);
+	uint32_t s[23], at = (uint32_t)strtoul(argv[2], 0, 0), n = (uint32_t)strtoul(argv[3], 0, 0);
 	int ne = 0;
 	FILE *f = fopen(argv[1], "rb");
 	fseek(f, 0, SEEK_END); len = ftell(f); rewind(f); img = malloc((size_t)len);
@@ -2086,6 +2086,33 @@ test("p: a fader event changes the output from its block on; a new header's chai
   let worst = 0;
   for (let i = 2 * 2000; i < mid.length; i++) worst = Math.max(worst, Math.abs(mid[i] - full[2 * at + i]));
   assert.ok(worst <= 2, `a start at ${at}: off by ${worst}`);
+});
+
+test("p: a song begun again takes its speed step and its cuts with it: begin(at, a stat()) puts them on the engine before play; a step the keys cannot reach is left at x 1, as on the device", () => {
+  const F = 48000 * 6, img = G.packSong([stem(F, 1), stem(F, 2)], { bpm: 120, tflags: G.T_GRID, speeds: [-1] }), t = G.parseBakeTable(img);
+  const begun = (keep, pads = "hot cues") => {
+    const reads = [], card = { length: img.length, subarray: (a, b) => { reads.push(a / 512); return img.subarray(a, b); }, set: () => {} };
+    const L = new LV.Live(WASM(), card); L.set = SETM.setRecord({ settings: { pads } }).slice(0, 512);
+    assert.equal(L.begin(48000, keep), 0);
+    reads.length = 0; for (let b = 0; b < 300; b++) L.step();
+    const s = L.stat();
+    return { speed: s.speed, cut: s.cut, atStep: reads.filter((a) => t.speeds.some((x) => a >= x.start && a < x.start + x.len)).length, reads: reads.length };
+  };
+  const plain = begun(null);
+  assert.deepEqual([plain.speed, plain.cut, plain.atStep], [0, 0, 0], "begun plain: x 1, nothing cut");
+  const kept = begun({ speed: -1, cut: 2 });
+  assert.deepEqual([kept.speed, kept.cut], [-1, 2], "the step and the cut of before");
+  assert.ok(kept.reads > 0 && kept.atStep === kept.reads, `every block read is the step's own: ${kept.atStep} of ${kept.reads}`);
+  // what the engine itself was at is what a begin can carry: its own report, read back
+  { const L = new LV.Live(WASM(), img); L.set = SETM.setRecord({ settings: { pads: "hot cues" } }).slice(0, 512); L.begin(0);
+    for (let b = 0; b < 200; b++) L.step();
+    L.key(LV.K.fn, 1); L.step(); L.key(LV.K.rwd, 1); L.key(LV.K.rwd, 0); L.step(); L.key(LV.K.fn, 0); L.key(0, 1); L.step(); L.key(0, 0);
+    for (let b = 0; b < 1500; b++) L.step();
+    const s = L.stat(); assert.deepEqual([s.speed, s.cut], [-1, 1], "the report of a song stepped and cut by its keys");
+    assert.equal(L.begin(s.pos, s), 0); for (let b = 0; b < 100; b++) L.step();
+    const again = L.stat(); assert.deepEqual([again.speed, again.cut], [-1, 1], "begun again where it was: as it was"); }
+  // a chord set: the rocker is the chords', no key steps the speed there (the engine could not have been at one); the cuts are kept
+  assert.deepEqual((({ speed, cut }) => [speed, cut])(begun({ speed: -1, cut: 1 }, "chords")), [0, 1], "a chord set");
 });
 
 test("p: the preview's refusal read-out: stat().nack names the rule, with the cycles asked when the cap refused", () => {
@@ -2598,6 +2625,9 @@ test("speeds: a song's plan (steps, tape-style or pitch kept, the method), what 
       const base = G.packSong(pcm, { lofi: 1, wash: w }).length / 512, n = G.packSong(pcm, { lofi: 1, wash: w, speeds: p.steps }).length / 512;
       const zz = SPD.sizes(p, [650, 650], w ? [650, 650] : []), at = (end, entries = []) => SPD.refusal(p, zz, base, { entries, end });
       assert.equal(base + zz.bytes / 512, n, "the blocks counted are the image's");
+      // one layout: the packer's (it takes its table and pad from it and refuses an image that is not as long), and the page's count
+      const lay = (steps) => G.songLayout({ stems: [650, 650], wash: w ? [2, 2] : [], washFrames: w ? 650 : 0, steps });
+      assert.deepEqual([lay([]).total, lay(p.steps).total], [base, n], "songLayout's total is the image's blocks, with the speeds and without");
       assert.deepEqual([at(G.DATA + n - 1) !== "", at(G.DATA + n), at(G.DATA + n + 1)], [true, "", ""], "a block under, exact, a block over");
       assert.deepEqual([at(G.DATA + 16 + n - 1, [{ start: G.DATA, len: 3 }]) !== "", at(G.DATA + 16 + n, [{ start: G.DATA, len: 3 }])], [true, ""], "after a song on the card: its place starts on the catalog's 16 blocks");
       assert.throws(() => G.allocate([], n, G.DATA + n - 1)); assert.equal(G.allocate([], n, G.DATA + n), G.DATA);

@@ -32,7 +32,7 @@ export class Live {
 
   /** Start at 48 kHz song frame `at` (whole stem blocks), the faders where they are; the next step is the first
    *  played block. 0, or < 0 (not a song). */
-  begin(at = 0) {
+  begin(at = 0, keep = null) {
     const x = this.x, buf = x.sp1ll_live_buf(), t = this.tune && this.tune.length <= 512 ? this.tune : null;
     if (t) new Uint8Array(x.memory.buffer, buf, 512).set(t);
     const rc = x.sp1ll_live_begin(0, this.image.length / 512, Math.max(0, Math.floor(at)), t ? buf : 0, t ? t.length : 0);
@@ -42,6 +42,7 @@ export class Live {
     // (0: the tuning record's): the summary's processor check (summary.mjs)
     if (this.set?.length === 512) { new Uint8Array(x.memory.buffer, buf, 512).set(this.set); x.sp1ll_live_set(buf, this.pct || 0); }
     this.faders.forEach((v, i) => x.sp1ll_live_ev(2, i, v));
+    if (keep) this.carry(keep);
     for (let i = 0; i < PREROLL; i++) x.sp1ll_live_next();
     this.held = this.stat().refused; // the preroll out of the cycle mean; the load's refusals kept for the next stat
     x.sp1ll_live_ev(1, K.play, 1);
@@ -60,6 +61,20 @@ export class Live {
     return x.sp1ll_live_hdr(buf);
   }
 
+  /** What a song loaded again takes with it (keep: a stat()'s speed and cut), put on the engine by the keys a hand would
+   *  press, before play: the song speed's steps (stopped, a step is taken at once) and the slots cut. */
+  carry(keep) {
+    const x = this.x, tap = (k) => { x.sp1ll_live_ev(1, k, 1); x.sp1ll_live_next(); x.sp1ll_live_ev(1, k, 0); x.sp1ll_live_next(); };
+    for (let n = 0; n < 4; n++) if (keep.cut >> n & 1) tap(n); // (the cuts first: after function, a set may have the track keys on something else)
+    // (a chord set, or no set: the rocker with function is the chords', no key steps the speed there. Set byte 164: 0 the default, 1 chords)
+    const chords = !(this.set?.length === 512) || this.set[164] < 2;
+    if (keep.speed && !chords) {
+      x.sp1ll_live_ev(1, K.fn, 1); x.sp1ll_live_next();
+      for (let i = 0; i < Math.abs(keep.speed); i++) tap(keep.speed < 0 ? K.rwd : K.fwd);
+      x.sp1ll_live_ev(1, K.fn, 0); x.sp1ll_live_next();
+    }
+  }
+
   /** One block: a view of 192 int16 (interleaved stereo) valid until the next call. */
   step() {
     const x = this.x;
@@ -73,10 +88,10 @@ export class Live {
    *  nack (the last refusal: why = its rule, NACK_WHY; ask = the cycles asked when the cap refused, else 0;
    *  wash = inside a wash move, 1 or 2; line = where in engine.c) }. */
   stat() {
-    const s = new Uint32Array(this.x.memory.buffer, this.x.sp1ll_live_stat(), 21);
+    const s = new Uint32Array(this.x.memory.buffer, this.x.sp1ll_live_stat(), 23);
     const refused = s[17] | (this.held || 0);
     this.held = 0;
-    return { reads: [...this.reads], pos: s[0], model: s[1], cap: s[2], mean: s[3], nacks: s[4], refusals: s[5], playing: !!s[6], hs: s[7],
+    return { reads: [...this.reads], speed: s[21] - 3, cut: s[22], pos: s[0], model: s[1], cap: s[2], mean: s[3], nacks: s[4], refusals: s[5], playing: !!s[6], hs: s[7],
       leds: [...s.subarray(8, 16)], blocks: s[16], refused, nack: { why: s[19] & 15, wash: s[19] >>> 4 & 3, line: s[19] >>> 8, ask: s[20] },
       // the baked wash: the level each slot's voice reads (0: its stem; -1: none), and the one it crossfades to (-1: none)
       wash: [0, 1, 2, 3].map((n) => ((s[18] >>> (4 * n) & 15) + 1 & 15) - 1), washTo: [0, 1, 2, 3].map((n) => ((s[18] >>> (16 + 4 * n) & 15) + 1 & 15) - 1) };

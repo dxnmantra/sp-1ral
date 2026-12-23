@@ -1293,7 +1293,7 @@ int sp1ll_live_step(int16_t *out)
  * the last call (bit 5 x slot + node, 4 = the split), the wash's levels, the last refusal (struct
  * eng_nk: why, wash << 4, line << 8), its cycles asked (why ENG_NK_CPU; against the cap, s[2]).
  */
-void sp1ll_live_stats(uint32_t s[21])
+void sp1ll_live_stats(uint32_t s[23])
 {
 	const struct eng *e = &R.E;
 	int cap = ENG_CPU_FRAME * e->cfg.budget_pct / 100;
@@ -1331,6 +1331,14 @@ void sp1ll_live_stats(uint32_t s[21])
 	}
 	s[19] = (uint32_t)e->nk.why | (uint32_t)e->nk.wash << 4 | (uint32_t)e->nk.line << 8;
 	s[20] = e->nk.ask;
+	/* what a song loaded again in the song's place takes with it: the song speed's step (+ 3:
+	 * 0 .. 6, 3 = x 1) and the slots cut (bit n)
+	 */
+	s[21] = (uint32_t)(e->spd_i + 3);
+	s[22] = 0;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		s[22] |= e->slot[n].cut ? 1u << n : 0u;
+	}
 	LV.mean = 0;
 	LV.n = 0;
 	LV.refused = 0;
@@ -1418,7 +1426,7 @@ float *sp1ll_render_taps(void)
 
 /* live: a 512 B buffer for the tune record and headers going in; one block out (wout) */
 static uint8_t wbuf[512];
-static uint32_t wlive[21];
+static uint32_t wlive[23];
 
 uint8_t *sp1ll_live_buf(void)
 {

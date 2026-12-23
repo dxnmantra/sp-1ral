@@ -4,7 +4,7 @@
 // pitch-kept tracks themselves. The song format's side (the tracks' place in the image, the header's byte) is
 // song.mjs's: the steps, their ratios and a track's frames come from there, and forPack() makes its packer's options.
 import { stretch } from "./stretch.mjs";
-import { SPEED_STEPS, SPEED_Q16, speedFrames, tableBlocks, speedPad, lofi, lofiList, toMono, allocate } from "./song.mjs";
+import { SPEED_STEPS, SPEED_Q16, speedFrames, songLayout, lofi, lofiList, toMono, allocate } from "./song.mjs";
 
 /** The steps, the device's (function + rwd / fwd), and each one's speed (the format's: Q16 as the engine counts it), and its name. */
 export const STEPS = SPEED_STEPS, Q16 = SPEED_Q16;
@@ -36,11 +36,12 @@ export const trackBytes = (frames) => Math.ceil(frames / 505) * 512;
  *  a baked wash has anyway, and its empty block (song.mjs tableBlocks, speedPad).
  *  -> { steps: [{ step, bytes, tracks }], table (bytes), bytes (all of it), tracks }. */
 export function sizes(p, stems, wash = []) {
-  const all = [...stems, ...wash];
-  const steps = p.steps.map((step) => ({ step, tracks: all.length, bytes: all.reduce((a, n) => a + trackBytes(framesAt(n, step)), 0) }));
-  const tracks = steps.reduce((a, x) => a + x.tracks, 0), track = steps.reduce((a, x) => a + x.bytes, 0);
-  const tb = tableBlocks(wash.length + tracks), table = tracks ? (tb - (wash.length ? 1 : 0) + speedPad(track / 512, wash.length, tb)) * 512 : 0;
-  return { steps, table, bytes: track + table, tracks };
+  // (the packer's own layout, with the steps and without: what they add is the difference)
+  const layout = (steps) => songLayout({ stems, wash: wash.map((f) => trackBytes(f) / 512), washFrames: wash[0] || 0, steps });
+  const all = layout(p.steps), n = stems.length + wash.length, sum = (a) => a.reduce((x, y) => x + y, 0);
+  const steps = p.steps.map((step, i) => ({ step, tracks: n, bytes: sum(all.speed.slice(i * n, (i + 1) * n)) * 512 }));
+  const bytes = (all.total - layout([]).total) * 512;
+  return { steps, table: bytes - sum(steps.map((x) => x.bytes)), bytes, tracks: n * p.steps.length };
 }
 const mib = (b) => `${(b / 1048576).toFixed(1)} mib`;
 /** The size line under the keys. */

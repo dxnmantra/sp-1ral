@@ -7637,7 +7637,7 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 		return;
 	}
 	if (n == 1 && ((int)val - e->bk.fref >= FAD_NOISE || e->bk.fref - (int)val >= FAD_NOISE)) {
-		e->bk.fref = val; /* the wash's fader moved (more than its noise): not at rest (bk_step) */
+		e->bk.fref = val; /* the wash's fader moved (more than its noise): the ring's ladder waits (lad_tick) */
 		e->bk.fat = e->blk;
 	}
 	if (s->mwait && (bk_n(e) || (d < pickup && d > -pickup))) {
@@ -7655,7 +7655,6 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 /* ---- the baked wash (engine.h struct eng bk) ---- */
 
 #define BK_GLIDE ENG_MS(60)   /* the fader rests this long on a level before it is opened */
-#define BK_STILL ENG_MS(120)  /* the fader at rest (no move of the pickup) this long before the stems go in place: a ride does not flutter */
 #define BK_XF    ENG_MS(250)  /* a move, shared out among the washed stems */
 #define BK_XMIN  ENG_MS(12)   /* a stem's crossfade at least */
 #define BK_QUIT  ENG_MS(2000) /* a move refused on its way for this long is given up */
@@ -8197,19 +8196,15 @@ static void bk_dip_step(struct eng *e, int n)
 	}
 }
 
-/* A trial for the ear (-DBK_EIGHTH): where the stems go in place, a fader that rides lands them
- * on the song's eighth notes, at the level it has then: cuts in time, two a beat at most.
+/* This block has an eighth note of the master's grid in it (no tempo known: of the nominal one).
+ * Where the stems go in place (a cut) they go there, at the level the fader has then: a ride
+ * with no room cuts in time, two a beat at most.
  */
 static bool bk_eighth(const struct eng *e)
 {
-#ifdef BK_EIGHTH
-	int64_t st = (int64_t)(e->beat_q / 2), m = (int64_t)((uint64_t)e->M << 32) - e->g0_q;
+	int64_t st = (int64_t)(beat_or_nominal(e) / 2), m = (int64_t)((uint64_t)e->M << 32) - e->g0_q;
 
-	return e->bk.tight && st && floordiv(m, st) != floordiv(m + ((int64_t)ENG_BLOCK << 32), st);
-#else
-	(void)e;
-	return false;
-#endif
+	return floordiv(m, st) != floordiv(m + ((int64_t)ENG_BLOCK << 32), st);
 }
 
 /* Per block, before the mix: the lead's bakes or none; the freeze's loops turn; a move that is
@@ -8289,7 +8284,7 @@ static void bk_step(struct eng *e)
 	}
 	/* (a tempo on its way up, a speed step before its beat: the move begins at the speed it will have) */
 	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && !(e->bpm_steps && e->bpm_tgt > e->bpm) &&
-	    (bk_eighth(e) || (e->blk - e->bk.at >= BK_GLIDE && (int32_t)(e->blk - e->bk.retry) >= 0))) {
+	    ((e->bk.tight && bk_eighth(e)) || (e->blk - e->bk.at >= BK_GLIDE && (int32_t)(e->blk - e->bk.retry) >= 0))) {
 		e->bk.lvl = e->bk.want;
 		e->bk.to = (int8_t)e->bk.want;
 		e->bk.st = 1;
@@ -8312,7 +8307,7 @@ static void bk_step(struct eng *e)
 		e->bk.len = e->bk.want == e->bk.cur ? 0 : e->bk.len;
 		return;
 	}
-	if ((int32_t)(e->blk - e->bk.retry) < 0 && !bk_eighth(e)) {
+	if ((int32_t)(e->blk - e->bk.retry) < 0 && !(e->bk.tight && bk_eighth(e))) {
 		return;
 	}
 	const struct eng_voice *v = &e->voice[e->slot[m].va];
@@ -8343,16 +8338,12 @@ static void bk_step(struct eng *e)
 		e->bk.retry = e->blk + FX_BANK_FADE + 1;
 	} else {
 		e->bk.tight = true;
-		if (e->blk - e->bk.fat < BK_STILL && !bk_eighth(e)) {
-			/* in place is a cut: not while the fader rides, through the levels or slowly
-			 * inside one; it goes once, to the level the fader has come to rest on
-			 */
+		if (!bk_eighth(e)) { /* in place is a cut: on the next eighth note, at the level the fader has then */
 			if (e->bk.st == 1) {
 				e->bk.lvl = (uint8_t)e->bk.cur;
 				e->bk.to = -1;
 				e->bk.st = 0;
 			}
-			e->bk.retry = e->bk.fat + BK_STILL;
 			return;
 		}
 		int why = e->bk.lvl ? bk_fits(e) : 0;

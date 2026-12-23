@@ -1155,7 +1155,7 @@ struct eng {
 		uint32_t retry;  /* a stem's switch was refused in a move: not again before this block */
 		uint32_t rf;     /* ... first at this block (0: none): one refusal is shown, the tries after are not */
 		bool shh;        /* a try after the first: its refusal is not shown */
-		bool tight; /* a level went in place: no room for a crossfade (the BK_EIGHTH trial) */
+		bool tight; /* a level had no room for a crossfade: the next is tried on each eighth note */
 		uint32_t pull[4]; /* a waiting fader pulled down: the block of its last step (0: none) */
 		uint8_t moved[4]; /* ... the blocks it has now been away from where it was found */
 		uint8_t fast;     /* ... its last two steps came at a hand's speed, a bit a fader */

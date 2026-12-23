@@ -9161,10 +9161,10 @@ static void test_bake_ring_again(void)
  */
 static void test_bake_dip_ask(void)
 {
-	int dips = 0;
+	int dips = 0, at = 0;
 
-	for (int d = 52; d < 72; d++) {
-		int over = 0;
+	for (int d = -11; d < 10; d++) { /* (the first pass finds the block the move goes in place) */
+		int over = 0, ask = at ? at + d : -1;
 
 		bk_owner();
 		speed_taps(ENG_RWD, 1);
@@ -9178,13 +9178,14 @@ static void test_bake_dip_ask(void)
 		no_thaw();
 		fader(1, 500); /* the wash 4 > 2: no room for a crossfade, in place */
 		for (int b = 0; b < 1500; b++) {
-			if (b == d - 2) {
+			if (b == ask - 4) {
 				fader(0, 0); /* (taken at the bottom) */
-			} else if (b == d) {
+			} else if (b == ask) {
 				dips += E.bk.dip != 0;
 				fader(0, 1023);
 			}
 			step();
+			at = !at && E.bk.dip ? b : at;
 			over += bk_model() > ENG_CPU_FRAME * 85 / 100;
 		}
 		CHECK(E.bk.cur == 2 && !E.bk.st && over == 0);
@@ -9401,21 +9402,29 @@ static void test_bake_orders(void)
 }
 
 /* A ride of the wash's fader where there is no room for a crossfade (the owner's song at x 1.5,
- * space and color up): the stems go in place, and a cut on every level passed would be a tremolo
- * (it was: 12 a second under a 2 Hz ride, and 8 a second under one of 1 Hz while the rest was
- * counted inside a level). They wait until the fader has not moved for 120 ms, wherever it is
- * in a level, and go once to the level it rests on: rides of 0.5, 1, 2 and 8 Hz. A walk, a level
- * every 2 s, lands every level.
+ * space and color up): the stems go in place, a cut, and a cut on every level passed would be a
+ * tremolo off the beat (it was: 12 a second under a 2 Hz ride). Every such move begins in a
+ * block with an eighth note of the master's grid in it, at the level the fader has then: rides
+ * of 0.5, 1, 2 and 8 Hz cut in time, two a beat at most; the fader at rest: its level by the
+ * next eighth note. A walk, a level every 2 s, lands every level.
  */
-static int ride_dips;
+static int ride_dips, ride_off;
+
+static bool ride_eighth(void)
+{
+	int64_t st = (int64_t)(E.beat_q / 2), m = (int64_t)((uint64_t)E.M << 32) - E.g0_q;
+
+	return m / st != (m + ((int64_t)ENG_BLOCK << 32)) / st;
+}
 
 static void ride_run(int blocks)
 {
 	for (int b = 0; b < blocks; b++) {
-		bool was = E.bk.dip != 0;
+		bool was = E.bk.dip != 0, on = ride_eighth();
 
 		step();
 		ride_dips += E.bk.dip && !was;
+		ride_off += E.bk.dip && !was && !on;
 	}
 }
 
@@ -9426,7 +9435,7 @@ static void test_bake_ride(void)
 	static const uint16_t pers[] = {1000, 500, 250, 62}; /* a ride's period, blocks */
 
 	for (unsigned k = 0; k < 4; k++) {
-		int per = pers[k], moved = 0, held = 0;
+		int per = pers[k], eighths = 0;
 
 		bk_owner();
 		speed_taps(ENG_FWD, 2);
@@ -9434,19 +9443,20 @@ static void test_bake_ride(void)
 		bk_fader(0, 255);
 		bk_fader(2, 255);
 		run(300);
-		ride_dips = 0;
+		ride_dips = ride_off = 0;
 		for (int b = 0; b < 3000; b++) {
 			int ph = b % per, tri = ph < per / 2 ? ph * 2 : 2 * per - ph * 2;
 
 			fader(1, tri * 1023 / per);
+			eighths += ride_eighth();
 			ride_run(1);
-			moved += E.bk.cur != 0 || bk_at(2) != 0 || bk_at(3) != 0;
-			held += E.bk.st != 0;
 		}
-		CHECK(ride_dips == 0 && moved == 0 && held < 300 && E.nacks == 0); /* (not a move on its way for the ride's length) */
-		fader(1, 700); /* the fader comes to rest: level 3, once */
-		ride_run(300);
-		CHECK(ride_dips == 1 && E.bk.cur == 3 && bk_one_level() && E.nacks == 0 && E.underruns == 0);
+		/* (the 8 Hz ride is on no level for the 60 ms a level asks: nothing moves, as with room) */
+		CHECK((ride_dips > 0) == (per > 100) && ride_dips <= eighths && ride_off == 0 && E.nacks == 0 && E.underruns == 0);
+		printf("  a %g Hz ride of the wash with no room, 6 s: %d cuts, all on the %d eighth notes\n", 500.0 / per, ride_dips, eighths);
+		fader(1, 700); /* the fader comes to rest: level 3 by the next eighth note */
+		ride_run((int)(E.beat_q >> 33) / ENG_BLOCK + 30);
+		CHECK(E.bk.cur == 3 && bk_one_level() && ride_off == 0 && E.nacks == 0 && E.underruns == 0);
 		fn_to(false);
 		bk_done();
 	}

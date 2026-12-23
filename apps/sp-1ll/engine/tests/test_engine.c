@@ -8611,7 +8611,9 @@ static void test_bake_stall(void)
 }
 
 /* The CPU guard inside a wash's level move (the owner's song: 4 lo-fi stems, other and vocals
- * washed, 4 levels, the device's cost table): the move is shed, not a stem.
+ * washed, 4 levels, the device's cost table): the move is shed, not a stem. The level is asked
+ * again by the fader's next move, however small, and by itself when the guard's hold (10 s) is
+ * over. (It was refused until the fader had been at its bottom: a wash off its fader's level.)
  */
 static void test_bake_guard(void)
 {
@@ -8638,7 +8640,7 @@ static void test_bake_guard(void)
 		run(30);
 		eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
 		run(2);
-		CHECK(E.cpu_fades == 1 && E.nacks == 1 && E.nk.why == ENG_NK_GUARD && E.bk.ref && E.bk.want == 0);
+		CHECK(E.cpu_fades == 1 && E.nacks == 1 && E.nk.why == ENG_NK_GUARD && !E.bk.ref && E.bk.want == 0);
 		run(1500);
 		CHECK(E.bk.cur == 0 && bk_one_level() && E.nacks == 1 && E.underruns == 0 && voices_used() == 4);
 		for (int n = 0; n < ENG_SLOTS; n++) {
@@ -8646,10 +8648,15 @@ static void test_bake_guard(void)
 
 			CHECK(s->va >= 0 && s->vb < 0 && !s->cut && !s->xdead && s->mute.v == 1.0f && s->vol.v == 1.0f && bk_at(n) == 0);
 		}
-		/* the wash again: the fader to its bottom first */
-		bk_fader(1, 0);
-		bk_fader(1, 255);
-		run(1500);
+		if (at == 2) { /* the wash again: a nudge of the fader inside its level */
+			no_thaw();
+			fader(1, 1015);
+			run(1000);
+		} else { /* ... or the hold's end */
+			run(3000);
+			CHECK(E.bk.cur == 0);
+			run(1500);
+		}
 		CHECK(E.bk.cur == 4 && bk_one_level() && bk_at(2) == 4 && bk_at(3) == 4 && E.nacks == 1);
 		fn_to(false);
 		bk_done();

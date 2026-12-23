@@ -8218,8 +8218,10 @@ static void bk_step(struct eng *e)
 			}
 		}
 	}
-	/* a level refused for room is asked again (not shown) where the fader still has it */
-	if (n && e->bk.rty && !e->bk.st && (int32_t)(e->blk - e->bk.retry) >= 0) {
+	/* a level refused for room is asked again (not shown) where the fader still has it; one the
+	 * CPU guard took (the model said it fit), when the guard's hold is over
+	 */
+	if (n && e->bk.rty && !e->bk.st && (int32_t)(e->blk - e->bk.retry) >= 0 && (int32_t)(e->blk - e->gr.lad_hold) >= 0) {
 		int lv = bk_level(e, n);
 
 		e->bk.at = lv != e->bk.want ? e->blk : e->bk.at; /* (the fader's rest counts from its arrival) */
@@ -8684,7 +8686,8 @@ static void shed_voice(struct eng *e)
 			e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
 			e->bk.to = -1;
 			e->bk.len = 0;
-			e->bk.ref = true;
+			e->bk.rty = true; /* asked again: by the fader's next move, by itself after the guard's hold */
+			e->gr.lad_hold = e->blk + LAD_GUARD;
 			e->bk.rf = e->blk ? e->blk : 1;
 			e->bk.retry = e->blk + BK_XF;
 		} else {

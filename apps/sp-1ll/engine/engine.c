@@ -717,8 +717,8 @@ static bool spd_ahead(const struct eng *e, int n, int64_t *f, int32_t *off)
 	int to = t ? tl_bake(e, t) : 0;
 	int64_t beat = (e->g0_q + (int64_t)e->beat_q) >> 32;
 
-	if (!e->spd_turn || e->bpm_steps != 1 || !t || to == t->bstep || v->bk & BK_FROZEN || !spd_known(e, n)) {
-		return false;
+	if (!e->spd_turn || e->bpm_steps != 1 || !t || to == t->bstep || v->bk & BK_FROZEN || !spd_known(e, n) || !v->frames) {
+		return false; /* (no frames: a song's empty stem, nothing to read) */
 	}
 	int64_t p = aligned(e, n) ? tl_pos(e, v->tl, beat) : v->ipos + tl_frames(t, beat > e->M ? beat - e->M : 0) / 2;
 	bool lp = aligned(e, n) && e->loop_on && t->lp && t->lz > t->la && p >= t->la;
@@ -871,8 +871,9 @@ static bool spd_cut(struct eng *e, bool cut)
 		int64_t f;
 		int32_t off;
 
-		if (j < 0 || tl_bake(e, &e->tl[j]) == e->tl[j].bstep || e->spd_dip >> n & 1u || e->voice[s->va].bk & BK_FROZEN) {
-			continue;
+		if (j < 0 || tl_bake(e, &e->tl[j]) == e->tl[j].bstep || e->spd_dip >> n & 1u || e->voice[s->va].bk & BK_FROZEN ||
+		    !e->voice[s->va].frames) {
+			continue; /* (the freeze's loop is not turned; an empty stem has nothing to cut) */
 		}
 		wait |= e->tape != TAPE_OFF; /* a brake, a tape start: the step lands after it, read ahead */
 		if (!spd_ahead(e, s->va, &f, &off) || (s->vb >= 0 && !spd_ahead(e, s->vb, &f, &off))) {

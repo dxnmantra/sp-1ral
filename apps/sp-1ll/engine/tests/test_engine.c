@@ -1831,6 +1831,88 @@ static void test_speed_baked_half(void)
 	make_songs();
 }
 
+/* A speed step lands whatever the slots hold. A song of fewer than four stems has voices with no
+ * track on its empty slots: they have nothing to read ahead and nothing to wait for (the step
+ * waited for their blocks, which are never read: it never landed, with no refusal). The same for
+ * a slot cut by its Track key, a slot held in its setup, and a step tapped in the song's last
+ * beats. Each: the step lands within 3 beats, no slot is left cut, no underrun.
+ */
+static int spd_lands(bool setup)
+{
+	int turned = -1;
+
+	key(ENG_FN, true);
+	run(5);
+	key(ENG_RWD, true);
+	for (int b = 0; b < 800; b++) {
+		step();
+		if (b == 2) {
+			key(ENG_RWD, false);
+			key(ENG_FN, false);
+		}
+		if (setup && (b == 5 || b == 10 || b == 14)) { /* Track 2 held and fwd tapped: its setup, held on */
+			key(b == 5 ? ENG_T2 : ENG_FWD, b != 14);
+		}
+		turned = turned < 0 && E.tl[0].bstep == -1 ? b : turned;
+	}
+	return turned;
+}
+
+static void spd_few(int stems, bool mono)
+{
+	make_songs();
+	for (int n = stems; n < 4; n++) {
+		le32(img + 48 + 16 * n + 4, 0);
+	}
+	img[197] = mono ? 1 : 0;
+	le32(img + 508, eng_crc32(img, 508));
+	spd_tracks(0x04, 1 + (uint32_t)stems * SBLK);
+	setup(1, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	E.cfg.fn_brake = false;
+	play_from_start();
+	run(300);
+}
+
+static void test_speed_baked_lands(void)
+{
+	for (int k = 0; k < 4; k++) { /* 1, 2, 3 stems; one stem stored mono */
+		spd_few(k < 3 ? k + 1 : 1, k == 3);
+		CHECK(E.tl[0].song.spd == 0x04 && E.tl[0].song.stem[k < 3 ? k + 1 : 1].blocks == 0);
+		int at = spd_lands(false);
+
+		CHECK(at >= 0 && at < 760 && !E.spd_dip && E.underruns == 0 && E.nacks == 0);
+		for (int n = 0; n < 4; n++) {
+			CHECK(E.slot[n].mute.tgt == 1.0f && !E.slot[n].cut);
+		}
+		CHECK(E.voice[E.slot[0].va].lba != E.tl[0].song.stem[0].lba && !E.voice[E.slot[0].va].under);
+	}
+	for (int k = 0; k < 3; k++) { /* a slot cut; a slot held in its setup; the song's last beats */
+		spd_song(0x04);
+		setup(1, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.fn_brake = false;
+		play_from_start();
+		run(300);
+		if (k == 0) {
+			tap(ENG_T2);
+			run(100);
+			CHECK(E.slot[1].cut);
+		} else if (k == 2) {
+			run_to((int64_t)E.tl[0].song.frames - 3 * 24000);
+		}
+		int at = spd_lands(k == 1);
+
+		CHECK(at >= 0 && at < 760 && E.nacks == 0 && (k != 1 || E.slot[1].setup));
+		if (k == 1) {
+			key(ENG_T2, false);
+			run(300);
+		}
+		CHECK(!E.spd_dip && (k == 2 || E.underruns == 0));
+	}
+	make_songs();
+}
+
 static void test_speed_baked(void)
 {
 	for (int loop = 0; loop < 2; loop++) {
@@ -15534,6 +15616,7 @@ int main(int argc, char **argv)
 	test_speed_baked_place();
 	test_speed_baked_rev_wait();
 	test_speed_baked_loop();
+	test_speed_baked_lands();
 	test_speed_baked_half();
 	test_speed_baked_play();
 	test_speed_baked_cue();

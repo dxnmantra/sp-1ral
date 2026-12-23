@@ -186,7 +186,13 @@ export const devices = () => W().devices;
 /** The wash (the tests read it). */
 export const wash = () => W();
 
+// A start is the time from the play press until the audio is up (the stems made, the levels measured, the audio
+// resumed). `starts` numbers them; a stop pressed inside one calls it off (pv.off): nothing sounds, the keys as stopped,
+// and a play pressed after that stop starts anew once the start called off has come to its end (pv.again).
+let starts = 0;
 export async function stop(why = "") {
+  if (pv.busy && !pv.off) { starts++; pv.off = true; pv.again = false; show(); return; }
+  if (pv.off) pv.again = false;
   if (!pv.on) return;
   pv.on = false; pv.note = why ? `the audition stopped: ${why}.` : "";
   node?.port.postMessage({ op: "stop" });
@@ -196,12 +202,15 @@ export async function stop(why = "") {
 
 /** Play from the position: the stems as the upload packs them, the group through the wash. */
 export async function play() {
+  if (pv.off) { pv.again = true; show(); return; }
   if (pv.busy || !ctx.ready()) return;
+  const start = ++starts, off = () => start !== starts;
   pv.busy = true; pv.note = ""; pv.bake = false; show();
   try {
     ctx.stopOther();
     say("getting the stems as the device plays them…");
     const { pcm, hs } = await ctx.inputs(), rate = 48000 >> hs;
+    if (off()) return;
     if (!ac || ac.sampleRate !== rate) {
       await ac?.close();
       ac = new AudioContext({ sampleRate: rate, latencyHint: "interactive" }); // the engine's rate: the browser brings it to the output's
@@ -218,18 +227,28 @@ export async function play() {
     }
     say("measuring the levels…");
     await firstGains(pcm, hs, wasm);
-    pv.hs = hs; pv.frames = Math.max(...pcm.map((x) => x.length)) >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
-    const at = pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
-    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, amt: W().amt, mute: pv.mute, hs, par: par(), at, n: ++moves }, pcm.map((x) => x.buffer));
-    node.port.postMessage({ op: "speed", r: SPEEDS[pv.spd][0] });
+    // The audio is brought up before anything is loaded into it (the audio thread plays nothing until its load), and
+    // the page's thread, held until here, is let go once: what was pressed meanwhile is handled before the load. A
+    // stop among it calls the start off with nothing loaded, so nothing sounds; the rest is in the load.
     await ac.resume();
+    await new Promise((done) => setTimeout(done));
+    if (off()) { await ac.suspend(); return; }
+    pv.hs = hs; pv.frames = Math.max(...pcm.map((x) => x.length)) >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
+    pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
+    // The load carries the whole of what the plate shows now, and the audition is on in the same task: there is no
+    // time between the two in which a control could be shown and not sent (nothing is sent to an audition that is not
+    // on; that time was the audio's resume, and a speed step, a level, a mute, wash only, a preset pressed in it was lost).
+    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, ...mixNow(), hs, par: par(), at: pv.pos, n: ++moves }, pcm.map((x) => x.buffer));
+    node.port.postMessage({ op: "speed", r: SPEEDS[pv.spd][0] });
     pv.on = true;
-    if (pv.pos !== at) refill(); // a press on the waveform, the strip or a bar key while the audio came up: the audition goes there
+    regain(); // (the levels were measured before the page's thread was let go: a sound changed since, a preset or a knob, is measured again)
     say("playing: the group through the wash, the other stems and the devices on top.");
   } catch (e) {
     say(`can't play: ${e.message}`.toLowerCase(), true);
   } finally {
-    pv.busy = false; show();
+    const again = pv.off && pv.again;
+    pv.busy = false; pv.off = pv.again = false; show();
+    if (again) play();
   }
 }
 
@@ -258,7 +277,8 @@ const edited = () => { const w = W(); if (!w.edited) { w.edited = true; const o 
 const presets = () => new Map([...Object.entries(WA.PRESETS).map(([k, f]) => [k, f()]), ...Object.entries(ctx.presets?.() || {})]);
 let over = ""; // the name a second "save as" may replace
 /** What the audio thread mixes: the group, the amounts, the mutes. */
-const sendMix = () => { const w = W(); pv.sent = { group: w.group, amt: w.amt && [...w.amt] }; post({ op: "mix", group: w.group, amt: w.amt, mute: pv.mute }); tell(); }; // (tell: the gains in the washed stems' order as it is now)
+const mixNow = () => { const w = W(); return { group: w.group, amt: w.amt, mute: pv.mute }; };
+const sendMix = () => { const w = W(); pv.sent = { group: w.group, amt: w.amt && [...w.amt] }; post({ op: "mix", ...mixNow() }); tell(); }; // (tell: the gains in the washed stems' order as it is now)
 function presetRow() {
   const w = W(), all = presets(), own = ctx.presets?.() || {}, cur = all.has(w.preset) ? w.preset : "";
   // (the plate anew first: a fresh wash gets its stems' amounts there; then everything to the audio thread)
@@ -303,8 +323,9 @@ function where() {
     `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
   const st = $("wash-strip");
   st.style.setProperty("--at", pv.at); st.setAttribute("aria-valuenow", Math.round(1000 * pv.at)); st.setAttribute("aria-valuetext", $("wash-pos").textContent);
-  $("wash-play").setAttribute("aria-pressed", String(pv.on || pv.busy));
-  for (const id of ["wash-play", "wash-stop", "wash-back", "wash-fwd"]) $(id).disabled = !ctx.ready() || (id === "wash-play" && pv.busy);
+  const starting = pv.busy && !pv.off; // (a start called off: the keys as stopped)
+  $("wash-play").setAttribute("aria-pressed", String(pv.on || starting || !!pv.again));
+  for (const id of ["wash-play", "wash-stop", "wash-back", "wash-fwd"]) $(id).disabled = !ctx.ready() || (id === "wash-play" && starting);
   if (g && g.down + (Math.floor((o - g.down) / bar(g) + 1e-6) + 1) * bar(g) > L - 1) $("wash-fwd").disabled = true; // the last bar: none to go on to
   $("wash-back").disabled ||= o <= 0;
   $("wash-speed").textContent = `speed x ${SPEEDS[pv.spd][1]}${pv.spd === 3 ? "" : " · listening only"}`;
@@ -457,7 +478,7 @@ export function show() {
   }));
   $("wash-pages").replaceChildren(pages);
   fader(); fields(); info(); where();
-  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (pv.bake ? BAKE_SET : unreached(w) || (ctx.ready() ? "play hears the wash live, before anything is baked." : "load stems first.")));
+  if (!pv.on && (!pv.busy || pv.off) && !pv.again && !$("wash-status").classList.contains("error")) say(pv.note || (pv.bake ? BAKE_SET : unreached(w) || (ctx.ready() ? "play hears the wash live, before anything is baked." : "load stems first.")));
 }
 
 let drag = false, late = false, live = [];

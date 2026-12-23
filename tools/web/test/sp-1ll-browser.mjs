@@ -1237,6 +1237,36 @@ try {
       assert.ok(pressed > 0.5, `the press was made while the audition started (${pressed})`);
       await until(`window.__wp().at > ${pressed}`, "the head runs on from a press made while the audition started", 5000, `[window.__wp().at, window.__wp().runs]`);
       assert.ok(await js(`window.__wp().at`) < pressed + 3 * 48000 / L, "and from there, not from elsewhere"); }
+    // the same time, the other controls: a speed step, a mute and "wash only" pressed while the audition starts are what
+    // the audio thread plays (what goes to it is read here: its port's messages), and a stop pressed there calls the
+    // start off: nothing is loaded, the keys as stopped (the page of before: shown and not sent; the stop lost)
+    { await js(`(() => { if (window.__ops) return; const send = MessagePort.prototype.postMessage; window.__ops = [];
+        MessagePort.prototype.postMessage = function (m, ...rest) { if (m?.op) window.__ops.push({ op: m.op, r: m.r, mute: m.mute, only: m.par?.[4] }); return send.call(this, m, ...rest); }; })()`);
+      // (what the audio thread has: the last value of each kind it was sent)
+      const heard = () => js(`(() => { const last = (f) => [...window.__ops].reverse().find(f); return { loads: window.__ops.filter((o) => o.op === "load").length,
+        speed: last((o) => o.op === "speed")?.r, mute: last((o) => o.mute !== undefined)?.mute, only: last((o) => o.only !== undefined)?.only }; })()`);
+      const startWith = async (inTheStart) => { await js(`document.getElementById("wash-stop").click()`);
+        await js(`(() => { const resume = AudioContext.prototype.resume;
+          AudioContext.prototype.resume = function () { AudioContext.prototype.resume = resume; if (window.__wp().busy) { ${inTheStart} } return resume.call(this); }; })()`);
+        await js(`document.getElementById("wash-play").click()`);
+        await until(`!window.__wp().busy`, "the start over"); };
+      const tap = (...ids) => ids.map((id) => `document.getElementById("${id}").click();`).join(" ");
+      await startWith(""); const plain = await heard();
+      assert.deepEqual([plain.speed, plain.mute], [1, 0]);
+      await startWith(tap("wash-slower", "wash-m0", "wash-only"));
+      const got = await heard(), shown = await js(`[document.getElementById("wash-speed").textContent, window.__wp().mute, window.__wp().only, window.__wp().on]`);
+      assert.deepEqual(shown, ["speed x 0.75 · listening only", 1, true, true]);
+      assert.deepEqual([got.speed, got.mute, got.only !== plain.only], [0.75, 1, true], `pressed while the audition started: shown ${JSON.stringify(shown)}, the audio thread has ${JSON.stringify(got)} (it had ${JSON.stringify(plain)})`);
+      await js(tap("wash-faster", "wash-m0", "wash-only"));
+      const back = await heard();
+      assert.deepEqual([back.speed, back.mute, back.only], [1, 0, plain.only], "and back");
+      await startWith(tap("wash-stop"));
+      await sleep(300);
+      assert.deepEqual(await js(`[window.__wp().on, window.__wp().busy, document.getElementById("wash-play").getAttribute("aria-pressed"), document.getElementById("wash-play").disabled]`), [false, false, "false", false], "a stop pressed while the audition starts: stopped, the keys as stopped");
+      assert.equal((await heard()).loads, back.loads, "and nothing was loaded into the audio");
+      assert.equal(await js(`document.getElementById("wash-status").classList.contains("error")`), false);
+      await js(`document.getElementById("wash-play").click()`);
+      await until(`window.__wp().on && !window.__wp().busy`, "the audition on after a start called off"); }
     // the speed's steps, the device's; listening only
     await js(`document.getElementById("wash-slower").click()`);
     assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.75 · listening only");

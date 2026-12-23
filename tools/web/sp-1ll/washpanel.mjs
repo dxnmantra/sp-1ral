@@ -430,6 +430,7 @@ function moverFields(box) {
   box.append(...list.map((m, i) => {
     const amount = ctx.num(m.amount, 31, (v) => { m.amount = v; put(); }), period = ctx.num(SET.moverStep(m.period), 31, (v) => { m.period = SET.moverPeriod(v); put(); });
     amount.id = `wash-mv${i}-amount`; period.id = `wash-mv${i}-period`;
+    period._say = (v) => { const t = SET.moverPeriod(v); return `${t < 10 ? t.toFixed(1) : t.toFixed(0)} s`; }; // (the knob reads its seconds, not its byte)
     const shape = ctx.sel([["", "off"], ...SET.MOVER_SHAPES.map((x) => [x, x])], m.shape || "", (v) => { m.shape = v || null; put(); });
     const target = ctx.sel(SET.MOVER_TARGETS.map((t) => [t, t]), m.target, (v) => { m.target = v; put(); });
     shape.id = `wash-mv${i}-shape`; target.id = `wash-mv${i}-target`;

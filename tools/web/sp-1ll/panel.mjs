@@ -160,7 +160,7 @@ function upKnob(x) {
   el("div", "dial", w).append(el("b"));
   el("span", "", w, x.dataset.knob || nameOf(x));
   const val = el("em", "", w);
-  const draw = () => { const v = +x.value; w.style.setProperty("--v", (v - lo) / (hi - lo)); val.textContent = v === lo && x.dataset.zero ? x.dataset.zero : String(v); w.setAttribute("aria-valuenow", v); };
+  const draw = () => { const v = +x.value; w.style.setProperty("--v", (v - lo) / (hi - lo)); val.textContent = v === lo && x.dataset.zero ? x.dataset.zero : x._say ? x._say(v) : String(v); w.setAttribute("aria-valuenow", v); if (x._say) w.setAttribute("aria-valuetext", x._say(v)); }; // (x._say: the value in its own unit)
   const set = (v) => { v = Math.min(hi, Math.max(lo, Math.round(v))); if (v !== +x.value) { x.value = v; fire(x); } };
   let y0 = 0, acc = 0; // the drag moves the value from where it is (a value set from outside in the middle of one is where it goes on from)
   w.addEventListener("pointerdown", (e) => { w.setPointerCapture(e.pointerId); y0 = e.clientY; acc = 0; });

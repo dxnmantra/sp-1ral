@@ -29,14 +29,14 @@ tar xzf renode-1.17.1.linux-portable.tar.gz    # -> renode_1.17.1-portable/
 ## Run the gate
 
 ```sh
-emu/gate.sh                      # image from $WS/build/wp3-launcher (or pass a build dir)
+emu/gate.sh                      # image from $WS/build/launcher (or pass a build dir)
 ```
 
 `gate.sh` writes the stub, starts Renode headless in its own process group, waits up to 60 s
 for the GDB port 3333, runs `emu/gate.gdb` in batch mode (120 s limit), then kills Renode and
 its runtime. GDB comes from `${ZEPHYR_SDK_INSTALL_DIR:-$HOME/zephyr-sdk-1.0.1}`; override the
-Renode binary with `RENODE=...`. Logs: `$WS/build/wp3-emu/{gdb,renode}.log`.
-Build the image first if needed: `west build -p always -b sp1 -d build/wp3-launcher sp-1ral/launcher` (from `$WS`).
+Renode binary with `RENODE=...`. Logs: `$WS/build/emu/{gdb,renode}.log`.
+Build the image first if needed: `sprl build -p always -b sp1 -d build/launcher sp-1ral/launcher` (from `$WS`).
 
 PASS: exit 0, and the printed lines show `Breakpoint 1, main ()`, then `leds_show (... sel=255 ...)`
 (called from `menu()`) and `leds_show (... sel=0 ...)` (menu loop), and a non-zero PWM2/PWM3

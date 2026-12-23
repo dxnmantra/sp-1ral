@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # Renode gate: stub + Renode (headless) + batch GDB. Exit = GDB's exit status.
-# Usage: emu/gate.sh [build dir with zephyr/zephyr.{bin,elf}]   (default $WS/build/wp3-launcher)
+# Usage: emu/gate.sh [build dir with zephyr/zephyr.{bin,elf}]   (default $WS/build/launcher)
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 WS=$(cd "$REPO/.." && pwd)
 SDK=${ZEPHYR_SDK_INSTALL_DIR:-$HOME/zephyr-sdk-1.0.1}
 RENODE=${RENODE:-$WS/tools/renode/renode_1.17.1-portable/renode}
 GDB=$SDK/gnu/arm-zephyr-eabi/bin/arm-zephyr-eabi-gdb
-B=${1:-$WS/build/wp3-launcher}/zephyr
-E=$WS/build/wp3-emu
+B=${1:-$WS/build/launcher}/zephyr
+E=$WS/build/emu
 mkdir -p "$E"
 cd "$REPO"
 

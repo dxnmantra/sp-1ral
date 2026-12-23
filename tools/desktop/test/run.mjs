@@ -117,7 +117,7 @@ test("device filter: VID 1209 / 2367 (decimal strings), serial, app:// only", ()
     assert.equal(L.deviceOk(dev(o)), false, JSON.stringify(o));
   assert.equal(L.deviceOk(null), false);
   // what Electron really passes the device permission handler at open() (captured from a TE bootloader)
-  const real = { name: "stem player", product_id: 5889, serial_number: "D4FEDDDF9D76", vendor_id: 9063 };
+  const real = { name: "stem player", product_id: 5889, serial_number: "000000000000", vendor_id: 9063 };
   assert.ok(L.deviceOk(dev({ device: real })));
   for (const v of [0x2341, "9063x", null, undefined]) assert.equal(L.deviceOk(dev({ device: { ...real, vendor_id: v } })), false, String(v));
   const list = [port("4617", "5"), port("9025", "67"), port("9063", "5889"), port(undefined)];

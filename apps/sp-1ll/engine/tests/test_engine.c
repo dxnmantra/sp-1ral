@@ -11164,6 +11164,25 @@ static void test_grain_hold(void)
 	CHECK(!E.loop_on && !E.gr.lp);
 }
 
+/* A loop whose end is a block's last frame: the voices fetch 2 frames past the end before they
+ * wrap, so that next block is read too. (It was not on the path: an underrun at every wrap.)
+ */
+static void test_loop_block_end(void)
+{
+	setup(2, 65536);
+	play_from_start();
+	run(500);
+	tap(ENG_PLAY);
+	run(600);
+	CHECK(E.loop_on && E.tl[0].lp);
+	int64_t d = ENG_FPB - 1 - E.tl[0].lz % ENG_FPB, len = E.tl[0].lz - E.tl[0].la;
+
+	E.tl[0].la += d - ENG_FPB;
+	E.tl[0].lz += d - ENG_FPB;
+	run((int)(3 * len / ENG_BLOCK));
+	CHECK(E.loop_on && E.tl[0].lz % ENG_FPB == ENG_FPB - 1 && E.underruns == 0 && P.bad == 0);
+}
+
 /* A granular set that also carries the chord settings (bytes 169-171 = 2, as every set packed
  * now does) and a song with a chord sound: Function + Track are the granular actions, so no
  * chord is struck, armed or admitted and no slot is cut for one; the freeze's stopped stems
@@ -13897,6 +13916,7 @@ int main(int argc, char **argv)
 	test_grain_cue();
 	test_grain_stems();
 	test_grain_hold();
+	test_loop_block_end();
 	test_grain_soup();
 	test_grain_chords_inert();
 	test_gloop();

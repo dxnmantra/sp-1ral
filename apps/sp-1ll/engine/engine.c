@@ -1144,7 +1144,10 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 		if (v->dir > 0) {
 			f = ((int64_t)b + 1) * fpb;
 			b++;
-			if (lp && f >= lz) {
+			/* (the voice fetches 2 frames past the end before it wraps: an end in a block's last
+			 * 2 frames has the next block on the path too, where the song has one)
+			 */
+			if (lp && (f >= lz + 2 || f >= (int64_t)t->song.frames)) {
 				f = la;
 				b = f >= 0 ? (int32_t)(f / fpb) : 0;
 			}

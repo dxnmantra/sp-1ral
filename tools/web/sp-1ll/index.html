@@ -91,6 +91,16 @@
           <p class="note mono" id="shift-note"></p>
         </div>
       </div>
+      <h3 class="sub">baked speeds</h3>
+      <div class="keys" id="spd-keys" role="group" aria-label="the speed steps stored with the song: a lit key is baked"></div>
+      <div class="keys"><label for="spd-pitch" class="sr">how a baked speed is made</label><select id="spd-pitch">
+        <option value="tape">tape-style</option><option value="kept">pitch kept</option></select></div>
+      <div id="spd-method-row" hidden>
+        <div class="keys"><label for="spd-method" class="sr">how pitch kept is made</label><select id="spd-method" data-menu data-tag="method">
+          <option value="vocoder">vocoder</option><option value="overlap-add">overlap-add</option><option value="overlap-add on drums">overlap-add on drums</option></select></div>
+      </div>
+      <p class="note">a lit key: the whole song is stored again at that speed step (its wash too) and the device plays it as it is. the other steps stay live: the device resamples, and refuses a step it has no room for. tape-style: the pitch moves with the speed. pitch kept: a time stretch, the key stays.</p>
+      <p class="note mono" id="spd-note"></p>
       <div id="detect-status" class="status" role="status" aria-live="polite">load stems to detect.</div>
     </section>
   </div>

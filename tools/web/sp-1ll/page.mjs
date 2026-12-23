@@ -18,6 +18,7 @@ import * as WA from "./wash.mjs";
 import * as WP from "./washpanel.mjs";
 import * as SM from "./summary.mjs";
 import * as ST from "./settempo.mjs";
+import * as SPD from "./speeds.mjs";
 import { hardware } from "./panel.mjs";
 
 const S = globalThis.SPRL;
@@ -79,6 +80,7 @@ const st = {
   bpm: 0, bpmHand: false, downbeat: 0, dbHand: false, bpb: 4, key: "auto", match: true,
   link: null, transport: null, lib: null, busy: false, taps: [],
   tune: false,          // the installer reaches the tuning record (proto 5)
+  speeds: SPD.plan(null), speedPlans: {}, // the loaded song's baked speeds (speeds.mjs plan), and every song's by its title
   project: 0, stretch: "original", // the project tempo (studio setting), this song stored original / pre-stretched
   chord: 0, cp: new Uint8Array(15), // chord sound type (the header has no "none": 0 = pad), its params
   ntMode: "pitched", presets: [],
@@ -124,6 +126,7 @@ async function addFiles(files, roles) {
       mono: same, monoSrc: same, macro: "default", macRec: null, bake: 0, pan: 0, lofi: $("lofi").value === "mix" ? 0 : +$("lofi").value }); // monoSrc: equal channels, packed mono anyway
   }
   if (!$("title").value && list.length) $("title").value = list[0].name.replace(/\.[^.]+$/, "").replace(/[-_ ]*(drums?|bass|other|vocals?)$/i, "").slice(0, 28);
+  st.speeds = SPD.plan(st.speedPlans[$("title").value]); // (a song's baked speeds are its own: kept by its title)
   const done = stemsChanged(); // (the list and its line first, then what was left out after it)
   if (bad.length) say("stem-status", `${$("stem-status").textContent} ${bad.join("; ")}.`, true);
   return done;
@@ -229,6 +232,7 @@ function fillKeys() {
 }
 
 function show() {
+  showSpeeds();
   const d = st.det;
   $("bpm").value = st.bpm ? st.bpm.toFixed(2) : "";
   $("bpm-src").textContent = st.bpmHand ? "by hand" : d?.bpm ? "detected" : "";
@@ -513,7 +517,7 @@ function lofiRow() { // the upload's lo-fi row sets every stem; stems set apart 
   const sl = slots(), l = lofiOf(sl.map((x) => x.s));
   if (sl.length) $("lofi").value = Array.isArray(l) ? "mix" : l;
 }
-function setStemLofi(s, v) { s.lofi = v; lofiRow(); RK.draw(); update(); WP.sized(); }
+function setStemLofi(s, v) { s.lofi = v; lofiRow(); RK.draw(); update(); sized(); }
 const applyPreset = (p, stems) => { for (const x of stems) x.chain = C.apply(p); showChains(); };
 function songInfo() {
   const secs = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) / RATE : 0;
@@ -545,7 +549,7 @@ const preStretched = () => st.stretch === "stretched" && st.project > 0 && st.ma
 ST.init({ set: () => st.set, save: saveSet, songs, read: (start) => S.regionRead(st.link, start, 1), project: () => st.project,
   setProject: (bpm) => { $("project").value = bpm; $("project").onchange(); },
   loaded: () => ({ title: $("title").value, bpm: st.bpm, key: st.key !== "auto" ? +st.key : st.det ? st.det.key : null, stretched: preStretched() }),
-  changed: () => { show(); WP.sized(); }, replan: applyPlan });
+  changed: () => { show(); sized(); }, replan: applyPlan });
 
 /** The editor's set -> the set json (set.mjs): songs resolved on the device's catalog, presets to chain bytes. */
 /** The set's wash settings as the record takes them: "the wash plate's" scenes are the plate's devices as they are now. */
@@ -900,13 +904,90 @@ function washNow() {
   return { group, amt: w.amt ? [...w.amt] : null, levels: w.levels.map((l) => ({ ...l })), cut: WA.cutOf(w), key: washKey() };
 }
 
+/** The song's stems as packed (bytes), and the card's song region. */
+function washSize() { const { opts } = packOptions(), lo = G.lofiList(opts.lofi), sp = st.lib ? G.space(st.lib.entries, st.lib.info.data_end) : null;
+    let f = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0;
+    if (st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID) f = Math.round(f * opts.bpm / st.project); // (as songPcm stretches them)
+    return { stems: slots().reduce((a, _, i) => a + Math.ceil((f >> lo[i]) / 505) * 512, 512), used: sp ? sp.used : 0, total: sp ? sp.total : 3684 * 1048576, known: !!sp, frames: f,
+      hs: slots().length && lo.slice(0, slots().length).every((s) => s) ? 1 : 0 }; } // (hs: the bakes' rate, 24 kHz when every stem is lo-fi)
+// ---- baked speeds (speeds.mjs): the song plate's keys, what they add on the card, the pitch-kept tracks ----
+function sized() { WP.sized(); showSpeeds(); }
+/** What the plan's size is counted from: each stem's stored frames and each wash track's (levels x washed stems, where
+ *  a wash is baked), at x 1; and the bytes the card's song region has left after the song (null: no card read). */
+function speedFacts() {
+  const z = washSize(), w = washNow(), lo = G.lofiList(packOptions().opts.lofi), n = slots().length;
+  const washed = w ? [0, 1, 2, 3].filter((i) => w.group >> i & 1).length : 0;
+  const stems = [...Array(n).keys()].map((i) => z.frames >> lo[i]), wash = Array(washed * (w ? w.levels.length : 0)).fill(z.frames >> z.hs);
+  const song = z.stems + wash.reduce((a, f) => a + SPD.trackBytes(f), 0);
+  return { stems, wash, free: z.known ? z.total - z.used - song : null };
+}
+/** Why the loaded song's baked speeds cannot be uploaded ("": they can), and what they add. */
+function speedState() {
+  const f = speedFacts(), z = SPD.sizes(st.speeds, f.stems, f.wash);
+  return { f, z, why: st.stems.length ? SPD.refusal(st.speeds, SPD.formatHas(G), z, f.wash.length, f.free) : "" };
+}
+function showSpeeds() {
+  const p = st.speeds, box = $("spd-keys");
+  if (!box.children.length) box.append(...SPD.STEPS.map((k) => { // a key a step, its LED lit where the step is baked
+    const b = Object.assign(document.createElement("button"), { className: "k", type: "button", id: `spd-k${k}`, ariaLabel: `bake the song at speed ${SPD.NAMES[k]}`, onclick: () => setSpeeds(SPD.toggled(st.speeds, k)) });
+    b.append(document.createElement("i"), document.createElement("b"), Object.assign(document.createElement("span"), { textContent: SPD.NAMES[k] }));
+    return b;
+  }));
+  for (const k of SPD.STEPS) $(`spd-k${k}`).setAttribute("aria-pressed", String(p.steps.includes(k)));
+  $("spd-pitch").value = p.pitch ? "kept" : "tape"; $("spd-pitch")._hw?.();
+  $("spd-method").value = p.method; $("spd-method")._hw?.();
+  $("spd-method-row").hidden = !p.pitch;
+  const { z, f, why } = speedState();
+  $("spd-note").textContent = !st.stems.length ? "" : `${SPD.sizeLine(p, z)}${why ? `. ${why}` : ""}`; // (the size first; then why it cannot go up as it is)
+  $("spd-note").classList.toggle("error", !!why);
+}
+// (a wash control turned: its tracks may be other ones; the line is drawn once the hand has stopped, not at every change)
+let speedsTimer = 0;
+const speedsSoon = () => { clearTimeout(speedsTimer); speedsTimer = setTimeout(showSpeeds, 200); };
+function setSpeeds(p) {
+  st.speeds = p;
+  const t = $("title").value;
+  if (p.steps.length || p.pitch || p.method !== SPD.METHODS[0]) st.speedPlans[t] = p; else delete st.speedPlans[t];
+  keepQuick("speeds", st.speedPlans);
+  showSpeeds(); WP.speedsChanged();
+}
+/** The stems at a step, pitch kept, made off the page's thread: [{ pcm, gain, limited, peak }], a stem each. */
+async function keptStems(pcm, po, step, method, tell, p = null) {
+  const out = [];
+  for (const [i, x] of pcm.entries()) {
+    tell(`stretching ${po.names[i]} to ${SPD.NAMES[step]}, pitch kept…`);
+    const copy = x.slice();
+    out.push(await work({ op: "speed", pcm: copy, step, mode: SPD.modeOf(method, po.roles[i] === 0) }, [copy.buffer], p && ((f) => { p.value = (i + f) / pcm.length; })));
+  }
+  return out;
+}
+/** A pitch-kept plan's tracks, for a format that takes them (SPD.formatHas().tracks): each step's stems stretched, and
+ *  the wash at that step rendered from the stretched stems (its grains follow the stretched song), not a stretched wash. */
+async function speedTracks(plan, pcm, po, wash, tell) {
+  const made = [];
+  for (const step of plan.steps) {
+    const stems = (await keptStems(pcm, po, step, plan.method, tell)).map((x) => x.pcm);
+    let tracks = null;
+    if (wash) {
+      const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(stems, po);
+      tell(`baking the wash at ${SPD.NAMES[step]}: ${wash.levels.length} level${wash.levels.length > 1 ? "s" : ""} of each washed stem…`);
+      const wp = w.pcm.map((x, i) => (x.buffer === stems[i].buffer ? x.slice() : x));
+      tracks = (await work({ op: "wash", wasm, pcm: wp, mask: wash.group, amt: wash.amt, levels: wash.levels, cut: wash.cut, hs: w.hs, key: wash.key }, wp.map((x) => x.buffer))).tracks;
+    }
+    made.push({ step, stems, wash: tracks });
+  }
+  return made;
+}
+
 /** The loaded song, packed (pre-stretched to the project tempo where it says so): progress 0..0.4; tell(status).
  *  The song is the one on the page when this is called: its options and its wash are copied before the first wait
  *  (songPcm takes the stems and the options at once too), and the tracks and their table are both made from that
  *  copy, so a control moved while it bakes changes the next upload, not this one. */
 async function packImage(p, tell = (t) => say("up-status", t)) {
-  const wash = washNow();
+  const wash = washNow(), speeds = SPD.plan(st.speeds), has = SPD.formatHas(G);
   const { pcm, po } = await songPcm(p, tell);
+  // the baked speeds: the format's packer makes tape-style tracks from the steps; pitch-kept tracks (and the wash at a step) are made here and handed over
+  if (speeds.steps.length) Object.assign(po, SPD.forPack(speeds, has.tracks && speeds.pitch ? await speedTracks(speeds, pcm, po, wash, tell) : null));
   if (wash) { // the baked wash: every level's track of the group, by the wash's own code
     const wasm = await (await fetch(new URL("./render.wasm", import.meta.url))).arrayBuffer(), w = washStems(pcm, po);
     tell(`baking the wash: ${wash.levels.length} level${wash.levels.length > 1 ? "s" : ""} of each washed stem…`);
@@ -981,6 +1062,7 @@ function upNote(just = false) {
 
 async function doUpload() {
   if (!st.link || busyNote("up-status")) return;
+  { const { why } = speedState(); if (why) { say("up-status", `not uploaded: ${why}`, true); return; } }
   st.busy = "upload"; update();
   const p = $("progress");
   p.hidden = false; p.value = 0;
@@ -1052,7 +1134,7 @@ async function disconnect() {
   try { await Promise.race([st.transport?.close(), new Promise((r) => setTimeout(r, 1000))]); } catch { /* gone */ }
   st.link = st.transport = st.lib = null;
   st.tune = false;
-  WP.sized();
+  sized();
 }
 
 // ---- device tuning (tune.mjs) ---------------------------------------------------------------------
@@ -1132,7 +1214,7 @@ async function refresh() {
     say("lib-status", (e.status === 6 ? "no usable card or song region." : `can't read the library: ${e.message}`).toLowerCase(), true);
     if (e.status === undefined) await disconnect();
   }
-  WP.sized(); // (the card's song region, as read)
+  sized(); // (the card's song region, as read)
   await showLib();
   if (st.lib) await ST.read();
   if (st.lib) await readCardSet();
@@ -1627,13 +1709,16 @@ $("db-ms-").onclick = () => nudge(-RATE / 100);
 $("db-ms+").onclick = () => nudge(RATE / 100);
 $("bpb").onchange = () => { st.bpb = Math.max(1, Math.min(16, Math.round(+$("bpb").value) || 4)); show(); };
 $("key").onchange = () => { st.key = $("key").value; show(); };
-$("stretch").onchange = () => { st.stretch = $("stretch").value; show(); WP.sized(); };
+$("spd-pitch").onchange = () => setSpeeds(SPD.plan({ ...st.speeds, pitch: $("spd-pitch").value === "kept" }));
+$("spd-method").onchange = () => setSpeeds(SPD.plan({ ...st.speeds, method: $("spd-method").value }));
+keptQuick("speeds").then((all) => { if (all && typeof all === "object") { st.speedPlans = all; st.speeds = SPD.plan(all[$("title").value]); showSpeeds(); } }).catch(() => {});
+$("stretch").onchange = () => { st.stretch = $("stretch").value; show(); sized(); };
 $("project").onchange = () => {
   st.project = Math.max(0, Math.min(300, Math.round(+$("project").value * 100) / 100 || 0));
   $("project").value = st.project;
   st.stretch = st.project && st.match ? "stretched" : "original";
   keepQuick("projectTempo", st.project);
-  showStale(); show(); WP.sized();
+  showStale(); show(); sized();
 };
 $("chord-type").onchange = () => { st.chord = +$("chord-type").value; chordFields(); };
 $("nt-mode").onchange = () => { st.ntMode = $("nt-mode").value; chordShow(); runNotes(); };
@@ -1643,7 +1728,7 @@ $("preset-export").onclick = presetExport;
 $("preset-import").onchange = (e) => { if (e.target.files[0]) presetImport(e.target.files[0]); e.target.value = ""; };
 $("first-ok").onchange = update;
 const keepQuality = () => { if ($("lofi").value !== "mix") keepQuick("quality", { lofi: $("lofi").value, bits: $("bits").value }); }; // (stems set apart are a song's own, not a setting)
-$("lofi").onchange = () => { if ($("lofi").value !== "mix") for (const s of st.stems) s.lofi = +$("lofi").value; keepQuality(); RK.draw(); update(); WP.sized(); }; // all stems
+$("lofi").onchange = () => { if ($("lofi").value !== "mix") for (const s of st.stems) s.lofi = +$("lofi").value; keepQuality(); RK.draw(); update(); sized(); }; // all stems
 $("bits").addEventListener("change", keepQuality);
 $("upload").onclick = doUpload;
 $("connect").onclick = connect;
@@ -1718,20 +1803,19 @@ PV.init({
 WP.init({
   granular: () => SET.padMode(st.set.settings.pads) === "granular", pads: () => SET.padMode(st.set.settings.pads) || "the device's default, chords",
   baked: () => { if (SET.padMode(st.set.settings.pads) === "granular") return false; st.set.settings.pads = "granular"; saveSet(); showSet(); return true; },
-  get: () => st.wash, changed: () => { SM.show(); return setting("wash", st.wash).catch(() => {}); }, key: washKey, mask: washMask,
+  get: () => st.wash, changed: () => { SM.show(); speedsSoon(); return setting("wash", st.wash).catch(() => {}); }, key: washKey, mask: washMask,
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),
   grid: () => (st.match && st.bpm ? { beat: 60 / st.bpm * RATE, down: st.downbeat, bpb: st.bpb } : null), mark: (x) => { if (x !== waveAt) waveMark(x); },
   names: () => slots().map((x) => x.name), ready: () => st.stems.length > 0 && !stemError(),
   // the song's stems as packed (bytes), and the card's song region: what its catalog holds (read: known) of what it has room for
-  size: () => { const { opts } = packOptions(), lo = G.lofiList(opts.lofi), sp = st.lib ? G.space(st.lib.entries, st.lib.info.data_end) : null;
-    let f = st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0;
-    if (st.stretch === "stretched" && st.project > 0 && opts.tflags & G.T_GRID) f = Math.round(f * opts.bpm / st.project); // (as songPcm stretches them)
-    return { stems: slots().reduce((a, _, i) => a + Math.ceil((f >> lo[i]) / 505) * 512, 512), used: sp ? sp.used : 0, total: sp ? sp.total : 3684 * 1048576, known: !!sp, frames: f,
-      hs: slots().length && lo.slice(0, slots().length).every((s) => s) ? 1 : 0 }; }, // (hs: the bakes' rate, 24 kHz when every stem is lo-fi)
+  size: washSize,
   stopOther: () => PV.stop(),
   movers: () => st.set.settings.wash?.movers || [], setMovers: (list) => washOpt("movers", list.length ? list : undefined),
   presets: () => st.washPresets, savePresets: (p) => { st.washPresets = p; setting("washPresets", p).catch(() => {}); },
   inputs: async () => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems(pcm, po); },
+  // the baked speeds: the loaded song's plan, and the audition's stems at a pitch-kept step (as the upload makes them)
+  speeds: () => st.speeds,
+  keptInputs: async (step, tell) => { const { pcm, po } = await songPcm({ value: 0 }, () => {}); return washStems((await keptStems(pcm, po, step, st.speeds.method, tell)).map((x) => x.pcm), po); },
   field, num, sel,
 });
 // ---- the summary (summary.mjs): the signal chain in words and the processor check, from what would be uploaded now ----

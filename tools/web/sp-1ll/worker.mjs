@@ -3,6 +3,7 @@
 //   { op: "detect", id, rhythm, harm, bpb }        -> { id, result }
 //   { op: "pyin", id, x }                           -> { id, an: { f0, vp } }
 //   { op: "stretch", id, channels, alpha, semis, mode } -> { id, channels } (+ { id, progress })
+//   { op: "speed", id, pcm: Int16Array, step, mode } -> { id, pcm, gain, limited, peak } (+ { id, progress })
 //   { op: "pack", id, pcm: [Int16Array], opts }     -> { id, image } (+ { id, progress } on the way)
 //   { op: "bake", id, wasm, pcm: [Int16Array], opts } -> { id, result: bake.mjs bakeStems }
 //   { op: "wash", id, wasm, pcm: [Int16Array at the engine's rate], mask, levels, cut (the cut curve), hs, key } -> { id, tracks: [encoded: a washed stem's levels, then the next one's] } (wash.mjs renderStemBakes)
@@ -20,6 +21,7 @@ import { Session } from "./jamedit.mjs";
 import { bakeEngine, bakeStems } from "./bake.mjs";
 import { washEngine, renderStemBakes } from "./wash.mjs";
 import { bake } from "./settempo.mjs";
+import { keptStem } from "./speeds.mjs";
 
 let jam = null;
 
@@ -30,6 +32,9 @@ self.onmessage = async ({ data: m }) => {
     else if (m.op === "stretch") {
       const channels = bake(stretch, m.channels, m.alpha, m.semis || 0, m.mode, (f) => self.postMessage({ id: m.id, progress: f }));
       self.postMessage({ id: m.id, channels }, channels.map((c) => c.buffer));
+    } else if (m.op === "speed") { // a stem at a baked speed's step, pitch kept (speeds.mjs keptStem)
+      const r = keptStem(m.pcm, m.step, m.mode, (f) => self.postMessage({ id: m.id, progress: f }));
+      self.postMessage({ id: m.id, ...r }, [r.pcm.buffer]);
     } else if (m.op === "pack") {
       const total = m.pcm.length;
       const image = packSong(m.pcm, m.opts, (stem, b, n) => self.postMessage({ id: m.id, progress: (stem + b / n) / total }));

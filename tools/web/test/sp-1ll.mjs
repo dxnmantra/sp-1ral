@@ -43,6 +43,7 @@ import * as ME from "../sp-1ll/macedit.mjs";
 import * as LV from "../sp-1ll/live.mjs";
 import * as WA from "../sp-1ll/wash.mjs";
 import * as SM from "../sp-1ll/summary.mjs";
+import * as SPD from "../sp-1ll/speeds.mjs";
 
 const require = createRequire(import.meta.url);
 const S = require("../sprl.js");
@@ -2498,6 +2499,60 @@ test("s: the processor check: what it lists the engine at the device's cap refus
 
 // ---- run ---------------------------------------------------------------------------------------
 let fail = 0;
+test("speeds: a song's plan (steps, tape-style or pitch kept, the method), what it adds on the card, why it cannot be uploaded", () => {
+  assert.deepEqual(SPD.plan(null), { steps: [], pitch: false, method: "vocoder" });
+  assert.deepEqual(SPD.plan({ steps: [3, 0, -3, 9, -1], pitch: 1, method: "tape" }), { steps: [-3, -1, 3], pitch: true, method: "vocoder" });
+  assert.deepEqual(SPD.toggled(SPD.toggled(SPD.plan(null), 2), -2).steps, [-2, 2]);
+  assert.deepEqual(SPD.toggled(SPD.plan({ steps: [-2, 2] }), 2).steps, [-2]);
+  assert.deepEqual(["vocoder", "overlap-add", "overlap-add on drums"].map((m) => [SPD.modeOf(m, true), SPD.modeOf(m, false)]), [["pv", "pv"], ["wsola", "wsola"], ["wsola", "pv"]]);
+  // a track's frames at a step: the player's count (a Q16 ratio, rounded up)
+  assert.deepEqual([-3, -2, -1, 1, 2, 3].map((k) => SPD.framesAt(48000, k)), [96000, 72000, 64000, 36001, 32000, 24000]);
+  // the whole song at each step: every stem and every wash track; a 505-frame block
+  const z = SPD.sizes(SPD.plan({ steps: [-3, 3] }), [505000, 505000, 505000, 505000], [505000, 505000]);
+  assert.deepEqual(z, { steps: [{ step: -3, tracks: 6, bytes: 6 * 2000 * 512 }, { step: 3, tracks: 6, bytes: 6 * 500 * 512 }], bytes: 6 * 2500 * 512, tracks: 12 });
+  assert.equal(SPD.sizeLine(SPD.plan({ steps: [-3, 3] }), z), "tape-style · x 0.5 5.9 · x 2 1.5 · 7.3 mib in all, 12 tracks");
+  assert.match(SPD.sizeLine(SPD.plan({ steps: [-3, 3], pitch: true }), z, 1048576), /^pitch kept · .* · 6\.3 mib more than the card's song region holds$/);
+  assert.equal(SPD.sizeLine(SPD.plan({ steps: [3] }), SPD.sizes(SPD.plan({ steps: [3] }), [505000])), "tape-style · x 2 0.2 mib, 1 track");
+  assert.match(SPD.sizeLine(SPD.plan(null), SPD.sizes(SPD.plan(null), [1])), /^no speed baked: every step is played live/);
+  // the format's side: what this build's song.mjs can carry decides what is refused, in words
+  const none = { tape: false, tracks: false, room: 0 }, tape = { tape: true, tracks: false, room: 28 }, all = { tape: true, tracks: true, room: 0 };
+  assert.equal(SPD.refusal(SPD.plan(null), none, SPD.sizes(SPD.plan(null), [1])), "", "no step: nothing to refuse");
+  assert.match(SPD.refusal(SPD.plan({ steps: [1] }), none, z), /^baked speeds are not in this build's song format yet/);
+  assert.match(SPD.refusal(SPD.plan({ steps: [1], pitch: true }), tape, z), /^pitch kept speeds are not in this build's song format yet .*: choose tape-style, or turn the speed keys off to upload\.$/);
+  assert.match(SPD.refusal(SPD.plan({ steps: [1] }), tape, z, 8), /^a baked wash at a baked speed is not in this build's song format yet/);
+  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3] }), tape, { ...z, tracks: 32 }), "32 speed tracks: a song carries 28 at most. bake fewer speeds.");
+  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3] }), tape, { ...z, tracks: 8 }), "");
+  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), all, z, 8, 1048576), "the baked speeds are 7.3 mib, 6.3 more than the card's song region holds. bake fewer speeds, or make room on the card.");
+  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), all, z, 8, 1e9), "");
+  assert.deepEqual(SPD.formatHas(G), { tape: typeof G.speedBits === "function", tracks: G.SPEED_TRACKS === true, room: G.SPEED_TRACKS === true ? 0 : G.BAKE_TRACKS });
+  assert.deepEqual(SPD.forPack(SPD.plan(null)), {});
+  assert.deepEqual(SPD.forPack(SPD.plan({ steps: [2, -1], pitch: true }), [{ step: -1 }]), { speeds: [-1, 2], speedPitch: true, speedTracks: [{ step: -1 }] });
+});
+
+test("speeds: a pitch-kept stem: the step's length, the pitch kept, the level of the stem, no sample over the ceiling", () => {
+  // the limiter alone: peaks under the ceiling, the gain moved before the peak, what is under the ceiling far from a peak left as it was
+  const x = Float32Array.from({ length: 4800 }, (_, i) => 0.5 * Math.sin(i / 7)), y = x.slice(); x[2400] = 1.6; y[2400] = -1.2;
+  const quiet = x.slice(0, 1000), touched = SPD.limit([x, y]);
+  assert.ok(touched > 240 && touched < 600, `${touched} frames touched`);
+  const top = (p) => p.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+  assert.ok(Math.max(top(x), top(y)) <= 0.985 + 1e-6);
+  assert.deepEqual([...x.subarray(0, 1000)], [...quiet]);
+  assert.ok(Math.abs(x[2390]) < Math.abs(0.5 * Math.sin(2390 / 7)), "the gain is down before the peak");
+  assert.equal(SPD.limit([Float32Array.from([0.1, -0.9, 0.98])]), 0, "nothing over: nothing touched");
+  // a loud tone with a beat's envelope, 2 s: at x 0.5 and x 1.5, vocoder and overlap-add
+  const n = 96000, pcm = new Int16Array(2 * n);
+  for (let i = 0; i < n; i++) { const v = 30000 * Math.sin(2 * Math.PI * 330 * i / 48000) * (0.55 + 0.45 * Math.cos(2 * Math.PI * 2 * i / 48000)); pcm[2 * i] = v; pcm[2 * i + 1] = 0.8 * v; }
+  const level = (p) => { let s = 0; for (const v of p) s += v * v; return 10 * Math.log10(s / p.length); };
+  const crossings = (p) => { let c = 0; for (let i = 2; i < p.length; i += 2) if (p[i - 2] < 0 && p[i] >= 0) c++; return c / (p.length / 2 / 48000); };
+  for (const [step, mode] of [[-3, "pv"], [-3, "wsola"], [2, "pv"], [2, "wsola"]]) {
+    const r = SPD.keptStem(pcm, step, mode), what = `step ${step} ${mode}`;
+    assert.equal(r.pcm.length, 2 * SPD.framesAt(n, step), what);
+    assert.ok(Math.abs(level(r.pcm) - level(pcm)) < 0.35, `${what}: the stem's level (${(level(r.pcm) - level(pcm)).toFixed(2)} dB off, ${r.gain.toFixed(2)} dB given)`);
+    assert.ok(top(r.pcm) <= Math.ceil(0.985 * 32768), `${what}: no sample over the ceiling (${top(r.pcm)})`);
+    assert.ok(Math.abs(crossings(r.pcm) - 330) < 4, `${what}: the pitch kept (${crossings(r.pcm).toFixed(1)} Hz)`);
+  }
+});
+
 for (const [name, fn] of tests) {
   try { await fn(); console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${e.stack.split("\n").slice(0, 3).join("\n     ")}`); }
 }

@@ -1534,6 +1534,71 @@ try {
     await until(`${bytes}.then((x) => x === "0,0,0,0,0,0")`, "reset: none", 5000, bytes);
     await press("wash");
   });
+  await check("baked speeds: six keys on the song plate, tape-style or pitch kept and the method, the size they add; what this build's format cannot carry is said and not uploaded; the wash audition at a step baked pitch kept plays the stretched stems at x 1", async () => {
+    const has = await js(`Promise.all([import("/sp-1ll/speeds.mjs"), import("/sp-1ll/song.mjs")]).then(([S, G]) => S.formatHas(G))`);
+    const key = (k) => js(`document.getElementById("spd-k${k}").click()`), note = () => js(`document.getElementById("spd-note").textContent`);
+    const pick = (id, v) => js(`(() => { const s = document.getElementById("${id}"); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#spd-keys button")].map((b) => b.textContent + " " + b.getAttribute("aria-pressed"))`),
+      ["x 0.5 false", "x 0.67 false", "x 0.75 false", "x 1.33 false", "x 1.5 false", "x 2 false"]);
+    assert.match(await note(), /^no speed baked: every step is played live on the device/);
+    assert.equal(await js(`document.getElementById("spd-method-row").hidden`), true);
+    await key(-1); await key(3);
+    assert.deepEqual(await js(`[...document.querySelectorAll("#spd-keys button")].filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent)`), ["x 0.75", "x 2"]);
+    assert.match(await note(), /^tape-style · x 0\.75 [\d.]+ · x 2 [\d.]+ · [\d.]+ mib in all, \d+ tracks/, "the size the two steps add, a step each and in all");
+    { const [a, b, all] = (await note()).match(/x 0\.75 ([\d.]+) · x 2 ([\d.]+) · ([\d.]+) mib/).slice(1).map(Number);
+      assert.ok(a / b > 2 && a / b < 3.5 && Math.abs(a + b - all) < 0.15, `x 0.75 is about 8/3 of x 2 (a line of tenths of a mib), and the two are the total (${a}, ${b}, ${all})`); }
+    await pick("spd-pitch", "kept");
+    assert.equal(await js(`document.getElementById("spd-method-row").hidden`), false, "pitch kept: the method shows");
+    assert.match(await note(), /^pitch kept · x 0\.75 /);
+    assert.equal(await js(`[...document.querySelectorAll("#spd-keys ~ * select")].filter((x) => getComputedStyle(x).display !== "none" && x.offsetWidth > 2).length`), 0, "no native select shows");
+    // what the format here cannot carry: said under the keys and by the upload, which sends nothing
+    if (!has.tracks) {
+      assert.match(await note(), has.tape ? /\. pitch kept speeds are not in this build's song format yet/ : /\. baked speeds are not in this build's song format yet: turn the speed keys off to upload\.$/);
+      assert.equal(await js(`document.getElementById("spd-note").classList.contains("error")`), true);
+      await until(`!document.getElementById("upload").disabled`, "upload ready");
+      const n0 = await js(`window.__packed.length`);
+      await js(`document.getElementById("upload").click()`);
+      await until(`/^not uploaded: /.test(document.getElementById("up-status").textContent)`, "the upload refused", 20000, UP_STATUS);
+      assert.match(await js(`document.getElementById("up-status").textContent`), /^not uploaded: (pitch kept|baked) speeds are not in this build's song format yet/);
+      await sleep(300);
+      assert.equal(await js(`window.__packed.length`), n0, "nothing packed, nothing sent");
+    }
+    // the audition: a step baked pitch kept is played from the stretched stems at x 1; a step not baked, and x 1, by the stems as they are
+    await js(`(() => { if (window.__loads) return; const send = MessagePort.prototype.postMessage; window.__loads = [];
+      MessagePort.prototype.postMessage = function (m, ...rest) { if (m?.op === "load" && m.stems) window.__loads.push({ frames: m.stems[0].length }); if (m?.op === "speed") window.__loads.push({ r: m.r }); return send.call(this, m, ...rest); }; })()`);
+    const last = () => js(`(() => { const l = window.__loads, at = l.map((x) => x.frames !== undefined).lastIndexOf(true); return { frames: l[at]?.frames, r: [...l].reverse().find((x) => x.r !== undefined)?.r, loads: l.filter((x) => x.frames !== undefined).length }; })()`);
+    const on = (what) => until(`window.__wp().on && !window.__wp().busy`, what, 60000, `document.getElementById("wash-status").textContent`);
+    await js(`document.getElementById("wash-stop").click()`); await js(`document.getElementById("wash-play").click()`); await on("the audition at x 1");
+    const plain = await last();
+    assert.equal(plain.r, 1);
+    await js(`document.getElementById("wash-slower").click()`);
+    assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.75 · baked, pitch kept: as the device plays it");
+    await until(`window.__loads.filter((x) => x.frames !== undefined).length > ${plain.loads}`, "the audition loaded again for the step", 60000, `document.getElementById("wash-status").textContent`); await on("the audition at the baked step");
+    const kept = await last();
+    assert.ok(Math.abs(kept.frames / plain.frames - 4 / 3) < 0.001 && kept.r === 1, `a step baked pitch kept: the stems 4/3 as long, played at x 1 (${JSON.stringify(kept)}, x 1: ${JSON.stringify(plain)})`);
+    await js(`document.getElementById("wash-slower").click()`);
+    assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.67 · listening only");
+    await until(`window.__loads.filter((x) => x.frames !== undefined).length > ${kept.loads}`, "loaded again for a step not baked", 60000); await on("the audition at a step not baked");
+    const live = await last();
+    assert.ok(live.frames === plain.frames && Math.abs(live.r - 2 / 3) < 1e-9, `a step not baked: the stems as they are, resampled (${JSON.stringify(live)})`);
+    // tape-style: the baked step is what the resampling plays, no other stems
+    await js(`document.getElementById("wash-faster").click()`); await until(`window.__loads.filter((x) => x.frames !== undefined).length > ${live.loads}`, "the baked step again", 60000); await on("on");
+    const again = await last();
+    await pick("spd-pitch", "tape");
+    assert.equal(await js(`document.getElementById("wash-speed").textContent`), "speed x 0.75 · baked, tape-style: as the device plays it");
+    await until(`window.__loads.filter((x) => x.frames !== undefined).length > ${again.loads}`, "tape-style: loaded again", 60000, `document.getElementById("wash-status").textContent`); await on("on, tape-style");
+    const tape = await last();
+    assert.deepEqual([tape.frames, tape.r], [plain.frames, 0.75]);
+    // the plan is the song's: kept across a reload is the store's work; here: the keys off again, nothing left
+    await js(`document.getElementById("wash-faster").click()`); await js(`document.getElementById("wash-stop").click()`);
+    await key(-1); await key(3); await pick("spd-pitch", "tape");
+    assert.match(await note(), /^no speed baked/);
+    assert.equal(await js(`document.getElementById("spd-note").classList.contains("error")`), false);
+  }, async () => { // (stopped half way: no key left lit, the audition stopped, the speed at x 1: the checks after it upload)
+    await js(`(async () => { for (const b of document.querySelectorAll('#spd-keys button[aria-pressed="true"]')) b.click();
+      const s = document.getElementById("spd-pitch"); s.value = "tape"; s.dispatchEvent(new Event("change", { bubbles: true }));
+      const m = await import("/sp-1ll/washpanel.mjs"); await m.stop(); m.state().spd = 3; m.show(); })()`);
+  });
   await check("the wash under a storm: a full-length song (4 stereo stems, 4.4 min), every wash control and the level selector moved many times a second for over a minute of audio: frames still flow, it still sounds, no error", async () => {
     while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
     const { root } = await cdp("DOM.getDocument");

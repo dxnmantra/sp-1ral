@@ -211,7 +211,10 @@ export async function play() {
   try {
     ctx.stopOther();
     say("getting the stems as the device plays them…");
-    const { pcm, hs } = await ctx.inputs(), rate = 48000 >> hs;
+    // a step that is baked pitch kept: the stems as the upload stores them at that step (stretched), played at x 1
+    const kept = keptStep();
+    const { pcm, hs } = kept ? await ctx.keptInputs(kept, say) : await ctx.inputs(), rate = 48000 >> hs;
+    pv.kept = kept; pv.keptKey = keptKey();
     if (off()) return;
     if (!ac || ac.sampleRate !== rate) {
       await ac?.close();
@@ -241,7 +244,7 @@ export async function play() {
     // on; that time was the audio's resume, and a speed step, a level, a mute, wash only, a preset pressed in it was lost).
     node.port.postMessage({ op: "load", wasm: fed === node ? undefined : wasm.slice(0), stems: pcm, ...mixNow(), hs, par: par(), at: pv.pos, n: ++moves }, pcm.map((x) => x.buffer));
     fed = node;
-    node.port.postMessage({ op: "speed", r: SPEEDS[pv.spd][0] });
+    node.port.postMessage({ op: "speed", r: kept ? 1 : SPEEDS[pv.spd][0] });
     pv.on = true;
     regain(); // (the levels were measured before the page's thread was let go: a sound changed since, a preset or a knob, is measured again)
     say("playing: the group through the wash, the other stems and the devices on top.");
@@ -330,7 +333,8 @@ function where() {
   for (const id of ["wash-play", "wash-stop", "wash-back", "wash-fwd"]) $(id).disabled = !ctx.ready() || (id === "wash-play" && starting);
   if (g && g.down + (Math.floor((o - g.down) / bar(g) + 1e-6) + 1) * bar(g) > L - 1) $("wash-fwd").disabled = true; // the last bar: none to go on to
   $("wash-back").disabled ||= o <= 0;
-  $("wash-speed").textContent = `speed x ${SPEEDS[pv.spd][1]}${pv.spd === 3 ? "" : " · listening only"}`;
+  const plan = ctx.speeds?.(), baked = !!plan?.steps.includes(stepNow());
+  $("wash-speed").textContent = `speed x ${SPEEDS[pv.spd][1]}${pv.spd === 3 ? "" : baked ? ` · baked, ${plan.pitch ? "pitch kept" : "tape-style"}: as the device plays it` : " · listening only"}`;
   $("wash-slower").disabled = pv.spd === 0; $("wash-faster").disabled = pv.spd === SPEEDS.length - 1;
   ctx.mark?.(L ? pv.at : -1);
 }
@@ -352,10 +356,21 @@ function step(d) {
   const b = Math.floor((o - g.down) / bar(g) + 1e-6), into = o - g.down - b * bar(g);
   seek((g.down + (d > 0 ? b + 1 : into > g.beat ? b : b - 1) * bar(g)) / L);
 }
-function speed(d) {
+/** The speed step shown (SPEEDS' place) as the song's steps count it: -3 .. 3. */
+const stepNow = () => pv.spd - 3;
+/** The step, where the song bakes it pitch kept (its stems are then other stems: stretched); 0: played by resampling. */
+const keptStep = () => { const p = ctx.speeds?.(), k = stepNow(); return p?.pitch && p.steps.includes(k) ? k : 0; };
+/** What the stems of a start depend on there: the step and the method ("": not a pitch-kept step). */
+const keptKey = () => (keptStep() ? `${keptStep()} ${ctx.speeds().method}` : "");
+/** The song's baked speeds were changed on the song plate: the line by the speed keys, and an audition whose stems are
+ *  no longer the ones the step has (baked pitch kept now, or no longer, or by another method) starts again. */
+export function speedsChanged() { where(); if (pv.on && keptKey() !== (pv.keptKey || "")) stop().then(play); }
+async function speed(d) {
   pv.spd = Math.max(0, Math.min(SPEEDS.length - 1, pv.spd + d));
-  post({ op: "speed", r: SPEEDS[pv.spd][0] });
   where();
+  // to or from a step baked pitch kept: other stems, so the audition starts again where it is (a moment: they are made first)
+  if ((pv.on || pv.busy) && (keptStep() || pv.kept)) { await stop(); return play(); }
+  post({ op: "speed", r: SPEEDS[pv.spd][0] });
 }
 /** A strip under the pointer: on(x 0..1, the last) as it is dragged; the arrow keys call key(d). */
 function strip(s, on, key) {

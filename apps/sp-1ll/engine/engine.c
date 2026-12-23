@@ -707,17 +707,41 @@ static bool spd_ahead(const struct eng *e, int n, int64_t *f, int32_t *off)
 	if (!e->spd_turn || e->bpm_steps != 1 || !t || to == t->bstep || v->bk & BK_FROZEN || !aligned(e, n)) {
 		return false;
 	}
-	/* (the turn is made at the start of the beat's block: up to a block before the beat) */
-	int64_t p = tl_pos(e, v->tl, (e->g0_q + (int64_t)e->beat_q) >> 32) - tl_frames(t, ENG_BLOCK);
+	int64_t p = tl_pos(e, v->tl, (e->g0_q + (int64_t)e->beat_q) >> 32);
+	bool lp = e->loop_on && t->lp && t->lz > t->la && p >= t->la;
 
-	p = p > 0 ? p : 0;
-	if (e->loop_on && t->lp && p >= t->lz && t->lz > t->la) {
+	if (lp && p >= t->lz) {
 		p = t->la + (p - t->la) % (t->lz - t->la); /* inside the loop */
 	}
+	/* (the turn is made at the start of the beat's block: up to a block before the beat) */
+	p -= tl_frames(t, ENG_BLOCK);
+	p += lp && p < t->la ? t->lz - t->la : 0; /* ... a beat on the loop's start: before its end */
+	p = p > 0 ? p : 0;
 	*f = q_scale((int64_t)((uint64_t)p << 32), spd_tab[t->bstep + SPD_N], spd_tab[to + SPD_N]) >> 32;
 	*f = *f > SPD_LEAD ? *f - SPD_LEAD : 0;
 	*off = (int32_t)(track_at(&t->song, v->stem, v->bk, to) - v->lba);
 	return true;
+}
+
+/* ... the new track's block the voice plays k blocks on from frame f there: on through a loop's
+ * end to its start, as its path will go (a loop shorter than what is read ahead wraps inside it).
+ */
+static int32_t spd_blk(const struct eng *e, const struct eng_voice *v, int64_t f, int k)
+{
+	const struct eng_tl *t = &e->tl[v->tl];
+	uint32_t a = spd_tab[t->bstep + SPD_N], b = spd_tab[tl_bake(e, t) + SPD_N];
+	int64_t fpb = (int64_t)ENG_FPB << v->sh;
+	int64_t la = q_scale((int64_t)((uint64_t)t->la << 32), a, b) >> 32;
+	int64_t lz = q_scale((int64_t)((uint64_t)t->lz << 32), a, b) >> 32;
+	int32_t blk = (int32_t)(f / fpb);
+
+	while (k--) {
+		blk++;
+		if (e->loop_on && t->lp && f < lz && blk * fpb >= lz + 2) {
+			blk = (int32_t)(la / fpb);
+		}
+	}
+	return blk;
 }
 
 /* ... its blocks there are read: the turn can be made without a cut. */
@@ -731,7 +755,7 @@ static bool spd_ready(const struct eng *e, int n)
 		return false;
 	}
 	for (int k = 0; k < SPD_AHEAD; k++) {
-		int c = cache_slot(v, (int32_t)(f / (ENG_FPB << v->sh)) + off + k);
+		int c = cache_slot(v, spd_blk(e, v, f, k) + off);
 
 		if (c < 0 || v->st[c] != ST_READY) {
 			return false;
@@ -1538,8 +1562,10 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 
 			f = (lo + b - floordiv(b, nb) * nb) * bs;
 		}
-		if (f >= 0 && (toff || f < (int64_t)v->frames)) {
-			pb[cnt++] = (int32_t)(f / (ENG_FPB << v->sh)) + toff;
+		if (toff) {
+			pb[cnt++] = spd_blk(e, v, base, k) + toff;
+		} else if (f >= 0 && f < (int64_t)v->frames) {
+			pb[cnt++] = (int32_t)(f / (ENG_FPB << v->sh));
 		}
 	}
 	return cnt;

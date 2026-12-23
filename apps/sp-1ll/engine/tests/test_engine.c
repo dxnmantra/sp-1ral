@@ -1741,6 +1741,53 @@ static void test_speed_baked_rev_wait(void)
 	make_songs();
 }
 
+/* A speed step with a short Play loop on: the stems' place on the beat is inside the loop (a
+ * beat on the loop's start is taken from before its end: the place was put before the loop, its
+ * blocks never read, and the step never landed), and the blocks read ahead go on through the
+ * loop's end to its start, as the voices will (read straight on past the end, a loop that
+ * wraps within them underran at the turn). Loops of 1/4 and 1/8 beat, a read every block and
+ * every 4: the step lands within two beats, no underrun, no silent block, the loop still on.
+ */
+static void test_speed_baked_loop(void)
+{
+	for (int k = 0; k < 4; k++) {
+		int turned = -1, silent = 0;
+
+		spd_song(0x08);
+		setup(k & 1 ? 3 : 0, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.fn_brake = false;
+		play_from_start();
+		run(300);
+		tap(ENG_PLAY);
+		for (int i = 0; i < 2 + k / 2; i++) {
+			run(20);
+			tap(ENG_RWD);
+		}
+		run(430 + 60 * k);
+		key(ENG_FN, true);
+		run(5);
+		key(ENG_FWD, true);
+		for (int b = 0; b < 800; b++) {
+			float lv = 0.0f;
+
+			step();
+			if (b == 2) {
+				key(ENG_FWD, false);
+				key(ENG_FN, false);
+			}
+			turned = turned < 0 && E.tl[0].bstep == 1 ? b : turned;
+			for (int i = 2; i < 2 * ENG_BLOCK; i++) {
+				lv += (float)(out[i] - out[i - 2]) * (float)(out[i] - out[i - 2]);
+			}
+			silent += lv == 0.0f;
+		}
+		CHECK(turned >= 0 && turned < 520 && silent == 0 && E.loop_on && E.loop_e == -2 - k / 2);
+		CHECK(E.underruns == 0 && E.nacks == 0 && !E.spd_dip);
+	}
+	make_songs();
+}
+
 static void test_speed_baked(void)
 {
 	for (int loop = 0; loop < 2; loop++) {
@@ -15203,6 +15250,7 @@ int main(int argc, char **argv)
 	test_speed_baked();
 	test_speed_baked_place();
 	test_speed_baked_rev_wait();
+	test_speed_baked_loop();
 	test_speed_baked_play();
 	test_speed_baked_cue();
 	test_track_rocker();

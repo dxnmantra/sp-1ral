@@ -830,23 +830,33 @@ static int bk_tgt(const struct eng *e, int j, int k)
 	return e->bk.lvl > s->nbake ? s->nbake : e->bk.lvl;
 }
 
+/* The bakes' rate: 24 kHz (1) when every stem is lo-fi. */
+static uint8_t bk_sh(const struct eng_song *s)
+{
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		if (s->stem[i].blocks && !s->stem[i].sh) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
 /* Voice v (its stem's, as allocated) reads its stem's bake at level lv (1 ..) in the stem's place. */
 static void bk_src(const struct eng *e, struct eng_voice *v, int lv)
 {
 	const struct eng_song *s = &e->tl[v->tl].song;
-	int w = 0, sh = 1;
+	int w = 0;
 
 	v->bk = (uint8_t)lv;
 	if (!lv) {
 		return;
 	}
-	for (int i = 0; i < ENG_SLOTS; i++) { /* the bakes' rate: 24 kHz when every stem is lo-fi */
-		sh = s->stem[i].blocks && !s->stem[i].sh ? 0 : sh;
-		w += i < v->stem && s->bgrp >> i & 1u;
+	for (int i = 0; i < v->stem; i++) {
+		w += s->bgrp >> i & 1u;
 	}
 	v->lba = s->bake + (uint32_t)(w * s->nbake + lv - 1) * s->blen;
 	v->blocks = s->blen;
-	v->sh = (uint8_t)sh;
+	v->sh = bk_sh(s);
 	v->mono = false;
 }
 
@@ -3239,8 +3249,10 @@ static void speed_step(struct eng *e, int dir)
 
 	e->bpm = bpm ? want : 0; /* as it would be: the admission's numbers */
 	retempo(e);
-	bool rd = admit(e, -1, false, 0), ok = rd && cpu_ok(e);
+	/* (the ring down its ladder for it; room a band fade away will do: the step lands on a beat) */
+	bool rd = admit(e, -1, false, 0), ok = rd && (lad_fit(e, LAD_LOW) || e->gr.lad_wait);
 
+	e->gr.lad_wait = false;
 	e->bpm = bpm;
 	if (!ok) {
 		e->spd_i = (int8_t)was;
@@ -6533,6 +6545,12 @@ static bool lad_faded(struct eng *e)
 
 static bool lad_fit(struct eng *e, int last)
 {
+	/* the whole ladder would not do: none of it is taken */
+	if (!cpu_ok(e) && bank_runs(e) && e->gr.lad < last &&
+	    !fits(e, lad_cy(lad_tab[last].half, lad_tab[last].bands) - bank_cy(e))) {
+		e->gr.lad_wait = false;
+		return cpu_ok(e);
+	}
 	while (!cpu_ok(e) && !lad_faded(e) && lad_down(e, last)) {
 	}
 	e->gr.lad_wait = !cpu_ok(e) && lad_faded(e);
@@ -6540,7 +6558,7 @@ static bool lad_fit(struct eng *e, int last)
 }
 
 /* Per block: a step back up once the last step down is LAD_BACK old, no washed stem is
- * crossfading and the cap has room for it; all the way with the bank off.
+ * crossfading or going in place and the cap has room for it; all the way with the bank off.
  */
 static void lad_tick(struct eng *e)
 {
@@ -6554,8 +6572,8 @@ static void lad_tick(struct eng *e)
 		return;
 	}
 	for (int n = 0; n < ENG_SLOTS; n++) {
-		if (e->slot[n].vb >= 0 && e->slot[n].xown == X_BAKE) {
-			return;
+		if ((e->slot[n].vb >= 0 && e->slot[n].xown == X_BAKE) || e->bk.dip >> n & 1u) {
+			return; /* (in place: the step taken for the level it goes to) */
 		}
 	}
 	if (!bank_runs(e)) {
@@ -7891,11 +7909,37 @@ static bool bk_busy(struct eng *e)
 	return true;
 }
 
-/* The way down to the dry stems is never refused. With no room for a stem's crossfade (after the
- * ring's whole ladder) the washed stems go down in place: cut as a Track key cuts (a block's
- * ramp), their voices put on the stems where they stand (no second voice: a cut voice costs CUT),
- * and back when the stem's ring is full.
+/* A level is refused only where the stems on it would not fit: with no room for a stem's
+ * crossfade (after the ring's whole ladder) the washed stems go there in place: cut as a Track key
+ * cuts (a block's ramp), their voices put on the level's tracks where they stand (no second
+ * voice: a cut voice costs CUT), and back when the track's ring is full. So what a move is asked
+ * for is its end, whatever came up first. bk_fits: the end's reads and cycles (a bake may read
+ * more than its stem); 0, or the refusal's rule. The way down to the dry stems is not asked.
  */
+static int bk_fits(struct eng *e)
+{
+	uint8_t was[ENG_VOICES][2];
+
+	for (int i = 0; i < ENG_VOICES; i++) {
+		struct eng_voice *v = &e->voice[i];
+		int to = v->tl >= 0 ? bk_tgt(e, v->tl, v->stem) : 0;
+
+		was[i][0] = v->sh;
+		was[i][1] = v->bk;
+		if (v->tl >= 0 && v->stem < ENG_SLOTS && v->bk != to) {
+			v->sh = to ? bk_sh(&e->tl[v->tl].song) : e->tl[v->tl].song.stem[v->stem].sh;
+			v->bk = (uint8_t)to; /* (the ring a first stem on a bake starts is in the count) */
+		}
+	}
+	int why = !admit(e, -1, false, 0) ? ENG_NK_READ : !lad_fit(e, LAD_LOW) ? ENG_NK_CPU : 0;
+
+	for (int i = 0; i < ENG_VOICES; i++) {
+		e->voice[i].sh = was[i][0];
+		e->voice[i].bk = was[i][1];
+	}
+	return why;
+}
+
 static void bk_dip(struct eng *e)
 {
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -7909,7 +7953,7 @@ static void bk_dip(struct eng *e)
 	}
 }
 
-/* Slot n of a dip, a block on: silent, its voice to the stem; the stem there, the cut ends. */
+/* Slot n of a dip, a block on: silent, its voice to the track; the track there, the cut ends. */
 static void bk_dip_step(struct eng *e, int n)
 {
 	struct eng_slot *s = &e->slot[n];
@@ -8035,7 +8079,7 @@ static void bk_step(struct eng *e)
 	uint32_t fr = v->frac;
 	int8_t dir = v->dir;
 
-	e->bk.shh = e->bk.rf != 0 || e->bk.rty || !e->bk.lvl;
+	e->bk.shh = true; /* (shown below, if the stems cannot go in place either) */
 	bool ok = sched_switch(e, m, v->tl, v->stem, e->M,
 			       ((uint32_t)len < BK_XMIN ? BK_XMIN : (uint32_t)len) * ENG_BLOCK, X_BAKE, false);
 
@@ -8053,29 +8097,39 @@ static void bk_step(struct eng *e)
 	} else if (e->gr.lad_wait) { /* the ring's ladder is making the room: its bands fade out */
 		e->gr.lad_wait = false;
 		e->bk.retry = e->blk + FX_BANK_FADE + 1;
-	} else if (!e->bk.lvl) {
-		bk_dip(e);
-		e->bk.st = 2;
-		e->bk.rf = 0;
-	} else if (e->bk.st == 1) { /* refused before a stem went: the level stays, and is asked again */
-		e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
-		e->bk.to = -1;
-		e->bk.st = 0;
-		e->bk.len = 0;
-		e->refusals += !e->bk.rty;
-		e->bk.rty = true;
-		e->bk.retry = e->blk + BK_XF;
-	} else { /* refused on its way: shown once, then again in a while without */
-		if (!e->bk.rf) {
-			e->bk.rf = e->blk ? e->blk : 1;
-		} else if (e->bk.st && e->bk.lvl != e->bk.cur && e->blk - e->bk.rf >= BK_QUIT) {
+	} else {
+		int why = e->bk.lvl ? bk_fits(e) : 0;
+
+		if (why && e->gr.lad_wait) { /* the level's room is a band fade away */
+			e->gr.lad_wait = false;
+			e->bk.retry = e->blk + FX_BANK_FADE + 1;
+			return;
+		}
+		if (!why) {
+			bk_dip(e);
+			e->bk.st = 2;
+			e->bk.rf = 0;
+			return;
+		}
+		if (e->bk.st == 1) { /* refused before a stem went: the level stays, and is asked again */
+			e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
+			e->bk.to = -1;
+			e->bk.st = 0;
+			e->bk.len = 0;
+		} else if (e->bk.rf && e->bk.lvl != e->bk.cur && e->blk - e->bk.rf >= BK_QUIT) {
 			/* no room for the rest in 2 s: the stems that went come back to the others' level */
 			e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
 			e->bk.to = -1;
 			e->bk.len = 0;
-			e->bk.rty = true; /* asked again, as a move refused before a stem went */
-			e->refusals++;
+			e->bk.rf = 0;
+		} else if (!e->bk.rf) { /* refused on its way: tried again for 2 s */
+			e->bk.rf = e->blk ? e->blk : 1;
 		}
+		if (!e->bk.rty) { /* shown once, for as long as it is asked again */
+			e->refusals++;
+			nack(e, why);
+		}
+		e->bk.rty = true;
 		e->bk.retry = e->blk + BK_XF;
 	}
 }

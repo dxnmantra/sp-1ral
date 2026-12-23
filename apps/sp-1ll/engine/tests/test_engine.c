@@ -8144,11 +8144,7 @@ static void test_bake_four(void)
 	bk_fader(1, 0);
 	run(600);
 	CHECK(!E.bk.cur && !E.bk.st && !E.bk.ref && bk_at(0) == 0 && bk_at(3) == 0 && E.underruns == 0);
-	/* refused on its way (a stem has gone, no voice for the next): shown once, tried again without;
-	 * after 2 s the move is given up and the stems that went come back to the others' level
-	 */
-	int moved = 0;
-
+	/* on its way (a stem has gone, no voice for the next): the rest goes in place, nothing shown */
 	bk_fader(1, 255);
 	for (int b = 0; b < 400 && !(bk_at(0) == 2 && bk_voices() == 4); b++) {
 		step();
@@ -8163,26 +8159,11 @@ static void test_bake_four(void)
 			held[nh++] = i;
 		}
 	}
-	run(900);
-	for (int n = 0; n < 4; n++) {
-		moved += bk_at(n) == 2;
-	}
-	CHECK(E.nacks == n0 + 1 && E.refusals == r0 && E.bk.lvl == 2 && E.bk.st == 2 && moved >= 1 && moved < 4);
-	run(150); /* 2 s after the first refusal */
-	CHECK(E.nacks == n0 + 1 && E.refusals == r0 + 1 && E.bk.lvl == 0 && E.bk.want == 0 && E.bk.rty && E.bk.to < 0);
-	CHECK(E.nk.why == ENG_NK_VOICE && E.nk.wash == 2); /* the read-out: no voice, a move on its way */
-	run(400);
-	CHECK(!E.bk.cur && !E.bk.st && E.nacks == n0 + 1 && E.underruns == 0);
-	for (int n = 0; n < 4; n++) {
-		CHECK(bk_at(n) == 0 && E.voice[E.slot[n].va].ipos == E.tl[0].S);
-	}
-	printf("  baked wash: a move refused on its way nacks once, tries again in silence, is given up after 2 s (%d of 4 stems came back)\n", moved);
-	/* a voice again: the level the fader still has is asked again and lands, no hand on it */
+	run(300);
+	CHECK(E.nacks == n0 && E.refusals == r0 && E.bk.cur == 2 && !E.bk.st && !E.bk.dip && bk_at(1) == 2 && bk_at(3) == 2 && E.underruns == 0);
 	for (int i = 0; i < nh; i++) {
 		E.voice[held[i]].tl = -1;
 	}
-	run(900);
-	CHECK(E.bk.cur == 2 && !E.bk.st && !E.bk.rty && bk_at(3) == 2 && E.nacks == n0 + 1 && bk_voices() == 4);
 	key(ENG_FN, false);
 	run(5);
 	bk_done();
@@ -8554,23 +8535,20 @@ static void test_bake_stall(void)
 	uint16_t xf;
 	uint32_t n0;
 
-	/* the first stem went, the second finds no room for its crossfade: two levels, one nack, the tries go on */
+	/* the first stem went, the second finds no room for its crossfade: the rest goes in place, no nack */
 	bk_moving();
 	xf = E.cfg.cost[ENG_CY_XFADE];
 	E.cfg.cost[ENG_CY_XFADE] = 3000;
 	n0 = E.nacks;
-	run(600);
-	CHECK(E.bk.st == 2 && E.bk.rf && !bk_one_level() && E.nacks == n0 + 1 && E.nk.why == ENG_NK_CPU);
-	/* the song speed a step up is taken (it was refused as busy, for as long as the move stood) */
+	run(100);
+	CHECK(E.bk.cur == 2 && !E.bk.st && bk_one_level() && E.nacks == n0 && E.underruns == 0);
+	/* the song speed a step up is taken (the move is over) */
 	bk_tap(ENG_FWD);
-	CHECK(E.nacks == n0 + 1 && E.spd_i == 1);
-	/* no room in 2 s: given up, and the stem that went comes down in place (still no room for a crossfade) */
-	run(700);
-	CHECK(E.bk.cur == 0 && !E.bk.st && bk_one_level() && E.nacks == n0 + 1 && E.underruns == 0);
+	CHECK(E.nacks == n0 && E.spd_i == 1);
 	E.cfg.cost[ENG_CY_XFADE] = xf;
 	fn_to(false);
 	bk_done();
-	/* the reset inside a move, going or standing: every slot back from half speed, no refusal */
+	/* the reset inside a move, or after one that went in place: every slot back from half speed, no refusal */
 	for (int pass = 0; pass < 2; pass++) {
 		bk_moving();
 		E.cfg.cost[ENG_CY_XFADE] = pass ? 3000 : xf;
@@ -8578,7 +8556,7 @@ static void test_bake_stall(void)
 		fn_to(false);
 		run(pass ? 600 : 0);
 		n0 = E.nacks;
-		CHECK(E.bk.st == 2 && (pass ? E.bk.rf != 0 : E.slot[1].vb >= 0 || E.slot[0].vb >= 0 || bk_at(1) == 0));
+		CHECK(pass ? E.bk.cur == 2 && !E.bk.st : E.bk.st == 2 && (E.slot[1].vb >= 0 || E.slot[0].vb >= 0 || bk_at(1) == 0));
 		play_triple();
 		CHECK(!E.slot[3].half && E.nacks == n0);
 		E.cfg.cost[ENG_CY_XFADE] = xf;
@@ -8841,28 +8819,24 @@ static void test_bake_down(void)
 		fn_to(false);
 		bk_done();
 	}
-	/* a level refused for room is asked again when the room is back, with no hand on the fader: space
-	 * and color up at x 1.5, the wash from 4 to 2 refused (shown once); the speed back to x 1: level 2
+	/* a level refused for room (the stems on it would not fit: the ring it starts, with space up at
+	 * x 1.5) is asked again when the room is back, no hand on the fader: the speed back to x 1
 	 */
 	bk_owner();
-	fn_to(true);
-	bk_fader(1, 255);
-	run(1500);
-	bk_fader(0, 255);
-	bk_fader(2, 255);
-	fn_to(false);
 	speed_taps(ENG_FWD, 2);
-	run(700);
+	fn_to(true);
+	bk_fader(3, 255);
+	bk_fader(0, 255);
+	run(300);
 	uint32_t n0 = E.nacks;
 
-	fn_to(true);
-	fader(1, 400);
+	bk_fader(1, 255);
 	run(1500);
 	fn_to(false);
-	CHECK(E.bk.cur == 4 && E.bk.rty && E.nacks == n0 + 1 && E.nk.why == ENG_NK_CPU && bk_one_level());
+	CHECK(E.bk.cur == 0 && E.bk.rty && E.nacks == n0 + 1 && E.nk.why == ENG_NK_CPU && bk_one_level() && E.gr.lad == 0);
 	speed_taps(ENG_RWD, 2);
 	run(1500);
-	CHECK(E.spd_i == 0 && E.bk.cur == 2 && !E.bk.rty && bk_one_level() && E.nacks == n0 + 1 && E.underruns == 0);
+	CHECK(E.spd_i == 0 && E.bk.cur == 4 && !E.bk.rty && bk_one_level() && E.nacks == n0 + 1 && E.underruns == 0);
 	bk_done();
 	bake_grp = 3;
 }
@@ -8905,6 +8879,82 @@ static void test_bake_ring_order(void)
 			bk_done();
 		}
 		CHECK(end[0] == end[1] && end[0] <= ENG_CPU_FRAME * 85 / 100);
+	}
+	bake_grp = 3;
+}
+
+/* What is asked for is its end, whatever came up first (the owner's song): the song speed a step,
+ * the wash, the ring and space or color, in every order: where the four fit together, one end
+ * (the ring on the ladder's step that makes the room), no nack, the model never over the cap. And
+ * the wash with space or color up at every speed step: admitted, as the other way round.
+ */
+static void ord_do(int what, int dev, int spd)
+{
+	if (what == 0) {
+		speed_taps(spd < 0 ? ENG_RWD : ENG_FWD, spd < 0 ? -spd : spd);
+		fn_to(true);
+	} else {
+		bk_fader(what == 1 ? 1 : what == 2 ? 3 : dev, 255);
+		run(what == 1 ? 700 : 350);
+	}
+}
+
+static void test_bake_orders(void)
+{
+	static const struct {
+		int8_t spd, dev;
+	} set[] = {{-1, 0}, {-1, 2}, {2, 2}};
+	const int cap = ENG_CPU_FRAME * 85 / 100;
+
+	for (unsigned k = 0; k < sizeof(set) / sizeof(set[0]); k++) {
+		int end = -1, lad = -1, n = 0;
+
+		for (int o = 0; o < 256; o++) {
+			int ord[4] = {o & 3, o >> 2 & 3, o >> 4 & 3, o >> 6}, peak = 0;
+
+			if ((1 << ord[0] | 1 << ord[1] | 1 << ord[2] | 1 << ord[3]) != 15) {
+				continue;
+			}
+			bk_owner();
+			fn_to(true);
+			for (int i = 0; i < 4; i++) {
+				ord_do(ord[i], set[k].dev, set[k].spd);
+			}
+			for (int b = 0; b < 3500; b++) {
+				step();
+				peak = b > 100 && bk_model() > peak ? bk_model() : peak;
+			}
+			end = end < 0 ? bk_model() : end;
+			lad = lad < 0 ? E.gr.lad : lad;
+			CHECK(E.spd_i == set[k].spd && E.bk.cur == 4 && bk_one_level() && E.gr.bon &&
+			      (set[k].dev ? E.gr.con : E.gr.von) && E.nacks == 0 && E.underruns == 0);
+			CHECK(bk_model() == end && E.gr.lad == lad && peak <= cap);
+			fn_to(false);
+			bk_done();
+			n++;
+		}
+		CHECK(n == 24);
+		printf("  the song speed %+d, the wash, the ring and %s in 24 orders: one end, the model %d of %d, the ring's ladder at %d, no nack\n",
+		       set[k].spd, set[k].dev ? "color" : "space", end, cap, lad);
+	}
+	for (int spd = -3; spd <= 3; spd++) {
+		for (int dev = 1; spd && dev < 4; dev++) { /* space, color, both */
+			bk_owner();
+			speed_taps(spd < 0 ? ENG_RWD : ENG_FWD, spd < 0 ? -spd : spd);
+			fn_to(true);
+			if (dev & 1) {
+				bk_fader(0, 255);
+			}
+			if (dev & 2) {
+				bk_fader(2, 255);
+			}
+			run(350);
+			bk_fader(1, 255);
+			run(1500);
+			CHECK(E.spd_i == spd && E.bk.cur == 4 && bk_one_level() && E.nacks == 0 && E.underruns == 0 && bk_model() <= cap);
+			fn_to(false);
+			bk_done();
+		}
 	}
 	bake_grp = 3;
 }
@@ -12833,6 +12883,7 @@ int main(int argc, char **argv)
 	test_guard_speed();
 	test_bake_down();
 	test_bake_ring_order();
+	test_bake_orders();
 	test_retime();
 	test_bake_stall();
 	test_bake_ring_rest();

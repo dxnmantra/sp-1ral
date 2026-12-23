@@ -546,14 +546,19 @@ fader's level or with the fader at its bottom at the deepest level (the fader ta
 reaches it); with the wash on it freezes it while held: each washed stem's bake loops its next
 quarter second, there and back (no seam, no second voice), the other stems play on, and at the
 release the stems come back onto the song one at a time (a reversed or half-speed slot is not
-frozen). A move up or between levels with no voice, no read rate or no room under the cap to be had
-is refused before any stem has gone (the nack, once), and is asked again every 250 ms without one
-for as long as the fader has that level: when the room is back (the song speed back to x 1, a
-device down, a stem cut) it goes by itself. The way down to the dry stems is never refused: where
-a stem's crossfade has no room, after the ring's whole ladder (its last step takes the ring out for
-the crossfades), the washed stems come down in
-place: cut as a Track key cuts, their voices put on the stems where they stand (no second voice),
-and back when the stem is read, 12 to 16 ms on the host. While a move is on its way (a stem between two
+frozen). A level is refused only where the stems on it would not fit, whatever was brought up first:
+where a stem's crossfade has no voice, no read rate or no room under the cap, after the ring's
+whole ladder (its last step takes the ring out for the crossfades), the washed stems go to the
+level in place: cut as a Track key cuts, their voices put on the level's tracks where they stand
+(no second voice), and back when the track is read, 12 to 18 ms on the host. That needs only what
+the level itself needs: its tracks' read rate, and the ring it starts where the ring's fader is
+up (the ring down its ladder for it). Where that does not fit the level is refused before any stem
+has gone (the nack, once), and is asked again every 250 ms without one for as long as the fader
+has that level: when the room is back (the song speed back to x 1, a device down, a stem cut) it
+goes by itself. The way down to the dry stems is never refused. So the wash, the ring, space,
+color and the song speed can come in any order: where they fit together the end is the same and
+nothing is refused; where they do not, the one asked last is. The song speed's step takes the
+ring down its ladder too. While a move is on its way (a stem between two
 levels, a freeze held, the stems on their way back from one: about a second) what would raise the
 read rate or take a voice is refused as busy, the double flash: the song speed's step up, a slot back
 from half speed, a mix-in, a swap, a roll or take, the master record's arming. A roll already on its
@@ -562,7 +567,8 @@ has landed; a freeze is refused where its way back would have no voice or no rea
 later stems find the room its first one had (a lo-fi stem's switch asks for a lo-fi voice's blocks a
 second, half a 48 kHz voice's). Two things can still take that room inside a move: the card's
 measured read rate dropping, and an effect that takes the last of the processor's cap between two
-stems. Then the rest of the move is refused: it nacks once and tries again every 250 ms without,
+stems. Then the rest of the move goes in place; where the level itself no longer fits (the read
+rate) it is refused: it nacks once and tries again every 250 ms without,
 after 2 s it is given up and the stems that went come back to the level the others are on (to
 the dry stems: in place where a crossfade has no room), and the level the fader has then is asked again every
 250 ms without a nack, as a move refused before a stem went: it lands when the room is back. While the move stands

@@ -10057,7 +10057,7 @@ static void test_speed_baked_tap_tempo(void)
 
 /* A song mixed in while the lead plays a baked step (x 2: such a song fits a song's blocks, so
  * song 1 can be its copy): one that carries the step starts on its tracks at x 1, one that does
- * not is resampled.
+ * not is resampled; and the lead's stem mixed back in is on the step's track again.
  */
 static void test_speed_baked_add(void)
 {
@@ -10089,6 +10089,13 @@ static void test_speed_baked_add(void)
 
 			CHECK(v->tl == j && !v->under && E.tl[j].bstep == (same ? 3 : 0) && v->lba == spd_lba(j, 2, same ? 3 : 0));
 			CHECK(E.tl[j].inc_q == (uint64_t)(same ? 1 : 2) << 32 && spd_on(0, 3));
+			CHECK(E.nacks == 0 && E.underruns == 0 && P.bad == 0);
+			cue_next(-1); /* and back to the lead's stem: on the step's track again */
+			CHECK(E.cue == 0);
+			mix_in(2);
+			run(400);
+			v = &E.voice[E.slot[2].va];
+			CHECK(v->tl == 0 && !v->under && v->lba == spd_lba(0, 2, 3) && spd_on(0, 3));
 			CHECK(E.nacks == 0 && E.underruns == 0 && P.bad == 0);
 		}
 		make_songs();

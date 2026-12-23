@@ -435,7 +435,7 @@ function moverFields(box) {
     const target = ctx.sel(SET.MOVER_TARGETS.map((t) => [t, t]), m.target, (v) => { m.target = v; put(); });
     shape.id = `wash-mv${i}-shape`; target.id = `wash-mv${i}-target`;
     for (const x of [shape, target]) x.toggleAttribute("data-menu", true); // (a menu each, as the preset's: six choices in a column are a page of their own)
-    return el("div", { className: "kgn" }, el("span", { className: "engr", textContent: `mover ${i + 1}` }),
+    return el("div", { className: "kgn mv" }, el("span", { className: "engr", textContent: `mover ${i + 1}` }),
       kg(ctx.field("shape", shape), ctx.field("moves", target), ctx.field("amount", amount), ctx.field("period", period)),
       el("p", { className: "note mono", id: `wash-mv${i}-note`, textContent: said(m) }));
   }));

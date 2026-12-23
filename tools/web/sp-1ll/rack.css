@@ -454,6 +454,12 @@ body.dragging :is(.col4 .head, .tray) { box-shadow: var(--hi), var(--lo), var(--
 #wash-depth .grp { display: inline-flex; align-items: center; gap: 10px; }
 #wash-fields .kgn { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 #wash-fields .kgn > .engr { padding-left: 11px; }
+/* a mover a row at every width, its four controls in the same columns whatever they are set to; its line beside them, under them where the plate is narrow */
+#wash-fields .kgn.mv { flex: 0 0 100%; display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 28px; row-gap: 6px; align-items: center; }
+#wash-fields .kgn.mv > .engr { grid-column: 1 / -1; }
+#wash-fields .kgn.mv > .note { margin: 0; }
+.studio #wash #wash-fields .kgn.mv .row:nth-child(-n+2) { width: 92px; }
+@media (max-width: 1000px) { #wash-fields .kgn.mv { grid-template-columns: minmax(0, 1fr); } }
 #wash-only-slot { display: inline-flex; align-items: center; gap: 6px; margin-left: 18px; }
 #wash-fields { column-gap: 28px; row-gap: 10px; margin-top: 10px; }
 #wash-fields .kg { display: flex; align-items: flex-start; min-width: 0; }

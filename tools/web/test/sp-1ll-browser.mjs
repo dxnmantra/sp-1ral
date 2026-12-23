@@ -1526,6 +1526,10 @@ try {
     assert.match(await note(0), /^once every 60 s\. costs nothing with the wash down; with it up, 5 cycles a frame and a dj filter on (each washed stem \(28 cycles each\)|\d washed stems? \(28 cycles each: \d+\))\. no room: that stem's filter is not moved\.$/);
     await setv("wash-mv2-shape", "random"); await setv("wash-mv2-target", "space"); await setv("wash-mv2-period", 0);
     assert.deepEqual(await js(`[0, 1, 2].map((i) => document.querySelector("#wash-mv" + i + "-period + .knob em").textContent)`), ["60 s", "4.6 s", "0.3 s"], "a period knob reads its seconds");
+    // a mover a row, its controls in the same columns whatever they are set to (two are on here, one off)
+    { const cols = await js(`[0, 1, 2].map((i) => ["shape", "target", "amount", "period"].map((k) => Math.round(document.getElementById("wash-mv" + i + "-" + k).nextElementSibling.getBoundingClientRect().left)).join())`);
+      const tops = await js(`[0, 1, 2].map((i) => Math.round(document.getElementById("wash-mv" + i + "-amount").nextElementSibling.getBoundingClientRect().top))`);
+      assert.ok(cols[0] === cols[1] && cols[1] === cols[2] && tops[0] < tops[1] && tops[1] < tops[2], `the movers' columns ${JSON.stringify(cols)}, rows ${tops}`); }
     assert.equal(await note(2), "once every 0.3 s. 2 cycles a frame on the space; it moves the space down from where its fader has it and back, never above.");
     // sine 1 | 31 << 3, filter 3 | 31 << 3; the second off (shape 0; its amount and period kept); random 4 | 16 << 3, space 4 | 0
     await until(`${bytes}.then((x) => x === "249,251,128,129,132,4")`, "the movers in the set's record", 5000, bytes);

@@ -1045,6 +1045,11 @@ tracks after the wash's in that order (level 0 a stem, else the wash's level; th
 table that lists anything else does not check out. A song with speed tracks and no wash has a
 table with 0 levels.
 
+The player (sp-1ll): where a song speed's step lands, a song with a grid that carries the step
+plays that step's tracks at x 1 (whole frames, no resampling: x 1's cost, so the step is not
+refused for the speed), its stems and its wash; a place of the song is frame f × 65536 / q of the
+track. A song without the step is resampled. Bit 7 (pitch kept) is read and not acted on.
+
 **The table's blocks**: T tracks (the wash's N × W and the speed tracks, by the header: steps ×
 (stems + N × W)) take 1 block for T ≤ 28 and 1 + ceil((T − 28) / 31) for more; the table is the
 song's last blocks.

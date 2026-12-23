@@ -117,7 +117,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + play 1 s | | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |
 | function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
 | fwd / rwd tap, no Play loop on | cue the next / previous song, around past either end (a set can turn the cue off; the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
-| function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a tap tempo is x 1 again; what is asked while the step waits for its beat is counted at the dearer of the two speeds, so it still fits when the step lands; the CPU guard takes it a step back toward x 1 before it cuts a stem, and then holds the steps away from x 1 for 5 s). A chord set: the chords' rocker instead (the two rows below) |
+| function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a song that carries the step baked plays it from its own tracks at x 1's cost: baked speeds, below; a tap tempo is x 1 again; what is asked while the step waits for its beat is counted at the dearer of the two speeds, so it still fits when the step lands; the CPU guard takes it a step back toward x 1 before it cuts a stem, and then holds the steps away from x 1 for 5 s). A chord set: the chords' rocker instead (the two rows below) |
 | function + rwd held | | never in a chord set (the rocker is the chords'). In the other pad modes where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock. In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
 | function + vol+ / vol- | master volume, as anywhere (draw: tap tempo / morph; after a chord strike: the quality picks) | same |
 | function + fwd held | | nothing; a granular set on a song with a baked wash: the wash off, it comes in over the set's ramp, at the fader's level; the wash on, the freeze for as long as it is held (each washed stem's bake loops where it is, the other stems play on) |
@@ -496,6 +496,23 @@ lo-fi song (its rate check) rather than play it wrong.
   macro at full depth is that throw.
 - **stem stabs** and **key pads**: not played yet (they play chords).
 - **granular** (byte 164 = 7): granular on the master mix; below.
+
+**Baked speeds.** A song can carry itself again at song speed steps (`tools/sprl_song.py pack
+--speeds -1,2`, the studio's `packSong` `speeds`): every stem, and every track of its wash, once
+more at each step named, resampled when the song is packed. Where a step lands on such a song (it
+needs a grid) the player goes to that step's tracks and plays them at x 1: no resampling, the
+cost of x 1, so the step is taken where the resampled one is refused for the cap, and the wash
+goes with it, raised, ridden or frozen as at x 1. It sounds as the resampled step does (the same
+curve, applied before the tracks are stored instead of after; the stems less than a frame apart
+from the resampled run). Everything else is as at any speed: loops, hot cues, the snap-back, half
+speed and reverse, the brake, the note track, a jam and its replay. The step lands on its beat as
+a cut from one track to the same music on the other, with no gap: the new tracks' first 8 blocks
+a stem are read between the tap and the beat, behind the reads the music in play needs, and a
+step whose blocks are not there on its beat lands on the next one (a tap closer than about 20 ms
+to a beat, 50 ms where a read takes 4 audio blocks). A reversed or half-speed slot cannot be read
+ahead: it is cut where the step lands until its ring is full (20 to 26 ms with a read every audio block). A step the song does
+not carry is resampled as before and may be refused. The card pays: a song with all six steps is
+about 8 times its size.
 
 **Baked wash.** A song uploaded from the studio with a wash baked in (its wash plate, "bake into
 the upload") carries, for each stem that is in the wash, up to 8 tracks ("bakes") of that stem

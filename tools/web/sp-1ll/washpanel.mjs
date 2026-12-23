@@ -208,7 +208,7 @@ export async function play() {
     const first = !node;
     if (first) {
       node = new AudioWorkletNode(ac, "sp1ll-wash", { numberOfInputs: 0, outputChannelCount: [2] });
-      node.port.onmessage = ({ data: m }) => { if (m.error) return failed(m.error); pv.peak = m.peak; pv.runs++; if (!moving && pv.on) { pv.pos = m.pos; pv.at = m.pos / pv.frames; where(); } };
+      node.port.onmessage = ({ data: m }) => { if (m.error) return failed(m.error); pv.peak = m.peak; pv.runs++; if (!moving && pv.on && m.n === moves) { pv.pos = m.pos; pv.at = m.pos / pv.frames; where(); } };
       node.onprocessorerror = (e) => failed(e.message || "the audio thread stopped");
       node.connect(ac.destination);
     }
@@ -216,7 +216,7 @@ export async function play() {
     await firstGains(pcm, hs, wasm);
     pv.hs = hs; pv.frames = Math.max(...pcm.map((x) => x.length)) >> 1; pv.runs = 0; pv.error = ""; pv.key = ctx.key();
     pv.pos = Math.min(pv.frames - 1, Math.round(pv.at * pv.frames));
-    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, amt: W().amt, mute: pv.mute, hs, par: par(), at: pv.pos }, pcm.map((x) => x.buffer));
+    node.port.postMessage({ op: "load", wasm: first ? wasm.slice(0) : undefined, stems: pcm, group: W().group, amt: W().amt, mute: pv.mute, hs, par: par(), at: pv.pos, n: ++moves }, pcm.map((x) => x.buffer));
     node.port.postMessage({ op: "speed", r: SPEEDS[pv.spd][0] });
     await ac.resume();
     pv.on = true;
@@ -284,7 +284,12 @@ function presetRow() {
 let moving = false; // the strip is in the hand: the head is the pointer's, not the audio's
 const bar = (g) => g.beat * g.bpb;
 /** The audio thread starts again where it is, the grains' windows filled (a level more, a preset): a short fade, no new stems. */
-const refill = () => post({ op: "seek", at: pv.pos });
+// The moves asked of the audio thread (a load, a seek), counted: it says which one a position it reports is from, and
+// one from before the last move is not where the head is. (Such a report is on its way when a seek is asked, and the
+// audio thread fades out before it moves: taken as the head's place, the head went back to where it was, and a bar
+// on / back pressed right after a press on the waveform went from there.)
+let moves = 0;
+const refill = () => post({ op: "seek", at: pv.pos, n: ++moves });
 /** The readouts: bar.beat (no grid: the time), the strip's head, the grid plate's marker, the speed's step. */
 function where() {
   const g = ctx.grid(), L = ctx.frames(), o = pv.at * L, k = g ? Math.floor((o - g.down) / g.beat + 1e-6) : 0, s = o / 48000;

@@ -17,6 +17,7 @@ class Wash extends AudioWorkletProcessor {
     this.mod = null; this.p = null; this.on = false;
     this.q = [new Float32Array(QN), new Float32Array(QN)]; this.qn = 0;
     this.ph = 0; this.r = 1; this.g = 1; this.gd = 0; this.to = null;
+    this.n = 0; this.ton = 0; // the move (a load, a seek: the page counts them) the position is from; the one a seek on its way is
     this.peak = [0, 0]; this.k = 0; this.stuck = 0;
     this.port.onmessage = ({ data: m }) => this.msg(m);
   }
@@ -28,11 +29,11 @@ class Wash extends AudioWorkletProcessor {
       this.p.mix(m.stems, m.group, m.mute, m.amt);
       this.p.set(m.par);
       if (m.at) this.p.seek(Math.min(m.at, this.p.frames - 1));
-      this.qn = 0; this.ph = 0; this.g = 0; this.gd = FADE; this.to = null; this.on = true;
+      this.qn = 0; this.ph = 0; this.g = 0; this.gd = FADE; this.to = null; this.on = true; this.n = m.n || 0;
     } else if (!this.p) return;
     else if (m.op === "par") this.p.set(m.par);
     else if (m.op === "mix") this.p.mix(this.p.stems, m.group, m.mute, m.amt);
-    else if (m.op === "seek") { this.to = Math.max(0, Math.min(m.at, this.p.frames - 1)); this.gd = -FADE; }
+    else if (m.op === "seek") { this.to = Math.max(0, Math.min(m.at, this.p.frames - 1)); this.ton = m.n || 0; this.gd = -FADE; }
     else if (m.op === "speed") this.r = Math.max(0.25, Math.min(2, +m.r || 1));
     else if (m.op === "stop") this.on = false;
   }
@@ -43,7 +44,7 @@ class Wash extends AudioWorkletProcessor {
   play(outputs) {
     const out = outputs[0], n = out[0].length, [l, r] = this.q;
     if (!this.on) return true;
-    if (this.to !== null && this.g <= 0) { this.p.seek(this.to); this.to = null; this.qn = 0; this.ph = 0; this.gd = FADE; } // silent: the move
+    if (this.to !== null && this.g <= 0) { this.p.seek(this.to); this.to = null; this.n = this.ton; this.qn = 0; this.ph = 0; this.gd = FADE; } // silent: the move
     const need = Math.min(QN - N, Math.floor(this.ph + n * this.r) + 2);
     while (this.qn < need) {
       const o = this.p.run();
@@ -58,7 +59,7 @@ class Wash extends AudioWorkletProcessor {
       this.stuck = o[0] && o.every((v) => v === o[0]) ? this.stuck + 1 : 0;
       if (this.stuck > 25) { this.on = false; this.port.postMessage({ error: "the wash ran to its limit and went silent" }); return true; }
       if (this.p.pos >= this.p.frames) this.p.seek(0);
-      if (++this.k % 2 === 0) { this.port.postMessage({ pos: this.p.pos, peak: this.peak }); this.peak = [0, 0]; }
+      if (++this.k % 2 === 0) { this.port.postMessage({ pos: this.p.pos, peak: this.peak, n: this.n }); this.peak = [0, 0]; }
     }
     for (let i = 0; i < n; i++) { // the queue read at the speed (between two frames: a line), under the fade
       const j = Math.floor(this.ph), f = this.ph - j;

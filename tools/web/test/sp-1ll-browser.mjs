@@ -161,8 +161,12 @@ const problems = () => events.flatMap((e) => {
 });
 
 let fail = 0;
-const check = async (name, fn) => {
-  try { await fn(); console.log(`ok   ${name}`); } catch (e) { fail++; console.log(`FAIL ${name}\n     ${String(e.message).split("\n").slice(0, 14).join("\n     ")}`); }
+// (failed: put back what the check leaves behind when it stops half way, so the checks after it fail only for their own reasons)
+const check = async (name, fn, failed = null) => {
+  try { await fn(); console.log(`ok   ${name}`); } catch (e) {
+    fail++; console.log(`FAIL ${name}\n     ${String(e.message).split("\n").slice(0, 14).join("\n     ")}`);
+    if (failed) await failed().catch((x) => console.log(`     (and putting the page back: ${x.message})`));
+  }
 };
 try {
   const { targetId } = await cdp("Target.createTarget", { url: "about:blank" }, undefined);
@@ -858,6 +862,20 @@ try {
     await js(`(() => { const x = document.getElementById("bits"); x.dataset.was = x.dataset.was || x.value; x.value = x.dataset.was; x.dispatchEvent(new Event("change")); })()`);
   });
 
+  // what the two wash checks leave when they pass, for when one stops half way: the audition stopped, a fresh wash
+  // (4 levels, bake off), the upload's lo-fi and bits as at the start; and the short song the checks after them use
+  const washAsNew = async () => {
+    await js(`document.getElementById("wash-stop").click()`);
+    await until(`!window.__wp || !window.__wp().on`, "the audition stopped");
+    await js(`document.getElementById("wash-reset-all").click()`);
+    for (const [id, t] of [["lofi", "24k"], ["bits", "12"]]) await js(`[...document.querySelectorAll("#${id} + .hw-sel button")].find((b) => b.textContent === "${t}").click()`);
+  };
+  const shortSong = async () => {
+    while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
+    // (with a file that won't decode in the same drop: left out and said, the two good ones loaded and listed)
+    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, path.join(FOLDER, "broken.wav"), vox] });
+    await until(`/^2 stems/.test(document.getElementById("stem-status").textContent)`, "the short song back", 60000);
+  };
   await check("the wash: the sand view in three values, a device at its minimum leaves the stream alone and a raised one changes it, the funnel at any width; one device a page; the audition plays across pages, scene keys; the upload carries the bakes", async () => {
     await js(`import("/sp-1ll/washpanel.mjs").then((m) => { window.__wp = m.state; window.__wd = m.devices; window.__wf = m.fast; window.__ww0 = m.wash; })`);
     const setv = (id, v) => js(`(() => { const x = document.getElementById("${id}"); x.value = ${v}; x.dispatchEvent(new Event("change")); })()`);
@@ -1184,8 +1202,12 @@ try {
     const L = 12 * 48000, barF = 4 * 60 / (await js(`+document.getElementById("bpm").value`)) * 48000, runs0 = await js(`window.__wp().runs`);
     const hop = await js(`(() => { const p = window.__wp(), f = document.getElementById("wash-fwd"); f.click(); const a = p.at; f.click(); const b = p.at; document.getElementById("wash-back").click(); return [a, b, p.at]; })()`);
     assert.ok(Math.abs((hop[1] - hop[0]) * L - barF) < 2 && Math.abs(hop[2] - hop[0]) < 1e-9, `a bar on, a bar on, a bar back: ${hop.map((x) => (x * L / barF).toFixed(3))} bars`);
-    await js(`(() => { const c = document.getElementById("wave"), r = c.getBoundingClientRect(); c.dispatchEvent(new PointerEvent("pointerdown", { clientX: r.left + 0.6 * r.width, clientY: r.top + 5, bubbles: true })); })()`);
-    const at1 = await js(`window.__wp().at`);
+    // (the press, and the place read in the same task; and again once what the audio thread had reported before the press
+    // has come in: this task is held 120 ms first, so three or more of its reports are waiting when the press is made;
+    // they are from before the move and the head stays where the press put it: it went back to the old place)
+    const press = `(() => { const c = document.getElementById("wave"), r = c.getBoundingClientRect(); c.dispatchEvent(new PointerEvent("pointerdown", { clientX: r.left + 0.6 * r.width, clientY: r.top + 5, bubbles: true })); return window.__wp().at; })()`;
+    const [at1, late] = await js(`(async () => { for (const t0 = performance.now(); performance.now() - t0 < 120;); const at = ${press}; await new Promise((r) => setTimeout(r, 30)); return [at, window.__wp().at]; })()`);
+    assert.ok(late >= at1 && late < at1 + 0.5 * 48000 / L, `reports from before the press don't take the head back: ${late} after ${at1} (it was at ${hop[2]})`);
     assert.ok(Math.abs(at1 - 0.6) < barF / L / 2 + 1e-6 && Math.abs(((at1 - hop[0]) * L / barF) - Math.round((at1 - hop[0]) * L / barF)) < 1e-4, `a press on the grid plate's waveform: to the bar nearest (${at1})`);
     await until(`window.__wp().runs > ${runs0} + 8 && window.__wp().at > ${at1}`, "it plays on from there", 5000);
     assert.ok(await js(`window.__wp().on && !window.__wp().busy`));
@@ -1391,7 +1413,7 @@ try {
     await pick("lofi", "24k"); await pick("bits", "12");
     await js(`document.getElementById("wash-on").click()`);
     await js(`(() => { const x = document.getElementById("wash-g0"); x.value = +x.value ? 0 : 255; x.dispatchEvent(new Event("change")); })()`);
-  });
+  }, washAsNew);
 
   await check("the wash under a storm: a full-length song (4 stereo stems, 4.4 min), every wash control and the level selector moved many times a second for over a minute of audio: frames still flow, it still sounds, no error", async () => {
     while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
@@ -1406,9 +1428,11 @@ try {
       assert.equal(await opts(), 8); await g0(200); await sleep(100); assert.equal(await opts(), 7, "4 washed stems: 7 levels"); await g0(0); await sleep(100); assert.equal(await opts(), 8); }
     await js(`document.getElementById("wash-play").click()`);
     await until(`window.__wp().on && window.__wp().runs > 5`, "the audition of the long song", 240000);
-    // the storm, in the page: a change every few ms, on a random knob, selector or page, for 65 s
+    // the storm, in the page: a change every few ms, on a random knob, selector or page, for 65 s and until 3000 are made
+    // (the count is the storm's size, not the machine's speed: 65 s make about 4600 at a load of 3 and made 2756 at a
+    // load of 26 on 16 cores, where 3000 then take 71 s; it gives up at 240 s)
     await js(`window.__storm = (async () => { let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296, t0 = performance.now(); let n = 0;
-      while (performance.now() - t0 < 65000) {
+      while (performance.now() - t0 < 65000 || (n < 3000 && performance.now() - t0 < 240000)) {
         for (let k = 0; k < 4; k++) { const r = rnd();
           if (r < 0.06) { const b = [...document.querySelectorAll("#wash-pages button")]; b[Math.floor(rnd() * b.length)].click(); }
           else if (r < 0.2) { const x = [...document.querySelectorAll("#wash-stops button, #wash-layers button, #wash-group input")]; x[Math.floor(rnd() * x.length)].click(); }
@@ -1417,7 +1441,7 @@ try {
           n++; }
         await new Promise((r) => setTimeout(r, 4));
       }
-      return n; })()`);
+      return [n, Math.round((performance.now() - t0) / 1000)]; })()`);
     // meanwhile, by the mouse: the stems' amounts and a point of the cut curve ("cut": its second) dragged up and down (a stem in and out of the wash: the plate is drawn again at the release)
     const knobAt = (id) => js(`(() => { const k = "${id}" === "cut" ? document.querySelectorAll("#wash-cut-box .cp")[1] : document.getElementById("${id}")?.nextElementSibling; if (!k) return null; k.scrollIntoView({ block: "center" }); const b = k.getBoundingClientRect(); return b.width ? [b.x + b.width / 2, b.y + b.height / 2] : null; })()`);
     const dragKnob = async (id, dy) => { const r = await knobAt(id); if (!r) return false;
@@ -1427,8 +1451,9 @@ try {
       return true; };
     let drags = 0;
     for (const t0 = Date.now(); Date.now() - t0 < 50000;) { drags += await dragKnob(["wash-g0", "wash-g1", "wash-g2", "wash-g3", "cut"][drags % 5], [90, -70, 150, -150][(drags >> 1) % 4]) ? 1 : 0; await sleep(120); }
-    const n = await js(`window.__storm`);
-    assert.ok(n > 3000, `${n} changes`); // (in the page, beside the mouse's drags)
+    const [n, stormSecs] = await js(`window.__storm`);
+    console.log(`     (the storm: ${n} changes in ${stormSecs} s)`);
+    assert.ok(n >= 3000, `${n} changes in ${stormSecs} s`); // (in the page, beside the mouse's drags)
     assert.ok(drags > 100, `${drags} drags of the amounts and the cut curve`);
     // a drag does move them: an amount from the top, dragged down; the curve's point from the top, dragged down
     await js(`Promise.all([import("/sp-1ll/wash.mjs"), import("/sp-1ll/washpanel.mjs")]).then(([m, p]) => { p.wash().cut = m.cutDef(); p.show(); })`);
@@ -1465,14 +1490,10 @@ try {
     await until(`!window.__wp().on`, "stopped");
     for (const g of [1, 2, 3]) await js(`(() => { const x = document.getElementById("wash-g${g}"); x.value = 0; x.dispatchEvent(new Event("change")); })()`);
     await js(`(() => { const e = document.getElementById("wash-levels"); e.value = "4"; e.dispatchEvent(new Event("change")); })()`);
-    // the short song back, for the checks below
-    while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
-    // (with a file that won't decode in the same drop: left out and said, the two good ones loaded and listed)
-    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: [wav, path.join(FOLDER, "broken.wav"), vox] });
-    await until(`/^2 stems/.test(document.getElementById("stem-status").textContent)`, "the short song back", 60000);
+    await shortSong();
     assert.match(await js(`document.getElementById("stem-status").textContent`), /^2 stems, 0:12 at 48 khz\. can't decode broken\.wav: /);
     assert.deepEqual(await js(`[document.querySelectorAll("#stems > li").length, document.getElementById("stem-status").classList.contains("error")]`), [2, true]);
-  });
+  }, async () => { await washAsNew(); await shortSong(); });
 
   await check("panels: no native select or file input shows, each drawn as ours; every control reachable; lit selectors work", async () => {
     const bad = await js(`[...document.querySelectorAll("select, input[type=file], input[data-knob]")].filter((e) => { const r = e.getBoundingClientRect();

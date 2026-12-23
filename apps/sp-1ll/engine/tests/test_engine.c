@@ -9668,6 +9668,42 @@ static void test_bake_place(void)
 	printf("  baked wash: through %d wraps of the master loop the washed voices stand where a dry stem's does\n", wraps);
 }
 
+/* Back from the wash's layer a slot's volume does not jump to its fader (left where the layer had
+ * it): at the fader's first move the volume goes to it over 150 ms, following the hand on the way.
+ */
+static void test_bake_catch(void)
+{
+	float worst = 0.0f, was, v0 = 500.0f / 1023.0f;
+	int there = -1;
+
+	bk_setup(2, true);
+	faders(1023, 500, 1023, 1023);
+	run(100);
+	CHECK(fabsf(E.slot[1].vol.tgt - v0) < 0.002f);
+	fn_to(true);
+	bk_fader(1, 255);
+	fn_to(false);
+	run(700);
+	CHECK(E.bk.cur == 2 && E.slot[1].wait && fabsf(E.slot[1].vol.v - v0) < 0.002f);
+	was = E.slot[1].vol.v;
+	fader(1, 1000);
+	for (int b = 0; b < 100; b++) {
+		step();
+		if (b == 20) {
+			fader(1, 950); /* the hand goes on inside the ramp: its end moves with it */
+		}
+		worst = fabsf(E.slot[1].vol.v - was) > worst ? fabsf(E.slot[1].vol.v - was) : worst;
+		was = E.slot[1].vol.v;
+		there = there < 0 && fabsf(was - 950.0f / 1023.0f) < 0.002f ? b : there;
+	}
+	CHECK(!E.slot[1].wait && there > 60 && there <= 76 && worst < 0.012f && E.bk.cur == 2 && E.nacks == 0);
+	fader(1, 900); /* there: the fader is followed as ever */
+	run(3);
+	CHECK(fabsf(E.slot[1].vol.v - 900.0f / 1023.0f) < 0.002f);
+	bk_done();
+	printf("  baked wash: back in the home layer the volume goes to its fader in %d ms, %.4f a block at most\n", 2 * there, worst);
+}
+
 /* A washed stem's bake goes where its stem goes: its slot's chain, pan and send. A slot panned
  * left plays its bake as it would the stem the track was made of, sample for sample; a wah on
  * the slot is heard on the bake. With something on the wash's bus (the layer's color and space on
@@ -13158,6 +13194,7 @@ int main(int argc, char **argv)
 	test_bake_speed();
 	test_bake_start();
 	test_bake_place();
+	test_bake_catch();
 	test_bake_movers();
 	test_lofi_resample();
 	test_guard_speed();

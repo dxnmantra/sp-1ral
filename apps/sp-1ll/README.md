@@ -878,7 +878,9 @@ fires. At its bottom a macro leaves the chain as loaded.
 
 After Function (or a mix-in) the faders hold their values until moved `mac_pickup` (20 of
 1023) from where they were left, as the macros do; a move then glides to the fader, landing on
-the next 1/16 of the beat at least 30 ms later. The faders read nothing while a Track, Play or
+the next 1/16 of the beat at least 30 ms later. In a granular set a
+volume goes to its fader over 150 ms instead: the fader is where the wash's layer left it, far
+from the volume, and the grid's glide was heard as a jump. The faders read nothing while a Track, Play or
 vol key is down (the rail). A fader moved under one on the same layer (a volume at home, a macro
 or a draw point inside one Function hold) is taken when the key is let go: its first read
 after the release is not acted on, and once it has held still for two scans (or the next read

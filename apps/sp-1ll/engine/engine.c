@@ -3869,6 +3869,8 @@ static bool follow(struct eng *e, struct eng_ramp *r, bool *wait, bool *glide, u
 	return false;
 }
 
+#define VOL_CATCH (ENG_MS(150) * ENG_BLOCK) /* output frames */
+
 /* Fader n's read to what the fader means on this layer. True: left under the keys, to take. */
 static bool fader_route(struct eng *e, int n, uint16_t prev, uint16_t val, int thaw)
 {
@@ -3903,7 +3905,16 @@ static bool fader_route(struct eng *e, int n, uint16_t prev, uint16_t val, int t
 		mix_fader(e, n, prev, val);
 		return false;
 	}
+	bool held = s->wait;
+
 	left = follow(e, &s->vol, &s->wait, &s->glide, &s->glide_end, &s->fref, val, ENG_BLOCK, pickup, thaw);
+	if (held && !s->wait && e->cfg.pads == ENG_PAD_GRAIN) {
+		/* back from the wash's layer the fader is where the layer left it, far from the
+		 * volume: the volume goes to it over VOL_CATCH, not by the next 1/16
+		 */
+		s->glide_end = e->T + VOL_CATCH;
+		ramp_to(&s->vol, (float)val / 1023.0f, VOL_CATCH);
+	}
 	if (s->vol.tgt != was) {
 		gl_put(e, GL_VOL + n, val);
 	}

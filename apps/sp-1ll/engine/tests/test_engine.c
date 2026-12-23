@@ -9401,6 +9401,45 @@ static void test_bake_orders(void)
 	bake_grp = 3;
 }
 
+/* A wash move in place with a loop on is back as soon as without one: the blocks past the
+ * loop's end were read ahead of the rings the move had emptied (16 requests first: the stems
+ * silent 30 ms longer with a read every other block).
+ */
+static int dip_blocks(bool loop)
+{
+	int n = 0;
+
+	bk_owner();
+	P.lat = 1;
+	if (loop) {
+		tap(ENG_PLAY);
+		run(50);
+	}
+	speed_taps(ENG_FWD, 2);
+	fn_to(true);
+	bk_fader(0, 255);
+	bk_fader(2, 255);
+	run(300);
+	fader(1, 700);
+	for (int b = 0; b < 1000; b++) {
+		step();
+		n += E.bk.dip != 0;
+	}
+	CHECK(E.loop_on == loop && E.bk.cur == 3 && n > 0 && E.nacks == 0 && E.underruns == 0);
+	fn_to(false);
+	bk_done();
+	P.lat = 0;
+	return n;
+}
+
+static void test_bake_dip_loop(void)
+{
+	int dry = dip_blocks(false), loop = dip_blocks(true);
+
+	CHECK(loop <= dry + 2);
+	printf("  a wash move in place: back in %d blocks, with a loop on %d\n", dry, loop);
+}
+
 /* A ride of the wash's fader where there is no room for a crossfade (the owner's song at x 1.5,
  * space and color up): the stems go in place, a cut, and a cut on every level passed would be a
  * tremolo off the beat (it was: 12 a second under a 2 Hz ride). Every such move begins in a
@@ -14334,6 +14373,7 @@ int main(int argc, char **argv)
 	test_bake_ring_again();
 	test_bake_orders();
 	test_bake_ride();
+	test_bake_dip_loop();
 	test_bake_pull();
 	test_bake_drift();
 	test_bake_mover_cost();

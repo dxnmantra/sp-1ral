@@ -1247,8 +1247,9 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 		int64_t at = e->M + (int64_t)(e->tape_T - e->tape_t);
 
 		base = tl_pos(e, v->tl, at);
-	} else if (e->loop_on && e->tl[v->tl].lp && aligned(e, n) && !s->setup) {
-		base = e->tl[v->tl].lz; /* a loop let go plays on past its end: the blocks from there on */
+	} else if (e->loop_on && e->tl[v->tl].lp && aligned(e, n) && !s->setup && !v->under && !e->bk.dip) {
+		/* a loop let go plays on past its end: the blocks from there on (rings that fill first) */
+		base = e->tl[v->tl].lz;
 		on = true;
 	} else {
 		bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;

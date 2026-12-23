@@ -1368,8 +1368,10 @@ try {
       assert.match(lib, new RegExp(`^\\d+ songs on the card\\. (a song on the card has|\\d+ songs on the card have) a baked wash, but there is no set on the card .*${FIX}`));
       await pick("hot cues"); await sendSet("hot cues");
       assert.match((await lines())[1], /a baked wash, but the set on the card has function \+ track on hot cues: the device will not play the wash\./);
+      assert.match((await lines())[0], /^uploaded ".*" \([\d.]+ mib\)\. this song has a baked wash/, "the upload's line still says it: the set on the card does not reach the wash");
       await pick("granular"); await sendSet("granular");
       assert.doesNotMatch((await lines())[1], /baked wash/, "a granular set on the card: nothing to say");
+      assert.match((await lines())[0], /^uploaded ".*" \([\d.]+ mib\)\.$/, "and the upload's line no longer asks for what was just done");
       await pick(""); }
     // a control moved while the wash bakes is the next upload's: this one is the song as it was at the press (a stem's
     // amount turned the moment the bake begins: the header's group is the pressed one, and the upload is whole)

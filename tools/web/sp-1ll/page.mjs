@@ -976,8 +976,9 @@ async function doUpload() {
     const image = await packImage(p), e = await sendImage(image, p);
     // a song with a baked wash, and a set on the card that does not reach it (as read with the catalog: a song upload
     // leaves the card's set as it is): said with the result, the set is not sent
-    const note = image[499] & 15 ? SET.washReachNote(st.cardPads) : "";
-    say("up-status", `uploaded "${e.title || "untitled"}" (${fmtMiB(e.len * 512)}).${note ? ` ${note}` : ""}`);
+    const note = image[499] & 15 ? SET.washReachNote(st.cardPads) : "", done = `uploaded "${e.title || "untitled"}" (${fmtMiB(e.len * 512)}).`;
+    st.upNoted = note ? done : ""; // (the line without the note: what it goes back to when the card's set reaches the wash, readCardSet)
+    say("up-status", note ? `${done} ${note}` : done);
     $("first-ok").checked = false;
     await refresh();
   } catch (e) {
@@ -1134,6 +1135,8 @@ async function readCardSet() {
   const e = st.lib.entries.find((x) => x.flags & G.F_SET);
   st.cardPads = undefined;
   if (e) { try { st.cardPads = SET.recordPads(await S.regionRead(st.link, e.start, 1)); } catch { st.cardPads = null; } }
+  // (the last upload's line said the set does not reach its wash, and now it does: the line no longer asks for it)
+  if (st.upNoted && st.cardPads === "granular" && $("up-status").textContent.startsWith(`${st.upNoted} `)) { say("up-status", st.upNoted); st.upNoted = ""; }
   const baked = songs().filter((x) => ST.header(x.uid)?.bakes).length, note = baked ? SET.washReachNote(st.cardPads, baked) : "";
   if (note && !$("lib-status").classList.contains("error")) say("lib-status", `${$("lib-status").textContent} ${note}`);
 }

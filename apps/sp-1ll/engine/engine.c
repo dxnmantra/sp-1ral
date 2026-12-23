@@ -7925,13 +7925,15 @@ static void bk_fwd(struct eng *e)
  * from where it was found for FAD_HOLD blocks (a scan's spike is no move; a drift is followed,
  * a count each FAD_LEAK). Turned up, or pulled to the bottom: taken then. Pulled down: not on
  * its way (the device would come up near full for the length of the pull) but where it has
- * rested FAD_REST. Taken, a device's amount goes to its fader FAD_GLIDE a block from where it
+ * rested: FAD_STOP after a pull at a hand's speed, FAD_REST after a creep. Taken, a device's amount goes to its fader FAD_GLIDE a block from where it
  * is, the fader moving on or not; there, it follows the fader FAD_FOLLOW a block at most (a
  * hand is not faster): never a step. The wash's level goes there by its move. Back home a
  * volume waits for the same deliberate move (vol_catch).
  */
 #define FAD_HOLD   3
-#define FAD_REST   ENG_MS(250)
+#define FAD_FAST   ENG_MS(60)  /* two steps of a pull this close: a hand's pull, and its end a clear stop */
+#define FAD_STOP   ENG_MS(110) /* ... taken after this rest */
+#define FAD_REST   ENG_MS(250) /* a creep (it may be going on): after this */
 #define FAD_LEAK   ENG_MS(100)
 #define FAD_GLIDE  2 /* of 255 */
 #define FAD_FOLLOW 8
@@ -7959,7 +7961,7 @@ static void bk_pull(struct eng *e)
 		} else if (d > -FAD_NOISE && d < FAD_NOISE) {
 			e->bk.moved[n] = 0;
 			*ref = (uint16_t)(*ref + (e->blk % FAD_LEAK ? 0 : (d > 0) - (d < 0)));
-			if (e->bk.pull[n] && e->blk - e->bk.pull[n] >= FAD_REST) {
+			if (e->bk.pull[n] && e->blk - e->bk.pull[n] >= (e->bk.fast >> n & 1u ? FAD_STOP : FAD_REST)) {
 				bk_take(e, n);
 			}
 		} else if (++e->bk.moved[n] >= FAD_HOLD) {
@@ -7970,6 +7972,9 @@ static void bk_pull(struct eng *e)
 			} else if (d > 0 || x <= FAD_NOISE) {
 				bk_take(e, n);
 			} else {
+				bool fast = e->bk.pull[n] && e->blk - e->bk.pull[n] < FAD_FAST;
+
+				e->bk.fast = (uint8_t)((e->bk.fast & ~(1u << n)) | (fast ? 1u << n : 0u));
 				e->bk.pull[n] = e->blk ? e->blk : 1;
 			}
 		}

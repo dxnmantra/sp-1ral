@@ -638,12 +638,16 @@ the layer finds its faders where they stood as volumes, mostly at the top, and t
 deliberate move: 20 of 1023 away from where it was found, for 6 ms (a spike of one scan is no move,
 a slow drift is followed and takes nothing). One pulled down is not taken on its way (its device
 would come up near full for the length of the pull): it is taken at the bottom, once it turns up
-again by 20, or where it comes to rest: left 250 ms above the bottom it means "this much". Taken
+again by 20, or where it comes to rest above the bottom, which means "this much": 110 ms after a
+pull at a hand's speed (two steps of 20 within 60 ms: a clear stop), 250 ms after a slower one (a
+creep, which may be going on). Taken
 by any of these, the device's amount goes to the fader from where it is, 2 of 255 a block (the
 whole range in a quarter second, less for less), whether the fader moves on or not, and then
 follows it (8 a block at most): never a jump. The wash's level goes there by its move. A steady
-pull slower than 20 of 1023 in 250 ms (the whole travel in about 13 s) rests on its way.
-The same for space, the wash's level, color and ring.
+pull slower than 20 of 1023 in 250 ms (the whole travel in about 13 s) rests on its way, and a
+pause of 110 ms in a pull at a hand's speed is a rest: taken there, by the glide. The 20 is the
+fader's noise limit, not yet measured on a device: noise of +-12 at rest takes nothing, +-16 took
+a fader in 4 of 40 runs of 10 s (by the glide). The same for space, the wash's level, color and ring.
 (A jam recorded before this rule with such a pull in it replays differently from there.) Each fader is a macro and Track 1 / 2 / 3 held are actions, both
 defined by the set (the studio's set settings, `granular fader n` / `granular track n`); a set
 that defines none plays these:

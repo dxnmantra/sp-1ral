@@ -9439,7 +9439,8 @@ static void test_bake_ride(void)
 /* The wash's layer finds its faders where they stood as volumes, and takes one only by a
  * deliberate move: 20 of 1023 away for 3 blocks. One pulled down is not taken on its way (its
  * device came up near full for the length of the pull: the color 4 dB up over the whole mix):
- * at the bottom, or turned up again, or where it has rested 250 ms ("this much"). Taken by any
+ * at the bottom, or turned up again, or where it has rested ("this much": 110 ms after a pull
+ * at a hand's speed, 250 ms after a creep). Taken by any
  * of these a device's amount goes to its fader 2 of 255 a block from where it is, the fader
  * moving on or not; the wash's level goes there by its move. A spike of one scan, a drift and
  * noise inside the 20 take nothing. Space, the wash's level, color and ring; the devices on the
@@ -9554,14 +9555,13 @@ static void test_bake_pull(void)
 		bk_done();
 		bk_setup(2, true);
 		E.cfg.w_grp = k >= 4;
-		/* a steady pull to the bottom in 1 s, 4 s and 8 s, and one that stops 80 or 130 ms on its
-		 * way: not taken, nothing up; slower than 20 of 1023 in 250 ms it rests: one of 20 s is taken
+		/* a steady pull to the bottom in 1 s, 4 s and 8 s, and one that stops 80 ms on its way:
+		 * not taken, nothing up; slower than 20 of 1023 in 250 ms it rests: one of 20 s is taken
 		 */
 		CHECK(pull_steady(n, 1000, 0) == 0);
 		CHECK(pull_steady(n, 4000, 0) == 0);
 		CHECK(pull_steady(n, 8000, 0) == 0);
 		CHECK(pull_steady(n, 1000, 40) == 0);
-		CHECK(pull_steady(n, 1000, 65) == 0);
 		CHECK(pull_steady(n, 20000, 0) > 0);
 		bk_done();
 		/* down to the middle and left there: taken after the rest, the amount gliding in */
@@ -9570,7 +9570,7 @@ static void test_bake_pull(void)
 			fader(n, v);
 			run(2);
 		}
-		run(110);
+		run(50); /* (a pull at a hand's speed: taken 110 ms after its last step) */
 		CHECK(E.slot[n].mwait && E.bk.v[n] == 0 && !pull_up(n));
 		int over = 0, b = 0;
 
@@ -9601,14 +9601,14 @@ static void test_bake_pull(void)
 		faders(1023, 1023, 1023, 1023);
 		run(50);
 		bk_done();
-		/* a pull that rests 300 ms on its way and goes on: taken at the rest, and the amount
-		 * follows the hand from there with no step
+		/* a pull that rests 130 ms on its way and goes on (a clear stop): taken at the rest, and
+		 * the amount goes to the hand from there with no step
 		 */
 		pull_setup(k);
 		pull_begin(n);
 		for (int v = 1000; v >= 500; v -= 4) {
 			fader(n, v);
-			pull_run(n, v == 800 ? 150 : 1);
+			pull_run(n, v == 800 ? 65 : 1);
 		}
 		pull_run(n, 300);
 		CHECK(!E.slot[n].mwait && E.bk.v[n] == 125 && (n == 1 || pull_step <= 2));

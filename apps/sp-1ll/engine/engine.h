@@ -1129,6 +1129,8 @@ struct eng {
 		uint32_t retry;  /* a stem's switch was refused in a move: not again before this block */
 		uint32_t rf;     /* ... first at this block (0: none): one refusal is shown, the tries after are not */
 		bool shh;        /* a try after the first: its refusal is not shown */
+		bool rty;        /* a level was refused for room: asked again, not shown, until it lands */
+		uint8_t dip;     /* slots on their way down to the stem in place (bits): cut, switched, back */
 		float bw[ENG_SLOTS]; /* each slot's share on the wash's bus at the last block's end */
 		uint8_t dir;     /* slots that render straight to the wash's bus this block (bits) */
 		uint16_t len;    /* the move's length, blocks (shared out among the washed stems; 0: BK_XF) */

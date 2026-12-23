@@ -3038,7 +3038,7 @@ static void update_mutes(struct eng *e)
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		struct eng_slot *s = &e->slot[n];
-		float want = (n == solo || !(s->cut || s->setup)) && !e->gr.hold ? 1.0f : 0.0f;
+		float want = (n == solo || !(s->cut || s->setup)) && !e->gr.hold && !(e->bk.dip >> n & 1u) ? 1.0f : 0.0f;
 
 		if (want > s->mute.tgt) { /* an un-cut takes its voices' cost back: the cap */
 			s->mute.tgt = want;
@@ -7833,6 +7833,45 @@ static bool bk_busy(struct eng *e)
 	return true;
 }
 
+/* The way down to the dry stems is never refused. With no room for a stem's crossfade (after the
+ * ring's whole ladder) the washed stems go down in place: cut as a Track key cuts (a block's
+ * ramp), their voices put on the stems where they stand (no second voice: a cut voice costs CUT),
+ * and back when the stem's ring is full.
+ */
+static void bk_dip(struct eng *e)
+{
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+		const struct eng_voice *v = s->va >= 0 ? &e->voice[s->va] : NULL;
+
+		if (v && v->tl >= 0 && !v->hold && s->vb < 0 && v->bk != bk_tgt(e, v->tl, v->stem)) {
+			e->bk.dip |= (uint8_t)(1u << n);
+			ramp_to(&s->mute, 0.0f, ENG_BLOCK);
+		}
+	}
+}
+
+/* Slot n of a dip, a block on: silent, its voice to the stem; the stem there, the cut ends. */
+static void bk_dip_step(struct eng *e, int n)
+{
+	struct eng_slot *s = &e->slot[n];
+	struct eng_voice *v = s->va >= 0 ? &e->voice[s->va] : NULL;
+
+	if (v && v->tl >= 0 && v->bk != bk_tgt(e, v->tl, v->stem)) {
+		if (s->mute.v <= 0.0f) {
+			voice_track(e, v);
+		}
+		return;
+	}
+	if (v && v->tl >= 0 && v->under) {
+		return;
+	}
+	e->bk.dip &= (uint8_t)~(1u << n);
+	if (!s->cut && !s->setup && !e->gr.hold) {
+		ramp_to(&s->mute, 1.0f, ENG_BLOCK);
+	}
+}
+
 /* Per block, before the mix: the lead's bakes or none; the freeze's loops turn; a move that is
  * due begins; a stem whose new track's ring is full crossfades to it, and the next stem's is
  * opened when that is over.
@@ -7887,12 +7926,21 @@ static void bk_step(struct eng *e)
 				turn(e, v, (int8_t)-v->dir);
 			}
 		}
+		if (e->bk.dip >> i & 1u) {
+			busy = i;
+			bk_dip_step(e, i);
+		}
 		if (s->vb >= 0 && s->xown == X_BAKE) {
 			busy = i;
 			if (!s->x.left && s->x.v <= 0.0f && e->playing && !e->voice[s->vb].under) {
 				ramp_to(&s->x, 1.0f, s->xlen);
 			}
 		}
+	}
+	/* a level refused for room is asked again (not shown) where the fader still has it */
+	if (n && e->bk.rty && !e->bk.st && (int32_t)(e->blk - e->bk.retry) >= 0) {
+		e->bk.want = (uint8_t)bk_level(e, n);
+		e->bk.rty = e->bk.want != e->bk.cur;
 	}
 	/* (a tempo on its way up, a speed step before its beat: the move begins at the speed it will have) */
 	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && e->blk - e->bk.at >= BK_GLIDE &&
@@ -7929,7 +7977,7 @@ static void bk_step(struct eng *e)
 	uint32_t fr = v->frac;
 	int8_t dir = v->dir;
 
-	e->bk.shh = e->bk.rf != 0;
+	e->bk.shh = e->bk.rf != 0 || e->bk.rty || !e->bk.lvl;
 	bool ok = sched_switch(e, m, v->tl, v->stem, e->M,
 			       ((uint32_t)len < BK_XMIN ? BK_XMIN : (uint32_t)len) * ENG_BLOCK, X_BAKE, false);
 
@@ -7944,16 +7992,23 @@ static void bk_step(struct eng *e)
 		}
 		e->bk.st = e->bk.st == 1 ? 2 : e->bk.st;
 		e->bk.rf = 0; /* on its way again */
+		e->bk.rty = false;
 	} else if (e->gr.lad_wait) { /* the ring's ladder is making the room: its bands fade out */
 		e->gr.lad_wait = false;
 		e->bk.retry = e->blk + FX_BANK_FADE + 1;
-	} else if (e->bk.st == 1) { /* refused before a stem went: the level stays */
+	} else if (!e->bk.lvl) {
+		bk_dip(e);
+		e->bk.st = 2;
+		e->bk.rf = 0;
+		e->bk.rty = false;
+	} else if (e->bk.st == 1) { /* refused before a stem went: the level stays, and is asked again */
 		e->bk.lvl = e->bk.want = (uint8_t)e->bk.cur;
 		e->bk.to = -1;
 		e->bk.st = 0;
 		e->bk.len = 0;
-		e->bk.ref = true;
-		e->refusals++;
+		e->refusals += !e->bk.rty;
+		e->bk.rty = true;
+		e->bk.retry = e->blk + BK_XF;
 	} else { /* refused on its way: shown once, then again in a while without */
 		if (!e->bk.rf) {
 			e->bk.rf = e->blk ? e->blk : 1;

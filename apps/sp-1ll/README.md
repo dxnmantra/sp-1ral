@@ -544,8 +544,13 @@ fader's level or with the fader at its bottom at the deepest level (the fader ta
 reaches it); with the wash on it freezes it while held: each washed stem's bake loops its next
 quarter second, there and back (no seam, no second voice), the other stems play on, and at the
 release the stems come back onto the song one at a time (a reversed or half-speed slot is not
-frozen). A move with no voice or no read rate to be had is refused before any stem has gone (the
-nack; the fader has to go back to its bottom first). While a move is on its way (a stem between two
+frozen). A move up or between levels with no voice, no read rate or no room under the cap to be had
+is refused before any stem has gone (the nack, once), and is asked again every 250 ms without one
+for as long as the fader has that level: when the room is back (the song speed back to x 1, a
+device down, a stem cut) it goes by itself. The way down to the dry stems is never refused: where
+a stem's crossfade has no room, after the ring's whole ladder, the washed stems come down in
+place: cut as a Track key cuts, their voices put on the stems where they stand (no second voice),
+and back when the stem is read, 12 to 16 ms on the host. While a move is on its way (a stem between two
 levels, a freeze held, the stems on their way back from one: about a second) what would raise the
 read rate or take a voice is refused as busy, the double flash: the song speed's step up, a slot back
 from half speed, a mix-in, a swap, a roll or take, the master record's arming. A roll already on its
@@ -555,8 +560,9 @@ later stems find the room its first one had (a lo-fi stem's switch asks for a lo
 second, half a 48 kHz voice's). Two things can still take that room inside a move: the card's
 measured read rate dropping, and an effect that takes the last of the processor's cap between two
 stems. Then the rest of the move is refused: it nacks once and tries again every 250 ms without,
-after 2 s it is given up and the stems that went come back to the level the others are on (the
-fader to its bottom first, as above), tried every 250 ms too until it lands. While the move stands
+after 2 s it is given up and the stems that went come back to the level the others are on (to
+the dry stems: in place where a crossfade has no room; the fader to its bottom first before the
+wash is asked again), tried every 250 ms too until it lands. While the move stands
 still like this (no stem crossfading) nothing is refused as busy: what is asked then may be what
 makes its room (the song speed back to x 1). The triple-tap reset is never refused as busy. Until the rate (or the
 cap's room) is back the stems may rest on two levels; they are on one within 2.5 s of that. At a

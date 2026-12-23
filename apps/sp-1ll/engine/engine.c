@@ -2311,7 +2311,7 @@ static bool scene_cued(const struct eng *e)
  * single crossfade of its roll fit the read rate and the CPU cap (the cost table's model).
  */
 /* 0 = the scene fits, else which rule refuses it (ENG_NK_READ, ENG_NK_CPU). */
-static int scene_fits(struct eng *e)
+static int scene_fits_at(struct eng *e)
 {
 	const uint16_t *cy = e->cfg.cost;
 	uint64_t rate = 0, xr = 0, rq = (uint64_t)(ENG_RATE / ENG_BLOCK) << 16;
@@ -2320,10 +2320,10 @@ static int scene_fits(struct eng *e)
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		const struct eng_slot *s = &e->slot[n];
 		bool sw = scene_src(e, n, &j, &k), half = s->half;
-		uint64_t inc, old = s->va >= 0 ? e->tl[e->voice[s->va].tl].inc_q : 0;
+		uint64_t inc, old = s->va >= 0 ? inc_cnt(e, e->voice[s->va].tl) : 0;
 
 		if (sw) {
-			inc = e->tl[j].inc_q;
+			inc = inc_cnt(e, j);
 			half = (e->scn.s[n].flags & ENG_SF_HALF) != 0;
 		} else if (s->va >= 0) {
 			inc = old;
@@ -2362,6 +2362,17 @@ static int scene_fits(struct eng *e)
 		return ENG_NK_CPU;
 	}
 	return 0;
+}
+
+/* ... as it is, and with a tempo step on its way where it lands too (the first that refuses). */
+static int scene_fits(struct eng *e)
+{
+	int why = scene_fits_at(e);
+
+	e->land = e->bpm_steps != 0;
+	why = !why && e->land ? scene_fits_at(e) : why;
+	e->land = false;
+	return why;
 }
 
 /* Take all on a cued scene: its slots roll to their sources from the next bar, one a bar in

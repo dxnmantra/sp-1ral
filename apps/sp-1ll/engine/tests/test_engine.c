@@ -12794,6 +12794,49 @@ static void test_scene_refused(void)
 	}
 }
 
+/* A scene taken while a song speed's step waits for its beat is counted where the step lands:
+ * its reads fit at x 1 (4 voices and a step's old one: 475 of 540 blk/s) and not a fourth up
+ * (633), so the take is refused in the wait; with no step on its way it is taken.
+ */
+static void test_scene_step_wait(void)
+{
+	static const int other[4] = {1, 1, 1, 1}, stem[4] = {0, 1, 2, 3};
+
+	for (int tap = 0; tap < 2; tap++) {
+		struct eng_cfg c;
+
+		eng_cfg_default(&c);
+		c.cost[ENG_CY_OVERHEAD] = ENG_CPU_FRAME * c.budget_pct / 100 - 1060;
+		c.cost[ENG_CY_VOICE] = c.cost[ENG_CY_RESAMPLE] = c.cost[ENG_CY_XFADE] = c.cost[ENG_CY_CUT] = 90;
+		c.rd_req_us = c.rd_blk_us = 0;
+		c.capacity = 900;
+		c.pads = ENG_PAD_ROLL; /* (a chord set's rocker is the chords') */
+		setup_cfg(0, &c);
+		scene_make(0, other, stem, NULL, NULL, 0, 255, 0, 0, NULL, NULL);
+		scene_list(1);
+		play_from_start();
+		run(600);
+		cue_scene();
+		for (int b = 0; b < 400 && (((int64_t)E.M << 32) - E.g0_q) % (int64_t)E.beat_q > (int64_t)ENG_BLOCK << 32; b++) {
+			step();
+		}
+		if (tap) {
+			fn_to(true);
+			bk_tap(ENG_FWD);
+			fn_to(false);
+		}
+		int pend = E.npend;
+
+		CHECK((E.bpm_steps != 0) == (tap == 1) && E.nacks == 0);
+		take_all(ENG_FWD);
+		if (tap) {
+			CHECK(E.npend == pend && E.nacks == 1 && E.nk.why == ENG_NK_READ);
+		} else {
+			CHECK(E.npend > pend && E.nacks == 0);
+		}
+	}
+}
+
 /* A song's uid is its header's crc32 (each song its own): a scene slot whose uid is another
  * song's keeps what plays; the uid every song had before 0.18.0 (the CRC residue) matches any.
  */
@@ -13823,6 +13866,7 @@ int main(int argc, char **argv)
 	test_scenes();
 	test_song_uid();
 	test_scene_refused();
+	test_scene_step_wait();
 	test_scene_state();
 	test_scene_take_modes();
 	test_role_swap();

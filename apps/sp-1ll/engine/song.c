@@ -25,6 +25,51 @@ static uint32_t le32(const uint8_t *p)
 	return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
+const uint32_t eng_spd_q16[7] = {32768u, 43691u, 49152u, 65536u, 87381u, 98304u, 131072u};
+const int8_t eng_spd_step[6] = {-3, -2, -1, 1, 2, 3};
+
+uint32_t eng_spd_blocks(const struct eng_song *s, int i, int step)
+{
+	uint32_t sh = s->stem[i].sh, q = eng_spd_q16[step + 3];
+	uint64_t stored = (s->frames + (1u << sh) - 1) >> sh;
+
+	return s->stem[i].blocks ? (uint32_t)(((stored * 65536u + q - 1) / q + ENG_FPB - 1) / ENG_FPB) : 0;
+}
+
+/* The wash's rate (as engine.c's bk_sh): 24 kHz (1) when every stem is lo-fi. */
+static uint32_t wash_sh(const struct eng_song *s)
+{
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		if (s->stem[i].blocks && !s->stem[i].sh) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+uint32_t eng_spd_wblocks(const struct eng_song *s, int step)
+{
+	uint32_t sh = wash_sh(s), q = eng_spd_q16[step + 3];
+	uint64_t stored = ((uint64_t)s->frames + sh) >> sh;
+
+	return (uint32_t)(((stored * 65536u + q - 1) / q + ENG_FPB - 1) / ENG_FPB);
+}
+
+uint32_t eng_spd_lba(const struct eng_song *s)
+{
+	uint32_t end = s->notes ? s->notes + s->notes_len : 1;
+
+	if (s->nbake) { /* after the wash's tracks */
+		return s->bake + s->nbake * (uint32_t)__builtin_popcount(s->bgrp) * s->blen;
+	}
+	for (int i = 0; i < ENG_SLOTS; i++) {
+		uint32_t to = s->stem[i].blocks ? s->stem[i].lba - s->lba + s->stem[i].blocks : 0;
+
+		end = to > end ? to : end;
+	}
+	return s->lba + end;
+}
+
 /* 10^(q / 80) (q in 0.25 dB steps) by repeated multiplication: deterministic, no libm. */
 static float trim_gain(int q)
 {
@@ -158,16 +203,43 @@ int eng_song_parse(const uint8_t *h, uint32_t lba, uint32_t blocks, struct eng_s
 	 * here). A song baked as one track a level for its whole group does not pass (its tracks
 	 * are too few for its stems): it plays dry.
 	 */
-	uint32_t nb = h[499] & 15u, nt = nb * (uint32_t)__builtin_popcount(h[499] >> 4), room;
+	uint32_t nb = h[499] & 15u, nt = nb * (uint32_t)__builtin_popcount(h[499] >> 4), room, sp = 0;
 
 	end = s->notes && s->notes + s->notes_len > end ? s->notes + s->notes_len : end;
-	room = blocks - 1 > end ? blocks - 1 - end : 0;
-	if (nt && nb <= 8 && nt <= 28 && room && room % nt == 0 &&
+	/* the baked speeds (byte 199) lie after the wash's tracks: at each step named every stem,
+	 * then every wash track; then one empty block where their blocks and the table's blocks
+	 * past its first divide by the wash's track count (2 or more: a player from before byte 199
+	 * then finds a length that does not divide, no wash). The table is 1 block for 28 tracks
+	 * and one more for every 31 more. They and the wash are found whole or not at all: no room
+	 * for them, a wash that does not check out beside them, blocks left over: the song has neither
+	 */
+	uint32_t tracks = nt, tb = 1;
+	bool wash = nt && nb <= 8 && nt <= 28;
+
+	for (int k = 0; k < 6; k++) {
+		for (int i = 0; h[199] >> k & 1u && i < ENG_SLOTS; i++) {
+			sp += eng_spd_blocks(s, i, eng_spd_step[k]);
+			tracks += s->stem[i].blocks != 0;
+		}
+		if (h[199] >> k & 1u && wash) {
+			sp += nt * eng_spd_wblocks(s, eng_spd_step[k]);
+			tracks += nt;
+		}
+	}
+	tb += sp && tracks > 28 ? (tracks - 28 + 30) / 31 : 0;
+	sp += sp && nt > 1 && (sp + tb - 1) % nt == 0;
+	room = blocks > tb + end ? blocks - tb - end : 0;
+	if (room < sp || (sp && !wash && (nt || room != sp))) {
+		return 0;
+	}
+	room -= sp;
+	if (wash && room && room % nt == 0 &&
 	    room / nt >= (((s->frames + bsh) >> bsh) + ENG_FPB - 1) / ENG_FPB) {
 		s->nbake = nb;
 		s->bgrp = h[499] >> 4;
 		s->blen = room / nt;
 		s->bake = lba + end;
 	}
+	s->spd = sp && (!nt || s->nbake) ? h[199] & 0xBFu : 0;
 	return 0;
 }

@@ -2,7 +2,7 @@
 // sp-1ll song + catalog formats (sprl/song.h; the same offsets as tools/sprl_song.py) and the
 // upload / delete flows over the installer (proto 4, ../sprl.js). No DOM: the page, the worker
 // and node tests import it.
-import { encodeStem, BLOCK, FRAMES } from "./adpcm.mjs";
+import { encodeStem, decodeStem, BLOCK, FRAMES } from "./adpcm.mjs";
 
 export { BLOCK, FRAMES };
 export const CAT = 8192, CAT_COPY = 64, DATA = 16384, GUARD = 8192, ALIGN = 16;
@@ -197,7 +197,7 @@ export function songHeader(h) {
     b[o + 8] = s.role ?? i; d.setInt8(o + 9, s.trim || 0); putText(b, o + 10, s.name, 6);
   });
   if (h.chord) { b[120] = h.chord.type; b.set([...h.chord.params].slice(0, 15), 121); }
-  putText(b, 152, h.title, 28); putText(b, 180, h.artist, 16); b[196] = h.roll ?? ROLL_DEFAULT; b[197] = (h.mono || 0) & 15;
+  putText(b, 152, h.title, 28); putText(b, 180, h.artist, 16); b[196] = h.roll ?? ROLL_DEFAULT; b[197] = (h.mono || 0) & 15; b[199] = h.speeds || 0; /* the baked speeds (speedBits) */
   (h.chains || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 48), 200 + 48 * i));
   (h.macros || []).slice(0, 4).forEach((r, i) => r && b.set([...r].slice(0, 25), 392 + 25 * i));
   const [ns, nl, nb] = h.notes || [0, 0, 0];
@@ -232,7 +232,7 @@ export function parseSongHeader(b, blocks) {
     title: getText(b, 152, 28), artist: getText(b, 180, 16), roll: b[196], mono: b[197] & 15,
     chains: [0, 1, 2, 3].map((i) => b.slice(200 + 48 * i, 248 + 48 * i)),
     macros: [0, 1, 2, 3].map((i) => b.slice(392 + 25 * i, 417 + 25 * i)),
-    bakes: b[499] & 15, bake_group: b[499] >> 4, notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
+    bakes: b[499] & 15, bake_group: b[499] >> 4, speeds: b[199], notes: [d.getUint32(492, true), d.getUint16(496, true), b[498]], orig_bpm: d.getUint32(500, true) / 65536,
     lofi, lofis, hiss: b[504], pan: panList(b), hot_cues: hotCueList(b), // pan: per stem -1..1; hot cues: beats or null // lofi: the fastest stem's (version 1: every stem's); lofis: per stem
     uid: d.getUint32(508, true), // the header's crc32: each song its own
   };
@@ -282,22 +282,70 @@ export function isMono(x) {
  *  up (levels x washed stems, BAKE_TRACKS at most). */
 export const BAKES = 8, BAKE_TRACKS = 28, BAKE_MAGIC = "SP1LBAK2";
 const bits4 = (m) => (m & 1) + (m >> 1 & 1) + (m >> 2 & 1) + (m >> 3 & 1);
-export function bakeTable(t) {
-  const b = new Uint8Array(BLOCK), d = dv(b);
-  b.set(enc.encode(BAKE_MAGIC), 0);
-  b[8] = t.levels; b[9] = (t.group || 0) & 15; b[10] = t.shift || 0;
-  for (let n = 0; n < 4; n++) b[11 + n] = b[9] >> n & 1 ? (t.amt?.[n] ?? 255) % 255 : 0; // (0 in the group: all of it, as a table from before the field)
-  t.bakes.forEach((x, i) => { d.setUint32(16 + 16 * i, x.start, true); d.setUint32(20 + 16 * i, x.len, true); b[24 + 16 * i] = x.mono ? 1 : 0; b[25 + 16 * i] = x.stem; b[26 + 16 * i] = x.level; });
-  d.setUint32(508, crc32(b.subarray(0, 508)), true);
-  return b;
+// The baked speeds: the song speed's steps (-3 .. 3, the engine's spd_tab, Q16) a song carries its stems for, played
+// at x 1. Header byte 199: bit k = SPEED_STEPS[k], bit 7 = pitch kept (written; the player plays tape-style tracks only).
+export const SPEED_Q16 = { "-3": 32768, "-2": 43691, "-1": 49152, 1: 87381, 2: 98304, 3: 131072 }, SPEED_STEPS = [-3, -2, -1, 1, 2, 3], SPEED_PITCH = 0x80;
+export function speedBits(steps, pitch = false) {
+  if (steps.some((k) => !SPEED_Q16[k]) || new Set(steps).size !== steps.length) throw new Error("speeds: steps of -3 .. 3 without 0, each once");
+  return steps.reduce((a, k) => a | 1 << SPEED_STEPS.indexOf(k), 0) | (pitch && steps.length ? SPEED_PITCH : 0);
 }
-/** A song image's bake table (its last block), or null: no bakes, or the table does not check out. */
+/** A track of n frames at a speed step: its frames (the step's Q16 ratio, as the player counts). */
+export const speedFrames = (n, step) => Math.floor((n * 65536 + SPEED_Q16[step] - 1) / SPEED_Q16[step]);
+/** Interleaved stereo int16 at x 1 -> the same at a speed step, tape-style: the player's own 4-point Hermite
+ *  (engine.c hermite) at its Q16 ratio, in doubles; sprl_song.speed_track makes the same samples. */
+// The table's blocks for its tracks: 28 in the first, 31 in each one more (sprl_song.table_blocks).
+export const tableBlocks = (tracks) => (tracks > BAKE_TRACKS ? 1 + Math.floor((tracks - BAKE_TRACKS + 30) / 31) : 1);
+// The blocks left empty after the speed tracks (sprl_song.speed_pad): one where their blocks and the table's blocks
+// past its first divide by the wash's track count (2 or more), so a player that does not know byte 199 finds no wash.
+export const speedPad = (blocks, washTracks, table = 1) => blocks && washTracks > 1 && (blocks + table - 1) % washTracks === 0 ? 1 : 0;
+// The speed tracks a header names, in their order: every stem at a step (level 0), then the wash's tracks at it.
+export function speedWant(song) {
+  const d = dv(song), stems = [0, 1, 2, 3].filter((i) => d.getUint32(48 + 16 * i + 4, true)), levels = song[499] & 15;
+  const washed = levels ? [0, 1, 2, 3].filter((i) => song[499] >> 4 >> i & 1) : [];
+  return SPEED_STEPS.filter((_, b) => song[199] >> b & 1).flatMap((step) => [...stems.map((stem) => ({ step, stem, level: 0 })),
+    ...washed.flatMap((stem) => [...Array(levels).keys()].map((l) => ({ step, stem, level: l + 1 })))]);
+}
+
+export function speedTrack(x, step) {
+  const q = SPEED_Q16[step], n = x.length >> 1, m = speedFrames(n, step), out = new Int16Array(2 * m);
+  for (let j = 0; j < m; j++) {
+    const p = j * q, i = Math.floor(p / 65536), t = (p - i * 65536) / 65536;
+    for (let c = 0; c < 2; c++) {
+      const x0 = x[2 * (i ? i - 1 : 0) + c], x1 = i < n ? x[2 * i + c] : 0, x2 = i + 1 < n ? x[2 * i + 2 + c] : 0, x3 = i + 2 < n ? x[2 * i + 4 + c] : 0;
+      const cc = 0.5 * (x2 - x0), v = x1 - x2, w = cc + v, a = w + v + 0.5 * (x3 - x1), b = w + a;
+      out[2 * j + c] = Math.max(-32768, Math.min(32767, Math.floor(((a * t - b) * t + cc) * t + x1 + 0.5)));
+    }
+  }
+  return out;
+}
+export function bakeTable(t) {
+  const rows = [...t.bakes.map((x) => ({ ...x, step: 0 })), ...(t.speeds || []).map((x) => ({ ...x, level: x.level || 0 }))], tb = tableBlocks(rows.length);
+  const out = new Uint8Array(tb * BLOCK);
+  for (let k = 0; k < tb; k++) {
+    const b = out.subarray(k * BLOCK, (k + 1) * BLOCK), d = dv(b), part = k ? rows.slice(BAKE_TRACKS + 31 * (k - 1), BAKE_TRACKS + 31 * k) : rows.slice(0, BAKE_TRACKS);
+    if (!k) {
+      b.set(enc.encode(BAKE_MAGIC), 0);
+      b[8] = t.levels; b[9] = (t.group || 0) & 15; b[10] = t.shift || 0; b[15] = t.speeds?.length || 0; // the baked speeds' tracks after the wash's
+      for (let n = 0; n < 4; n++) b[11 + n] = b[9] >> n & 1 ? (t.amt?.[n] ?? 255) % 255 : 0; // (0 in the group: all of it, as a table from before the field)
+    }
+    part.forEach((x, i) => { const o = (k ? 0 : 16) + 16 * i; d.setUint32(o, x.start, true); d.setUint32(o + 4, x.len, true); b[o + 8] = x.mono ? 1 : 0; b[o + 9] = x.stem; b[o + 10] = x.level; d.setInt8(o + 11, x.step); });
+    d.setUint32(508, crc32(b.subarray(0, 508)), true);
+  }
+  return out;
+}
+/** A song image's bake table (its last blocks, tableBlocks), or null: no bakes, or the table does not check out (a baked
+ *  speed is every stem and every wash track at that step, or the table is refused). */
 export function parseBakeTable(song) {
-  const n = song.length / BLOCK, b = song.subarray((n - 1) * BLOCK, n * BLOCK), d = dv(b);
-  if (!(song[499] & 15) || ascii(b, 0, 8) !== BAKE_MAGIC || b[8] !== (song[499] & 15) || b[9] !== song[499] >> 4 || b[8] > BAKES || b[8] * bits4(b[9]) > BAKE_TRACKS ||
-    d.getUint32(508, true) !== crc32(b.subarray(0, 508))) return null; // (a table from before a track a stem: another magic, no bakes)
-  const bakes = [...Array(b[8] * bits4(b[9])).keys()].map((i) => ({ start: d.getUint32(16 + 16 * i, true), len: d.getUint32(20 + 16 * i, true), mono: !!(b[24 + 16 * i] & 1), stem: b[25 + 16 * i], level: b[26 + 16 * i] }));
-  return bakes.length && bakes.every((x) => x.len && x.start >= 1 && x.start + x.len <= n - 1) ? { group: b[9], amt: [0, 1, 2, 3].map((k) => (b[9] >> k & 1 ? b[11 + k] || 255 : 0)), shift: b[10], levels: b[8], bakes } : null;
+  const n = song.length / BLOCK, want = speedWant(song), nw = (song[499] & 15) * bits4(song[499] >> 4), tb = tableBlocks(nw + want.length);
+  if (n <= tb || !(song[499] & 15 || song[199] & 63)) return null;
+  const t = song.subarray((n - tb) * BLOCK), b = t.subarray(0, BLOCK), d = dv(t);
+  if (ascii(b, 0, 8) !== BAKE_MAGIC || b[8] !== (song[499] & 15) || b[9] !== song[499] >> 4 || b[8] > BAKES || nw > BAKE_TRACKS || b[15] !== want.length) return null; // (a table from before a track a stem: another magic, no bakes)
+  for (let k = 0; k < tb; k++) if (d.getUint32(k * BLOCK + 508, true) !== crc32(t.subarray(k * BLOCK, k * BLOCK + 508))) return null;
+  const at = (i) => (i < BAKE_TRACKS ? 16 + 16 * i : BLOCK * (1 + Math.floor((i - BAKE_TRACKS) / 31)) + 16 * ((i - BAKE_TRACKS) % 31));
+  const all = [...Array(nw + want.length).keys()].map((i) => ({ start: d.getUint32(at(i), true), len: d.getUint32(at(i) + 4, true), mono: !!(t[at(i) + 8] & 1), stem: t[at(i) + 9], level: t[at(i) + 10], step: d.getInt8(at(i) + 11) }));
+  const bakes = all.slice(0, nw).map(({ step, ...x }) => x), speeds = all.slice(nw);
+  if (!all.length || !all.every((x) => x.len && x.start >= 1 && x.start + x.len <= n - tb) || speeds.some((x, i) => x.step !== want[i].step || x.stem !== want[i].stem || x.level !== want[i].level)) return null;
+  return { group: b[9], amt: [0, 1, 2, 3].map((k) => (b[9] >> k & 1 ? b[11 + k] || 255 : 0)), shift: b[10], levels: b[8], bakes, speeds };
 }
 
 /** A song's note track as its image holds it (o.notes: a stem's segments or null, o.notes_cents): its blocks (none:
@@ -318,10 +366,10 @@ export function withNotes(song, o) {
   img.set(song.subarray((at + was.len) * BLOCK), (at + len) * BLOCK);
   d.setUint32(492, len ? at : 0, true); d.setUint16(496, len, true); img[498] = len ? notesBits(o) : 0;
   d.setUint32(508, crc32(img.subarray(0, 508)), true);
-  if (move && parseBakeTable(song)) { // (the tracks' starts: blocks from the song's start)
-    const t = img.subarray(img.length - BLOCK), td = dv(t), tracks = t[8] * bits4(t[9]);
-    for (let i = 0; i < tracks; i++) td.setUint32(16 + 16 * i, td.getUint32(16 + 16 * i, true) + move, true);
-    td.setUint32(508, crc32(t.subarray(0, 508)), true);
+  const was0 = move && parseBakeTable(song);
+  if (was0) { // (the tracks' starts: blocks from the song's start)
+    const to = (x) => ({ ...x, start: x.start + move }), t = bakeTable({ ...was0, bakes: was0.bakes.map(to), speeds: was0.speeds.map(to) });
+    img.set(t, img.length - t.length);
   }
   return img;
 }
@@ -330,7 +378,7 @@ export function packSong(pcm, o = {}, progress) {
   if (!(pcm.length >= 1 && pcm.length <= 4)) throw new Error("want 1 to 4 stems");
   const frames = Math.max(...pcm.map((s) => s.length >> 1));
   if (!frames) throw new Error("empty stems");
-  const parts = [], stems = [];
+  const parts = [], stems = [], stored = [];
   let at = 1, mono = 0;
   pcm.forEach((s, i) => {
     let x = s;
@@ -338,7 +386,8 @@ export function packSong(pcm, o = {}, progress) {
     if (o.mono >> i & 1) x = toMono(x);
     if (isMono(x)) mono |= 1 << i;
     const bits = (Array.isArray(o.bits) ? o.bits[i] : o.bits) || 16;
-    const e = encodeStem(lofi(x, lofiList(o.lofi)[i], bits), progress && ((b, n) => progress(i, b, n)));
+    stored.push(lofi(x, lofiList(o.lofi)[i], bits));
+    const e = encodeStem(stored[i], progress && ((b, n) => progress(i, b, n)));
     const n = e.length / BLOCK;
     stems.push({ start: at, len: n, role: (o.roles || [0, 1, 2, 3])[i], trim: (o.trims || [])[i] || 0,
       name: o.names ? o.names[i] : pcm.length > 1 ? ROLES[i] : "mix" });
@@ -346,20 +395,32 @@ export function packSong(pcm, o = {}, progress) {
   });
   const nt = notesPart(o), notes = nt.length ? [at, nt.length / BLOCK, notesBits(o)] : [0, 0, 0];
   if (nt.length) { parts.push(nt); at += nt.length / BLOCK; }
-  const bakes = o.wash?.tracks || [];
+  const steps = [...(o.speeds || [])].sort((a, b) => a - b), sbits = speedBits(steps, o.speedPitch), bakes = o.wash?.tracks || [];
   const washed = [0, 1, 2, 3].filter((i) => (o.wash?.group || 0) >> i & 1), levels = bakes.length / (washed.length || 1);
+  let ext = [];
   if (bakes.length) { // the baked wash: its tracks (a washed stem's levels, then the next one's; PCM, or encoded already), then their table in the image's last block
     if (!washed.length || levels % 1 || levels > BAKES || bakes.length > BAKE_TRACKS) throw new Error(`${bakes.length} bake tracks for ${washed.length} washed stems (a track a stem and level, ${BAKES} levels and ${BAKE_TRACKS} tracks at most)`);
-    const ext = bakes.map((t, i) => {
+    ext = bakes.map((t, i) => {
       const e = t instanceof Uint8Array ? t : encodeStem(t), x = { start: at, len: e.length / BLOCK, mono: !(t instanceof Uint8Array) && isMono(t), stem: washed[Math.floor(i / levels)], level: i % levels + 1 };
       parts.push(e); at += x.len;
       return x;
     });
     if (ext.some((x) => x.len !== ext[0].len)) throw new Error("bake tracks of different lengths");
-    parts.push(bakeTable({ group: o.wash.group, amt: o.wash.amt, shift: o.wash.shift, levels, bakes: ext })); at += 1;
   }
+  // the baked speeds, the steps up: every stem at a step, then the wash's tracks at it (the frames the song has at the
+  // wash's rate: 24 kHz when every stem is lo-fi, as the player counts; a track given encoded is decoded for it)
+  const wsh = pcm.every((_, i) => lofiList(o.lofi)[i]) ? 1 : 0, wf = (frames + wsh) >> wsh;
+  const wash = steps.length ? bakes.map((t) => { const x = new Int16Array(2 * wf); x.set((t instanceof Uint8Array ? decodeStem(t) : t).subarray(0, 2 * wf)); return x; }) : [];
+  const sext = steps.flatMap((step) => [...stored.map((x, stem) => ({ x, stem, level: 0 })), ...wash.map((x, j) => ({ x, stem: ext[j].stem, level: ext[j].level }))].map(({ x, stem, level }) => {
+    const t = speedTrack(x, step), e = encodeStem(t), r = { start: at, len: e.length / BLOCK, mono: isMono(t), stem, level, step };
+    parts.push(e); at += r.len;
+    return r;
+  }));
+  const tb = tableBlocks(ext.length + sext.length), pad = speedPad(sext.reduce((a, x) => a + x.len, 0), ext.length, tb);
+  if (pad) { parts.push(new Uint8Array(pad * BLOCK)); at += pad; }
+  if (ext.length || sext.length) { parts.push(bakeTable({ group: ext.length ? o.wash.group : 0, amt: o.wash?.amt, shift: o.wash?.shift, levels: ext.length ? levels : 0, bakes: ext, speeds: sext })); at += tb; }
   const img = new Uint8Array(at * BLOCK);
-  img.set(songHeader({ ...o, frames, stems, notes, mono, bakes: bakes.length ? levels : 0, bake_group: bakes.length ? o.wash.group : 0 }), 0);
+  img.set(songHeader({ ...o, frames, stems, notes, mono, bakes: bakes.length ? levels : 0, bake_group: bakes.length ? o.wash.group : 0, speeds: sbits }), 0);
   let off = BLOCK;
   for (const p of parts) { img.set(p, off); off += p.length; }
   return img;

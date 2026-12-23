@@ -440,6 +440,13 @@ struct eng_song {
 	uint32_t notes;                      /* note track: first block (from the song), 0 = none */
 	uint16_t notes_len;
 	uint8_t notes_bits;                  /* stems analyzed (bits 0-3), bit 4 = 50 ms segments */
+	/* The baked speeds (header byte 199): the stems again at a song speed's step, played at x 1.
+	 * bit k = step eng_spd_step[k] is there (every stem of the song), bit 7 = pitch kept (else
+	 * tape-style); the tracks lie one after the other from eng_spd_lba, the steps up, at a step
+	 * the stems in order, each eng_spd_blocks long, then the wash's tracks in their order, each
+	 * eng_spd_wblocks long.
+	 */
+	uint8_t spd;
 	uint32_t cue;                        /* cue bar (0 = bar 1) */
 	uint32_t bake;                       /* the baked wash: its first track's block (absolute) */
 	uint32_t blen : 24, nbake : 4, bgrp : 4; /* a track's blocks, the levels (0 none), the washed stems (bit n stem n):
@@ -1408,6 +1415,17 @@ void eng_mrec_done(struct eng *e, uint32_t n);
 uint16_t eng_crc16(const uint8_t *p, uint32_t n);
 
 int eng_song_parse(const uint8_t *hdr, uint32_t lba, uint32_t blocks, struct eng_song *s);
+/* The song speed's steps -3 .. 3 as Q16 ratios (index step + 3), and the six a song can carry
+ * baked (a bit of eng_song.spd each).
+ */
+extern const uint32_t eng_spd_q16[7];
+extern const int8_t eng_spd_step[6];
+/* Stem i's track at a baked step: its blocks (its stored frames / the ratio, rounded up). */
+uint32_t eng_spd_blocks(const struct eng_song *s, int i, int step);
+/* A wash track at a baked step: its blocks (the song's frames at the wash's rate / the ratio, rounded up). */
+uint32_t eng_spd_wblocks(const struct eng_song *s, int step);
+/* The first speed track's block (absolute): after the wash's tracks; no wash: after the stems and the note track. */
+uint32_t eng_spd_lba(const struct eng_song *s);
 /* Chain record <-> struct. parse: false = not custom (the default chain: c holds its
  * structure, filter > color > granular > space, the rest 0, blend 255, grids 1/16; the
  * engine fills each effect's default params).

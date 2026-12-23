@@ -140,6 +140,108 @@ open(sys.argv[1], "wb").write(img)`, out, ...pcm.map(raw), ...bakes.map(raw));
   { const old = js.slice(), b = old.subarray(old.length - 512); b[7] = 0x31; new DataView(b.buffer, b.byteOffset).setUint32(508, G.crc32(b.subarray(0, 508)), true); assert.equal(G.parseBakeTable(old), null); }
 });
 
+// The wash as a player from before byte 199 finds it (its parse rule, to the letter): all after the
+// stems and the note track up to the table is the wash, one length a track; null: no wash.
+function oldWash(img) {
+  const d = new DataView(img.buffer, img.byteOffset), blocks = img.length / 512, frames = d.getUint32(16, true), sh = G.parseSongHeader(img).stems.map((x) => x.lofi);
+  let end = 1, bsh = 1;
+  for (let i = 0; i < 4; i++) {
+    const start = d.getUint32(48 + 16 * i, true), len = d.getUint32(52 + 16 * i, true);
+    if (len) { bsh = sh[i] ? bsh : 0; end = Math.max(end, start + len); }
+  }
+  const nst = d.getUint32(492, true), nlen = d.getUint16(496, true);
+  if (nst >= 1 && nlen >= 2) end = Math.max(end, nst + nlen);
+  const nb = img[499] & 15, nt = nb * [0, 1, 2, 3].filter((i) => img[499] >> 4 + i & 1).length, room = Math.max(0, blocks - 1 - end);
+  const need = Math.floor((Math.floor((frames + bsh) / (1 << bsh)) + 504) / 505);
+  if (!(nt && nb <= 8 && nt <= 28 && room && room % nt === 0 && room / nt >= need)) return null;
+  return { bake: end, blen: room / nt, last: Math.floor((frames - 1) / (505 << bsh)) }; // last: the last block of a track it can read (a frame of the song)
+}
+
+test("w: a song with baked speeds and a wash on a player from before byte 199: no wash (2 tracks or more), or the wash itself (one track), never a speed track", () => {
+  const pcm = [1, 2, 3, 4].map((k) => stem(1300, k)), bake = stem(650, 5), o = { bpm: 120, tflags: G.T_GRID, lofi: 1 };
+  let pads = 0, plain = 0, packed = 0, long = 0;
+  assert.deepEqual(oldWash(G.packSong(pcm, { ...o, wash: { group: 3, tracks: [bake, bake] } })), { bake: 9, blen: 2, last: 1 }); // (the rule finds a song without speeds' wash)
+  for (let levels = 1; levels <= 8; levels++) for (let group = 1; group < 16; group++) for (const speeds of [[1], [-3], [-1, 2], [-3, -2, -1, 1, 2, 3]]) {
+    const nt = levels * [0, 1, 2, 3].filter((i) => group >> i & 1).length, w = { group, tracks: Array(nt).fill(bake) };
+    if (nt > 28) { assert.throws(() => G.packSong(pcm, { ...o, speeds, wash: w }), /tracks at most/); continue; }
+    const img = G.packSong(pcm, { ...o, speeds, wash: w }), t = G.parseBakeTable(img), old = oldWash(img), sp = t.speeds.reduce((a, x) => a + x.len, 0);
+    const tb = G.tableBlocks(nt + t.speeds.length), pad = img.length / 512 - tb - (t.speeds.at(-1).start + t.speeds.at(-1).len);
+    assert.equal(t.speeds.length, speeds.length * (4 + nt)); // every stem and every wash track at every step
+    assert.equal(pad, G.speedPad(sp, nt, tb)); pads += pad; plain += !pad; packed++; long += tb > 1;
+    if (nt > 1) { assert.equal(old, null, `${levels} levels, group ${group}, speeds ${speeds}`); continue; }
+    // one track: found where it is; every block the old player can read of it (a frame of the song) is the track's own
+    assert.equal(old.bake, t.bakes[0].start); assert.ok(old.blen > t.bakes[0].len && old.last < t.bakes[0].len);
+  }
+  assert.ok(pads > 10 && plain > 10 && packed > 100 && long > 100);
+  // what the old player sees past the wash's own blocks (the speed tracks, the pad, the table's blocks past its first) never divides
+  for (let nt = 2; nt <= 28; nt++) for (let tb = 1; tb <= 7; tb++) for (let sp = 1; sp < 400; sp++) assert.notEqual((sp + G.speedPad(sp, nt, tb) + tb - 1) % nt, 0);
+});
+
+test("w: the baked speeds (header byte 199, every stem at a step in the table) == sprl_song.pack; a song with none: the bytes of before", () => {
+  const pcm = [stem(1300, 1), stem(1300, 2)], bakes = [stem(650, 3), stem(650, 4)], o = { title: "sp", bpm: 120, tflags: G.T_GRID, lofi: 1 };
+  const js = G.packSong(pcm, { ...o, speeds: [2, -1] }), jw = G.packSong(pcm, { ...o, speeds: [-2], speedPitch: true, wash: { group: 3, shift: 1, tracks: bakes } });
+  const out = path.join(TMP, "sp.sp1l"), outw = path.join(TMP, "spw.sp1l");
+  py(`import array, sprl_song as s
+st = []
+for f in sys.argv[3:]:
+    a = array.array("h"); a.frombytes(open(f, "rb").read()); st.append(a)
+img = s.pack(st[:2], title="sp", bpm=120, lofi=1, speeds=[2, -1])
+s.check(img)
+t = s.parse_bake_table(img)
+assert img[199] == 0x14 and t["levels"] == 0 and t["bakes"] == [] and [(x["step"], x["stem"], x["level"]) for x in t["speeds"]] == [(-1, 0, 0), (-1, 1, 0), (2, 0, 0), (2, 1, 0)]
+assert s.pack(st[:2], title="sp", bpm=120, lofi=1, speeds=[])[199] == 0
+open(sys.argv[1], "wb").write(img)
+img = s.pack(st[:2], title="sp", bpm=120, lofi=1, speeds=[-2], speed_pitch=True, bakes=st[2:], bake_group=3, bake_shift=1)
+s.check(img)
+assert [(x["step"], x["stem"], x["level"]) for x in s.parse_bake_table(img)["speeds"]] == [(-2, 0, 0), (-2, 1, 0), (-2, 0, 1), (-2, 1, 1)]
+import struct, zlib
+for at, v in ((15, 3), (16 + 16 * 5 + 10, 0), (16 + 16 * 3 + 11, -1 & 255)):  # a step short of a track; a wash track's level, a stem's step named wrong: refused
+    bad = bytearray(img); tb = len(bad) - 512; bad[tb + at] = v
+    struct.pack_into("<I", bad, tb + 508, zlib.crc32(bytes(bad[tb:tb + 508])))
+    try:
+        s.check(bytes(bad)); raise SystemExit("a song with an incomplete speed step passed")
+    except s.SongError:
+        pass
+big = s.pack(st[:2], title="sp", bpm=120, lofi=1, speeds=[-3, -2, -1, 1, 2, 3], bakes=st[2:] + st[2:], bake_group=3, bake_shift=1)
+s.check(big)
+assert len(s.parse_bake_table(big)["speeds"]) == 36 and s.table_blocks(40) == 2 and s.table_blocks(28) == 1 and s.table_blocks(59) == 2 and s.table_blocks(60) == 3
+open(sys.argv[2] + ".big", "wb").write(big)
+for bad in ([0], [4], [1, 1]):
+    try:
+        s.pack(st[:2], speeds=bad); raise SystemExit("bad speeds passed")
+    except s.SongError:
+        pass
+open(sys.argv[2], "wb").write(img)`, out, outw, ...pcm.map(raw), ...bakes.map(raw));
+  eqBytes(js, fs.readFileSync(out), "image bytes (speeds)");
+  eqBytes(jw, fs.readFileSync(outw), "image bytes (speeds and bakes)");
+  // 2 levels of 2 washed stems at all six steps: 40 tracks, a table of 2 blocks; every wash track again at every step
+  const big = G.packSong(pcm, { ...o, speeds: [-3, -2, -1, 1, 2, 3], wash: { group: 3, shift: 1, tracks: [...bakes, ...bakes] } }), tbig = G.parseBakeTable(big);
+  eqBytes(big, fs.readFileSync(outw + ".big"), "image bytes (a table of 2 blocks)");
+  assert.deepEqual([G.tableBlocks(28), G.tableBlocks(29), G.tableBlocks(59), G.tableBlocks(60), tbig.bakes.length, tbig.speeds.length], [1, 2, 2, 3, 4, 36]);
+  assert.deepEqual(tbig.speeds.slice(0, 6).map((x) => [x.step, x.stem, x.level]), [[-3, 0, 0], [-3, 1, 0], [-3, 0, 1], [-3, 0, 2], [-3, 1, 1], [-3, 1, 2]]);
+  { const bad = big.slice(), b = bad.subarray(bad.length - 512); b[10] ^= 1; new DataView(b.buffer, b.byteOffset).setUint32(508, G.crc32(b.subarray(0, 508)), true); assert.equal(G.parseBakeTable(bad), null, "a wash track's level in the table's second block"); }
+  { const enc = G.packSong(pcm, { ...o, speeds: [2], wash: { group: 3, shift: 1, tracks: bakes.map((x) => A.encodeStem(x)) } }), raw2 = G.packSong(pcm, { ...o, speeds: [2], wash: { group: 3, shift: 1, tracks: bakes } });
+    assert.deepEqual(G.parseBakeTable(enc).speeds.map((x) => x.len), G.parseBakeTable(raw2).speeds.map((x) => x.len)); } // (a wash track given encoded: decoded for its speeds)
+  // the tracks: the steps up, the stems in order, a slowed one longer; after the stems
+  const t = G.parseBakeTable(js), h = G.parseSongHeader(js), stored = 650;
+  assert.deepEqual(t.speeds.map((x) => [x.step, x.stem, x.len]), [[-1, 0, 2], [-1, 1, 2], [2, 0, 1], [2, 1, 1]]);
+  assert.equal(G.speedFrames(stored, -1), 867); assert.equal(G.speedFrames(stored, 2), 434); assert.equal(G.speedFrames(stored, -2), 975);
+  assert.equal(t.speeds[0].start, Math.max(...h.stems.map((x) => x.start + x.len)));
+  const tw = G.parseBakeTable(jw);
+  assert.equal(jw[199], 0x82); assert.deepEqual([tw.levels, tw.bakes.length, tw.speeds.map((x) => [x.step, x.stem, x.level, x.len])], [1, 2, [[-2, 0, 0, 2], [-2, 1, 0, 2], [-2, 0, 1, 2], [-2, 1, 1, 2]]]);
+  // after the wash's tracks; 8 blocks of them beside 2 wash tracks: the empty block before the table
+  assert.ok(tw.bakes[1].start + tw.bakes[1].len === tw.speeds[0].start && tw.speeds[3].start + tw.speeds[3].len + 1 === jw.length / 512 - 1);
+  assert.deepEqual([G.speedPad(4, 2), G.speedPad(5, 2), G.speedPad(4, 1), G.speedPad(0, 2), G.speedPad(4, 0), G.speedPad(5, 2, 2), G.speedPad(4, 2, 2)], [1, 0, 0, 0, 0, 1, 0]);
+  // a step's track is the x 1 track through the player's Hermite at its Q16 ratio: at x 2 every other frame, to the sample
+  const x = G.lofi(pcm[0], 1), up = G.speedTrack(x, 3);
+  assert.equal(up.length, x.length / 2); for (let k = 0; k < up.length / 2; k++) assert.equal(up[2 * k], x[4 * k]);
+  const dn = G.speedTrack(x, -3); assert.equal(dn.length, 2 * x.length); for (let k = 0; k < x.length / 2; k++) assert.equal(dn[4 * k], x[2 * k]);
+  // none asked: the image of before, byte for byte; too many tracks: refused
+  eqBytes(G.packSong(pcm, { ...o, speeds: [] }), G.packSong(pcm, o), "no speeds");
+  assert.equal(G.packSong(pcm, o)[199], 0);
+  assert.throws(() => G.packSong(pcm, { speeds: [0] }), /speeds/);
+});
+
 test("w: the wash: bakes from render.wasm, the same twice; the audition's samples are the baked track's; the fader's ends; a seek", async () => {
   const wasm = fs.readFileSync(new URL("../sp-1ll/render.wasm", import.meta.url));
   const F = 24000 * 3, sig = (seed) => Int16Array.from({ length: 2 * F }, (_, i) => Math.round(9000 * Math.sin(i * 0.011 * seed) * (0.6 + 0.4 * Math.sin(i * 0.00021 * seed))));

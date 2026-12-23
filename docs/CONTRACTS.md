@@ -993,7 +993,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 112 | u32 beat map start (blocks from the song start), u32 beat map count |
 | 120 | chord sound {u8 type, u8 params[15], u32 slice start, u32 slice len, u8 root, i8 cents, u24 loop start, u24 loop end} |
 | 152 | char title[28], char artist[16] |
-| 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals); u8 mono stems (sp-1ll 0.17.0: bit n = stem n stored mono, its blocks carry L = R and the device decodes the left only; bits 4-7 0; older firmware plays the same blocks as stereo); u8 stem rates (version 2 only, else 0: 2 bits per stem, stem n in bits 2n..2n+1: 0 / 1 / 2 = 48 / 24 / 12 kHz, 3 refused; `rate` at 12 is then the fastest stem's, and stem n's blocks hold 505 frames at its own rate); 1 × 0 |
+| 196 | u8 roll order (2 bits per position: the role id; 0xE4 = drums, bass, other, vocals); u8 mono stems (sp-1ll 0.17.0: bit n = stem n stored mono, its blocks carry L = R and the device decodes the left only; bits 4-7 0; older firmware plays the same blocks as stereo); u8 stem rates (version 2 only, else 0: 2 bits per stem, stem n in bits 2n..2n+1: 0 / 1 / 2 = 48 / 24 / 12 kHz, 3 refused; `rate` at 12 is then the fastest stem's, and stem n's blocks hold 505 frames at its own rate); u8 baked speeds (sp-1ll 0.25.0; 0 = none, and every song packed before: bits 0-5 = the song speed's steps -3, -2, -1, 1, 2, 3 the song carries its stems and its wash for, bit 6 0, bit 7 = those tracks keep the pitch, else tape-style; the speed tracks below) |
 | 200 | u8 chain[4][48] |
 | 392 | u8 macro[4][25] |
 | 492 | u32 notes start, u16 notes len, u8 notes bits, u8 bakes (the baked wash: bits 0-3 the levels, 0 = none; bits 4-7 the washed stems, bit 4 + n = stem n; a track a washed stem and level: the bake table below) |
@@ -1023,9 +1023,50 @@ a remainder, or a len shorter than the song: no bakes).
 | Off | Field |
 |---|---|
 | 0 | char magic[8] = `SP1LBAK2` |
-| 8 | u8 levels, u8 washed stems (both as in header byte 499) (bit n: stem n is washed: its bakes are played in its place), u8 rate shift (0 = 48 kHz, 1 = 24 kHz: the song's engine rate), u8 × 4 the stems' amounts (byte 11 + n: how much of stem n went into its wash, 1 .. 254 of 255, the rest of it is in its bakes dry; 0: all of it for a washed stem, none for another), 1 × 0 |
-| 16 + 16 t | track t (0 ..): u32 start, u32 len (blocks from the song start, inside the extent, before the table), u8 flags (bit 0: stored mono, L = R), u8 stem, u8 level (1 ..), 5 × 0 |
+| 8 | u8 levels, u8 washed stems (both as in header byte 499) (bit n: stem n is washed: its bakes are played in its place), u8 rate shift (0 = 48 kHz, 1 = 24 kHz: the song's engine rate), u8 × 4 the stems' amounts (byte 11 + n: how much of stem n went into its wash, 1 .. 254 of 255, the rest of it is in its bakes dry; 0: all of it for a washed stem, none for another), u8 speed tracks (the entries after the wash's N × W; 0 = none) |
+| 16 + 16 t, t < 28; then 512 b + 16 (t − 28 − 31 (b − 1)) in the table's block b ≥ 1 | track t, as below: 28 in the first block, 31 in each one more, each block's last 4 bytes the CRC-32 of its first 508 (bytes 496-507 of a further block 0) |
+| 16 + 16 t | track t (0 ..): u32 start, u32 len (blocks from the song start, inside the extent, before the table), u8 flags (bit 0: stored mono, L = R), u8 stem, u8 level (1 ..; 0 = a speed track of the stem dry), i8 speed step (a speed track's: -3 .. 3, not 0; else 0), 4 × 0 |
 | 508 | u32 crc32 of bytes [0, 508) |
+
+**The speed tracks** (header byte 199): for each step named, every stem of the song and every
+track of its wash again at that speed, to be played at x 1 where the player would resample (steps
+-3 .. 3: x 0.5, 43691 / 65536, 0.75, 87381 / 65536, 1.5, 2; the ratio q in Q16). They lie one
+after the other after the wash's tracks (no wash: after the note track, or the stems), the steps
+up; at a step the stems in order, then the wash's tracks in the wash's order (a washed stem's
+levels up, then the next stem's). A stem's track has the stem's rate and channels and
+ceil(stored frames × 65536 / q) frames (stored frames: ceil(frames / 2^shift) at the stem's
+rate); a wash track's has the wash's rate (24 kHz where every stem is lo-fi, else 48 kHz) and
+ceil(W × 65536 / q) frames, W the song's frames at that rate; each takes the blocks its frames
+need, so the player finds every one from the header alone. Frame j is the x 1 track at
+j × q / 65536 through the player's 4-point Hermite (frames before the start: the first; after
+the end: 0; a wash track: its first W frames), tape-style: pitch and tempo move together. A step
+is baked whole, for every stem and every wash track, or not at all: the table lists the speed
+tracks after the wash's in that order (level 0 a stem, else the wash's level; the step), and a
+table that lists anything else does not check out. A song with speed tracks and no wash has a
+table with 0 levels.
+
+**The table's blocks**: T tracks (the wash's N × W and the speed tracks, by the header: steps ×
+(stems + N × W)) take 1 block for T ≤ 28 and 1 + ceil((T − 28) / 31) for more; the table is the
+song's last blocks.
+
+After the last speed track and before the table: one empty block (zeros) where the song has 2
+wash tracks or more (levels × washed stems, header byte 499) and the speed tracks' blocks plus
+the table's blocks past its first together divide by that count; none otherwise. So from the
+header alone: speed blocks S (the sum of the tracks' blocks), table blocks B, pad P (0 or 1 by
+that rule), the wash's tracks in what is left between the note track's end (or the stems') and
+the last S + P + B blocks. The player takes the speed tracks and the wash whole or not at all:
+fewer blocks than S + P, a wash that does not check out beside speed tracks, or (no wash) blocks
+left over: the song plays with neither, dry and resampling.
+
+A player from before byte 199 takes all between the note track and the song's last block for the
+wash, one length a track, and only where that divides by the track count. What it sees there past
+the wash's own tracks is S + P + B − 1 blocks. With 2 wash tracks or more the pad block sees to
+it that this does not divide (it is 1 past a multiple, and the wash's own blocks are a multiple):
+that player plays the song dry, resampling at every speed. With one wash track (one level, one
+washed stem) it always divides: that player finds the wash track where it is, with a length that
+takes in the speed tracks and the table's further blocks; it reads only blocks that hold a frame
+of the song, and those are the wash track's own, so it plays the wash as packed, and resamples at
+every speed. In neither case does it play a speed track or read the table as sound.
 
 An older song has one track a level for all its washed stems together (magic `SP1LBAK1`, header
 byte 499 the track count): it plays dry on this player (its tracks do not divide into a track a

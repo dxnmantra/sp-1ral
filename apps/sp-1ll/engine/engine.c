@@ -408,7 +408,7 @@ static uint64_t beat_of(uint32_t bpm)
  * up; step 0 is the song as it is (x 1, exactly).
  */
 #define SPD_N 3
-static const uint32_t spd_tab[2 * SPD_N + 1] = {32768u, 43691u, 49152u, 65536u, 87381u, 98304u, 131072u};
+#define spd_tab eng_spd_q16
 
 static uint32_t spd_mul(const struct eng *e, uint32_t x)
 {

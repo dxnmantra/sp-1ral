@@ -8033,6 +8033,55 @@ static void test_bake(void)
 	      s.blen == BK_H && s.bake == LBA0 + 1 + 4 * BK_H);
 	CHECK(eng_song_parse(img, LBA0, items[0].blocks + 1, &s) == 0 && !s.nbake); /* not its tracks of one length */
 	CHECK(eng_song_parse(img, LBA0, 1 + (4 + 3) * BK_H + 1, &s) == 0 && !s.nbake); /* 3 tracks for 2 stems: the old way */
+	{ /* the baked speeds (byte 199): every stem and every wash track at a step, after the wash's tracks, from the header alone */
+		uint8_t h[512];
+		uint32_t one, all = 0;
+
+		CHECK(eng_song_parse(img, LBA0, items[0].blocks, &s) == 0 && !s.spd);
+		memcpy(h, img, 512);
+		h[199] = 0x88; /* step 1, pitch kept */
+		le32(h + 508, eng_crc32(h, 508));
+		for (int i = 0; i < 4; i++) {
+			one = eng_spd_blocks(&s, i, 1);
+			CHECK(one == (((uint64_t)((s.frames + (1u << s.stem[i].sh) - 1) >> s.stem[i].sh) * 65536 + 87380) / 87381 +
+				      ENG_FPB - 1) / ENG_FPB && one < s.stem[i].blocks);
+			CHECK(eng_spd_blocks(&s, i, -3) >= 2 * s.stem[i].blocks - 1);
+			all += one;
+		}
+		CHECK(eng_spd_wblocks(&s, 1) == (((uint64_t)((s.frames + 1) >> 1) * 65536 + 87380) / 87381 + ENG_FPB - 1) / ENG_FPB);
+		all += 6 * eng_spd_wblocks(&s, 1); /* the 6 wash tracks again at the step */
+		uint32_t pad = all % 6 == 0; /* ... and the empty block where the speeds' blocks divide by them */
+
+		CHECK(eng_song_parse(h, LBA0, items[0].blocks + all + pad, &s) == 0 && s.spd == 0x88 && s.nbake == 3 &&
+		      s.blen == BK_H && s.bake == LBA0 + 1 + 4 * BK_H && eng_spd_lba(&s) == s.bake + 6 * BK_H);
+		/* found whole or not at all: no room for the speed tracks; a block short; a block over */
+		CHECK(eng_song_parse(h, LBA0, 1 + 4 * BK_H + all, &s) == 0 && !s.spd && !s.nbake);
+		CHECK(eng_song_parse(h, LBA0, items[0].blocks + all + pad - 1, &s) == 0 && !s.spd && !s.nbake);
+		CHECK(eng_song_parse(h, LBA0, items[0].blocks + all + pad + 1, &s) == 0 && !s.spd && !s.nbake);
+		/* three steps: 36 tracks, a table of 2 blocks; the pad where the speeds' blocks and the table's second divide */
+		uint32_t three = 0, dry = 0;
+
+		for (int k = 0; k < 3; k++) {
+			for (int i = 0; i < 4; i++) {
+				three += eng_spd_blocks(&s, i, eng_spd_step[k]);
+			}
+			three += 6 * eng_spd_wblocks(&s, eng_spd_step[k]);
+		}
+		h[199] = 0x07;
+		le32(h + 508, eng_crc32(h, 508));
+		pad = (three + 1) % 6 == 0;
+		CHECK(eng_song_parse(h, LBA0, items[0].blocks + three + pad + 1, &s) == 0 && s.spd == 0x07 && s.nbake == 3 && s.blen == BK_H);
+		CHECK(eng_song_parse(h, LBA0, items[0].blocks + three + pad, &s) == 0 && !s.spd && !s.nbake);
+		h[199] = 0x88;
+		h[499] = 0; /* speeds and no wash: right after the stems, nothing left over */
+		le32(h + 508, eng_crc32(h, 508));
+		for (int i = 0; i < 4; i++) {
+			dry += eng_spd_blocks(&s, i, 1);
+		}
+		CHECK(eng_song_parse(h, LBA0, 1 + 4 * BK_H + dry + 1, &s) == 0 && s.spd == 0x88 && !s.nbake &&
+		      eng_spd_lba(&s) == LBA0 + 1 + 4 * BK_H);
+		CHECK(eng_song_parse(h, LBA0, 1 + 4 * BK_H + dry + 2, &s) == 0 && !s.spd);
+	}
 	/* the reference: slots 3 and 4 alone, no wash */
 	bk_setup(3, false);
 	faders(0, 0, 1023, 1023);

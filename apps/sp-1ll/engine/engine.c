@@ -1203,7 +1203,7 @@ static bool snb_hint(const struct eng *e, const struct eng_voice *v, const struc
 /* Jump prefetch: where a voice goes next. A hot cue jump due on its grid point; a Track setup held (the timeline when it rejoins,
  * else the same place in its new direction); a brake about to land (the
  * timeline at the landing); a slot the snap-back hold will put back at full speed
- * forward (the timeline); a held loop that may be let go at its end (the song past it).
+ * forward (the timeline); a loop that is on, which may be let go at any block (the song past its end).
  */
 static int hint(const struct eng *e, int n, int32_t *pb)
 {
@@ -1243,8 +1243,8 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 		int64_t at = e->M + (int64_t)(e->tape_T - e->tape_t);
 
 		base = tl_pos(e, v->tl, at);
-	} else if (e->gr.lp && e->loop_on && e->tl[v->tl].lp && aligned(e, n) && !s->setup) {
-		base = e->tl[v->tl].lz; /* a held loop let go at its end plays on past it: the blocks from there on */
+	} else if (e->loop_on && e->tl[v->tl].lp && aligned(e, n) && !s->setup) {
+		base = e->tl[v->tl].lz; /* a loop let go plays on past its end: the blocks from there on */
 		on = true;
 	} else {
 		bool rev = s->rev ^ s->prev, half = s->half ^ s->phalf;

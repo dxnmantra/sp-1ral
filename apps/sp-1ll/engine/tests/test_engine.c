@@ -11382,6 +11382,28 @@ static void test_grain_hold_out(void)
 	}
 }
 
+/* The Play loop let go shortly before its end: the song plays on past the end on blocks read
+ * ahead while the loop was on. (Only the held loop of the wash layer had them read.)
+ */
+static void test_loop_let_go(void)
+{
+	for (int d = 1; d < 16; d++) {
+		setup(2, 65536);
+		play_from_start();
+		run(500);
+		tap(ENG_PLAY);
+		run(600);
+		CHECK(E.loop_on && E.tl[0].lp);
+		run((int)((E.tl[0].lz - E.tl[0].la) / ENG_BLOCK)); /* a pass: the blocks past its end are out of the rings */
+		while (E.tl[0].lz - E.tl[0].S > (int64_t)d * ENG_BLOCK) {
+			step();
+		}
+		tap(ENG_PLAY);
+		run(400);
+		CHECK(!E.loop_on && E.tl[0].S > E.tl[0].lz && E.underruns == 0 && P.bad == 0);
+	}
+}
+
 /* A loop whose end is a block's last frame: the voices fetch 2 frames past the end before they
  * wrap, so that next block is read too. (It was not on the path: an underrun at every wrap.)
  */
@@ -14139,6 +14161,7 @@ int main(int argc, char **argv)
 	test_grain_stems();
 	test_grain_hold();
 	test_grain_hold_out();
+	test_loop_let_go();
 	test_loop_block_end();
 	test_grain_soup();
 	test_grain_chords_inert();

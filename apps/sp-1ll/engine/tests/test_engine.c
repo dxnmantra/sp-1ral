@@ -1916,6 +1916,63 @@ static void test_speed_baked_rev(void)
 	make_songs();
 }
 
+/* The slot turned around between the step's tap and its beat (reversed then, or back to forward):
+ * its place on the beat is not where it was read ahead. The step lands all the same, and the slot
+ * plays again once its ring is full where it is; how long it is silent is printed, not bounded.
+ */
+static void test_speed_baked_rev_turn(void)
+{
+	int worst = 0;
+
+	for (int k = 0; k < 12; k++) {
+		int lat = k % 3 ? 4 * (k % 3) - 1 : 0, turned = -1, quiet = 0, at = k / 6 ? 40 : 10;
+		bool rev = k / 3 & 1;
+
+		spd_song(0x08);
+		setup(lat, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.fn_brake = false;
+		play_from_start();
+		run(1500);
+		if (rev) {
+			key(ENG_T2, true);
+			run(20);
+			tap(ENG_FWD);
+			key(ENG_T2, false);
+			run(300);
+		}
+		uint32_t und = E.underruns;
+
+		key(ENG_FN, true);
+		run(5);
+		key(ENG_FWD, true);
+		for (int b = 0; b < 1200; b++) {
+			const struct eng_voice *v = &E.voice[E.slot[1].va];
+
+			step();
+			if (b == 2) {
+				key(ENG_FWD, false);
+				key(ENG_FN, false);
+			}
+			if (b == at || b == at + 30) {
+				key(ENG_T2, b == at);
+			}
+			if (b == at + 20 || b == at + 24) {
+				key(ENG_FWD, b == at + 20);
+			}
+			turned = turned < 0 && E.tl[0].bstep == 1 ? b : turned;
+			quiet += E.spd_dip || v->under || v->uf < 1.0f || E.slot[1].mute.v < 1.0f;
+		}
+		const struct eng_voice *v = &E.voice[E.slot[1].va];
+
+		CHECK(turned >= 0 && E.slot[1].rev == !rev && !E.spd_dip && !v->under && v->uf == 1.0f && E.slot[1].mute.v == 1.0f);
+		CHECK(E.nacks == 0 && E.underruns <= und + 2 && quiet < 300);
+		worst = quiet > worst ? quiet : worst;
+	}
+	printf("  a slot turned around between a speed step's tap and its beat: silent %d ms at most\n", 2 * worst);
+	make_songs();
+}
+
 /* A speed step lands whatever the slots hold. A song of fewer than four stems has voices with no
  * track on its empty slots: they have nothing to read ahead and nothing to wait for (the step
  * waited for their blocks, which are never read: it never landed, with no refusal). The same for
@@ -12329,6 +12386,41 @@ static void test_bake_catch_ends(void)
 	for (unsigned k = 0; k < sizeof(c) / sizeof(c[0]); k++) {
 		catch_end(c[k][0], c[k][1], c[k][2]);
 	}
+	/* the fader left 10 counts above the bottom with the volume full, its noise 0 to 20 for 4 s
+	 * (stray readings of the end among them): no move, the volume waits; pushed up 50 and let back
+	 * to rest there (the volume near the bottom with it), noise again: the end's readings cut
+	 * nothing, 3 % a block at most
+	 */
+	float worst = 0.0f, was;
+	int against = 0;
+	uint32_t lcg = 5;
+
+	bk_setup(2, true);
+	faders(1023, 1023, 1023, 1023);
+	run(100);
+	fn_to(true);
+	bk_fader(1, 2);
+	fader(1, 10);
+	fn_to(false);
+	run(700);
+	for (int b = 0; b < 2000; b++) {
+		lcg = lcg * 1664525u + 1013904223u;
+		fader(1, (int)(lcg >> 16) % 21);
+		run(1);
+	}
+	CHECK(E.slot[1].wait && E.slot[1].vol.v == 1.0f);
+	(void)catch_walk(10, 60, &worst, &against);
+	CHECK(!E.slot[1].wait && E.slot[1].vol.v == 1.0f);
+	worst = 0.0f;
+	for (int b = 0; b < 2000; b++) {
+		lcg = lcg * 1664525u + 1013904223u;
+		was = E.slot[1].vol.v;
+		fader(1, b < 25 ? 60 - 2 * b : (int)(lcg >> 16) % 21);
+		step();
+		worst = fabsf(E.slot[1].vol.v - was) > worst ? fabsf(E.slot[1].vol.v - was) : worst;
+	}
+	CHECK(E.slot[1].vol.v <= 20.0f / 1023.0f && worst <= 0.0301f && E.nacks == 0);
+	bk_done();
 }
 
 /* A washed stem's bake goes where its stem goes: its slot's chain, pan and send. A slot panned
@@ -15893,6 +15985,7 @@ int main(int argc, char **argv)
 	test_loop_move_read();
 	test_speed_baked_half();
 	test_speed_baked_rev();
+	test_speed_baked_rev_turn();
 	test_speed_baked_play();
 	test_speed_baked_cue();
 	test_track_rocker();

@@ -973,8 +973,11 @@ async function doUpload() {
   const p = $("progress");
   p.hidden = false; p.value = 0;
   try {
-    const e = await sendImage(await packImage(p), p);
-    say("up-status", `uploaded "${e.title || "untitled"}" (${fmtMiB(e.len * 512)}).`);
+    const image = await packImage(p), e = await sendImage(image, p);
+    // a song with a baked wash, and a set on the card that does not reach it (as read with the catalog: a song upload
+    // leaves the card's set as it is): said with the result, the set is not sent
+    const note = image[499] & 15 ? SET.washReachNote(st.cardPads) : "";
+    say("up-status", `uploaded "${e.title || "untitled"}" (${fmtMiB(e.len * 512)}).${note ? ` ${note}` : ""}`);
     $("first-ok").checked = false;
     await refresh();
   } catch (e) {
@@ -1121,6 +1124,18 @@ async function refresh() {
   WP.sized(); // (the card's song region, as read)
   await showLib();
   if (st.lib) await ST.read();
+  if (st.lib) await readCardSet();
+}
+
+/** The card's set, read with the catalog (its first block; the songs' headers are read there too, ST.read): its
+ *  function + track mode in st.cardPads (undefined: no set on the card; null: it could not be read). With songs on the
+ *  card that have a baked wash and a set that does not reach it, the card's status says so. */
+async function readCardSet() {
+  const e = st.lib.entries.find((x) => x.flags & G.F_SET);
+  st.cardPads = undefined;
+  if (e) { try { st.cardPads = SET.recordPads(await S.regionRead(st.link, e.start, 1)); } catch { st.cardPads = null; } }
+  const baked = songs().filter((x) => ST.header(x.uid)?.bakes).length, note = baked ? SET.washReachNote(st.cardPads, baked) : "";
+  if (note && !$("lib-status").classList.contains("error")) say("lib-status", `${$("lib-status").textContent} ${note}`);
 }
 
 /** Draws the library; resolves once the jams are read too (they use the link). */
@@ -1689,7 +1704,7 @@ PV.init({
   onStat: RK.liveStat, onState: (on) => { if (on) WP.stop("the engine preview plays"); RK.preview(on); },
 });
 WP.init({
-  granular: () => SET.padMode(st.set.settings.pads) === "granular",
+  granular: () => SET.padMode(st.set.settings.pads) === "granular", pads: () => SET.padMode(st.set.settings.pads) || "the device's default, chords",
   baked: () => { if (SET.padMode(st.set.settings.pads) === "granular") return false; st.set.settings.pads = "granular"; saveSet(); showSet(); return true; },
   get: () => st.wash, changed: () => { SM.show(); return setting("wash", st.wash).catch(() => {}); }, key: washKey, mask: washMask,
   frames: () => (st.stems.length ? Math.max(...st.stems.map((s) => s.buf.length)) : 0),

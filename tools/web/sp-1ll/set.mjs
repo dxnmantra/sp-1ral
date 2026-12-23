@@ -95,6 +95,23 @@ function washScenes(w, part) {
  *  499 & 15): what to tell, or "". */
 export const washMixNote = (bakes) => { const w = bakes.filter((n) => n > 0).length;
   return w && w < bakes.length ? `${w} of ${bakes.length} songs have a baked wash: into a song without one the wash before plays on until the lift, and that song has the live granular layer.` : ""; };
+/** The function + track mode of a set as the card holds it (b: the record's first block): one of PAD_MODES, "chords"
+ *  where it says the default; null: not a set record. */
+export function recordPads(b) {
+  const d = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (b.length < BLOCK || String.fromCharCode(...b.subarray(0, 8)) !== "SP1LSET1" || d.getUint32(508, true) !== crc32(b.subarray(0, 508))) return null;
+  return PAD_MODES[b[164] - 1] || "chords";
+}
+/** The device reaches a baked wash only in a granular set (function + fader 2 picks the level there). What to tell
+ *  when the card's set is not one: pads, its function + track mode (recordPads; undefined: no set on the card, the
+ *  device's default; null: it could not be read); songs, how many songs it is about (0: this upload's). "": nothing. */
+export function washReachNote(pads, songs = 0) {
+  if (pads === "granular") return "";
+  const whose = songs > 1 ? `${songs} songs on the card have a baked wash` : songs ? "a song on the card has a baked wash" : "this song has a baked wash";
+  const fix = "to reach it, set function + track to granular on the set plate and upload the set.";
+  if (pads === null) return `${whose}, and the set on the card could not be read: the device plays the wash only in a granular set. ${fix}`;
+  return `${whose}, but ${pads === undefined ? "there is no set on the card (the device then plays chords on function + track)" : `the set on the card has function + track on ${pads}`}: the device will not play the wash. ${fix}`;
+}
 /** The pad mode of a saved set: the fx throws of 0.20.0 are punch pads. */
 export const padMode = (v) => (v === "fx throws" ? "punch pads" : v);
 export const ROCKER_TAPS = ["nothing", "cue"];

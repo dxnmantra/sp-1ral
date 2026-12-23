@@ -513,7 +513,9 @@ first point on the floor, and under any curve a fixed one at 14 Hz so nothing be
 reaches the grains; the low cut knob of before is six points on its own response;
 `render/render.h` has the filter, and the studio draws its response from the same numbers); the studio's audition makes a wash a stem the same way,
 with the same gains, so it is the sum of the tracks the device plays, through the device's
-master at the volume a start has (its gain and soft limiter: the engine's own code). In a granular set such a song's Function layer is the
+master at the volume a start has (its gain and soft limiter: the engine's own code). A song upload never sends the set: the studio reads
+the card's set with the song list, and where a song with a baked wash meets a set that is not granular (or no set: chords), the upload's
+line and the card's line say so and that the set is to be uploaded from the set plate. In a granular set such a song's Function layer is the
 wash's, in place of the live grains: fader 2 picks the level (its bottom the stems themselves,
 then the nearest level). Stopped, the level is taken at once and is what Play starts on (the stems'
 voices go to their bakes where the song stands: nothing sounds, so no second voice and no crossfade;

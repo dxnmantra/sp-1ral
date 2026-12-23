@@ -1287,13 +1287,25 @@ try {
       assert.equal(await js(`${pads}.value`), "", "and back by hand");
       // the line holds only while it is so: gone once the set is changed back, and once bake is off
       const status = () => js(`document.getElementById("wash-status").textContent`), bake = (t) => js(`[...document.querySelectorAll("#wash-bake button")].find((b) => b.textContent === "${t}").click()`);
-      assert.doesNotMatch(await status(), /^bake on/, "the set changed back: the line is gone");
+      const UNREACHED = /^bake on, but this set's function \+ track is on the device's default, chords: the device plays a baked wash only in a granular set\. the set plate changes it; then upload the set\.$/;
+      assert.match(await status(), UNREACHED, "the set changed back: the line is gone, and the plate says the device would not play the wash");
       await bake("off"); await bake("on");
       assert.equal(await js(`${pads}.value`), "granular"); assert.match(await status(), /^bake on: the set's function \+ track is now granular/);
       await bake("off");
       assert.doesNotMatch(await status(), /^bake on/, "bake off: the line is gone");
+      // no stem in the wash: nothing is baked, so bake on leaves the set alone and says nothing of it
+      await js(`(() => { const s = ${pads}; s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      const amounts = await js(`[0, 1, 2, 3].map((i) => document.getElementById("wash-g" + i)?.value)`);
+      const amount = (i, v) => js(`(() => { const x = document.getElementById("wash-g${i}"); if (x) { x.value = ${JSON.stringify(v)}; x.dispatchEvent(new Event("change")); } })()`);
+      for (let i = 0; i < 4; i++) await amount(i, "0");
       await bake("on");
-      await js(`(() => { const s = ${pads}; s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()`); }
+      assert.equal(await js(`${pads}.value`), "", "bake on with no stem in the wash: the set stays");
+      assert.doesNotMatch(await status(), /^bake on/, "and nothing is said of the set");
+      await bake("off");
+      for (let i = 0; i < 4; i++) if (amounts[i] != null) await amount(i, amounts[i]);
+      await bake("on");
+      await js(`(() => { const s = ${pads}; s.value = ""; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      assert.match(await status(), UNREACHED, "bake on, stems in the wash, the set on chords: said"); }
     assert.match(await js(`document.getElementById("wash-info").textContent`), /^4 levels x 1 stem · bakes [\d.]+ mib · song [\d.]+ mib · (set|an empty card) [\d.]+ of [\d.]+ mib · \d+ min left at this rate$/);
     assert.ok(!(await js(`document.getElementById("wash-info").classList.contains("error")`)), "the set fits");
     // the size line follows a lo-fi change at once (the bakes at 24 kHz when every stem is lo-fi), and says when the card's song region is too small
@@ -1322,6 +1334,23 @@ try {
     await js(`document.getElementById("upload").click()`);
     await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded with its wash", 90000, UP_STATUS);
     assert.equal(G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))).bakes, 4);
+    // the upload does not send the set: with no set on the card the device would not reach the wash, and the upload
+    // and the card's line say so and what to do; the set uploaded as granular: neither says it
+    { const FIX = "to reach it, set function \\+ track to granular on the set plate and upload the set\\.$";
+      const lines = () => js(`["up-status", "lib-status"].map((id) => document.getElementById(id).textContent)`);
+      const pick = (v) => js(`(() => { const s = document.getElementById([...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track").htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      const sendSet = async (what) => { await until(`!document.getElementById("set-upload").disabled`, `set upload ready (${what})`);
+        await js(`document.getElementById("set-upload").click()`);
+        await until(`/^set uploaded/.test(document.getElementById("set-status").textContent) && !document.getElementById("set-upload").disabled`, `the set uploaded (${what})`, 60000, `document.getElementById("set-status").textContent`); };
+      await until(`/baked wash/.test(document.getElementById("lib-status").textContent)`, "the card read again after the upload: its line says it");
+      const [up, lib] = await lines();
+      assert.match(up, new RegExp(`^uploaded ".*" \\([\\d.]+ mib\\)\\. this song has a baked wash, but there is no set on the card \\(the device then plays chords on function \\+ track\\): the device will not play the wash\\. ${FIX}`));
+      assert.match(lib, new RegExp(`^\\d+ songs on the card\\. (a song on the card has|\\d+ songs on the card have) a baked wash, but there is no set on the card .*${FIX}`));
+      await pick("hot cues"); await sendSet("hot cues");
+      assert.match((await lines())[1], /a baked wash, but the set on the card has function \+ track on hot cues: the device will not play the wash\./);
+      await pick("granular"); await sendSet("granular");
+      assert.doesNotMatch((await lines())[1], /baked wash/, "a granular set on the card: nothing to say");
+      await pick(""); }
     // a control moved while the wash bakes is the next upload's: this one is the song as it was at the press (a stem's
     // amount turned the moment the bake begins: the header's group is the pressed one, and the upload is whole)
     { const pressed = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))), n1 = await js(`window.__packed.length`);

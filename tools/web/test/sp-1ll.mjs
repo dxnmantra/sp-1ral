@@ -1450,6 +1450,15 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   // a set of songs with and without a baked wash is told; all with, all without, none: nothing to tell
   assert.match(SETM.washMixNote([3, 0, 4]), /^2 of 3 songs have a baked wash/);
   assert.deepEqual([SETM.washMixNote([3, 4]), SETM.washMixNote([0, 0]), SETM.washMixNote([])], ["", "", ""]);
+  // the card's set as read back: its function + track mode (the default is chords); not a set record: null
+  assert.deepEqual(["granular", "hot cues", undefined, "fx throws"].map((pads) => SETM.recordPads(setRecord({ settings: { pads } }))), ["granular", "hot cues", "chords", "punch pads"]);
+  { const bad = setRecord({ settings: { pads: "granular" } }); bad[164] ^= 1;
+    assert.deepEqual([SETM.recordPads(bad), SETM.recordPads(new Uint8Array(512))], [null, null], "a record that does not check out, a block that is none"); }
+  // a baked wash and a set that does not reach it: told with the fix; a granular set: nothing
+  assert.equal(SETM.washReachNote("granular"), "");
+  assert.equal(SETM.washReachNote(undefined), "this song has a baked wash, but there is no set on the card (the device then plays chords on function + track): the device will not play the wash. to reach it, set function + track to granular on the set plate and upload the set.");
+  assert.match(SETM.washReachNote("hot cues", 1), /^a song on the card has a baked wash, but the set on the card has function \+ track on hot cues: the device will not play the wash\. to reach it,/);
+  assert.match(SETM.washReachNote(null, 3), /^3 songs on the card have a baked wash, and the set on the card could not be read: the device plays the wash only in a granular set\. to reach it,/);
   assert.throws(() => setRecord({ scenes: [...Array(17)].map(() => SET.scenes[0]) }), /16 scenes/);
 });
 

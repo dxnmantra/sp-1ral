@@ -24,6 +24,10 @@ export const state = () => pv;
 const W = () => ctx.get();
 // (said while bake is on and the set is where bake put it: pv.bake)
 const BAKE_SET = "bake on: the set's function + track is now granular, the wash's layer (the set plate changes it back). upload the set with the song.";
+/** Bake on with stems in the wash, in a set whose function + track is not granular (set so by hand, or the page was
+ *  loaded that way): the device would not play the baked wash. What to say, or "". */
+const unreached = (w) => (w.on && washed() && ctx.granular && !ctx.granular()
+  ? `bake on, but this set's function + track is on ${ctx.pads()}: the device plays a baked wash only in a granular set. the set plate changes it; then upload the set.` : "");
 const say = (t, error = false) => { const s = $("wash-status"); s.textContent = t; s.classList.toggle("error", error); };
 /** The make-up's gains as the audio thread gets them: those of the washed stems, in their order. */
 function washedGains() {
@@ -406,7 +410,7 @@ export function show() {
   if (pv.len !== ctx.frames()) { pv.len = ctx.frames(); pv.at = 0; pv.pos = 0; } // another song: from its start
   const on = el("input", { type: "checkbox", id: "wash-on", checked: !!w.on, onchange: (e) => { w.on = e.target.checked; changed();
     // a baked wash is played from the granular layer: the set's pad mode goes there with it (the set plate changes it back)
-    if (w.on && ctx.baked?.()) { pv.bake = true; pv.note = ""; say(BAKE_SET); } } });
+    if (w.on && washed() && ctx.baked?.()) { pv.bake = true; pv.note = ""; say(BAKE_SET); } } }); // (no stem in the wash: nothing is baked, the set stays)
   if (pv.bake && !(w.on && ctx.granular?.())) pv.bake = false; // bake off again, or the set plate changed it back: the line below no longer holds
   const lv = ctx.sel([1, 2, 3, 4, 5, 6, 7, 8].slice(0, WA.maxLevels(washed())).map((n) => [n, String(n)]), w.levels.length, (n) => { fill(w, n); edited(); changed(); refill(); show(); });
   lv.id = "wash-levels";
@@ -451,7 +455,7 @@ export function show() {
   }));
   $("wash-pages").replaceChildren(pages);
   fader(); fields(); info(); where();
-  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (pv.bake ? BAKE_SET : ctx.ready() ? "play hears the wash live, before anything is baked." : "load stems first."));
+  if (!pv.on && !pv.busy && !$("wash-status").classList.contains("error")) say(pv.note || (pv.bake ? BAKE_SET : unreached(w) || (ctx.ready() ? "play hears the wash live, before anything is baked." : "load stems first.")));
 }
 
 let drag = false, late = false, live = [];

@@ -127,6 +127,8 @@ export const tooFar = (name, semis) => `${name} cannot be stretched this far: pi
 // A song's plan is used when its stems are uploaded, and dropped then: the stored song carries it from there.
 let H = null; // page.mjs's hooks (init)
 const headers = new Map(); // uid -> the song's header, as read from the card
+/** A card song's header as read with the catalog (read()), or undefined. */
+export const header = (uid) => headers.get(uid);
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}) => Object.assign(document.createElement(tag), props);
 const signed = (n) => `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n)}`;

@@ -9088,6 +9088,39 @@ static void test_bake_guard_room(void)
 	bake_grp = 3;
 }
 
+/* The guard's hold outlives the hand: the guard took a rung of the ring (the model said it
+ * fit), the ring's fader goes down and up inside the 10 s: the ring is back on the guard's rung,
+ * not above, and at its full rung by itself when the hold is over. (The bank going off dropped
+ * the hold: the ring came back full at once.)
+ */
+static void test_bake_guard_hand(void)
+{
+	bk_owner();
+	fn_to(true);
+	bk_fader(3, 255);
+	run(300);
+	bk_fader(1, 255);
+	run(2000);
+	CHECK(E.bk.cur == 4 && E.gr.bon && E.gr.lad == 0);
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(100);
+	CHECK(E.gr.lad == 1 && E.cpu_fades == 0 && E.nacks == 0);
+	no_thaw();
+	fader(3, 0);
+	run(150);
+	CHECK(!E.gr.bon);
+	fader(3, 1023);
+	run(1500);
+	CHECK(E.gr.bon && E.gr.lad == 1 && E.nacks == 0);
+	run(3100);
+	CHECK(E.gr.bon && E.gr.lad == 1);
+	run(400);
+	CHECK(E.gr.bon && E.gr.lad == 0 && bk_model() <= ENG_CPU_FRAME * 85 / 100);
+	fn_to(false);
+	bk_done();
+	bake_grp = 3;
+}
+
 /* The ring's fader taken down and up while the ring is out for the wash (the owner's song at
  * x 0.75; ring, space, color, then the wash: no room for the ring beside it, so it is out, no
  * flash): asked again it is on and out as before, said with one flash, and comes back by itself
@@ -14285,6 +14318,7 @@ int main(int argc, char **argv)
 	test_bake_ladder();
 	test_bake_guard();
 	test_bake_guard_room();
+	test_bake_guard_hand();
 	test_bake_model();
 	test_bake_layer();
 	test_bake_fwd();

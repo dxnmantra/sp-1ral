@@ -6652,9 +6652,11 @@ static void lad_tick(struct eng *e)
 		e->gr.lad_dev = false;
 		gr_apply(e);
 	}
-	if (e->gr.lad && !e->gr.bon) {
-		lad_set(e, 0);
-		e->gr.lad_min = 0;
+	if (!e->gr.bon) { /* (the guard's rung outlives the bank going off: gr_devs brings it back there) */
+		if (e->gr.lad) {
+			lad_set(e, 0);
+		}
+		e->gr.lad_min = (int32_t)(e->blk - e->gr.lad_hold) < 0 ? e->gr.lad_min : 0;
 	}
 	if (!e->gr.lad || (int32_t)(e->blk - e->gr.lad_at) < (int32_t)LAD_BACK) {
 		return;
@@ -7451,6 +7453,9 @@ static void gr_devs(struct eng *e)
 			fx_bank_rest(&e->bank); /* (not heard since it went: from silence, at any rung, no band to fade first) */
 		}
 		e->gr.bon = true;
+		if (e->gr.lad < e->gr.lad_min) {
+			lad_set(e, e->gr.lad_min); /* the CPU guard's hold runs: not above its rung, the hand's ask too */
+		}
 		if (!lad_fit(e, bk_n(e) ? LAD_N - 1 : LAD_LOW)) {
 			e->gr.bon = false;
 			if (!gr_take(e)) {

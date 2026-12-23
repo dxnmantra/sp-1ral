@@ -819,7 +819,8 @@ second move inside that half second finds the ring still out: it does not come b
 two and go out again. Always a rung at a time, on a move to the dry stems (where the ring rests)
 too; 10 s after a guard's step, where the model was wrong: a wash move inside those 10 s takes
 the ring out and back to the guard's rung, no further. The same 10 s when the guard takes
-anything else while the ring is down its ladder: what it took is not room for the ring. A wash
+anything else while the ring is down its ladder: what it took is not room for the ring. The
+ring's fader down and up inside the 10 s brings the ring back on the guard's rung, not above. A wash
 move the guard took is asked again by the fader's next move, and by itself after those 10 s.
 The bank off: all of it. The ring's fader
 brought up on a song with a baked wash where the ring has no room: the ring is on and out (the

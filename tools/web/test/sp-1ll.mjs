@@ -2013,7 +2013,7 @@ test("w: a washed stem's bakes are its dry share and its wash in one track, a tr
   const img = G.packSong(stems, { bpm: 120, downbeat: 1000, tflags: G.T_GRID, wash: { group: 3, amt, shift: 0, tracks } }), n = 3500;
   assert.deepEqual([G.parseSongHeader(img).bakes, G.parseBakeTable(img).bakes.length], [2, 4]);
   const rms = (x, a, b) => Math.sqrt(x.subarray(a * 192, b * 192).reduce((q, v) => q + v * v, 0) / ((b - a) * 192));
-  const dry = liveRun(new LV.Live(mod, img.slice(0)), [], n), dev = liveRun(new LV.Live(mod, img.slice(0)), [[100, 1, 9, 1], [110, 2, 1, 0], [114, 2, 1, 1023]], n);
+  const dry = liveRun(new LV.Live(mod, img.slice(0)), [], n), dev = liveRun(new LV.Live(mod, img.slice(0)), [[100, 1, 9, 1], [110, 2, 1, 0], [120, 2, 1, 1023]], n);
   const aud = (f) => {
     const q = new WA.WashPlayer(eng, null, null, 0), out = new Int16Array(n * 192);
     q.mix(stems.slice(0, 2), 3, 0, amt);
@@ -2045,7 +2045,7 @@ test("p: a fader event changes the output from its block on; a new header's chai
   // a song with a baked wash: Function held, fader 2 up: the bake plays (here a silent track for all four stems) and the stems do not
   const wimg = previewSong({ dry: true, wash: true }), dimg = previewSong({ dry: true });
   assert.equal(G.parseSongHeader(wimg).bakes, 1);
-  const evs = [[100, 1, 9, 1], [110, 2, 1, 0], [114, 2, 1, 1023]], wet = liveRun(new LV.Live(mod, wimg), evs, 700), dr = liveRun(new LV.Live(mod, dimg), evs, 700);
+  const evs = [[100, 1, 9, 1], [110, 2, 1, 0], [120, 2, 1, 1023]], wet = liveRun(new LV.Live(mod, wimg), evs, 700), dr = liveRun(new LV.Live(mod, dimg), evs, 700);
   assert.ok(rms(wet, 0, 100) > 1000 && rms(wet, 550, 700) < 0.05 * rms(wet, 0, 100), `the preview plays the bake: ${rms(wet, 0, 100)} -> ${rms(wet, 550, 700)}`);
   assert.ok(rms(dr, 550, 700) > 500, "the same keys on a song with no bakes: the granular layer is not there, the stems play");
   // the readout (stat().wash, washTo; the page shows it beside the cycle counts): the level each slot plays, and a move
@@ -2059,7 +2059,7 @@ test("p: a fader event changes the output from its block on; a new header's chai
     assert.deepEqual([st.wash, st.washTo, seen.has("0 0 0 0"), seen.size], [[1, 1, 1, 1], [-1, -1, -1, -1], true, 5], `the levels the slots play: ${[...seen].join(" | ")}`);
     assert.ok(mixed > 20 && to > 20, `the move a stem at a time: ${mixed} blocks on two levels, ${to} with one stem crossfading`); }
   // the wash's layer as the set has it (a set record's first block): the scenes, and color and space on the wash only
-  { const timg = previewSong({ dry: true, wash: "tone" }), ev2 = [[100, 1, 9, 1], [110, 2, 1, 0], [114, 2, 1, 1023], [300, 2, 2, 0], [304, 2, 2, 1023]];
+  { const timg = previewSong({ dry: true, wash: "tone" }), ev2 = [[100, 1, 9, 1], [110, 2, 1, 0], [120, 2, 1, 1023], [300, 2, 2, 0], [310, 2, 2, 1023]];
     const run = (wash) => { const l = new LV.Live(mod, timg.slice(0)); l.wash = wash ? SETM.setRecord({ settings: { wash } }).slice(0, 512) : null; return liveRun(l, ev2, 700); };
     const diff = (a, b, x, y) => { let s = 0; for (let i = x * 192; i < y * 192; i++) s += (a[i] - b[i]) ** 2; return Math.sqrt(s / ((y - x) * 192)); };
     const def = run(null), same = run({}), grp = run({ on: "group" });

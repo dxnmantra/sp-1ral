@@ -8320,7 +8320,7 @@ static void bk_fwd(struct eng *e)
  * hand is not faster): never a step. The wash's level goes there by its move. Back home a
  * volume waits for the same deliberate move (vol_catch).
  */
-#define FAD_HOLD   3
+#define FAD_HOLD   ENG_MS(14) /* a move stays this long: a contact's spike (12 ms) is none */
 #define FAD_FAST   ENG_MS(60)  /* two steps of a pull this close: a hand's pull ... */
 #define FAD_HAND   ENG_MS(300) /* ... for this long (it slows into its stop), and its end a clear stop */
 #define FAD_STOP   ENG_MS(110) /* ... taken after this rest */

@@ -682,7 +682,7 @@ written the way granular writes it. Under Function
 the faders are the mode's, each waiting for a move like a macro (the flavor macros and chords
 are not played in this mode). On a song with a baked wash
 the layer finds its faders where they stood as volumes, mostly at the top, and takes one only by a
-deliberate move: 20 of 1023 away from where it was found, for 6 ms (a spike of one scan is no move,
+deliberate move: 20 of 1023 away from where it was found, for 14 ms (a spike is no move: a contact's glitch of up to 12 ms, once or repeated,
 a slow drift is followed and takes nothing). One pulled down is not taken on its way (its device
 would come up near full for the length of the pull): it is taken at the bottom, once it turns up
 again by 20, or where it comes to rest above the bottom, which means "this much": 110 ms after a

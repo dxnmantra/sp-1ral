@@ -8457,9 +8457,9 @@ static void bk_fader(int n, int v)
 {
 	no_thaw();
 	fader(n, 0); /* (taken at the bottom: a fader pulled down from where it stood is not, on its way) */
-	run(4);
+	run(8);
 	fader(n, 4 * v);
-	run(4);
+	run(8);
 }
 
 /* the level slot n's voice reads (0: its stem; -1: no voice, or one in a freeze's loop) */
@@ -9374,10 +9374,10 @@ static void test_bake_down(void)
 		model = bk_model();
 		n0 = E.nacks;
 		(void)dn_step(1);
-		before = dn_step(1000 - 3); /* (the fader at its bottom is taken 3 blocks on) */
+		before = dn_step(1000 - 7); /* (the fader at its bottom is taken 7 blocks on) */
 		fn_to(true);
 		fader(1, 0);
-		over = dn_step(4);
+		over = dn_step(8);
 		for (int b = 0; b < 1500 && (E.bk.cur || E.bk.st); b++) {
 			int d = dn_step(1);
 
@@ -10661,6 +10661,33 @@ static int pull_ease(int n, int blocks, bool ease)
 	return taken - last;
 }
 
+/* A spike is no move: a waiting fader 60 counts off for up to 12 ms (a contact's glitch) takes
+ * nothing, once or every 100 ms for 3 s (spikes do not add up); it took the fader from 6 ms on,
+ * its device to full over 250 ms. A move that stays is taken.
+ */
+static void test_bake_pull_spike(void)
+{
+	for (int w = 1; w <= 6; w++) {
+		int taken = 0;
+
+		pull_setup(2);
+		fader(2, 1023);
+		run(50);
+		for (int b = 0; b < 1500; b++) {
+			fader(2, b % 50 < w ? 963 : 1023);
+			step();
+			taken += !E.slot[2].mwait || E.bk.pull[2] || E.bk.v[2];
+		}
+		CHECK(taken == 0 && E.nacks == 0);
+		fader(2, 963); /* ... and it stays there: a pull, taken after its rest */
+		run(150);
+		CHECK(!E.slot[2].mwait);
+		fn_to(false);
+		bk_done();
+		bake_grp = 3;
+	}
+}
+
 static void test_bake_pull_ease(void)
 {
 	int hand = pull_ease(0, 400, true), creep = pull_ease(0, 1500, false);
@@ -10706,7 +10733,7 @@ static void test_bake_pull(void)
 		CHECK(E.slot[n].mwait && E.bk.v[n] == 125);
 		pull_begin(n);
 		fader(n, 625);
-		pull_run(n, 6);
+		pull_run(n, 10);
 		CHECK(!E.slot[n].mwait);
 		pull_run(n, 100);
 		CHECK(E.bk.v[n] == 625 >> 2 && (n == 1 || pull_step <= 2));
@@ -11120,7 +11147,7 @@ static void test_bake_ladder(void)
 	}
 	lad_worst = lad_deep = 0;
 	fader(2, 0);
-	lad_run(4);
+	lad_run(8);
 	lad_fader(2, 255);
 	CHECK(E.gr.con && E.gr.lad == 1 && E.nacks == 0);
 	lad_run(1500);
@@ -11142,7 +11169,7 @@ static void test_bake_ladder(void)
 	}
 	lad_worst = lad_deep = 0;
 	fader(2, 0);
-	lad_run(4);
+	lad_run(8);
 	lad_fader(2, 255);
 	CHECK(!E.gr.con && !E.gr.cref && E.gr.lad_dev && E.gr.lad > 1 && E.nacks == 0);
 	lad_run(FX_BANK_FADE);
@@ -11763,7 +11790,7 @@ static void test_bake_place(void)
 }
 
 /* Back from the wash's layer a slot's volume does not jump to its fader (left where the layer had
- * it): it holds until the fader's first deliberate move (20 of 1023 for 3 blocks: not a spike,
+ * it): it holds until the fader's first deliberate move (20 of 1023 for 7 blocks: not a spike,
  * not the fader's noise), then moves with the hand by the part of the travel left that way, never
  * against it and never by a jump, and is the fader again once the two meet. The fader left low
  * and pushed up does not pull the volume down (it glided to the fader: 1.00 fell to 0.39).
@@ -15484,6 +15511,7 @@ int main(int argc, char **argv)
 	test_bake_ride_ring();
 	test_bake_dip_loop();
 	test_bake_pull();
+	test_bake_pull_spike();
 	test_bake_pull_ease();
 	test_bake_drift();
 	test_bake_mover_cost();

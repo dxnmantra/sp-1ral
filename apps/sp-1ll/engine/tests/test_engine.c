@@ -10085,6 +10085,24 @@ static void test_bake_mover_cost(void)
 	      model[1][1] <= ENG_CPU_FRAME * 85 / 100);
 	printf("  the stems' movers (level, pan, filter): the model %d with the wash down (none: %d), %d with it up (none: %d)\n",
 	       model[1][0], model[0][0], model[1][1], model[0][1]);
+	/* a DJ filter the mover holds, asked for from outside meanwhile (a lane's or a hand's latch of
+	 * one that is on makes it theirs: eng_inst.by, set here as latch() does): not let go with the
+	 * wash down; the mover's own is
+	 */
+	bk_setup(2, true);
+	movers(stems);
+	fn_to(true);
+	bk_fader(1, 255);
+	fn_to(false);
+	run(1500);
+	CHECK(E.fx[ENG_FX_F1 + 2].on && E.fx[ENG_FX_F1 + 3].on && E.mv_dj == 12);
+	E.fx[ENG_FX_F1 + 2].by = -1;
+	fn_to(true);
+	bk_fader(1, 0);
+	fn_to(false);
+	run(1500);
+	CHECK(E.fx[ENG_FX_F1 + 2].on && E.fx[ENG_FX_F1 + 2].tgt == 2 && !E.fx[ENG_FX_F1 + 3].on && E.mv_dj == 0);
+	bk_done();
 	bake_grp = 3;
 }
 

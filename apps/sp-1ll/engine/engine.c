@@ -26,6 +26,7 @@ enum { A_LOOP = 1, A_LEN, A_LROLL, A_SWITCH, A_BREP, A_ROLL, A_GRAIN, A_CHORD, A
        A_SPEED, A_RESET, A_HCUE, A_PUNCH, A_BACK, A_GDROP, A_GBACK,
        A_LENH /* A_LEN from the rocker's tap: a shorter loop is the part the song is in */ };
 #define BY_CHAIN -2                      /* eng_inst.by: engaged at a chain load */
+#define BY_MOVER -3                      /* ... by a filter mover of the wash (mov_filters) */
 enum { ST_EMPTY, ST_PEND, ST_READY };
 enum { X_NONE, X_AUTO, X_FADER, X_PARK, X_BAKE }; /* who moves a slot's crossfade (X_BAKE: the baked wash, a stem to another level) */
 /* roll while the rocker is held / take all; a scene's take all by the set's transition (one
@@ -9967,7 +9968,8 @@ static void drift_apply(struct eng *e)
 /* A filter mover's DJ filters: one on each slot that reads a bake, for as long as it does (the
  * wash down: let go, no cost). Asked for when the wash's move is over (in a move the stems cost
  * less than they will: a cut voice, the ring out). No room for one: no flash, the mover does not
- * move that slot's filter, and it is tried again each block.
+ * move that slot's filter, and it is tried again each block. One that a lane, a chain or a hand
+ * latched meanwhile (eng_inst.by is theirs then) is not the mover's to let go.
  */
 static void mov_filters(struct eng *e)
 {
@@ -9977,12 +9979,16 @@ static void mov_filters(struct eng *e)
 		any = any || (e->mv[i].on && e->mv[i].target == ENG_MT_FILTER);
 	}
 	for (int n = 0; n < ENG_SLOTS && (any || e->mv_dj); n++) {
-		bool want = any && bk_w(e, &e->slot[n]) > 0.0f, ours = e->mv_dj >> n & 1u;
+		struct eng_inst *x = &e->fx[ENG_FX_F1 + n];
+		bool want = any && bk_w(e, &e->slot[n]) > 0.0f, there = x->on && x->tgt == n;
 
-		if (want && !ours && still && e->fx[ENG_FX_F1 + n].tgt != n && latch(e, ENG_FX_F1 + n, n, -1, -1)) {
+		if (e->mv_dj >> n & 1u && !(there && x->by == BY_MOVER)) {
+			e->mv_dj &= (uint8_t)~(1u << n); /* a lane, a chain or a hand took it since: theirs */
+		}
+		if (want && !there && still && latch(e, ENG_FX_F1 + n, n, BY_MOVER, -1)) {
 			e->mv_dj |= (uint8_t)(1u << n);
-		} else if (!want && ours) {
-			e->fx[ENG_FX_F1 + n].on = false;
+		} else if (!want && e->mv_dj >> n & 1u) {
+			x->on = false;
 			e->mv_dj &= (uint8_t)~(1u << n);
 		}
 	}

@@ -861,10 +861,12 @@ static void spd_land(struct eng *e)
  * now, a block's ramp, as a Track key cuts, and silent until their rings are full on the new
  * track; with one not ready nothing is cut, the step will wait.
  */
+#define SPD_NET 4 /* beats: a step that still waits then lands all the same, what is not read cut as a reversed slot was */
+
 static bool spd_cut(struct eng *e, bool cut)
 {
-	unsigned blind = 0;
-	bool wait = false;
+	unsigned blind = 0, late = 0;
+	bool wait = false, net = cut && e->spd_beats >= SPD_NET - 1 && e->tape == TAPE_OFF;
 
 	for (int n = 0; e->spd_turn && n < ENG_SLOTS; n++) {
 		const struct eng_slot *s = &e->slot[n];
@@ -879,10 +881,16 @@ static bool spd_cut(struct eng *e, bool cut)
 		wait |= e->tape != TAPE_OFF; /* a brake, a tape start: the step lands after it, read ahead */
 		if (!spd_ahead(e, s->va, &f, &off) || (s->vb >= 0 && !spd_ahead(e, s->vb, &f, &off))) {
 			blind |= 1u << n;
-		} else {
-			wait |= !spd_ready(e, s->va) || (s->vb >= 0 && !spd_ready(e, s->vb));
+		} else if (!spd_ready(e, s->va) || (s->vb >= 0 && !spd_ready(e, s->vb))) {
+			late |= 1u << n;
 		}
 	}
+	if (net && late) { /* (counted: the device's console line shows if it ever happens) */
+		blind |= late;
+		late = 0;
+		e->spd_forced++;
+	}
+	wait |= late != 0;
 	for (int n = 0; cut && !wait && n < ENG_SLOTS; n++) {
 		if (blind >> n & 1u) {
 			e->spd_dip |= (uint8_t)(1u << n);
@@ -925,6 +933,7 @@ static void tempo_step(struct eng *e)
 		return;
 	}
 	if (e->bpm_steps == 1 && (e->tape != TAPE_OFF || spd_cut(e, false))) {
+		e->spd_beats += e->tape == TAPE_OFF && e->spd_beats < 255;
 		return; /* in a brake or its tape start (a resampled step too), the new tracks not read yet, or no time for a cut: the next beat */
 	}
 	e->g0_q += (int64_t)e->beat_q;
@@ -934,6 +943,7 @@ static void tempo_step(struct eng *e)
 	e->bpm = (uint32_t)((int64_t)e->bpm + ((int64_t)e->bpm_tgt - (int64_t)e->bpm) / e->bpm_steps);
 	if (--e->bpm_steps == 0) {
 		e->bpm = e->bpm_tgt;
+		e->spd_beats = 0;
 		spd_land(e);
 	}
 	retempo(e);

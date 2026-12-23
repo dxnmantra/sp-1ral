@@ -407,6 +407,8 @@ cpu mean=642 peak=1012 model=731 budget=1133 over=0 fades=0 underruns=0 werr=0 r
   sounding chord, 17 brake, 19 the live slot; `macros`: the four flavor macros, %.
 - `down`: 1 while the stream is down; `lost`: event lines dropped (more than 8 waiting).
 - `lad`: the band bank's shedding step, 0 (all of it) to 3 (12 kHz, 5 bands), 4 (out for a washed stem's crossfade).
+- `forced`: song speed steps that landed with a stem's new track not read ahead (below, baked
+  speeds: the net). Expected 0: anything else is a fault to report.
 - `sw`: of `mean`, the cycles a frame the render thread was switched out for the threads above
   it (the USB stack's cooperative threads); interrupts stay in `mean`. `mean - sw` is the
   engine's own (with interrupts).
@@ -511,7 +513,9 @@ speed and reverse, the brake, the note track, a jam and its replay. The step lan
 a cut from one track to the same music on the other, with no gap: the new tracks' first 8 blocks
 a stem are read between the tap and the beat, behind the reads the music in play needs, and a
 step whose blocks are not there on its beat lands on the next one (a tap closer than about 20 ms
-to a beat, 50 ms where a read takes 4 audio blocks). A half-speed or reversed slot is read ahead too, from
+to a beat, 50 ms where a read takes 4 audio blocks). A step that still waits after 4 beats lands
+on that beat all the same: a stem whose blocks are not there is cut for the turn (a block's
+ramp, back when its ring is full) and the landing is counted (`forced` on the console line). A half-speed or reversed slot is read ahead too, from
 its own place (where it will be on the beat, on the way it goes at its rate), and a Play loop's
 blocks through the loop's end to its start. Stems held in the freeze are not
 touched: they stay on their loop, on the track it was made on, and take the step's tracks when

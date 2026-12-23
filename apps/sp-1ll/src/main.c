@@ -1786,13 +1786,13 @@ static void rep_main(void *a, void *b, void *c)
 			}
 			con_add("cpu mean=%u peak=%u model=%u budget=%u over=%u fades=%u underruns=%u "
 			       "werr=%u restarts=%u nacks=%u reads=%u rerr=%u rate=%u voices=%u fx=%05x "
-			       "macros=%u,%u,%u,%u down=%u lost=%u sw=%u gl=%u lad=%u",
+			       "macros=%u,%u,%u,%u down=%u lost=%u sw=%u gl=%u lad=%u forced=%u",
 			       rep_s.mean, rep_s.peak, rep_s.model,
 			       ENG_CPU_FRAME * eng.cfg.budget_pct / 100, rep_s.over, rep_s.fades,
 			       rep_s.under, rep_s.werr, rep_s.restarts, rep_s.nacks, rep_s.reads,
 			       rep_s.rerr, rep_s.rate, rep_s.voices, rep_s.fx, rep_s.mac[0],
 			       rep_s.mac[1], rep_s.mac[2], rep_s.mac[3], rep_s.down, rep_s.lost, rep_s.sw,
-			       rep_s.gl, eng.gr.lad);
+			       rep_s.gl, eng.gr.lad, eng.spd_forced);
 			reps = con_end() ? reps + 1 : 0; /* nobody read it: the next reader's first */
 #ifdef CONFIG_SP1LL_STAGE_PROF
 			/* the render by stage, cycles a frame (they add up to mean, less the brackets) */

@@ -202,10 +202,16 @@ static struct eng E;
 static struct tport P;
 static int16_t out[ENG_BLOCK * 2];
 
+/* Song speed steps that landed by the net (a stem not read ahead after 4 beats), over every test:
+ * none but the net's own test's (forced_meant).
+ */
+static uint32_t forced_all, forced_meant;
+
 static void setup_cfg(int lat, const struct eng_cfg *c)
 {
 	struct eng_song s;
 
+	forced_all += E.spd_forced;
 	memset(&P, 0, sizeof(P));
 	P.e = &E;
 	P.lat = lat;
@@ -1970,6 +1976,49 @@ static void test_speed_baked_rev_turn(void)
 		worst = quiet > worst ? quiet : worst;
 	}
 	printf("  a slot turned around between a speed step's tap and its beat: silent %d ms at most\n", 2 * worst);
+	make_songs();
+}
+
+/* The net: a step whose tracks are still not read after 4 beats lands on that beat all the same,
+ * the stem that is not ready cut as a reversed slot was (a block's ramp before the beat, back when
+ * its ring is full), counted (spd_forced; on the device's console line). Here slot 2's blocks on
+ * the new track are thrown out of its cache as they arrive. No underrun, the other slots not cut.
+ */
+static void test_speed_baked_net(void)
+{
+	int turned = -1, cut1 = 0, others = 0;
+	uint32_t own;
+
+	spd_song(0x04);
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	E.cfg.fn_brake = false;
+	play_from_start();
+	run(300);
+	own = E.tl[0].song.stem[1].blocks;
+	key(ENG_FN, true);
+	run(5);
+	key(ENG_RWD, true);
+	for (int b = 0; b < 1500; b++) {
+		struct eng_voice *v = &E.voice[E.slot[1].va];
+
+		for (int i = 0; turned < 0 && i < v->ncache; i++) {
+			v->st[i] = v->tag[i] >= (int32_t)own && v->st[i] == 2 ? 0 : v->st[i];
+		}
+		step();
+		if (b == 2) {
+			key(ENG_RWD, false);
+			key(ENG_FN, false);
+		}
+		turned = turned < 0 && E.tl[0].bstep == -1 ? b : turned;
+		cut1 += (E.spd_dip >> 1 & 1u) != 0;
+		others += (E.spd_dip & ~2u) != 0;
+	}
+	int beat = (int)(E.beat_q >> 32) / ENG_BLOCK;
+
+	CHECK(turned > 3 * beat && turned <= 4 * beat + 8 && E.spd_forced == 1 && cut1 > 0 && cut1 < 60 && others == 0);
+	CHECK(!E.spd_dip && E.slot[1].mute.v == 1.0f && E.underruns == 0 && E.nacks == 0);
+	forced_meant += E.spd_forced;
 	make_songs();
 }
 
@@ -15986,6 +16035,7 @@ int main(int argc, char **argv)
 	test_speed_baked_half();
 	test_speed_baked_rev();
 	test_speed_baked_rev_turn();
+	test_speed_baked_net();
 	test_speed_baked_play();
 	test_speed_baked_cue();
 	test_track_rocker();
@@ -16174,6 +16224,7 @@ int main(int argc, char **argv)
 	test_midi_jam();
 	test_ratio_bits();
 	bench();
+	CHECK(forced_all + E.spd_forced == forced_meant);
 	printf("test_engine: %d checks, %d failed\n", checks, fails);
 	return fails ? 1 : 0;
 }

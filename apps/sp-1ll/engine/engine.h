@@ -972,6 +972,7 @@ struct eng {
 	bool land;         /* inside a count: the songs at the tempo the step on its way lands on */
 	bool spd_turn;     /* the step on its way is a song speed's: where it lands the songs go to that speed's tracks */
 	uint8_t spd_dip;   /* slots cut for it (bit n), until their voices' rings are full on the new track */
+	uint8_t spd_beats; /* beats it has waited for its tracks to be read (not in a brake); SPD_NET: it lands all the same */
 	bool started;   /* the master grid origin is set */
 
 	/* transport */
@@ -1061,6 +1062,7 @@ struct eng {
 	uint8_t tape_k[3]; /* tape stop knobs: stop time, start time, curve */
 	uint32_t rng[ENG_ACTS]; /* chance rolls, one stream per action */
 	uint32_t fires, refusals;
+	uint32_t spd_forced; /* song speed steps that landed with a stem not read ahead, cut for it (the net: expected 0) */
 	float sl[ENG_SLOTS][2][ENG_BLOCK];
 	float sb[2][ENG_BLOCK], key[ENG_BLOCK];
 	float cy[2][ENG_BLOCK];            /* the wash's bus */

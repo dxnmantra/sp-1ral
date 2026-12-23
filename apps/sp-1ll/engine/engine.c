@@ -8534,9 +8534,7 @@ static int cpu_shed(struct eng *e, bool live)
 {
 	int best = -1, c;
 
-	if (live && lad_down(e, LAD_LOW)) { /* the ring's ladder first: no flash, not above this rung for LAD_GUARD */
-		e->gr.lad_min = e->gr.lad;
-		e->gr.lad_hold = e->blk + LAD_GUARD;
+	if (live && lad_down(e, LAD_LOW)) { /* the ring's ladder first: no flash (cpu_guard: its rung held) */
 		return 1;
 	}
 
@@ -8718,6 +8716,13 @@ static void shed_voice(struct eng *e)
 static void cpu_guard(struct eng *e)
 {
 	if (cpu_shed(e, true)) {
+		if (e->gr.bon && e->gr.lad) {
+			/* a ring down its ladder is not above this rung for LAD_GUARD: the rung the
+			 * guard took, and what else it took is not room for the ring to come back to
+			 */
+			e->gr.lad_min = e->gr.lad;
+			e->gr.lad_hold = e->blk + LAD_GUARD;
+		}
 		e->gdry = 0;
 		e->gdry_at = e->blk;
 		return;

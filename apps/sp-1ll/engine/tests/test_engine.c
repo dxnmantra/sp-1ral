@@ -9047,6 +9047,47 @@ static void test_bake_guard_out(void)
 	bake_grp = 3;
 }
 
+/* The ring on and out (the owner's song a step down, ring, space, color and the wash up) and
+ * a CPU guard event: what the guard takes is not room for the ring. The ring stays on its
+ * rung for the guard's hold, a second event finds no ring to take, and the ring is back by
+ * itself after the hold. (It climbed into the room at once: the model higher than before the
+ * event, and the next one took the bank off with the flash.)
+ */
+static void test_bake_guard_room(void)
+{
+	bk_owner();
+	speed_taps(ENG_RWD, 1);
+	fn_to(true);
+	bk_fader(3, 255);
+	run(300);
+	bk_fader(0, 255);
+	run(300);
+	bk_fader(2, 255);
+	run(300);
+	bk_fader(1, 255);
+	run(2000);
+	CHECK(E.bk.cur == 4 && E.gr.bon && E.gr.lad == 4 && E.gr.von && E.gr.con);
+	int m0 = bk_model();
+
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(E.cpu_fades == 1 && E.gr.von + E.gr.con == 1);
+	for (int b = 0; b < 60; b++) {
+		step();
+		CHECK(E.gr.lad == 4 && bk_model() <= m0); /* (what it took fades for some blocks) */
+	}
+	eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+	run(2);
+	CHECK(E.cpu_fades == 2 && E.gr.bon && !E.gr.bref && !E.gr.von && !E.gr.con);
+	run(4800);
+	CHECK(E.gr.bon && E.gr.lad == 4);
+	run(600);
+	CHECK(E.gr.bon && E.gr.lad < 4 && bk_model() <= ENG_CPU_FRAME * 85 / 100);
+	fn_to(false);
+	bk_done();
+	bake_grp = 3;
+}
+
 /* The ring's fader taken down and up while the ring is out for the wash (the owner's song at
  * x 0.75; ring, space, color, then the wash: no room for the ring beside it, so it is out, no
  * flash): asked again it is on and out as before, said with one flash, and comes back by itself
@@ -14152,6 +14193,7 @@ int main(int argc, char **argv)
 	test_bake_ring_rest();
 	test_bake_ladder();
 	test_bake_guard();
+	test_bake_guard_room();
 	test_bake_model();
 	test_bake_layer();
 	test_bake_fwd();

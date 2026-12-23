@@ -7978,7 +7978,7 @@ static void bk_done(void)
 static void bk_fader(int n, int v)
 {
 	no_thaw();
-	fader(n, v > 128 ? 0 : 1023);
+	fader(n, 0); /* (taken at the bottom: a fader pulled down from where it stood is not, on its way) */
 	run(2);
 	fader(n, 4 * v);
 	run(2);
@@ -9066,6 +9066,7 @@ static void test_bake_ride(void)
 	bk_fader(2, 255);
 	run(300);
 	ride_dips = 0;
+	fader(1, 0);
 	for (unsigned i = 0; i < sizeof(slow); i++) {
 		fader(1, slow[i] * 1023 / 4);
 		ride_run(1000);
@@ -9074,6 +9075,77 @@ static void test_bake_ride(void)
 	CHECK(ride_dips == (int)sizeof(slow) && E.nacks == 0 && E.underruns == 0);
 	fn_to(false);
 	bk_done();
+	bake_grp = 3;
+}
+
+/* The wash's layer finds its faders where they stood as volumes. One pulled down from there is
+ * not taken on its way (its device came up near full for the length of the pull: the color 4 dB
+ * up over the whole mix): it is taken at the bottom, or once it turns up by the pickup from the
+ * lowest place it reached. One moved up is taken from where it stands, as ever. Space, the wash's
+ * level, color and ring; the devices on the whole mix and on the wash only.
+ */
+static bool pull_up(int n)
+{
+	return n == 0 ? E.gr.von : n == 1 ? E.bk.want != 0 : n == 2 ? E.gr.con : E.gr.bon;
+}
+
+static void test_bake_pull(void)
+{
+	for (int k = 0; k < 8; k++) {
+		int n = k & 3, up = 0;
+
+		bake_grp = 12;
+		bk_setup(2, true);
+		E.cfg.w_grp = k >= 4;
+		fn_to(true);
+		no_thaw();
+		/* down from the top to the bottom: nothing on the way, taken there */
+		for (int v = 1000; v >= 0; v -= 40) {
+			fader(n, v);
+			run(2);
+			up += E.bk.v[n] != 0 || pull_up(n);
+			CHECK(E.slot[n].mwait == (v > 20));
+		}
+		run(100);
+		CHECK(up == 0 && E.bk.v[n] == 0 && !pull_up(n) && E.nacks == 0);
+		fader(n, 500); /* ... and it is the fader's from there */
+		run(100);
+		CHECK(E.bk.v[n] == 125 && pull_up(n));
+		fn_to(false);
+		run(300);
+		/* down part of the way, then up: taken a pickup above the lowest place */
+		faders(1023, 1023, 1023, 1023);
+		run(50);
+		fn_to(true);
+		no_thaw();
+		for (int v = 1000; v >= 600; v -= 40) {
+			fader(n, v);
+			run(2);
+		}
+		fader(n, 615);
+		run(2);
+		CHECK(E.slot[n].mwait && E.bk.v[n] == 125);
+		fader(n, 625);
+		run(2);
+		CHECK(!E.slot[n].mwait && E.bk.v[n] == 625 >> 2);
+		fn_to(false);
+		bk_done();
+		/* up from where it stands: taken at the pickup */
+		bk_setup(2, true);
+		E.cfg.w_grp = k >= 4;
+		fader(n, 300);
+		run(50);
+		fn_to(true);
+		no_thaw();
+		fader(n, 315);
+		run(2);
+		CHECK(E.slot[n].mwait && E.bk.v[n] == 0);
+		fader(n, 330);
+		run(2);
+		CHECK(!E.slot[n].mwait && E.bk.v[n] == 330 >> 2 && E.nacks == 0);
+		fn_to(false);
+		bk_done();
+	}
 	bake_grp = 3;
 }
 
@@ -13373,6 +13445,7 @@ int main(int argc, char **argv)
 	test_bake_ring_order();
 	test_bake_orders();
 	test_bake_ride();
+	test_bake_pull();
 	test_bake_drift();
 	test_retime();
 	test_roll_slip();

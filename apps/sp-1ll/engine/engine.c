@@ -7505,7 +7505,9 @@ static void gr_key(struct eng *e)
 }
 
 /* Fader n under Function in the mode: its control, once it has moved the pickup from where
- * the layer found it.
+ * the layer found it. The wash's layer finds its faders where they stood as volumes, mostly at
+ * the top: one pulled down from there is not taken on its way (the device would come up near
+ * full for the length of the pull) but at the bottom, or once it turns up by the pickup.
  */
 static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 {
@@ -7518,6 +7520,10 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 		return;
 	}
 	if (s->mwait && d < pickup && d > -pickup) {
+		return;
+	}
+	if (s->mwait && bk_n(e) && d < 0 && (int)val > pickup) {
+		s->mref = val;
 		return;
 	}
 	s->mwait = false;

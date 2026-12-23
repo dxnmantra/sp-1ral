@@ -8494,6 +8494,7 @@ static void test_grain_latch(void)
  */
 #define BK_H ((SBLK + 1) >> 1)
 static int bake_grp = 3; /* the washed stems (bits) */
+static int bake_stems = 4; /* the songs' stems: the slots after them empty, the wash's tracks after the last one */
 
 static void bake_songs(int nb)
 {
@@ -8509,12 +8510,15 @@ static void bake_songs(int nb)
 			memmove(h + 512 * (1 + n * BK_H), h + 512 * (1 + n * SBLK), 512 * BK_H);
 			le32(h + 48 + 16 * n, 1 + (uint32_t)n * BK_H);
 		}
+		for (int n = bake_stems; n < 4; n++) {
+			le32(h + 48 + 16 * n + 4, 0);
+		}
 		for (int k = 0; k < w * nb; k++) {
-			memcpy(h + 512 * (1 + (4 + k) * BK_H), h + 512 * (1 + ((k + 2) % 4) * BK_H), 512 * BK_H);
+			memcpy(h + 512 * (1 + (bake_stems + k) * BK_H), h + 512 * (1 + ((k + 2) % bake_stems) * BK_H), 512 * BK_H);
 		}
 		h[499] = (uint8_t)(nb | bake_grp << 4);
 		le32(h + 508, eng_crc32(h, 508));
-		items[i].blocks = 1 + (4 + (uint32_t)(w * nb)) * BK_H + 1;
+		items[i].blocks = 1 + ((uint32_t)bake_stems + (uint32_t)(w * nb)) * BK_H + 1;
 	}
 }
 
@@ -9882,12 +9886,14 @@ static void spd_bake_song(uint8_t bits, int nb)
 
 	bake_songs(nb);
 	CHECK(eng_song_parse(img, LBA0, items[0].blocks, &s) == 0 && s.nbake == nb);
-	first = at = 1 + (4 + nt) * BK_H;
+	first = at = 1 + ((uint32_t)bake_stems + nt) * BK_H;
 	for (int k = 0; k < 6; k++) {
 		uint32_t q = eng_spd_q16[eng_spd_step[k] + 3], stored = (s.frames + 1) >> 1;
 
-		for (uint32_t n = 0; bits >> k & 1u && n < 4 + nt; n++) {
-			at += spd_put(1 + n * BK_H, stored, q, at, n < 4 ? eng_spd_blocks(&s, (int)n, eng_spd_step[k]) : eng_spd_wblocks(&s, eng_spd_step[k]));
+		for (uint32_t n = 0; bits >> k & 1u && n < (uint32_t)bake_stems + nt; n++) { /* the stems it has, then the wash's tracks */
+			bool stem = n < (uint32_t)bake_stems;
+
+			at += spd_put(1 + n * BK_H, stored, q, at, stem ? eng_spd_blocks(&s, (int)n, eng_spd_step[k]) : eng_spd_wblocks(&s, eng_spd_step[k]));
 			tracks++;
 		}
 	}
@@ -9919,6 +9925,43 @@ static bool spd_wash_at(int lv, int step)
 {
 	return E.tl[0].bstep == step && bk_all(lv) && E.voice[E.slot[0].va].lba == spd_wlba(0, lv, step) &&
 	       E.voice[E.slot[1].va].lba == spd_wlba(1, lv, step);
+}
+
+/* The same with lo-fi stems and a wash: songs of 1, 2 and 3 stems, mixed at 48 and at 24 kHz, the
+ * wash down and up (the step's wash tracks then).
+ */
+static void test_speed_baked_lands_wash(void)
+{
+	for (int k = 0; k < 12; k++) {
+		bool up = k & 1;
+
+		bake_stems = 1 + k / 4;
+		bake_grp = bake_stems > 1 ? 3 : 1;
+		lofi_half = k >> 1 & 1;
+		spd_bake_song(0x04, 3);
+		setup(1, 65536);
+		E.cfg.pads = ENG_PAD_GRAIN;
+		E.cfg.fn_brake = false;
+		play_from_start();
+		run_to(60000);
+		if (up) {
+			fn_to(true);
+			bk_fader(1, 170);
+			run(900);
+			fn_to(false);
+			CHECK(E.bk.cur == 2 && E.voice[E.slot[0].va].bk == 2);
+		}
+		int at = spd_lands(false);
+
+		run(600);
+		CHECK(at >= 0 && at < 760 && !E.spd_dip && E.underruns == 0 && E.nacks == 0 && eng_hs(&E) == (int)lofi_half);
+		CHECK(E.voice[E.slot[0].va].lba == spd_wlba(0, up ? 2 : 0, -1) && !E.voice[E.slot[0].va].under);
+		CHECK(E.tl[0].song.stem[bake_stems].blocks == 0 && E.slot[3].mute.tgt == 1.0f);
+	}
+	bake_stems = 4;
+	bake_grp = 3;
+	lofi_half = false;
+	make_songs();
 }
 
 /* A held freeze is a sustained sound: its stems loop there and back over 12 blocks with no hole,
@@ -15696,6 +15739,7 @@ int main(int argc, char **argv)
 	test_bake_guard_hold();
 	test_bake_guard_out();
 	test_bake_speed_tracks();
+	test_speed_baked_lands_wash();
 	test_bake_freeze_hold();
 	test_bake_level_edge();
 	test_bake_speed_freeze();

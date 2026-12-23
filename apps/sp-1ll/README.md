@@ -603,7 +603,10 @@ one), to the level the fader has then. A ride where there is no room cuts on the
 two a beat at most, about 4 a second at 120 BPM (a cut on every level passed was a tremolo off the
 beat, 12 a second under a 2 Hz ride); a fader that comes to rest has its level by the next eighth
 note. A ride too fast to stay 60 ms on a level cuts on the eighth notes too, to the level under
-the fader then (with room it moves nothing: a crossfade waits for the fader's rest; a level holds
+the fader then, and with room as without: a fader on its way for 250 ms with no 60 ms of rest on a
+level is a ride and goes in place on the eighth notes (with room it moved nothing: a crossfade
+waited for a rest that never came); one throw to a level, and a ride slow enough to rest (once
+a second), crossfade as ever (a level holds
 until the fader is 0.6 of a step away, and past its edge by no less than 25 of 1023 (the fader's
 noise and a quarter: with 5 levels or more a tenth of a step is less), so noise at a level's edge does not flip it). Stopped,
 the stems are put on the level with no sound to cut. That needs only what

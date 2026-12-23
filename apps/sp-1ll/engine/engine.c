@@ -8746,12 +8746,25 @@ static void bk_step(struct eng *e)
 		e->bk.want = (uint8_t)lv;
 		e->bk.rty = lv != e->bk.cur;
 	}
+	/* a fader on its way for a crossfade's length with no rest on a level (a fast ride, not a hand's one
+	 * throw to a level): in place on the eighth note, room or not
+	 */
+	bool rest = e->blk - e->bk.at >= BK_GLIDE;
+
+	if (rest) {
+		e->bk.rest = e->blk;
+	}
+	bool ride = e->blk - e->bk.rest >= BK_XF && bk_eighth(e);
+
 	/* (a tempo on its way up, a speed step before its beat: the move begins at the speed it will have) */
 	if (n && !e->bk.st && !e->bk.frz && e->bk.want != e->bk.cur && e->playing && !(e->bpm_steps && e->bpm_tgt > e->bpm) &&
-	    ((bk_eighth(e) && (e->bk.tight || bk_tight(e))) || (e->blk - e->bk.at >= BK_GLIDE && (int32_t)(e->blk - e->bk.retry) >= 0))) {
+	    (ride || (bk_eighth(e) && (e->bk.tight || bk_tight(e))) || (rest && (int32_t)(e->blk - e->bk.retry) >= 0))) {
 		e->bk.lvl = e->bk.want;
 		e->bk.to = (int8_t)e->bk.want;
 		e->bk.st = 1;
+		e->bk.tight = e->bk.tight || ride;
+	} else {
+		ride = false;
 	}
 	if (n && !e->playing && !e->bk.st && e->bk.want != e->bk.cur && e->blk - e->bk.at >= BK_GLIDE) {
 		bk_place(e);
@@ -8782,8 +8795,8 @@ static void bk_step(struct eng *e)
 	int8_t dir = v->dir;
 
 	e->bk.shh = true; /* (shown below, if the stems cannot go in place either) */
-	bool ok = sched_switch(e, m, v->tl, v->stem, e->M,
-			       ((uint32_t)len < BK_XMIN ? BK_XMIN : (uint32_t)len) * ENG_BLOCK, X_BAKE, false);
+	bool ok = !ride && sched_switch(e, m, v->tl, v->stem, e->M,
+				       ((uint32_t)len < BK_XMIN ? BK_XMIN : (uint32_t)len) * ENG_BLOCK, X_BAKE, false);
 
 	e->bk.shh = false;
 	if (ok) {

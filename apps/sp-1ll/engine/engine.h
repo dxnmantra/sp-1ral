@@ -1164,6 +1164,7 @@ struct eng {
 		bool t2;         /* Track 2 is down in the layer, not yet a hold */
 		uint32_t at;     /* the block the fader came to want */
 		uint32_t fat;    /* the block the wash's fader last moved (by the pickup, from fref) */
+		uint32_t rest;   /* the block the wash's fader last had rested on a level */
 		uint16_t fref;
 		bool shh;        /* a try after the first refused in a move: its refusal is not shown */
 		bool tight;      /* a level had no room for a crossfade: the next is tried on each eighth note */

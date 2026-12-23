@@ -10725,19 +10725,47 @@ static void test_bake_ride(void)
 		fn_to(false);
 		bk_done();
 	}
-	bk_owner(); /* with room an 8 Hz ride moves nothing: a crossfade waits for the fader's rest */
+	/* with room the same hand gets the same answer: a ride that rests on no level (4 and 8 Hz) goes
+	 * in place on the eighth notes (it moved nothing at all: a crossfade waited for a rest that
+	 * never came); one that rests (0.5 and 1 Hz) crossfades, no cut
+	 */
+	for (unsigned k = 0; k < 4; k++) {
+		int per = k < 2 ? pers[k] : 220 >> (k - 2), eighths = 0, levels = 0, was = 0; /* (not an eighth note's length: the same level on each) */
+
+		bk_owner();
+		fn_to(true);
+		run(300);
+		ride_dips = ride_off = 0;
+		for (int b = 0; b < 3000; b++) {
+			int ph = b % per, tri = ph < per / 2 ? ph * 2 : 2 * per - ph * 2;
+
+			fader(1, tri * 1023 / per);
+			eighths += ride_eighth();
+			ride_run(1);
+			levels += E.bk.cur != was;
+			was = E.bk.cur;
+		}
+		if (k < 2) {
+			CHECK(ride_dips == 0 && levels >= 10 && E.nacks == 0 && E.underruns == 0);
+		} else {
+			CHECK(ride_dips > eighths / 2 && ride_dips <= eighths && ride_off == 0 && E.nacks == 0 && E.underruns == 0);
+		}
+		printf("  a %g Hz ride of the wash with room, 6 s: %d levels, %d cuts\n", 500.0 / per, levels, ride_dips);
+		fn_to(false);
+		bk_done();
+	}
+	bk_owner(); /* one throw of 200 ms to the top across an eighth note is no ride: a crossfade when it rests */
 	fn_to(true);
 	run(300);
-	int moved = 0;
-
-	for (int b = 0; b < 1000; b++) {
-		int ph = b % 62;
-
-		fader(1, (ph < 31 ? ph * 2 : 124 - ph * 2) * 1023 / 62);
-		step();
-		moved += E.bk.st || E.bk.dip;
+	ride_past_eighth();
+	run((int)(E.beat_q >> 33) / ENG_BLOCK - 52);
+	ride_dips = 0;
+	for (int b = 1; b <= 100; b++) {
+		fader(1, b * 1023 / 100);
+		ride_run(1);
 	}
-	CHECK(!moved && E.bk.cur == 0);
+	ride_run(600);
+	CHECK(ride_dips == 0 && E.bk.cur == 4 && bk_one_level() && E.nacks == 0);
 	fader(1, 700);
 	run(1000);
 	CHECK(E.bk.cur == 3 && bk_one_level() && E.nacks == 0);

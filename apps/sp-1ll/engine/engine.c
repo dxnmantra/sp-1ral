@@ -808,34 +808,40 @@ static void spd_land(struct eng *e)
 	e->spd_turn = false;
 }
 
-/* The slots whose songs go to other tracks where the song speed on its way lands, and whose
- * voices have not got the new track's blocks read ahead: any that is not cut either (the step
- * then waits for the next beat). cut: those that cannot be read ahead (off the timeline:
- * reversed, at half speed) are cut now, a block's ramp, as a Track key cuts, and silent until
- * their rings are full on the new track.
+/* The slots whose songs go to other tracks where the song speed on its way lands: true while
+ * the step cannot land (a voice's new track is not read ahead yet, or a slot that cannot be read
+ * ahead is not cut: the step then waits for the next beat). cut: with every voice that can be
+ * read ahead ready, the slots that cannot (off the timeline: reversed, at half speed) are cut
+ * now, a block's ramp, as a Track key cuts, and silent until their rings are full on the new
+ * track; with one not ready nothing is cut, the step will wait.
  */
 static bool spd_cut(struct eng *e, bool cut)
 {
-	bool any = false;
+	unsigned blind = 0;
+	bool wait = false;
 
 	for (int n = 0; e->spd_turn && n < ENG_SLOTS; n++) {
-		struct eng_slot *s = &e->slot[n];
+		const struct eng_slot *s = &e->slot[n];
 		int j = s->va >= 0 ? e->voice[s->va].tl : -1;
-
-		if (j < 0 || tl_bake(e, &e->tl[j]) == e->tl[j].bstep || e->spd_dip >> n & 1u ||
-		    (spd_ready(e, s->va) && (s->vb < 0 || spd_ready(e, s->vb)))) {
-			continue;
-		}
 		int64_t f;
 		int32_t off;
 
-		any = any || !cut;
-		if (cut && !(spd_ahead(e, s->va, &f, &off) && (s->vb < 0 || spd_ahead(e, s->vb, &f, &off)))) {
-			e->spd_dip |= (uint8_t)(1u << n);
-			ramp_to(&s->mute, 0.0f, ENG_BLOCK);
+		if (j < 0 || tl_bake(e, &e->tl[j]) == e->tl[j].bstep || e->spd_dip >> n & 1u) {
+			continue;
+		}
+		if (!spd_ahead(e, s->va, &f, &off) || (s->vb >= 0 && !spd_ahead(e, s->vb, &f, &off))) {
+			blind |= 1u << n;
+		} else {
+			wait |= !spd_ready(e, s->va) || (s->vb >= 0 && !spd_ready(e, s->vb));
 		}
 	}
-	return any;
+	for (int n = 0; cut && !wait && n < ENG_SLOTS; n++) {
+		if (blind >> n & 1u) {
+			e->spd_dip |= (uint8_t)(1u << n);
+			ramp_to(&e->slot[n].mute, 0.0f, ENG_BLOCK);
+		}
+	}
+	return wait || (blind && !cut);
 }
 
 /* ... and back, a slot when its voices' rings are full on the new track. */

@@ -1690,6 +1690,52 @@ static void test_speed_baked_place(void)
 	CHECK(S[0] == S[1] && fr[0] != 0 && abs((int32_t)(fr[0] - fr[1])) < 16); /* (2^-32 frames: the mapping's rounding) */
 }
 
+/* A reversed slot cannot be read ahead and is cut for the turn. A tap too close to its beat for
+ * the other stems' blocks (a read every 4 audio blocks, 9 blocks before the beat) makes the step
+ * wait a beat: the reversed slot is not cut for the wait, only the block before the beat the step
+ * lands on (cut a block before the first beat, it stayed silent for the whole beat of the wait).
+ */
+static void test_speed_baked_rev_wait(void)
+{
+	int turned = -1, cut = 0;
+
+	spd_song(0x04);
+	setup(3, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	E.cfg.fn_brake = false;
+	play_from_start();
+	run(300);
+	key(ENG_T2, true);
+	run(5);
+	tap(ENG_FWD);
+	key(ENG_T2, false);
+	run(400);
+	CHECK(E.slot[1].rev && !E.slot[0].rev);
+	for (int i = 0; i < 2000; i++) { /* to 15 blocks before a beat: the tap is down 6 on */
+		int64_t ph = (((int64_t)E.M << 32) - E.g0_q) % (int64_t)E.beat_q;
+
+		if ((((int64_t)E.beat_q - (ph < 0 ? ph + (int64_t)E.beat_q : ph)) >> 32) / ENG_BLOCK == 15) {
+			break;
+		}
+		step();
+	}
+	key(ENG_FN, true);
+	run(5);
+	key(ENG_RWD, true);
+	for (int b = 0; b < 900; b++) {
+		step();
+		if (b == 2) {
+			key(ENG_RWD, false);
+			key(ENG_FN, false);
+		}
+		turned = turned < 0 && E.tl[0].bstep == -1 ? b : turned;
+		cut += turned < 0 && E.spd_dip;
+	}
+	CHECK(turned > 200 && cut <= 2 && !E.spd_dip && E.slot[1].mute.tgt == 1.0f); /* waited a beat; cut a block */
+	CHECK(E.underruns == 0 && E.nacks == 0);
+	make_songs();
+}
+
 static void test_speed_baked(void)
 {
 	for (int loop = 0; loop < 2; loop++) {
@@ -14813,6 +14859,7 @@ int main(int argc, char **argv)
 	test_speed_steps();
 	test_speed_baked();
 	test_speed_baked_place();
+	test_speed_baked_rev_wait();
 	test_speed_baked_play();
 	test_speed_baked_cue();
 	test_track_rocker();

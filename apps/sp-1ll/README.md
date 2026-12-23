@@ -600,7 +600,8 @@ two a beat at most, about 4 a second at 120 BPM (a cut on every level passed was
 beat, 12 a second under a 2 Hz ride); a fader that comes to rest has its level by the next eighth
 note. A ride too fast to stay 60 ms on a level cuts on the eighth notes too, to the level under
 the fader then (with room it moves nothing: a crossfade waits for the fader's rest; a level holds
-until the fader is 0.6 of a step away, so noise at a level's edge does not flip it). Stopped,
+until the fader is 0.6 of a step away, and past its edge by no less than 25 of 1023 (the fader's
+noise and a quarter: with 5 levels or more a tenth of a step is less), so noise at a level's edge does not flip it). Stopped,
 the stems are put on the level with no sound to cut. That needs only what
 the level itself needs: its tracks' read rate, and the ring it starts where the ring's fader is
 up (the ring down its ladder for it). Where that does not fit the level is refused before any stem

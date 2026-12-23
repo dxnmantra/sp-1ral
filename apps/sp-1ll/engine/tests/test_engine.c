@@ -10242,6 +10242,46 @@ static void test_bake_speed_ride(void)
 	}
 }
 
+/* The fader's noise on the edge between two wash levels asks for no move: a level is held until
+ * the fader is past the edge by more than its noise (20 of 1023, and a quarter of that), however
+ * many levels the song has. The margin was a tenth of a level: 17 and 13 counts with 6 and 8
+ * levels, under the noise, so a fader at rest on an edge asked for a level on every flicker.
+ */
+static void test_bake_level_edge(void)
+{
+	for (int nb = 4; nb <= 8; nb += 2) {
+		int asks = 0, was;
+		uint32_t lcg = 3;
+
+		lofi_half = true;
+		spd_bake_song(0x20, nb);
+		setup(0, 65536);
+		E.cfg.pads = ENG_PAD_GRAIN;
+		play_from_start();
+		run_to(60000);
+		fn_to(true);
+		bk_fader(1, 255 * 5 / (2 * nb)); /* the edge between levels 2 and 3 */
+		run(900);
+		was = E.bk.want;
+		CHECK(was == 2 || was == 3);
+		for (int b = 0; b < 3000; b++) {
+			lcg = lcg * 1664525u + 1013904223u;
+			fader(1, 1023 * 5 / (2 * nb) - 19 + (int)(lcg >> 16) % 39);
+			step();
+			asks += E.bk.want != was;
+			was = E.bk.want;
+		}
+		CHECK(asks <= 1 && E.nacks == 0 && E.underruns == 0);
+		fader(1, 1023 * 7 / (2 * nb) + 30); /* past the next edge by more than the margin: a move */
+		run(900);
+		CHECK(E.bk.want == 4 && E.bk.cur == 4);
+		fn_to(false);
+		bk_done();
+	}
+	lofi_half = false;
+	make_songs();
+}
+
 /* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
  * and the space up, a tap, then the ring / the color / both): counted at the speed the step
  * lands on, so the model is never over the cap, in the wait or after the landing.
@@ -15574,6 +15614,7 @@ int main(int argc, char **argv)
 	test_bake_guard_out();
 	test_bake_speed_tracks();
 	test_bake_freeze_hold();
+	test_bake_level_edge();
 	test_bake_speed_freeze();
 	test_speed_baked_brake();
 	test_speed_baked_guard();

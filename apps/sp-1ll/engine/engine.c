@@ -8124,17 +8124,21 @@ static void bk_drop(struct eng *e)
 	bk_reset(e);
 }
 
-/* The level under the wash fader: its bottom the dry group, then the nearest of the n bakes (a
- * level holds until the fader is 0.6 of a step away).
+/* The level under the wash fader: its bottom the dry group, then the nearest of the n bakes. A
+ * level holds until the fader is past its edge by a tenth of a step, and by no less than the
+ * fader's noise and a quarter (25 of 1023: with 5 levels or more a tenth is under the noise, and
+ * a fader at rest on an edge would ask for a level on every flicker).
  */
 static int bk_level(const struct eng *e, int n)
 {
-	int v = e->bk.v[1], d = v * n * 10 - e->bk.want * 2550;
+	int v = e->bk.v[1], d = v * n * 10 - e->bk.want * 2550; /* (from the level's place, 2550 a step) */
+	int noise = (FAD_NOISE + FAD_NOISE / 4) * 10 * n / 4; /* (of 1023, in these units) */
+	int hold = 1275 + (noise > 255 ? noise : 255);
 
 	if (v < 8) {
 		return 0;
 	}
-	return d > -1530 && d < 1530 ? e->bk.want : (2 * v * n + 255) / 510;
+	return d > -hold && d < hold ? e->bk.want : (2 * v * n + 255) / 510;
 }
 
 /* The layer's faders to the sound: the devices (an amount on the scene that is on), the level. */

@@ -166,6 +166,7 @@ uint32_t eng_prof_dec, eng_prof_blk; /* host cycle model: frames decoded, blocks
 static void br_wrap(struct eng *e, struct eng_voice *v);
 static void br_clear(struct eng *e);
 static void cpu_guard(struct eng *e);
+static void land_fit(struct eng *e);
 static void chord_strike(struct eng *e, int deg, int off);
 static void hcue_jump(struct eng *e, int k, int64_t late);
 static int64_t hcue_frame(const struct eng_song *s, int k);
@@ -412,12 +413,26 @@ static uint32_t spd_mul(const struct eng *e, uint32_t x)
 /* Song frames per output frame (Q32.32): gridded songs follow the master tempo, others
  * play at their native tempo; x the bench speed either way (in the master BPM).
  */
-static uint64_t ratio(const struct eng *e, const struct eng_song *s)
+static uint64_t ratio_at(const struct eng *e, const struct eng_song *s, uint32_t bpm)
 {
-	if (e->bpm && s->bpm && (s->tflags & T_GRID)) {
-		return ((uint64_t)e->bpm << 32) / s->bpm;
+	if (bpm && s->bpm && (s->tflags & T_GRID)) {
+		return ((uint64_t)bpm << 32) / s->bpm;
 	}
 	return (uint64_t)spd_mul(e, e->cfg.speed_q16) << 16;
+}
+
+static uint64_t ratio(const struct eng *e, const struct eng_song *s)
+{
+	return ratio_at(e, s, e->bpm);
+}
+
+/* Song j's ratio as the model counts it: as it is, or (e->land) where a tempo step on its way
+ * lands. The songs keep the old tempo until the step's beat point, so what is asked in the wait
+ * is counted at both (cy_over, admit): it must still fit when the step lands.
+ */
+static uint64_t inc_cnt(const struct eng *e, int j)
+{
+	return e->land ? ratio_at(e, &e->tl[j].song, e->bpm_tgt) : e->tl[j].inc_q;
 }
 
 static void retempo(struct eng *e)
@@ -608,6 +623,9 @@ static void tempo_step(struct eng *e)
 	}
 	retempo(e);
 	grid_moved(e, e->g0_q, was);
+	if (!e->bpm_steps) {
+		land_fit(e);
+	}
 }
 
 static void set_lead(struct eng *e, int j, bool glide)
@@ -1523,15 +1541,22 @@ static uint64_t read_rate(const struct eng *e, int n, bool half, bool held)
 		}
 		bool h = v->slot == n && v->stem < ENG_SLOTS ? half : vslot(e, v)->half;
 
-		sum += vrate(e->tl[v->tl].inc_q, h) >> v->sh; /* lo-fi: 2^sh fewer blocks */
+		sum += vrate(inc_cnt(e, v->tl), h) >> v->sh; /* lo-fi: 2^sh fewer blocks */
 	}
 	return sum;
 }
 
-/* Admission: the read rate plus extra <= 0.6 x capacity. */
-static bool admit(const struct eng *e, int n, bool half, uint64_t extra)
+/* Admission: the read rate plus extra <= 0.6 x capacity; with a tempo step on its way, where
+ * it lands too.
+ */
+static bool admit(struct eng *e, int n, bool half, uint64_t extra)
 {
-	return (read_rate(e, n, half, true) + extra) * 10 <= (uint64_t)e->capacity * 6 * 65536u;
+	uint64_t now = read_rate(e, n, half, true), to;
+
+	e->land = e->bpm_steps != 0;
+	to = read_rate(e, n, half, true);
+	e->land = false;
+	return ((to > now ? to : now) + extra) * 10 <= (uint64_t)e->capacity * 6 * 65536u;
 }
 
 /* The reads' CPU, cycles per frame: per request + per block at the read rate (a queued voice
@@ -1553,7 +1578,7 @@ static bool lad_fit(struct eng *e, int last);
 static bool lad_fading(const struct eng *e);
 static bool lad_down(struct eng *e, int last);
 static void lad_tick(struct eng *e);
-static bool room(const struct eng *e);
+static bool room(struct eng *e);
 static void gr_reset(struct eng *e);
 static void gr_apply(struct eng *e);
 static void gr_out(struct eng *e, bool back);
@@ -6647,7 +6672,7 @@ static int voice_cost(const struct eng *e, int n, int h)
 	if (cut && !v->br && !(e->ch.on && ch_stem(e->ch.type) && e->ch.csrc == v->slot)) {
 		return rc(cy[ENG_CY_CUT], h); /* (a stem chord's source renders: its tap is before the cut) */
 	}
-	uint64_t inc = s->half ? e->tl[v->tl].inc_q >> 1 : e->tl[v->tl].inc_q;
+	uint64_t inc = s->half ? inc_cnt(e, v->tl) >> 1 : inc_cnt(e, v->tl);
 	int c = inc == (uint64_t)1 << 32 ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE]; /* a braking voice too */
 
 	c = s->vb >= 0 && !e->voice[s->vb].hold ? c + cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE] : c;
@@ -6721,12 +6746,25 @@ static int at_rate(const struct eng *e, int c)
 	return rc(c, eng_hs(e));
 }
 
+/* The model's cycles over the cap (<= 0: it holds); with a tempo step on its way the dearer of
+ * now and where it lands.
+ */
+static int cy_over(struct eng *e)
+{
+	int now = eng_fx_cycles(e) - eng_fx_budget(e), to;
+
+	e->land = e->bpm_steps != 0;
+	to = eng_fx_cycles(e) - eng_fx_budget(e);
+	e->land = false;
+	return to > now ? to : now;
+}
+
 /* The CPU cap holds with `more` cycles a frame on top of the model: a request's check (a
  * refusal's number is kept for its nack).
  */
 static bool fits(struct eng *e, int more)
 {
-	int over = eng_fx_cycles(e) + more - eng_fx_budget(e);
+	int over = cy_over(e) + more;
 
 	if (over > 0) {
 		nk_over(e, over);
@@ -6735,9 +6773,9 @@ static bool fits(struct eng *e, int more)
 }
 
 /* The same as a probe: nothing was asked for, nothing is kept (a slot waiting to come back). */
-static bool room(const struct eng *e)
+static bool room(struct eng *e)
 {
-	return eng_fx_cycles(e) <= eng_fx_budget(e);
+	return cy_over(e) <= 0;
 }
 
 /* The CPU cap holds (after a tentative change). */
@@ -8622,6 +8660,16 @@ static void cpu_guard(struct eng *e)
 	if (e->gdry >= 2) {
 		shed_voice(e);
 		e->gdry = 0;
+	}
+}
+
+/* A tempo step landed over the cap all the same: the ring down its ladder, else the guard's
+ * order, at once.
+ */
+static void land_fit(struct eng *e)
+{
+	if (!room(e) && !lad_fit(e, LAD_N - 1)) {
+		cpu_guard(e);
 	}
 }
 

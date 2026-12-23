@@ -957,6 +957,7 @@ struct eng {
 	uint8_t bpb;    /* beats per bar (the lead's) */
 	uint32_t bpm_tgt;
 	uint8_t bpm_steps; /* lead change: glide steps left, one per beat */
+	bool land;         /* inside a count: the songs at the tempo the step on its way lands on */
 	bool started;   /* the master grid origin is set */
 
 	/* transport */

@@ -8887,6 +8887,49 @@ static void test_bake_down(void)
 	bake_grp = 3;
 }
 
+/* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
+ * and the space up, a tap, then the ring / the color / both): counted at the speed the step
+ * lands on, so the model is never over the cap, in the wait or after the landing.
+ */
+static void test_bake_step_wait(void)
+{
+	static const uint8_t wait[] = {5, 50, 150};
+	int waited = 0;
+
+	for (int k = 0; k < 2 * 3 * 3; k++) {
+		int ask = k / 2 % 3, over = 0;
+
+		bk_owner();
+		fn_to(true);
+		bk_fader(1, 255);
+		run(700);
+		bk_fader(0, 255);
+		run(400);
+		/* the tap right after a beat point: most of a beat to wait */
+		for (int b = 0; b < 400 && (((int64_t)E.M << 32) - E.g0_q) % (int64_t)E.beat_q > (int64_t)ENG_BLOCK << 32; b++) {
+			step();
+		}
+		bk_tap(k & 1 ? ENG_FWD : ENG_RWD);
+		run(wait[k / 6]);
+		waited += E.bpm_steps != 0;
+		if (ask != 1) {
+			bk_fader(3, 255);
+		}
+		if (ask != 0) {
+			bk_fader(2, 255);
+		}
+		for (int b = 0; b < 3000; b++) {
+			step();
+			over += bk_model() > ENG_CPU_FRAME * 85 / 100;
+		}
+		CHECK(over == 0 && E.spd_i == (k & 1 ? 1 : -1) && !E.bpm_steps && E.bk.cur == 4 && E.underruns == 0);
+		fn_to(false);
+		bk_done();
+	}
+	CHECK(waited == 18); /* (each asked inside the wait) */
+	bake_grp = 3;
+}
+
 /* The wash with the ring up at a song speed, in either order (the owner's song): the ring's fader
  * up first (resting) and then the wash, or the wash and then the ring: admitted both ways, on the
  * same model after. A washed stem's crossfade takes the ring's last step (no band, not counted)
@@ -13513,6 +13556,7 @@ int main(int argc, char **argv)
 	test_guard_speed();
 	test_bake_down();
 	test_bake_ring_order();
+	test_bake_step_wait();
 	test_bake_orders();
 	test_bake_ride();
 	test_bake_pull();

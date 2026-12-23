@@ -6614,6 +6614,7 @@ static void lad_tick(struct eng *e)
 	}
 	if (e->gr.lad && !e->gr.bon) {
 		lad_set(e, 0);
+		e->gr.lad_min = 0;
 	}
 	if (!e->gr.lad || (int32_t)(e->blk - e->gr.lad_at) < (int32_t)LAD_BACK) {
 		return;
@@ -6625,6 +6626,12 @@ static void lad_tick(struct eng *e)
 		if ((e->slot[n].vb >= 0 && e->slot[n].xown == X_BAKE) || e->bk.dip >> n & 1u) {
 			return; /* (in place: the step taken for the level it goes to) */
 		}
+	}
+	if (up < e->gr.lad_min) { /* the guard's rung: a wash move takes the ring out below it and back to it, no further */
+		if ((int32_t)(e->blk - e->gr.lad_hold) < 0) {
+			return;
+		}
+		e->gr.lad_min = 0;
 	}
 	if (!bank_runs(e) || fits(e, lad_cy(lad_tab[up].half, lad_tab[up].bands) - bank_cy(e))) {
 		lad_set(e, up);
@@ -8477,8 +8484,9 @@ static int cpu_shed(struct eng *e, bool live)
 {
 	int best = -1, c;
 
-	if (live && lad_down(e, LAD_LOW)) { /* the ring's ladder first: no flash, a step back waits LAD_GUARD */
-		e->gr.lad_at = e->blk + LAD_GUARD - LAD_BACK;
+	if (live && lad_down(e, LAD_LOW)) { /* the ring's ladder first: no flash, not above this rung for LAD_GUARD */
+		e->gr.lad_min = e->gr.lad;
+		e->gr.lad_hold = e->blk + LAD_GUARD;
 		return 1;
 	}
 

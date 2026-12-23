@@ -8926,6 +8926,42 @@ static void test_bake_ring_pair(void)
 	bake_grp = 3;
 }
 
+/* The guard's step holds its 10 s over a wash move (the owner's song at x 0.75, the ring and
+ * the wash up, the guard twice: rung 2; a second later the wash to level 2, the ring out for its
+ * crossfades): the ring comes back to the guard's rung and no further until the 10 s are over.
+ * (It was full again 0.5 s after the move.)
+ */
+static void test_bake_guard_hold(void)
+{
+	int deep = 0, above = 0;
+
+	bk_owner();
+	speed_taps(ENG_RWD, 1);
+	fn_to(true);
+	bk_fader(3, 255);
+	run(600);
+	bk_fader(1, 255);
+	run(1500);
+	for (int i = 0; i < 2; i++) {
+		eng_post_input(&E, (struct eng_ev){.type = ENG_EV_CPU});
+		run(30);
+	}
+	CHECK(E.gr.lad == 2 && E.nacks == 0 && E.gr.bon);
+	run(440);
+	fader(1, 512);
+	for (int b = 0; b < 4400; b++) { /* (to 9.8 s after the guard's second step) */
+		step();
+		deep = E.gr.lad > deep ? E.gr.lad : deep;
+		above += E.gr.lad < 2;
+	}
+	CHECK(deep == 4 && above == 0 && E.gr.lad == 2 && E.bk.cur == 2 && bk_one_level() && E.nacks == 0);
+	run(300);
+	CHECK(E.gr.lad == 0 && E.gr.bon);
+	fn_to(false);
+	bk_done();
+	bake_grp = 3;
+}
+
 /* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
  * and the space up, a tap, then the ring / the color / both): counted at the speed the step
  * lands on, so the model is never over the cap, in the wait or after the landing.
@@ -13601,6 +13637,7 @@ int main(int argc, char **argv)
 	test_bake_ring_order();
 	test_bake_step_wait();
 	test_bake_ring_pair();
+	test_bake_guard_hold();
 	test_bake_orders();
 	test_bake_ride();
 	test_bake_pull();

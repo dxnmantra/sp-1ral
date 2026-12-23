@@ -9114,6 +9114,42 @@ static void test_bake_dip_ask(void)
 	CHECK(dips > 0);
 }
 
+/* The ring's fader down and up with the ring down its ladder ends as it began: on, at the rung
+ * that fits, no flash. (At a rung between the first and the last the ask found the room a band
+ * fade away and was refused: the bank off for good, with the flash.) Swept over the room left.
+ */
+static void test_bake_ring_rung(void)
+{
+	int rungs = 0;
+
+	for (int more = 0; more < 180; more += 6) {
+		bk_owner();
+		speed_taps(ENG_RWD, 1);
+		E.cfg.cost[ENG_CY_LIMIT] += (uint16_t)more;
+		fn_to(true);
+		bk_fader(3, 255);
+		run(300);
+		bk_fader(1, 255);
+		run(3000);
+		int lad = E.gr.lad; /* (4: on and out, said with the flash at each ask) */
+		uint32_t n0 = E.nacks;
+
+		rungs |= 1 << lad;
+		CHECK(E.bk.cur == 4 && E.gr.bon);
+		no_thaw();
+		fader(3, 0);
+		run(150);
+		CHECK(!E.gr.bon);
+		fader(3, 1023);
+		run(1500);
+		CHECK(E.gr.bon && E.gr.lad == lad && E.nacks == n0 + (lad == 4) && bk_model() <= ENG_CPU_FRAME * 85 / 100);
+		fn_to(false);
+		bk_done();
+	}
+	CHECK(rungs == 31); /* (the sweep has every rung) */
+	bake_grp = 3;
+}
+
 /* A thing asked while a song speed's step waits for its beat point (the owner's song, the wash
  * and the space up, a tap, then the ring / the color / both): counted at the speed the step
  * lands on, so the model is never over the cap, in the wait or after the landing.
@@ -14066,6 +14102,7 @@ int main(int argc, char **argv)
 	test_guard_speed();
 	test_bake_down();
 	test_bake_ring_order();
+	test_bake_ring_rung();
 	test_bake_dip_ask();
 	test_bake_step_wait();
 	test_bake_ring_pair();

@@ -7429,6 +7429,9 @@ static void gr_devs(struct eng *e)
 	 */
 	e->gr.bref = e->gr.bref && p[ENG_GP_BANK + ENG_BK_WET];
 	if (!e->gr.bon && p[ENG_GP_BANK + ENG_BK_WET] && !e->gr.bref) {
+		if (e->bank.w1 == 0.0f) {
+			fx_bank_rest(&e->bank); /* (not heard since it went: from silence, at any rung, no band to fade first) */
+		}
 		e->gr.bon = true;
 		if (!lad_fit(e, bk_n(e) ? LAD_N - 1 : LAD_LOW)) {
 			e->gr.bon = false;

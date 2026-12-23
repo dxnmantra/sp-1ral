@@ -334,6 +334,8 @@ void fx_bank_run(struct fx_bank *b, float *l, float *r, int n);
  * true, and they are at rest (a bank that is not run meanwhile starts from silence).
  */
 bool fx_bank_quiet(struct fx_bank *b);
+/* The bands to rest at once (a bank that is not heard: its wet is down). */
+void fx_bank_rest(struct fx_bank *b);
 /* Less of it for less CPU, between two blocks: half = the bands run at 12 kHz (the same notes
  * and ring; a band over 5 kHz, a top pitch on a song sped up, is left out there); bands = how many
  * are driven, the quietest let go first. A band let go fades out in FX_BANK_FADE blocks and then

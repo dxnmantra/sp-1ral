@@ -1662,15 +1662,20 @@ void fx_bank_run(struct fx_bank *b, float *l, float *r, int n)
 	b->ox[1] = pr;
 }
 
+void fx_bank_rest(struct fx_bank *b)
+{
+	memset(b->y, 0, sizeof(b->y));
+	b->ox[0] = b->ox[1] = b->peak = 0.0f;
+	b->live = 0; /* (nothing fading: it starts with its driven bands) */
+}
+
 bool fx_bank_quiet(struct fx_bank *b)
 {
 	/* (a band's output: its level x the difference of two states; at 12 kHz the states are up to 4 times less) */
 	if (2.0f * b->gm * b->peak * (b->half ? 4.0f : 1.0f) >= 0.25f) {
 		return false;
 	}
-	memset(b->y, 0, sizeof(b->y));
-	b->ox[0] = b->ox[1] = b->peak = 0.0f;
-	b->live = 0; /* (nothing fading: it starts with its driven bands) */
+	fx_bank_rest(b);
 	return true;
 }
 

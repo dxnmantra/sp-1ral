@@ -1596,8 +1596,8 @@ static void spd_song(uint8_t bits)
 /* A step to a baked speed and back (Function + rwd, then fwd; the same song without the tracks
  * beside it, resampled as before): the tempo, the grid and the song's place are the resampled
  * run's in every block, the stems are read from the speed's tracks at x 1 (the model's cycles
- * those of x 1), silent for the blocks their rings take to fill, and what plays is the
- * resampled run's sound.
+ * those of x 1), their first blocks read ahead of the beat so that no block is silent and no
+ * stem is cut, and what plays is the resampled run's sound.
  */
 #define SPD_BLK 2300
 static struct {
@@ -1607,6 +1607,7 @@ static struct {
 	float level;
 	int cy;
 	int8_t bstep;
+	uint8_t dip;
 } spd_tr[2][SPD_BLK];
 static int16_t spd_out[2][SPD_BLK][ENG_BLOCK * 2];
 
@@ -1630,7 +1631,7 @@ static void spd_trace(int r, bool loop, bool cap)
 			tap(ENG_PLAY);
 			b += 2;
 		}
-		if (b == 500 || b == 1400) {
+		if (b == 500 || b == 1370) { /* (the second 46 blocks before a beat: time to read ahead) */
 			key(ENG_FN, true);
 			run(5);
 			tap(b == 500 ? ENG_RWD : ENG_FWD);
@@ -1641,12 +1642,13 @@ static void spd_trace(int r, bool loop, bool cap)
 		spd_tr[r][b].bpm = E.bpm;
 		spd_tr[r][b].g0 = E.g0_q;
 		spd_tr[r][b].bstep = t->bstep;
+		spd_tr[r][b].dip = E.spd_dip;
 		spd_tr[r][b].pos = ((double)t->S + t->sfrac / 4294967296.0) * eng_spd_q16[t->bstep + 3] / 65536.0;
 		spd_tr[r][b].cy = model_now();
 		CHECK(!t->bstep || (E.voice[E.slot[0].va].frac == 0 && t->inc_q == (uint64_t)1 << 32)); /* whole frames: no interpolation */
-		spd_tr[r][b].level = 0.0f;
-		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
-			spd_tr[r][b].level += (float)out[i] * out[i];
+		spd_tr[r][b].level = 0.0f; /* what moves in the block: none in a silent one or one that holds a sample */
+		for (int i = 2; i < 2 * ENG_BLOCK; i++) {
+			spd_tr[r][b].level += (float)(out[i] - out[i - 2]) * (out[i] - out[i - 2]);
 		}
 		memcpy(spd_out[r][b], out, sizeof(out));
 	}
@@ -1656,7 +1658,7 @@ static void spd_trace(int r, bool loop, bool cap)
 static void test_speed_baked(void)
 {
 	for (int loop = 0; loop < 2; loop++) {
-		int gap = 0, turned = 0, land = 0;
+		int gap = 0, turned = 0, land = 0, dips = 0;
 		double off = 0.0, e2 = 0.0, s2 = 0.0;
 
 		spd_trace(0, loop, false);
@@ -1671,11 +1673,12 @@ static void test_speed_baked(void)
 			off = d > off ? d : off;
 			turned += k->bstep == -1;
 			land = land || k->bstep != -1 ? land : b;
-			gap += k->bstep && a->level > 0.0f && k->level == 0.0f;
+			gap += a->level > 0.0f && k->level == 0.0f;
+			dips += k->dip;
 		}
 		/* in place: a frame's fraction off at most (a loop's ends are whole frames of the track read) */
 		CHECK(turned > 600 && off < (loop ? 2.0 : 1e-6));
-		CHECK(gap > 0 && gap < 40);
+		CHECK(gap == 0 && !dips); /* read ahead of the beat: no silent or held block, no cut */
 		/* the sound, once the rings are full: the resampled run's, the tracks' second coding apart */
 		for (int b = land + 60; b < land + 560; b++) {
 			for (int i = 0; i < 2 * ENG_BLOCK; i++) {

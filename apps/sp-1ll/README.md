@@ -184,6 +184,8 @@ are skipped, the others play on. The next pass was chosen over "until the hand l
 because a fader has no release to see, and one rule for keys and faders at a musical place (the
 loop's top) is one the player can count on; a Track still down at the wrap, or a fader that
 moved in the last 250 ms, keeps its lane one more pass, so nothing comes back under a finger.
+A volume whose lane comes back far from where the hand left it (or whose ride begins far from
+where it ends) goes to the loop's first point no faster than 3 % of the range in 2 ms.
 A punch the loop holds lets go before the hand's punch lands (the hand's is never inverted); a
 roll the loop holds goes on as the hand's when the hand presses a pad, and ends when the hand
 presses Play (the master loop is the hand's, and the loop's rolls stay out while it is on).

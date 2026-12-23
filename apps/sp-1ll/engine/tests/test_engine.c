@@ -13810,6 +13810,8 @@ static void test_gloop(void)
 		}
 		CHECK(E.slot[0].wait && E.gl.n == n0); /* the fader waits for a move, as after a layer */
 	}
+	float ride = d;
+
 	CHECK(d < 0.05f); /* (the take's first 1/16 is the hand's pickup glide, the loop's a line) */
 	/* the hand's move takes the volume for the pass; still at the wrap, the lane is back */
 	run_to(5 * BAR + 30000);
@@ -13820,10 +13822,16 @@ static void test_gloop(void)
 	CHECK(E.gl.taken == 1u << 4);
 	run_to(5 * BAR + 90000);
 	CHECK(fabsf(E.slot[0].vol.v - 578.0f / 1023.0f) < 0.01f);
-	run_to(6 * BAR + 60000);
-	CHECK(!E.gl.taken && fabsf(E.slot[0].vol.v - take[15]) < 0.05f);
+	d = 0.0f;
+	while (E.M < 6 * BAR + 60000) { /* (the loop's first point is far from where the hand left it: no step, 3 % a block) */
+		float was = E.slot[0].vol.v;
+
+		step();
+		d = fabsf(E.slot[0].vol.v - was) > d ? fabsf(E.slot[0].vol.v - was) : d;
+	}
+	CHECK(!E.gl.taken && fabsf(E.slot[0].vol.v - take[15]) < 0.05f && d <= 0.0301f);
 	printf("  gesture loop: a ride of 100 fader reads kept as %u points, replayed within %.3f\n", n0,
-	       (double)d);
+	       (double)ride);
 
 	/* a macro ride and a punch (Function held in the take): the loop plays both with Function up,
 	 * a Function tap of the hand ends neither; the hand's punch on the loop's: its own, not inverted

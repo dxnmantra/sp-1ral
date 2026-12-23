@@ -5711,9 +5711,10 @@ static void gl_unroll(struct eng *e)
 	}
 }
 
-/* Event i, a ride's point: the value is there from the point before (else it goes there over
- * this block first: false, the point comes again); then on to the next one when that is near (a
- * line between them). The fader waits for a move, as after any layer.
+/* Event i, a ride's point: the value is there from the point before (else it goes there first:
+ * false, the point comes again; a macro over this block, a volume no faster than VOL_SLEW, as
+ * where the pass begins far from its end or a lane comes back from the hand); then on to the
+ * next one when that is near (a line between them). The fader waits for a move, as after any layer.
  */
 static bool gl_ride(struct eng *e, int i)
 {
@@ -5723,6 +5724,7 @@ static bool gl_ride(struct eng *e, int i)
 	struct eng_slot *s = &e->slot[c & 3];
 	bool there = (c < GL_MAC ? s->vol.tgt : s->mac.tgt) == (float)v / 1023.0f;
 
+	there = there && (c >= GL_MAC || s->vol.left <= ENG_BLOCK); /* (a volume far from the point is on its way there) */
 	if (c >= GL_MAC && e->cfg.pads == ENG_PAD_GRAIN) { /* the granular mode: the fader's macro, stepped */
 		there = e->gr.v[c & 3] == (uint8_t)(v >> 2);
 		e->gr.v[c & 3] = (uint8_t)(v >> 2);
@@ -5734,13 +5736,18 @@ static bool gl_ride(struct eng *e, int i)
 
 	for (int j = i + 1; there && j < g->n && GL_T(g->ev[j]) <= t + 2 * GL_THIN; j++) {
 		if (GL_C(g->ev[j]) == c && GL_T(g->ev[j]) > t) {
+			uint32_t from = g->pos > t && g->pos < GL_T(g->ev[j]) ? g->pos : t; /* (late to this point: the line ends on time) */
+
 			v = GL_V(g->ev[j]);
-			len = (uint32_t)((uint64_t)(GL_T(g->ev[j]) - t) * (e->beat_q >> 32) / ENG_GL_TPB);
+			len = (uint32_t)((uint64_t)(GL_T(g->ev[j]) - from) * (e->beat_q >> 32) / ENG_GL_TPB);
 			break;
 		}
 	}
 	if (c < GL_MAC) {
-		ramp_to(&s->vol, (float)v / 1023.0f, len);
+		float x = (float)v / 1023.0f, d = x > s->vol.v ? x - s->vol.v : s->vol.v - x;
+		uint32_t slew = ENG_BLOCK * (1u + (uint32_t)(d / VOL_SLEW)); /* (far from it, a lane back from the hand: no step) */
+
+		ramp_to(&s->vol, x, len > slew ? len : slew);
 		s->wait = true;
 		s->glide = false;
 		s->fref = e->fpos[c & 3];

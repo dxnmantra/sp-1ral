@@ -2830,10 +2830,15 @@ static void reprime_aligned(struct eng *e, int j)
 	}
 }
 
+static void bk_place(struct eng *e);
+
 static void transport(struct eng *e, bool on)
 {
 	if (on == e->playing) {
 		return;
+	}
+	if (on && bk_n(e) && !e->bk.st && e->bk.want != e->bk.cur) {
+		bk_place(e); /* the wash's level the fader has now, not the one it rested on */
 	}
 	e->playing = on;
 	ramp_to(&e->tg, on ? 1.0f : 0.0f, ENG_BLOCK);

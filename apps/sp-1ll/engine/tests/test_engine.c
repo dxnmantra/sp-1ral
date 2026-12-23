@@ -9235,6 +9235,32 @@ static void test_bake_start(void)
 		bk_done();
 	}
 	CHECK(same == 300 && loud == 2);
+	/* Play in the block after the fader's last step (no rest): the level the fader has, no second
+	 * voice, no crossfade; the washed stems sound when their bakes are read
+	 */
+	bk_setup(2, true);
+	run_to(96000);
+	fn_stop();
+	fn_to(true);
+	for (int v = 15; v <= 255; v += 40) {
+		bk_fader(1, v);
+	}
+	fn_to(false);
+	key(ENG_PLAY, true);
+	int late = -1, vmax = 0;
+
+	for (int b = 0; b < 300; b++) {
+		step();
+		if (b == 2) {
+			key(ENG_PLAY, false);
+		}
+		CHECK(b || (E.playing && E.bk.cur == 2 && bk_at(2) == 2 && bk_at(3) == 2 && (out[50] || out[51] || out[100])));
+		late = late < 0 && !E.voice[E.slot[2].va].under && !E.voice[E.slot[3].va].under ? b : late;
+		vmax = voices_used() > vmax ? voices_used() : vmax;
+	}
+	CHECK(late >= 0 && late < 15 && vmax == 4 && !E.bk.st && E.nacks == 0 && bk_one_level());
+	printf("  baked wash: Play in the block after the fader: on its level from the first block, the washed stems heard %d ms on\n", 2 * late);
+	bk_done();
 	/* before the first Play, by the fader and by the entry */
 	for (int pass = 0; pass < 2; pass++) {
 		lofi_half = true;

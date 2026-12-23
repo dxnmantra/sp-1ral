@@ -517,7 +517,8 @@ wash's, in place of the live grains: fader 2 picks the level (its bottom the ste
 then the nearest level). Stopped, the level is taken at once and is what Play starts on (the stems'
 voices go to their bakes where the song stands: nothing sounds, so no second voice and no crossfade;
 the devices' amounts and scenes set while stopped are on from the first block too; a stop keeps the
-wash where it is). Playing, a move goes to the level the fader rests on, the washed stems one at
+wash where it is). The voices go when the fader has rested 60 ms, or at Play if it comes sooner:
+then the washed stems are heard when their bakes are read, 12 ms after the others on the host. Playing, a move goes to the level the fader rests on, the washed stems one at
 a time in the song's roll order: a stem's new track is opened in its slot, the two crossfade
 (equal power, the move's 250 ms shared out among the washed stems, 12 ms a stem at least) once its
 ring is full, then the next stem. There is never more than one voice above the four slots', and

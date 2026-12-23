@@ -145,6 +145,9 @@ const js = async (expr) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Wait for expr; a timeout says `what` and, where given, what `seen` (an expression) is on the page then. */
+// (what an upload's wait shows when it runs out: the page's own word on it. A fake card whose file can't grow, the
+// temp folder at its quota, says "device: emmc i/o error" there, and the wait would only say it timed out)
+const UP_STATUS = `document.getElementById("up-status").textContent`;
 const until = async (expr, what, ms = 20000, seen = "") => {
   for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(50)) if (await js(expr)) return;
   throw new Error(`timeout waiting for ${what}${seen ? `: ${JSON.stringify(await js(seen))}` : ""}`);
@@ -626,7 +629,7 @@ try {
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
-    await until(`/^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded", 60000);
+    await until(`/^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded", 60000, UP_STATUS);
     const hdr = Uint8Array.from(await js(`[...window.__packed[${n0}]]`));
     const h = G.parseSongHeader(hdr);
     assert.deepEqual([...h.chains[0]], [...rec]);
@@ -652,7 +655,7 @@ try {
     await until(`!document.getElementById("upload").disabled`, "upload ready again");
     const n1 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
-    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded baked", 60000);
+    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded baked", 60000, UP_STATUS);
     const hb = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n1}]]`)));
     assert.deepEqual([...hb.chains[0]], [...bk.chain]);
     assert.deepEqual([...hb.macros[0]], [...bk.mac]);
@@ -717,7 +720,7 @@ try {
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
-    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded custom", 60000);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded custom", 60000, UP_STATUS);
     const m = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))).macros[0], ts = C.macroList(m);
     assert.equal(m[0] & 5, 5, "custom, v2");
     assert.equal(ts.length, shown);
@@ -1289,7 +1292,7 @@ try {
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`), lineMib = +(await js(`document.getElementById("wash-info").textContent`)).match(/song ([\d.]+) mib/)[1];
     await js(`document.getElementById("upload").click()`);
-    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded with its wash", 90000);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded with its wash", 90000, UP_STATUS);
     assert.equal(G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`))).bakes, 4);
     // a control moved while the wash bakes is the next upload's: this one is the song as it was at the press (a stem's
     // amount turned the moment the bake begins: the header's group is the pressed one, and the upload is whole)
@@ -1382,7 +1385,7 @@ try {
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n1 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
-    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent) || document.getElementById("up-status").classList.contains("error")`, "uploaded at full quality with its wash", 120000);
+    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent) || document.getElementById("up-status").classList.contains("error")`, "uploaded at full quality with its wash", 120000, UP_STATUS);
     assert.match(await js(`document.getElementById("up-status").textContent`), /^uploaded/);
     assert.equal(G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n1}]]`))).bakes, 4);
     await pick("lofi", "24k"); await pick("bits", "12");
@@ -1508,7 +1511,7 @@ try {
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
-    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded from simple", 60000);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded from simple", 60000, UP_STATUS);
     const h = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`)));
     assert.deepEqual(h.pan.map((p) => Math.round(p * 31)), [1, 0, 0, 0]);
     await pan("ArrowLeft");
@@ -1639,7 +1642,7 @@ try {
     await until(`!document.getElementById("upload").disabled`, "upload ready");
     const n0 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
-    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded at 3:2, shifted", 90000);
+    await until(`window.__packed.length > ${n0} && /^uploaded/.test(document.getElementById("up-status").textContent)`, "uploaded at 3:2, shifted", 90000, UP_STATUS);
     const h = G.parseSongHeader(Uint8Array.from(await js(`[...window.__packed[${n0}]]`)));
     assert.equal(h.bpm, set); assert.ok(Math.abs(h.orig_bpm - bpm / 1.5) < 0.001, `counted at ${h.orig_bpm}`);
     assert.equal(h.tflags & 0x1F, G.T_STRETCH | G.T_GRID); assert.equal(h.tflags >> 5, 3, "the ratio's place: 3:2");
@@ -1689,7 +1692,7 @@ try {
     await js(`document.getElementById("title").value = "second"`); // (the same stems under another title: a song with a grid, whatever the card had)
     const n1 = await js(`window.__packed.length`);
     await js(`document.getElementById("upload").click()`);
-    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent) && !document.getElementById("upload").disabled`, "the second song uploaded", 90000);
+    await until(`window.__packed.length > ${n1} && /^uploaded/.test(document.getElementById("up-status").textContent) && !document.getElementById("upload").disabled`, "the second song uploaded", 90000, UP_STATUS);
     await js(`(() => { const p = document.getElementById("item-pick"); p.value = [...p.options].filter((o) => o.textContent === "second").at(-1).value; document.getElementById("item-add").click(); })()`);
     const third = "#st-songs > li:nth-child(3)";
     await put(`${third} select[aria-label^="key of"]`, ST.transpose(h.key, 1));

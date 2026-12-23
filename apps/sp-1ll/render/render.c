@@ -875,43 +875,60 @@ const double *sp1ll_wash_cut(int hs)
 	return W.cut;
 }
 
-/* Stem s's channel c through the cut, in place. */
-static void cut_run(const double *v, int s, int c, float *x, int nb)
+/* Stem s through the cut, in place (l, r: its two channels). The block is taken as doubles
+ * once, goes through the high-pass and every section, and back (not to a float and back at
+ * each of 62 sections); a section runs both channels in one loop: a channel's next sample
+ * waits for its last, the other channel's does not, so the two overlap in the processor
+ * (a 48 kHz stem-minute of a fresh wash's cut: 3.2 s one float at a time, 0.9 s so).
+ */
+static void cut_run(const double *v, int s, float *l, float *r, int nb)
 {
-	double *z = W.lc[s][c], a = v[1], b = v[2];
-	float g = (float)v[0];
+	double (*z)[4] = W.lc[s], a = v[1], b = v[2], d[2][SP1LL_WASH_N];
 	int secs = (int)v[3];
 
-	for (int i = 0; i < nb && a > 0.0; i++) {
-		double y = a * ((double)x[i] - z[0]) + b * z[1], o = a * (y - z[2]) + b * z[3];
+	for (int i = 0; i < nb; i++) {
+		d[0][i] = (double)l[i];
+		d[1][i] = (double)r[i];
+	}
+	for (int c = 0; c < 2 && a > 0.0; c++) { /* (a first point on the floor: its two one-pole high-passes) */
+		for (int i = 0; i < nb; i++) {
+			double y = a * (d[c][i] - z[c][0]) + b * z[c][1], o = a * (y - z[c][2]) + b * z[c][3];
 
-		z[0] = (double)x[i];
-		z[1] = y;
-		z[2] = y;
-		z[3] = o;
-		x[i] = (float)o;
+			z[c][0] = d[c][i];
+			z[c][1] = y;
+			z[c][2] = y;
+			z[c][3] = o;
+			d[c][i] = o;
+		}
 	}
 	for (int j = 0; j < secs; j++) {
 		const double *k = v + 4 + 5 * j;
-		double *t = W.cz[s][c][j];
+		const double b0 = k[0], b1 = k[1], b2 = k[2], a1 = k[3], a2 = k[4];
+		double *tl = W.cz[s][0][j], *tr = W.cz[s][1][j], l0 = tl[0], l1 = tl[1], r0 = tr[0], r1 = tr[1];
 
-		if (k[1] == 0.0 && k[2] == 0.0) {
-			t[0] = t[1] = 0.0;
+		if (b1 == 0.0 && b2 == 0.0) { /* (a section with nothing to do) */
+			tl[0] = tl[1] = tr[0] = tr[1] = 0.0;
 			continue;
 		}
 		for (int i = 0; i < nb; i++) {
-			double in = (double)x[i], y = k[0] * in + t[0];
+			double xl = d[0][i], xr = d[1][i], yl = b0 * xl + l0, yr = b0 * xr + r0;
 
-			t[0] = k[1] * in - k[3] * y + t[1];
-			t[1] = k[2] * in - k[4] * y;
-			x[i] = (float)y;
+			l0 = b1 * xl - a1 * yl + l1;
+			r0 = b1 * xr - a1 * yr + r1;
+			l1 = b2 * xl - a2 * yl;
+			r1 = b2 * xr - a2 * yr;
+			d[0][i] = yl;
+			d[1][i] = yr;
 		}
 		/* (a tail run down to nothing is nothing: numbers that small cost the processor) */
-		t[0] = t[0] < 1e-30 && t[0] > -1e-30 ? 0.0 : t[0];
-		t[1] = t[1] < 1e-30 && t[1] > -1e-30 ? 0.0 : t[1];
+		tl[0] = l0 < 1e-30 && l0 > -1e-30 ? 0.0 : l0;
+		tl[1] = l1 < 1e-30 && l1 > -1e-30 ? 0.0 : l1;
+		tr[0] = r0 < 1e-30 && r0 > -1e-30 ? 0.0 : r0;
+		tr[1] = r1 < 1e-30 && r1 > -1e-30 ? 0.0 : r1;
 	}
-	for (int i = 0; i < nb && g != 1.0f; i++) {
-		x[i] *= g;
+	for (int i = 0; i < nb; i++) {
+		l[i] = (float)(d[0][i] * v[0]);
+		r[i] = (float)(d[1][i] * v[0]);
 	}
 }
 
@@ -952,8 +969,7 @@ void sp1ll_wash_cut_run(int n)
 	for (int i = 0; i < 2 * n; i++) {
 		x[i & 1][i >> 1] = (float)W.in[0][i];
 	}
-	cut_run(cut, 0, 0, x[0], n);
-	cut_run(cut, 0, 1, x[1], n);
+	cut_run(cut, 0, x[0], x[1], n);
 	for (int i = 0; i < 2 * n; i++) {
 		W.in[0][i] = wash_i16(x[i & 1][i >> 1]);
 	}
@@ -986,8 +1002,7 @@ static void wash_block(int o, int nb)
 			br[0][i] += only || mute ? 0.0f : ir[i];
 		}
 		/* the cut curve: on what the grains get (not on the dry share) */
-		cut_run(cut, s, 0, il, nb);
-		cut_run(cut, s, 1, ir, nb);
+		cut_run(cut, s, il, ir, nb);
 		for (int i = 0; i < nb; i++) { /* (as the tracks hold sound: 16 bits) */
 			W.mem[s][2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u))] = wash_i16(il[i]);
 			W.mem[s][2 * ((W.mw + (uint32_t)i) & (WASH_MEMN - 1u)) + 1] = wash_i16(ir[i]);

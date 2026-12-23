@@ -9985,7 +9985,7 @@ static void drift_apply(struct eng *e)
  */
 static void mov_filters(struct eng *e)
 {
-	bool any = false, still = !bk_move(e) && !e->bk.dip;
+	bool any = false, still = !bk_move(e) && !e->bk.dip && !e->gr.wait && !(e->gr.bon && e->gr.lad);
 
 	for (int i = 0; i < ENG_MOVERS; i++) {
 		any = any || (e->mv[i].on && e->mv[i].target == ENG_MT_FILTER);

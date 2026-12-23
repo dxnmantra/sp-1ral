@@ -10146,6 +10146,84 @@ static void test_bake_mover_cost(void)
 	bake_grp = 3;
 }
 
+/* A filter mover in a tight state (the owner's song a step down, space, color and the wash's
+ * first level up, the ring on and out, a stem cut, the ring's fader moved): its DJ filters are
+ * taken only with the ring at its full rung and nothing waiting for room. (The ring's ask took
+ * the mover's filter back, the mover took it again when its fade was over, and so on: the ladder
+ * stepping some 45 times a second with the bank off, and the model over the cap for good once
+ * the wash went to its top.)
+ */
+static void test_bake_mover_room(void)
+{
+	static const uint8_t one[6] = {MV(ENG_MV_SINE, 31, ENG_MT_FILTER, 0)};
+	int steps = 0, over = 0, shed = 0, held = 0, lad;
+
+	bk_owner();
+	movers(one);
+	speed_taps(ENG_RWD, 1);
+	fn_to(true);
+	bk_fader(0, 255);
+	run(300);
+	bk_fader(2, 255);
+	run(300);
+	bk_fader(1, 46);
+	run(1000);
+	bk_fader(3, 255);
+	run(1500);
+	fn_to(false);
+	tap(ENG_T1);
+	run(400);
+	fn_to(true);
+	no_thaw();
+	fader(3, 600);
+	lad = E.gr.lad;
+	for (int b = 0; b < 2000; b++) {
+		step();
+		steps += E.gr.lad != lad;
+		lad = E.gr.lad;
+	}
+	fader(1, 1023);
+	for (int b = 0; b < 5000; b++) {
+		step();
+		over += bk_model() > ENG_CPU_FRAME * 85 / 100;
+	}
+	CHECK(steps < 10 && over == 0 && E.bk.cur == 4);
+	fn_to(false);
+	bk_done();
+	/* the ring down its ladder: no filter is taken into the room it is to come back to; the
+	 * ring back at its full rung (the song at x 1): one a washed slot
+	 */
+	for (int dev = 0; dev < 4; dev++) {
+		bk_owner();
+		movers(one);
+		speed_taps(ENG_RWD, 1);
+		fn_to(true);
+		bk_fader(3, 255);
+		run(300);
+		if (dev & 1) {
+			bk_fader(0, 255);
+			run(300);
+		}
+		if (dev & 2) {
+			bk_fader(2, 255);
+			run(300);
+		}
+		bk_fader(1, 255);
+		for (int b = 0; b < 3000; b++) {
+			step();
+			held += E.gr.bon && E.gr.lad && E.mv_dj;
+		}
+		shed += E.gr.lad != 0;
+		fn_to(false);
+		speed_taps(ENG_FWD, 1);
+		run(1500);
+		CHECK(E.spd_i == 0 && E.gr.lad == 0 && E.mv_dj == 12 && bk_model() <= ENG_CPU_FRAME * 85 / 100);
+		bk_done();
+	}
+	CHECK(shed > 0 && held == 0);
+	bake_grp = 3;
+}
+
 /* A wash wanted while stopped is what Play starts on: the washed stems' voices go to their bakes
  * where they stand, with no second voice, no crossfade and nothing asked of the player at Play.
  * Before the first Play: drums and bass cut, Function + fader 2 to the top, Play: the two washed
@@ -13969,6 +14047,7 @@ int main(int argc, char **argv)
 	test_bake_pull();
 	test_bake_drift();
 	test_bake_mover_cost();
+	test_bake_mover_room();
 	test_retime();
 	test_roll_slip();
 	test_bake_stall();

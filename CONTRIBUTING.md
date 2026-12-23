@@ -19,20 +19,9 @@ issues too; there is no template for them, use the bug form and say it is an ide
 
 - New code comes with unit tests. Coverage as close to 100% as feasible.
 - A bug fix comes with a test that fails without the fix.
-- All of these pass before a PR. Run from the repo root, with the workspace set up as in
-  [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md):
-
-```sh
-../.venv/bin/python -m unittest discover tools/tests
-bash launcher/tests/run.sh
-sh apps/installer/tests/run.sh
-sh sdk/lib/sprl/tests/run.sh         # app store (CONTRACTS §11)
-node tools/web/test/run.mjs          # needs cc and build/midi or build/template
-node tools/web/test/palette.mjs
-node tools/desktop/test/run.mjs
-bash docs/tutorials/check.sh         # runs the tutorials verbatim, no device
-sh tests/sim/run.sh                  # native_sim builds + tests/sim (incl. agent e2e)
-```
+- Everything CI runs passes before a PR. The full list, with what each needs, is in the README:
+  [How to develop in this repo](README.md#how-to-develop-in-this-repo), step 3. It is the
+  same list as `.github/workflows/build.yml`; when a test is added, add it in both.
 
 Report coverage for the code you changed in the PR.
 

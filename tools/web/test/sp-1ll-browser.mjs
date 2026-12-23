@@ -181,7 +181,7 @@ try {
     // the packed songs' headers (block 0 of each image the worker returns)
     window.__packed = [];
     const W0 = window.Worker;
-    window.Worker = class extends W0 { set onmessage(f) { super.onmessage = (e) => { if (e.data?.image) window.__packed.push(e.data.image.slice(0, 512)); f(e); }; } get onmessage() { return super.onmessage; } };
+    window.Worker = class extends W0 { set onmessage(f) { super.onmessage = (e) => { if (e.data?.image) { window.__packed.push(e.data.image.slice(0, 512)); window.__packedLen = e.data.image.length; } f(e); }; } get onmessage() { return super.onmessage; } };
     // a stand-in Web Serial port: the installer's C core behind /dev/read and /dev/write
     const port = { getInfo: () => ({ usbVendorId: SPRL.USB_VID, usbProductId: SPRL.USB_PID }), open: async () => {}, close: async () => {},
       readable: new ReadableStream({ async pull(c) { for (;;) { const b = new Uint8Array(await (await fetch("/dev/read")).arrayBuffer()); if (b.length) return c.enqueue(b); } } }),
@@ -1527,7 +1527,7 @@ try {
     await setv("wash-mv0-shape", "sine");
     assert.match(await note(0), /^once every 4\.\d s\. costs nothing with the wash down; with it up, 5 cycles a frame\.$/, "a mover on: the level, amount 16, its period and cost");
     await setv("wash-mv0-target", "filter"); await setv("wash-mv0-amount", 31); await setv("wash-mv0-period", 31);
-    assert.match(await note(0), /^once every 60 s\. costs nothing with the wash down; with it up, 5 cycles a frame and a dj filter on (each washed stem \(28 cycles each\)|\d washed stems? \(28 cycles each: \d+\))\. no room: that stem's filter is not moved\.$/);
+    assert.match(await note(0), /^once every 60 s\. costs nothing with the wash down; with it up, (5 cycles a frame and a dj filter on each washed stem \((28|55) cycles each\)|\d+ cycles a frame \(5, and a dj filter on \d washed stems?: (28|55) each\))\. no room: that stem's filter is not moved\.$/);
     await setv("wash-mv2-shape", "random"); await setv("wash-mv2-target", "space"); await setv("wash-mv2-period", 0);
     assert.deepEqual(await js(`[0, 1, 2].map((i) => document.querySelector("#wash-mv" + i + "-period + .knob em").textContent)`), ["60 s", "4.6 s", "0.3 s"], "a period knob reads its seconds");
     // a mover a row, its controls in the same columns whatever they are set to (two are on here, one off)
@@ -1566,21 +1566,32 @@ try {
     await js(`document.getElementById("upload").click()`);
     await until(`window.__packed.length > ${n0} && /^uploaded /.test(document.getElementById("up-status").textContent)`, "uploaded with two speeds, pitch kept", 120000, UP_STATUS);
     assert.equal(await js(`window.__packed[${n0}][199]`), 0x80 | 1 << 2 | 1 << 5);
-    // no room on the card for them: said under the keys and by the upload, which sends nothing. (The card nearly full: the
-    // size the wash plate's line counts from, changed for one task: the line drawn and upload pressed in it, before a card read puts it back.)
+    // no room on the card for them: said under the keys and by the upload, which sends nothing, before any work. The room is the
+    // catalog's own count: with a place one block short it is refused, with the exact place it goes up and the image is that long.
+    // (The card's end as the wash plate's size has it, changed for one task: the line drawn and upload pressed in it, before a card read puts it back.)
     await sleep(500);
     const n1 = await js(`window.__packed.length`);
-    const full = await js(`import("/sp-1ll/washpanel.mjs").then((m) => { const z = m.state().size, was = { ...z }; z.used = z.total - z.stems - 4096; z.known = true;
-      const s = document.getElementById("spd-method"); s.dispatchEvent(new Event("change", { bubbles: true }));
-      const note = document.getElementById("spd-note"), seen = [note.textContent, note.classList.contains("error")];
+    // the song's blocks as the page counts them: the shortest empty card it is not refused on
+    const ROOM = `const z = m.state().size, was = { ...z }, s = document.getElementById("spd-method"), note = document.getElementById("spd-note");
+      const at = (n) => { z.entries = []; z.end = G.DATA + n; z.known = true; s.dispatchEvent(new Event("change", { bubbles: true })); return note.classList.contains("error"); };
+      const back = () => { Object.assign(z, was); s.dispatchEvent(new Event("change", { bubbles: true })); };`;
+    const blocks = await js(`Promise.all([import("/sp-1ll/washpanel.mjs"), import("/sp-1ll/song.mjs")]).then(([m, G]) => { ${ROOM}
+      let lo = 0, hi = 1 << 22; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (at(mid)) lo = mid; else hi = mid; }
+      const seen = [hi, at(hi - 1), at(hi), at(hi + 1)]; back(); return seen; })`);
+    assert.deepEqual(blocks.slice(1), [true, false, false], "a block under: refused; exact, a block over: not");
+    const full = await js(`Promise.all([import("/sp-1ll/washpanel.mjs"), import("/sp-1ll/song.mjs")]).then(([m, G]) => { ${ROOM}
+      at(${blocks[0]} - 1); const seen = [note.textContent, note.classList.contains("error")];
       document.getElementById("upload").click(); seen.push(document.getElementById("up-status").textContent);
-      Object.assign(z, was); s.dispatchEvent(new Event("change", { bubbles: true })); seen.push(note.classList.contains("error"));
-      return seen; })`);
-    assert.match(full[0], /^pitch kept · x 0\.75 [\d.]+ mib · x 2 [\d.]+ mib · [\d.]+ mib in all, \d+ tracks\. the baked speeds are [\d.]+ mib, [\d.]+ mib more than the card's song region holds\. bake fewer speeds, or make room on the card\.$/);
+      back(); seen.push(note.classList.contains("error")); return seen; })`);
+    assert.match(full[0], /^pitch kept · x 0\.75 [\d.]+ mib · x 2 [\d.]+ mib · [\d.]+ mib in all, \d+ tracks\. the baked speeds are [\d.]+ mib: the song with them is [\d.]+ mib, and the card's song region has no place that long\. bake fewer speeds, or make room on the card\.$/);
     assert.deepEqual(full.slice(1), [true, full[2], false]);
-    assert.match(full[2], /^not uploaded: the baked speeds are [\d.]+ mib, /);
+    assert.match(full[2], /^not uploaded: the baked speeds are [\d.]+ mib: /);
     await sleep(500);
-    assert.equal(await js(`window.__packed.length`), n1, "nothing packed, nothing sent");
+    assert.equal(await js(`window.__packed.length`), n1, "a block under: nothing packed, nothing sent");
+    await js(`Promise.all([import("/sp-1ll/washpanel.mjs"), import("/sp-1ll/song.mjs")]).then(([m, G]) => { ${ROOM} at(${blocks[0]}); document.getElementById("upload").click(); back(); })`);
+    await until(`window.__packed.length > ${n1} && /^(uploaded |upload stopped|not uploaded)/.test(document.getElementById("up-status").textContent)`, "the exact fit: packed", 120000, UP_STATUS);
+    assert.equal(await js(`window.__packedLen / 512`), blocks[0], "the exact fit: the image is as long as the page counted (the header, the stems, the note track, the speeds' tracks and their table)");
+    await until(`/^uploaded /.test(document.getElementById("up-status").textContent)`, "the exact fit: uploaded", 120000, UP_STATUS);
     // the audition: a step baked pitch kept is played from the stretched stems at x 1; a step not baked, and x 1, by the stems as they are
     await js(`(() => { if (window.__loads) return; const send = MessagePort.prototype.postMessage; window.__loads = [];
       MessagePort.prototype.postMessage = function (m, ...rest) { if (m?.op === "load" && m.stems) window.__loads.push({ frames: m.stems[0].length }); if (m?.op === "speed") window.__loads.push({ r: m.r }); return send.call(this, m, ...rest); }; })()`);
@@ -2030,37 +2041,76 @@ try {
     assert.equal(await shown(), want);
     await js(`document.getElementById("spd-k-2").click(); document.getElementById("spd-k1").click()`); await pick("spd-pitch", "tape"); await pick("spd-method", "vocoder");
     assert.equal(JSON.parse(await shown())[0].length, 0);
+    // stems whose names give no title (drums.wav and so on, in a folder), a title typed after them: the plan is the stems', and is back
+    // after a reload with no title typed; a key pressed then changes that plan, and the song of before has no plan of this one
+    const four = async () => {
+      while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
+      await js(`document.getElementById("title").value = ""`);
+      await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: FOUR });
+      await until(`/^4 stems/.test(document.getElementById("stem-status").textContent)`, "the song of four stems", 60000);
+    };
+    await four();
+    assert.equal(await js(`document.getElementById("title").value`), "", "no title from these names");
+    await js(`(() => { const t = document.getElementById("title"); t.value = "cut"; t.dispatchEvent(new Event("input", { bubbles: true })); t.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await js(`document.getElementById("spd-k-2").click(); document.getElementById("spd-k3").click()`); await pick("spd-pitch", "kept");
+    const mine = JSON.stringify([["x 0.67", "x 2"], "kept", "vocoder", false, "pitch kept"]);
+    assert.equal(await shown(), mine);
+    await sleep(300); await cdp("Page.reload"); await sleep(300); await until(ready, "page ready again");
+    await four();
+    await sleep(300);
+    assert.equal(await shown(), mine, "the plan back with the stems, no title typed");
+    await js(`document.getElementById("spd-k3").click()`);
+    await sleep(300); await cdp("Page.reload"); await sleep(300); await until(ready, "page ready again");
+    await load();
+    assert.equal(JSON.parse(await shown())[0].length, 0, "the two-stem song has no plan");
+    await four();
+    await sleep(300);
+    assert.equal(await shown(), JSON.stringify([["x 0.67"], "kept", "vocoder", false, "pitch kept"]), "the plan as the key left it");
+    await js(`document.getElementById("spd-k-2").click()`); await pick("spd-pitch", "tape");
+    assert.equal(JSON.parse(await shown())[0].length, 0);
   });
   await check("the preview with baked speeds: its image carries the plan as it is now (not a kept one from before the keys); a long pack says what it is at; function + rwd plays the step's own tracks, tape-style and pitch kept; stop while it packs leaves it whole", async () => {
     const P = `import("/sp-1ll/preview.mjs")`;
+    let X1 = [], AT = []; // the tracks of the loaded song: its stems at x 1, and at the step baked
     const pick = (id, v) => js(`(() => { const s = document.getElementById("${id}"); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
     const on = (what) => until(`${P}.then((m) => m.state().on && !m.state().busy && m.state().since > 2)`, what, 60000, `document.getElementById("bar").textContent`);
     const stop = async () => { await js(`document.getElementById("stop").click()`); await sleep(300); };
     const byte199 = () => js(`${P}.then((m) => m.state().image[199])`);
     // a step down on the engine (function + rwd, as the rack's keys send them), then: which of the image's tracks its last reads lie in
-    // (between the keys the engine must have run: two of its reports are waited for, since one may have been on its way before the key;
-    // a fixed 30 ms was not enough on a busy machine, where the audio thread took the three keys in one go and no step was made)
+    // (function held while the engine runs: two of its reports are waited for, since one may have been on its way before the key; the
+    // rocker's tap down and up in one task, so its length does not hang on the page's timers: a tap is under 250 ms, a hold is the brake)
     const stepDown = () => js(`Promise.all([${P}, import("/sp-1ll/live.mjs")]).then(async ([m, L]) => {
       const ran = async () => { const n = m.state().since + 2; while (m.state().on && m.state().since < n) await new Promise((r) => setTimeout(r, 10)); };
-      m.key(L.K.fn, true); await ran(); m.key(L.K.rwd, true); await ran(); m.key(L.K.rwd, false); await ran(); m.key(L.K.fn, false); })`);
+      m.key(L.K.fn, true); await ran(); m.key(L.K.rwd, true); m.key(L.K.rwd, false); await ran(); m.key(L.K.fn, false); })`);
     const tracks = () => js(`Promise.all([${P}, import("/sp-1ll/song.mjs")]).then(([m, G]) => { const img = m.state().image, t = G.parseBakeTable(img), h = G.parseSongHeader(img);
       const ext = [...h.stems.filter((s) => s.len).map((s, i) => ["x1 stem " + i, s.start, s.len]), ...(t ? t.speeds : []).map((x) => ["step " + x.step + " stem " + x.stem, x.start, x.len])];
-      return [...new Set(m.state().stat.reads.slice(-8).map((a) => (ext.find((e) => a >= e[1] && a < e[1] + e[2]) || ["other"])[0]))].sort(); })`);
+      return [...new Set(m.state().stat.reads.slice(-${2 * AT.length}).map((a) => (ext.find((e) => a >= e[1] && a < e[1] + e[2]) || ["other"])[0]))].sort(); })`);
     const sum = () => js(`Promise.all([${P}, import("/sp-1ll/song.mjs")]).then(([m, G]) => { const img = m.state().image, x = G.parseBakeTable(img).speeds[0]; return G.crc32(img.subarray(x.start * 512, (x.start + x.len) * 512)); })`);
-    const atStep = async (what) => { await stepDown();
-      for (const t0 = Date.now(); Date.now() - t0 < 8000 && JSON.stringify(await tracks()) !== JSON.stringify(["step -1 stem 0", "step -1 stem 1", "step -1 stem 2", "step -1 stem 3"]);) await sleep(100);
-      assert.deepEqual(await tracks(), ["step -1 stem 0", "step -1 stem 1", "step -1 stem 2", "step -1 stem 3"], `${what}: the tracks the engine reads after function + rwd (${await js(`${P}.then((m) => JSON.stringify({ nacks: m.state().stat.nacks, nack: m.state().stat.nack, tflags: m.state().image[31], bpm: new DataView(m.state().image.buffer).getUint32(20, true) / 65536, pos: m.state().stat.pos }))`)})`); };
+    // the engine's last reads lie in these tracks only (waited for: a song's first reads are its header's, and a step lands on a beat)
+    const reading = async (want, what) => {
+      for (const t0 = Date.now(); Date.now() - t0 < 8000 && JSON.stringify(await tracks()) !== JSON.stringify(want);) await sleep(100);
+      const facts = `${P}.then((m) => JSON.stringify({ nacks: m.state().stat.nacks, tflags: m.state().image[31], pos: m.state().stat.pos }))`;
+      assert.deepEqual(await tracks(), want, `${what} (${await js(facts)})`);
+    };
+    const atStep = async (what) => { assert.equal(await js(PADS), "hot cues", "the set's function + track mode at the tap"); await stepDown(); await reading(AT, `${what}: the tracks the engine reads after function + rwd`); };
     // (the song speed's steps are function + rwd / fwd in every set but a chord set, where the rocker is the chords': hot cues here)
+    const PADS = `document.getElementById([...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track").htmlFor).value`;
     const mode = (v) => js(`(() => { const s = document.getElementById([...document.querySelectorAll("#set-settings label")].find((x) => x.textContent === "function + track").htmlFor); s.value = ${JSON.stringify(v)}; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-    await mode("hot cues");
+    // a song of four stems, and one of two (two slots with no stem: the step lands all the same)
+    for (const files of [FOUR, [wav, vox]]) {
+    const N = files.length;
+    X1 = [...Array(N).keys()].map((i) => `x1 stem ${i}`); AT = [...Array(N).keys()].map((i) => `step -1 stem ${i}`);
     while (await js(`!!document.querySelector("#stems button.rm")`)) await js(`document.querySelector("#stems button.rm").click()`);
-    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files: FOUR });
-    await until(`/^4 stems/.test(document.getElementById("stem-status").textContent) && !/detecting/.test(document.getElementById("detect-status").textContent)`, "the song of four stems", 60000);
+    await cdp("DOM.setFileInputFiles", { nodeId: (await cdp("DOM.querySelector", { nodeId: (await cdp("DOM.getDocument")).root.nodeId, selector: "#files" })).nodeId, files });
+    // (the pitch analysis done too: its note track is part of the image, and a preview playing when it comes in is loaded again, at x 1)
+    await until(`/^${N} stems/.test(document.getElementById("stem-status").textContent) && !/detecting/.test(document.getElementById("detect-status").textContent) && !/analyzing/.test(document.getElementById("nt-status").textContent)`, `the song of ${N} stems`, 60000);
+    await mode("hot cues"); // (set once the song is in: set before, a page just loaded took its stored set after it, the default one, where the rocker is the chords')
+    assert.equal(await js(PADS), "hot cues");
     await js(`(() => { window.__bar = []; new MutationObserver(() => window.__bar.push(document.getElementById("bar").textContent)).observe(document.getElementById("bar"), { childList: true, characterData: true, subtree: true }); })()`);
     await js(`import("/sp-1ll/preview.mjs").then((m) => m.seek(0, true))`);
     await js(`document.getElementById("play").click()`); await on("the preview, no speeds");
     assert.equal(await byte199(), 0);
-    assert.deepEqual(await tracks(), ["x1 stem 0", "x1 stem 1", "x1 stem 2", "x1 stem 3"]);
+    await reading(X1, "no speeds: the stems at x 1");
     await stop();
     // a key lit after that preview: the next one's image has the step
     await js(`document.getElementById("spd-k-1").click()`);
@@ -2073,7 +2123,7 @@ try {
     await js(`window.__bar.length = 0`);
     await pick("spd-pitch", "kept");
     await until(`${P}.then((m) => m.state().on && !m.state().busy && m.state().image[199] === 0x84)`, "packed again, pitch kept", 60000, `document.getElementById("bar").textContent`);
-    assert.ok((await js(`window.__bar`)).some((t) => /^stretching (drums|bass|other|vocals) to x 0\.75, pitch kept: stem \d of 4, \d+ %…$/.test(t)), `the bar while it packed: ${JSON.stringify(await js(`window.__bar.slice(0, 8)`))}`);
+    assert.ok((await js(`window.__bar`)).some((t) => /^stretching (drums|bass|other|vocals) to x 0\.75, pitch kept: stem \d of [24], \d+ %…$/.test(t)), `the bar while it packed: ${JSON.stringify(await js(`window.__bar.slice(0, 8)`))}`);
     await js(`import("/sp-1ll/preview.mjs").then((m) => m.seek(0))`); await sleep(400);
     await atStep("pitch kept");
     assert.notEqual(await sum(), tape, "the step's first track is not the tape-style one");
@@ -2088,7 +2138,9 @@ try {
     await js(`document.getElementById("play").click()`); await on("the next play");
     assert.equal(await byte199(), 0x84);
     await stop();
-    await js(`document.getElementById("spd-k-1").click()`); await pick("spd-pitch", "tape"); await pick("spd-method", "vocoder"); await mode("");
+    await js(`document.getElementById("spd-k-1").click()`); await pick("spd-pitch", "tape"); await pick("spd-method", "vocoder");
+    }
+    await mode("");
   });
   await check("no console errors, no dialogs, all rendered text lowercase", async () => {
     assert.deepEqual(problems(), []);

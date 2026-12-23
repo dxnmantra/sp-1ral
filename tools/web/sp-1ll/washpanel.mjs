@@ -424,7 +424,7 @@ const named = (name, ...rows) => el("div", { className: "kgn" }, el("span", { cl
 function moverFields(box) {
   const list = [0, 1, 2].map((i) => ({ shape: null, target: "level", amount: 16, period: SET.moverPeriod(16), ...(ctx.movers()[i] || {}) }));
   const said = (m) => { const secs = m.period < 10 ? m.period.toFixed(1) : m.period.toFixed(0);
-    return !m.shape ? "off." : !m.amount ? "amount 0: off." : `once every ${secs} s. ${SET.moverCost(m, washed(), ctx.size?.().hs === 1)}`; };
+    return !m.shape ? "off." : !m.amount ? "amount 0: off." : `once every ${secs} s. ${SET.moverCost(m, washed(), ctx.size?.().hs ?? 1, ctx.cy?.())}`; };
   // a change: the set's movers (those up to the last one that is on), and each mover's line; the knob in the hand is not rebuilt
   const put = () => { let n = 3; while (n && !list[n - 1].shape) n--; ctx.setMovers(list.slice(0, n)); list.forEach((m, i) => { $(`wash-mv${i}-note`).textContent = said(m); }); };
   box.setAttribute("aria-label", "movers");

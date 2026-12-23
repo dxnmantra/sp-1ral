@@ -4,7 +4,7 @@
 // pitch-kept tracks themselves. The song format's side (the tracks' place in the image, the header's byte) is
 // song.mjs's: the steps, their ratios and a track's frames come from there, and forPack() makes its packer's options.
 import { stretch } from "./stretch.mjs";
-import { SPEED_STEPS, SPEED_Q16, speedFrames, tableBlocks, speedPad, lofi, lofiList, toMono } from "./song.mjs";
+import { SPEED_STEPS, SPEED_Q16, speedFrames, tableBlocks, speedPad, lofi, lofiList, toMono, allocate } from "./song.mjs";
 
 /** The steps, the device's (function + rwd / fwd), and each one's speed (the format's: Q16 as the engine counts it), and its name. */
 export const STEPS = SPEED_STEPS, Q16 = SPEED_Q16;
@@ -53,11 +53,13 @@ export function sizeLine(p, z) {
 /** The packer's options for a plan. made: a pitch-kept plan's tracks, made here: [{ step, stems: [a stem each, as
  *  stored: storedAt()], wash: the wash's tracks at that step or null }]. */
 export const forPack = (p, made = null) => (p.steps.length ? { speeds: [...p.steps], speedPitch: p.pitch, ...(made ? { speedTracks: made } : {}) } : {});
-/** Why a plan cannot be uploaded, in plain words; "": it can. z: sizes(); free: bytes left in the card's song region
- *  after the song at x 1 (null: no card read). */
-export function refusal(p, z, free = null) {
-  if (!p.steps.length || free === null || z.bytes <= free) return "";
-  return `the baked speeds are ${mib(z.bytes)}, ${mib(z.bytes - free)} more than the card's song region holds. bake fewer speeds, or make room on the card.`;
+/** Why a plan cannot be uploaded, in plain words; "": it can. z: sizes(); blocks: the song's without the speeds; room:
+ *  the card's catalog, { entries, end } (null: no card read). The place is looked for as the upload does (allocate). */
+export function refusal(p, z, blocks, room = null) {
+  if (!p.steps.length || !room) return "";
+  const n = blocks + z.bytes / 512; // the image the upload asks the card for, in blocks
+  try { allocate(room.entries, n, room.end); return ""; } catch { /* no place for it */ }
+  return `the baked speeds are ${mib(z.bytes)}: the song with them is ${mib(n * 512)}, and the card's song region has no place that long. bake fewer speeds, or make room on the card.`;
 }
 
 /** x (interleaved stereo int16) at exactly n frames: cut, or silence after it (a stretched track is a frame or two off the player's count). */

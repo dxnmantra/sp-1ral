@@ -80,6 +80,15 @@ export const voiceAt = (c, cy, h) => { const d = Math.min(cy.cy_vdec, c); return
 
 /** A slot panned off center (engine.h ENG_PAN_CY), cycles a frame at 48 kHz. */
 export const CY_PAN = 4;
+/** A lane's cycles, and a slot it is bound to (engine.c cy_def: ENG_CY_LANE, ENG_CY_LBIND). */
+export const CY_LANE = 2, CY_LBIND = 1;
+/** What a mover of the wash adds to the model with the wash up (engine.c lane_cost, mov_pans, mov_filters): own, its
+ *  cycles (a lane's; one on the stems is bound to three slots more), and each, what every washed stem adds (a pan, a
+ *  DJ filter), at the song's rate. cy: the tuning's table by name. */
+export function moverCycles(target, cy, h) {
+  const stems = ["level", "pan", "filter"].includes(target);
+  return { own: CY_LANE + (stems ? 3 * CY_LBIND : 0), each: target === "pan" ? rc(CY_PAN, h) : target === "filter" ? rc(cy.cy_filter, h) : 0 };
+}
 const panCost = (pan, n, h) => (pan || []).slice(0, n).filter((p) => Math.floor((p || 0) * 31 + 0.5)).length * rc(CY_PAN, h);
 /** What mono stems save (engine.c voice_cost): half a decode each, cy_vdec >> lofi; mono = header byte 197. */
 export const monoSave = (mono, n, cy, lofi) => [0, 1, 2, 3].filter((i) => i < n && mono >> i & 1).reduce((a, i) => a + (cy.cy_vdec >> shOf(lofi, i)), 0);

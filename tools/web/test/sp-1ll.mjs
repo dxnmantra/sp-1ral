@@ -1556,9 +1556,20 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   assert.deepEqual([0.3, 60, 4].map((x) => SETM.moverStep(x)), [0, 31, 15]);
   assert.ok([0, 7, 16, 31].every((n) => SETM.moverStep(SETM.moverPeriod(n)) === n));
   assert.deepEqual([SETM.moverCost({ shape: null, target: "level", amount: 9 }), SETM.moverCost({ shape: "sine", target: "level", amount: 0 })], ["", ""]);
-  assert.equal(SETM.moverCost({ shape: "saw", target: "pan", amount: 9 }, 2), "costs nothing with the wash down; with it up, 9 cycles a frame (5, and 2 a washed stem: 2).");
-  assert.match(SETM.moverCost({ shape: "saw", target: "filter", amount: 9 }, 3, false), /a dj filter on 3 washed stems\. no room/, "a 48 kHz song: the filter's cycles are not known, none given");
-  assert.match(SETM.moverCost({ shape: "square", target: "ring", amount: 1 }), /^2 cycles a frame on the ring;/);
+  // the lines' numbers are the cost model's (chains.mjs moverCycles: the engine's lane and pan constants, the tuning's filter), at the song's rate
+  { const eng = fs.readFileSync(path.join(REPO, "apps/sp-1ll/engine/engine.c"), "utf8"), engh = fs.readFileSync(path.join(REPO, "apps/sp-1ll/engine/engine.h"), "utf8");
+    assert.deepEqual([C.CY_LANE, C.CY_LBIND, C.CY_PAN], [+eng.match(/\[ENG_CY_LANE\] = (\d+)/)[1], +eng.match(/\[ENG_CY_LBIND\] = (\d+)/)[1], +engh.match(/#define ENG_PAN_CY\s+(\d+)/)[1]]);
+    const cy = Object.fromEntries(T.FIELDS.map((f) => [f[0], f[1]])), mv = (target) => ({ shape: "saw", target, amount: 9 }), up = "costs nothing with the wash down; with it up, ";
+    assert.deepEqual(["level", "pan", "filter", "ring"].flatMap((t) => [1, 0].map((h) => { const c = C.moverCycles(t, cy, h); return [c.own, c.each]; })), [[5, 0], [5, 0], [5, 2], [5, 4], [5, 28], [5, 55], [2, 0], [2, 0]]);
+    assert.equal(SETM.moverCost(mv("level"), 2), `${up}5 cycles a frame.`);
+    assert.equal(SETM.moverCost(mv("pan"), 2), `${up}9 cycles a frame (5, and 2 a washed stem: 2).`);
+    assert.equal(SETM.moverCost(mv("pan"), 2, 0), `${up}13 cycles a frame (5, and 4 a washed stem: 2).`, "a 48 kHz song: a pan is 4");
+    assert.equal(SETM.moverCost(mv("pan")), `${up}5 cycles a frame and 2 more a washed stem.`);
+    assert.equal(SETM.moverCost(mv("filter"), 2), `${up}61 cycles a frame (5, and a dj filter on 2 washed stems: 28 each). no room: that stem's filter is not moved.`, "the sum the model has: 61");
+    assert.equal(SETM.moverCost(mv("filter"), 3, 0), `${up}170 cycles a frame (5, and a dj filter on 3 washed stems: 55 each). no room: that stem's filter is not moved.`);
+    assert.equal(SETM.moverCost(mv("filter"), 1, 1, { ...cy, cy_filter: 40 }), `${up}25 cycles a frame (5, and a dj filter on 1 washed stem: 20 each). no room: that stem's filter is not moved.`, "the tuning's table");
+    assert.equal(SETM.moverCost(mv("filter")), `${up}5 cycles a frame and a dj filter on each washed stem (28 cycles each). no room: that stem's filter is not moved.`);
+    assert.match(SETM.moverCost(mv("ring")), /^2 cycles a frame on the ring;/); }
   assert.deepEqual([...setRecord({ settings: { wash: { movers: [{ shape: "sine", target: "filter", amount: 31, period: 60 }, { shape: null, target: "level", amount: 16, period: 6.4 }, { shape: "random", target: "space", amount: 16, period: 0.3 }] } } }).subarray(501, 507)], [249, 251, 0 | 16 << 3, 1 | SETM.moverStep(6.4) << 3, 132, 4]);
   // a set of songs with and without a baked wash is told; all with, all without, none: nothing to tell
   assert.match(SETM.washMixNote([3, 0, 4]), /^2 of 3 songs have a baked wash/);
@@ -2581,10 +2592,19 @@ test("speeds: a song's plan (steps, tape-style or pitch kept, the method), what 
     assert.equal(img.length, G.packSong(pcm, { lofi: 1, mono: 2, speeds: [-1] }).length);
     assert.deepEqual([SPD.fit(kept, 2).length, SPD.fit(kept.subarray(0, 4), 5).length, SPD.fit(kept, kept.length / 2) === kept], [4, 10, true]); }
   // refused only for the card's room
-  assert.equal(SPD.refusal(SPD.plan(null), SPD.sizes(SPD.plan(null), [1]), 0), "", "no step: nothing to refuse");
-  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), z, 1048576), "the baked speeds are 7.3 mib, 6.3 mib more than the card's song region holds. bake fewer speeds, or make room on the card.");
-  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), z, 1e9), "");
-  assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3] }), z), "", "no card read: not refused here");
+  // refused only for the card's room, counted as the upload asks the card for it: the image's blocks, placed by the catalog's own first fit
+  { const pcm = [stem(1300, 1), stem(1300, 2)], wash = { group: 3, shift: 1, tracks: [stem(650, 3), stem(650, 4)] }, p = SPD.plan({ steps: [-3, 3], pitch: true });
+    for (const w of [null, wash]) {
+      const base = G.packSong(pcm, { lofi: 1, wash: w }).length / 512, n = G.packSong(pcm, { lofi: 1, wash: w, speeds: p.steps }).length / 512;
+      const zz = SPD.sizes(p, [650, 650], w ? [650, 650] : []), at = (end, entries = []) => SPD.refusal(p, zz, base, { entries, end });
+      assert.equal(base + zz.bytes / 512, n, "the blocks counted are the image's");
+      assert.deepEqual([at(G.DATA + n - 1) !== "", at(G.DATA + n), at(G.DATA + n + 1)], [true, "", ""], "a block under, exact, a block over");
+      assert.deepEqual([at(G.DATA + 16 + n - 1, [{ start: G.DATA, len: 3 }]) !== "", at(G.DATA + 16 + n, [{ start: G.DATA, len: 3 }])], [true, ""], "after a song on the card: its place starts on the catalog's 16 blocks");
+      assert.throws(() => G.allocate([], n, G.DATA + n - 1)); assert.equal(G.allocate([], n, G.DATA + n), G.DATA);
+    }
+    assert.equal(SPD.refusal(SPD.plan(null), SPD.sizes(SPD.plan(null), [1]), 1, { entries: [], end: G.DATA }), "", "no step: nothing to refuse");
+    assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3], pitch: true }), z, 2048, { entries: [], end: G.DATA + 4096 }), "the baked speeds are 7.3 mib: the song with them is 8.3 mib, and the card's song region has no place that long. bake fewer speeds, or make room on the card.");
+    assert.equal(SPD.refusal(SPD.plan({ steps: [-3, 3] }), z, 2048), "", "no card read: not refused here"); }
   assert.deepEqual(SPD.forPack(SPD.plan(null)), {});
   assert.deepEqual(SPD.forPack(SPD.plan({ steps: [2, -1], pitch: true }), [{ step: -1 }]), { speeds: [-1, 2], speedPitch: true, speedTracks: [{ step: -1 }] });
 });

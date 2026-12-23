@@ -532,7 +532,9 @@ its grains follow the stretched song; it is not the x 1 wash stretched. The pack
 tracks as `speedTracks` (`packSong`) / `speed_tracks` (`sprl_song.pack`): a step's stems and wash
 tracks, of the frames the tape-style ones have, stored in their place. The player plays a baked
 step's tracks as they are, whichever way they were made. The plan is the song's, kept in the
-browser by its title. The wash plate's audition says where its speed step is baked, and plays a
+browser by its stems (their names and lengths; a plan kept by a title before is still found by it).
+The upload is refused before any work where the card's catalog has no place for the image, counted
+block for block as the packer lays it out. The wash plate's audition says where its speed step is baked, and plays a
 step baked pitch kept from the stretched stems (made once, kept until the song, the step or the
 method changes).
 

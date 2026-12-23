@@ -3,6 +3,9 @@
 // what tools/sprl_song.py set_from_json makes. Block 0: lanes, settings, counts, 8 shapes;
 // the set list from block 1; the scenes from block 9.
 import { BLOCK, ROLES, crc32, keyByte } from "./song.mjs";
+import { moverCycles } from "./chains.mjs";
+import * as T from "./tune.mjs";
+const TUNE_DEFAULT = Object.fromEntries(T.FIELDS.map((f) => [f[0], f[1]])); // the cost table as the device has it with no tuning record
 
 export const SET_ITEMS = 1, SET_SCENES = 9, SCENES = 16, ITEM_MAX = 256, SHAPES = 8;
 export const LANE_SRC = ["off", "shape", "follow", "random", "env"];
@@ -73,15 +76,15 @@ export const MOVER_SHAPES = ["sine", "saw", "square", "random"], MOVER_TARGETS =
 export const moverPeriod = (n) => 0.3 * 200 ** (n / 31); // a period byte's seconds
 /** A period's byte (0 .. 31) for seconds, as the record stores it. */
 export const moverStep = (secs) => Math.max(0, Math.min(31, Math.round(31 * Math.log(secs / 0.3) / Math.log(200))));
-/** What a mover costs the device, in plain words (the cost model's own numbers; washed: how many stems are in the wash,
- *  lofi: the song is a 24 kHz one, the rate the filter's cycles are known for). "": the mover is off. */
-export function moverCost(m, washed = 0, lofi = true) {
+/** What a mover costs the device, in plain words: the cost model's own numbers (chains.mjs moverCycles), for the
+ *  song's rate (hs) and the tuning's table (cy); washed: how many stems are in the wash. "": the mover is off. */
+export function moverCost(m, washed = 0, hs = 1, cy = TUNE_DEFAULT) {
   if (!m?.shape || !m.target || !m.amount) return "";
-  const n = washed ? `${washed} washed stem${washed > 1 ? "s" : ""}` : "each washed stem";
-  if (m.target === "level") return "costs nothing with the wash down; with it up, 5 cycles a frame.";
-  if (m.target === "pan") return `costs nothing with the wash down; with it up, ${washed ? `${5 + 2 * washed} cycles a frame (5, and 2 a washed stem: ${washed})` : "5 cycles a frame and 2 more a washed stem"}.`;
-  if (m.target === "filter") return `costs nothing with the wash down; with it up, 5 cycles a frame and a dj filter on ${n}${lofi ? ` (28 cycles each${washed ? `: ${28 * washed}` : ""})` : ""}. no room: that stem's filter is not moved.`;
-  return `2 cycles a frame on the ${m.target}; it moves the ${m.target} down from where its fader has it and back, never above.`;
+  const { own, each } = moverCycles(m.target, cy, hs), n = `${washed} washed stem${washed > 1 ? "s" : ""}`, up = "costs nothing with the wash down; with it up, ";
+  if (m.target === "level") return `${up}${own} cycles a frame.`;
+  if (m.target === "pan") return `${up}${washed ? `${own + each * washed} cycles a frame (${own}, and ${each} a washed stem: ${washed})` : `${own} cycles a frame and ${each} more a washed stem`}.`;
+  if (m.target === "filter") return `${up}${washed ? `${own + each * washed} cycles a frame (${own}, and a dj filter on ${n}: ${each} each)` : `${own} cycles a frame and a dj filter on each washed stem (${each} cycles each)`}. no room: that stem's filter is not moved.`;
+  return `${own} cycles a frame on the ${m.target}; it moves the ${m.target} down from where its fader has it and back, never above.`;
 }
 function washMovers(w) {
   const mv = w?.movers ?? [], out = new Uint8Array(6);

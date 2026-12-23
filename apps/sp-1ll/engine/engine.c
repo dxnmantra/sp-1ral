@@ -175,6 +175,7 @@ static void land_fit(struct eng *e);
 static void voice_track(struct eng *e, struct eng_voice *v, int32_t keep);
 static bool bk_ride(const struct eng *e);
 static bool aligned(const struct eng *e, int n);
+static const struct eng_slot *vslot(const struct eng *e, const struct eng_voice *v);
 static int cache_slot(const struct eng_voice *v, int32_t b);
 static int64_t tl_pos(const struct eng *e, int j, int64_t at);
 static int64_t tl_frames(const struct eng_tl *t, int64_t m);
@@ -698,17 +699,28 @@ static uint32_t track_at(const struct eng_song *s, int k, int lv, int step)
  * one it reads now (the cache's tags). The blocks from there are read ahead of the beat beside
  * the path (hint) and kept through the turn, so the voice plays on with no gap.
  */
+/* A voice whose place on a beat to come is known: on its timeline, or its slot at half speed
+ * (off the timeline, on from where it is at half the song's rate).
+ */
+static bool spd_known(const struct eng *e, int n)
+{
+	const struct eng_voice *v = &e->voice[n];
+
+	return aligned(e, n) || (vslot(e, v)->half && !vslot(e, v)->rev && !v->det && !v->br && !v->hold);
+}
+
 static bool spd_ahead(const struct eng *e, int n, int64_t *f, int32_t *off)
 {
 	const struct eng_voice *v = &e->voice[n];
 	const struct eng_tl *t = v->tl >= 0 ? &e->tl[v->tl] : NULL;
 	int to = t ? tl_bake(e, t) : 0;
+	int64_t beat = (e->g0_q + (int64_t)e->beat_q) >> 32;
 
-	if (!e->spd_turn || e->bpm_steps != 1 || !t || to == t->bstep || v->bk & BK_FROZEN || !aligned(e, n)) {
+	if (!e->spd_turn || e->bpm_steps != 1 || !t || to == t->bstep || v->bk & BK_FROZEN || !spd_known(e, n)) {
 		return false;
 	}
-	int64_t p = tl_pos(e, v->tl, (e->g0_q + (int64_t)e->beat_q) >> 32);
-	bool lp = e->loop_on && t->lp && t->lz > t->la && p >= t->la;
+	int64_t p = aligned(e, n) ? tl_pos(e, v->tl, beat) : v->ipos + tl_frames(t, beat > e->M ? beat - e->M : 0) / 2;
+	bool lp = aligned(e, n) && e->loop_on && t->lp && t->lz > t->la && p >= t->la;
 
 	if (lp && p >= t->lz) {
 		p = t->la + (p - t->la) % (t->lz - t->la); /* inside the loop */
@@ -797,7 +809,7 @@ static void spd_turn(struct eng *e, int j, int to)
 			continue;
 		}
 		/* the new track as blocks from the old one: what was read ahead of the turn (spd_ahead) */
-		int32_t keep = aligned(e, i) ? (int32_t)(track_at(&t->song, v->stem, v->bk, to) - v->lba) : 0;
+		int32_t keep = spd_known(e, i) ? (int32_t)(track_at(&t->song, v->stem, v->bk, to) - v->lba) : 0;
 
 		p = q_scale((int64_t)((uint64_t)v->ipos << 32) + (int64_t)v->frac * v->dir, a, b);
 		v->ipos = v->dir > 0 ? p >> 32 : -((-p) >> 32);

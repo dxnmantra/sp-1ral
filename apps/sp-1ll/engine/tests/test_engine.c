@@ -1788,6 +1788,49 @@ static void test_speed_baked_loop(void)
 	make_songs();
 }
 
+/* A slot at half speed keeps playing through a speed step: it is off the timeline, but its
+ * place on the beat is known (where it is, on at half the song's rate), so its new track is
+ * read ahead as the others' are (it was cut for the turn and silent until its ring was full
+ * again: 20 ms with a read every block, 60 at every 4, 150 at every 8). A read every block,
+ * every 4 and every 8: the step lands, the slot is never cut, its voice never silent.
+ */
+static void test_speed_baked_half(void)
+{
+	for (int lat = 0; lat < 8; lat += lat ? 4 : 3) {
+		int turned = -1, quiet = 0;
+
+		spd_song(0x04);
+		setup(lat, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.fn_brake = false;
+		play_from_start();
+		run(300);
+		key(ENG_T2, true);
+		run(5);
+		tap(ENG_RWD);
+		key(ENG_T2, false);
+		run(450);
+		CHECK(E.slot[1].half && !E.slot[1].rev);
+		key(ENG_FN, true);
+		run(5);
+		key(ENG_RWD, true);
+		for (int b = 0; b < 900; b++) {
+			const struct eng_voice *v = &E.voice[E.slot[1].va];
+
+			step();
+			if (b == 2) {
+				key(ENG_RWD, false);
+				key(ENG_FN, false);
+			}
+			turned = turned < 0 && E.tl[0].bstep == -1 ? b : turned;
+			quiet += E.spd_dip || v->under || v->uf < 1.0f || E.slot[1].mute.v < 1.0f;
+		}
+		CHECK(turned >= 0 && quiet == 0 && E.slot[1].half);
+		CHECK(E.underruns == 0 && E.nacks == 0);
+	}
+	make_songs();
+}
+
 static void test_speed_baked(void)
 {
 	for (int loop = 0; loop < 2; loop++) {
@@ -15251,6 +15294,7 @@ int main(int argc, char **argv)
 	test_speed_baked_place();
 	test_speed_baked_rev_wait();
 	test_speed_baked_loop();
+	test_speed_baked_half();
 	test_speed_baked_play();
 	test_speed_baked_cue();
 	test_track_rocker();

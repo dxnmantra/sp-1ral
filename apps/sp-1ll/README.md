@@ -509,8 +509,10 @@ speed and reverse, the brake, the note track, a jam and its replay. The step lan
 a cut from one track to the same music on the other, with no gap: the new tracks' first 8 blocks
 a stem are read between the tap and the beat, behind the reads the music in play needs, and a
 step whose blocks are not there on its beat lands on the next one (a tap closer than about 20 ms
-to a beat, 50 ms where a read takes 4 audio blocks). A reversed or half-speed slot cannot be read
-ahead: it is cut where the step lands until its ring is full (20 to 26 ms with a read every audio block). A step the song does
+to a beat, 50 ms where a read takes 4 audio blocks). A half-speed slot is read ahead too, from
+its own place (where it will be on the beat at half the song's rate), and a Play loop's blocks
+through the loop's end to its start. A reversed slot cannot be read
+ahead: it is cut where the step lands until its ring is full. A step the song does
 not carry is resampled as before and may be refused. The card pays: a song with all six steps is
 about 8 times its size.
 

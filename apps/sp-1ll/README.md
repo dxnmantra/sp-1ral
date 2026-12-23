@@ -986,11 +986,12 @@ After Function (or a mix-in) the faders hold their values until moved `mac_picku
 the next 1/16 of the beat at least 30 ms later. In a granular set a
 volume does not go to its fader: the fader is where the wash's layer left it, far from the
 volume (a glide to it took a stem down while the hand pushed its fader up). From its first move
-the volume goes with the hand from where it is, by the part of the fader's travel left that way:
-down, it reaches 0 where the fader does; up, it reaches full where the fader does; back where the
-fader was left it is what it was. Never against the hand, never faster than 3 % of the range in
-2 ms; once the two meet (at an end of the travel) it is the plain fader again. Where little
-travel is left (a fader left near an end) the volume moves steeply over it. The faders read nothing while a Track, Play or
+the volume goes with the hand, every move scaled from where the fader and the volume are then, by
+the part of the fader's travel left that way: down, it reaches 0 where the fader does; up, it
+reaches full where the fader does; a hand that turns around scales the other way from there.
+Never against the hand, never faster than 3 % of the range in 2 ms, and the fader's noise at rest
+moves nothing; once the two meet (at an end of the travel) it is the plain fader again. Where
+little travel is left (a fader near an end) the volume moves steeply over it. The faders read nothing while a Track, Play or
 vol key is down (the rail). A fader moved under one on the same layer (a volume at home, a macro
 or a draw point inside one Function hold) is taken when the key is let go: its first read
 after the release is not acted on, and once it has held still for two scans (or the next read

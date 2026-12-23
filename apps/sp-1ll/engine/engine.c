@@ -4280,54 +4280,61 @@ static bool follow(struct eng *e, struct eng_ramp *r, bool *wait, bool *glide, u
 }
 
 /* Back from the wash's layer the fader is where the layer left it, far from the volume. The
- * volume holds until the fader is moved, and then moves with the hand from where it is, by the
- * part of the fader's travel left that way: down from (p0, v0) it is v0 x pos / p0, up it is
- * v0 + (1 - v0) x (pos - p0) / (1023 - p0). Never against the hand and never a jump; back at p0
- * it is v0 again. Where the two meet (at an end of the travel, or before) it is the fader again.
+ * volume holds until the fader is moved, and then every move scales it from where the two are
+ * now, by the part of the fader's travel left that way: down from (p, v) it is v x pos / p, up
+ * it is v + (1 - v) x (pos - p) / (1023 - p). Never against the hand and never a jump, with
+ * travel to scale over wherever the hand turns around; at the end of the travel the hand reaches
+ * the two meet, and it is the fader again.
+ *
+ * The fader's noise is no move: the place scaled from (sp0) follows the readings FAD_NOISE
+ * behind them, so readings that go back and forth by less move nothing (scaled read by read they
+ * would walk the volume to the fader), and it counts as the travel's end where the fader is at
+ * its own.
  */
 #define VOL_SLEW 0.03f /* of the volume, a block: a fast hand on the plain fader */
 
-static float vol_scaled(const struct eng_slot *s, int pos)
+static float vol_place(int p)
 {
-	float v0 = (float)s->sv0 / 65535.0f;
-	int p0 = s->sp0;
-
-	if (pos <= p0) {
-		return p0 ? v0 * (float)pos / (float)p0 : 0.0f;
-	}
-	return v0 + (1.0f - v0) * (float)(pos - p0) / (float)(1023 - p0);
+	return clampf((float)(p - FAD_NOISE) / (float)(1023 - 2 * FAD_NOISE), 0.0f, 1.0f);
 }
 
-static void vol_scale(struct eng *e, int n, uint16_t prev, uint16_t val)
+static void vol_scale(struct eng *e, int n, uint16_t val)
 {
 	struct eng_slot *s = &e->slot[n];
+	int p = val > s->sp0 + FAD_NOISE ? val - FAD_NOISE : val + FAD_NOISE < s->sp0 ? val + FAD_NOISE : s->sp0;
+	float a = vol_place(s->sp0), b = vol_place(p), v = s->vol.tgt;
 
-	float off = vol_scaled(s, prev) - s->vol.tgt;
-
-	if (off > 1.0f / 1023.0f || off < -1.0f / 1023.0f) { /* moved by another hand (a scene, a loop): from where it is */
-		s->sp0 = prev;
-		s->sv0 = (uint16_t)(clampf(s->vol.tgt, 0.0f, 1.0f) * 65535.0f + 0.5f);
+	if (p != s->sp0) {
+		v = b < a ? v * b / a : b > a ? v + (1.0f - v) * (b - a) / (1.0f - a) : v;
+		s->sp0 = (uint16_t)p;
 	}
-	float v = vol_scaled(s, val), d = v > s->vol.v ? v - s->vol.v : s->vol.v - v;
+	if (val == 0 || val == 1023) {
+		v = (float)val / 1023.0f; /* (the end of its travel, from inside the noise of it too) */
+	}
+	if (v != s->vol.tgt) {
+		float d = v > s->vol.v ? v - s->vol.v : s->vol.v - v;
 
-	/* (where little travel is left the map is steep: no faster than VOL_SLEW a block) */
-	ramp_to(&s->vol, v, ENG_BLOCK * (1u + (uint32_t)(d / VOL_SLEW)));
-	gl_put(e, GL_VOL + n, (unsigned)(v * 1023.0f + 0.5f));
-	off = v - (float)val / 1023.0f;
-	s->scale = off >= 1.0f / 1023.0f || off <= -1.0f / 1023.0f;
+		/* (where little travel is left the map is steep: no faster than VOL_SLEW a block) */
+		ramp_to(&s->vol, v, ENG_BLOCK * (1u + (uint32_t)(d / VOL_SLEW)));
+		gl_put(e, GL_VOL + n, (unsigned)(v * 1023.0f + 0.5f));
+	}
+	float off = v - (float)val / 1023.0f;
+
+	/* (the fader again once the two have met and the volume is there: a read meanwhile would cut to it) */
+	s->scale = s->vol.left || off >= 1.0f / 1023.0f || off <= -1.0f / 1023.0f;
 }
 
 /* The fader was moved from pos `from`, where it waited: the volume goes with it from here on. */
 static void vol_catch(struct eng *e, int n, uint16_t from)
 {
 	struct eng_slot *s = &e->slot[n];
+	int p = e->fpos[n] < from ? from + FAD_NOISE : from - FAD_NOISE; /* (the hand is on its way: no slack to take up) */
 
 	s->wait = false;
 	s->glide = false;
 	s->scale = true;
-	s->sp0 = from;
-	s->sv0 = (uint16_t)(clampf(s->vol.tgt, 0.0f, 1.0f) * 65535.0f + 0.5f);
-	vol_scale(e, n, from, e->fpos[n]);
+	s->sp0 = (uint16_t)(p < 0 ? 0 : p > 1023 ? 1023 : p);
+	vol_scale(e, n, e->fpos[n]);
 }
 
 /* Fader n's read to what the fader means on this layer. True: left under the keys, to take. */
@@ -4370,7 +4377,7 @@ static bool fader_route(struct eng *e, int n, uint16_t prev, uint16_t val, int t
 		return false; /* a song with a baked wash: taken by a deliberate move (bk_pull) */
 	}
 	if (s->scale && !held && thaw == TH_MOVE) {
-		vol_scale(e, n, prev, val);
+		vol_scale(e, n, val);
 		return false;
 	}
 	uint16_t from = s->fref;

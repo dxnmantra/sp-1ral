@@ -532,8 +532,8 @@ struct eng_slot {
 	struct eng_ramp mute; /* 1 = audible */
 	bool wait;            /* layer switch: hold until the fader moves */
 	bool glide;           /* gliding to the next grid point */
-	bool scale;           /* back from a layer: the volume moves by the fader's travel left (sp0, sv0) */
-	uint16_t sp0, sv0;    /* ... from this position and volume (x 65535) */
+	bool scale;           /* back from a layer: the volume moves by the fader's travel left */
+	uint16_t sp0;         /* ... from this position (FAD_NOISE behind the readings) */
 	uint64_t glide_end;   /* output frame */
 	uint16_t fref;        /* fader position at the layer switch */
 	uint16_t ftouch;      /* last position that counted as a touch */

@@ -7214,7 +7214,7 @@ static void test_lofi(void)
 	}
 	double rms = sqrt(e2[1] / (500.0 * ENG_BLOCK)) / 32768.0;
 
-	CHECK(e2[0] == 0.0 && rms > 0.0015 && rms < 0.006); /* nothing without; about -51 dBFS out */
+	CHECK(e2[0] == 0.0 && rms > 0.000375 && rms < 0.0015); /* nothing without; about -63 dBFS out */
 	printf("  tape bed: %.1f dBFS rms on the master (x 0.5625 master volume)\n", 20.0 * log10(rms));
 	lofi_sh = 0;
 	lofi_hiss = 0;

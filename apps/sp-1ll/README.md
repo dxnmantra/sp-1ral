@@ -444,8 +444,8 @@ second), `open` (not cued: nothing is received), `cued` (received and dropped, c
 **Lo-fi songs.** The studio can store a song at 24 or 12 kHz (each stored frame is held 2 or
 4 frames on the device), at 12 or 8 bits. A lo-fi song (any stem stored lo-fi; the packers
 set header byte 504) plays over a tape bed: brown noise on the master while the song leads and
-plays, at the tuning record's `bed_lvl` (0 = off; default 2866, about -46 dBFS rms before the
-master volume; 5732, the top, is 6 dB more), whatever is cut or turned down, silent when stopped.
+plays, at the tuning record's `bed_lvl` (0 = off; default 717, about -58 dBFS rms before the
+master volume; 5732, the top, is 18 dB more), whatever is cut or turned down, silent when stopped.
 It is added to the finished mix, under the master volume: the granular window, the band bank and
 the echoes do not take it, so a wash never multiplies it (in the window it came back 16 to 21 dB
 louder at the wash end of fader 2). A lo-fi song reads 2 or 4 times

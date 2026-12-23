@@ -136,14 +136,14 @@ static void test_record(void)
 	 */
 	CHECK(SP1LL_T_BED_LVL == 90 && sp1ll_tune_fields[SP1LL_T_BED_LVL].def == ENG_BED_LVL &&
 	      sp1ll_tune_fields[SP1LL_T_BED_LVL].min == 0 &&
-	      sp1ll_tune_fields[SP1LL_T_BED_LVL].max == 2 * ENG_BED_LVL && c0.bed == ENG_BED_LVL);
+	      sp1ll_tune_fields[SP1LL_T_BED_LVL].max == 5732 && c0.bed == ENG_BED_LVL);
 	t = d;
 	t.v[SP1LL_T_BED_LVL] = 0;
 	CHECK(roundtrip(&t, &o) == SP1LL_TUNE_OK && o.v[SP1LL_T_BED_LVL] == 0);
 	sp1ll_tune_cfg(&o, &c1);
 	CHECK(c1.bed == 0);
 	t.v[SP1LL_T_BED_LVL] = 60000;
-	CHECK(roundtrip(&t, &o) == SP1LL_TUNE_CLAMPED && o.v[SP1LL_T_BED_LVL] == 2 * ENG_BED_LVL);
+	CHECK(roundtrip(&t, &o) == SP1LL_TUNE_CLAMPED && o.v[SP1LL_T_BED_LVL] == 5732);
 	t.v[SP1LL_T_BED_LVL] = 100;
 	n = sp1ll_tune_pack(&t, buf);
 	buf[2] = 90;

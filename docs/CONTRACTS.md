@@ -917,7 +917,7 @@ the tape bed's level (90 → 91; a record of 90 fields plays the default):
 | 87 | `cy_vdec` | 16 | 0-1333 | cycles a frame: a lo-fi voice's decode, the share of its cost a 24 kHz block does not halve |
 | 88 | `lofi_24k` | 1 | 0-1 | 1: a lo-fi song (stored at 24 or 12 kHz) mixes at 24 kHz, upsampled to 48 kHz at the output; 0: always 48 kHz |
 | 89 | `cy_midi` | 12 | 0-1333 | cycles a frame: a USB-MIDI clock (24 a beat, the stock USB driver's thread wake-ups) while it holds the tempo |
-| 90 | `bed_lvl` | 2866 | 0-5732 | the lo-fi tape bed's level on the master, linear: 0 off, 2866 about -46 dBFS rms before the master volume, 5732 about -40 (twice the value = + 6 dB) |
+| 90 | `bed_lvl` | 717 | 0-5732 | the lo-fi tape bed's level on the master, linear: 0 off, 717 about -58 dBFS rms before the master volume, 5732 about -40 (twice the value = + 6 dB) |
 
 A record written before 0.16.2 (82 fields) reads as `brake_style` 0, tape: the brake it had.
 
@@ -998,7 +998,7 @@ A song is a header block followed by its stems, each a run of ADPCM blocks (stem
 | 392 | u8 macro[4][25] |
 | 492 | u32 notes start, u16 notes len, u8 notes bits, u8 bakes (the baked wash: bits 0-3 the levels, 0 = none; bits 4-7 the washed stems, bit 4 + n = stem n; a track a washed stem and level: the bake table below) |
 | 500 | u32 orig_bpm, Q16.16 (pre-stretched songs: the tempo the song was counted at before the stretch, its own tempo divided by its ratio of the set tempo, so a song counted 2:1 has half its own here; `bpm` at 20 is then the tempo it was stretched to. The device reads `bpm` only) |
-| 504 | u8 tape bed (0 none; not 0: brown noise on the master while this song leads and plays, at the tuning record's `bed_lvl` (§11.1; by default about -46 dBFS rms before the master volume), added after the effects, the grains and the echoes. The packers set 1 on a song with a lo-fi stem. Before sp-1ll 0.24.0: a level 1-255 under the "other" stem); u24 stem pans (sp-1ll 0.19.0; 0 = all centered, older firmware plays them centered): 6 bits per stem, stem n in bits 6n..6n+5, two's complement -31 (left) .. 31 (right), -32 reads as -31; a mono stem (byte 197) pans as a point (constant power, +3 dB at either end), a stereo one as a balance (the far side down to off, the near side at 1) |
+| 504 | u8 tape bed (0 none; not 0: brown noise on the master while this song leads and plays, at the tuning record's `bed_lvl` (§11.1; by default about -58 dBFS rms before the master volume), added after the effects, the grains and the echoes. The packers set 1 on a song with a lo-fi stem. Before sp-1ll 0.24.0: a level 1-255 under the "other" stem); u24 stem pans (sp-1ll 0.19.0; 0 = all centered, older firmware plays them centered): 6 bits per stem, stem n in bits 6n..6n+5, two's complement -31 (left) .. 31 (right), -32 reads as -31; a mono stem (byte 197) pans as a point (constant power, +3 dB at either end), a stereo one as a balance (the far side down to off, the near side at 1) |
 | 508 | u32 crc32 of bytes [0, 508) |
 
 A reader accepts a header when magic, version (1 or 2; version 2 with no stem rate of 3), codec, rate (one of the three) and crc pass and every stem with

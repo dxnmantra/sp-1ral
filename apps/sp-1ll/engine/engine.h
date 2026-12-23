@@ -740,11 +740,11 @@ extern float eng_tap[ENG_TAPS][2][ENG_BLOCK];
  */
 #define ENG_BANK_CY   200
 /* the lo-fi tape bed on the master: a hash and a leaky integrator a frame (an estimate), and its
- * default level (eng_cfg.bed, the tuning record's bed_lvl): brown noise at about -46 dBFS rms
+ * default level (eng_cfg.bed, the tuning record's bed_lvl): brown noise at about -58 dBFS rms
  * before the master volume
  */
 #define ENG_BED_CY    12
-#define ENG_BED_LVL   2866
+#define ENG_BED_LVL   717
 /* a slot panned off center (song header 505, a macro or lane target): 2 multiplies and the
  * gain ramp a frame, an estimate. Re-baseline from the device's cycle meter.
  */

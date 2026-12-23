@@ -8887,6 +8887,55 @@ static void test_bake_down(void)
 	bake_grp = 3;
 }
 
+/* A tempo step that lands over the cap all the same (no gesture is known to get there: the
+ * state is made by raising a cost in the step's wait, the owner's song with the ring and the wash
+ * up, a tap down): the ring goes down its ladder at the landing, no flash, and the model holds;
+ * over by more than the whole ladder gives, the guard's order acts at once: its first thing, a
+ * rung of the ladder (the guard itself goes on from what it measures).
+ */
+static int land_run(int more, int *lad, uint32_t *fades)
+{
+	bk_owner();
+	fn_to(true);
+	bk_fader(3, 255);
+	run(600);
+	bk_fader(1, 255);
+	run(1500);
+	for (int b = 0; b < 400 && (((int64_t)E.M << 32) - E.g0_q) % (int64_t)E.beat_q > (int64_t)ENG_BLOCK << 32; b++) {
+		step();
+	}
+	bk_tap(ENG_RWD);
+	CHECK(E.bpm_steps && E.gr.lad == 0 && E.nacks == 0);
+	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(E.cfg.cost[ENG_CY_LIMIT] + more);
+	for (int b = 0; b < 400 && E.bpm_steps; b++) {
+		step();
+	}
+	int at = bk_model();
+
+	CHECK(!E.bpm_steps && E.spd_i == -1);
+	*lad = E.gr.lad;
+	*fades = E.cpu_fades + E.nacks;
+	E.cfg.cost[ENG_CY_LIMIT] = (uint16_t)(E.cfg.cost[ENG_CY_LIMIT] - more);
+	fn_to(false);
+	bk_done();
+	return at;
+}
+
+static void test_bake_land(void)
+{
+	int lad, cap = ENG_CPU_FRAME * 85 / 100;
+	uint32_t fades;
+	int m0 = land_run(0, &lad, &fades);
+
+	CHECK(m0 <= cap && lad == 0 && fades == 0);
+	int m1 = land_run(cap - m0 + 20, &lad, &fades); /* 20 over at the landing: a rung or two */
+
+	CHECK(lad > 0 && fades == 0 && m1 <= cap);
+	m1 = land_run(cap - m0 + 400, &lad, &fades); /* more than the whole ring */
+	CHECK(lad == 1 && fades == 0 && m1 > cap);
+	bake_grp = 3;
+}
+
 /* Two wash moves in a row with the ring up (the owner's song, x 0.75; the fader to a level and
  * 300 or 400 ms later to another, by way of the dry stems too, where the ring rests): the ring
  * is out for both and comes back once, after the second; it was out, back in one jump when the
@@ -13800,6 +13849,7 @@ int main(int argc, char **argv)
 	test_bake_ring_order();
 	test_bake_step_wait();
 	test_bake_ring_pair();
+	test_bake_land();
 	test_bake_guard_hold();
 	test_bake_guard_out();
 	test_bake_ring_again();

@@ -511,10 +511,9 @@ speed and reverse, the brake, the note track, a jam and its replay. The step lan
 a cut from one track to the same music on the other, with no gap: the new tracks' first 8 blocks
 a stem are read between the tap and the beat, behind the reads the music in play needs, and a
 step whose blocks are not there on its beat lands on the next one (a tap closer than about 20 ms
-to a beat, 50 ms where a read takes 4 audio blocks). A half-speed slot is read ahead too, from
-its own place (where it will be on the beat at half the song's rate), and a Play loop's blocks
-through the loop's end to its start. A reversed slot cannot be read
-ahead: it is cut where the step lands until its ring is full. Stems held in the freeze are not
+to a beat, 50 ms where a read takes 4 audio blocks). A half-speed or reversed slot is read ahead too, from
+its own place (where it will be on the beat, on the way it goes at its rate), and a Play loop's
+blocks through the loop's end to its start. Stems held in the freeze are not
 touched: they stay on their loop, on the track it was made on, and take the step's tracks when
 the freeze lets go. A step tapped before a brake, inside it (fwd with rwd held) or in the tape start
 after it waits for it: it lands on a beat after the tape start, resampled or from its tracks. A step the song does

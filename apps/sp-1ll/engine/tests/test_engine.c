@@ -1695,8 +1695,7 @@ static void test_speed_baked_place(void)
 	CHECK(S[0] == S[1] && fr[0] != 0 && abs((int32_t)(fr[0] - fr[1])) < 16); /* (2^-32 frames: the mapping's rounding) */
 }
 
-/* A reversed slot cannot be read ahead and is cut for the turn. A tap too close to its beat for
- * the other stems' blocks (a read every 4 audio blocks, 9 blocks before the beat) makes the step
+/* A tap too close to its beat for the stems' blocks (a read every 4 audio blocks, 9 blocks before the beat) makes the step
  * wait a beat: the reversed slot is not cut for the wait, only the block before the beat the step
  * lands on (cut a block before the first beat, it stayed silent for the whole beat of the wait).
  */
@@ -1827,6 +1826,54 @@ static void test_speed_baked_half(void)
 		}
 		CHECK(turned >= 0 && quiet == 0 && E.slot[1].half);
 		CHECK(E.underruns == 0 && E.nacks == 0);
+	}
+	make_songs();
+}
+
+/* A reversed slot too, and one reversed at half speed: its place on the beat is where it is, back
+ * the way it goes (it was cut for the turn until its ring was full on the new track: 20 ms with a
+ * read every block, 100 at every 4, 470 at every 8, and reversed at half speed at every 8 it
+ * stayed cut for seconds). The step tapped 0.2, 0.4 and 1.6 s after the slot was reversed.
+ */
+static void test_speed_baked_rev(void)
+{
+	for (int k = 0; k < 18; k++) {
+		int lat = k % 3 ? 4 * (k % 3) - 1 : 0, turned = -1, quiet = 0;
+		bool half = k >= 9;
+
+		spd_song(0x08);
+		setup(lat, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.fn_brake = false;
+		play_from_start();
+		run(1500);
+		key(ENG_T2, true);
+		run(5);
+		tap(ENG_FWD);
+		if (half) {
+			tap(ENG_RWD);
+		}
+		key(ENG_T2, false);
+		run(100 << (k / 3 % 3) * 3 / 2); /* 100, 200, 800 blocks */
+		CHECK(E.slot[1].rev && E.slot[1].half == half);
+		uint32_t und = E.underruns; /* (the reversal's own, at a read every 8 with the Track let go at once) */
+
+		key(ENG_FN, true);
+		run(5);
+		key(ENG_FWD, true);
+		for (int b = 0; b < 900; b++) {
+			const struct eng_voice *v = &E.voice[E.slot[1].va];
+
+			step();
+			if (b == 2) {
+				key(ENG_FWD, false);
+				key(ENG_FN, false);
+			}
+			turned = turned < 0 && E.tl[0].bstep == 1 ? b : turned;
+			quiet += E.spd_dip || v->under || v->uf < 1.0f || E.slot[1].mute.v < 1.0f;
+		}
+		CHECK(turned >= 0 && quiet == 0 && E.slot[1].rev && E.voice[E.slot[1].va].dir < 0);
+		CHECK(E.underruns == und && E.nacks == 0);
 	}
 	make_songs();
 }
@@ -15806,6 +15853,7 @@ int main(int argc, char **argv)
 	test_speed_baked_loop();
 	test_speed_baked_lands();
 	test_speed_baked_half();
+	test_speed_baked_rev();
 	test_speed_baked_play();
 	test_speed_baked_cue();
 	test_track_rocker();

@@ -700,14 +700,14 @@ static uint32_t track_at(const struct eng_song *s, int k, int lv, int step)
  * one it reads now (the cache's tags). The blocks from there are read ahead of the beat beside
  * the path (hint) and kept through the turn, so the voice plays on with no gap.
  */
-/* A voice whose place on a beat to come is known: on its timeline, or its slot at half speed
- * (off the timeline, on from where it is at half the song's rate).
+/* A voice whose place on a beat to come is known: on its timeline, or its slot at half speed or
+ * reversed (off the timeline, on from where it is the way it goes, at the song's rate or half).
  */
 static bool spd_known(const struct eng *e, int n)
 {
 	const struct eng_voice *v = &e->voice[n];
 
-	return aligned(e, n) || (vslot(e, v)->half && !vslot(e, v)->rev && !v->det && !v->br && !v->hold);
+	return aligned(e, n) || (!v->det && !v->br && !v->hold);
 }
 
 static bool spd_ahead(const struct eng *e, int n, int64_t *f, int32_t *off)
@@ -720,18 +720,19 @@ static bool spd_ahead(const struct eng *e, int n, int64_t *f, int32_t *off)
 	if (!e->spd_turn || e->bpm_steps != 1 || !t || to == t->bstep || v->bk & BK_FROZEN || !spd_known(e, n) || !v->frames) {
 		return false; /* (no frames: a song's empty stem, nothing to read) */
 	}
-	int64_t p = aligned(e, n) ? tl_pos(e, v->tl, beat) : v->ipos + tl_frames(t, beat > e->M ? beat - e->M : 0) / 2;
+	int64_t on = tl_frames(t, beat > e->M ? beat - e->M : 0) >> vslot(e, v)->half;
+	int64_t p = aligned(e, n) ? tl_pos(e, v->tl, beat) : v->ipos + v->dir * on;
 	bool lp = aligned(e, n) && e->loop_on && t->lp && t->lz > t->la && p >= t->la;
 
 	if (lp && p >= t->lz) {
 		p = t->la + (p - t->la) % (t->lz - t->la); /* inside the loop */
 	}
 	/* (the turn is made at the start of the beat's block: up to a block before the beat) */
-	p -= tl_frames(t, ENG_BLOCK);
+	p -= v->dir * tl_frames(t, ENG_BLOCK);
 	p += lp && p < t->la ? t->lz - t->la : 0; /* ... a beat on the loop's start: before its end */
 	p = p > 0 ? p : 0;
 	*f = q_scale((int64_t)((uint64_t)p << 32), spd_tab[t->bstep + SPD_N], spd_tab[to + SPD_N]) >> 32;
-	*f = *f > SPD_LEAD ? *f - SPD_LEAD : 0;
+	*f = v->dir < 0 ? *f + SPD_LEAD : *f > SPD_LEAD ? *f - SPD_LEAD : 0;
 	*off = (int32_t)(track_at(&t->song, v->stem, v->bk, to) - v->lba);
 	return true;
 }
@@ -749,12 +750,12 @@ static int32_t spd_blk(const struct eng *e, const struct eng_voice *v, int64_t f
 	int32_t blk = (int32_t)(f / fpb);
 
 	while (k--) {
-		blk++;
-		if (e->loop_on && t->lp && f < lz && blk * fpb >= lz + 2) {
+		blk += v->dir; /* (reversed: the blocks before) */
+		if (v->dir > 0 && e->loop_on && t->lp && f < lz && blk * fpb >= lz + 2) {
 			blk = (int32_t)(la / fpb);
 		}
 	}
-	return blk;
+	return blk > 0 ? blk : 0;
 }
 
 /* ... its blocks there are read: the turn can be made without a cut. */
@@ -856,7 +857,7 @@ static void spd_land(struct eng *e)
 /* The slots whose songs go to other tracks where the song speed on its way lands: true while
  * the step cannot land (a voice's new track is not read ahead yet, or a slot that cannot be read
  * ahead is not cut: the step then waits for the next beat). cut: with every voice that can be
- * read ahead ready, the slots that cannot (off the timeline: reversed, at half speed) are cut
+ * read ahead ready, the slots that cannot (their place on the beat not known: in a beat repeat) are cut
  * now, a block's ramp, as a Track key cuts, and silent until their rings are full on the new
  * track; with one not ready nothing is cut, the step will wait.
  */

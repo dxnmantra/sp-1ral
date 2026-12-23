@@ -1667,6 +1667,9 @@ void fx_bank_rest(struct fx_bank *b)
 	memset(b->y, 0, sizeof(b->y));
 	b->ox[0] = b->ox[1] = b->peak = 0.0f;
 	b->live = 0; /* (nothing fading: it starts with its driven bands) */
+	for (int k = 0; k < FX_BANK_N; k++) {
+		b->fd[k] = b->drv >> k & 1u ? b->fd[k] : 0;
+	}
 }
 
 bool fx_bank_quiet(struct fx_bank *b)

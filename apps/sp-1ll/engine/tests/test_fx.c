@@ -1627,6 +1627,33 @@ static double shed_run(int blocks, float *last, float *step)
 	return sqrt(sq / (double)(blocks * nb));
 }
 
+/* A bank at rest has nothing fading. Bands let go while they rang, the bank put to rest before
+ * their fade was over (its bus empty: it is not run, the fade does not count down): when it runs
+ * again only its driven bands run (the bands let go came back for a fade's length with nothing
+ * in them, and were counted: 150 cycles a frame over the cap for 12 blocks).
+ */
+static void test_bank_rest_fade(void)
+{
+	float last = 0.0f, d;
+
+	fx_hs = 1;
+	fx_bank_init(&BK);
+	BK.wet = 1.0f;
+	BK.decay = 0.8f;
+	(void)shed_run(1500, &last, &d);
+	fx_bank_shed(&BK, true, 0);
+	(void)shed_run(2, &last, &d);
+	CHECK(BK.drv == 0 && BK.live >= 8); /* (at 12 kHz: the bands it has there) */
+	fx_bank_rest(&BK);
+	CHECK(BK.live == 0);
+	(void)shed_run(1, &last, &d);
+	CHECK(BK.live == 0);
+	fx_bank_shed(&BK, false, FX_BANK_N); /* driven again: all of them */
+	(void)shed_run(1, &last, &d);
+	CHECK(BK.live == FX_BANK_N);
+	fx_hs = 0;
+}
+
 static void test_bank_shed(void)
 {
 	for (fx_hs = 0; fx_hs < 2; fx_hs++) {
@@ -1805,6 +1832,7 @@ int main(void)
 	test_bank();
 	test_bank_quiet();
 	test_bank_shed();
+	test_bank_rest_fade();
 	test_duck();
 	test_pow();
 	test_extremes();

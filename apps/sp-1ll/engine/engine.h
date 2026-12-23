@@ -1147,6 +1147,8 @@ struct eng {
 		uint8_t mom;     /* scene keys down in the layer (bits) */
 		bool t2;         /* Track 2 is down in the layer, not yet a hold */
 		uint32_t at;     /* the block the fader came to want */
+		uint32_t fat;    /* the block the wash's fader last moved (by the pickup, from fref) */
+		uint16_t fref;
 		uint32_t lift_at; /* the master frame the armed lift fires by itself (2 bars) */
 		uint32_t retry;  /* a stem's switch was refused in a move: not again before this block */
 		uint32_t rf;     /* ... first at this block (0: none): one refusal is shown, the tries after are not */

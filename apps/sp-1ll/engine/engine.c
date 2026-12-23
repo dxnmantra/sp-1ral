@@ -7558,6 +7558,10 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 		s->mref = val;
 		return;
 	}
+	if (n == 1 && ((int)val - e->bk.fref >= pickup || e->bk.fref - (int)val >= pickup)) {
+		e->bk.fref = val; /* the wash's fader moved (more than its noise): not at rest (bk_step) */
+		e->bk.fat = e->blk;
+	}
 	if (s->mwait && d < pickup && d > -pickup) {
 		return;
 	}
@@ -7576,7 +7580,7 @@ static void gr_fader(struct eng *e, int n, uint16_t val, int thaw)
 /* ---- the baked wash (engine.h struct eng bk) ---- */
 
 #define BK_GLIDE ENG_MS(60)   /* the fader rests this long on a level before it is opened */
-#define BK_STILL ENG_MS(120)  /* ... this long before the stems go there in place: a ride does not flutter */
+#define BK_STILL ENG_MS(120)  /* the fader at rest (no move of the pickup) this long before the stems go in place: a ride does not flutter */
 #define BK_XF    ENG_MS(250)  /* a move, shared out among the washed stems */
 #define BK_XMIN  ENG_MS(12)   /* a stem's crossfade at least */
 #define BK_QUIT  ENG_MS(2000) /* a move refused on its way for this long is given up */
@@ -8220,16 +8224,16 @@ static void bk_step(struct eng *e)
 		e->bk.retry = e->blk + FX_BANK_FADE + 1;
 	} else {
 		e->bk.tight = true;
-		if (e->blk - e->bk.at < BK_STILL && !bk_eighth(e)) {
-			/* in place is a cut: not while the fader rides through the levels; it goes once
-			 * to the level the fader has come to rest on
+		if (e->blk - e->bk.fat < BK_STILL && !bk_eighth(e)) {
+			/* in place is a cut: not while the fader rides, through the levels or slowly
+			 * inside one; it goes once, to the level the fader has come to rest on
 			 */
 			if (e->bk.st == 1) {
 				e->bk.lvl = (uint8_t)e->bk.cur;
 				e->bk.to = -1;
 				e->bk.st = 0;
 			}
-			e->bk.retry = e->bk.at + BK_STILL;
+			e->bk.retry = e->bk.fat + BK_STILL;
 			return;
 		}
 		int why = e->bk.lvl ? bk_fits(e) : 0;

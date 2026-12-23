@@ -9058,8 +9058,10 @@ static void test_bake_orders(void)
 
 /* A ride of the wash's fader where there is no room for a crossfade (the owner's song at x 1.5,
  * space and color up): the stems go in place, and a cut on every level passed would be a tremolo
- * (it was: 12 a second under a 2 Hz ride). They wait until the fader has rested 120 ms on a
- * level and go there once. A slow ride, a level every 2 s, lands every level.
+ * (it was: 12 a second under a 2 Hz ride, and 8 a second under one of 1 Hz while the rest was
+ * counted inside a level). They wait until the fader has not moved for 120 ms, wherever it is
+ * in a level, and go once to the level it rests on: rides of 0.5, 1, 2 and 8 Hz. A walk, a level
+ * every 2 s, lands every level.
  */
 static int ride_dips;
 
@@ -9077,8 +9079,10 @@ static void test_bake_ride(void)
 {
 	static const uint8_t slow[] = {1, 2, 3, 4, 3, 2, 1, 0};
 
-	for (int hz = 2; hz <= 8; hz *= 4) {
-		int per = 500 / hz, moved = 0, held = 0;
+	static const uint16_t pers[] = {1000, 500, 250, 62}; /* a ride's period, blocks */
+
+	for (unsigned k = 0; k < 4; k++) {
+		int per = pers[k], moved = 0, held = 0;
 
 		bk_owner();
 		speed_taps(ENG_FWD, 2);

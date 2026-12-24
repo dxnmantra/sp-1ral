@@ -526,6 +526,10 @@ struct eng_voice {
 	float uf;       /* underrun fade gain */
 	float ufd;
 	bool stale;     /* silent (cut): ipos runs on, h is filled again when it sounds */
+	/* its slot reversed: it plays a loop of its track backward, down to ra and on from rl above it */
+	int64_t ra;     /* the loop's start, a track frame: at or below it the voice jumps on by rl */
+	uint64_t rl;    /* the loop's length, track frames Q32.32 (whole bars); 0: not in such a loop */
+	uint32_t rf;    /* the part of a frame of rl carried from pass to pass: the loop keeps the bars' time */
 };
 
 struct eng_slot {
@@ -796,7 +800,7 @@ uint32_t eng_stage_now(void);
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  27u
+#define ENG_PLAY_VER  28u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located

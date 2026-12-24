@@ -1037,6 +1037,24 @@ class JamTest(unittest.TestCase):
         self.assertGreater(sum(1 for x in outs[0] if x), 48000)
         self.assertEqual(outs[0], outs[1])
 
+    def test_replay_loops(self):
+        """A replayed jam loops: taken at 2 s (a take of about 8 s), it still plays at 24 s; the
+        Function + Play tap stops it (silence, one replay line, no underrun). (The other jam
+        tests end a looping replay with the vol pair's stop, then exit.)"""
+        d = self.card()
+        self.run_sim(d, self.record(), 10500)
+        take = [key(1100, "fwd", True), key(1200, "fwd", False),
+                key(1800, "fwd", True), key(1900, "play", True),
+                key(1950, "play", False), key(2100, "fwd", False)]
+        log = self.run_sim(d, take + self.tap(26000), 28000)
+        m = [x for x in log.splitlines() if x.startswith("jam replay:")]
+        self.assertEqual(len(m), 1, log[-2000:])
+        self.assertIn(", 0 bad", m[0])
+        self.assertIn("underruns 0", m[0])
+        a = wav(d)
+        self.assertGreater(rms(a, 22 * 48000, 25 * 48000), 100)
+        self.assertEqual(rms(a, 27 * 48000, 28 * 48000), 0)
+
     def test_pad_modes_replay(self):
         """A jam recorded in hot-cue mode (Function + Track 1 jumps to beat 16 on the next
         beat), the set then switched to chords: the replay keeps the recorded mode (its start

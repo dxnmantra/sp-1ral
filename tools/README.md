@@ -103,8 +103,9 @@ sprl te-flash build/launcher/zephyr/zephyr.bin --confirm ERASE   # real flash; -
 ## `sprl_install.py`: fill the eMMC image library
 
 Talks to the installer app (`apps/installer`, USB CDC ACM `1209:5370`) with the CONTRACTS §6
-protocol. **Status: this Python client is untested on hardware.** The installer's eMMC
-push/COMMIT path has run on a device through the studio (same protocol, `tools/web/sprl.js`).
+protocol. **Status: run on one SP-1** (`push`, `boot --slot`, `to-installer`, `song push` with
+and without `--set`). The installer's eMMC push/COMMIT path has also run on a device through the
+studio (same protocol, `tools/web/sprl.js`).
 
 ```sh
 tools/sprl_install.py info                       # installer version, eMMC size, lib_start
@@ -144,7 +145,7 @@ tools/sprl_tune.py sim-put tune.json --sim-dir DIR
   hashes the body it reads back and writes the header last, so a cut push leaves an invalid
   slot, never a wrong one. Slot 0 is the installer's by convention (a note is printed).
 - `push` of an image whose header sha256 is not in `tools/web/assets/verified.json` (images that
-  have run on hardware; empty today) prints a warning and stops unless `--yes-untested` is given.
+  have run on hardware) prints a warning and stops unless `--yes-untested` is given.
   The studio's device page shows the same "run on hardware" / "untested" per slot.
 - `--dry-run` runs the installer's real C core (`apps/installer/src/inst.c` + the launcher's
   `core.c`) through `apps/installer/tests/host.c` on stdin/stdout, on a fake eMMC with the

@@ -43,6 +43,36 @@ class NakPort(t.FakePort):
             self.nth -= 1
             if self.nth == 0:
                 self.pending = t.build_packet(0x00, b"", r[1])
+class GonePort(t.FakePort):
+    """FakePort that vanishes on the reboot command, as the real port does: the read fails."""
+
+    gone = False
+
+    def write(self, b):
+        super().write(b)
+        r = t.parse_response(b)
+        self.gone = bool(r and r[0] == t.CMD_REBOOT)
+
+    def read_some(self, timeout_s):
+        if self.gone:
+            raise OSError("device reports readiness to read but returned no data")
+        return super().read_some(timeout_s)
+
+
+class TestRebootDisconnect(unittest.TestCase):
+    def test_port_gone_after_reboot_is_success(self):
+        fake, log = GonePort(), []
+        self.assertTrue(t.flash(t.Link(fake, log=log.append), b"\xAA" * 5000, sleep=lambda s: None))
+        self.assertEqual(t.parse_response(fake.writes[-1])[0], t.CMD_REBOOT)
+        self.assertIn("port gone after the reboot command", log[-1])
+
+    def test_port_gone_earlier_still_fails(self):
+        fake = GonePort()
+        fake.read_some = lambda timeout_s: (_ for _ in ()).throw(OSError("gone"))
+        with self.assertRaises(OSError):
+            t.flash(t.Link(fake, log=lambda *_: None), b"\xAA" * 5000, sleep=lambda s: None)
+
+
 BOOT, UPLOAD = [0, 0, 1, 0, 0], [1, 0, 5, 1, 0]
 
 

@@ -50,18 +50,16 @@ keep the device recoverable ([recovery and its limits](docs/GETTING-STARTED.md#7
 > (installed to a library slot and played; its songs and sets uploaded with `sprl_install.py`).
 > Never run on hardware: the template, the mod engine and mods, `apps/sp66`, `apps/wakes`, and
 > `apps/midi` since its SAADC fix (an earlier build froze a device).
-> The Python client `te_flash.py` has not been used against a device.
+> `te_flash.py` has flashed the bundle on that SP-1. The standalone browser installer page
+> (`tools/web/index.html`) and the studio's own song and set upload have not been used on a device.
 
 > **Warning:** flashing any custom firmware permanently replaces the stock TE firmware. No public
 > stock binary exists to put it back. Don't experiment on an SP-1 you can't afford to lose.
 
 ## Quick start: from a stock SP-1 to playing your own song
 
-> **A fast follow is coming.** These steps are new. The next update removes the typed `UNTESTED`
-> word for the release's own files and brings the older status notes in the other docs in line
-> with what has run on hardware. The release has `installer.sprl`; use it in step B4.
-
-No terminal and no build: a browser, a USB-C data cable and three downloads. Read the warning
+No terminal and no build: a browser, a USB-C data cable and three downloads. Each part says
+what has run on one real SP-1 so far and what has not. Read the warning
 above first. **Part A replaces the stock Teenage Engineering firmware for good, and the first
 song upload in part C overwrites the stock album for good. There is no way back from either.**
 
@@ -73,21 +71,25 @@ What you need:
   This is the one place that needs a terminal. Download
   [tools/udev/60-sprl.rules](tools/udev/60-sprl.rules), then run the three commands in
   [tools/udev/README.md](tools/udev/README.md#install) and replug the SP-1.
-- **Windows has not been tried by anyone yet.** If you try it, please say how it went in a
-  [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
+- **Not tried on macOS or Windows by anyone we know of.** Everything so far ran from Linux. If
+  you try it, please say how it went in a [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
 - From the [latest release](https://github.com/dxnmantra/sp-1ral/releases/latest):
-  `sp-1ral-bundle.bin` (the launcher and the installer in one file) and `sp-1ll.sprl` (the stem
-  player app). Take `installer.sprl` too if the release has it (step B4 says why).
+  `sp-1ral-bundle.bin` (the launcher and the installer in one file), `installer.sprl` (the
+  installer again, for the library: step B4 says why) and `sp-1ll.sprl` (the stem player app).
+  Optional: `sp-1ral-bundle.bin.json`, which lets the Flash tab check the bundle, and
+  `SHA256SUMS`.
 
 LED names used below: Track 1-4 run left to right; Play 1 is the top Play LED, Play 4 the bottom.
 
 ### A. Install the launcher (once)
 
-Flashing from this page has run on a real SP-1.
+Flashing from this page has run on a real SP-1 with earlier builds. This release's bundle was
+flashed there with the command-line tool `tools/te_flash.py`, which sends the same packets.
 
 1. Open <https://dxnmantra.github.io/sp-1ral/device/> and stay on the **Flash** tab.
 2. Under "1. Pick the firmware file", at "Firmware file (`.bin`)", choose `sp-1ral-bundle.bin`.
-   The line at the bottom shows the file name and its size. Leave the `bundle.bin.json` field empty.
+   The line at the bottom shows the file name and its size. Optional: in the `bundle.bin.json`
+   field, choose `sp-1ral-bundle.bin.json`; the page then refuses a bundle that does not match it.
 3. Check that the box "This firmware starts at **0x20000**" is ticked. The page ticks it itself
    when the file proves it; if it is not ticked, tick it. The **Flash…** button is now enabled.
 4. Unplug the SP-1 and make sure it is off.
@@ -115,8 +117,9 @@ When it did not work:
 
 ### B. Install sp-1ll
 
-Installing to a slot from this page has run on a real SP-1. The installer must be running
-(Play 1 lit) and the cable plugged in.
+Installing to a slot from this page has run on a real SP-1, and so have these two files
+(installer 0.10.0 and sp-1ll 0.26.1, pushed with the command-line tool). The installer must be
+running (Play 1 lit) and the cable plugged in.
 
 1. On the same page, in the panel **launcher slots**, click **connect installer…**.
 2. In the browser's port list, pick "sp-1ral installer" (1209:5370) and confirm. It worked when
@@ -124,24 +127,28 @@ Installing to a slot from this page has run on a real SP-1. The installer must b
    **install…**, **start**, **erase** appear. "No device chosen": the installer is not running
    or, on Linux, the udev rule is missing.
 3. The list shows 8 slots a page. Click slot 0.
-4. If you have `installer.sprl`: click **install…**, choose `installer.sprl`, type `UNTESTED`
-   in the dialog (every image asks for this word today) and click **install into slot 0**.
-   Slot 0 is where the launcher menu looks for the installer later, when you want to add
-   songs. Without this file, the way back to the installer is to repeat part A.
+4. Click **install…** and choose `installer.sprl`. The dialog says "installer 0.10.0: run on
+   hardware." Click **install into slot 0**. Wait for
+   "Slot 0: installer … installed." Slot 0 is where you find the installer again from the
+   launcher menu, when you want to add songs. Without it, the way back to the installer is to
+   repeat part A.
 5. Click slot 1.
 6. Click **install…** and choose `sp-1ll.sprl`.
-7. Type `UNTESTED` in the dialog and click **install into slot 1**.
+7. The dialog says "sp-1ll 0.26.1: run on hardware." Click **install into slot 1**.
 8. Wait for the progress bar. It worked when the line says "Slot 1: sp-1ll … installed." and
    slot 1 shows sp-1ll in the list.
 9. Do not click **start** yet. Songs are uploaded through the installer, so do part C first.
 
 If an install is interrupted (cable pulled, error), the slot is empty, never half-written.
-Install the same file again.
+Install the same file again. Any other image, one that is not on the project's list of images
+run on hardware, is marked "untested": the dialog then asks you to type the word `UNTESTED`
+before it installs or starts it.
 
 ### C. Make a song, upload it, play it
 
-The studio's song and set uploads have not been reported on a device yet; the uploads so far
-went through the command-line tool. Please say how it goes in a GitHub issue.
+sp-1ll has played songs and sets (chords and granular) on one SP-1. Those were uploaded with
+the command-line tool `tools/sprl_install.py`; the studio page's own upload, used below, has not
+been confirmed on a device yet. Please say how it goes in a GitHub issue.
 
 You need the stems of one song as audio files: **drums, bass, other, vocals**. Separate your
 song with a stem separation tool of your choice. Name the files so that each has its role in
@@ -228,8 +235,8 @@ on fader 1, bass on 2, other on 3, vocals on 4.
 **Start sp-1ll**
 
 20. Go back to the [device page](https://dxnmantra.github.io/sp-1ral/device/) (close the studio
-    tab first), click **connect installer…**, click slot 1, click **start**, type `UNTESTED`
-    and click **start slot 1**. The SP-1 restarts into sp-1ll and the first song loads.
+    tab first), click **connect installer…**, click slot 1, click **start** and, in the
+    dialog, **start slot 1**. The SP-1 restarts into sp-1ll and the first song loads.
 21. Later, without a computer: with the SP-1 off, hold **Function + Play** while powering on.
     The launcher menu shows the filled slots dimly lit and the selected one blinking fast.
     Track 1-4 are slots 0-3 of the page. Press **Track 2** for slot 1 (if a Play LED is the one
@@ -339,7 +346,7 @@ sprl build -p always -b sp1 -S sp1-standalone -d build/spike sp-1ral/apps/spike 
 ```
 
 0x20000 images (launcher, standalone apps, spike) are flashed through the TE bootloader with the
-firmware utility at solderless.engineering, or `tools/te_flash.py` as an untested fallback
+firmware utility at solderless.engineering, or `tools/te_flash.py` (run on one SP-1)
 (enter the bootloader first: device unplugged and off, hold Track1+Track4, plug in USB-C, keep
 holding until the Track 1 LED lights). 0x30000 apps are packed with `tools/sprl_pack.py` and
 pushed into the library by the installer (`apps/installer`, GETTING-STARTED 5b). See [tools/README.md](tools/README.md) and each

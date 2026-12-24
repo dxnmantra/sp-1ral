@@ -31,7 +31,7 @@ the image gate.
 fake eMMC (apps/installer/tests/host.c, built with `cc` on first use). --sim-state FILE keeps
 that fake card between runs (default: a temp file, gone afterwards).
 
-*** UNTESTED ON HARDWARE. *** A real device needs pyserial (uv pip install pyserial).
+Run on one SP-1 so far. A real device needs pyserial (uv pip install pyserial).
 Stdlib otherwise.
 """
 import argparse

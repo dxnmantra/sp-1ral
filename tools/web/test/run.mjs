@@ -572,8 +572,13 @@ test("device: recovery walkthrough follows only what the page sees; text matches
 });
 test("device: slot trust (verified.json + own marks; same file and rule as sprl_install.py)", () => {
   const listed = JSON.parse(fs.readFileSync(path.join(TOOLS, "web/assets/verified.json"), "utf8"));
-  assert.deepEqual(listed, []); // nothing current has run on hardware
-  assert.deepEqual([...ST.trustSet(listed)], JSON.parse(py("import json, sprl_install as si; print(json.dumps(sorted(si.verified())))")));
+  assert.ok(Array.isArray(listed));
+  for (const e of listed) { // the shape sprl_install.py and the page read; which images are listed is the file's business
+    assert.deepEqual(Object.keys(e).sort(), ["date", "name", "note", "sha256", "version"]);
+    assert.match(e.sha256, /^[0-9a-f]{64}$/);
+  }
+  assert.equal(ST.trustSet(listed).size, listed.length); // no entry skipped, none twice
+  assert.deepEqual([...ST.trustSet(listed)].sort(), JSON.parse(py("import json, sprl_install as si; print(json.dumps(sorted(si.verified())))")));
   const a = "ab".repeat(32), b = "cd".repeat(32);
   const own = ST.addMark([], { sha256: a.toUpperCase(), name: "x", version: "1" }, "2026-12-16");
   assert.deepEqual(own, [{ sha256: a, name: "x", version: "1", date: "2026-12-16", note: "marked in the studio" }]);

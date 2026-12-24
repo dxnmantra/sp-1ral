@@ -1,1 +1,16 @@
-[]
+[
+  {
+    "sha256": "c7c4099f41c663ec363eb043964f65be329fb6d8e6c776163f3c5e678f89d034",
+    "name": "installer",
+    "version": "0.10.0",
+    "date": "2026-12-24",
+    "note": "release v2026.12.24: installed to a slot and started on one SP-1"
+  },
+  {
+    "sha256": "231c9150eb62a512a4a62a210695047aeccc114bd76fa6e55da03bf3d9457d1c",
+    "name": "sp-1ll",
+    "version": "0.26.1",
+    "date": "2026-12-24",
+    "note": "release v2026.12.24: installed to a slot and started on one SP-1"
+  }
+]

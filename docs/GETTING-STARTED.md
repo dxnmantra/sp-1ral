@@ -1,9 +1,10 @@
 # Getting started: launcher + first app on a stock SP-1
 
 > **Status: early hardware.** On one real SP-1 so far: the launcher + installer bundle was flashed
-> from the studio's device page and booted, slots were pushed to the eMMC library and installed
-> from the menu. Not yet run on a device: `te_flash.py`, `sprl_install.py`, `apps/template`, the
-> Track 1 + Track 4 exit gesture. If you try it, please report what happened in a
+> from the studio's device page and with `te_flash.py` and booted, slots were pushed to the eMMC
+> library (from the device page and with `sprl_install.py`) and installed from the menu. Not yet
+> run on a device: the standalone browser installer page, `apps/template`, the Track 1 + Track 4
+> exit gesture. If you try it, please report what happened in a
 > [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
 
 > **WARNING: flashing replaces the stock Teenage Engineering firmware for good.** There is no TE
@@ -94,7 +95,7 @@ rule). Its command palette (Ctrl+Shift+P or F1) reaches the same commands as the
 **Option B: solderless.engineering firmware utility.** Connect, open the firmware
 utility, drop in `bundle.bin`, flash. This is the path other SP-1 firmwares use.
 
-**Option C (untested on hardware): `te_flash.py`.** Needs `pyserial` (`uv pip install pyserial`).
+**Option C (run on one SP-1): `te_flash.py`.** Needs `pyserial` (`uv pip install pyserial`).
 
 ```sh
 sprl te-flash bundle.bin --link-addr 0x20000                  # all checks, dry run, no device
@@ -149,8 +150,8 @@ sp-1ral/tools/sprl_install.py boot --slot 1    # launcher installs slot 1 and ru
 Put the installer in **slot 0** first: launcher menu (section 6) → slot 0 gets you back to the
 installer. Every command works without hardware too:
 `sprl_install.py --dry-run --sim-state card.img ...` runs the installer's real C core on a
-fake eMMC. The eMMC push path has run on hardware from the studio; `sprl_install.py` itself has
-not been used against a device yet. Please report how it goes in a
+fake eMMC. The eMMC push path has run on one SP-1, from the studio and with `sprl_install.py`
+(`push`, `boot --slot`, `to-installer`, `song push`). Please report how it goes for you in a
 [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
 
 ### Browser installer
@@ -159,8 +160,9 @@ No Python: open `sp-1ral/tools/web/index.html` in a Chromium-family browser (Chr
 Brave; Web Serial), click **Connect**, pick "sp-1ral installer" (1209:5370). It does the same
 as `sprl_install.py`: info, list, push a `.sprl` (validated locally first), erase, boot a slot,
 exit to the menu. Erase and boot ask first. On Linux, if the port won't open, see the
-ModemManager note in `tools/web/README.md` (udev rule in `tools/udev/`). The hardware pushes so far
-went through the studio's device page, which uses the same client (`tools/web/sprl.js`).
+ModemManager note in `tools/web/README.md` (udev rule in `tools/udev/`). This page itself has not
+been used on a device yet: the hardware pushes so far went through the studio's device page, which
+uses the same client (`tools/web/sprl.js`), and through `sprl_install.py`.
 
 ## 6. Open the launcher menu
 

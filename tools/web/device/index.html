@@ -18,11 +18,11 @@
 
 <p class="banner lasting" role="note"><strong>tested on one unit so far:</strong> flashing from this page, the spike,
 power-off and wake, a firmware rewriting itself, the launcher + installer bundle, slot installs from this page and
-the menu. not yet on hardware: the template, mods, and the midi app since its saadc fix. flashing replaces the
+the menu, sp-1ll. not yet on hardware: the template, mods, and the midi app since its saadc fix. flashing replaces the
 stock te firmware for good; there is no te image to restore.</p>
 <p class="banner" id="unsupported" hidden role="alert"><strong>Web Serial is not available.</strong>
-Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
-<code>http://127.0.0.1</code> (<code>sprl web</code>).</p>
+Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on an
+<code>https://</code> host or on <code>http://127.0.0.1</code> (<code>sprl web</code>).</p>
 
 <div class="main">
 <div class="col">
@@ -71,7 +71,7 @@ Use a Chromium-family desktop browser (Chrome, Edge, Brave, Opera, Vivaldi) on
     <h2>1. Pick the firmware file</h2>
     <p>The build writes it to <code>build/&lt;name&gt;/zephyr/zephyr.bin</code> in the workspace
       (Zephyr is the OS it is built on). First flash, the spike:
-      <code>sp-1/build/spike/zephyr/zephyr.bin</code>. Not a <code>.sprl</code> file: those go through the launcher.</p>
+      <code>sp-1/build/spike/zephyr/zephyr.bin</code>. Or a downloaded bundle. Not a <code>.sprl</code> file: those go through the launcher.</p>
     <div class="row"><label for="f-bin">Firmware file (<code>.bin</code>)</label>
       <input id="f-bin" type="file" accept=".bin,application/octet-stream"></div>
     <div class="row"><label for="f-side">Only for a bundle: its <code>bundle.bin.json</code> (skip for the spike)</label>

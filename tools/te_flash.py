@@ -3,8 +3,8 @@
 """Flash a raw firmware .bin through the SP-1's TE factory bootloader (fallback for
 solderless.engineering).
 
-*** UNTESTED ON HARDWARE. *** This is a line-by-line port of solderless's firmware utility,
-checked byte-for-byte against that JS (tools/tests), but it has never talked to a real SP-1.
+Run on one SP-1 so far (a launcher + installer bundle, every phase). This is a line-by-line
+port of solderless's firmware utility, checked byte-for-byte against that JS (tools/tests).
 
 *** Flashing REPLACES THE STOCK TE FIRMWARE FOR GOOD. *** There is no TE image to restore.
 
@@ -346,7 +346,12 @@ def flash(link, fw: bytes, sleep=time.sleep, reconnect=None):
     if r4[0] != RSP_COMMIT:
         raise FlashError(f"unexpected finalize response {r4[0]:#04x}")
     link.log("firmware update complete; rebooting (P)")
-    link.send_cmd(CMD_REBOOT, b"", seq, 3000)     # F:199 ("now auto reset?")
+    try:
+        link.send_cmd(CMD_REBOOT, b"", seq, 3000) # F:199 ("now auto reset?")
+    except OSError:
+        # The device restarts on P and its port vanishes under the read (pyserial: "device
+        # reports readiness to read but returned no data"). Finalize was acknowledged: done.
+        link.log("  port gone after the reboot command: the device restarted")
     return True
 
 
@@ -407,8 +412,8 @@ def main(argv=None):
             print(f"dry run OK: {len(fake.writes)} packets", file=sys.stderr)
             return 0
         if not a.yes:
-            raise FlashError("this ERASES THE STOCK TE FIRMWARE FOR GOOD and is UNTESTED ON "
-                             "HARDWARE. Re-run with --yes if you accept that.")
+            raise FlashError("this ERASES THE STOCK TE FIRMWARE FOR GOOD (run on one SP-1 so far). "
+                             "Re-run with --yes if you accept that.")
         dev = a.port or find_port()
         if not dev:
             raise FlashError("no sp-1 bootloader (2367:1701). unplug, power off, hold track 1 + track 4, "
@@ -429,7 +434,10 @@ def main(argv=None):
             raise FlashError("device did not re-enumerate within 15 s")
 
         flash(Link(port), fw, reconnect=reconnect)
-        port.close()
+        try:
+            port.close()
+        except OSError:
+            pass                                  # the port went away with the reboot
         from serial.tools import list_ports
         ok, msg = await_reboot(list_ports.comports)
         print(msg, file=sys.stdout if ok else sys.stderr)   # the flash itself worked either way: exit 0

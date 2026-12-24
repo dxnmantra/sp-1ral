@@ -511,9 +511,15 @@ struct eng_voice {
 	int8_t tl;      /* song timeline, -1 = free voice */
 	uint8_t stem, slot;
 	uint8_t bk;     /* the bake level it reads in its stem's place (0: the stem), + 0x80 in the freeze's loop */
+	/* Its slot reversed: it plays a loop of its track backward, down to ra and on from rl above
+	 * it. (The loop's fields sit where the struct had holes: it is no larger for them.)
+	 */
+	uint16_t rq;    /* the loop's length: the part of a frame, Q0.16 */
+	uint16_t rf;    /* ... what of it is carried from pass to pass: the loop keeps the bars' time */
 	int64_t start;  /* master frame a held voice starts on */
 	uint32_t lba, frames;   /* its track: the first block, its frames at the song's rate (0: no track) */
 	float trim;
+	int32_t ra;     /* the reversed loop's start, a track frame: at or below it the voice jumps on by rl */
 	int64_t ipos;   /* source frame of h[1] */
 	uint32_t frac;  /* Q0.32 between h[1] and h[2] */
 	float h[4][2];  /* frames ipos - dir .. ipos + 2 dir */
@@ -523,13 +529,11 @@ struct eng_voice {
 	bool hold;      /* allocated for a switch that has not fired yet */
 	bool det;       /* detached from its timeline (brake) */
 	bool br;        /* beat repeat: loops the window in eng.brp */
+	bool stale;     /* silent (cut): ipos runs on, h is filled again when it sounds */
+	uint8_t rj;     /* un-reversed, still in the loop: it turns onto its song when the blocks there are read, in this many blocks at the latest; 0: no */
 	float uf;       /* underrun fade gain */
 	float ufd;
-	bool stale;     /* silent (cut): ipos runs on, h is filled again when it sounds */
-	/* its slot reversed: it plays a loop of its track backward, down to ra and on from rl above it */
-	int64_t ra;     /* the loop's start, a track frame: at or below it the voice jumps on by rl */
-	uint64_t rl;    /* the loop's length, track frames Q32.32 (whole bars); 0: not in such a loop */
-	uint32_t rf;    /* the part of a frame of rl carried from pass to pass: the loop keeps the bars' time */
+	uint32_t rl;    /* the reversed loop's length, whole track frames (whole bars: with rq); 0: not in such a loop */
 };
 
 struct eng_slot {

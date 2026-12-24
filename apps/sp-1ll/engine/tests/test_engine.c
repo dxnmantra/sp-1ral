@@ -1396,6 +1396,11 @@ static void test_track_rocker(void)
 /* ---- a reversed slot plays a loop of the bars before its place ---- */
 
 static void spd_song(uint8_t bits);
+static void scene_make(int k, const int *song, const int *stem, const uint8_t *fl,
+		       const uint8_t *mac, uint32_t bpm, uint8_t lead, uint8_t loop, uint8_t lmask,
+		       const uint8_t *lanes, const uint8_t *chains);
+static void scene_list(int n);
+static void cue_scene(void);
 static void play_triple(void);
 static int slot_song(int n);
 static int model_now(void);
@@ -1427,16 +1432,34 @@ static uint64_t vbar(const struct eng_voice *v)
 	return ((E.beat_q * E.bpb) >> 16) * (E.tl[v->tl].inc_q >> 16);
 }
 
+static uint64_t vrl(const struct eng_voice *v) /* its reversed loop's length, Q32.32 (0: in none) */
+{
+	return v->rl ? (uint64_t)v->rl << 32 | (uint32_t)v->rq << 16 : 0;
+}
+
+/* Un-reversed, a voice turns onto its song when the song's blocks there are in its ring: the
+ * blocks until it has (0: at once).
+ */
+static int rev_late(const struct eng_voice *v)
+{
+	int n = 0;
+
+	for (; n < 400 && (v->dir < 0 || vrl(v)); n++) {
+		step();
+	}
+	return n;
+}
+
 /* A voice in its reversed loop against the clock: it was at place p0 at master frame m0 and has
  * gone back inc a frame since, around the loop. Frames it is off by (the loop's jump carries the
  * part of a frame its length has: under a frame either way).
  */
 static double rev_off(const struct eng_voice *v, int64_t p0, int64_t m0, uint64_t inc)
 {
-	unsigned __int128 d = (unsigned __int128)(uint64_t)(E.M - m0) * inc % v->rl;
+	unsigned __int128 d = (unsigned __int128)(uint64_t)(E.M - m0) * inc % vrl(v);
 	int64_t x = vplace(v) - (p0 - (int64_t)(uint64_t)d);
 
-	x = x > (int64_t)(v->rl / 2) ? x - (int64_t)v->rl : x < -(int64_t)(v->rl / 2) ? x + (int64_t)v->rl : x;
+	x = x > (int64_t)(vrl(v) / 2) ? x - (int64_t)vrl(v) : x < -(int64_t)(vrl(v) / 2) ? x + (int64_t)vrl(v) : x;
 	return (double)x / 4294967296.0;
 }
 
@@ -1458,7 +1481,7 @@ static double rev_run(int slot, int n, bool half, int *quiet, int64_t *lo)
 		worst = x > worst ? x : worst;
 		*quiet += v->under || v->uf < 1.0f || E.slot[slot].mute.v < 1.0f;
 		*lo = v->ipos < *lo ? v->ipos : *lo;
-		worst = v->ipos > v->ra && v->ipos <= v->ra + (int64_t)(v->rl >> 32) + 1 && v->dir < 0 ? worst : 1e9;
+		worst = v->ipos > v->ra && v->ipos <= v->ra + (int64_t)(vrl(v) >> 32) + 1 && v->dir < 0 ? worst : 1e9;
 	}
 	return worst;
 }
@@ -1486,7 +1509,7 @@ static void test_rev_loop(void)
 		uint32_t und = E.underruns;
 
 		CHECK(E.slot[1].rev && !E.slot[1].half && v->dir < 0 && E.nacks == 0);
-		CHECK(v->rl == (uint64_t)(4 * 96000) << 32 && v->ra > 0 && v->ra + 4 * 96000 <= E.tl[0].S);
+		CHECK(vrl(v) == (uint64_t)(4 * 96000) << 32 && v->ra > 0 && v->ra + 4 * 96000 <= E.tl[0].S);
 		run(30);
 		int64_t p0 = vplace(v), m0 = E.M;
 		double worst = 0.0;
@@ -1507,12 +1530,9 @@ static void test_rev_loop(void)
 		CHECK(worst == 0.0 && diff == 0 && quiet == 0 && lo > v->ra && E.underruns == und && E.nacks == 0);
 		CHECK(lat == 7 || und == 0); /* (the turn itself at a read every 8: as before, not the loop's) */
 		rev_hold(ENG_T2, true, false, 80);
-		CHECK(!E.slot[1].rev && v->dir == 1 && !v->rl && v->ipos == E.tl[0].S);
+		CHECK(!E.slot[1].rev && rev_late(v) <= 14 && v->dir == 1 && !vrl(v) && v->ipos == E.tl[0].S && !v->under);
 		run(300);
-		/* (back on the song its ring fills from 4 blocks read ahead: at a read every 4 and every 8
-		 * an underrun or two, as any slot that rejoins its song has had; none at every block)
-		 */
-		CHECK(v->ipos == E.tl[0].S && !v->under && E.underruns <= und + (lat ? 2 : 0) && E.nacks == 0);
+		CHECK(v->ipos == E.tl[0].S && !v->under && E.underruns == und && E.nacks == 0);
 	}
 	printf("  reverse: a 4-bar loop from the place it was at, sample for sample the same each pass, a read every 1, 4, 8\n");
 }
@@ -1536,14 +1556,14 @@ static void test_rev_time(void)
 		rev_hold(ENG_T2, true, k, 80);
 		const struct eng_voice *v = &E.voice[E.slot[1].va];
 
-		CHECK(E.slot[1].rev && E.slot[1].half == k && v->rl == vbar(v) && (uint32_t)v->rl != 0 && v->ra >= 0);
+		CHECK(E.slot[1].rev && E.slot[1].half == k && vrl(v) == (vbar(v) & ~(uint64_t)0xffff) && (uint32_t)vrl(v) != 0 && v->ra >= 0);
 		run(20);
 		double w = rev_run(1, k ? 9900 : 12400, k, &quiet, &lo);
 
 		CHECK(E.tl[0].inc_q == (uint64_t)1 << 32 && v->frac == 0); /* (x 1: whole frames, the carry is the loop's own) */
 		CHECK(w < 1.0 && quiet == 0 && lo > v->ra && v->ra >= 0 && E.underruns == 0 && E.nacks == 0);
 		printf("  reverse at %s speed, a bar of %.3f frames: off by %.3f frames at most over %d passes\n",
-		       k ? "half" : "full", (double)v->rl / 4294967296.0, w, k ? 4 : 10);
+		       k ? "half" : "full", (double)vrl(v) / 4294967296.0, w, k ? 4 : 10);
 	}
 	make_songs();
 }
@@ -1566,12 +1586,12 @@ static void test_rev_start(void)
 
 	rev_hold(ENG_T2, true, false, 40);
 	CHECK(!E.slot[1].rev && !E.slot[1].prev && E.nacks == 1 && E.nk.why == ENG_NK_RANGE);
-	CHECK(v->dir == 1 && !v->rl && v->ipos == E.tl[0].S);
+	CHECK(v->dir == 1 && !vrl(v) && v->ipos == E.tl[0].S);
 	rev_hold(ENG_T2, true, true, 40);
 	CHECK(!E.slot[1].rev && !E.slot[1].half && !E.slot[1].phalf && E.nacks == 2 && v->ipos == E.tl[0].S);
 	run_to(96000 + 96 * 60); /* just past a bar by the time the Track is let go */
 	rev_hold(ENG_T2, true, false, 40);
-	CHECK(E.slot[1].rev && v->rl == (uint64_t)96000 << 32 && v->ra >= 0 && v->ra < 96 * 110 && E.nacks == 2);
+	CHECK(E.slot[1].rev && vrl(v) == (uint64_t)96000 << 32 && v->ra >= 0 && v->ra < 96 * 110 && E.nacks == 2);
 	for (int b = 0; b < 3500; b++) { /* three passes and a half */
 		float lv = 0.0f;
 
@@ -1585,14 +1605,14 @@ static void test_rev_start(void)
 	}
 	CHECK(lo > v->ra && lo <= v->ra + 96 && silent == 0 && quiet == 0 && E.underruns == 0);
 	rev_hold(ENG_T2, true, false, 40);
-	CHECK(!E.slot[1].rev && v->ipos == E.tl[0].S);
+	CHECK(!E.slot[1].rev && rev_late(v) <= 4 && v->ipos == E.tl[0].S);
 
 	setup(1, 65536);
 	play_from_start();
 	run_to(240000 - 96 * 50); /* 2.5 bars in: 2 bars */
 	rev_hold(ENG_T2, true, false, 40);
 	v = &E.voice[E.slot[1].va];
-	CHECK(E.slot[1].rev && v->rl == (uint64_t)(2 * 96000) << 32 && v->ra > 96000 / 2 - 96 * 10 && v->ra < 96000 / 2 + 96 * 10);
+	CHECK(E.slot[1].rev && vrl(v) == (uint64_t)(2 * 96000) << 32 && v->ra > 96000 / 2 - 96 * 10 && v->ra < 96000 / 2 + 96 * 10);
 	lo = INT64_MAX;
 	CHECK(rev_run(1, 4500, false, &quiet, &lo) == 0.0 && lo > v->ra && quiet == 0 && E.underruns == 0 && E.nacks == 0);
 }
@@ -1614,7 +1634,7 @@ static void test_rev_half(void)
 	const struct eng_voice *v = &E.voice[E.slot[1].va];
 	int64_t ra = v->ra;
 
-	CHECK(E.slot[1].rev && E.slot[1].half && v->rl == (uint64_t)(4 * 96000) << 32);
+	CHECK(E.slot[1].rev && E.slot[1].half && vrl(v) == (uint64_t)(4 * 96000) << 32);
 	run(20);
 	CHECK(rev_run(1, 2000, true, &quiet, &lo) == 0.0);
 	rev_hold(ENG_T2, false, true, 80); /* half speed let go: still in its loop */
@@ -1624,7 +1644,7 @@ static void test_rev_half(void)
 	CHECK(E.slot[1].rev && E.slot[1].half && v->ra == ra);
 	CHECK(rev_run(1, 1500, true, &quiet, &lo) == 0.0 && quiet == 0 && lo > ra);
 	rev_hold(ENG_T2, true, false, 80); /* forward again, half speed kept: from where the song is */
-	CHECK(!E.slot[1].rev && E.slot[1].half && v->dir == 1 && !v->rl && !v->under);
+	CHECK(!E.slot[1].rev && E.slot[1].half && rev_late(v) == 0 && v->dir == 1 && !vrl(v) && !v->under);
 	CHECK(E.tl[0].S - v->ipos >= 0 && E.tl[0].S - v->ipos <= 3 * 48);
 	run(500);
 	CHECK(E.tl[0].S - v->ipos >= 500 * 48 && E.tl[0].S - v->ipos <= 503 * 48 && E.underruns == 0 && E.nacks == 0);
@@ -1632,12 +1652,12 @@ static void test_rev_half(void)
 	CHECK(E.slot[1].rev && E.slot[1].half && v->ra + 4 * 96000 <= E.tl[0].S - 500 * 48); /* (its own place's bars) */
 	run(700);
 	play_triple(); /* the reset: forward, full speed, where the song is */
-	CHECK(!E.slot[1].rev && !E.slot[1].half && v->dir == 1 && !v->rl && v->ipos == E.tl[0].S);
+	CHECK(!E.slot[1].rev && !E.slot[1].half && v->dir == 1 && !vrl(v) && v->ipos == E.tl[0].S);
 	CHECK(E.underruns == 0 && E.nacks == 0);
 	rev_hold(ENG_T2, true, false, 80); /* reversed at full speed, the gesture again: in phase */
 	run(900);
 	rev_hold(ENG_T2, true, false, 80);
-	CHECK(!E.slot[1].rev && v->ipos == E.tl[0].S && v->frac == E.tl[0].sfrac && !v->under && E.underruns == 0);
+	CHECK(!E.slot[1].rev && rev_late(v) == 0 && v->ipos == E.tl[0].S && v->frac == E.tl[0].sfrac && !v->under && E.underruns == 0);
 }
 
 /* A song speed's step while a slot is reversed. Baked: the loop is the same bars of the song on
@@ -1663,7 +1683,7 @@ static void test_rev_speed(void)
 		run(2300);
 		rev_hold(ENG_T2, true, false, 80);
 		const struct eng_voice *v = &E.voice[E.slot[1].va];
-		uint64_t rl = v->rl;
+		uint64_t rl = vrl(v);
 		uint32_t und = E.underruns;
 
 		CHECK(E.slot[1].rev && rl == (uint64_t)(2 * 96000) << 32);
@@ -1682,16 +1702,17 @@ static void test_rev_speed(void)
 			quiet += E.spd_dip || v->under || v->uf < 1.0f || E.slot[1].mute.v < 1.0f;
 		}
 		CHECK(E.spd_i == up && E.tl[0].bstep == baked && !E.bpm_steps && quiet == 0);
-		int64_t d = (int64_t)(v->rl - 2 * vbar(v));
+		int64_t d = (int64_t)(vrl(v) - 2 * vbar(v));
 
-		CHECK(baked ? d > -((int64_t)2 << 32) && d < ((int64_t)2 << 32) && v->rl < rl : v->rl == rl);
+		CHECK(baked ? d > -((int64_t)2 << 32) && d < ((int64_t)2 << 32) && vrl(v) < rl : vrl(v) == rl);
 		CHECK(E.tl[0].inc_q == (baked ? (uint64_t)1 << 32 : E.tl[0].inc_q) && v->ra > 0);
 		double w = rev_run(1, up > 0 ? 3500 : 5800, false, &quiet, &lo); /* two passes and more */
 
 		CHECK(w < 1.0 && quiet == 0 && lo > v->ra && E.underruns == und && E.nacks == 0);
 		rev_hold(ENG_T2, true, false, 80);
-		run(100);
-		CHECK(!E.slot[1].rev && v->ipos == E.tl[0].S && !v->under && E.underruns <= und + (lat ? 2 : 0));
+		CHECK(!E.slot[1].rev && rev_late(v) <= 14);
+		run(300);
+		CHECK(v->ipos == E.tl[0].S && !v->under && E.underruns == und);
 	}
 	make_songs();
 }
@@ -1701,7 +1722,7 @@ static void test_rev_speed(void)
  */
 static void test_rev_play_loop(void)
 {
-	int worst = 0;
+	int worst = 0, others = 0;
 
 	for (int lat = 0; lat < 8; lat += lat ? 4 : 3) {
 		int quiet = 0;
@@ -1723,16 +1744,91 @@ static void test_rev_play_loop(void)
 		CHECK(w == 0.0 && quiet == 0 && lo > v->ra && E.underruns == und && E.nacks == 0);
 		CHECK(f->ipos == E.tl[0].S && f->ipos >= E.tl[0].la && f->ipos < E.tl[0].lz && E.loop_on);
 		rev_hold(ENG_T2, true, false, 80);
-		CHECK(!E.slot[1].rev && v->ipos == E.tl[0].S && E.loop_on);
-		run(600);
-		CHECK(v->ipos == E.tl[0].S && v->ipos >= E.tl[0].la && v->ipos < E.tl[0].lz && !v->under);
-		/* (back on the song inside a loop longer than its ring, which fills from 4 blocks read
-		 * ahead: at a read every 4 and every 8 underruns, as any slot that rejoins there has had)
+		int late = rev_late(v);
+
+		CHECK(!E.slot[1].rev && late <= 14 && v->ipos == E.tl[0].S && E.loop_on && E.underruns == und);
+		quiet = 0;
+		for (int b = 0; b < 600; b++) {
+			step();
+			quiet += v->under || v->uf < 1.0f;
+		}
+		CHECK(v->ipos == E.tl[0].S && v->ipos >= E.tl[0].la && v->ipos < E.tl[0].lz && quiet == 0);
+		/* (a read every 8: four stems in a 1-beat loop are near all the test card reads at that
+		 * rate; a ring that has to fill again can leave all four short at the loop's wrap from then
+		 * on, as it did before this rule. Counted, not bounded; none at every block and every 4)
 		 */
-		CHECK(E.underruns <= und + (lat ? 3 : 0));
-		worst = (int)(E.underruns - und) > worst ? (int)(E.underruns - und) : worst;
+		CHECK(lat == 7 || E.underruns == und);
+		others = lat == 7 ? (int)(E.underruns - und) : others;
+		worst = late > worst ? late : worst;
 	}
-	printf("  reverse under a Play loop: its own loop kept in time; back in the Play loop %d underruns at most at a read every 4, 8 (none at every block)\n", worst);
+	printf("  reverse under a Play loop: its own loop kept in time; back in the Play loop with no underrun, %d ms late at most (a read every 8: %d underruns of the 4 stems at the loop's wrap in the 1.2 s after)\n",
+	       2 * worst, others);
+}
+
+/* Un-reversed, a slot never drops out: it goes on in its loop until the song's blocks where it
+ * goes are in its ring, then turns (it jumped to blocks not read: at a read every 4 and every 8
+ * one to three underruns each time). They are read from when the un-reverse is known: the Track
+ * held with fwd tapped, the reset's beat, a snap-back's hold. By the gesture with the Track let go
+ * at once and held up to 0.2 s, by the reset and by a scene (no notice), in a Play loop and out of
+ * one, a read every block, every 4, every 8: no underrun, the slot where the song is, and how
+ * late it turned.
+ */
+static void test_rev_back(void)
+{
+	static const int scene_song[4] = {0, 0, 0, 0}, scene_stem[4] = {0, 1, 2, 3};
+	int worst[3][8] = {{0}};
+
+	for (int k = 0; k < 2 * 3 * 17; k++) {
+		int lat = k % 3 ? 4 * (k % 3) - 1 : 0, how = k / 6 < 15 ? 0 : k / 6 - 14, late;
+		bool loop = k / 3 & 1;
+
+		if (how == 2 && loop) {
+			continue; /* (a scene waits for its bar: none comes round in a 1-beat loop) */
+		}
+
+		setup(lat, 65536);
+		if (how == 2) {
+			scene_make(0, scene_song, scene_stem, NULL, NULL, 0, 255, 0, 0, NULL, NULL);
+			scene_list(1);
+		}
+		play_from_start();
+		run(4300);
+		rev_hold(ENG_T2, true, false, 80);
+		const struct eng_voice *v = &E.voice[E.slot[1].va];
+
+		run(700 + 11 * (k / 6));
+		if (loop) {
+			tap(ENG_PLAY);
+			run(300);
+		}
+		uint32_t und = E.underruns;
+
+		CHECK(E.slot[1].rev && vrl(v) && und == 0);
+		if (how == 0) {
+			rev_hold(ENG_T2, true, false, 7 * (k / 6));
+		} else if (how == 1) {
+			for (int i = 0; i < 3; i++) { /* the reset: on the next beat */
+				key(ENG_PLAY, true);
+				run(4);
+				key(ENG_PLAY, false);
+				run(8);
+			}
+		} else {
+			cue_scene();
+			take_all(ENG_FWD);
+		}
+		for (int b = 0; b < 1200 && E.slot[1].rev; b++) {
+			step();
+		}
+		late = rev_late(v);
+		CHECK(!E.slot[1].rev && late <= 14 && v->dir == 1 && !vrl(v) && !v->rj && v->ipos == E.tl[0].S && !v->under);
+		run(600);
+		CHECK(v->ipos == E.tl[0].S && !v->under && E.underruns == und && E.nacks == 0);
+		worst[how][lat] = late > worst[how][lat] ? late : worst[how][lat];
+	}
+	printf("  un-reversed with no underrun, late at most (a read every 1 / 4 / 8): the gesture %d / %d / %d ms, the reset %d / %d / %d, a scene %d / %d / %d\n",
+	       2 * worst[0][0], 2 * worst[0][3], 2 * worst[0][7], 2 * worst[1][0], 2 * worst[1][3], 2 * worst[1][7],
+	       2 * worst[2][0], 2 * worst[2][3], 2 * worst[2][7]);
 }
 
 /* A song taken into a reversed slot: its voice starts in a loop of the bars before where it comes
@@ -1760,7 +1856,7 @@ static void test_rev_take(void)
 	int64_t lo = INT64_MAX;
 
 	CHECK(slot_song(0) == 1 && slot_song(1) == 1 && E.slot[1].rev && E.nacks == 0);
-	CHECK(v->dir < 0 && v->rl == (uint64_t)(2 * 96000) << 32 && v->ra >= 0 && v->ra + 2 * 96000 <= E.tl[v->tl].S);
+	CHECK(v->dir < 0 && vrl(v) == (uint64_t)(2 * 96000) << 32 && v->ra >= 0 && v->ra + 2 * 96000 <= E.tl[v->tl].S);
 	CHECK(rev_run(1, 1500, false, &quiet, &lo) == 0.0 && lo > v->ra && E.underruns == 0);
 	key(ENG_FWD, false);
 
@@ -1771,18 +1867,21 @@ static void test_rev_take(void)
 	cue_next(1);
 	key(ENG_FWD, true);
 	step();
+	int late = 0; /* blocks the voice that goes out stays in its loop: until its song's blocks are read */
+
 	tap(ENG_T2); /* the next song starts on the reversed slot: under a bar in */
 	for (int b = 0; b < 1500 && (E.slot[1].vb >= 0 || slot_song(1) != 1); b++) {
 		step();
 		for (int i = 0; i < 2; i++) { /* both voices forward on their songs from the switch on */
 			int n = i ? E.slot[1].vb : E.slot[1].va;
 
-			CHECK(n < 0 || E.voice[n].hold || E.slot[1].rev || (E.voice[n].dir == 1 && E.voice[n].ipos == E.tl[E.voice[n].tl].S));
+			CHECK(n < 0 || E.voice[n].hold || E.slot[1].rev || E.voice[n].rj || (E.voice[n].dir == 1 && E.voice[n].ipos == E.tl[E.voice[n].tl].S));
+			late += n >= 0 && !E.slot[1].rev && E.voice[n].rj;
 		}
 	}
 	v = &E.voice[E.slot[1].va];
 	CHECK(slot_song(1) == 1 && !E.slot[1].rev && E.nacks == 1 && E.nk.why == ENG_NK_RANGE);
-	CHECK(v->dir == 1 && !v->rl && v->ipos == E.tl[v->tl].S && E.underruns == 0);
+	CHECK(v->dir == 1 && !vrl(v) && v->ipos == E.tl[v->tl].S && E.underruns == 0 && late <= 4);
 	key(ENG_FWD, false);
 }
 
@@ -6935,7 +7034,7 @@ static void test_snapback(void)
 		for (int n = 0; n < 4; n += 3) { /* out of its reversed loop, back from half speed: where the song is */
 			const struct eng_voice *v = &E.voice[E.slot[n].va];
 
-			CHECK(v->dir == 1 && !v->rl && v->ipos == E.tl[v->tl].S);
+			CHECK(v->dir == 1 && !vrl(v) && !v->rj && v->ipos == E.tl[v->tl].S); /* (read ahead through the hold: at once) */
 		}
 		CHECK(E.slot[0].vol.v < 0.5f); /* the volume glides back (20 ms), no step */
 		run(12);
@@ -7296,7 +7395,7 @@ static uint32_t jam_record(bool arm)
 			const struct eng_voice *v = &E.voice[E.slot[2].va];
 
 			jam_revn += E.slot[2].rev;
-			jam_revw += E.slot[2].rev && v->rl && v->ipos > was && b > 400;
+			jam_revw += E.slot[2].rev && vrl(v) && v->ipos > was && b > 400;
 			was = v->ipos;
 		}
 	}
@@ -16107,15 +16206,15 @@ static void test_rev_scene(void)
 	rev_hold(ENG_T2, true, false, 80);
 	const struct eng_voice *v = &E.voice[E.slot[1].va];
 
-	CHECK(E.slot[1].rev && v->rl);
+	CHECK(E.slot[1].rev && vrl(v));
 	cue_scene();
 	take_all(ENG_FWD);
 	for (int b = 0; b < 1200 && E.slot[1].rev; b++) {
 		step();
 	}
-	CHECK(!E.slot[1].rev && v->dir == 1 && !v->rl && v->ipos == E.tl[0].S && E.nacks == 0);
+	CHECK(!E.slot[1].rev && rev_late(v) <= 14 && v->dir == 1 && !vrl(v) && v->ipos == E.tl[0].S && E.nacks == 0);
 	run(200);
-	CHECK(v->ipos == E.tl[0].S && !v->under);
+	CHECK(v->ipos == E.tl[0].S && !v->under && E.underruns == 0);
 }
 
 /* A role-swap item: slot n takes the role the item names. */
@@ -16828,6 +16927,7 @@ static uint32_t jl_len;             /* the pass the last loop point ended, block
 static int64_t jl_ph;               /* ... and the frames its block began after a bar line */
 static int jl_big;                  /* the last block's largest sample step */
 static int16_t jl_last[2];
+static bool jl_rev0;               /* jl_record: slot 3 reversed before the take */
 
 /* The take: armed while playing, begun on the bar, `len` blocks of jl_gest, ended by Function +
  * Play tapped (the log holds Function at its end) or by the app (what the log holds stays held).
@@ -16843,6 +16943,11 @@ static void jl_record(int len, bool app)
 	}
 	play_from_start();
 	run(700);
+	if (jl_rev0) { /* slot 3 reversed before the take: its start state has it so */
+		run(1500);
+		rev_hold(ENG_T3, true, false, 40);
+		CHECK(E.slot[2].rev);
+	}
 	fn_play_tap();
 	for (int i = 0; i < 2000 && E.jam.mode == ENG_JAM_ARMED; i++) {
 		jstep();
@@ -17078,6 +17183,76 @@ static void jl_hand_tap(int k)
 	jl_step();
 	key(k, false);
 	jl_step();
+}
+
+static void jl_g_rev(uint32_t b)
+{
+	if (b == 1210 || b == 1280) {
+		key(ENG_T3, b == 1210); /* Track 3 held + fwd: slot 3 reversed, to the take's end */
+	}
+	if (b == 1215 || b == 1220) {
+		key(ENG_FWD, b == 1215);
+	}
+}
+
+/* A reversed slot over a looping replay's loop point, at a read every block, every 4, every 8, no
+ * underrun in 4 passes. A slot the log reversed: forward again from the start place, reversed by
+ * the log again in the next pass, into the same loop. A slot the start state has reversed: a new
+ * loop from its start place, the same each pass. A slot the hand reversed: it keeps its loop.
+ */
+static void test_jam_loop_rev(void)
+{
+	for (int k = 0; k < 9; k++) {
+		int lat = k % 3 ? 4 * (k % 3) - 1 : 0, mode = k / 3;
+		const struct eng_voice *v;
+		int64_t ra[4] = {0};
+		uint64_t rl = 0;
+		bool ok = true;
+
+		if (k % 3 == 0) {
+			jl_gest = mode == 0 ? jl_g_rev : NULL;
+			jl_rev0 = mode == 1;
+			jl_record(1500, false);
+			jl_rev0 = false;
+		}
+		jl_take(lat, true);
+		v = &E.voice[E.slot[2].va];
+		if (mode == 1) { /* the recall: its loop from the start place, the bars before it */
+			CHECK(E.slot[2].rev && v->dir < 0 && vrl(v) >= (uint64_t)(2 * 96000) << 32);
+			int64_t d = v->ra + (int64_t)(vrl(v) >> 32) - (E.tl[0].S - (int64_t)E.jam.at * ENG_BLOCK);
+
+			CHECK(d >= -2 * ENG_BLOCK && d <= 2 * ENG_BLOCK);
+			rl = vrl(v);
+		}
+		if (mode == 2) { /* the hand: Track 3 held + fwd in the first pass */
+			jl_to(0, 600);
+			key(ENG_T3, true);
+			jl_step();
+			jl_hand_tap(ENG_FWD);
+			for (int i = 0; i < 40; i++) {
+				jl_step();
+			}
+			key(ENG_T3, false);
+			jl_step();
+			CHECK(E.slot[2].rev && vrl(v) && E.jam.taken >> ENG_T3 & 1u);
+			rl = vrl(v);
+		}
+		for (int pass = 0; pass < 4; pass++) {
+			jl_to(pass, 1100);
+			ra[pass] = v->ra;
+			ok &= mode == 0 ? !E.slot[2].rev && v->dir == 1 && !vrl(v) && v->ipos == E.tl[0].S
+					: (mode == 1 || pass) ? E.slot[2].rev && v->dir < 0 && vrl(v) == rl && v->ipos > v->ra : true;
+			jl_to(pass, 1400);
+			ok &= mode == 2 || !mode == (vrl(v) == (uint64_t)(2 * 96000) << 32);
+			ok &= mode == 1 || (E.slot[2].rev && v->dir < 0 && vrl(v));
+			ok &= !pass || mode == 0 || ra[pass] == ra[pass - 1]; /* (the start state's loop each pass; the hand's own, kept) */
+		}
+		jl_to(4, 50);
+		CHECK(ok && jl_len == 2000 && E.underruns == 0 && E.nacks == 0 && E.playing);
+		CHECK(mode == 0 ? !E.slot[2].rev && v->dir == 1 && !vrl(v) : E.slot[2].rev && v->dir < 0 && vrl(v) == rl);
+	}
+	jl_gest = NULL;
+	printf("  jam loop, a reversed slot: the log's forward again at the loop point, the start state's in a new loop from its start place, the hand's kept; a read every 1, 4, 8, no underrun\n");
 }
 
 /* The hand in a looping replay: a control is the hand's from its first press or move; the log's
@@ -17604,6 +17779,7 @@ int main(int argc, char **argv)
 	test_rev_half();
 	test_rev_speed();
 	test_rev_play_loop();
+	test_rev_back();
 	test_rev_take();
 	test_rev_outside();
 	test_brake();
@@ -17797,6 +17973,7 @@ int main(int argc, char **argv)
 	test_midi_transport();
 	test_midi_jam();
 	test_jam_loop();
+	test_jam_loop_rev();
 	test_jam_loop_hand();
 	test_jam_loop_speed();
 	test_jam_loop_wash();

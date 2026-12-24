@@ -115,7 +115,7 @@
           <tr><td>faders</td><td>slot volume</td><td>slot volume</td></tr>
           <tr><td><kbd>track</kbd> tap</td><td>cut on / off</td><td>cut on / off (latched)</td></tr>
           <tr><td><kbd>track</kbd> hold</td><td>momentary cut</td><td>momentary cut; 3 tracks held: solo the 4th</td></tr>
-          <tr><td><kbd>track</kbd> held + <kbd>rwd</kbd> / <kbd>fwd</kbd></td><td colspan="2">half speed / reverse (each a toggle), applied when the track is let go; the cut is left as it was</td></tr>
+          <tr><td><kbd>track</kbd> held + <kbd>rwd</kbd> / <kbd>fwd</kbd></td><td colspan="2">half speed / reverse (each a toggle), applied when the track is let go; the cut is left as it was. reversed, a slot loops the 4 bars before the place it was at, backward and in time, until reverse is off: then it is back where the song is</td></tr>
           <tr><td><kbd>track</kbd> held + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap</td><td></td><td>nothing: the double flash (the granular freeze moved to the granular mode: <kbd>function</kbd> + <kbd>track 4</kbd>)</td></tr>
           <tr><td><kbd>track</kbd> held + <kbd>fwd</kbd> tap</td><td></td><td>granular: release the freeze when the track is let go</td></tr>
           <tr><td><kbd>play</kbd></td><td>start</td><td>loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases</td></tr>
@@ -218,7 +218,7 @@
       <ul><li><kbd>play</kbd> while playing: a 1-beat loop from the press. tap to latch, hold for a momentary loop, <kbd>play</kbd> again to release.</li>
         <li><kbd>fwd</kbd> / <kbd>rwd</kbd> tap with the loop on: twice as long / half as long (1/32 beat .. 4 bars). shorter, the loop is the part the song is in: no jump.</li>
         <li><kbd>play</kbd> held + rocker: move the loop back or forward by its own length.</li>
-        <li><kbd>track n</kbd> held + <kbd>fwd</kbd>: reverse that slot; + <kbd>rwd</kbd>: half speed. both apply when you let go of the track.</li>
+        <li><kbd>track n</kbd> held + <kbd>fwd</kbd>: reverse that slot (a 4-bar loop played backward, in time; under a bar into the song it is refused); + <kbd>rwd</kbd>: half speed. both apply when you let go of the track.</li>
         <li><kbd>function</kbd> + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap: the whole mix one speed step down / up, on the next beat (not in a chord set).</li>
         <li><kbd>play</kbd> triple tap: reset on the next beat (loop off, full speed, forward). cuts, effects and macros stay.</li></ul>
       <h3 class="sub">why</h3>

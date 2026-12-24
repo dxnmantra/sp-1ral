@@ -714,6 +714,18 @@ static inline bool rev_on(const struct eng_voice *v)
 	return v->rl && !(v->bk & BK_FROZEN); /* (the freeze's loop turns around by itself) */
 }
 
+/* A reversed loop's length, track frames Q32.32 (kept to 1/65536 of a frame). */
+static inline uint64_t rev_q(const struct eng_voice *v)
+{
+	return (uint64_t)v->rl << 32 | (uint32_t)v->rq << 16;
+}
+
+static inline void rev_set(struct eng_voice *v, uint64_t len)
+{
+	v->rl = (uint32_t)(len >> 32);
+	v->rq = (uint16_t)(len >> 16);
+}
+
 /* The first block of stem k's track: the stem (lv 0) or its wash's level lv, at a baked speed's
  * step (0: the song's own, x 1).
  */
@@ -763,7 +775,7 @@ static bool spd_ahead(const struct eng *e, int n, int64_t *f, int32_t *off)
 	bool lp = al && e->loop_on && t->lp && t->lz > t->la && p >= t->la;
 
 	if (!al && dir < 0 && rev_on(v) && p <= v->ra) {
-		p += (int64_t)(v->rl >> 32); /* a reversed slot's loop: past its start by then, on from its end */
+		p += (int64_t)v->rl; /* a reversed slot's loop: past its start by then, on from its end */
 	}
 
 	if (lp && p >= t->lz) {
@@ -794,7 +806,7 @@ static int32_t spd_blk(const struct eng *e, const struct eng_voice *v, int64_t f
 	int dir = e->rst ? 1 : v->dir;
 	bool rv = dir < 0 && rev_on(v);
 	int64_t ra = rv ? q_scale((int64_t)((uint64_t)v->ra << 32), a, b) >> 32 : 0;
-	int64_t rz = rv ? ra + (q_scale((int64_t)v->rl, a, b) >> 32) + 2 : 0;
+	int64_t rz = rv ? ra + (q_scale((int64_t)rev_q(v), a, b) >> 32) + 2 : 0;
 
 	while (k--) {
 		if (rv && blk <= (int32_t)((ra > 1 ? ra - 1 : 0) / fpb)) {
@@ -868,8 +880,8 @@ static void spd_turn(struct eng *e, int j, int to)
 		int32_t keep = spd_known(e, i) ? (int32_t)(track_at(&t->song, v->stem, v->bk, to) - v->lba) : 0;
 
 		if (v->rl) { /* a reversed slot's loop: the same place of the song */
-			v->ra = q_scale((int64_t)((uint64_t)v->ra << 32), a, b) >> 32;
-			v->rl = (uint64_t)q_scale((int64_t)v->rl, a, b);
+			v->ra = (int32_t)(q_scale((int64_t)((uint64_t)v->ra << 32), a, b) >> 32);
+			rev_set(v, (uint64_t)q_scale((int64_t)rev_q(v), a, b));
 		}
 		p = q_scale((int64_t)((uint64_t)v->ipos << 32) + (int64_t)v->frac * v->dir, a, b);
 		v->ipos = v->dir > 0 ? p >> 32 : -((-p) >> 32);
@@ -1284,7 +1296,7 @@ static bool aligned(const struct eng *e, int n)
 {
 	const struct eng_voice *v = &e->voice[n];
 
-	return !vslot(e, v)->rev && !vslot(e, v)->half && !v->det && !v->br;
+	return !vslot(e, v)->rev && !vslot(e, v)->half && !v->det && !v->br && !v->rl; /* (rl: un-reversed, not back yet) */
 }
 
 /* Song frames per output frame of a timeline in this block. */
@@ -1476,9 +1488,9 @@ static bool rev_loop(const struct eng *e, struct eng_voice *v, int64_t p)
 {
 	uint64_t len = rev_len(e, v, p);
 
-	v->rl = len;
+	rev_set(v, len);
 	v->rf = 0;
-	v->ra = (p - (int64_t)len) >> 32;
+	v->ra = (int32_t)((p - (int64_t)rev_q(v)) >> 32);
 	return len != 0;
 }
 
@@ -1488,10 +1500,112 @@ static bool rev_loop(const struct eng *e, struct eng_voice *v, int64_t p)
  */
 static inline void rev_wrap(struct eng_voice *v)
 {
-	uint64_t acc = (uint64_t)v->rf + (uint32_t)v->rl;
+	uint32_t acc = (uint32_t)v->rf + v->rq;
 
-	v->rf = (uint32_t)acc;
-	v->ipos += (int64_t)(v->rl >> 32) + (int64_t)(acc >> 32);
+	v->rf = (uint16_t)acc;
+	v->ipos += (int64_t)v->rl + (acc >> 16);
+}
+
+/* Un-reversed, a slot is back where its song is, and never with a gap: its voice goes on in its
+ * loop until the song's blocks there are in its ring, then turns (rev_back, at a block's start: a
+ * few blocks late at most; REJ_CAP on at the latest, read or not). Those blocks, REJ_N from the
+ * song's place `at` on through a Play loop's end to its start, are read ahead beside the path
+ * from when the un-reverse is known (hint; rev_leaves), the ring REJ_N - 4 shorter meanwhile.
+ */
+#define REJ_N    SPD_AHEAD
+#define REJ_NEED 5          /* of them in the ring: the turn (the last ones move on with the song; 6: up to 42 ms late at a read every 8, 5: 28) */
+#define REJ_CAP  250        /* blocks: 0.5 s (a count in a byte) */
+
+static int rej_path(const struct eng *e, const struct eng_voice *v, int64_t at, int32_t *pb)
+{
+	const struct eng_tl *t = &e->tl[v->tl];
+	bool lp = e->loop_on && t->lp && t->lz > t->la;
+	int64_t fpb = (int64_t)ENG_FPB << v->sh;
+	int cnt = 0;
+
+	if (lp && at >= t->lz) {
+		at = t->la + (at - t->la) % (t->lz - t->la);
+	}
+	int64_t blk = (at > SPD_LEAD ? at - SPD_LEAD : 0) / fpb;
+
+	for (int k = 0; k < REJ_N; k++, blk++) {
+		if (lp && blk * fpb >= t->lz + 2) {
+			blk = (t->la > 0 ? t->la : 0) / fpb;
+		}
+		if (blk * fpb < (int64_t)v->frames) {
+			pb[cnt++] = (int32_t)blk;
+		}
+	}
+	return cnt;
+}
+
+static bool rej_ready(const struct eng *e, const struct eng_voice *v)
+{
+	int32_t pb[REJ_N];
+	int cnt = rej_path(e, v, e->tl[v->tl].S, pb);
+
+	for (int k = 0; k < cnt && k < REJ_NEED; k++) {
+		int s = cache_slot(v, pb[k]);
+
+		if (s < 0 || v->st[s] != ST_READY) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* Voice n, in its reversed loop, is about to leave it, or may at any block: un-reversed and
+ * waiting for its blocks; its Track held with fwd tapped; a reset (or a speed return) due on its
+ * beat; a snap-back hold that began with the slot forward; a song coming into its slot under a bar
+ * in (the slot is un-reversed when it starts: voice_start). *at: the song's place it goes to.
+ */
+static bool rev_leaves(const struct eng *e, int n, int64_t *at)
+{
+	const struct eng_voice *v = &e->voice[n];
+	const struct eng_slot *s = vslot(e, v);
+
+	if (!v->rl || v->hold || v->bk & BK_FROZEN) {
+		return false;
+	}
+	*at = e->tl[v->tl].S;
+	if (v->rj || (s->setup && s->rev && s->prev) ||
+	    (e->snb.st && !s->setup && s->rev && !(e->snb.rev >> v->slot & 1u))) {
+		return true;
+	}
+	if (e->rejoin && s->rev && !s->setup) {
+		*at = tl_pos(e, v->tl, e->rejoin);
+		return true;
+	}
+	if (s->rev && !s->setup && n == s->va && s->vb >= 0 && e->voice[s->vb].hold && e->voice[s->vb].dir > 0) {
+		*at = tl_pos(e, v->tl, e->voice[s->vb].start);
+		return true;
+	}
+	return false;
+}
+
+static void rev_out(struct eng *e, struct eng_voice *v)
+{
+	v->rj = 0;
+	v->rl = 0;
+	v->dir = 1;
+	(void)reprime(e, v, e->tl[v->tl].S, tl_frac(&e->tl[v->tl]));
+}
+
+/* At a block's start: the voices un-reversed and waiting turn onto their songs. */
+static void rev_back(struct eng *e)
+{
+	for (int n = 0; n < ENG_VOICES; n++) {
+		struct eng_voice *v = &e->voice[n];
+
+		if (v->tl < 0 || !v->rj || v->det || v->bk & BK_FROZEN) {
+			continue; /* (in a brake: it lands on its song, tape_land) */
+		}
+		if (!e->playing || rej_ready(e, v) || v->rj == 1) {
+			rev_out(e, v);
+		} else {
+			v->rj--;
+		}
+	}
 }
 
 /* One output sample's advance of a voice (aligned voices wrap with the master loop). */
@@ -1588,7 +1702,7 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	int jd;
 
 	if (max > v->npath - (SPD_AHEAD - 4) &&
-	    (spd_ahead(e, n, &to, &toff) || pending_on(e, A_LROLL, -1) || jam_lp_voice(e, n, &to, &jd))) {
+	    (spd_ahead(e, n, &to, &toff) || pending_on(e, A_LROLL, -1) || jam_lp_voice(e, n, &to, &jd) || rev_leaves(e, n, &to))) {
 		/* a speed's step, a Play loop's move, a replayed jam's loop point on its way: room for the blocks it goes to */
 		max = v->npath - (SPD_AHEAD - 4);
 	}
@@ -1597,7 +1711,7 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 		 * frames the voice fetches around both: 2 below the start, 2 above the end with the
 		 * carried part of a frame; the part of a loop past the song's end has no blocks)
 		 */
-		int64_t lo = v->ra - 1, hi = v->ra + (int64_t)(v->rl >> 32) + 2;
+		int64_t lo = (int64_t)v->ra - 1, hi = (int64_t)v->ra + v->rl + 2;
 
 		lo = lo > 0 ? lo : 0;
 		hi = hi < (int64_t)v->frames - 1 ? hi : (int64_t)v->frames - 1;
@@ -1774,6 +1888,8 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 		/* the cue: read ahead of the jump */
 	} else if (spd_ahead(e, n, &base, &toff)) {
 		on = true; /* a song speed's step on its way: the new track's blocks from where it lands */
+	} else if (rev_leaves(e, n, &base)) {
+		return rej_path(e, v, base, pb); /* out of its reversed loop: the song's blocks where it goes */
 	} else if (v->br) {
 		base = e->tl[v->tl].S; /* a beat repeat rejoins its timeline */
 	} else if (e->snb.st && !s->setup && snb_hint(e, v, s, &wa, &wl)) {
@@ -1801,9 +1917,6 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 		   (e->jam.lp & 1u || (!s->setup && !(e->loop_on && e->tl[v->tl].lp))) &&
 		   (cnt = jam_lp_path(e, n, pb)) > 0) {
 		return cnt; /* (before the end event: only where the log's last moves ask for no blocks) */
-	} else if (s->rev && !s->setup && n == s->va && s->vb >= 0 && e->voice[s->vb].hold && e->voice[s->vb].dir > 0) {
-		/* the song that comes into its reversed slot starts under a bar in: the slot is un-reversed there, this voice back on its song */
-		base = tl_pos(e, v->tl, e->voice[s->vb].start);
 	} else if (e->loop_on && e->tl[v->tl].lp && aligned(e, n) && !s->setup && !v->under && !e->bk.dip) {
 		/* a loop let go plays on past its end: the blocks from there on (rings that fill first) */
 		base = e->tl[v->tl].lz;
@@ -1977,10 +2090,14 @@ static void schedule(struct eng *e)
 	}
 	struct eng_voice *v = &e->voice[best];
 	int32_t first = pb[best][bk];
-	int run = 1;
+	int run = 1, top = bk < npath[best] ? npath[best] : cnt[best];
+	/* the way the blocks go from there: the voice's, or the other way (the blocks a reversed
+	 * slot goes back to its song on: one read, not a read each)
+	 */
+	int sd = bk + 1 < top && pb[best][bk + 1] == first - v->dir ? -v->dir : v->dir;
 
-	while (run < ENG_READ_MAX && bk + run < (bk < npath[best] ? npath[best] : cnt[best]) &&
-	       pb[best][bk + run] == first + run * v->dir &&
+	while (run < ENG_READ_MAX && bk + run < top &&
+	       pb[best][bk + run] == first + run * sd &&
 	       cache_slot(v, pb[best][bk + run]) < 0) {
 		run++;
 	}
@@ -2008,7 +2125,7 @@ static void schedule(struct eng *e)
 		return;
 	}
 	run = got;
-	int32_t lo = v->dir > 0 ? first : first - (run - 1);
+	int32_t lo = sd > 0 ? first : first - (run - 1);
 
 	for (int i = 0; i < run; i++) {
 		uint8_t s = e->rd.slot[i];
@@ -2239,6 +2356,7 @@ static int voice_alloc(struct eng *e, int slot, int j, int k)
 	v->hold = v->det = v->br = v->stale = false;
 	v->uf = v->ufd = 0.0f;
 	v->rl = 0;
+	v->rj = 0;
 	return n;
 }
 
@@ -2273,6 +2391,7 @@ static void voice_start(struct eng *e, int n)
 		if (s->xown == X_BAKE && a && a->rl) { /* a wash's move: the loop its stem is in */
 			v->ra = a->ra;
 			v->rl = a->rl;
+			v->rq = a->rq;
 			v->rf = a->rf;
 			v->dir = -1;
 		} else if (rev_loop(e, v, (int64_t)((uint64_t)t->S << 32) + tl_frac(t))) {
@@ -3226,6 +3345,10 @@ static void tape_land(struct eng *e)
 			continue;
 		}
 		v->det = false;
+		if (v->rj) { /* un-reversed and not back yet: it lands on its song */
+			v->rj = 0;
+			v->rl = 0;
+		}
 		int8_t dir = vslot(e, v)->rev ? -1 : 1;
 
 		if (v->bk & BK_FROZEN) {
@@ -3876,14 +3999,22 @@ static void slot_play(struct eng *e, int n, bool rev, bool half, bool reset)
 		if (on) { /* its loop, from where it is */
 			(void)rev_loop(e, v, voice_place(v));
 			turn(e, v, -1);
+			v->rj = 0;
 		} else if (off && v->det && !half) { /* in a brake: it lands on the timeline (tape_land) */
+			v->rj = 0;
 			v->rl = 0;
 			v->dir = 1;
-		} else if (off || (!v->det && aligned(e, m))) {
-			/* rejoin the song's timeline: out of a reversed loop always, at half speed too (it
-			 * plays on at half from where the song is, never from inside its loop)
+		} else if (off) {
+			/* out of its reversed loop: back on the song's timeline always, at half speed too (it
+			 * plays on at half from where the song is, never from inside its loop); when the
+			 * song's blocks there are read (rev_back), now if they are
 			 */
-			v->rl = 0;
+			if (e->playing && !v->det && !(v->bk & BK_FROZEN) && !rej_ready(e, v)) {
+				v->rj = REJ_CAP;
+			} else {
+				rev_out(e, v);
+			}
+		} else if (!v->det && aligned(e, m)) { /* rejoin the song's timeline */
 			v->dir = 1;
 			(void)reprime(e, v, e->tl[v->tl].S, tl_frac(&e->tl[v->tl]));
 		}
@@ -9163,7 +9294,7 @@ static void bk_step(struct eng *e)
 	}
 	const struct eng_voice *v = &e->voice[e->slot[m].va];
 	int w = __builtin_popcount(e->tl[v->tl].song.bgrp), len = (e->bk.len ? e->bk.len : BK_XF) / (w ? w : 1);
-	bool own = !(v->bk & BK_FROZEN) && !aligned(e, e->slot[m].va); /* reversed, at half speed: where it is */
+	bool own = !(v->bk & BK_FROZEN) && !aligned(e, e->slot[m].va) && !v->rj; /* reversed, at half speed: where it is (un-reversed and not back yet: on the song) */
 	int64_t ip = v->ipos;
 	uint32_t fr = v->frac;
 	int8_t dir = v->dir;
@@ -12132,6 +12263,7 @@ static void render_seg(struct eng *e, int s0, int s1, float *L, float *R, float 
 /* At a block start: new voices whose ring is full, and underrun voices, pick up. */
 static void recover(struct eng *e)
 {
+	rev_back(e);
 	for (int n = 0; n < ENG_VOICES; n++) {
 		struct eng_voice *v = &e->voice[n];
 
@@ -13596,7 +13728,7 @@ static bool jam_lp_voice(const struct eng *e, int n, int64_t *f, int *dir)
 	/* (a take ended in the late window: the place as far into the take as the loop comes past the line) */
 	at += (int64_t)(e->tl[v->tl].inc_q * (uint64_t)(J->aim * ENG_BLOCK));
 	*f = at >> 32;
-	*dir = rev ? -1 : 1;
+	*dir = rev && rev_len(e, v, at) ? -1 : 1; /* (reversed: its loop from there, if it has a bar: jam_loop) */
 	return true;
 }
 
@@ -13828,8 +13960,20 @@ static void jam_loop(struct eng *e)
 			t->run_at = m0;
 		}
 		if (go) {
-			v->dir = (int8_t)dir;
+			/* a slot the start state has reversed: its loop from the start place, as the recall's;
+			 * under a bar in: forward. (A slot the hand reversed is not moved: it keeps its loop)
+			 */
+			bool rv = s->rev && rev_loop(e, v, (int64_t)((uint64_t)t->S << 32) + tl_frac(t));
+
+			if (!rv) {
+				v->rl = 0;
+				s->rev = false;
+			}
+			v->rj = 0;
+			v->dir = rv ? -1 : 1;
 			v->fill = !reprime(e, v, t->S, tl_frac(t)); /* (not read after all: silent until its ring is full) */
+		} else if (v && !(tk >> n & 1u)) {
+			s->rev = v->rl && !v->rj; /* (not moved: reversed if it is in its loop) */
 		}
 	}
 	if (!fn && e->cfg.pads == ENG_PAD_GRAIN) {

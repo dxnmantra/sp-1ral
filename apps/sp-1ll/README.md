@@ -107,9 +107,9 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | faders | slot volume (absolute) | slot volume |
 | track tap | cut on / off | cut on / off (latched) |
 | track hold | momentary cut | momentary cut; 3 tracks held: solo the 4th |
-| track held + rwd / fwd | half speed / reverse (each a toggle), applied when the track is let go; the cut is left as it was (a cut slot stays cut) | same |
+| track held + rwd / fwd | half speed / reverse (each a toggle), applied when the track is let go; the cut is left as it was (a cut slot stays cut). Reversed, a slot is a 4-bar loop: it plays backward from the place it was at through the 4 bars before it, then from that place again, in time with the stems that play forward, for as long as it is reversed. Nearer the song's start than 4 bars: the whole bars there are; under a bar in, reverse is refused (the flash). With half speed: the same bars at half the rate. Reverse off (here, by the reset, a scene or a snap-back): the slot is back where the song is, in phase, with half speed kept too; it turns when the song's blocks there are read, a few blocks late at most (under 30 ms), never with a gap | same |
 | track held + vol+ / vol- | master volume, as anywhere (the vol keys only change the volume) | same |
-| play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases. A reversed or half-speed slot is not in the loop: it plays on through the song |
+| play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases. A half-speed slot is not in the loop: it plays on through the song. A reversed slot keeps its own 4-bar loop |
 | play triple tap | | reset on the next beat: loop off, every slot at full speed and forward, the song speed back to x 1, all on the same beat (from a baked speed a beat later if its x 1 tracks are not read yet, the rest of the reset with it); cuts, effects, macros, the wash and its devices stay. Never refused |
 | play held + rocker | | move the loop back / forward by its length, with no gap: where it goes is read first, so the move comes 16 ms or more after its snap point (longer on a slow card), in time whenever it comes |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
@@ -521,7 +521,7 @@ step whose blocks are not there on its beat lands on the next one (a tap closer 
 to a beat, 50 ms where a read takes 4 audio blocks). A step that still waits after 4 beats lands
 on that beat all the same: a stem whose blocks are not there is cut for the turn (a block's
 ramp, back when its ring is full) and the landing is counted (`forced` on the console line). A half-speed or reversed slot is read ahead too, from
-its own place (where it will be on the beat, on the way it goes at its rate), and a Play loop's
+its own place (where it will be on the beat, on the way it goes at its rate; a reversed slot's loop is the same bars on the new tracks), and a Play loop's
 blocks through the loop's end to its start. Stems held in the freeze are not
 touched: they stay on their loop, on the track it was made on, and take the step's tracks when
 the freeze lets go. A step tapped before a brake, inside it (fwd with rwd held) or in the tape start

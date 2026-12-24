@@ -10354,6 +10354,87 @@ static void test_speed_in_brake(void)
 	make_songs();
 }
 
+/* The stop gesture (Function + Play, or the vol pair where it decodes) held ms. */
+static void stop_hold(bool pair, int ms)
+{
+	key(pair ? ENG_VDN : ENG_FN, true);
+	key(pair ? ENG_VUP : ENG_PLAY, true);
+	run(ENG_MS(ms));
+	key(pair ? ENG_VUP : ENG_PLAY, false);
+	key(pair ? ENG_VDN : ENG_FN, false);
+	run(10);
+}
+
+/* master frames from the last bar line to M */
+static int64_t into_bar(void)
+{
+	int64_t bar = (int64_t)(E.beat_q * E.bpb), x = ((int64_t)((uint64_t)E.M << 32) - E.g0_q + E.g0_k * (int64_t)E.beat_q) % bar;
+
+	return (x < 0 ? x + bar : x) >> 32;
+}
+
+/* Stopped, the stop gesture again: back to the start of the bar the song stopped in (the song
+ * and the clock by the same stretch, the voices there); again from a bar's start: the song's
+ * start, Play then as the first time. By Function + Play and by the vol pair where it decodes.
+ * Held on 4.5 s it does not power off; a tap stays a tap (the jam's arm); a latched loop is let
+ * go; the wash comes back on the level it had, no underrun.
+ */
+static void test_stop_back(void)
+{
+	for (int c = 0; c < 2; c++) {
+		setup(1, 65536);
+		E.cfg.pair = c;
+		run(10);
+		tap(ENG_PLAY);
+		run(1700);
+		if (c) {
+			tap(ENG_PLAY); /* a Play loop, latched */
+			run(700);
+			CHECK(E.loop_on);
+		}
+		stop_hold(c, 1020);
+		int64_t m0 = E.M, s0 = E.tl[0].S, in = into_bar();
+
+		CHECK(!E.playing && in > 0);
+		stop_hold(c, 900); /* let go before 1 s: nothing */
+		CHECK(E.M == m0 && E.tl[0].S == s0 && E.jam.mode == ENG_JAM_IDLE);
+		stop_hold(c, c ? 1020 : 4500);
+		CHECK(!E.playing && E.started && !E.loop_on && m0 - E.M == in && into_bar() == 0 && P.offs == 0);
+		CHECK(llabs(s0 - E.tl[0].S - in) <= 1 && E.jam.mode == ENG_JAM_IDLE && E.nacks == 0);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			CHECK(E.voice[E.slot[n].va].ipos == E.tl[0].S);
+		}
+		tap(ENG_PLAY);
+		run(300);
+		CHECK(E.playing && E.underruns == 0);
+		stop_hold(c, 1020);
+		stop_hold(c, 1020);
+		CHECK(!E.playing && E.started && into_bar() == 0 && E.tl[0].S > 0);
+		stop_hold(c, 1020); /* from a bar's start: the song's start */
+		CHECK(!E.playing && !E.started && E.tl[0].S == 0);
+		stop_hold(c, 1020); /* there already: nothing */
+		CHECK(!E.started && E.tl[0].S == 0);
+		tap(ENG_PLAY);
+		run(300);
+		CHECK(E.playing && E.started && E.M <= 304 * ENG_BLOCK && E.underruns == 0 && E.nacks == 0); /* (the clock from 0 again) */
+	}
+	bk_owner();
+	fn_to(true);
+	bk_fader(1, 255);
+	run(900);
+	fn_to(false);
+	CHECK(E.bk.cur == 4);
+	stop_hold(false, 1020);
+	stop_hold(false, 1020);
+	CHECK(!E.playing && into_bar() == 0);
+	tap(ENG_PLAY);
+	run(600);
+	CHECK(E.playing && E.bk.cur == 4 && !E.bk.st && bk_one_level() && E.underruns == 0 && E.nacks == 0);
+	bake_grp = 3;
+	bk_done();
+	printf("  stopped, the stop gesture again: the start of the bar, then the song's start\n");
+}
+
 /* A step toward x 1 is never refused in a ride with no room: at x 1.5 with space and color (and
  * the ring) the wash ridden at 1 Hz, two steps down tapped at 6 places in the ride. Both are
  * taken each time (the steps refused there in a tester's run were the two after them, from x 1
@@ -16239,6 +16320,7 @@ int main(int argc, char **argv)
 	test_speed_baked_brake();
 	test_speed_in_brake();
 	test_speed_home_in_ride();
+	test_stop_back();
 	test_reset_speed();
 	test_speed_baked_guard();
 	test_speed_baked_tap_tempo();

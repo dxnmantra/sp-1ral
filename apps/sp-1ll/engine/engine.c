@@ -4144,8 +4144,8 @@ static void on_key(struct eng *e, int k, bool dn)
 			e->mix_touched = true;
 		}
 	}
-	if (dn && (bit & VOLS) && (e->keys & VOLS) == VOLS && e->playing) {
-		e->stop_at = e->blk + STOP_BLOCKS; /* the vol pair held 1 s: stop */
+	if (dn && (bit & VOLS) && (e->keys & VOLS) == VOLS) {
+		e->stop_at = e->blk + STOP_BLOCKS; /* the vol pair held 1 s: stop; stopped: back */
 	}
 	if (dn && e->ctx == C_HOME && (bit & CTX_KEYS) && !(e->snb.st && (bit & ROCKER)) &&
 	    !(k <= ENG_T4 && gr_lay(e))) { /* (the latched layer's Track keys hold no layer) */
@@ -4211,7 +4211,7 @@ static void on_key(struct eng *e, int k, bool dn)
 			play_key(e, dn);
 		} else if (e->ctx == C_FN) {
 			if (!pair_stop(e)) {
-				e->stop_at = dn && e->playing ? e->blk + STOP_BLOCKS : 0;
+				e->stop_at = dn ? e->blk + STOP_BLOCKS : 0;
 			}
 			if (!dn && e->blk - e->kdown[ENG_PLAY] < JAM_TAP_BLOCKS) {
 				if (e->playing && !e->draw.on && !e->snb.st) {
@@ -4631,6 +4631,42 @@ static void ck_locate(struct eng *e, int64_t m)
 	}
 }
 
+/* The stop gesture again, stopped: the songs back to the start of the bar they stopped in; from a
+ * bar's start (or with no tempo, or where that bar starts before the lead song does) to the lead
+ * song's start, Play then as the first time. The songs keep their places to each other, a slot
+ * off its timeline (reversed, half speed) stays where it is, a loop is let go.
+ */
+static void go_back(struct eng *e)
+{
+	if (!e->started || e->lead < 0 || e->ck.on) {
+		return;
+	}
+	const struct eng_tl *l = &e->tl[e->lead];
+	int64_t d = e->M - bar_at(e, e->M);
+	bool top = !d || tl_frames(l, d) > l->S;
+
+	if (top) {
+		d = l->S * 65536 / (int64_t)(l->inc_q >> 16);
+	}
+	loop_off(e);
+	for (int j = 0; j < ENG_SONGS; j++) {
+		struct eng_tl *t = &e->tl[j];
+		int64_t f = tl_frames(t, d);
+
+		if (t->used && t->run) {
+			t->S = (top && j == e->lead) || f > t->S ? 0 : t->S - f;
+			t->sfrac = top ? 0 : t->sfrac;
+		}
+	}
+	e->M -= d;
+	e->started = !top;
+	for (int n = 0; n < ENG_VOICES; n++) {
+		if (e->voice[n].tl >= 0 && !e->voice[n].hold && aligned(e, n)) {
+			voice_start(e, n);
+		}
+	}
+}
+
 /* A transport outcome (live, or a replay's): ENG_XP_*, pos in 16ths, fr frames the clock is
  * ahead of this block (the play's clock came that long ago).
  */
@@ -4878,7 +4914,11 @@ static void tick(struct eng *e)
 	}
 	if (e->stop_at && e->blk >= e->stop_at) {
 		e->stop_at = 0;
-		transport(e, false);
+		if (e->playing) {
+			transport(e, false);
+		} else {
+			go_back(e);
+		}
 	}
 	if (e->brk_arm && (e->ctx != C_FN || !down(e, ENG_RWD))) {
 		e->brk_arm = 0;

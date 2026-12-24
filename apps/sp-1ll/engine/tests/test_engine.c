@@ -10334,6 +10334,68 @@ static void test_speed_in_brake(void)
 	make_songs();
 }
 
+/* The reset (Play tapped three times) brings the song speed back to x 1 with the rest of it, on
+ * one beat: the loop off, a reversed and a half-speed slot back on the timeline, the songs on
+ * their x 1 tracks. From a resampled step and from a baked one (two steps down), a read every
+ * block and every 4. No refusal, no underrun; on the baked song no slot is cut and no voice
+ * silent (the slots' places on the timeline are read ahead on the x 1 tracks).
+ */
+static void test_reset_speed(void)
+{
+	for (int k = 0; k < 4; k++) {
+		bool baked = k & 1;
+		int at[4] = {-1, -1, -1, -1}, quiet = 0;
+
+		spd_song(baked ? 0x06 : 0);
+		setup(k & 2 ? 3 : 0, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.fn_brake = false;
+		play_from_start();
+		run(600);
+		key(ENG_FN, true);
+		run(5);
+		tap(ENG_RWD);
+		run(400);
+		tap(ENG_RWD);
+		key(ENG_FN, false);
+		run(600);
+		CHECK(E.spd_i == -2 && E.tl[0].bstep == (baked ? -2 : 0) && !E.bpm_steps);
+		key(ENG_T2, true); /* slot 2 reversed, slot 3 at half speed, a Play loop */
+		run(20);
+		tap(ENG_FWD);
+		key(ENG_T2, false);
+		key(ENG_T3, true);
+		run(20);
+		tap(ENG_RWD);
+		key(ENG_T3, false);
+		tap(ENG_PLAY);
+		run(700);
+		CHECK(E.slot[1].rev && E.slot[2].half && E.loop_on);
+		uint32_t bpm = E.bpm, und = E.underruns;
+
+		for (int b = 0; b < 1500; b++) {
+			if (b < 36 && b % 12 % 4 == 0 && b % 12 < 8) { /* Play three times: 4 blocks down, 8 up */
+				key(ENG_PLAY, b % 12 == 0);
+			}
+			step();
+			at[0] = at[0] < 0 && E.bpm != bpm ? b : at[0];
+			at[1] = at[1] < 0 && !E.loop_on ? b : at[1];
+			at[2] = at[2] < 0 && !E.slot[1].rev && !E.slot[2].half ? b : at[2];
+			at[3] = at[3] < 0 && E.tl[0].bstep == 0 ? b : at[3];
+			for (int n = 0; baked && at[0] >= 0 && n < 4; n++) {
+				quiet += E.spd_dip || E.voice[E.slot[n].va].under || E.voice[E.slot[n].va].uf < 1.0f;
+			}
+		}
+		/* (the Play loop is let go by the first of the three taps, as a tap on a latched loop does) */
+		CHECK(E.spd_i == 0 && at[0] >= 0 && at[1] <= at[0] && at[2] == at[0] && at[3] == (baked ? at[0] : 0) && !E.rst);
+		CHECK(E.nacks == 0 && E.underruns == und && quiet == 0);
+		for (int n = 0; n < 4; n++) {
+			CHECK(E.voice[E.slot[n].va].ipos == E.tl[0].S && E.voice[E.slot[n].va].dir > 0);
+		}
+	}
+	make_songs();
+}
+
 static void test_bake_speed_tracks(void)
 {
 	lofi_half = true;
@@ -16121,6 +16183,7 @@ int main(int argc, char **argv)
 	test_bake_speed_freeze();
 	test_speed_baked_brake();
 	test_speed_in_brake();
+	test_reset_speed();
 	test_speed_baked_guard();
 	test_speed_baked_tap_tempo();
 	test_speed_baked_add();

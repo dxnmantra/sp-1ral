@@ -720,19 +720,21 @@ static bool spd_ahead(const struct eng *e, int n, int64_t *f, int32_t *off)
 	if (!e->spd_turn || e->bpm_steps != 1 || !t || to == t->bstep || v->bk & BK_FROZEN || !spd_known(e, n) || !v->frames) {
 		return false; /* (no frames: a song's empty stem, nothing to read) */
 	}
+	bool al = aligned(e, n) || e->rst; /* (the reset with it: every slot back on the timeline there) */
+	int dir = al ? 1 : v->dir;
 	int64_t on = tl_frames(t, beat > e->M ? beat - e->M : 0) >> vslot(e, v)->half;
-	int64_t p = aligned(e, n) ? tl_pos(e, v->tl, beat) : v->ipos + v->dir * on;
-	bool lp = aligned(e, n) && e->loop_on && t->lp && t->lz > t->la && p >= t->la;
+	int64_t p = al ? tl_pos(e, v->tl, beat) : v->ipos + dir * on;
+	bool lp = al && e->loop_on && t->lp && t->lz > t->la && p >= t->la;
 
 	if (lp && p >= t->lz) {
 		p = t->la + (p - t->la) % (t->lz - t->la); /* inside the loop */
 	}
 	/* (the turn is made at the start of the beat's block: up to a block before the beat) */
-	p -= v->dir * tl_frames(t, ENG_BLOCK);
+	p -= dir * tl_frames(t, ENG_BLOCK);
 	p += lp && p < t->la ? t->lz - t->la : 0; /* ... a beat on the loop's start: before its end */
 	p = p > 0 ? p : 0;
 	*f = q_scale((int64_t)((uint64_t)p << 32), spd_tab[t->bstep + SPD_N], spd_tab[to + SPD_N]) >> 32;
-	*f = v->dir < 0 ? *f + SPD_LEAD : *f > SPD_LEAD ? *f - SPD_LEAD : 0;
+	*f = dir < 0 ? *f + SPD_LEAD : *f > SPD_LEAD ? *f - SPD_LEAD : 0;
 	*off = (int32_t)(track_at(&t->song, v->stem, v->bk, to) - v->lba);
 	return true;
 }
@@ -749,9 +751,11 @@ static int32_t spd_blk(const struct eng *e, const struct eng_voice *v, int64_t f
 	int64_t lz = q_scale((int64_t)((uint64_t)t->lz << 32), a, b) >> 32;
 	int32_t blk = (int32_t)(f / fpb);
 
+	int dir = e->rst ? 1 : v->dir;
+
 	while (k--) {
-		blk += v->dir; /* (reversed: the blocks before) */
-		if (v->dir > 0 && e->loop_on && t->lp && f < lz && blk * fpb >= lz + 2) {
+		blk += dir; /* (reversed: the blocks before) */
+		if (dir > 0 && !e->rst && e->loop_on && t->lp && f < lz && blk * fpb >= lz + 2) { /* (the reset: the loop off, on past its end) */
 			blk = (int32_t)(la / fpb);
 		}
 	}
@@ -921,10 +925,16 @@ static void tempo_step(struct eng *e)
 {
 	spd_dips(e);
 	if (!e->bpm_steps || !e->playing || !e->beat_q) {
+		if (e->rst) { /* its step is gone (stopped, a tapped tempo): the reset now */
+			e->rst = false;
+			act(e, A_RESET, 0, e->M, 0);
+		}
 		return;
 	}
 	grid_rebase(e);
 	int64_t next = e->g0_q + (int64_t)e->beat_q;
+
+	e->rejoin = e->rst ? next >> 32 : e->rejoin;
 
 	if (next >= (int64_t)((uint64_t)(e->M + ENG_BLOCK) << 32)) { /* no beat point in this block */
 		if (e->bpm_steps == 1 && next < (int64_t)((uint64_t)(e->M + 2 * ENG_BLOCK) << 32)) {
@@ -945,6 +955,10 @@ static void tempo_step(struct eng *e)
 		e->bpm = e->bpm_tgt;
 		e->spd_beats = 0;
 		spd_land(e);
+		if (e->rst) { /* the reset with it: the slots back on the timeline, on the tracks read ahead there */
+			e->rst = false;
+			act(e, A_RESET, 0, e->M, 0);
+		}
 	}
 	retempo(e);
 	grid_moved(e, e->g0_q, was);
@@ -3708,26 +3722,11 @@ static void master_step(struct eng *e, int d)
  * start: the reads and the resampling voices at the new speed must fit, else a nack and the
  * speed stays. Not under a MIDI clock (it holds the tempo).
  */
-static void speed_step(struct eng *e, int dir)
+static bool speed_go(struct eng *e, int to, bool must)
 {
-	int was = e->spd_i, to = was + dir;
+	int was = e->spd_i;
 	uint32_t bpm = e->bpm;
 
-	if (to < -SPD_N || to > SPD_N || e->ck.on) {
-		nack(e, e->ck.on ? ENG_NK_STATE : ENG_NK_RANGE);
-		return;
-	}
-	if (dir > 0 && bk_busy(e)) {
-		return;
-	}
-	if (to * dir > 0 && e->spd_hold && (int32_t)(e->blk - e->spd_hold) < 0) {
-		e->refusals++;
-		nack(e, ENG_NK_CPU); /* the guard took a step back: not away from x 1 again yet */
-		return;
-	}
-	if (!was) {
-		e->spd_base = e->bpm_steps ? e->bpm_tgt : e->bpm; /* the tempo the steps scale */
-	}
 	e->spd_i = (int8_t)to;
 	uint32_t want = spd_mul(e, e->spd_base);
 
@@ -3738,16 +3737,16 @@ static void speed_step(struct eng *e, int dir)
 
 	e->gr.lad_wait = false;
 	e->bpm = bpm;
-	if (!ok) {
+	if (!ok && !must) {
 		e->spd_i = (int8_t)was;
 		retempo(e);
 		e->refusals++;
 		nack(e, rd ? ENG_NK_CPU : ENG_NK_READ);
-		return;
+		return false;
 	}
 	e->flash_fire = e->blk + ENG_MS(40);
 	if (!bpm) {
-		return; /* no master tempo: the songs' own, turned already */
+		return true; /* no master tempo: the songs' own, turned already */
 	}
 	if (e->playing && e->started) {
 		e->spd_i = (int8_t)was; /* the songs keep their speed until the beat point */
@@ -3764,6 +3763,43 @@ static void speed_step(struct eng *e, int dir)
 		spd_land(e);
 		retempo(e);
 	}
+	return true;
+}
+
+static void speed_step(struct eng *e, int dir)
+{
+	int was = e->spd_i, to = was + dir;
+
+	if (to < -SPD_N || to > SPD_N || e->ck.on) {
+		nack(e, e->ck.on ? ENG_NK_STATE : ENG_NK_RANGE);
+		return;
+	}
+	if (dir > 0 && bk_busy(e)) {
+		return;
+	}
+	if (to * dir > 0 && e->spd_hold && (int32_t)(e->blk - e->spd_hold) < 0) {
+		e->refusals++;
+		nack(e, ENG_NK_CPU); /* the guard took a step back: not away from x 1 again yet */
+		return;
+	}
+	if (!was) {
+		e->spd_base = e->bpm_steps ? e->bpm_tgt : e->bpm; /* the tempo the steps scale */
+	}
+	(void)speed_go(e, to, false);
+}
+
+/* The reset (Play tapped three times): on the next beat the loop off, every slot at full speed
+ * forward, and the song speed back to x 1 on the same beat: the reset rides the speed's step
+ * (eng.rst) and is made where that lands, a beat later if its tracks are not read yet. x 1 is
+ * what costs least: never refused.
+ */
+static void reset_ask(struct eng *e)
+{
+	if (e->spd_i && !e->ck.on && speed_go(e, 0, true) && e->bpm_steps == 1) {
+		e->rst = true;
+		return;
+	}
+	on_beat(e, A_RESET, 0);
 }
 
 /* The guard's step: the song a step back toward x 1, at once and with the double flash (the
@@ -3878,7 +3914,7 @@ static void play_key(struct eng *e, bool dn)
 			e->ptap = 0;
 			e->play_at = 0;
 			unqueue(e, A_LOOP, -1);
-			on_beat(e, A_RESET, 0);
+			reset_ask(e);
 			return;
 		}
 		if (e->loop_on && e->loop_latch) {

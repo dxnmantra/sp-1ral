@@ -110,7 +110,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | track held + rwd / fwd | half speed / reverse (each a toggle), applied when the track is let go; the cut is left as it was (a cut slot stays cut) | same |
 | track held + vol+ / vol- | master volume, as anywhere (the vol keys only change the volume) | same |
 | play | start | loop 1 beat from the press (snapped to 1/16); tap latches, hold is momentary, play again releases. A reversed or half-speed slot is not in the loop: it plays on through the song |
-| play triple tap | | reset on the next beat: loop off, full speed, forward; cuts, effects and macros stay |
+| play triple tap | | reset on the next beat: loop off, every slot at full speed and forward, the song speed back to x 1, all on the same beat (from a baked speed a beat later if its x 1 tracks are not read yet, the rest of the reset with it); cuts, effects, macros, the wash and its devices stay. Never refused |
 | play held + rocker | | move the loop back / forward by its length, with no gap: where it goes is read first, so the move comes 16 ms or more after its snap point (longer on a slow card), in time whenever it comes |
 | vol+ / vol- | master volume (16 steps, repeats when held) | same |
 | function + fader | the slot's flavor macro (absolute) | same |

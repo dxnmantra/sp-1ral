@@ -772,7 +772,7 @@ uint32_t eng_stage_now(void);
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  26u
+#define ENG_PLAY_VER  27u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -972,6 +972,7 @@ struct eng {
 	bool land;         /* inside a count: the songs at the tempo the step on its way lands on */
 	bool spd_turn;     /* the step on its way is a song speed's: where it lands the songs go to that speed's tracks */
 	uint8_t spd_dip;   /* slots cut for it (bit n), until their voices' rings are full on the new track */
+	bool rst;          /* the reset (Play tapped three times) rides it: loop off, the slots at full speed forward where it lands */
 	uint8_t spd_beats; /* beats it has waited for its tracks to be read (not in a brake); SPD_NET: it lands all the same */
 	bool started;   /* the master grid origin is set */
 

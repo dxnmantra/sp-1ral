@@ -1335,6 +1335,14 @@ static bool jam_play_io(uint32_t gen)
 		}
 		return true;
 	}
+	if (eng.jam.again) { /* the replay loops: the log once more, from its first event block */
+		jw.k = jw.off = jw.cnt = 0;
+		jw.p = 2;
+		eng.jam.eof = false;
+		atomic_thread_fence(memory_order_release);
+		eng.jam.again = false;
+		return true;
+	}
 	if (eng.jam.eof) {
 		return false;
 	}
@@ -2243,6 +2251,7 @@ int main(void)
 	sp1ll_tune_cfg(&tune, &cfg);
 	cfg.pair_blocks = CONFIG_SPRL_RESTART_PAIR_MS / 2;
 	cfg.speed_q16 = CONFIG_SP1LL_SPEED_PCT * 65536u / 100u;
+	cfg.jam_loop = true; /* a replayed jam loops, and the hand plays over it */
 #ifdef CONFIG_ARCH_POSIX
 	cfg.live_hz = 1e6f; /* the sim host's stamps: us */
 #endif

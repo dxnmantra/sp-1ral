@@ -2898,8 +2898,8 @@ static void test_cpu_cap(void)
 
 	CHECK(!st0 && st && a == b);
 
-	/* take all over the cap: each refused step nacks and retries on the next bar; with room
-	 * again it goes on, one slot per bar
+	/* take all over the cap (its crossfade does not fit): refused whole, once, nothing waits
+	 * for a bar; asked again with room it goes, one slot per bar
 	 */
 	setup_cap(1);
 	E.capacity = 1300; /* the queued slot's reads fit: only the CPU cap refuses */
@@ -2907,17 +2907,20 @@ static void test_cpu_cap(void)
 	run(50);
 	cue_next(1);
 	left = eng_fx_budget(&E) - eng_fx_cycles(&E);
+	uint16_t over = E.cfg.cost[ENG_CY_OVERHEAD];
+
 	E.cfg.cost[ENG_CY_OVERHEAD] += left - (2 * cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]) -
 				       (read_cy(5) - read_cy(4)) + 1;
 	nk = E.nacks;
 	take_all(ENG_FWD);
 	run(2100); /* two bars */
-	CHECK(E.nacks >= nk + 2 && voices_used() == 4);
+	CHECK(E.nacks == nk + 1 && E.nk.why == ENG_NK_CPU && E.npend == 0 && voices_used() == 4);
 	for (int n = 0; n < 4; n++) {
 		CHECK(E.voice[E.slot[n].va].tl == 0);
 	}
-	E.cfg.cost[ENG_CY_OVERHEAD]--;
+	E.cfg.cost[ENG_CY_OVERHEAD] = over;
 	nk = E.nacks;
+	take_all(ENG_FWD);
 	int64_t t0 = E.M;
 
 	for (int i = 0; i < 6000 && (E.voice[E.slot[0].va].tl == 0 || E.voice[E.slot[1].va].tl == 0 ||
@@ -10771,6 +10774,41 @@ static void test_speed_baked_take(void)
 	}
 }
 
+/* Take all is all or nothing: at x 2 on a baked step, four slots on a song without the step's
+ * tracks (resampled, twice the blocks) do not fit the device's read rate, nor the test card's
+ * (there the fourth slot's crossfade): none goes, one refusal for the reads, one flash, nothing
+ * left waiting for a bar.
+ */
+static void test_take_all_whole(void)
+{
+	for (int c = 0; c < 2; c++) { /* 900 and 1300 blocks a second */
+		spd_song(0x20);
+		setup(0, 65536);
+		E.cfg.pads = ENG_PAD_GRAIN;
+		fn_to(true);
+		for (int i = 0; i < 3; i++) {
+			bk_tap(ENG_FWD); /* stopped: at once */
+		}
+		fn_to(false);
+		play_from_start();
+		run(300);
+		cue_next(1);
+		int j = E.cue;
+		uint32_t r0 = E.refusals;
+
+		CHECK(j > 0 && E.nacks == 0 && E.spd_i == 3);
+		E.capacity = c ? 1300 : 900; /* (from here: the steps up to the baked one are resampled ones) */
+		take_all(ENG_FWD);
+		run(3000);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			CHECK(E.voice[E.slot[n].va].tl == 0 && E.slot[n].vb < 0);
+		}
+		CHECK(E.nacks == 1 && E.nk.why == ENG_NK_READ && E.refusals == r0 + 1 && E.roll == 0 && E.npend == 0 && E.underruns == 0);
+		make_songs();
+	}
+	printf("  take all at x 2 onto a song with no baked speed: refused whole for the reads, once\n");
+}
+
 /* The note track on a baked step: a note is found by the song's place, not the track's frame.
  * The notes end at the song's 4 s; at x 0.75 the track's frame 4 s x 48000 is the song's 3 s.
  */
@@ -16393,6 +16431,7 @@ int main(int argc, char **argv)
 	test_speed_baked_tap_tempo();
 	test_speed_baked_add();
 	test_speed_baked_take();
+	test_take_all_whole();
 	test_speed_baked_notes();
 	test_bake_speed_ride();
 	test_bake_ring_again();

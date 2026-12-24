@@ -222,6 +222,7 @@ static bool scene_sched(struct eng *e);
 static void scene_done(struct eng *e, int32_t i, bool ok);
 static void scene_hdr(struct eng *e, int n, bool ok);
 static int scene_take(struct eng *e);
+static int scene_fits(struct eng *e, int mask);
 static void nk_over(struct eng *e, int over);
 static void scene_apply(struct eng *e, int64_t anchor, int off);
 static void scene_slot(struct eng *e, int n);
@@ -2450,6 +2451,28 @@ static void roll_begin(struct eng *e, uint8_t mode)
 	roll_step(e, snap_to(e, e->M, bar_org(e), bar_q(e), 0, &anchor));
 }
 
+/* Take all: every slot rolls to where the rocker points, a slot a bar. Admitted whole first, as
+ * a scene is: where all of them there, or the dearest crossfade on the way, do not fit the read
+ * rate or the cap, none goes.
+ */
+static void take_all(struct eng *e)
+{
+	int mask = 0, j, k;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		mask |= !e->slot[n].noroll && e->slot[n].vb < 0 && target(e, n, e->mixdir, &j, &k) ? 1 << n : 0;
+	}
+	e->rolldir = e->mixdir;
+	int why = scene_fits(e, mask);
+
+	if (why) {
+		e->refusals++;
+		nack(e, why);
+		return;
+	}
+	roll_begin(e, ROLL_TAKE);
+}
+
 /* Mix-in Track n tap: swap slot n at the next beat (crossfade 1 beat); again mid-fade =
  * park / resume.
  */
@@ -2754,9 +2777,10 @@ static bool scene_cued(const struct eng *e)
 
 /* A scene's end state (every slot on its source, the kept ones as they are) plus the dearest
  * single crossfade of its roll fit the read rate and the CPU cap (the cost table's model).
+ * mask >= 0: not the scene but these slots on where the roll takes them (take all), a slot a bar.
  */
-/* 0 = the scene fits, else which rule refuses it (ENG_NK_READ, ENG_NK_CPU). */
-static int scene_fits_at(struct eng *e)
+/* 0 = it fits, else which rule refuses it (ENG_NK_READ, ENG_NK_CPU). */
+static int scene_fits_at(struct eng *e, int mask)
 {
 	const uint16_t *cy = e->cfg.cost;
 	uint64_t rate = 0, xr = 0, rq = (uint64_t)(ENG_RATE / ENG_BLOCK) << 16;
@@ -2764,12 +2788,13 @@ static int scene_fits_at(struct eng *e)
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		const struct eng_slot *s = &e->slot[n];
-		bool sw = scene_src(e, n, &j, &k), half = s->half;
+		bool sw = mask < 0 ? scene_src(e, n, &j, &k) : (mask >> n & 1) && target(e, n, e->rolldir, &j, &k);
+		bool half = s->half;
 		uint64_t inc, old = s->va >= 0 ? inc_cnt(e, e->voice[s->va].tl) : 0;
 
 		if (sw) {
 			inc = inc_cnt(e, j);
-			half = (e->scn.s[n].flags & ENG_SF_HALF) != 0;
+			half = mask < 0 ? (e->scn.s[n].flags & ENG_SF_HALF) != 0 : half;
 		} else if (s->va >= 0) {
 			inc = old;
 		} else {
@@ -2785,7 +2810,7 @@ static int scene_fits_at(struct eng *e)
 			int oc = o == (uint64_t)1 << 32 ? cy[ENG_CY_VOICE] : cy[ENG_CY_RESAMPLE];
 			int x = oc + 2 * (cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]);
 
-			if (e->cfg.scene_take) { /* every step on one bar: the old voices together */
+			if (mask < 0 && e->cfg.scene_take) { /* every step on one bar: the old voices together */
 				xr += vrate(o, false);
 				xc += e->cfg.scene_take == 1 ? x : 0; /* a cut: no crossfade */
 				continue;
@@ -2810,12 +2835,12 @@ static int scene_fits_at(struct eng *e)
 }
 
 /* ... as it is, and with a tempo step on its way where it lands too (the first that refuses). */
-static int scene_fits(struct eng *e)
+static int scene_fits(struct eng *e, int mask)
 {
-	int why = scene_fits_at(e);
+	int why = scene_fits_at(e, mask);
 
 	e->land = e->bpm_steps != 0;
-	why = !why && e->land ? scene_fits_at(e) : why;
+	why = !why && e->land ? scene_fits_at(e, mask) : why;
 	e->land = false;
 	return why;
 }
@@ -2837,7 +2862,7 @@ static int scene_take(struct eng *e)
 	for (int n = 0; ok && n < ENG_SLOTS; n++) {
 		ok = c->s[n].tl != -2 && e->slot[n].vb < 0; /* loading, or a slot mid-switch */
 	}
-	int why = !scene_cued(e) ? ENG_NK_SONG : !ok ? ENG_NK_STATE : scene_fits(e);
+	int why = !scene_cued(e) ? ENG_NK_SONG : !ok ? ENG_NK_STATE : scene_fits(e, -1);
 
 	if (why) {
 		return why;
@@ -4235,7 +4260,7 @@ static void on_key(struct eng *e, int k, bool dn)
 				nack(e, why);
 			}
 		} else if (e->ctx == C_MIX && dn) {
-			roll_begin(e, ROLL_TAKE); /* take all */
+			take_all(e);
 		}
 	} else if (k == ENG_RWD || k == ENG_FWD) {
 		if (dn && e->ctx == C_TRACK && popcount4(e->keys & TRACKS) == 1) {

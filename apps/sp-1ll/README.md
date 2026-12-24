@@ -252,8 +252,11 @@ The Track row shows each slot's state (dim: old song, bright: new, fast blink: f
 Play row the roll's progress. A transition the card or the CPU can't afford (the measured
 read rate, 8 voices at most, the CPU cap below) is refused with a double flash of all 8 LEDs
 and nothing changes: mix-in and swap crossfade as many slots as fit (with the default table,
-one at a time from four 1.0x stems), and take all and the roll retry a refused slot on the
-next bar. When the
+one at a time from four 1.0x stems). Take all is all or nothing: it is counted whole before
+the first slot moves (every slot on the new song as it would play there, and the dearest
+crossfade on the way, as a cued scene is); where that does not fit, no slot goes. The roll held
+by hand is admitted step by step and tries a refused step again on the next bar, as a slot of
+a take all on its way does. When the
 slots of one song make up 3 of 4, it leads: the master tempo glides to it over 2 bars. A
 song from the list starts on its cue bar, lined up with the master bar.
 

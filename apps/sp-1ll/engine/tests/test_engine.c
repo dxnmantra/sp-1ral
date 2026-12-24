@@ -10704,6 +10704,51 @@ static void test_speed_baked_add(void)
 	}
 }
 
+/* Every slot taken to a song without the step's tracks while the lead plays a baked step, and
+ * back: the song taken is resampled (the tempo stays), and the first song taken back is on the
+ * step's tracks again at x 1 (x 2: such a song fits a song's blocks). A read every block and every 4.
+ */
+static void test_speed_baked_take(void)
+{
+	for (int lat = 0; lat < 4; lat += 3) {
+		spd_song(0x20);
+		setup(lat, 65536);
+		E.capacity = 2600; /* (at the test card's 1300 the fourth resampled stem at x 2 is refused for the read rate) */
+		E.cfg.pads = ENG_PAD_GRAIN;
+		fn_to(true);
+		for (int i = 0; i < 3; i++) {
+			bk_tap(ENG_FWD); /* stopped: at once */
+		}
+		fn_to(false);
+		play_from_start();
+		run(300);
+		uint32_t bpm = E.bpm;
+
+		CHECK(E.spd_i == 3 && spd_on(0, 3) && E.nacks == 0);
+		cue_next(1);
+		int j = E.cue;
+
+		CHECK(j > 0 && E.tl[j].song.spd == 0);
+		take_all(ENG_FWD);
+		run(3000);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			CHECK(E.voice[E.slot[n].va].tl == j && !E.voice[E.slot[n].va].under);
+		}
+		CHECK(E.tl[j].bstep == 0 && E.tl[j].inc_q == (uint64_t)2 << 32 && E.bpm == bpm && E.spd_i == 3);
+		cue_next(-1);
+		CHECK(E.cue == 0);
+		take_all(ENG_FWD);
+		run(3000);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			const struct eng_voice *v = &E.voice[E.slot[n].va];
+
+			CHECK(v->tl == 0 && !v->under && v->lba == spd_lba(0, n, 3));
+		}
+		CHECK(spd_on(0, 3) && E.bpm == bpm && E.nacks == 0 && E.underruns == 0 && P.bad == 0);
+		make_songs();
+	}
+}
+
 /* The note track on a baked step: a note is found by the song's place, not the track's frame.
  * The notes end at the song's 4 s; at x 0.75 the track's frame 4 s x 48000 is the song's 3 s.
  */
@@ -16325,6 +16370,7 @@ int main(int argc, char **argv)
 	test_speed_baked_guard();
 	test_speed_baked_tap_tempo();
 	test_speed_baked_add();
+	test_speed_baked_take();
 	test_speed_baked_notes();
 	test_bake_speed_ride();
 	test_bake_ring_again();

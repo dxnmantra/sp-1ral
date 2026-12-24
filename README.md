@@ -46,13 +46,213 @@ PC. Firmware authors build against one SDK that hands them the hardware ready to
 keep the device recoverable ([recovery and its limits](docs/GETTING-STARTED.md#7-recovery-back-to-the-te-bootloader)).
 
 > **Status: early hardware.** Run on a real SP-1: the spike, the launcher + installer bundle
-> (flashed from the studio), eMMC library pushes and installs from the menu. Never run on
-> hardware: the template, the mod engine and mods, `apps/sp66`, `apps/wakes`, `apps/sp-1ll`, and `apps/midi` since its SAADC
-> fix (an earlier build froze a device).
-> The Python clients `te_flash.py` and `sprl_install.py` have not been used against a device.
+> (flashed from the studio), eMMC library pushes and installs from the menu, and `apps/sp-1ll`
+> (installed to a library slot and played; its songs and sets uploaded with `sprl_install.py`).
+> Never run on hardware: the template, the mod engine and mods, `apps/sp66`, `apps/wakes`, and
+> `apps/midi` since its SAADC fix (an earlier build froze a device).
+> The Python client `te_flash.py` has not been used against a device.
 
 > **Warning:** flashing any custom firmware permanently replaces the stock TE firmware. No public
 > stock binary exists to put it back. Don't experiment on an SP-1 you can't afford to lose.
+
+## Quick start: from a stock SP-1 to playing your own song
+
+No terminal and no build: a browser, a USB-C data cable and three downloads. Read the warning
+above first. **Part A replaces the stock Teenage Engineering firmware for good, and the first
+song upload in part C overwrites the stock album for good. There is no way back from either.**
+
+What you need:
+
+- **Chrome or Edge on a desktop computer.** The pages talk to the SP-1 over Web Serial. Safari,
+  Firefox and phone browsers do not have it; the pages say so when it is missing.
+- **Linux only:** install the udev rule once, or the browser may not be able to open the port.
+  This is the one place that needs a terminal. Download
+  [tools/udev/60-sprl.rules](tools/udev/60-sprl.rules), then run the three commands in
+  [tools/udev/README.md](tools/udev/README.md#install) and replug the SP-1.
+- **Windows has not been tried by anyone yet.** If you try it, please say how it went in a
+  [GitHub issue](https://github.com/dxnmantra/sp-1ral/issues).
+- From the [latest release](https://github.com/dxnmantra/sp-1ral/releases/latest):
+  `sp-1ral-bundle.bin` (the launcher and the installer in one file) and `sp-1ll.sprl` (the stem
+  player app). Take `installer.sprl` too if the release has it (step B4 says why).
+
+LED names used below: Track 1-4 run left to right; Play 1 is the top Play LED, Play 4 the bottom.
+
+### A. Install the launcher (once)
+
+Flashing from this page has run on a real SP-1.
+
+1. Open <https://dxnmantra.github.io/sp-1ral/device/> and stay on the **Flash** tab.
+2. Under "1. Pick the firmware file", at "Firmware file (`.bin`)", choose `sp-1ral-bundle.bin`.
+   The line at the bottom shows the file name and its size. Leave the `bundle.bin.json` field empty.
+3. Check that the box "This firmware starts at **0x20000**" is ticked. The page ticks it itself
+   when the file proves it; if it is not ticked, tick it. The **Flash…** button is now enabled.
+4. Unplug the SP-1 and make sure it is off.
+5. Hold **Track 1 + Track 4**, plug in the USB-C cable, and keep holding until the **Track 1
+   LED** lights. Steady light = you are in the TE bootloader. You now have about 60 seconds.
+   No light: unplug, check that the device is really off, and do this step again.
+6. Click **Flash…**.
+7. In the dialog "replace the firmware at 0x20000?", click **erase and flash**. This is the
+   point of no return for the stock firmware.
+8. In the browser's port list, pick the SP-1 bootloader (2367:1701) and confirm.
+9. Wait. The page says "Flashing… keep the cable in." and the Track 1 LED blinks while it
+   writes. Do not unplug.
+10. It worked when the page says "Done: flashed, and the device restarted into the new firmware."
+    and **Play 1** is lit steadily: the installer is running.
+
+When it did not work:
+
+- "Couldn't open the bootloader's serial port. Nothing was written.": the 60 seconds ran out.
+  Repeat steps 4-6.
+- Flash finished but no LED lights: enter the bootloader again (steps 4-5) and flash again.
+  The TE bootloader itself is never written, so this gesture keeps working.
+- Play 1 blinks fast: the installer found no usable storage. Please report it in a GitHub issue.
+- The LEDs show a menu instead (some lit dimly, one blinking): the launcher opened its menu.
+  See [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md#5-what-you-should-see).
+
+### B. Install sp-1ll
+
+Installing to a slot from this page has run on a real SP-1. The installer must be running
+(Play 1 lit) and the cable plugged in.
+
+1. On the same page, in the panel **launcher slots**, click **connect installer…**.
+2. In the browser's port list, pick "sp-1ral installer" (1209:5370) and confirm. It worked when
+   the line under the buttons says "Library read: … of 64 slots in use." and the buttons
+   **install…**, **start**, **erase** appear. "No device chosen": the installer is not running
+   or, on Linux, the udev rule is missing.
+3. The list shows 8 slots a page. Click slot 0.
+4. If you have `installer.sprl`: click **install…**, choose `installer.sprl`, type `UNTESTED`
+   in the dialog (every image asks for this word today) and click **install into slot 0**.
+   Slot 0 is where the launcher menu looks for the installer later, when you want to add
+   songs. Without this file, the way back to the installer is to repeat part A.
+5. Click slot 1.
+6. Click **install…** and choose `sp-1ll.sprl`.
+7. Type `UNTESTED` in the dialog and click **install into slot 1**.
+8. Wait for the progress bar. It worked when the line says "Slot 1: sp-1ll … installed." and
+   slot 1 shows sp-1ll in the list.
+9. Do not click **start** yet. Songs are uploaded through the installer, so do part C first.
+
+If an install is interrupted (cable pulled, error), the slot is empty, never half-written.
+Install the same file again.
+
+### C. Make a song, upload it, play it
+
+The studio's song and set uploads have not been reported on a device yet; the uploads so far
+went through the command-line tool. Please say how it goes in a GitHub issue.
+
+You need the stems of one song as audio files: **drums, bass, other, vocals**. Separate your
+song with a stem separation tool of your choice. Name the files so that each has its role in
+its name (`drums.wav`, `bass.wav`, `other.wav`, `vocals.wav`): the page finds the role by name.
+WAV, FLAC, MP3, AAC/M4A and Ogg are accepted. One to four stems work. On the device, drums are
+on fader 1, bass on 2, other on 3, vocals on 4.
+
+**Load and check**
+
+1. Open <https://dxnmantra.github.io/sp-1ral/sp-1ll/index.html>. The installer must still be
+   running and plugged in. If the device page is still connected, close that tab first.
+2. In the plate **sp-1ll on the device**, click **connect installer…** and pick the installer
+   again. It worked when the line says "installer … connected." and then
+   "no song catalog on this card yet." (or how many songs are on the card).
+3. Click **load stems** and choose your files, or drop them onto the picture of the SP-1. The
+   stems appear in the list under it. A stem in the wrong place: drop it onto its own column.
+   A single finished mix without stems: tick **one mix, no separation**.
+4. Wait for "load stems to detect." to be replaced by the result. The **song** plate now shows a
+   tempo, a downbeat and a key, each marked as detected.
+5. Check the tempo. Wrong by a factor of two: click **x2** or **÷2**. Otherwise type it into the
+   **bpm** field or click **tap** in time with the song.
+6. Check the downbeat on the **beat grid** plate: the grid lines must sit on the hits. Move it
+   with **−1 beat**, **+1 beat**, **−10 ms**, **+10 ms**. A wrong downbeat makes every loop and
+   cue land off the bar.
+7. Check the key. Wrong: pick the right one in the **key** menu.
+
+**Sound quality and processor room**
+
+8. In the **upload** plate, choose **lo-fi**: `off`, `24k` (the page's default) or `12k`.
+   The SP-1's processor has a fixed amount of work it can do, and sp-1ll refuses an effect
+   rather than stutter. A refusal on the device is **all eight LEDs flashing twice**; nothing
+   else changes. `24k` halves the reading and decoding work and leaves clearly more room for
+   effects; it costs the very top end. `off` keeps the full sound and leaves the least room.
+   `12k` sounds muffled, like an old sampler. **bits** 12 or 8 add grit; they save nothing.
+9. If a line starting with "heavy song:" appears in the upload plate, the device will refuse
+   effects. Use `24k` or fewer stems.
+
+**What Function + Track does (one choice for the whole set)**
+
+10. At the top of the page, switch the view from **simple** to **advanced**.
+11. In the **performance** drawer, plate **settings**, set **function + track**:
+    - `chords` (the default): strike a chord of the song's key.
+    - `hot cues`: the song jumps to a cue. Type up to 7 cues into **hot cues** in the upload
+      plate, as bar or bar.beat (`9 17 33.3`).
+    - `loop rolls`: while held, Track 1 / 2 / 3 / 4 roll 1/4, 1/8, 1/16, 1/32 of a beat.
+    - `punch pads`: while held, that stem's effect macro is punched in.
+    - `granular`: the whole mix in grains, and the layer a song's wash is played from.
+
+    Stem stabs and key pads exist in the set format but are not finished: they play chords, and
+    the page does not offer them.
+
+**Only for granular: the wash and baked speeds**
+
+12. In the **wash** plate, under "2 · what goes in", set how much of each stem goes into the
+    wash. Click the plate's **play** to hear it and move the wash fader. The **preset** menu has
+    `default`, `deep` and `ring + color`.
+13. Set **bake** to **on**. The page then sets function + track to granular for you and says
+    "bake on: the set's function + track is now granular…". A baked wash only plays in a
+    granular set, and the set must be uploaded too (step 19).
+14. Optional, in the **song** plate under **baked speeds**: light a key (x 0.5, 0.67, 0.75,
+    1.33, 1.5, 2) to store the whole song again at that speed step, as **tape-style** (pitch
+    moves with the speed) or **pitch kept**. Each lit key takes room on the card; the line under
+    the keys says how much. The steps left dark still work live, but the device may refuse one
+    it has no room for.
+
+**Preview and upload**
+
+15. In the **song** plate, click **play**. You hear the song through the device's own engine, as
+    it will be uploaded. The faders and keys on the picture work, and a refusal flashes there
+    as it will on the device. **stop** ends it.
+16. Read the **summary** plate: it says what the song and the set will play and what the device
+    will refuse.
+17. In the **upload** plate, type a **title** and an **artist**.
+18. First upload on this SP-1 only: the page warns "the first upload overwrites the stock album
+    area for good." Tick **i understand: overwrite the stock album area**. Then click
+    **upload to sp-1ll** and wait. It worked when the line says `uploaded "<your title>"` with
+    its size and the song appears under **sp-1ll on the device**. "upload stopped: …": check the
+    cable, connect again and upload again.
+19. In the **performance** drawer, plate **set list**: pick your song in the menu, click
+    **add song**, then click **upload set**. It worked when the line says "set uploaded (…):
+    sp-1ll reads it at its next start." Without a set, songs play in the order they were stored
+    and Function + Track plays chords.
+
+**Start sp-1ll**
+
+20. Go back to the [device page](https://dxnmantra.github.io/sp-1ral/device/) (close the studio
+    tab first), click **connect installer…**, click slot 1, click **start**, type `UNTESTED`
+    and click **start slot 1**. The SP-1 restarts into sp-1ll and the first song loads.
+21. Later, without a computer: with the SP-1 off, hold **Function + Play** while powering on.
+    The launcher menu shows the filled slots dimly lit and the selected one blinking fast.
+    Track 1-4 are slots 0-3 of the page. Press **Track 2** for slot 1 (if a Play LED is the one
+    blinking, press **Play** once to get back to the Track row), then press **Function**
+    briefly. The same way, Track 1 then Function starts the installer in slot 0.
+
+**Play**
+
+- **Play**: start. While the song plays, Play makes a one-beat loop; press it again to let go.
+- **Faders**: the volume of each stem.
+- **Track 1-4** tap: cut that stem, tap again to bring it back. Hold: cut only while held.
+- **vol+ / vol-**: master volume.
+- **Function + a fader**: that stem's effect macro. In a granular set, Function + fader 2 is
+  the wash's level.
+- **Function + Track 1-4**: what you chose in step 11.
+- **Function + Play held 1 s**: stop.
+- Everything flashes twice: the device refused what you asked. Nothing changed.
+
+**Back to the launcher menu from sp-1ll:** stop first (Function + Play held 1 s), then hold
+**Track 1 + Track 4** for 1.2 s and let go. While the song plays this gesture does nothing.
+To power off: while stopped, hold **Function** for 3 s, then 1 s more.
+
+Everything else (loops, mix-ins, scenes, jams, every key combination) is in the page's
+[help](https://dxnmantra.github.io/sp-1ral/sp-1ll/help.html)
+([source](tools/web/sp-1ll/help.html)) and in [apps/sp-1ll/README.md](apps/sp-1ll/README.md#controls).
+If the device is stuck: [the way out](apps/sp-1ll/README.md#way-out) and
+[recovery](docs/GETTING-STARTED.md#7-recovery-back-to-the-te-bootloader).
 
 ## How it works (target design)
 

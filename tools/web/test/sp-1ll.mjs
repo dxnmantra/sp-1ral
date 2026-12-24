@@ -2117,6 +2117,22 @@ test("p: a song begun again takes its speed step and its cuts with it: begin(at,
     L.key(LV.K.rwd, 1); L.key(LV.K.rwd, 0); for (let b = 0; b < 50; b++) L.step();
     L.key(LV.K.fn, 0); for (let b = 0; b < 50; b++) L.step();
     assert.equal(L.stat().speed, -1, "function down before the first block, then rwd tapped: the step down"); }
+  // begun at a place inside the song, the step's tracks are read at that place: carried, and tapped by hand after the begin
+  // (a stem's block is 505 frames; the start is moved on by whole dozens of blocks, 4/3 as many in a track at x 0.75; from there the
+  // report's place counts the track's own frames; the engine reads up to 24 blocks ahead of where it plays)
+  for (const hand of [false, true]) for (const at of [48000, 100000, 150000]) {
+    const reads = [], card = { length: img.length, subarray: (a, b) => { reads.push(a / 512); return img.subarray(a, b); }, set: () => {} };
+    const L = new LV.Live(WASM(), card); L.set = SETM.setRecord({ settings: { pads: "hot cues" } }).slice(0, 512);
+    assert.equal(L.begin(at, hand ? null : { speed: -1, cut: 0 }), 0);
+    if (hand) { for (let b = 0; b < 100; b++) L.step(); L.key(LV.K.fn, 1); L.step(); L.key(LV.K.rwd, 1); L.key(LV.K.rwd, 0); L.step(); L.key(LV.K.fn, 0); }
+    for (let b = 0; b < 700; b++) L.step();
+    reads.length = 0; for (let b = 0; b < 100; b++) L.step();
+    const s = L.stat(), k = Math.floor(at / 505 / 12) * 12, blk = Math.floor(s.pos / 505 - k + k * 4 / 3), what = `begun at ${at}, the step ${hand ? "tapped" : "carried"}`;
+    assert.equal(s.speed, -1, what);
+    assert.ok(reads.length > 0, what);
+    for (const a of reads) { const x = t.speeds.find((x) => a >= x.start && a < x.start + x.len);
+      assert.ok(x && a - x.start >= blk - 16 && a - x.start <= blk + 24, `${what}: block ${a} read with the song at stem block ${blk} of the step's tracks (${x ? `stem ${x.stem} block ${a - x.start}` : "not in a step's track"})`); }
+  }
   // a chord set: the rocker is the chords', no key steps the speed there (the engine could not have been at one); the cuts are kept
   assert.deepEqual((({ speed, cut }) => [speed, cut])(begun({ speed: -1, cut: 1 }, "chords")), [0, 1], "a chord set");
 });

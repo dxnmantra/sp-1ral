@@ -146,6 +146,7 @@ static void log_feed(void)
 }
 
 static void sp1ll_render_enc_frame(int16_t l, int16_t r);
+static uint32_t live_lba(uint32_t lba);
 
 int sp1ll_render_step(int16_t *out)
 {
@@ -154,7 +155,7 @@ int sp1ll_render_step(int16_t *out)
 	}
 	if (R.rq.busy) { /* the read is served at once: the replay's timing is the log's */
 		R.rq.busy = false;
-		int ok = sp1ll_card_read(R.rq.lba, R.rq.n, R.rq.dst) == 0;
+		int ok = sp1ll_card_read(live_lba(R.rq.lba), R.rq.n, R.rq.dst) == 0;
 
 		(void)eng_post_io(&R.E, (struct eng_ev){.type = ENG_EV_READ, .v = (uint16_t)ok});
 	}
@@ -1129,6 +1130,8 @@ void sp1ll_wash_run(int n)
  */
 static struct {
 	uint32_t skip; /* 48 kHz song frames the start was moved on by */
+	uint32_t k;    /* the same in stem blocks, where the song has baked speeds (else 0) */
+	struct eng_song whole, cut; /* the song on the card, and as the engine has it: from the start moved on */
 	uint64_t mean; /* the cycle model's sum since the last stat */
 	uint32_t n, refused; /* refused: bit 5 x slot + node (4 = the split) since the last stat */
 } LV;
@@ -1167,6 +1170,28 @@ void sp1ll_live_set(const uint8_t *set, uint32_t pct)
 	eng_lanes_set(&R.E, set);
 }
 
+/* A start inside a song with baked speeds. The engine lays a speed's tracks out by the song it
+ * was given (the frames left from the start), the card has them by the whole song: a read in
+ * one of them is the same track on the card, as far on as the start was moved at that speed.
+ */
+static uint32_t live_lba(uint32_t lba)
+{
+	static const uint8_t num[6] = {2, 3, 4, 3, 2, 1}, den[6] = {1, 2, 3, 4, 3, 2}; /* a step's blocks for one at x 1 */
+	int nw = LV.cut.nbake ? __builtin_popcount(LV.cut.bgrp) : 0;
+
+	for (int j = 0; LV.k && j < 6; j++) {
+		for (int i = 0; i < ENG_SLOTS + nw * LV.cut.nbake; i++) {
+			int n = i < ENG_SLOTS ? i : (i - ENG_SLOTS) / LV.cut.nbake, lv = i < ENG_SLOTS ? 0 : 1 + (i - ENG_SLOTS) % LV.cut.nbake;
+			uint32_t nb, all, at = eng_spd_track(&LV.cut, n, lv, eng_spd_step[j], &nb);
+
+			if (nb && lba >= at && lba < at + nb) {
+				return eng_spd_track(&LV.whole, n, lv, eng_spd_step[j], &all) + (lba - at) + LV.k * num[j] / den[j];
+			}
+		}
+	}
+	return lba;
+}
+
 int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t *tune, uint32_t tlen)
 {
 	struct eng_cfg c;
@@ -1199,8 +1224,11 @@ int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t
 			k = s.stem[i].blocks - 1;
 		}
 	}
+	k -= s.spd ? k % 12 : 0; /* (baked speeds: whole blocks at every step, 1/2 to 4/3 of these) */
 	if (k) {
 		LV.skip = k * per;
+		LV.k = s.spd ? k : 0;
+		LV.whole = s;
 		for (int i = 0; i < ENG_SLOTS; i++) {
 			if (s.stem[i].blocks) {
 				s.stem[i].lba += k;
@@ -1216,6 +1244,7 @@ int sp1ll_live_begin(uint32_t lba, uint32_t blocks, uint32_t skip, const uint8_t
 			s.downbeat = (uint32_t)(d < 0.0 ? d + bar + 0.5 : d + 0.5);
 		}
 		s.cue = 0;
+		LV.cut = s;
 	}
 	R.item = (struct eng_item){.lba = lba, .blocks = blocks, .kind = ENG_IT_SONG};
 	if (s.nbake) { /* a song with a baked wash is played as a granular set plays it: Function's layer is the wash's */
@@ -1276,7 +1305,7 @@ int sp1ll_live_step(int16_t *out)
 	}
 	if (R.rq.busy) { /* reads are served at once */
 		R.rq.busy = false;
-		int ok = sp1ll_card_read(R.rq.lba, R.rq.n, R.rq.dst) == 0;
+		int ok = sp1ll_card_read(live_lba(R.rq.lba), R.rq.n, R.rq.dst) == 0;
 
 		(void)eng_post_io(&R.E, (struct eng_ev){.type = ENG_EV_READ, .v = (uint16_t)ok});
 	}

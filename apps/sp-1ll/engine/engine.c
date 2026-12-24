@@ -54,6 +54,10 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 				      * tap of the draw context and both taps of the granular latch
 				      */
 #define FN_GAP_BLOCKS  ENG_MS(500)   /* ... and the next Function press this soon after it */
+#define SPD_TAP_BLOCKS FN_TAP_BLOCKS /* Function + rwd / fwd: a press under this is the song speed's
+				       * tap (as long as Function's own); held to it: the brake, the wash's freeze
+				       */
+#define SPD_SHOW       ENG_MS(1000)  /* the Play row shows the song speed for this long from a step's landing */
 #define JAM_TAP_BLOCKS ENG_MS(500)   /* Function + Play: a Play press under this is the tap (a hand's
 				      * are 300 ms and more; from here to the 1 s stop hold: nothing) */
 #define SB_BLOCKS      ENG_MS(400)   /* a Function + Play tap, Function still down this long after
@@ -921,6 +925,7 @@ static void spd_land(struct eng *e)
 			spd_turn(e, j, tl_bake(e, &e->tl[j]));
 		}
 	}
+	e->spd_show = e->spd_turn ? SPD_SHOW : e->spd_show;
 	e->spd_turn = false;
 }
 
@@ -4625,10 +4630,10 @@ static void on_key(struct eng *e, int k, bool dn)
 			 * always (the brake lift: the grains go with it); fwd: nothing
 			 */
 			e->brk_arm = k == ENG_RWD && (e->cfg.fn_brake || e->cfg.pads == ENG_PAD_GRAIN)
-					     ? e->blk + TAP_BLOCKS : 0;
+					     ? e->blk + SPD_TAP_BLOCKS - 1 : 0; /* (- 1: no press between the tap and the brake) */
 			e->bk.fwd = k == ENG_FWD && bk_n(e) ? 1 : 0; /* fwd held: the wash's entry, its freeze */
 		} else if (!dn && e->ctx == C_FN) {
-			if (e->blk - e->kdown[k] < TAP_BLOCKS) {
+			if (e->blk - e->kdown[k] < SPD_TAP_BLOCKS) {
 				speed_step(e, k == ENG_FWD ? 1 : -1); /* a tap: the song speed (in a brake too: it lands after the tape start) */
 			}
 			e->brk_arm = k == ENG_RWD ? 0 : e->brk_arm; /* (fwd tapped with rwd on its way to the brake: both) */
@@ -7172,6 +7177,25 @@ static void leds(struct eng *e)
 			L[4 + beat % 4] = 1023;
 		}
 	}
+	/* The song speed, on the Play row's floor (the beat's dot stays on top): while Function is
+	 * held and for SPD_SHOW from a step's landing; x 1 the row as it is, a step down a LED dark
+	 * from Play 1, a step up a LED at half from Play 4. The brake and its tape start: the four
+	 * at the tape's rate, no dot.
+	 */
+	bool fn = e->ctx == C_FN && !e->draw.on, lay = e->ctx == C_HOME || gr_lay(e);
+
+	if (e->tape != TAPE_OFF && (fn || lay)) {
+		for (int i = 0; i < 4; i++) {
+			L[4 + i] = duty(clampf(e->tape_v, 0.0f, 1.0f));
+		}
+	} else if (fn || (e->spd_show && lay)) {
+		for (int i = 0; i < 4; i++) {
+			bool dot = e->playing && beat % 4 == i;
+
+			L[4 + i] = dot ? 1023 : i < -e->spd_i ? 0 : i >= 4 - e->spd_i ? duty(0.5f) : duty(0.15f);
+		}
+	}
+	e->spd_show -= e->spd_show > 0;
 	if (e->gl.st && (e->ctx == C_HOME || (e->ctx == C_FN && !e->draw.on))) {
 		const struct eng_gl *g = &e->gl;
 		bool last = g->st == ENG_GL_PLAY && g->bar + 1 == g->bars && beat == e->bpb - 1;
@@ -8981,7 +9005,7 @@ static void bk_tick(struct eng *e)
 	if ((e->bk.fwd || e->bk.frz) && (e->ctx != C_FN || !down(e, ENG_FWD))) {
 		bk_unfreeze(e); /* the bakes from where the song is now: the loops fade into them */
 		e->bk.fwd = 0;
-	} else if (e->bk.fwd == 1 && e->blk - e->kdown[ENG_FWD] >= TAP_BLOCKS) {
+	} else if (e->bk.fwd == 1 && e->blk - e->kdown[ENG_FWD] >= SPD_TAP_BLOCKS - 1) {
 		e->bk.fwd = 2;
 		bk_fwd(e);
 	}

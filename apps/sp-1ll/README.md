@@ -117,8 +117,8 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + play 1 s | back to the start of the bar the song stopped in; again, from a bar's start: back to the song's start (the Play row fills as for the stop). The songs keep their places to each other, a reversed or half-speed slot stays where it is, a latched loop is let go. Not under a MIDI clock | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |
 | function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
 | fwd / rwd tap, no Play loop on | cue the next / previous song, around past either end (a set can turn the cue off; the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
-| function + rwd / fwd tap | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (pitch moves with it; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a song that carries the step baked plays it from its own tracks at x 1's cost: baked speeds, below; a tap tempo is x 1 again; what is asked while the step waits for its beat is counted at the dearer of the two speeds, so it still fits when the step lands; the CPU guard takes it a step back toward x 1 before it cuts a stem, and then holds the steps away from x 1 for 5 s). A chord set: the chords' rocker instead (the two rows below) |
-| function + rwd held | | never in a chord set (the rocker is the chords'). In the other pad modes where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock. In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
+| function + rwd / fwd tap (a press under 500 ms) | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (the pitch moves with it, as a tape's, unless the song carries that step baked with the pitch kept: then only the tempo moves; the Play row shows the step: the song speed's row, below; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a song that carries the step baked plays it from its own tracks at x 1's cost: baked speeds, below; a tap tempo is x 1 again; what is asked while the step waits for its beat is counted at the dearer of the two speeds, so it still fits when the step lands; the CPU guard takes it a step back toward x 1 before it cuts a stem, and then holds the steps away from x 1 for 5 s). A chord set: the chords' rocker instead (the two rows below) |
+| function + rwd held 500 ms | | never in a chord set (the rocker is the chords'). In the other pad modes where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock; while it runs the four Play LEDs fade and rise together with the tape's speed, no beat on them (a press let go before 500 ms is the speed's tap above: no press does nothing). In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
 | function + vol+ / vol- | master volume, as anywhere (draw: tap tempo / morph; after a chord strike: the quality picks) | same |
 | function + fwd held | | nothing; a granular set on a song with a baked wash: the wash off, it comes in over the set's ramp, at the fader's level; the wash on, the freeze for as long as it is held (each washed stem's bake loops where it is, the other stems play on) |
 | rwd / fwd tap | | the Play loop on: its length /2 / x2 (1/32 beat .. 4 bars; shorter: the loop is the part the song is in, no jump). No loop: the cue (the row above) |
@@ -505,6 +505,26 @@ lo-fi song (its rate check) rather than play it wrong.
   macro at full depth is that throw.
 - **stem stabs** and **key pads**: not played yet (they play chords).
 - **granular** (byte 164 = 7): granular on the master mix; below.
+
+**The song speed's row.** While Function is held (not in a lane's drawing), and for 1 s from a
+step's landing or the reset's way back to x 1 at home and in a latched layer, the Play row shows
+the song speed on its floor, the beat's bright dot stepping across on top as ever:
+
+```
+         Play 1  2    3    4
+  x 1      dim  dim  dim  dim     (Function's row as it always was)
+  -1       off  dim  dim  dim
+  -2       off  off  dim  dim
+  -3       off  off  off  dim
+  +1       dim  dim  dim  half
+  +2       dim  dim  half half
+  +3       dim  half half half
+```
+
+Slower: the light leaves from Play 1; faster: it grows from Play 4; the count of LEDs that are
+not dim is the count of steps. It shows the step asked from the tap on, before its beat; a
+refused step leaves the row and gives the double flash. The brake reads differently: the whole
+row at one level, fading with the tape.
 
 **Baked speeds.** A song can carry itself again at song speed steps (`tools/sprl_song.py pack
 --speeds -1,2`, the studio's `packSong` `speeds`): every stem, and every track of its wash, once

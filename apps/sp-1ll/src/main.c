@@ -923,6 +923,13 @@ static int find_songs(struct eng_song *s)
 		    sprl_song_hdr_ok((const void *)b, eng_crc32(b, 508), items[i].blocks) &&
 		    eng_song_parse(b, items[i].lba, items[i].blocks, s) == 0) {
 			first = i;
+			/* what the song was found to carry: a header that names baked speeds or a
+			 * wash the length does not hold plays without them, the steps resampled
+			 */
+			printk("song %d: baked speeds %02x of %02x, wash levels %u of %u%s\n", i, s->spd & 0x3Fu,
+			       b[199] & 0x3Fu, s->nbake, b[499] & 15u,
+			       (b[199] & 0x3Fu && !s->spd) || (b[499] & 15u && !s->nbake)
+				       ? ": in the header, not usable (length)" : "");
 		}
 	}
 	return first;

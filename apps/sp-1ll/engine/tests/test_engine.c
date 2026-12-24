@@ -796,7 +796,7 @@ static void brk_press(void)
 	E.cfg.fn_brake = true;
 	E.cfg.pads = E.cfg.pads == ENG_PAD_CHORDS ? ENG_PAD_HCUE : E.cfg.pads;
 	key(ENG_RWD, true);
-	run(125);
+	run(250);
 }
 
 static void play_from_start(void)
@@ -1341,7 +1341,7 @@ static void test_speed_steps(void)
 	run(400);
 	CHECK(E.spd_i == 0 && E.bpm == bpm);
 	key(ENG_RWD, true); /* held: nothing without the option */
-	run(200);
+	run(260);
 	CHECK(E.tape == 0);
 	key(ENG_RWD, false);
 	run(20);
@@ -1350,7 +1350,7 @@ static void test_speed_steps(void)
 	key(ENG_RWD, true);
 	run(100);
 	CHECK(E.tape == 0); /* not yet: a tap's time */
-	run(60);
+	run(160);
 	CHECK(E.tape != 0); /* the brake */
 	key(ENG_RWD, false);
 	run(400);
@@ -2026,7 +2026,7 @@ static void test_fwd_nothing(void)
 		for (int b = 0; b < 300; b++) {
 			step();
 			memcpy(o[r][b], out, sizeof(out));
-			if (b == 200 && r) {
+			if (b == 260 && r) {
 				key(ENG_FWD, false);
 			}
 		}
@@ -2565,6 +2565,91 @@ static void test_speed_baked_end(void)
 	key(ENG_FN, false);
 	run(600);
 	CHECK(E.spd_i == -1 && E.tl[0].bstep == -1 && P.hits == 0 && P.bad == 0 && E.spd_forced == 0);
+	make_songs();
+}
+
+/* Function + rwd: a press under 500 ms is the song speed's step at its release, held to 500 ms it
+ * is the brake and no step; no press does nothing (250 .. 499 ms was the brake before, 250 ms
+ * nothing). The Play row under Function: the speed on its floor (a step down: Play 1 dark; a step
+ * up: Play 4 at half, the others dim), the beat's dot on top; the same for 1 s from the landing
+ * with Function let go; the brake: the four alike, at the tape's rate.
+ */
+static bool spd_row(int step) /* the Play row's floor is that step's (the beat's dot, where it is, aside) */
+{
+	int ok = 0;
+
+	for (int i = 0; i < 4; i++) {
+		uint16_t v = E.led[4 + i];
+
+		ok += v == 1023 || (i < -step ? v == 0 : i >= 4 - step ? v >= 200 : v > 0 && v < 200);
+	}
+	return ok == 4;
+}
+
+static void test_speed_tap_window(void)
+{
+	static const int ms[] = {60, 248, 300, 499, 500, 600};
+	for (unsigned i = 0; i < sizeof(ms) / sizeof(ms[0]); i++) {
+		bool brake = ms[i] >= 500;
+
+		spd_song(0x0C);
+		setup(1, 65536);
+		E.cfg.pads = ENG_PAD_HCUE;
+		E.cfg.fn_brake = true;
+		play_from_start();
+		run(1000);
+		key(ENG_FN, true);
+		run(5);
+		CHECK(spd_row(0)); /* x 1: the row as it was, dim */
+		key(ENG_RWD, true);
+		run(ms[i] / 2);
+		CHECK((E.tape != 0) == brake);
+		key(ENG_RWD, false);
+		run(1);
+		CHECK((E.tape != 0) == brake && E.spd_i == (brake ? 0 : -1) && E.nacks == 0);
+		if (brake) {
+			key(ENG_RWD, true); /* held on: the row is the tape's rate */
+			run(400);
+			CHECK(E.tape != 0 && E.tape_v < 0.9f && E.led[4] < 1023 && E.led[4] == E.led[5] && E.led[5] == E.led[6] &&
+			      E.led[6] == E.led[7]);
+			key(ENG_RWD, false);
+		} else {
+			run(25); /* (past the flash) */
+			for (int n = 0; n < 600 && E.led[4] == 1023; n++) {
+				run(1); /* (the dot off Play 1) */
+			}
+			CHECK(spd_row(-1) && E.led[4] == 0); /* a step down: Play 1 dark */
+			key(ENG_FN, false);
+			for (int n = 0; n < 2000 && E.tl[0].bstep != -1; n++) {
+				run(1);
+			}
+			run(60); /* (past the landing's flash) */
+			CHECK(E.tl[0].bstep == -1 && E.spd_show && spd_row(-1));
+			run(500);
+			CHECK(!E.spd_show);
+		}
+		key(ENG_FN, false);
+		run(700);
+		CHECK(E.tape == 0 && E.underruns == 0);
+	}
+	spd_song(0x0C); /* a step up: Play 4 at half, over the dim ones */
+	setup(1, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	play_from_start();
+	run(1000);
+	key(ENG_FN, true);
+	run(5);
+	key(ENG_FWD, true);
+	run(200); /* 400 ms: a tap */
+	key(ENG_FWD, false);
+	run(1);
+	run(25);
+	for (int n = 0; n < 600 && E.led[7] == 1023; n++) {
+		run(1);
+	}
+	CHECK(E.spd_i == 1 && spd_row(1) && E.led[7] < 1023);
+	key(ENG_FN, false);
+	run(300);
 	make_songs();
 }
 
@@ -9816,7 +9901,7 @@ static void test_bake_speed(void)
 	CHECK(!early && E.spd_i == 3 && E.nacks == n0 && bk_one_level() && bk_at(0) == 2);
 	/* the freeze ends with its key, also when rwd goes down in the block fwd comes up */
 	key(ENG_FWD, true);
-	run(200);
+	run(260);
 	CHECK(E.bk.frz && bk_at(0) == -1);
 	key(ENG_FWD, false);
 	key(ENG_RWD, true);
@@ -9842,7 +9927,7 @@ static void test_bake_speed(void)
 	fn_to(true);
 	n0 = E.nacks;
 	key(ENG_FWD, true);
-	run(200);
+	run(260);
 	CHECK(!E.bk.frz && E.nacks == n0 + 1 && E.nk.why == ENG_NK_READ && bk_one_level());
 	key(ENG_FWD, false);
 	run(20);
@@ -9915,7 +10000,7 @@ static void test_bake_speed(void)
 				bk_tap(ENG_RWD);
 			} else if (a < 14) { /* the freeze: Function + fwd held */
 				key(ENG_FWD, true);
-				run(200 + (int)(r >> 12 & 255u));
+				run(260 + (int)(r >> 12 & 255u));
 				key(ENG_FWD, false);
 			} else if (a < 16) { /* the master record armed, or stopped */
 				tap(ENG_PLAY);
@@ -10816,7 +10901,7 @@ static void test_bake_freeze_hold(void)
 		run(900);
 		CHECK(E.bk.cur == 2 && bk_one_level() && E.nacks == 0);
 		key(ENG_FWD, true);
-		run(200);
+		run(260);
 		CHECK(E.bk.frz && bk_at(0) == -1 && bk_at(1) == -1);
 		for (int b = 0; b < 1500; b++) {
 			step();
@@ -10859,7 +10944,7 @@ static void test_bake_speed_freeze(void)
 	run(900);
 	CHECK(spd_wash_at(2, 0) && E.nacks == 0);
 	key(ENG_FWD, true);
-	run(200);
+	run(260);
 	CHECK(E.bk.frz);
 	lba[0] = E.voice[E.slot[0].va].lba;
 	lba[1] = E.voice[E.slot[1].va].lba;
@@ -11196,7 +11281,7 @@ static void test_bake_speed_tracks(void)
 	run(700);
 	CHECK(spd_wash_at(2, -1) && bk_model() == x1 && E.nacks == 0 && E.underruns == 0 && P.bad == 0);
 	key(ENG_FWD, true); /* the freeze, and back */
-	run(200);
+	run(260);
 	CHECK(E.bk.frz && bk_at(0) == -1 && E.tl[0].bstep == -1);
 	key(ENG_FWD, false);
 	run(1250);
@@ -13154,7 +13239,7 @@ static void test_bake_start(void)
 		fn_to(true);
 		if (pass) {
 			key(ENG_FWD, true);
-			run(200);
+			run(260);
 			key(ENG_FWD, false);
 			step();
 		} else {
@@ -14068,7 +14153,7 @@ static void test_bake_fwd(void)
 		key(ENG_FWD, true);
 		run(100);
 		CHECK(!E.bk.want && E.spd_i == 0);
-		run(40);
+		run(160);
 		CHECK(E.bk.want == 3 && E.bk.pick && E.bk.to == 3); /* the entry: the deepest */
 		run(150);
 		CHECK(E.bk.st == 2 && E.bk.len == 250); /* a beat at 120 */
@@ -14093,7 +14178,7 @@ static void test_bake_fwd(void)
 		int turns = 0, d = 1;
 
 		key(ENG_FWD, true);
-		run(130);
+		run(260);
 		const struct eng_voice *v = &E.voice[E.slot[0].va];
 
 		CHECK(E.bk.frz && v->bk == (2 | 0x80) && v->det && E.voice[E.slot[1].va].bk == (2 | 0x80) && bk_voices() == 4);
@@ -17900,6 +17985,7 @@ int main(int argc, char **argv)
 	test_speed_baked_rev();
 	test_speed_baked_end();
 	test_speed_baked_rev_turn();
+	test_speed_tap_window();
 	test_speed_baked_net();
 	test_speed_baked_play();
 	test_speed_baked_cue();

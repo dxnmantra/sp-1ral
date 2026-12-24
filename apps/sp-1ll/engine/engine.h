@@ -805,7 +805,7 @@ uint32_t eng_stage_now(void);
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  29u
+#define ENG_PLAY_VER  30u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -1036,6 +1036,7 @@ struct eng {
 	int8_t rolldir;
 	uint32_t roll_idle; /* block the roll's idle bar counts from */
 	int8_t spd_i;        /* the song speed's step, -3 .. 3 (engine.c spd_tab), 0 = x 1 */
+	uint16_t spd_show;   /* blocks the Play row still shows it for, from a step's landing */
 	uint32_t spd_base;   /* the master tempo the steps scale (Q16.16) */
 	uint32_t spd_hold;   /* the block the guard's hold on the steps away from x 1 ends (0: none) */
 	uint32_t brk_arm;    /* block a held Function + rwd starts the brake at (0: none) */

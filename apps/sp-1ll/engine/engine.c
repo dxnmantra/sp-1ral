@@ -8590,16 +8590,45 @@ static bool bk_ride(const struct eng *e)
 #define BK_XMIN  ENG_MS(12)   /* a stem's crossfade at least */
 #define BK_QUIT  ENG_MS(2000) /* a move refused on its way for this long is given up */
 #define BK_MOM   ENG_MS(300)  /* a scene key held this long swaps back when let go */
+#define BK_FLOOR 8            /* of 255: a second scene's fader below this is nothing */
 #define BK_ARM   ENG_MS(2000) /* Track 2 held this long arms the lift */
 
-/* The default scenes (the studio's): ring (pitch, decay, tone, wet, waves, noise, rate), color
- * (drive, wow, crush, tone), space (decay, tone, smear, time, wet), the color's noise; the
- * second: the ring swell, the crush with its hiss, a longer and darker space.
+/* The devices' default settings (the studio's): ring (pitch, decay, tone, wet, waves, noise,
+ * rate), color (drive, wow, crush, tone), space (decay, tone, smear, time, wet), the color's
+ * noise.
  */
-static const uint8_t wsc_def[2][17] = {
-	{128, 150, 128, 180, 80, 0, 128, 120, 60, 0, 200, 150, 128, 128, 128, 160, 0},
-	{128, 230, 160, 255, 200, 60, 100, 200, 0, 140, 128, 230, 90, 200, 180, 200, 90},
-};
+static const uint8_t wsc_def[17] = {128, 150, 128, 180, 80, 0, 128, 120, 60, 0, 200, 150, 128, 128, 128, 160, 0};
+
+/* A device's amount under its fader at f (of 255). Its two scenes are the two halves of the one
+ * range: the first from nothing to the middle over the whole travel, the second nothing at the
+ * fader's bottom and from just above the middle to the top. Fader 2 is the wash's: as it is.
+ */
+static uint8_t bk_amt(const struct eng *e, int n, int f)
+{
+	if (n == 1) {
+		return (uint8_t)f;
+	}
+	if (!(e->bk.sc >> n & 1u)) {
+		return (uint8_t)(f / 2);
+	}
+	return (uint8_t)(f < BK_FLOOR ? 0 : 128 + (f - BK_FLOOR) * 127 / (255 - BK_FLOOR));
+}
+
+/* Device n to its first or its second scene: its amount goes to the one the same fader place has
+ * in that half, as a taken fader's does (FAD_GLIDE a block: no step, and the sound stays the
+ * one it is, so nothing is cut).
+ */
+static void bk_scene(struct eng *e, int n, bool second)
+{
+	int a = e->bk.gt[n], f = e->bk.sc >> n & 1u ? (a < 128 ? 0 : BK_FLOOR + (a - 128) * (255 - BK_FLOOR) / 127) : a * 2;
+
+	if ((e->bk.sc >> n & 1u) == second) {
+		return;
+	}
+	e->bk.sc ^= (uint8_t)(1u << n);
+	e->bk.gt[n] = bk_amt(e, n, f > 255 ? 255 : f);
+	e->bk.glide |= (uint8_t)(1u << n);
+}
 
 static void bk_reset(struct eng *e)
 {
@@ -8661,11 +8690,10 @@ static int bk_level(const struct eng *e, int n)
 	return d > -hold && d < hold ? e->bk.want : (2 * v * n + 255) / 510;
 }
 
-/* The layer's faders to the sound: the devices (an amount on the scene that is on), the level. */
+/* The layer's amounts to the sound: the devices (bk_amt: the fader by its scene), the level. */
 static void bk_apply(struct eng *e)
 {
-	const uint8_t *q[2] = {e->cfg.wsc_on ? e->cfg.wsc[0] : wsc_def[0], e->cfg.wsc_on ? e->cfg.wsc[1] : wsc_def[1]};
-	const uint8_t *ri = q[e->bk.sc >> 3 & 1u], *co = q[e->bk.sc >> 2 & 1u] + 7, *sp = q[e->bk.sc & 1u] + 11;
+	const uint8_t *ri = e->cfg.wsc_on ? e->cfg.wsc : wsc_def, *co = ri + 7, *sp = ri + 11;
 	uint8_t *p = e->gr.p, *b = p + ENG_GP_BANK, *c = p + ENG_GP_COLOR, *w = p + ENG_GP_VERB;
 	int a = e->bk.v[3];
 
@@ -8682,7 +8710,7 @@ static void bk_apply(struct eng *e)
 		c[i] = (uint8_t)((a * co[i] + 127) / 255);
 	}
 	c[3] = (uint8_t)(255 - (a * (255 - co[3]) + 127) / 255);
-	e->bk.cn = (uint8_t)((a * q[e->bk.sc >> 2 & 1u][16] + 127) / 255);
+	e->bk.cn = (uint8_t)((a * ri[16] + 127) / 255);
 	a = e->bk.v[0];
 	w[0] = (uint8_t)((a * sp[4] + 127) / 255);
 	memcpy(w + 1, sp, 4);
@@ -8700,20 +8728,11 @@ static void bk_apply(struct eng *e)
 	}
 }
 
-/* A scene swap's declick: the device's wet dips for this block (the color's and the space's fade
- * in again as a latch does, the ring's wet is 0), and its tail is cut after it (bk_step).
- */
+/* A scene key: the device's other scene (bk_scene). */
 static void bk_swap(struct eng *e, int k)
 {
-	e->bk.sc ^= (uint8_t)(1u << k);
-	e->bk.swc |= (uint8_t)(1u << k);
-	if (k == 0 && e->gr.von) {
-		e->fx[ENG_FX_VERB].egn = 0;
-	} else if (k == 2 && e->gr.con) {
-		e->fx[ENG_FX_COLOR].egn = 0;
-	}
+	bk_scene(e, k, !(e->bk.sc >> k & 1u));
 	e->flash_fire = e->blk + ENG_MS(40);
-	bk_apply(e);
 }
 
 /* The lift: every device at its bottom and in its first scene, the wash back to the dry group,
@@ -8725,7 +8744,6 @@ static void bk_lift(struct eng *e, bool fast)
 	bk_unfreeze(e);
 	memset(e->bk.v, 0, sizeof(e->bk.v));
 	memset(e->bk.gt, 0, sizeof(e->bk.gt));
-	e->bk.swc |= e->bk.sc;
 	e->bk.sc = e->bk.lift = 0;
 	e->bk.pick = e->bk.ref = e->bk.t2 = false;
 	for (int n = 0; n < ENG_SLOTS; n++) {
@@ -8897,7 +8915,7 @@ static void bk_pull(struct eng *e)
 		e->bk.hand[n] = (uint8_t)(e->bk.hand[n] - (e->bk.hand[n] && e->blk % 2u == 0));
 		if (!lay && s->mwait && e->bk.pull[n]) { /* Function let go inside a pull's rest: taken now */
 			bk_take(e, n);
-			e->bk.gt[n] = (uint8_t)(e->fpos[n] >> 2);
+			e->bk.gt[n] = bk_amt(e, n, e->fpos[n] >> 2);
 		}
 		if (!(lay ? s->mwait : s->wait && e->ctx == C_HOME) || e->fpos[n] == 0xFFFFu) {
 			e->bk.pull[n] = 0;
@@ -8925,7 +8943,7 @@ static void bk_pull(struct eng *e)
 			}
 		}
 		if (lay && !s->mwait && bk_n(e) && e->fpos[n] != 0xFFFFu) {
-			e->bk.gt[n] = (uint8_t)(e->fpos[n] >> 2); /* the layer has the fader: where its amount goes */
+			e->bk.gt[n] = bk_amt(e, n, e->fpos[n] >> 2); /* the layer has the fader: where its amount goes */
 		}
 		if (bk_n(e) && e->bk.v[n] != e->bk.gt[n]) {
 			int to = e->bk.gt[n], v = e->bk.v[n], by = n == 1 ? 255 : e->bk.glide >> n & 1u ? FAD_GLIDE : FAD_FOLLOW;
@@ -9203,16 +9221,6 @@ static void bk_step(struct eng *e)
 		}
 	} else {
 		e->bk.tl = (int8_t)(e->lead >= 0 ? e->lead : 0);
-	}
-	if (e->bk.swc) { /* a scene swapped a block ago: the old scene's tail is cut */
-		if (e->bk.swc & 1u) {
-			memset(e->verb.line, fx_mu_enc(0.0f), sizeof(e->verb.line));
-			e->verb.lp = e->verb.yl = e->verb.yr = 0.0f;
-		}
-		if (e->bk.swc & 8u) {
-			memset(e->bank.y, 0, sizeof(e->bank.y));
-		}
-		e->bk.swc = 0;
 	}
 	if (e->bk.frz && !e->playing) {
 		bk_unfreeze(e);
@@ -10389,7 +10397,7 @@ static void gr_bank(struct eng *e, float *l, float *r, int nb)
 	b->waves = (float)v[ENG_BK_WAVES] * (1.0f / 255.0f);
 	b->noise = (float)v[ENG_BK_NOISE] * (1.0f / 255.0f);
 	b->nrate = (float)v[ENG_BK_NRATE] * (1.0f / 255.0f);
-	b->wet = e->gr.bon && (bk_n(e) ? !(e->bk.swc >> 3 & 1u) : e->fx[ENG_FX_GRAIN].on) ? clampf((float)v[ENG_BK_WET] * (1.0f / 255.0f) * (1.0f + e->mv_ring), 0.0f, 1.0f) : 0.0f;
+	b->wet = e->gr.bon && (bk_n(e) || e->fx[ENG_FX_GRAIN].on) ? clampf((float)v[ENG_BK_WET] * (1.0f / 255.0f) * (1.0f + e->mv_ring), 0.0f, 1.0f) : 0.0f;
 	/* no band driven (the ladder's last step): the wet out and in with the bands' fade */
 	e->gr.bduck = clampf(e->gr.bduck + (b->drv ? -1.0f : 1.0f) / FX_BANK_FADE, 0.0f, 1.0f);
 	b->wet *= 1.0f - e->gr.bduck;
@@ -10653,11 +10661,9 @@ void eng_wash_cfg(struct eng_cfg *c, const uint8_t *set)
 	c->w_ramp = set[174] <= 64 ? set[174] : 0;
 	c->w_entry = set[175] <= 8 ? set[175] : 0;
 	c->w_grp = set[500] == 2;
-	for (int i = 0; i < 2; i++) { /* ring at 178 (7 + 7), then color and space at 479 (9 + 9) */
-		memcpy(c->wsc[i], set + 178 + 7 * i, 7);
-		memcpy(c->wsc[i] + 7, set + 479 + 9 * i, 9);
-		c->wsc[i][16] = set[497 + 2 * i]; /* the color's noise */
-	}
+	memcpy(c->wsc, set + 178, 7); /* the ring; then the color and the space; the color's noise */
+	memcpy(c->wsc + 7, set + 479, 9);
+	c->wsc[16] = set[497];
 }
 
 /* What a binding needs latched: the slots' DJ filters, the echo-verb on the send bus. */
@@ -13838,8 +13844,11 @@ static void jam_lp_layer(struct eng *e)
 		return;
 	}
 	bk_unfreeze(e);
-	e->bk.swc |= e->bk.sc & (uint8_t)~tk; /* (a scene swapped back: its device's declick) */
-	e->bk.sc &= (uint8_t)tk;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (!(tk >> n & 1u)) {
+			bk_scene(e, n, false);
+		}
+	}
 	e->bk.lift = 0;
 	e->bk.pick = e->bk.ref = e->bk.t2 = false;
 	if (tk >> 11 & 1u) {

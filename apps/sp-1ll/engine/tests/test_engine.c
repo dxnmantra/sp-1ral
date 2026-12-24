@@ -11999,6 +11999,9 @@ static bool pull_up(int n)
 	return n == 0 ? E.gr.von : n == 1 ? E.bk.want != 0 : n == 2 ? E.gr.con : E.gr.bon;
 }
 
+/* fader n at f (of 255) in the layer: the wash's fader as it is, a device's amount in its first scene (half) */
+#define AMT(n, f) ((n) == 1 ? (f) : (f) / 2)
+
 static int pull_step; /* the largest step of fader n's amount in a block, since pull_begin */
 static int pull_was;
 
@@ -12134,10 +12137,10 @@ static void test_bake_pull_fn_up(void)
 		pull_begin(n);
 		key(ENG_FN, false);
 		pull_run(n, 100);
-		CHECK(E.ctx == 0 && !E.slot[n].mwait && E.bk.v[n] == 125 && pull_step <= 2 && E.nacks == 0);
+		CHECK(E.ctx == 0 && !E.slot[n].mwait && E.bk.v[n] == AMT(n, 125) && pull_step <= 2 && E.nacks == 0);
 		fn_to(true);
 		pull_run(n, 100);
-		CHECK(E.bk.v[n] == 125 && pull_step <= 2);
+		CHECK(E.bk.v[n] == AMT(n, 125) && pull_step <= 2);
 		fn_to(false);
 		bk_done();
 		bake_grp = 3;
@@ -12171,7 +12174,7 @@ static void test_bake_pull(void)
 		pull_begin(n);
 		fader(n, 500); /* ... and it is the fader's from there */
 		pull_run(n, 100);
-		CHECK(E.bk.v[n] == 125 && pull_up(n) && (n == 1 || pull_step <= 8)); /* (it follows the fader) */
+		CHECK(E.bk.v[n] == AMT(n, 125) && pull_up(n) && (n == 1 || pull_step <= 8)); /* (it follows the fader) */
 		fn_to(false);
 		run(300);
 		/* down part of the way, then up: taken once it is 20 above the lowest place */
@@ -12186,13 +12189,13 @@ static void test_bake_pull(void)
 		run(4);
 		fader(n, 615);
 		run(6);
-		CHECK(E.slot[n].mwait && E.bk.v[n] == 125);
+		CHECK(E.slot[n].mwait && E.bk.v[n] == AMT(n, 125));
 		pull_begin(n);
 		fader(n, 625);
 		pull_run(n, 10);
 		CHECK(!E.slot[n].mwait);
 		pull_run(n, 100);
-		CHECK(E.bk.v[n] == 625 >> 2 && (n == 1 || pull_step <= 2));
+		CHECK(E.bk.v[n] == AMT(n, 625 >> 2) && (n == 1 || pull_step <= 2));
 		fn_to(false);
 		bk_done();
 		bk_setup(2, true);
@@ -12217,13 +12220,14 @@ static void test_bake_pull(void)
 		int over = 0, b = 0;
 
 		pull_begin(n);
-		for (; b < 300 && E.bk.v[n] != 130; b++) {
+		for (; b < 300 && E.bk.v[n] != AMT(n, 130); b++) {
 			pull_run(n, 1);
-			over += E.bk.v[n] > 130;
+			over += E.bk.v[n] > AMT(n, 130);
 		}
 		run(200);
-		CHECK(!E.slot[n].mwait && E.bk.v[n] == 130 && pull_up(n) && over == 0 && E.nacks == 0);
-		CHECK(n == 1 ? b <= 20 && E.bk.cur == 1 && E.bk.want == 1 : b >= 65 && b <= 85 && pull_step <= 2);
+		CHECK(!E.slot[n].mwait && E.bk.v[n] == AMT(n, 130) && pull_up(n) && over == 0 && E.nacks == 0);
+		/* (a device's amount is half its fader in the first scene: 65, at 2 a block) */
+		CHECK(n == 1 ? b <= 20 && E.bk.cur == 1 && E.bk.want == 1 : b >= 33 && b <= 43 && pull_step <= 2);
 		/* Function let go and held again, the fader down from there and left: its amount goes
 		 * there from where it is (it glided up from 0: the device out for a block, the ring off)
 		 */
@@ -12235,9 +12239,9 @@ static void test_bake_pull(void)
 		fader(n, 300);
 		for (b = 0, over = 0; b < 300; b++) {
 			pull_run(n, 1);
-			over += E.bk.v[n] < 75 || !pull_up(n);
+			over += E.bk.v[n] < AMT(n, 75) || !pull_up(n);
 		}
-		CHECK(E.bk.v[n] == 75 && over == 0 && (n == 1 || pull_step <= 2));
+		CHECK(E.bk.v[n] == AMT(n, 75) && over == 0 && (n == 1 || pull_step <= 2));
 		fn_to(false);
 		run(100);
 		faders(1023, 1023, 1023, 1023);
@@ -12253,7 +12257,7 @@ static void test_bake_pull(void)
 			pull_run(n, v == 800 ? 65 : 1);
 		}
 		pull_run(n, 300);
-		CHECK(!E.slot[n].mwait && E.bk.v[n] == 125 && (n == 1 || pull_step <= 2));
+		CHECK(!E.slot[n].mwait && E.bk.v[n] == AMT(n, 125) && (n == 1 || pull_step <= 2));
 		fn_to(false);
 		bk_done();
 		/* up from where it stands: taken 20 above it */
@@ -12269,7 +12273,7 @@ static void test_bake_pull(void)
 		pull_begin(n);
 		fader(n, 330);
 		pull_run(n, 100);
-		CHECK(!E.slot[n].mwait && E.bk.v[n] == 330 >> 2 && E.nacks == 0 && (n == 1 || pull_step <= 2));
+		CHECK(!E.slot[n].mwait && E.bk.v[n] == AMT(n, 330 >> 2) && E.nacks == 0 && (n == 1 || pull_step <= 2));
 		fn_to(false);
 		bk_done();
 		/* no move: a spike of 30 for one scan; a drift of 43 in 10 s; noise of +-8, 10 s */
@@ -13187,7 +13191,7 @@ static void test_bake_start(void)
 	CHECK(E.nacks == 1 && E.nk.why == ENG_NK_READ && E.bk.cur == 0 && E.bk.want == 0 && bk_at(2) == 0 && bk_at(3) == 0);
 	bk_fader(0, 255);
 	tap(ENG_T1);
-	run(50);
+	run(150); /* (the amount goes to its second scene's: the top) */
 	CHECK(E.gr.von && E.bk.sc & 1u && E.bk.v[0] == 255);
 	fn_to(false);
 	key(ENG_PLAY, true);
@@ -13583,8 +13587,90 @@ static void test_bake_model(void)
 	bake_grp = 3;
 }
 
-/* The layer's devices: fader 1 space, 3 color, 4 ring, each an amount on its scene; the Track key
- * under the fader swaps the scene at the press (a tap stays, a hold is momentary). Track 2: a tap
+static int max_step(int16_t *last);
+#define SWAP_STEP 600
+
+/* A scene swap with the fader up, each device, there and back: no click. The largest step between
+ * two samples in the half second after each swap against the same passage without one (the
+ * music's own largest, x 1.5 + 600, as the brake's seams); and what the swap adds to that
+ * passage in the first swap's first 4 blocks (the two runs' difference, sample by sample: the amount has
+ * moved 8 of 255 by then) steps by next to nothing. And a set's devices: the first record
+ * (bytes 178-184, 479-487, 497) is the device in both scenes; a second one, as a set made before
+ * carried it, is not read.
+ */
+static void test_bake_scene_seam(void)
+{
+	static const int tk[3] = {ENG_T1, ENG_T3, ENG_T4};
+	uint8_t set[512] = {0};
+	static int16_t plain[500 * 2 * ENG_BLOCK];
+	int worst = 0, music = 0, added = 0;
+
+	set[173] = 1;
+	memcpy(set + 178, (uint8_t[]){128, 230, 160, 255, 200, 60, 100}, 7);
+	memcpy(set + 479, (uint8_t[]){200, 0, 140, 128, 150, 128, 128, 128, 255}, 9);
+	set[497] = 45;
+	memset(set + 185, 9, 7); /* (a second scene of before) */
+	memset(set + 488, 9, 9);
+	set[499] = 9;
+	for (int k = 0; k < 3; k++) {
+		int m[2] = {0, 0};
+
+		for (int sw = 0; sw < 2; sw++) {
+			int16_t last[2] = {0, 0};
+			int dl[2] = {0, 0};
+
+			bk_setup(3, true);
+			eng_wash_cfg(&E.cfg, set);
+			key(ENG_FN, true);
+			step();
+			for (int n = 0; n < 4; n++) {
+				bk_fader(n, 255);
+			}
+			run(700);
+			CHECK(E.bk.cur == 3 && E.bk.v[tk[k]] == 127 && E.gr.von && E.gr.con && E.gr.bon);
+			(void)max_step(last);
+			for (int b = 0; b < 500; b++) {
+				if (sw && b % 250 == 0) {
+					key(tk[k], true);
+				} else if (sw && b % 250 == 5) {
+					key(tk[k], false);
+				}
+				step();
+				int d = max_step(last);
+
+				m[sw] = d > m[sw] ? d : m[sw];
+				for (int i = 0, c = 0; i < 2 * ENG_BLOCK; i++, c ^= 1) {
+					int16_t *r = plain + b * 2 * ENG_BLOCK + i;
+					int x = out[i] - *r;
+
+					if (!sw) {
+						*r = out[i];
+					} else {
+						added = b < 4 && abs(x - dl[c]) > added ? abs(x - dl[c]) : added;
+						dl[c] = x;
+					}
+				}
+				CHECK(!sw || b != 249 || (E.bk.v[tk[k]] == 255 && E.bk.sc == 1u << tk[k]));
+			}
+			CHECK(!sw || (E.bk.v[tk[k]] == 127 && !E.bk.sc));
+			/* the one record, whichever scene: the ring's decay, the color's noise by its amount, the space's decay */
+			CHECK(E.gr.p[ENG_GP_BANK + ENG_BK_DECAY] == 230 && E.bk.cn == (127 * 45 + 127) / 255 && E.gr.p[ENG_GP_VERB + 1] == 150);
+			key(ENG_FN, false);
+			bk_done();
+		}
+		CHECK(m[0] > 0 && m[1] <= m[0] * 3 / 2 + 600);
+		worst = m[1] > worst ? m[1] : worst;
+		music = m[0] > music ? m[0] : music;
+	}
+	CHECK(added <= SWAP_STEP);
+	printf("  a scene swap with the fader up (space, color, ring; there and back): the largest step %d, the passage's own %d; what the swap adds in its first 4 blocks steps by %d at most\n", worst, music, added);
+}
+
+/* The layer's devices: fader 1 space, 3 color, 4 ring, each an amount of its one set of settings.
+ * A device's two scenes are the two halves of that range: the first from nothing to half over the
+ * fader's travel, the second nothing at the fader's bottom and from just above half to all of it;
+ * the Track key under the fader swaps them at the press (a tap stays, a hold is momentary), the
+ * amount going to the other half's 2 of 255 a block, the settings the same. Track 2: a tap
  * the bar-loop hold (the bakes loop with the song), held 2 s the lift armed, fired by the Function
  * release: every device at its bottom and in its first scene, the stems dry again, the loop let
  * go. The brake (Function + rwd held) lifts too: the devices at once, the bakes brake as stems do
@@ -13592,7 +13678,10 @@ static void test_bake_model(void)
  */
 static void test_bake_layer(void)
 {
+	const uint8_t *gp;
+
 	bk_setup(3, true);
+	gp = E.gr.p;
 	E.cfg.snap_on = ENG_SNAP_OFF;
 	key(ENG_FN, true);
 	step();
@@ -13601,40 +13690,61 @@ static void test_bake_layer(void)
 	bk_fader(3, 255);
 	run(130); /* (the amounts glide to the faders) */
 	CHECK(E.gr.von && E.fx[ENG_FX_VERB].tgt == ENG_TGT_MASTER && E.gr.con && E.fx[ENG_FX_COLOR].tgt == ENG_TGT_MASTER && E.gr.bon);
-	CHECK(E.fx[ENG_FX_COLOR].k[4] == 0.0f); /* the first scene: no noise */
-	CHECK(E.fx[ENG_FX_VERB].k[0] == 150.0f * (1.0f / 255.0f) && E.fx[ENG_FX_VERB].k[8] == 160.0f * (1.0f / 255.0f) && !E.bk.sc);
+	CHECK(E.fx[ENG_FX_COLOR].k[4] == 0.0f); /* no noise in the default color */
+	/* the first scene at the fader's top: half of the device (the space's wet 160, the color's drive 120, the ring's wet 180) */
+	CHECK(!E.bk.sc && E.bk.v[0] == 127 && E.bk.v[2] == 127 && E.bk.v[3] == 127);
+	CHECK(E.fx[ENG_FX_VERB].k[0] == 150.0f * (1.0f / 255.0f) && E.fx[ENG_FX_VERB].k[8] == 80.0f * (1.0f / 255.0f));
+	CHECK(gp[ENG_GP_COLOR] == 60 && gp[ENG_GP_BANK + ENG_BK_WET] == 90 && gp[ENG_GP_BANK + ENG_BK_DECAY] == 150);
 	bk_fader(1, 255);
 	run(500);
 	CHECK(E.bk.cur == 3 && bk_all(3) && E.fx[ENG_FX_GRAIN].tgt < 0 && !E.gr.in);
 	run(50);
 	CHECK(E.bank.w1 > 0.0f); /* the ring runs on the wash */
-	/* a tap: the second scene, at the press, and it stays */
+	/* a tap: the second scene, at the press, and it stays; the amount goes up to the top of the
+	 * range, 2 a block, the device stays on (no dip, nothing cut) and its settings are the same
+	 */
+	pull_begin(0);
 	key(ENG_T1, true);
-	step();
-	CHECK(E.bk.sc == 1 && E.fx[ENG_FX_VERB].k[0] == 230.0f * (1.0f / 255.0f) && E.fx[ENG_FX_VERB].egn <= 1);
-	run(20);
+	pull_run(0, 1);
+	CHECK(E.bk.sc == 1 && E.fx[ENG_FX_VERB].k[0] == 150.0f * (1.0f / 255.0f) && E.fx[ENG_FX_VERB].egn == 10 && E.bk.v[0] == 129);
+	pull_run(0, 19);
 	key(ENG_T1, false);
-	run(20);
-	CHECK(E.bk.sc == 1 && E.fx[ENG_FX_VERB].egn == 10 && E.slot[0].mute.tgt == 1.0f); /* (no cut in the layer) */
+	pull_run(0, 100);
+	CHECK(E.bk.sc == 1 && E.bk.v[0] == 255 && pull_step == 2 && E.fx[ENG_FX_VERB].egn == 10 && E.slot[0].mute.tgt == 1.0f); /* (no cut in the layer) */
+	CHECK(E.fx[ENG_FX_VERB].k[0] == 150.0f * (1.0f / 255.0f) && E.fx[ENG_FX_VERB].k[8] == 160.0f * (1.0f / 255.0f));
 	for (int i = 0, lo = 0, hi = 0; i < 300; i++) { /* the second scene: a blink on the beat */
 		step();
 		lo += E.led[0] == 0;
 		hi += E.led[0] == 1023;
 		CHECK(i < 299 || (lo > 100 && hi > 100 && E.led[2] == 1023));
 	}
-	/* held: back when let go */
+	/* the second scene's travel: nothing at the bottom 3 %, just above it just over half, the top all */
+	bk_fader(0, 7);
+	run(150);
+	CHECK(E.bk.sc == 1 && E.bk.v[0] == 0 && !E.gr.von);
+	bk_fader(0, 8);
+	run(100);
+	CHECK(E.bk.v[0] == 128 && E.gr.von);
+	bk_fader(0, 131);
+	run(50);
+	CHECK(E.bk.v[0] == 128 + 123 * 127 / 247);
+	bk_fader(0, 255);
+	run(100);
+	CHECK(E.bk.v[0] == 255);
+	/* held: back when let go, to the first scene's half of the same travel */
+	pull_begin(3);
 	key(ENG_T4, true);
-	run(200);
-	CHECK(E.bk.sc == 9 && E.gr.p[ENG_GP_BANK + ENG_BK_DECAY] == 230);
+	pull_run(3, 200);
+	CHECK(E.bk.sc == 9 && E.bk.v[3] == 255 && gp[ENG_GP_BANK + ENG_BK_DECAY] == 150 && gp[ENG_GP_BANK + ENG_BK_WET] == 180);
 	key(ENG_T4, false);
-	run(5);
-	CHECK(E.bk.sc == 1 && E.gr.p[ENG_GP_BANK + ENG_BK_DECAY] == 150);
+	pull_run(3, 100);
+	CHECK(E.bk.sc == 1 && E.bk.v[3] == 127 && pull_step == 2 && gp[ENG_GP_BANK + ENG_BK_DECAY] == 150 && gp[ENG_GP_BANK + ENG_BK_WET] == 90);
 	key(ENG_T3, true);
 	run(5);
 	key(ENG_T3, false);
-	run(5);
-	CHECK(E.bk.sc == 5 && E.fx[ENG_FX_COLOR].k[2] == 140.0f * (1.0f / 255.0f));
-	CHECK(E.fx[ENG_FX_COLOR].k[4] == 90.0f * (1.0f / 255.0f) && E.color[0].noise == E.fx[ENG_FX_COLOR].k[4]); /* its noise */
+	run(100);
+	CHECK(E.bk.sc == 5 && E.bk.v[2] == 255 && gp[ENG_GP_COLOR] == 120 && gp[ENG_GP_COLOR + 2] == 0 && gp[ENG_GP_COLOR + 3] == 200);
+	CHECK(E.fx[ENG_FX_COLOR].k[4] == 0.0f);
 	/* Track 2: a tap holds the song's loop; held 2 s: the lift, armed, fires at the Function release */
 	key(ENG_T2, true);
 	run(5);
@@ -17919,6 +18029,7 @@ int main(int argc, char **argv)
 	test_bake_guard_hand();
 	test_bake_model();
 	test_bake_layer();
+	test_bake_scene_seam();
 	test_bake_fwd();
 	test_bake_route();
 	test_bake_song_change();

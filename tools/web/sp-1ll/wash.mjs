@@ -9,7 +9,7 @@ export const LEVELS = 8, LAYERS = 4, N = 960, PAR = 224, PAR_MK = 160, PAR_CUT =
 /** A level's params in its record's order (wash.h), each 0..255. */
 export const LEVEL_KEYS = ["size", "density", "spread", "scan", "feedback", "keep", "reverse", "octaves", "drift", "tone", "pitch", "texture", "layers", "head", "gain", "memory"];
 /** The devices after the wash, in the engine's order (the ring on the grains, then color and space on the whole mix),
- *  and each one's scene params in its record's order after the amount. */
+ *  and each one's params in its record's order after the amount. */
 export const DEVICES = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone", "noise"], space: ["decay", "tone", "smear", "time", "wet"] };
 export const ORDER = ["wash", "ring", "color", "space"];
 const DEV_OFF = { space: 136, color: 144, ring: 152 };
@@ -20,13 +20,19 @@ const lerp = (a, b, t) => Math.round(a + (b - a) * t);
 export const levelDef = (t) => ({ size: lerp(110, 215, t), density: lerp(110, 255, t), spread: lerp(40, 210, t), scan: lerp(255, 40, t), feedback: lerp(0, 90, t),
   keep: lerp(0, 150, t), reverse: lerp(0, 70, t), octaves: 0, drift: lerp(0, 128, t), tone: 128, pitch: 128, texture: 0, layers: 1 + Math.round(3 * t), head: 255, gain: 0, memory: 0 });
 export const levelsDef = (n) => [...Array(n)].map((_, k) => levelDef(n > 1 ? k / (n - 1) : 1));
-const SCENES = {
-  ring: [{ pitch: 128, decay: 150, tone: 128, wet: 180, waves: 80, noise: 0, rate: 128 }, { pitch: 128, decay: 230, tone: 160, wet: 255, waves: 200, noise: 60, rate: 100 }],
-  color: [{ drive: 120, wow: 60, crush: 0, tone: 200, noise: 0 }, { drive: 200, wow: 0, crush: 140, tone: 128, noise: 90 }],
-  space: [{ decay: 150, tone: 128, smear: 128, time: 128, wet: 160 }, { decay: 230, tone: 90, smear: 200, time: 180, wet: 200 }],
+/** A device's sound: what it is with its amount all the way up (the engine's defaults, engine.c wsc_def). */
+const SOUNDS = {
+  ring: { pitch: 128, decay: 150, tone: 128, wet: 180, waves: 80, noise: 0, rate: 128 },
+  color: { drive: 120, wow: 60, crush: 0, tone: 200, noise: 0 },
+  space: { decay: 150, tone: 128, smear: 128, time: 128, wet: 160 },
 };
+/** A device's amount under its fader at f (0..255), as the engine counts it (engine.c bk_amt). Its two scenes are the
+ *  two halves of the one range: the first from nothing to the middle over the whole travel; the second nothing at the
+ *  fader's bottom (below FLOOR), and from just above the middle to the top. */
+export const FLOOR = 8;
+export const amountOf = (f, scene) => (!scene ? f >> 1 : f < FLOOR ? 0 : 128 + Math.floor((f - FLOOR) * 127 / (255 - FLOOR)));
 /** A wash: on (bake it into the upload), group (bit n: stem n of the upload's order), its levels, the fader, and the
- *  three devices, each an amount (its fader), the scene that is on and its two scenes. */
+ *  three devices, each a fader (amount), the scene that is on (the half of the range the fader has) and its sound. */
 // ---- the cut curve: what is taken out of what the grains get (render.h: the filter; here its points) ----
 /** The curve's limits: its points (2 .. 6, { hz, db }: 20 Hz .. 20 kHz, 0 .. -48 dB, the floor), the joins. */
 export const CUT = { MIN: 2, MAX: 6, LO: 20, HI: 20000, FLOOR: -48, JOINS: ["stepped", "linear", "curved"], APART: 1.12, SLOPE: 24 };
@@ -167,37 +173,48 @@ export function refill(w, n = w.levels.length) {
   return w;
 }
 export const washDef = (n = 4) => ({ on: false, group: 0, amt: null, cut: cutDef(), fader: 255, preset: "default", edited: false, levels: levelsDef(n), shallow: levelDef(0), deep: levelDef(1), depth: depthDef(n),
-  devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, scenes: SCENES[d].map((s) => ({ ...s })) }])) });
+  devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { amount: 0, scene: 0, sound: { ...SOUNDS[d] } }])) });
+/** A wash kept when a device had two scenes of its own: its first is the device's sound. */
+export function oneSound(w) {
+  for (const d of Object.keys(DEVICES)) { const x = w?.devices?.[d]; if (x && !x.sound) x.sound = { ...(x.scenes?.[0] || SOUNDS[d]) }; if (x) delete x.scenes; }
+  return w;
+}
 
 
-// ---- presets: the whole wash's sound (the level count, every level, the devices' scenes), not the group, the
+// ---- presets: the whole wash's sound (the level count, every level, the devices' sounds), not the group, the
 // fader or the amounts ----
 /** The deeper ladder's top: long grains in four layers, the scan nearly still, most of the window kept, a third of the
  *  grains reversed: the song is not followed any more. Its bottom is the default's. */
 const DEEP = { size: 240, density: 255, spread: 230, scan: 10, feedback: 100, keep: 200, reverse: 110, octaves: 0, drift: 180, tone: 128, pitch: 128, texture: 0, layers: 4, head: 255, gain: 0, memory: 255 };
 const deepDef = (n) => [...Array(n)].map((_, k) => { const t = n > 1 ? k / (n - 1) : 1, a = levelDef(0); return Object.fromEntries(LEVEL_KEYS.map((key) => [key, lerp(a[key], DEEP[key], t)])); });
-const scenesDef = () => Object.fromEntries(Object.keys(DEVICES).map((d) => [d, SCENES[d].map((s) => ({ ...s }))]));
-/** The built-in presets, by name: { levels, scenes: { device: its two scenes } }. */
-export const PRESETS = { default: () => ({ cut: cutDef(), levels: levelsDef(4), scenes: scenesDef() }), deep: () => ({ cut: cutDef(), levels: deepDef(4), scenes: scenesDef() }) };
+const devicesDef = () => Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { ...SOUNDS[d] }]));
+/** "ring + color": the ring as a swell (long, bright, all wet at the top, waves and noise), the color as a crush with
+ *  half its hiss, the default space; the wash's default ladder with every level at the most grains at once. */
+const RING_COLOR = { ring: { pitch: 128, decay: 230, tone: 160, wet: 255, waves: 200, noise: 60, rate: 100 }, color: { drive: 200, wow: 0, crush: 140, tone: 128, noise: 45 }, space: { ...SOUNDS.space } };
+/** The built-in presets, by name: { levels, devices: { device: its sound } }. */
+export const PRESETS = { default: () => ({ cut: cutDef(), levels: levelsDef(4), devices: devicesDef() }), deep: () => ({ cut: cutDef(), levels: deepDef(4), devices: devicesDef() }),
+  "ring + color": () => ({ cut: cutDef(), levels: levelsDef(4).map((l) => ({ ...l, density: 255 })), devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, { ...RING_COLOR[d] }])) }) };
+/** A preset's sound of device d (one kept when a device had two scenes: its first). */
+const presetSound = (p, d) => p?.devices?.[d] || p?.scenes?.[d]?.[0];
 /** A wash's sound as a preset. */
 export const presetOf = (w) => ({ cut: cutOf(w), levels: w.levels.map((l) => Object.fromEntries(LEVEL_KEYS.map((k) => [k, l[k]]))),
   ...(({ shallow, deep, depth, hand }) => ({ shallow: { ...shallow }, deep: { ...deep }, depth: { join: depth.join, pts: depth.pts.map((p) => ({ ...p })) }, ...(hand ? { hand } : {}) }))(sounds({ ...w })),
-  scenes: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, w.devices[d].scenes.map((s) => Object.fromEntries(DEVICES[d].map((k) => [k, s[k] ?? 0])))])) });
+  devices: Object.fromEntries(Object.keys(DEVICES).map((d) => [d, Object.fromEntries(DEVICES[d].map((k) => [k, w.devices[d].sound[k] ?? 0]))])) });
 /** A preset into a wash (its group, fader, amounts and scene keys stay); name: the preset now in use, not edited. */
 export function applyPreset(w, p, name) {
   w.levels = p.levels.slice(0, LEVELS).map((l) => ({ ...l }));
   for (const k of ["shallow", "deep", "depth", "hand"]) delete w[k];
   sounds(Object.assign(w, p.depth && p.shallow && p.deep ? { shallow: { ...p.shallow }, deep: { ...p.deep }, depth: { join: p.depth.join, pts: p.depth.pts.map((q) => ({ ...q })) }, hand: !!p.hand } : {})); // (a preset from before the curve: its levels' own)
-  for (const d of Object.keys(DEVICES)) if (p.scenes?.[d]?.length === 2) w.devices[d].scenes = p.scenes[d].map((s) => ({ ...s }));
+  for (const d of Object.keys(DEVICES)) if (presetSound(p, d)) w.devices[d].sound = { ...presetSound(p, d) };
   w.cut = cutOf(p); delete w.lowcut; // (a preset kept before the curve: its low cut knob's)
   w.preset = name; w.edited = false;
   return w;
 }
 /** The shown page back to where the preset in use has it (preset), else to its defaults: the wash page's sound (end:
- *  "shallow" or "deep"; the levels filled again), or a device's scene. */
+ *  "shallow" or "deep"; the levels filled again), or a device's sound. */
 export function resetPage(w, page, end, preset = null) {
   if (page === "wash") { const from = preset ? (preset.depth && preset[end] ? preset : depthOf(preset.levels)) : null; sounds(w); w[end] = { ...(from?.[end] || levelDef(end === "deep" ? 1 : 0)) }; refill(w); }
-  else { const x = w.devices[page], i = x.scene ? 1 : 0; x.scenes[i] = { ...(preset?.scenes?.[page]?.[i] || SCENES[page][i]) }; }
+  else w.devices[page].sound = { ...(presetSound(preset, page) || SOUNDS[page]) };
   w.edited = true;
   return w;
 }
@@ -218,7 +235,7 @@ export function washPar(w, key = 0x40, fader = w.fader, only = false, gains = []
   b.set(cutBytes(cutOf(w)), PAR_CUT);
   for (const [d, keys] of Object.entries(DEVICES)) {
     const x = w.devices?.[d];
-    if (x) b.set([u8(x.amount), ...keys.map((k) => u8(x.scenes[x.scene ? 1 : 0][k]))], DEV_OFF[d]);
+    if (x) b.set([amountOf(u8(x.amount), x.scene), ...keys.map((k) => u8(x.sound[k]))], DEV_OFF[d]);
   }
   return b;
 }
@@ -496,10 +513,10 @@ export function renderBakes(w, wash, group, hs, key = 0x40, progress, gains = nu
 export const SAND = { PERIOD: 18, FALL: 40 * 60, ROUND: 480, GRAIN: 120, STRINGS: 10 }; // frames between two grains of the stream; frames through the view; a round of the tape; between two grains of a plane at the thinnest (at 256 cells of width); the ring's strings
 const hash = (a, b) => { let x = (a * 374761393 + b * 668265263) >>> 0; x = ((x ^ (x >>> 13)) * 1274126177) >>> 0; return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
 /** What the picture needs of a wash (0..1 each unless said): the wash by the fader (a: 0 at the bottom; the level it
- *  picks: every knob; layers 1..4; gain as a factor, 1 unity), the devices by their amounts and the scenes that are on. */
+ *  picks: every knob; layers 1..4; gain as a factor, 1 unity), the devices by their amounts (the faders by their scenes) and their sounds. */
 export function sandOf(w, fader = w.fader) {
   const n = w.levels.length, x = fader / 255 * n, l = w.levels[Math.min(n - 1, Math.max(0, Math.ceil(x) - 1))], u = (k) => (l[k] ?? 0) / 255;
-  const dev = (d) => { const v = w.devices[d], s = v.scenes[v.scene ? 1 : 0]; return { a: v.amount / 255, ...Object.fromEntries(DEVICES[d].map((k) => [k, (s[k] ?? 0) / 255])) }; };
+  const dev = (d) => { const v = w.devices[d], s = v.sound; return { a: amountOf(v.amount, v.scene) / 255, ...Object.fromEntries(DEVICES[d].map((k) => [k, (s[k] ?? 0) / 255])) }; };
   return { wash: { a: Math.min(1, x), size: u("size"), dens: Math.floor(l.density * 7 / 255) / 7, spread: u("spread"), scan: u("scan"), feedback: u("feedback"), keep: u("keep"), reverse: u("reverse"),
     octaves: u("octaves"), drift: u("drift"), tone: u("tone"), pitch: u("pitch"), layers: Math.max(1, Math.min(LAYERS, l.layers || 1)), head: u("head"), gain: l.gain ? l.gain / 128 : 1, memory: u("memory"), cut: cutShare(cutOf(w)) },
   ring: dev("ring"), color: dev("color"), space: dev("space") };

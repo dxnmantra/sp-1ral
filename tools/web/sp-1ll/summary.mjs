@@ -127,7 +127,7 @@ function washCard(song, set, slots) {
     ["played", mode === "granular" ? "function + fader 2 picks the level; the washed stems move there one at a time" : `not played: this set's function + track mode is ${mode}, not granular`],
     ["ring", "on the wash only"],
     ["color, space", `${w.on === "group" ? "on the wash only" : "on the whole mix"}`], // (set byte 500)
-    ["scenes", w.scenes ? "the wash plate's" : "the device's own"],
+    ["devices' sound", w.devices || w.scenes ? "the wash plate's" : "the device's own"],
     ["entry", `function + fwd held: ${w.entry ? `level ${w.entry}` : "the deepest level"}, over ${w.ramp ? `${w.ramp / 4} beat${w.ramp === 4 ? "" : "s"}` : "a beat"}`]] };
 }
 

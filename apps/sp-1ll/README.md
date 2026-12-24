@@ -590,9 +590,14 @@ only (so on the dry share of a stem that is partly in, too): while the bus has s
 own on it (the ring, or color and space when the set has them on the wash only) a washed stem's
 slot goes there after its chain, by the share of it that reads a bake (a move from the stem ramps
 it with the crossfade); with nothing on the bus the slot goes into the mix as any other. Each is
-an amount on one of two scenes: the Track key under the fader swaps
+an amount of the device's one sound (its settings: the device with the amount all the way up), and
+its two scenes are the two halves of that range: in the first the fader's travel goes from nothing
+to half; in the second the fader's bottom (8 of 255) is nothing and above it the travel goes from
+just over half (128 of 255) to all. So a scene never changes what the device sounds like, and each
+half has the whole travel. The Track key under the fader swaps
 the scene at the press (a tap stays, a hold is only while held; a second scene's LED blinks on the
-beat). In the layer, held or latched, the Track keys are these scene keys: a washed stem is cut at
+beat): the amount goes to the same fader place's in the other half, 2 of 255 a block (the largest
+jump in an eighth of a second), nothing dipped and no tail cut. In the layer, held or latched, the Track keys are these scene keys: a washed stem is cut at
 home. Track 2 tapped holds a bar loop (the bakes loop with the song); held 2 s it arms the lift
 (its LED flickers), fired by the Function release, by the next Function tap in a latched layer, or
 by itself 2 bars on: every device at its bottom and in its first scene, the stems dry again (one
@@ -657,9 +662,11 @@ the song before keep their bakes. A next song without bakes: the washed stems st
 before play their bakes on, the layer stays and the fader still picks their levels, until they are
 mixed out or the wash is down; from then on that song has the live granular layer below. A song
 baked by an older studio (one track a level for all the washed stems together) plays dry: bake it
-again. Set settings: the entry's level and length, the devices' scenes,
+again. Set settings: the entry's level and length, the devices' sounds,
 and whether color and space are on the whole mix or on the wash only (CONTRACTS, set bytes
-173-175, 178-191, 479-500; byte 498 is reserved).
+173-175, 178-184, 479-487, 497, 500; byte 498 is reserved). A set made when a device had two scenes
+of its own plays its first as the device's sound (the second's bytes are not read), and a jam
+recorded then replays its layer's moves by this rule.
 
 The wash's movers: up to three slow movements a set gives the wash (`wash.movers`, set bytes
 501-506), each a shape (sine, saw, square with eased edges, random: a glide from one value to the

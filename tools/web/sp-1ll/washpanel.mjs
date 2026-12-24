@@ -133,9 +133,9 @@ async function store() {
 export function kept(stored) {
   let w = null;
   try { w = JSON.parse(localStorage.getItem(PENDING) || "null"); } catch { /* not ours */ }
-  if (!w?.levels?.length || !w.devices) return stored;
+  if (!w?.levels?.length || !w.devices) return WA.oneSound(stored);
   keep = setTimeout(store, 0); // (into the store now)
-  return w;
+  return WA.oneSound(w);
 }
 const changed = () => { tell(); info(); stamp++; putDown(); clearTimeout(keep); keep = setTimeout(store, 400); };
 
@@ -149,7 +149,7 @@ function fromOtherPage(e) {
   if (!theirs?.levels?.length || !theirs.devices) return;
   const mine = W();
   for (const k of Object.keys(mine)) delete mine[k];
-  Object.assign(mine, theirs);
+  Object.assign(mine, WA.oneSound(theirs));
   show();
   sendMix();
 }
@@ -259,7 +259,7 @@ export async function play() {
   }
 }
 
-/** A device's scene key: down swaps the scene at once; let go after a hold, it swaps back. */
+/** A device's scene key: down swaps the scene (the half of the range its fader has) at once; let go after a hold, it swaps back. */
 function sceneKey(d, down) {
   const x = W().devices[d];
   if (down) { if (pv.held[d]) return; pv.held[d] = performance.now(); x.scene = x.scene ? 0 : 1; } else {
@@ -268,7 +268,6 @@ function sceneKey(d, down) {
     if (performance.now() - t0 >= HOLD_MS) x.scene = x.scene ? 0 : 1;
   }
   changed();
-  if (drag) for (const [inp, dd, k] of live) if (dd === d) { inp.value = x.scenes[x.scene ? 1 : 0][k]; inp._hw?.(); }
   show();
 }
 function trackKey(e, down) {
@@ -305,9 +304,9 @@ function presetRow() {
   const del = el("button", { type: "button", id: "wash-preset-del", textContent: "delete", disabled: !Object.hasOwn(own, cur), onclick: () => {
     ctx.savePresets(Object.fromEntries(Object.entries(own).filter(([n]) => n !== cur))); w.preset = ""; again(false); say(`"${cur}" deleted: the wash stays as it is.`);
   } });
-  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "movers" ? "reset the movers: all three off" : pv.page === "wash" ? `reset the ${pv.end} sound to the preset's` : `reset this ${pv.page} scene to the preset's`,
+  const reset = el("button", { type: "button", id: "wash-reset", textContent: "reset", ariaLabel: pv.page === "movers" ? "reset the movers: all three off" : pv.page === "wash" ? `reset the ${pv.end} sound to the preset's` : `reset the ${pv.page} to the preset's`,
     onclick: () => { if (pv.page === "movers") { ctx.setMovers([]); show(); return; } const had = w.hand; WA.resetPage(w, pv.page, pv.end, all.get(cur)); handGone(had); again(false); } });
-  const all0 = el("button", { type: "button", id: "wash-reset-all", textContent: "reset all", ariaLabel: "reset the whole wash: levels, scenes, group",
+  const all0 = el("button", { type: "button", id: "wash-reset-all", textContent: "reset all", ariaLabel: "reset the whole wash: levels, devices, group",
     onclick: () => { const n = w.levels.length; for (const k of Object.keys(w)) delete w[k]; Object.assign(w, WA.washDef(4)); newWash(); again(n !== 4); } });
   return [el("span", { className: "engr", textContent: "preset" }), menu, tape, save, del, reset, all0];
 }
@@ -453,18 +452,17 @@ function fields() {
     box.append(...KNOBS.map(([name, ks]) => named(name, ...ks.map((k) => (k === "layers" ? layers(l, put(k)) : knob(k, l[k], put(k)))))));
     return;
   }
-  const x = w.devices[d], sc = x.scenes[x.scene ? 1 : 0];
+  const x = w.devices[d], sc = x.sound;
   box.setAttribute("aria-label", d);
   $("wash-sound").textContent = `4 · the sound of the ${d} (on the device: fader ${Object.keys(TRACK).find((k) => TRACK[k] === d)} with function held)`;
-  const key = el("button", { type: "button", id: "wash-scene", textContent: "scene 2", ariaLabel: `${d}: scene 2 (hold: only while held)` });
+  const key = el("button", { type: "button", id: "wash-scene", textContent: "scene 2", ariaLabel: `${d}: scene 2, the upper half of its range (hold: only while held)` });
   key.setAttribute("aria-pressed", String(!!x.scene));
   key.addEventListener("pointerdown", (e) => { key.setPointerCapture(e.pointerId); sceneKey(d, true); });
   for (const ev of ["pointerup", "pointercancel"]) key.addEventListener(ev, () => sceneKey(d, false));
   key.addEventListener("keydown", (e) => { if ((e.key === " " || e.key === "Enter") && !e.repeat) { sceneKey(d, true); e.preventDefault(); } });
   key.addEventListener("keyup", (e) => { if (e.key === " " || e.key === "Enter") { sceneKey(d, false); e.preventDefault(); } });
   const sk = el("div", { className: "row w2" }, el("label", { textContent: "tap: swap · hold: while held" }), el("div", { className: "keys" }, key));
-  // (a knob writes the scene that sounds: a scene key in the middle of a drag moves the knobs to the other scene's values)
-  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { x.scenes[x.scene ? 1 : 0][k] = v; warm(k); edited(); changed(); }); return [f.querySelector("input"), d, k, f]; });
+  live = WA.DEVICES[d].map((k) => { const f = knob(k, sc[k] ?? 0, (v) => { sc[k] = v; warm(k); edited(); changed(); }); return [f.querySelector("input"), d, k, f]; });
   box.append(kg(knob("amount", x.amount, (v) => { x.amount = v; changed(); }, "wash-amount"), sk), kg(...live.map((r) => r[3])));
 }
 

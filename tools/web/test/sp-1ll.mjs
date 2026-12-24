@@ -517,27 +517,45 @@ test("w: the wash: bakes from render.wasm, the same twice; the audition's sample
 });
 test("w: the wash's presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown sound or scene back", () => {
   // presets: a wash's sound round-trips through one; the built-in ones; reset puts the shown level or scene back
-  { const w = WA.refill(WA.washDef(4), 6); w.levels[2].pitch = 39; for (const k of ["shallow", "deep", "depth"]) delete w[k]; /* (kept before the curve, a level set by hand) */ w.devices.color.scenes[1].noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44; w.cut = { join: "curved", pts: [{ hz: 40, db: -30 }, { hz: 300, db: -6 }, { hz: 5000, db: 0 }] };
+  { const w = WA.refill(WA.washDef(4), 6); w.levels[2].pitch = 39; for (const k of ["shallow", "deep", "depth"]) delete w[k]; /* (kept before the curve, a level set by hand) */ w.devices.color.sound.noise = 7; w.group = 5; w.fader = 99; w.devices.ring.amount = 44; w.cut = { join: "curved", pts: [{ hz: 40, db: -30 }, { hz: 300, db: -6 }, { hz: 5000, db: 0 }] };
     const p = JSON.parse(JSON.stringify(WA.presetOf(w))), v = WA.applyPreset(WA.washDef(4), p, "mine");
-    assert.deepEqual(WA.presetOf(v), WA.presetOf(w)); assert.deepEqual([v.levels.length, v.levels[2].pitch, v.devices.color.scenes[1].noise, v.preset, v.edited, v.group, v.fader], [6, 39, 7, "mine", false, 0, 255]);
+    assert.deepEqual(WA.presetOf(v), WA.presetOf(w)); assert.deepEqual([v.levels.length, v.levels[2].pitch, v.devices.color.sound.noise, v.preset, v.edited, v.group, v.fader], [6, 39, 7, "mine", false, 0, 255]);
     WA.applyPreset(w, WA.PRESETS.default(), "default");
     assert.deepEqual([WA.presetOf(w), w.group, w.fader, w.devices.ring.amount], [WA.presetOf(WA.washDef(4)), 5, 99, 44], "the default preset is a fresh wash's sound; the group, the fader and the amounts stay");
     const deep = WA.PRESETS.deep().levels, def = WA.PRESETS.default().levels;
     assert.deepEqual(deep[0], WA.presetOf(WA.washDef(4)).levels[0]); assert.ok(deep[3].scan < def[3].scan && deep[3].size > def[3].size && deep[3].keep > def[3].keep && deep[3].layers === 4);
-    w.shallow.octaves = 155; WA.refill(w); w.devices.space.scene = 1; w.devices.space.scenes[1].decay = 3;
-    { const v = WA.applyPreset(WA.washDef(4), WA.PRESETS.deep(), "deep"); v.deep.scan = 200; WA.refill(v); v.devices.ring.scenes[0].decay = 1;
+    w.shallow.octaves = 155; WA.refill(w); w.devices.space.scene = 1; w.devices.space.sound.decay = 3;
+    { const v = WA.applyPreset(WA.washDef(4), WA.PRESETS.deep(), "deep"); v.deep.scan = 200; WA.refill(v); v.devices.ring.sound.decay = 1;
       assert.equal(v.levels[3].scan, 200); WA.resetPage(v, "wash", "deep", WA.PRESETS.deep()); WA.resetPage(v, "ring", 0, WA.PRESETS.deep());
-      assert.deepEqual([v.levels, v.devices.ring.scenes[0]], [WA.PRESETS.deep().levels, WA.PRESETS.deep().scenes.ring[0]], "reset under a preset: the preset's sound and scene");
+      assert.deepEqual([v.levels, v.devices.ring.sound], [WA.PRESETS.deep().levels, WA.PRESETS.deep().devices.ring], "reset under a preset: the preset's sound and the device's");
       WA.refill(v, 6); v.deep.size = 1; WA.resetPage(v, "wash", "deep", WA.PRESETS.deep());
       assert.deepEqual(v.levels[5], WA.PRESETS.deep().levels[3], "another level count than the preset's: its deep sound all the same"); }
     assert.equal(w.levels[0].octaves, 155); WA.resetPage(w, "wash", "shallow"); WA.resetPage(w, "space", 0);
-    assert.deepEqual([w.levels, w.devices.space.scenes[1], w.edited], [WA.levelsDef(4), WA.washDef(4).devices.space.scenes[1], true]); }
+    assert.deepEqual([w.levels, w.devices.space.sound, w.devices.space.scene, w.edited], [WA.levelsDef(4), WA.washDef(4).devices.space.sound, 1, true]); }
+  // a device's two scenes are the two halves of its one range: the fader to the amount, as the engine counts it
+  assert.deepEqual([0, 1, 7, 8, 128, 254, 255].map((f) => [WA.amountOf(f, 0), WA.amountOf(f, 1)]), [[0, 0], [0, 0], [3, 0], [4, 128], [64, 189], [127, 254], [127, 255]]);
+  { const w = WA.washDef(4), amt = (d) => WA.washPar(w)[{ space: 136, color: 144, ring: 152 }[d]];
+    w.devices.ring.amount = 255; w.devices.space.amount = 255; w.devices.space.scene = 1; w.devices.color.amount = 5; w.devices.color.scene = 1;
+    assert.deepEqual([amt("ring"), amt("space"), amt("color")], [127, 255, 0], "the renderer gets the amount: the first scene's top is half, the second's bottom nothing");
+    assert.deepEqual([...WA.washPar(w).subarray(153, 160)], [128, 150, 128, 180, 80, 0, 128], "and the device's one sound, whichever scene");
+    assert.deepEqual([WA.sandOf(w).ring.a, WA.sandOf(w).space.a], [127 / 255, 1]); }
+  // a wash and a preset kept when a device had two scenes of its own: the first is its sound
+  { const two = { ring: [{ ...WA.PRESETS.default().devices.ring, decay: 11 }, { ...WA.PRESETS.default().devices.ring, decay: 222 }] };
+    const old = WA.washDef(4); old.devices.ring = { amount: 9, scene: 1, scenes: two.ring };
+    assert.deepEqual(WA.oneSound(JSON.parse(JSON.stringify(old))).devices.ring, { amount: 9, scene: 1, sound: two.ring[0] });
+    assert.equal(WA.applyPreset(WA.washDef(4), { ...WA.PRESETS.default(), devices: undefined, scenes: two }, "old").devices.ring.sound.decay, 11); }
+  // "ring + color": the ring swell, the crush with half its hiss, the default space; every level at the most grains
+  { const p = WA.PRESETS["ring + color"](), w = WA.applyPreset(WA.washDef(4), p, "ring + color");
+    assert.deepEqual([w.devices.ring.sound, w.devices.color.sound, w.devices.space.sound],
+      [{ pitch: 128, decay: 230, tone: 160, wet: 255, waves: 200, noise: 60, rate: 100 }, { drive: 200, wow: 0, crush: 140, tone: 128, noise: 45 }, WA.washDef(4).devices.space.sound]);
+    assert.deepEqual([w.levels.map((l) => l.density), w.levels.map((l) => ({ ...l, density: 0 })), w.hand], [[255, 255, 255, 255], WA.levelsDef(4).map((l) => ({ ...l, density: 0 })), undefined], "the default ladder, 8 grains at once on every level, and still two sounds and a curve");
+    assert.deepEqual([w.shallow.density, w.deep.density], [255, 255]); }
 });
 
 test("w: the sand view: a function of the settings and the time; five values; at the minimum a thin stream of single cells straight through; a device at 0 is its window doing nothing (the open page's: a dim ghost); every knob of every page changes a named measurable by a large factor between its bottom and its top; the knob in the hand a step brighter", () => {
   const W = 256, H = 448, G = WA.sandGeo(W, H), TS = [5000, 5137, 5411, 6003, 6650];
   const wash = (f) => { const w = WA.washDef(4); f?.(w); return w; };
-  const full = (w) => { w.fader = 255; for (const d of Object.values(w.devices)) d.amount = 255; };
+  const full = (w) => { w.fader = 255; for (const d of Object.values(w.devices)) { d.amount = 255; d.scene = 1; } }; // (a device all the way up: its second scene's top)
   const frame = (w, t = 5000, sel = "", hot = "", wd = W, ht = H) => { const st = {}, px = WA.sandFrame(WA.sandOf(w), t, wd, ht, sel, hot, new Uint8Array(wd * ht), st); return { px, st }; };
   // per window k: the lit cells inside its rules [count, those over 2 cells off the center column, the sum of their values]
   const wins = (px, wd = W, g = G) => [0, 1, 2, 3].map((k) => { let n = 0, off = 0, sum = 0; for (let y = g.in0(k); y <= g.in1(k); y++) for (let x = 4; x < wd - 4; x++) { const v = px[y * wd + x]; if (v) { n++; off += Math.abs(x - g.cx) > 2; sum += v; } } return [n, off, sum]; });
@@ -556,7 +574,7 @@ test("w: the sand view: a function of the settings and the time; five values; at
   // a device at amount 0 (the wash: the fader at dry) is its window doing nothing: the frame with it is the frame without, and its knobs change nothing
   for (const d of WA.ORDER) {
     const off = (w) => { full(w); if (d === "wash") w.fader = 0; else w.devices[d].amount = 0; };
-    const x = frame(wash(off)), y = frame(wash((w) => { off(w); if (d === "wash") w.levels.forEach((l) => { l.size = 9; l.spread = 9; l.keep = 250; }); else for (const k of WA.DEVICES[d]) w.devices[d].scenes[0][k] = 201; }));
+    const x = frame(wash(off)), y = frame(wash((w) => { off(w); if (d === "wash") w.levels.forEach((l) => { l.size = 9; l.spread = 9; l.keep = 250; }); else for (const k of WA.DEVICES[d]) w.devices[d].sound[k] = 201; }));
     assert.deepEqual(x.px, y.px, `${d} at 0: its knobs change nothing`);
     // the open page's window then shows its settings as a ghost: only the dimmest value more, only inside that window
     const gh = frame(wash(off), 5000, d), k = WA.ORDER.indexOf(d), plain = frame(wash(off), 5000, "");
@@ -566,13 +584,13 @@ test("w: the sand view: a function of the settings and the time; five values; at
   }
   // the knobs, one by one: bottom vs top, the page open, the others as the deepest default level with every device up; the mean of 5 times
   const meas = (page, k, val, also) => { const sum = {};
-    for (const t of TS) { const { px, st } = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = val; else w.devices[page].scenes[0][k] = val; }), t, page);
+    for (const t of TS) { const { px, st } = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = val; else w.devices[page].sound[k] = val; }), t, page);
       st.lit = wins(px)[WA.ORDER.indexOf(page)][0]; st.sum = wins(px)[WA.ORDER.indexOf(page)][2];
       const p = st.path || [], d = p.slice(1).map((x, i) => x - p[i]).filter((x) => Math.abs(x) < W / 2), med = [...d].sort((x, y) => x - y)[d.length >> 1] || 0;
       st.wander = d.reduce((s, x) => s + Math.abs(x - med), 0) / Math.max(1, d.length); st.stood = d.filter((x) => x === 0).length / Math.max(1, d.length);
       for (const [key, v] of Object.entries(st)) if (typeof v === "number") sum[key] = (sum[key] || 0) + v / TS.length; }
     return sum; };
-  const straight = (w) => { w.levels[3].scan = 255; w.levels[3].drift = 0; }, noisy = (w) => { w.devices.ring.scenes[0].noise = 255; }, fbUp = (w) => { w.levels[3].feedback = 255; };
+  const straight = (w) => { w.levels[3].scan = 255; w.levels[3].drift = 0; }, noisy = (w) => { w.devices.ring.sound.noise = 255; }, fbUp = (w) => { w.levels[3].feedback = 255; };
   // [page, knob, the measurable, its name, the least factor top / bottom (below 1: it falls), settings beside]
   const KNOBS = [
     ["wash", "size", (s) => s.dash / s.grains, "a grain's mean dash, cells", 10], ["wash", "density", (s) => s.grains, "grains in the window", 5], ["wash", "spread", (s) => 1 + s.off / s.grains, "mean distance from the column, cells (+ 1)", 20],
@@ -597,7 +615,7 @@ test("w: the sand view: a function of the settings and the time; five values; at
     if (k === "pitch" && page === "ring") assert.ok(x - y > 0.3 * (G.in1(1) - G.in0(1)), `ring.pitch: the stack moves up by ${(x - y).toFixed(0)} rows`);
     else assert.ok(least >= 1 ? r >= least : r <= least, `${page}.${k}: ${name}: ${x.toFixed(3)} at the bottom, ${y.toFixed(3)} at the top (x ${r.toFixed(2)}, wanted ${least >= 1 ? "at least" : "at most"} ${least})`);
     // and the picture itself differs in that knob's window
-    const pa = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = lo; else w.devices[page].scenes[0][k] = lo; }), 5000, page).px, pb = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = hi; else w.devices[page].scenes[0][k] = hi; }), 5000, page).px;
+    const pa = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = lo; else w.devices[page].sound[k] = lo; }), 5000, page).px, pb = frame(wash((w) => { full(w); also?.(w); if (page === "wash") w.levels[3][k] = hi; else w.devices[page].sound[k] = hi; }), 5000, page).px;
     let diff = 0; const kw = WA.ORDER.indexOf(page);
     for (let i = G.top(kw) * W; i < Math.min(H, G.top(kw) + G.WIN + (k === "gain" ? G.WIN : 0)) * W; i++) diff += pa[i] !== pb[i];
     assert.ok(diff > 40, `${page}.${k}: ${diff} cells of its window differ`);
@@ -608,7 +626,7 @@ test("w: the sand view: a function of the settings and the time; five values; at
   for (const [d, ks] of Object.entries(WA.DEVICES)) for (const k of ks) assert.ok(seen.has(`${d}.${k}`), `${d}.${k}`);
   // the knob in the hand: its property a step brighter (the window's light up, nothing darker), the others' not
   for (const hot of ["wash.size", "wash.keep", "wash.reverse", "wash.feedback", "wash.scan", "ring.tone", "ring.decay", "color.crush", "color.noise", "space.time"]) {
-    const [page, k] = hot.split("."), set = (w) => { full(w); if (page === "wash") { w.levels[3].reverse = 128; w.levels[3].layers = 2; } else if (k === "noise") w.devices[page].scenes[0].noise = 200; };
+    const [page, k] = hot.split("."), set = (w) => { full(w); if (page === "wash") { w.levels[3].reverse = 128; w.levels[3].layers = 2; } else if (k === "noise") w.devices[page].sound.noise = 200; };
     const cold = frame(wash(set), 5000, page).px, warm = frame(wash(set), 5000, page, hot).px;
     let up = 0, down = 0; for (let i = 0; i < cold.length; i++) { up += warm[i] > cold[i]; down += warm[i] < cold[i]; }
     assert.ok(up > 8 && down === 0, `${hot} in the hand: ${up} cells a step brighter, ${down} darker`);
@@ -1534,12 +1552,16 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   eqBytes(setRecord(few), pySet(few), "items, no scenes");
   assert.equal(setRecord({}).length, 512);
   eqBytes(setRecord({}), pySet({}), "empty");
-  // the baked wash's layer: entry, ramp, the devices' two scenes (byte 498 is not written: a set's old "stems" choice is no setting any more)
-  const ws = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, stems: "fade", on: "group", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24, 51], [25, 26, 27, 28, 52]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
+  // the baked wash's layer: entry, ramp, the devices' sound, one record each (the bytes a second scene had stay 0;
+  // byte 498 is not written: a set's old "stems" choice is no setting any more)
+  const ws = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, stems: "fade", on: "group", devices: { ring: [1, 2, 3, 4, 5, 6, 7], color: [21, 22, 23, 24, 51], space: [31, 32, 33, 34, 35] } } } };
   const wr = setRecord(ws);
   eqBytes(wr, pySet(ws), "wash settings");
   assert.deepEqual([[...wr.subarray(173, 176)], [...wr.subarray(178, 192)], [...wr.subarray(479, 497)], wr[498], wr[497], wr[499], wr[500]],
-    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 0, 51, 52, 2]);
+    [[1, 8, 3], [1, 2, 3, 4, 5, 6, 7, 0, 0, 0, 0, 0, 0, 0], [21, 22, 23, 24, 31, 32, 33, 34, 35, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0, 51, 0, 2]);
+  // a set json from when a device had two scenes of its own: its first is the device, in both packers
+  { const old = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, on: "group", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24, 51], [25, 26, 27, 28, 52]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
+    eqBytes(setRecord(old), wr, "two scenes: the first"); eqBytes(pySet(old), wr, "two scenes: the first (sprl_song)"); }
   assert.deepEqual([...setRecord({ settings: { wash: { entry: 0 } } }).subarray(173, 176)], [0, 0, 0]);
   // the wash's movers (bytes 501-506): none given = none, as []; shape | amount << 3, target | period << 3
   assert.deepEqual([...wr.subarray(501, 507)], [0, 0, 0, 0, 0, 0]);
@@ -1551,7 +1573,7 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
     assert.deepEqual([...setRecord(m).subarray(501, 507)], [3 << 3, 1 | 11 << 3, 1 | 3 << 3, 11 << 3, 1 | 3 << 3, 1 | 11 << 3]); eqBytes(setRecord(m), pySet(m), "wash movers, null"); }
   for (const bad of [[{ period: 0.2, amount: 1 }], [{ period: 1, amount: 32 }], [{ period: 1, amount: 1, shape: "tri" }], [{ period: 1, amount: 1, target: "pitch" }], Array(4).fill({ period: 1, amount: 1 })])
     assert.throws(() => setRecord(wm(bad)), /wash\.movers/);
-  assert.throws(() => setRecord({ settings: { wash: { scenes: { ring: [[1], [2]] } } } }), /two scenes of 7/);
+  assert.throws(() => setRecord({ settings: { wash: { devices: { ring: [1] } } } }), /wash\.devices\.ring: 7 values/);
   // a mover's period byte from seconds and back; what a mover costs, in words; off: nothing
   assert.deepEqual([0.3, 60, 4].map((x) => SETM.moverStep(x)), [0, 31, 15]);
   assert.ok([0, 7, 16, 31].every((n) => SETM.moverStep(SETM.moverPeriod(n)) === n));
@@ -2069,15 +2091,15 @@ test("p: a fader event changes the output from its block on; a new header's chai
     }
     assert.deepEqual([st.wash, st.washTo, seen.has("0 0 0 0"), seen.size], [[1, 1, 1, 1], [-1, -1, -1, -1], true, 5], `the levels the slots play: ${[...seen].join(" | ")}`);
     assert.ok(mixed > 20 && to > 20, `the move a stem at a time: ${mixed} blocks on two levels, ${to} with one stem crossfading`); }
-  // the wash's layer as the set has it (a set record's first block): the scenes, and color and space on the wash only
+  // the wash's layer as the set has it (a set record's first block): the devices' sound, and color and space on the wash only
   { const timg = previewSong({ dry: true, wash: "tone" }), ev2 = [[100, 1, 9, 1], [110, 2, 1, 0], [120, 2, 1, 1023], [300, 2, 2, 0], [310, 2, 2, 1023]];
     const run = (wash) => { const l = new LV.Live(mod, timg.slice(0)); l.wash = wash ? SETM.setRecord({ settings: { wash } }).slice(0, 512) : null; return liveRun(l, ev2, 700); };
     const diff = (a, b, x, y) => { let s = 0; for (let i = x * 192; i < y * 192; i++) s += (a[i] - b[i]) ** 2; return Math.sqrt(s / ((y - x) * 192)); };
     const def = run(null), same = run({}), grp = run({ on: "group" });
-    const sc = run({ scenes: { ring: [[128, 150, 128, 180, 80, 0, 128], [128, 230, 160, 255, 200, 60, 100]], color: [[255, 0, 255, 60, 0], [200, 0, 140, 128, 90]], space: [[150, 128, 128, 128, 160], [230, 90, 200, 180, 200]] } });
+    const sc = run({ devices: { ring: [128, 150, 128, 180, 80, 0, 128], color: [255, 0, 255, 60, 0], space: [150, 128, 128, 128, 160] } });
     eqBytes(new Uint8Array(def.buffer), new Uint8Array(same.buffer), "a set with no wash settings: the device's own");
     assert.ok(rms(def, 500, 700) > 500 && diff(def, grp, 0, 290) === 0 && diff(def, grp, 500, 700) > 100, `color on the wash only is another sound once color is up: ${diff(def, grp, 500, 700)}`);
-    assert.ok(diff(def, sc, 0, 290) === 0 && diff(def, sc, 500, 700) > 100, `the set's color scene is the one played: ${diff(def, sc, 500, 700)}`); }
+    assert.ok(diff(def, sc, 0, 290) === 0 && diff(def, sc, 500, 700) > 100, `the set's color is the one played: ${diff(def, sc, 500, 700)}`); }
   const lo = new LV.Live(mod, previewSong({ lofi: 1 }));
   liveRun(lo, [], 50);
   assert.equal(lo.stat().hs, 1, "a lo-fi song: the 24 kHz mix");

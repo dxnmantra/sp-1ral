@@ -385,12 +385,13 @@ struct eng_cfg {
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
 	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
-	uint8_t wsc[2][17];   /* set: the wash layer's device scenes (bytes 173 = 1, 178-191, 479-496, 497
-			       * and 499): two of ring (pitch, decay, tone, wet, waves, noise, rate),
-			       * color (drive, wow, crush, tone), space (decay, tone, smear, time, wet),
-			       * then the color's noise, each of 255
+	uint8_t wsc[17];      /* set: the wash layer's devices (bytes 173 = 1, 178-184, 479-487, 497):
+			       * ring (pitch, decay, tone, wet, waves, noise, rate), color (drive,
+			       * wow, crush, tone), space (decay, tone, smear, time, wet), then the
+			       * color's noise, each of 255: the device at its fader's top in its
+			       * second scene
 			       */
-	bool wsc_on;          /* set byte 173 = 1: the set's scenes, else the defaults */
+	bool wsc_on;          /* set byte 173 = 1: the set's devices, else the defaults */
 	uint8_t w_entry;      /* set byte 175: the level Function + fwd held enters at, 0 = the deepest */
 	uint8_t w_ramp;       /* set byte 174: that entry's ramp in quarter beats, 0 = 4 (a beat) */
 	bool w_grp;           /* set byte 500 = 2: the wash layer's color and space are on the wash only (default: the whole mix) */
@@ -804,7 +805,7 @@ uint32_t eng_stage_now(void);
  * effect's sound). A jam of another version still plays: it may sound different. Before this
  * key, jams carried the crc32 of their image.
  */
-#define ENG_PLAY_VER  28u
+#define ENG_PLAY_VER  29u
 enum { ENG_JE_KEY = 0x00, ENG_JE_FDELTA = 0x14, ENG_JE_FABS = 0x18, ENG_JE_RATE = 0x1C,
        ENG_JE_CPU, ENG_JE_NACK, ENG_JE_UNDER, ENG_JE_CK, ENG_JE_END, ENG_JE_TEMPO, ENG_JE_XPORT };
 /* transport outcomes (0x23): stop; locate the songs to a position; play from the located
@@ -1187,8 +1188,10 @@ struct eng {
 	 * the slots'. A voice born meanwhile (a roll, a jump) reads the level its stem is to have.
 	 * What reads a bake skips its slot's chain and goes to the wash's bus (cy). The layer's
 	 * other faders are devices on the mix after the wash: 1 space (the echo-verb), 3 color (tape
-	 * color), 4 ring (the band bank, on the wash's bus only), each an amount on its scene
-	 * (cfg.wsc: two a device, the Track key under the fader swaps them at the press).
+	 * color), 4 ring (the band bank, on the wash's bus only), each an amount of its settings
+	 * (cfg.wsc). A device's two scenes are the two halves of that one range: the first from
+	 * nothing to half, the second nothing at the fader's bottom, then from just above half to
+	 * all of it; the Track key under the fader swaps them at the press.
 	 */
 	struct {
 		int8_t tl;       /* the layer is on: the lead, -1 off */
@@ -1200,10 +1203,9 @@ struct eng {
 		bool ref;        /* refused: out until the fader has been back at its bottom */
 		bool pick;       /* an entry took the level: the fader takes over when it reaches it */
 		bool frz;        /* the freeze: the bakes loop where they were */
-		uint8_t v[4];    /* the layer's fader values, of 255 (1: the wash) */
+		uint8_t v[4];    /* the devices' amounts (their faders by their scenes) and, 1, the wash's fader, of 255 */
 		uint8_t sc;      /* devices in their second scene (bit n: fader n's) */
-		uint8_t swc;     /* a scene swapped: the device's tail is cut after this block (bits) */
-		uint8_t cn;      /* the color's noise, of 255 (its scene's, by the amount) */
+		uint8_t cn;      /* the color's noise, of 255 (by the amount) */
 		uint8_t lift;    /* the lift: 1 armed */
 		uint8_t fwd;     /* Function + fwd: 1 down, 2 held past a tap (the entry or the freeze fired) */
 		uint8_t mom;     /* scene keys down in the layer (bits) */

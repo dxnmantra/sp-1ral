@@ -1152,7 +1152,7 @@ try {
     const fresh = `import("/sp-1ll/wash.mjs").then((m) => JSON.stringify(m.presetOf(m.washDef(4))))`, now = `import("/sp-1ll/wash.mjs").then((m) => JSON.stringify(m.presetOf(window.__ww())))`;
     await js(`document.getElementById("wash-reset-all").click()`);
     assert.equal(await shown(), "default");
-    assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["default", "deep"]);
+    assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["default", "deep", "ring + color"]);
     await knobv("pitch", 39);
     assert.equal(await shown(), "default · edited");
     assert.deepEqual(await js(`[window.__ww().deep.pitch, window.__ww().shallow.pitch, ...window.__ww().levels.map((l) => l.pitch)]`), [39, 128, 128, 98, 69, 39], "the knobs are the deep sound's: the levels filled from the shallow one to it");
@@ -1173,7 +1173,7 @@ try {
     // a name that an object has of its own accord is a name like any other; a built-in's is refused
     await saveAs("constructor");
     assert.equal(await shown(), "constructor");
-    assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["default", "deep", "mine", "constructor"]);
+    assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["default", "deep", "ring + color", "mine", "constructor"]);
     await js(`document.getElementById("wash-preset-del").click()`);
     await saveAs("__proto__");
     assert.equal(await shown(), "__proto__");
@@ -1193,7 +1193,7 @@ try {
     assert.equal(await js(now), mine, "the owner's preset comes back as it was saved");
     await until(`new Promise((res) => { const r = indexedDB.open("sp-1ll"); r.onsuccess = () => { const q = r.result.transaction("settings").objectStore("settings").get("washPresets"); q.onsuccess = () => { r.result.close(); res(!!q.result?.mine); }; }; })`, "kept in the browser", 5000);
     await js(`document.getElementById("wash-preset-del").click()`);
-    assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["", "default", "deep"]);
+    assert.deepEqual(await js(`[...document.getElementById("wash-preset").options].map((o) => o.value)`), ["", "default", "deep", "ring + color"]);
     assert.equal(await js(now), mine, "deleting a preset leaves the wash as it is");
     await js(`(() => { const x = document.getElementById("wash-g0"); x.value = +x.value ? 0 : 255; x.dispatchEvent(new Event("change")); })()`);
     await js(`document.getElementById("wash-reset-all").click()`);
@@ -1466,11 +1466,12 @@ try {
     assert.ok(await js(`window.__wp().on`), "the audition plays on");
     await pull(30, async () => { await kb("keydown"); await kb("keyup"); }); // the ring's scene key in the middle of a drag
     assert.equal(await js(`document.getElementById("wash-scene").getAttribute("aria-pressed")`), "true", "the plate is drawn at the release");
-    const s2 = await kv(), d2 = await js(`window.__wd().ring.scenes[1].pitch`);
-    assert.ok(s2 === d2 && s2 > 128 + 10 && s2 < 128 + 45, `a scene key in a drag: the rest of the drag turns the scene that sounds, from its value (128 -> ${s2})`);
+    const s2 = await kv(), d2 = await js(`window.__wd().ring.sound.pitch`);
+    assert.equal(s2, d2, "the knob shows the device's sound");
+    assert.ok(s2 > v2 + 30 && s2 < v2 + 90, `a scene key in a drag: the drag turns on, the device has one sound in both scenes (${v2} -> ${s2})`);
     await pe("pointerdown"); await pe("pointerup"); // back in the scene the drag began in
     const v3 = await kv();
-    assert.ok(v3 > v2 + 10 && v3 < v2 + 45, `and the first scene has the drag's first half (${v2} -> ${v3})`);
+    assert.equal(v3, s2, "and the first scene shows the same sound");
     { // the other buttons turn nothing
       const [x, y] = await kn();
       for (const [button, buttons] of [["right", 2], ["middle", 4]]) {

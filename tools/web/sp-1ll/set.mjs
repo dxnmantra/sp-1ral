@@ -64,9 +64,10 @@ export function grainMapBytes(map = []) {
   return out;
 }
 export const GRAIN_BARS = ["4 bars", "2 bars", "1 bar"];
-// the baked wash's layer (settings.wash, bytes 173-175, 178-191, 479-500): entry (0 the deepest bake, 1-8 that level), ramp (the
-// entry's length in quarter beats, 1-64; none: a beat), scenes ({ ring, color, space }: two scenes
-// each, the values in WASH_KEYS' order; none: the device's own)
+// the baked wash's layer (settings.wash, bytes 173-175, 178-184, 479-487, 497, 500): entry (0 the deepest bake, 1-8 that level), ramp (the
+// entry's length in quarter beats, 1-64; none: a beat), devices ({ ring, color, space }: each one's values in
+// WASH_KEYS' order, the device with its amount all the way up; none: the device's own. A set json from when a device
+// had two scenes of its own, scenes: { ring: [first, second], ... }, is taken by its first)
 export const WASH_ON = ["mix", "group"]; // what the layer's color and space are on (byte 500): the whole mix, or the wash only
 export const WASH_KEYS = { ring: ["pitch", "decay", "tone", "wet", "waves", "noise", "rate"], color: ["drive", "wow", "crush", "tone", "noise"], space: ["decay", "tone", "smear", "time", "wet"] };
 const u8of = (v, what, hi = 255) => { if (!Number.isInteger(v) || v < 0 || v > hi) throw new Error(`${what}: 0-${hi}`); return v; };
@@ -96,14 +97,14 @@ function washMovers(w) {
   });
   return out;
 }
-const washBytes = (w) => [w?.scenes ? 1 : 0, w?.ramp == null ? 0 : u8of(w.ramp, "wash.ramp", 64), w?.entry == null ? 0 : u8of(w.entry, "wash.entry", 8)];
-/** part 0: the ring's two scenes (7 + 7 B, at 178); part 1: the color's and the space's, scene by scene (9 + 9 B, at 479);
- *  part 2: the color's noise in each scene (bytes 497 and 499). */
-function washScenes(w, part) {
-  if (!w?.scenes) return new Uint8Array(part === 2 ? 2 : part ? 18 : 14);
-  const row = (d, i) => { const r = w.scenes[d]?.[i]; if (!Array.isArray(r) || r.length !== WASH_KEYS[d].length) throw new Error(`wash.scenes.${d}: two scenes of ${WASH_KEYS[d].length} values`); return r.map((v) => u8of(v, `wash.scenes.${d}`)); };
-  if (part === 2) return Uint8Array.from([0, 1].map((i) => row("color", i)[4]));
-  return Uint8Array.from(part ? [0, 1].flatMap((i) => [...row("color", i).slice(0, 4), ...row("space", i)]) : [0, 1].flatMap((i) => row("ring", i)));
+const washBytes = (w) => [w?.devices || w?.scenes ? 1 : 0, w?.ramp == null ? 0 : u8of(w.ramp, "wash.ramp", 64), w?.entry == null ? 0 : u8of(w.entry, "wash.entry", 8)];
+/** part 0: the ring (7 B, at 178); part 1: the color and the space (9 B, at 479); part 2: the color's noise (byte 497).
+ *  The bytes after each (185-191, 488-496, 499: a second scene's, before) stay 0. */
+function washDevices(w, part) {
+  if (!w?.devices && !w?.scenes) return new Uint8Array(part === 2 ? 1 : part ? 9 : 7);
+  const row = (d) => { const r = w.devices ? w.devices[d] : w.scenes[d]?.[0]; if (!Array.isArray(r) || r.length !== WASH_KEYS[d].length) throw new Error(`wash.devices.${d}: ${WASH_KEYS[d].length} values`); return r.map((v) => u8of(v, `wash.devices.${d}`)); };
+  if (part === 2) return Uint8Array.from([row("color")[4]]);
+  return Uint8Array.from(part ? [...row("color").slice(0, 4), ...row("space")] : row("ring"));
 }
 /** A granular set whose songs are some with a baked wash and some without (bakes: a count a song, its header's byte
  *  499 & 15): what to tell, or "". */
@@ -229,8 +230,8 @@ export function setRecord(j) {
   out[170] = optNew(CHORD_REPLACES, st.chord_replaces, "chord_replaces");
   out[171] = optNew(CHORD_FADERS, st.chord_fader3, "chord_fader3");
   out.set(grainMapBytes(st.grain_map), 192);
-  out.set(washBytes(st.wash), 173); out.set(washScenes(st.wash, 0), 178); out.set(washScenes(st.wash, 1), 479);
-  { const nz = washScenes(st.wash, 2); out[497] = nz[0]; out[499] = nz[1]; }
+  out.set(washBytes(st.wash), 173); out.set(washDevices(st.wash, 0), 178); out.set(washDevices(st.wash, 1), 479);
+  out[497] = washDevices(st.wash, 2)[0];
   out[500] = opt(WASH_ON, st.wash?.on, "wash.on"); out.set(washMovers(st.wash), 501);
   shapes.forEach((s, i) => out.set(shapeRecord(s), 96 + 8 * i));
   d.setUint32(160, crc32(raw), true);

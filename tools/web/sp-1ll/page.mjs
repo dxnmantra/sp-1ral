@@ -553,11 +553,11 @@ ST.init({ set: () => st.set, save: saveSet, songs, read: (start) => S.regionRead
   changed: () => { show(); sized(); }, replan: applyPlan });
 
 /** The editor's set -> the set json (set.mjs): songs resolved on the device's catalog, presets to chain bytes. */
-/** The set's wash settings as the record takes them: "the wash plate's" scenes are the plate's devices as they are now. */
+/** The set's wash settings as the record takes them: "the wash plate's" devices are the plate's as they are now. */
 function washSet(w) {
   if (!w) return undefined;
   const { plate, ...o } = w;
-  if (plate) o.scenes = Object.fromEntries(Object.entries(SET.WASH_KEYS).map(([d, ks]) => [d, st.wash.devices[d].scenes.map((sc) => ks.map((k) => sc[k] ?? 0))]));
+  if (plate) o.devices = Object.fromEntries(Object.entries(SET.WASH_KEYS).map(([d, ks]) => [d, ks.map((k) => st.wash.devices[d].sound[k] ?? 0)]));
   return o;
 }
 function setJson() {
@@ -760,7 +760,7 @@ function showSet() {
       "how long that entry takes (default 1 beat)"),
     field("wash devices", sel([["", "device default"], ["plate", "the wash plate's"]], s.settings.wash?.plate ? "plate" : "",
       (v) => { washOpt("plate", v ? true : undefined); }),
-      "the two scenes of space, color and ring in the wash's layer: the device's own, or the ones on the wash plate as they are when the set is uploaded"),
+      "the sound of space, color and ring in the wash's layer: the device's own, or the wash plate's as it is when the set is uploaded"),
     field("wash devices on", sel([["", "device default"], ["mix", "the whole mix"], ["group", "the wash only"]], s.settings.wash?.on || "",
       (v) => { washOpt("on", v || undefined); }),
       "what color and space act on in the wash's layer: everything that plays (default), or the wash alone, the other stems left as they are (the ring is always on the wash alone)"),
@@ -1832,7 +1832,7 @@ function previewImage(say = () => {}) {
 PV.init({
   pack: previewImage,
   audioKey, header: previewHeader, tune: () => T.pack(costTable()), faders: RK.liveFaders,
-  // the wash's layer as the set has it: the entry, what the devices are on, and the plate's scenes when the set says so
+  // the wash's layer as the set has it: the entry, what the devices are on, and the plate's devices when the set says so
   wash: () => { try { return SET.setRecord({ settings: { wash: washSet(st.set.settings.wash) } }).slice(0, 512); } catch { return null; } },
   // the set's settings as the device takes them (Function + Track's mode, the brake, the rocker); no lanes, and not the
   // project tempo. A song with a baked wash stays a granular set here whatever the set says: its layer is what is auditioned

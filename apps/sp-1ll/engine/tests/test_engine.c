@@ -10809,6 +10809,43 @@ static void test_take_all_whole(void)
 	printf("  take all at x 2 onto a song with no baked speed: refused whole for the reads, once\n");
 }
 
+/* The roll held by hand tries a refused step again every bar, and shows the refusal once: at
+ * x 2 onto a song with no baked speed the fourth slot's crossfade never fits the test card's
+ * read rate. Three slots go; the fourth's refusal has flashed by then (a step is first asked
+ * for while the one before it waits for its bar), and in the 8 bars held on after there is no
+ * flash more.
+ */
+static void test_roll_refused_once(void)
+{
+	spd_song(0x20);
+	setup(0, 65536);
+	E.cfg.pads = ENG_PAD_GRAIN;
+	fn_to(true);
+	for (int i = 0; i < 3; i++) {
+		bk_tap(ENG_FWD); /* stopped: at once */
+	}
+	fn_to(false);
+	play_from_start();
+	run(300);
+	cue_next(1);
+	int j = E.cue, on = 0;
+
+	CHECK(j > 0 && E.nacks == 0);
+	key(ENG_FWD, true); /* held: the roll, a step a bar */
+	run(4000);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		on += E.voice[E.slot[n].va].tl == j;
+	}
+	uint32_t nk = E.nacks;
+
+	CHECK(on == 3 && nk >= 1 && nk <= 2 && E.nk.why == ENG_NK_READ && E.roll_again);
+	run(8000);
+	CHECK(E.nacks == nk && E.roll_again && E.underruns == 0);
+	key(ENG_FWD, false);
+	run(10);
+	make_songs();
+}
+
 /* The note track on a baked step: a note is found by the song's place, not the track's frame.
  * The notes end at the song's 4 s; at x 0.75 the track's frame 4 s x 48000 is the song's 3 s.
  */
@@ -16432,6 +16469,7 @@ int main(int argc, char **argv)
 	test_speed_baked_add();
 	test_speed_baked_take();
 	test_take_all_whole();
+	test_roll_refused_once();
 	test_speed_baked_notes();
 	test_bake_speed_ride();
 	test_bake_ring_again();

@@ -378,7 +378,7 @@ static int64_t floordiv(int64_t x, int64_t d)
  */
 static void nack_(struct eng *e, int why, int line)
 {
-	if (e->bk.shh) { /* a washed stem's move tried again: shown once */
+	if (e->bk.shh || e->roll_shh) { /* a washed stem's move, a roll's step tried again: shown once */
 		return;
 	}
 	why = why == ENG_NK_BUSY && e->nk.over ? ENG_NK_CPU : why;
@@ -2371,7 +2371,10 @@ static void roll_step(struct eng *e, int64_t at)
 		return;
 	}
 	(void)target(e, n, e->rolldir, &j, &k);
-	if (!sched_switch(e, n, j, k, at, e->roll == ROLL_CUT ? 0 : beat_frames(e), X_AUTO, true)) {
+	e->roll_shh = e->roll_again;
+	e->roll_again = !sched_switch(e, n, j, k, at, e->roll == ROLL_CUT ? 0 : beat_frames(e), X_AUTO, true);
+	e->roll_shh = false;
+	if (e->roll_again) {
 		roll_retry(e, at);
 		return;
 	}
@@ -2424,6 +2427,7 @@ static void roll_begin(struct eng *e, uint8_t mode)
 	}
 	unqueue(e, A_ROLL, -1);
 	e->roll = mode;
+	e->roll_again = false;
 	e->rolldir = e->mixdir;
 	roll_resume(e);
 	if (pending) {

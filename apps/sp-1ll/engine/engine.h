@@ -989,6 +989,8 @@ struct eng {
 	int8_t mixdir;  /* mix-in: +1 fwd (toward the cue), -1 rwd (back to previous sources) */
 	bool mix_touched;
 	uint8_t roll;   /* ROLL_* in engine.c */
+	bool roll_again; /* its step was refused and waits for the next bar: tried again in silence (roll_shh) */
+	bool roll_shh;
 	int8_t rolldir;
 	uint32_t roll_idle; /* block the roll's idle bar counts from */
 	int8_t spd_i;        /* the song speed's step, -3 .. 3 (engine.c spd_tab), 0 = x 1 */

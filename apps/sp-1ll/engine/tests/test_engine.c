@@ -10418,6 +10418,28 @@ static void test_stop_back(void)
 		run(300);
 		CHECK(E.playing && E.started && E.M <= 304 * ENG_BLOCK && E.underruns == 0 && E.nacks == 0); /* (the clock from 0 again) */
 	}
+	/* a jam armed while stopped records from the tap on: the way back is in its log (the gesture's
+	 * keys), the take goes on, and Play starts from the place gone back to
+	 */
+	setup(1, 65536);
+	E.jam.blk = jst;
+	E.jam.room = true;
+	run(10);
+	tap(ENG_PLAY);
+	run(1700);
+	stop_hold(false, 1020);
+	fn_play_tap();
+	run(5);
+	CHECK(E.jam.mode == ENG_JAM_REC && !E.playing);
+	uint32_t logged = E.jam.at;
+
+	stop_hold(false, 1020);
+	int64_t bar = E.tl[0].S;
+
+	CHECK(E.jam.mode == ENG_JAM_REC && !E.playing && into_bar() == 0 && E.jam.at > logged && !E.jam.lost);
+	tap(ENG_PLAY);
+	run(100);
+	CHECK(E.jam.mode == ENG_JAM_REC && E.playing && E.tl[0].S - bar <= 104 * ENG_BLOCK && E.underruns == 0 && E.nacks == 0);
 	bk_owner();
 	fn_to(true);
 	bk_fader(1, 255);

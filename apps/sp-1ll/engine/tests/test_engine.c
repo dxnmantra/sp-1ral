@@ -10811,9 +10811,9 @@ static void test_take_all_whole(void)
 
 /* The roll held by hand tries a refused step again every bar, and shows the refusal once: at
  * x 2 onto a song with no baked speed the fourth slot's crossfade never fits the test card's
- * read rate. Three slots go; the fourth's refusal has flashed by then (a step is first asked
- * for while the one before it waits for its bar), and in the 8 bars held on after there is no
- * flash more.
+ * read rate. Three slots go with no flash (a step is first asked for a bar ahead, as the one
+ * before it fires: refused then, it says nothing and is asked again on its own bar); the fourth's
+ * refusal flashes once, on its bar, and in the 8 bars held on after there is no flash more.
  */
 static void test_roll_refused_once(void)
 {
@@ -10838,7 +10838,7 @@ static void test_roll_refused_once(void)
 	}
 	uint32_t nk = E.nacks;
 
-	CHECK(on == 3 && nk >= 1 && nk <= 2 && E.nk.why == ENG_NK_READ && E.roll_again);
+	CHECK(on == 3 && nk == 1 && E.nk.why == ENG_NK_READ && E.roll_again);
 	run(8000);
 	CHECK(E.nacks == nk && E.roll_again && E.underruns == 0);
 	key(ENG_FWD, false);

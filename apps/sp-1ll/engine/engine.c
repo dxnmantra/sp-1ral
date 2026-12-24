@@ -2342,11 +2342,13 @@ static uint32_t beat_frames(const struct eng *e)
 	return (uint32_t)(beat_or_nominal(e) >> 32);
 }
 
-/* A refused roll step (CPU, bandwidth): the same step again on the next bar. */
-static void roll_retry(struct eng *e, int64_t at)
+/* A refused roll step (CPU, bandwidth): the same step again on the next bar (one asked ahead
+ * of its bar: on that bar).
+ */
+static void roll_retry(struct eng *e, int64_t at, bool ahead)
 {
 	if (e->playing && e->beat_q && e->npend < ENG_PEND) {
-		int64_t nx = next_point(e, at, true);
+		int64_t nx = ahead ? at : next_point(e, at, true);
 
 		pend_add(e, A_ROLL, 0, nx, nx);
 	} else {
@@ -2355,9 +2357,11 @@ static void roll_retry(struct eng *e, int64_t at)
 }
 
 /* The next roll step: one slot switches at bar `at`, crossfade 1 beat (ROLL_ALL / ROLL_CUT:
- * every slot left at `at`, ROLL_CUT with no crossfade).
+ * every slot left at `at`, ROLL_CUT with no crossfade). ahead: asked a bar before its own, as the
+ * step before it fires; refused then, it says nothing and is asked again on its bar, where a
+ * refusal shows (once: its tries after that are silent).
  */
-static void roll_step(struct eng *e, int64_t at)
+static void roll_step(struct eng *e, int64_t at, bool ahead)
 {
 	int n = roll_next(e), j, k;
 
@@ -2367,21 +2371,23 @@ static void roll_step(struct eng *e, int64_t at)
 		return;
 	}
 	if (bk_move(e)) { /* a roll on its way waits for the wash's move: no refusal shown */
-		roll_retry(e, at);
+		roll_retry(e, at, false);
 		return;
 	}
 	(void)target(e, n, e->rolldir, &j, &k);
-	e->roll_shh = e->roll_again;
-	e->roll_again = !sched_switch(e, n, j, k, at, e->roll == ROLL_CUT ? 0 : beat_frames(e), X_AUTO, true);
+	e->roll_shh = e->roll_again || ahead;
+	bool ok = sched_switch(e, n, j, k, at, e->roll == ROLL_CUT ? 0 : beat_frames(e), X_AUTO, true);
+
 	e->roll_shh = false;
-	if (e->roll_again) {
-		roll_retry(e, at);
+	e->roll_again = !ok && !ahead;
+	if (!ok) {
+		roll_retry(e, at, ahead);
 		return;
 	}
 	if (e->roll >= ROLL_ALL) {
-		roll_step(e, at); /* the next slot on the same bar (at most 4 deep) */
+		roll_step(e, at, ahead); /* the next slot on the same bar (at most 4 deep) */
 	} else if (!e->voice[e->slot[n].vb].hold) { /* went at once (late window): queue the next */
-		roll_step(e, next_point(e, at, true));
+		roll_step(e, next_point(e, at, true), true);
 	}
 }
 
@@ -2452,7 +2458,7 @@ static void roll_begin(struct eng *e, uint8_t mode)
 	}
 	int64_t anchor;
 
-	roll_step(e, snap_to(e, e->M, bar_org(e), bar_q(e), 0, &anchor));
+	roll_step(e, snap_to(e, e->M, bar_org(e), bar_q(e), 0, &anchor), false);
 }
 
 /* Take all: every slot rolls to where the rocker points, a slot a bar. Admitted whole first, as
@@ -3443,7 +3449,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 	}
 	if (a == A_ROLL) { /* a refused roll step's retry, on its bar */
 		if (e->roll != ROLL_OFF) {
-			roll_step(e, m);
+			roll_step(e, m, false);
 		}
 		return;
 	}
@@ -3458,9 +3464,12 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 			e->voice[s->vb].hold = true;
 			if (!ok) {
 				cancel_switch(e, arg);
+				e->roll_shh = roll && e->roll_again;
 				nack(e, ENG_NK_CPU);
+				e->roll_shh = false;
 				if (roll && e->roll != ROLL_OFF) {
-					roll_retry(e, m);
+					e->roll_again = true;
+					roll_retry(e, m, false);
 				}
 				return;
 			}
@@ -3469,7 +3478,7 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 				scene_fire(e, arg); /* a scene's slot: its speed, direction, lead */
 			}
 			if (s->xroll && e->roll != ROLL_OFF) {
-				roll_step(e, next_point(e, m, true)); /* the next step a bar on */
+				roll_step(e, next_point(e, m, true), true); /* the next step a bar on */
 			}
 		}
 		return;

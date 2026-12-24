@@ -16915,6 +16915,7 @@ static void test_jam_loop_mix(void)
 		jl_step();
 	}
 	CHECK(E.cue >= 0 && E.tl[E.cue].song.lba == LBA(1) && E.jam.mode == ENG_JAM_PLAY);
+	CHECK(E.voice[7].ncache == ENG_CACHE_B - 1); /* (the start state for the loop point: in voice 8's last block) */
 	key(ENG_FWD, true); /* fwd + Play: take all, a slot a bar */
 	jl_step();
 	key(ENG_PLAY, true);
@@ -16929,6 +16930,7 @@ static void test_jam_loop_mix(void)
 		jl_step();
 	}
 	CHECK(E.jam.mode == ENG_JAM_IDLE && E.playing && jl_pass == 1 && E.jam.lp == 0 && E.keys == 0 && E.ctx == 0);
+	CHECK(E.voice[7].ncache == ENG_CACHE_B && E.voice[7].npath == ENG_CACHE_B - 4);
 	CHECK(slot_song(3) == 1 && E.nacks == nacks && E.refusals == flashes);
 	bool cut = E.slot[0].cut;
 

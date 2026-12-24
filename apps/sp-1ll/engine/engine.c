@@ -12574,6 +12574,19 @@ uint8_t *eng_jam_odblk(struct eng *e)
 	return &e->cache_b[3][ENG_CACHE_B - 1][0];
 }
 
+/* A replay that may loop (never an overdub) keeps its start state in the same block, for the
+ * loop point: voice 8's cache is a block shorter while it plays (jam_st0_hold).
+ */
+#define JAM_ST0(e) ((e)->cache_b[3][ENG_CACHE_B - 1])
+
+static void jam_st0_hold(struct eng *e, bool on)
+{
+	struct eng_voice *v = &e->voice[ENG_VOICES - 1];
+
+	v->ncache = ENG_CACHE_B - on;
+	v->npath = v->ncache - 4;
+}
+
 static bool jam_w(struct eng *e, const uint8_t *b, int n)
 {
 	struct eng_jam *J = &e->jam;
@@ -12990,6 +13003,7 @@ static void jam_toggle(struct eng *e)
 static void jam_fail(struct eng *e)
 {
 	e->jam.mode = ENG_JAM_IDLE;
+	jam_st0_hold(e, false);
 	e->jam.od = 0;
 	e->jam.ar = 0;
 	nack(e, ENG_NK_SONG);
@@ -13198,10 +13212,13 @@ static void jam_recall(struct eng *e)
 	J->taken = 0;
 	J->lp = J->aim = 0;
 	J->hvol = 0;
-	memcpy(J->st0, b, sizeof(J->st0)); /* (the read buffer goes to the songs: the loop point's copy) */
-	for (int n = 0; n < ENG_SLOTS; n++) { /* ... with the songs where this card has them (jam_loops) */
-		if (e->slot[n].va >= 0) {
-			wr32(J->st0 + 8 + 16 * n + 4, e->tl[e->voice[e->slot[n].va].tl].song.lba);
+	if (e->cfg.jam_loop && !J->od) {
+		jam_st0_hold(e, true);
+		memcpy(JAM_ST0(e), b, 512); /* (the read buffer goes to the songs: the loop point's copy) */
+		for (int n = 0; n < ENG_SLOTS; n++) { /* ... with the songs where this card has them (jam_loops) */
+			if (e->slot[n].va >= 0) {
+				wr32(JAM_ST0(e) + 8 + 16 * n + 4, e->tl[e->voice[e->slot[n].va].tl].song.lba);
+			}
 		}
 	}
 	atomic_store_explicit(&J->head, 0, memory_order_relaxed);
@@ -13244,6 +13261,7 @@ static void jam_end(struct eng *e)
 		}
 	}
 	J->lp = 0;
+	jam_st0_hold(e, false);
 	if (!J->od) {
 		J->mode = ENG_JAM_IDLE;
 		J->ar = 0; /* the recording's reserve ends with its replay */
@@ -13298,7 +13316,7 @@ static uint32_t jam_snapz(const struct eng *e)
 /* The start state's song speed step. */
 static int jam_spd0(const struct eng *e)
 {
-	uint8_t s = e->jam.st0[500];
+	uint8_t s = JAM_ST0(e)[500];
 
 	return s && s <= 2 * SPD_N + 1 ? s - SPD_N - 1 : 0;
 }
@@ -13308,7 +13326,7 @@ static int jam_spd0(const struct eng *e)
  */
 static int64_t jam_s0(const struct eng *e, const struct eng_tl *t, int n)
 {
-	const uint8_t *q = e->jam.st0 + JST_SLOT + 28 * n;
+	const uint8_t *q = JAM_ST0(e) + JST_SLOT + 28 * n;
 	int64_t p = (int64_t)(rd64(q) << 32) + rd32(q + 8);
 
 	return t->bstep ? q_scale(p, spd_tab[SPD_N], spd_tab[t->bstep + SPD_N]) : p;
@@ -13358,7 +13376,7 @@ static bool jam_lp_voice(const struct eng *e, int n, int64_t *f, int *dir)
 		return false;
 	}
 	const struct eng_slot *s = &e->slot[v->slot];
-	const uint8_t *p = J->st0 + 8 + 16 * v->slot;
+	const uint8_t *p = JAM_ST0(e) + 8 + 16 * v->slot;
 	bool hand = J->taken >> v->slot & 1u;
 	bool rev = hand ? s->rev : p[13] & JF_REV, half = hand ? s->half : p[13] & JF_HALF;
 
@@ -13423,7 +13441,7 @@ static bool jam_lp_ready(const struct eng *e)
 static bool jam_loops(const struct eng *e)
 {
 	const struct eng_jam *J = &e->jam;
-	const uint8_t *b = J->st0;
+	const uint8_t *b = JAM_ST0(e);
 	int s0 = jam_spd0(e);
 	uint32_t tgt = e->bpm_steps ? e->bpm_tgt : e->bpm;
 	uint32_t back = e->spd_i == s0 ? tgt
@@ -13503,7 +13521,7 @@ static void jam_lp_layer(struct eng *e)
 static void jam_loop(struct eng *e)
 {
 	struct eng_jam *J = &e->jam;
-	const uint8_t *b = J->st0;
+	const uint8_t *b = JAM_ST0(e);
 	unsigned tk = J->taken;
 	bool fn = tk >> ENG_FN & 1u, rk = tk & ROCKER;
 	/* (late: blocks after the bar line, a take ended in the late window: the start, as far on) */
@@ -13669,6 +13687,7 @@ static void jam_let_go(struct eng *e)
 	J->lp = 0;
 	J->mode = ENG_JAM_IDLE;
 	J->ar = 0;
+	jam_st0_hold(e, false);
 }
 
 /* Past the end event, at a block start: the loop point is the first block on or after a bar
@@ -13705,7 +13724,7 @@ static void jam_lp_wait(struct eng *e)
 	if (e->bpm_steps || d / ENG_BLOCK != J->aim) {
 		return;
 	}
-	if (!jam_loops(e) || (!rk && (e->spd_i != jam_spd0(e) || e->bpm != rd32(J->st0 + 72)))) {
+	if (!jam_loops(e) || (!rk && (e->spd_i != jam_spd0(e) || e->bpm != rd32(JAM_ST0(e) + 72)))) {
 		if (J->taken) {
 			jam_let_go(e);
 		} else {

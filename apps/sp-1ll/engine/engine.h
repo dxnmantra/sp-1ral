@@ -854,7 +854,6 @@ struct eng_jam {
 	struct adpcm_enc enc;
 	atomic_uint ahead, atail; /* write ring blocks: encoded (engine), written (app) */
 	atomic_uint oh, ot;     /* overdub: its write ring */
-	uint8_t st0[512];       /* replay: the start state (the loop point puts it back) */
 };
 
 /* Gesture loops: a phrase of control moves, repeated on the bar clock while the hands play on.

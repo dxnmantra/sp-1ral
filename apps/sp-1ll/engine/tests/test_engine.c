@@ -10354,6 +10354,41 @@ static void test_speed_in_brake(void)
 	make_songs();
 }
 
+/* A step toward x 1 is never refused in a ride with no room: at x 1.5 with space and color (and
+ * the ring) the wash ridden at 1 Hz, two steps down tapped at 6 places in the ride. Both are
+ * taken each time (the steps refused there in a tester's run were the two after them, from x 1
+ * on down: away from x 1, a resampled speed that does not fit beside a crossfade).
+ */
+static void test_speed_home_in_ride(void)
+{
+	for (int k = 0; k < 12; k++) {
+		bk_owner();
+		speed_taps(ENG_FWD, 2);
+		fn_to(true);
+		bk_fader(0, 255);
+		bk_fader(2, 255);
+		if (k & 1) {
+			bk_fader(3, 255);
+		}
+		run(300);
+		uint32_t n0 = E.nacks;
+
+		for (int b = 0; b < 2400; b++) {
+			int ph = b % 500, at = b - 700 - 37 * (k / 2);
+
+			fader(1, (ph < 250 ? ph : 500 - ph) * 1023 / 250);
+			if (at == 0 || at == 3 || at == 800 || at == 803) {
+				key(ENG_RWD, at % 800 == 0);
+			}
+			step();
+		}
+		CHECK(E.spd_i == 0 && !E.bpm_steps && E.nacks == n0 && E.underruns == 0);
+		fn_to(false);
+	}
+	bake_grp = 3;
+	bk_done();
+}
+
 /* The reset (Play tapped three times) brings the song speed back to x 1 with the rest of it, on
  * one beat: the loop off, a reversed and a half-speed slot back on the timeline, the songs on
  * their x 1 tracks. From a resampled step and from a baked one (two steps down), a read every
@@ -16203,6 +16238,7 @@ int main(int argc, char **argv)
 	test_bake_speed_freeze();
 	test_speed_baked_brake();
 	test_speed_in_brake();
+	test_speed_home_in_ride();
 	test_reset_speed();
 	test_speed_baked_guard();
 	test_speed_baked_tap_tempo();

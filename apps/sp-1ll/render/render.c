@@ -146,7 +146,6 @@ static void log_feed(void)
 }
 
 static void sp1ll_render_enc_frame(int16_t l, int16_t r);
-static uint32_t live_lba(uint32_t lba);
 
 int sp1ll_render_step(int16_t *out)
 {
@@ -155,7 +154,7 @@ int sp1ll_render_step(int16_t *out)
 	}
 	if (R.rq.busy) { /* the read is served at once: the replay's timing is the log's */
 		R.rq.busy = false;
-		int ok = sp1ll_card_read(live_lba(R.rq.lba), R.rq.n, R.rq.dst) == 0;
+		int ok = sp1ll_card_read(R.rq.lba, R.rq.n, R.rq.dst) == 0;
 
 		(void)eng_post_io(&R.E, (struct eng_ev){.type = ENG_EV_READ, .v = (uint16_t)ok});
 	}
@@ -1322,7 +1321,7 @@ int sp1ll_live_step(int16_t *out)
  * the last call (bit 5 x slot + node, 4 = the split), the wash's levels, the last refusal (struct
  * eng_nk: why, wash << 4, line << 8), its cycles asked (why ENG_NK_CPU; against the cap, s[2]).
  */
-void sp1ll_live_stats(uint32_t s[23])
+void sp1ll_live_stats(uint32_t s[24])
 {
 	const struct eng *e = &R.E;
 	int cap = ENG_CPU_FRAME * e->cfg.budget_pct / 100;
@@ -1368,6 +1367,7 @@ void sp1ll_live_stats(uint32_t s[23])
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		s[22] |= e->slot[n].cut ? 1u << n : 0u;
 	}
+	s[23] = e->spd_forced; /* song speed steps landed with a stem not read ahead (expected 0) */
 	LV.mean = 0;
 	LV.n = 0;
 	LV.refused = 0;
@@ -1455,7 +1455,7 @@ float *sp1ll_render_taps(void)
 
 /* live: a 512 B buffer for the tune record and headers going in; one block out (wout) */
 static uint8_t wbuf[512];
-static uint32_t wlive[23];
+static uint32_t wlive[24];
 
 uint8_t *sp1ll_live_buf(void)
 {

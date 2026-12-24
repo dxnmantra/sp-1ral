@@ -2129,6 +2129,7 @@ test("p: a song begun again takes its speed step and its cuts with it: begin(at,
     reads.length = 0; for (let b = 0; b < 100; b++) L.step();
     const s = L.stat(), k = Math.floor(at / 505 / 12) * 12, blk = Math.floor(s.pos / 505 - k + k * 4 / 3), what = `begun at ${at}, the step ${hand ? "tapped" : "carried"}`;
     assert.equal(s.speed, -1, what);
+    assert.equal(s.forced, 0, `${what}: no step landed on a stem not read ahead`);
     assert.ok(reads.length > 0, what);
     for (const a of reads) { const x = t.speeds.find((x) => a >= x.start && a < x.start + x.len);
       assert.ok(x && a - x.start >= blk - 16 && a - x.start <= blk + 24, `${what}: block ${a} read with the song at stem block ${blk} of the step's tracks (${x ? `stem ${x.stem} block ${a - x.start}` : "not in a step's track"})`); }

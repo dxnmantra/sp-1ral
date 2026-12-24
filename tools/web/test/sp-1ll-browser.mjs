@@ -1570,7 +1570,8 @@ try {
     // no room on the card for them: said under the keys and by the upload, which sends nothing, before any work. The room is the
     // catalog's own count: with a place one block short it is refused, with the exact place it goes up and the image is that long.
     // (The card's end as the wash plate's size has it, changed for one task: the line drawn and upload pressed in it, before a card read puts it back.)
-    await sleep(500);
+    // ("uploaded" is said before the card is read again; till that read ends the upload button is off and a press is not taken.)
+    await until(`!document.getElementById("upload").disabled`, "the card read again after the upload", 120000, UP_STATUS);
     const n1 = await js(`window.__packed.length`);
     // the song's blocks as the page counts them: the shortest empty card it is not refused on
     const ROOM = `const z = m.state().size, was = { ...z }, s = document.getElementById("spd-method"), note = document.getElementById("spd-note");
@@ -1694,8 +1695,8 @@ try {
       for (let k = 1; k <= 5; k++) await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: r[0], y: r[1] + dy * k / 5, button: "left", buttons: 1 });
       await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: r[0], y: r[1] + dy, button: "left", buttons: 0, clickCount: 1 });
       return true; };
-    let drags = 0;
-    for (const t0 = Date.now(); Date.now() - t0 < 50000;) { drags += await dragKnob(["wash-g0", "wash-g1", "wash-g2", "wash-g3", "cut"][drags % 5], [90, -70, 150, -150][(drags >> 1) % 4]) ? 1 : 0; await sleep(120); }
+    let drags = 0; // (for 50 s and until 101 are made, as the storm's count: a slow machine made 97 in 50 s; it gives up at 200 s)
+    for (const t0 = Date.now(); Date.now() - t0 < 50000 || (drags <= 100 && Date.now() - t0 < 200000);) { drags += await dragKnob(["wash-g0", "wash-g1", "wash-g2", "wash-g3", "cut"][drags % 5], [90, -70, 150, -150][(drags >> 1) % 4]) ? 1 : 0; await sleep(120); }
     const [n, stormSecs] = await js(`window.__storm`);
     console.log(`     (the storm: ${n} changes in ${stormSecs} s)`);
     assert.ok(n >= 3000, `${n} changes in ${stormSecs} s`); // (in the page, beside the mouse's drags)

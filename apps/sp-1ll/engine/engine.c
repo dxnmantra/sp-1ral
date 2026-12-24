@@ -760,7 +760,10 @@ static int32_t spd_blk(const struct eng *e, const struct eng_voice *v, int64_t f
 			blk = (int32_t)(la / fpb);
 		}
 	}
-	return blk > 0 ? blk : 0;
+	/* (the new track's last block at most: a step in the song's last seconds reads no further) */
+	int32_t last = (int32_t)(((int64_t)(((uint64_t)t->song.frames * 65536u + b - 1) / b) - 1) / fpb);
+
+	return blk < 0 ? 0 : blk > last ? last : blk;
 }
 
 /* ... its blocks there are read: the turn can be made without a cut. */

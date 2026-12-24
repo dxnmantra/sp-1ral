@@ -2024,6 +2024,31 @@ static void test_speed_baked_rev_turn(void)
 	make_songs();
 }
 
+/* A step tapped in the song's last seconds: the new track's blocks are read ahead from where the
+ * song will be, and the track ends there: nothing past its last block is read (the 8 blocks read
+ * ahead went on past it, into the next track; from the song's last track, past the song: on a
+ * card a refused read).
+ */
+static void test_speed_baked_end(void)
+{
+	spd_song(0x04);
+	setup(1, 65536);
+	E.cfg.pads = ENG_PAD_HCUE;
+	E.cfg.fn_brake = false;
+	P.lo = LBA0 + items[0].blocks - 1; /* the block after the last track's last, and on */
+	P.hi = P.lo + 64;
+	play_from_start();
+	run(SECS * 500 - 220); /* 0.44 s before the end: the step lands on the song's last beat, its end */
+	CHECK(E.playing && P.hits == 0);
+	key(ENG_FN, true);
+	run(5);
+	tap(ENG_RWD);
+	key(ENG_FN, false);
+	run(600);
+	CHECK(E.spd_i == -1 && E.tl[0].bstep == -1 && P.hits == 0 && P.bad == 0 && E.spd_forced == 0);
+	make_songs();
+}
+
 /* The net: a step whose tracks are still not read after 4 beats lands on that beat all the same,
  * the stem that is not ready cut as a reversed slot was (a block's ramp before the beat, back when
  * its ring is full), counted (spd_forced; on the device's console line). Here slot 2's blocks on
@@ -16419,6 +16444,7 @@ int main(int argc, char **argv)
 	test_loop_move_read();
 	test_speed_baked_half();
 	test_speed_baked_rev();
+	test_speed_baked_end();
 	test_speed_baked_rev_turn();
 	test_speed_baked_net();
 	test_speed_baked_play();

@@ -413,6 +413,8 @@ struct eng_cfg {
 	uint8_t gmac[ENG_GM_N][ENG_GM_REC]; /* set: the granular mode's macros and actions (above) */
 	bool pair;            /* the vol pair decodes (tuning record: pair_mv set): with no key routing,
 			       * the pair held 1 s is the stop and Function + Play held is not */
+	bool jam_loop;        /* a replayed jam loops and the hand takes controls back (the device: on;
+			       * default off: the renderer plays a jam once) */
 };
 
 /* One set-list item: a song's extent on the card (its header block, then its stems), a scene
@@ -691,6 +693,28 @@ struct eng_pend {
  * streams in (eng_jam_put) re-performed; live input is ignored but vol + / - and Function +
  * Play tap (stop). Checkpoints: crc16 over the fixed-point clock and positions, compared.
  *
+ * The replay's loop (eng_cfg.jam_loop): a take recorded playing on a grid, with the songs, the
+ * tempo and no MIDI clock at its end as at its start, does not stop at its end event: the mix
+ * plays on to the next bar line (the take's span rounded up to whole bars) and there the start
+ * state is put back in place, with no fresh engine (the effects' tails, the grains and the rings
+ * carry over; the block count runs on): the log's keys let go, the clock, the songs' places (read
+ * ahead of the bar; not read yet, or the log not in again: a bar later), the slots, the lanes,
+ * the wash and its layer down, the RNG. The app feeds the log again from its first event
+ * (jam.again). A pass that ends at another song speed takes the step back at its end event, by
+ * the step's own rule, and loops on the first bar line after it has landed. Checkpoints and snap
+ * offsets are compared on the first pass only. The others (a song changed, a tapped tempo, a
+ * MIDI clock, stopped at the end) play once.
+ *
+ * The hand in such a replay: a key or fader is the hand's from its first press or move for the
+ * rest of the replay (jam.taken, as in an overdub: the log's events for it are dropped, a key the
+ * log holds then is held by the hand), and the loop point leaves alone what it controls: a
+ * fader its slot's volume, macro and the layer's amount (the wash's level on fader 2); a Track
+ * key its slot's cut, direction and speed and its scene; Function the layer, the wash and a
+ * gesture loop; the rocker (either side takes both) the song speed; Play its loop. The vol keys
+ * are the master volume and take nothing (the hand's steps stay over the loop point); Function
+ * + Play tapped is the stop, and a Play pressed under the hand's Function goes no further. The
+ * power-off hold never counts a Function the log holds.
+ *
  * Event stream: uleb128 delta (blocks since the previous event) + code + payload:
  *   0x00-0x13 key (k << 1 | down) + zigzag uleb128 snap offset (snapped block - press block)
  *   0x14-0x17 fader n, int8 delta        0x18-0x1B fader n, u16 absolute
@@ -791,6 +815,7 @@ struct eng_jam {
 	volatile bool room;     /* app: the pool takes a jam (else arming nacks) */
 	volatile bool done;     /* app: RECEND committed */
 	volatile bool eof;      /* app: the whole log is in the ring */
+	volatile bool again;    /* engine: the log once more from its first event (app: eof off, then this) */
 	volatile uint32_t gen;  /* + 1 at each record start and each take */
 	uint8_t *blk;           /* app: 512 B the start state is written to (record start) */
 	uint32_t lba, blocks;   /* the jam taken (its block 0, length) */
@@ -806,11 +831,18 @@ struct eng_jam {
 	uint32_t ck, ck_bad, first_bad, late, snap_bad; /* replay checks: checkpoints compared, ... */
 	uint16_t fv[ENG_SLOTS]; /* the last logged fader values */
 	uint16_t item;          /* the jam item taken */
-	uint8_t lkeys;          /* replay: live Function / Play / vol keys (bits 0-3) */
+	uint8_t lkeys;          /* replay: live Function / Play / vol keys (bits 0-3); 4: that Play was
+				 * pressed under the hand's Function (the stop's: not the engine's) */
+	uint8_t lp;             /* a looping replay: bit 0 past its end event (it waits for the loop point),
+				 * 2 in a later pass, bit 2 the take ended on a bar line or in the late
+				 * window after it (the loop ends on that line) */
+	uint8_t aim;            /* ... the loop point it aims at then: blocks after that line (the pass
+				 * begins as far into the take) */
+	int8_t hvol;            /* replay: the master volume steps the hand made */
 	bool run;               /* replay: the recorded transport was playing at the start */
 	uint8_t want;           /* eng_jam_take: 1 take the cued jam once it is read, 2 at bar */
 	volatile uint8_t od;    /* overdub: 0 none, 1 the log, 2 the log + the master record */
-	uint16_t taken;         /* overdub: controls the hand took over (keys 0-9, faders 10-13) */
+	uint16_t taken;         /* overdub, a looping replay: controls the hand took over (keys 0-9, faders 10-13) */
 	uint32_t lplay, flash_saved;
 	/* master record: 0 off, 1 voices 7-8 reserved (armed, a replay of a jam that had it),
 	 * 2 recording (reserved + encoding into the write ring)
@@ -822,6 +854,7 @@ struct eng_jam {
 	struct adpcm_enc enc;
 	atomic_uint ahead, atail; /* write ring blocks: encoded (engine), written (app) */
 	atomic_uint oh, ot;     /* overdub: its write ring */
+	uint8_t st0[512];       /* replay: the start state (the loop point puts it back) */
 };
 
 /* Gesture loops: a phrase of control moves, repeated on the bar clock while the hands play on.

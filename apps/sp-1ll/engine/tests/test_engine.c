@@ -6679,6 +6679,7 @@ static bool jam_bk;                /* jam_record: a granular set; the wash raise
 static uint32_t jam_bkn;           /* blocks a bake played alone in the run */
 static void bake_songs(int nb);
 static void spd_bake_song(uint8_t bits, int nb);
+static bool jam_lp_on;             /* jam_replay: with cfg.jam_loop, as the device replays */
 static int jam_spd;                /* jam_record: song 0 baked at x 0.75; the song speed a step down at 1200, back at 3300 (2: down before the take) */
 static uint32_t jam_spdn;          /* blocks the song played its speed's tracks in the run */
 
@@ -6884,6 +6885,7 @@ static uint32_t jam_replay(int pre)
 	}
 	E.jam.blk = jst;
 	E.jam.room = true;
+	E.cfg.jam_loop = jam_lp_on;
 	eng_set_list(&E, jitems, NSONG + 1, 0);
 	if (pre) {
 		play_from_start();
@@ -16347,6 +16349,680 @@ static void test_midi_transport(void)
 	       worst / 48.0, bad ? "off" : "on the DAW's");
 }
 
+/* ---- the replay's loop (cfg.jam_loop) ---- */
+
+static void (*jl_gest)(uint32_t b); /* the take's gestures at its block b (NULL: none) */
+static uint32_t jl_pos;             /* the app's place in the log */
+static int jl_pass;                 /* loop points passed */
+static uint32_t jl_len;             /* the pass the last loop point ended, blocks */
+static int64_t jl_ph;               /* ... and the frames its block began after a bar line */
+static int jl_big;                  /* the last block's largest sample step */
+static int16_t jl_last[2];
+
+/* The take: armed while playing, begun on the bar, `len` blocks of jl_gest, ended by Function +
+ * Play tapped (the log holds Function at its end) or by the app (what the log holds stays held).
+ */
+static void jl_record(int len, bool app)
+{
+	setup(0, 65536);
+	E.jam.blk = jst;
+	E.jam.room = true;
+	jlen = 0;
+	if (jam_bk) {
+		E.cfg.pads = ENG_PAD_GRAIN;
+	}
+	play_from_start();
+	run(700);
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode == ENG_JAM_ARMED; i++) {
+		jstep();
+	}
+	CHECK(E.jam.mode == ENG_JAM_REC && E.jam.at == 1);
+	for (uint32_t b = 1; b < (uint32_t)len; b++) {
+		if (jl_gest) {
+			jl_gest(b);
+		}
+		jstep();
+	}
+	if (app) {
+		eng_jam_arm(&E);
+	} else {
+		fn_play_tap();
+	}
+	for (int i = 0; i < 2000 && E.jam.mode != ENG_JAM_IDLE; i++) {
+		jstep();
+	}
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0 && jlen && jlog[jlen - 1] == ENG_JE_END);
+	jam_items();
+}
+
+/* step() with the app's side of a replay: the log fed, and fed again from its first event when
+ * the engine asks (jam.again).
+ */
+static void jl_step(void)
+{
+	uint32_t at = E.jam.at;
+	int64_t st = (int64_t)(E.beat_q * E.bpb), x = (int64_t)((uint64_t)E.M << 32) - (E.g0_q - (int64_t)E.g0_k * (int64_t)E.beat_q);
+
+	if (E.jam.mode == ENG_JAM_FILL || E.jam.mode == ENG_JAM_PLAY) {
+		if (E.jam.again) {
+			jl_pos = 0;
+			E.jam.eof = false;
+			E.jam.again = false;
+		}
+		jl_pos += eng_jam_put(&E, jlog + jl_pos, jlen - jl_pos);
+		E.jam.eof = jl_pos == jlen;
+	}
+	step();
+	if (E.jam.mode == ENG_JAM_PLAY && E.jam.at < at) {
+		jl_pass++;
+		jl_len = at;
+		jl_ph = st ? (x - x / st * st) >> 32 : 0;
+	}
+	jl_big = 0;
+	for (int i = 0; i < ENG_BLOCK * 2; i++) {
+		int d = out[i] - (i < 2 ? jl_last[i] : out[i - 2]);
+
+		jl_big = (d < 0 ? -d : d) > jl_big ? (d < 0 ? -d : d) : jl_big;
+	}
+	jl_last[0] = out[ENG_BLOCK * 2 - 2];
+	jl_last[1] = out[ENG_BLOCK * 2 - 1];
+}
+
+static void jl_take(int lat, bool loop)
+{
+	setup(lat, 65536);
+	E.cfg.jam_loop = loop;
+	E.jam.blk = jst;
+	E.jam.room = true;
+	eng_set_list(&E, jitems, NSONG + 1, 0);
+	jl_pos = 0;
+	jl_pass = 0;
+	CHECK(eng_jam_take(&E, NSONG));
+	for (int i = 0; i < 5000 && E.jam.mode != ENG_JAM_PLAY; i++) {
+		jl_step();
+	}
+	CHECK(E.jam.mode == ENG_JAM_PLAY);
+}
+
+/* On to the jam's block `at` of pass `pass` (the next one rendered). */
+static void jl_to(int pass, uint32_t at)
+{
+	for (int i = 0; i < 40000 && E.jam.mode == ENG_JAM_PLAY && (jl_pass < pass || E.jam.at < at); i++) {
+		jl_step();
+	}
+	CHECK(E.jam.mode == ENG_JAM_PLAY && jl_pass == pass && E.jam.at == at);
+}
+
+/* What a pass must come back to: the clock, the songs' places, the slots, the keys. */
+static uint32_t jl_sig(void)
+{
+	uint32_t h = 2166136261u;
+	int64_t v[3] = {E.M, E.g0_q, E.tl[0].S};
+
+	h = eng_crc32((const uint8_t *)v, sizeof(v)) ^ E.tl[0].sfrac ^ E.keys << 8 ^ E.g0_k;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		h = h * 16777619u ^ (uint32_t)(E.slot[n].cut | E.slot[n].rev << 1 | E.slot[n].half << 2) ^ E.fpos[n] << 4 ^
+		    (uint32_t)(E.slot[n].vol.tgt * 65536.0f) << 14;
+		h = h * 16777619u ^ (uint32_t)(E.slot[n].mac.tgt * 65536.0f);
+	}
+	return h;
+}
+
+static void jl_g1(uint32_t b)
+{
+	if (b == 100 || b == 110) {
+		fader(0, b == 100 ? 300 : 800);
+	}
+	if (b == 200 || b == 210 || b == 600 || b == 610) {
+		key(ENG_T2, b % 100 == 0); /* slot 2 cut, back at 600 */
+	}
+	if (b == 400) {
+		fader(2, 500);
+	}
+	if (b == 800 || b == 810) {
+		key(ENG_T4, b == 800); /* slot 4 cut, to the end */
+	}
+	if (b == 900 || b == 1100) {
+		key(ENG_T3, b == 900); /* slot 3 cut while held */
+	}
+	if (b == 1200 || b == 1400) {
+		key(ENG_FN, b == 1200); /* Function: slot 2's flavor macro */
+	}
+	if (b == 1250 || b == 1260) {
+		fader(1, b == 1250 ? 200 : 700);
+	}
+}
+
+/* A replayed jam loops: 1.5 bars taken, 2 played each pass; every pass begins as the first did
+ * (clock, places, slots, to the frame) and sounds as the one before it; the seam's largest sample
+ * step is no more than the same music's with no seam; no underrun over 5 loops at a read served
+ * every 1, 4 and 8 blocks; the log's Function, held at its end, is let go at the loop point and
+ * never arms the power-off; the checkpoints are the first pass's.
+ */
+static void test_jam_loop(void)
+{
+	static uint32_t sig[2048], aud[2048];
+
+	for (int g = 0; g < 2; g++) {
+		jl_gest = g ? jl_g1 : NULL;
+		jl_record(1500, false);
+		for (int lat = 0; lat < 8; lat = lat ? 2 * lat + 1 : 3) {
+			int bad = 0, differ = 0, same = 0, over = 0, fn = 0, armed = 0, since = 100;
+			uint32_t nacks;
+
+			jl_take(lat, true);
+			nacks = E.nacks;
+			for (int i = 0; i < 12000 && jl_pass < 5 && E.jam.mode == ENG_JAM_PLAY; i++) {
+				uint32_t at = E.jam.at;
+				int pass = jl_pass;
+
+				fn += E.jam.lp & 1u && (E.keys >> ENG_FN & 1u);
+				jl_step();
+				armed += E.off_armed;
+				since = jl_pass != pass ? 0 : since + 1;
+				if (jl_pass != pass) {
+					CHECK(jl_len == 2000 && jl_ph < ENG_BLOCK && !(E.keys >> ENG_FN & 1u) && E.jam.lp == 2);
+					at = 0;
+				}
+				if (at >= 2048) {
+					continue;
+				}
+				uint32_t x = jl_sig(), a = hash_block(2166136261u);
+
+				if (jl_pass == 0) {
+					sig[at] = x;
+					/* (the same music with no seam: the song over the bar line inside the take, and the blocks
+					 * the seam joins)
+					 */
+					same = (at < 16 || (at >= 984 && at < 1016) || at >= 1984) && jl_big > same ? jl_big : same;
+				} else {
+					bad += at > 0 && sig[at] != x;
+					differ += jl_pass > 1 && aud[at] != a;
+					over = since < 16 && jl_big > over ? jl_big : over;
+				}
+				aud[at] = a;
+			}
+			CHECK(jl_pass == 5 && E.jam.mode == ENG_JAM_PLAY && E.playing && bad == 0 && differ == 0);
+			CHECK((g || over <= same + same / 4) && E.underruns == 0 && P.bad == 0 && E.nacks == nacks);
+			CHECK(E.jam.ck == 2 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0 && E.jam.late == 0);
+			CHECK(fn == 0 && !armed && P.offs == 0); /* (the tap that ended the take: let go at its end) */
+			printf("  jam loop%s, a read every %d: 5 loops of 2 bars, each as the first, the seam's largest sample step %d (%d with no seam), 0 underruns\n",
+			       g ? " with gestures" : "", lat + 1, over, same);
+		}
+	}
+	/* ended 20 ms before the bar on a slow card: the start places are read from where the whole log
+	 * is in hand, before its end is played, so the loop is on that bar, no underrun
+	 */
+	jl_gest = NULL;
+	jl_record(1986, false);
+	jl_take(7, true);
+	for (int i = 0; i < 12000 && jl_pass < 3 && E.jam.mode == ENG_JAM_PLAY; i++) {
+		jl_step();
+	}
+	CHECK(jl_pass == 3 && jl_len == 2000 && E.underruns == 0);
+	printf("  jam loop ended 20 ms before the bar, a read every 8: %u bars a pass, 0 underruns\n", jl_len / 1000);
+	/* ended 20 ms after the bar line (the late window): the loop ends on that line, 2 bars a pass.
+	 * The place past the line is read first (40 ms), and each pass begins as far into the take as
+	 * its loop point is past the line. A card too slow for that (a read every 8): the next line.
+	 * 80 ms after the line: 3 bars
+	 */
+	for (int lat = 0; lat < 8; lat = lat ? 2 * lat + 1 : 3) {
+		int n = 0, per[3] = {0, 0, 0};
+		uint32_t a1 = 0;
+
+		jl_record(2006, false);
+		jl_take(lat, true);
+		for (int i = 0; i < 12000 && jl_pass < 3 && E.jam.mode == ENG_JAM_PLAY; i++, n++) {
+			int pass = jl_pass;
+
+			jl_step();
+			if (jl_pass != pass) {
+				per[pass] = n;
+				n = 0;
+				if (lat < 7) {
+					CHECK(jl_len + 1 - E.jam.at == 2000 && E.jam.at > 20 && E.jam.at <= 41 &&
+					      jl_ph / ENG_BLOCK == E.jam.at - 1);
+				} else {
+					CHECK(jl_len == 3000 && E.jam.at == 1 && jl_ph < ENG_BLOCK);
+				}
+			}
+			if (E.jam.at == 500) {
+				CHECK(jl_pass < 2 || a1 == hash_block(2166136261u));
+				a1 = hash_block(2166136261u);
+			}
+		}
+		CHECK(jl_pass == 3 && per[1] == (lat < 7 ? 2000 : 3000) && per[2] == per[1] && E.underruns == 0 && E.nacks == 0);
+	}
+	jl_record(2036, false);
+	jl_take(0, true);
+	jl_to(1, 100);
+	CHECK(jl_len == 3000 && jl_ph < ENG_BLOCK && E.underruns == 0);
+	printf("  jam loop ended 20 ms after the bar line: the loop ends on the line, 2 bars a pass; 80 ms after: 3 bars\n");
+}
+
+static void jl_hand_tap(int k)
+{
+	key(k, true);
+	jl_step();
+	jl_step();
+	key(k, false);
+	jl_step();
+}
+
+/* The hand in a looping replay: a control is the hand's from its first press or move; the log's
+ * events for it are dropped and the loop point leaves it alone, and puts the others back.
+ */
+static void test_jam_loop_hand(void)
+{
+	jl_gest = jl_g1;
+	jl_record(1500, false);
+	/* a fader: slot 1's volume is the hand's; slot 3's is the log's, back at the loop point */
+	jl_take(0, true);
+	jl_to(0, 300);
+	CHECK(fabsf(E.slot[0].vol.tgt - 800.0f / 1023.0f) < 0.01f && E.jam.taken == 0);
+	fader(0, 600);
+	jl_to(0, 1900);
+	CHECK(E.jam.taken == 1u << 10 && fabsf(E.slot[0].vol.tgt - 600.0f / 1023.0f) < 0.01f);
+	CHECK(fabsf(E.slot[2].vol.tgt - 500.0f / 1023.0f) < 0.01f);
+	jl_to(1, 150);
+	CHECK(fabsf(E.slot[0].vol.tgt - 600.0f / 1023.0f) < 0.01f && E.fpos[0] == 600 && E.slot[2].vol.tgt == 1.0f);
+	jl_to(1, 450);
+	CHECK(fabsf(E.slot[2].vol.tgt - 500.0f / 1023.0f) < 0.01f && E.fpos[0] == 600);
+	/* a Track key: slot 2's cut is the hand's; slot 4's is the log's */
+	jl_take(0, true);
+	jl_to(0, 300);
+	CHECK(E.slot[1].cut);
+	jl_hand_tap(ENG_T2);
+	CHECK(!E.slot[1].cut && E.jam.taken == 1u << ENG_T2);
+	jl_to(0, 700);
+	CHECK(!E.slot[1].cut); /* (the log's tap at 600: dropped) */
+	jl_hand_tap(ENG_T2);
+	jl_to(0, 1900);
+	CHECK(E.slot[1].cut && E.slot[3].cut);
+	jl_to(1, 50);
+	CHECK(E.slot[1].cut && !E.slot[3].cut);
+	jl_to(1, 250);
+	CHECK(E.slot[1].cut);
+	jl_to(1, 850);
+	CHECK(E.slot[1].cut && E.slot[3].cut);
+	/* a key the log holds when the hand presses it: the hand holds it from there */
+	jl_take(0, true);
+	jl_to(0, 1000);
+	CHECK((E.keys >> ENG_T3 & 1u) && E.slot[2].cut);
+	key(ENG_T3, true);
+	jl_to(0, 1150);
+	CHECK((E.keys >> ENG_T3 & 1u) && E.slot[2].cut && E.jam.taken == 1u << ENG_T3); /* (the log let go at 1100) */
+	key(ENG_T3, false);
+	jl_to(0, 1160);
+	CHECK(!(E.keys >> ENG_T3 & 1u) && !E.slot[2].cut);
+	/* Function: the layer is the hand's, held over the loop point; the log's moves land in it */
+	jl_take(0, true);
+	jl_to(0, 1300);
+	CHECK((E.keys >> ENG_FN & 1u) && E.ctx == 1);
+	key(ENG_FN, true);
+	jl_to(0, 1450);
+	CHECK((E.keys >> ENG_FN & 1u) && E.ctx == 1 && E.jam.taken == 1u << ENG_FN);
+	jl_to(1, 150);
+	CHECK(jl_len == 2000 && (E.keys >> ENG_FN & 1u) && E.ctx == 1 && !E.off_armed && E.slot[0].vol.tgt == 1.0f);
+	key(ENG_FN, false);
+	jl_to(1, 160);
+	CHECK(!(E.keys >> ENG_FN & 1u) && E.ctx == 0);
+	jl_to(1, 1300);
+	CHECK(!(E.keys >> ENG_FN & 1u) && E.ctx == 0 && E.underruns == 0);
+	/* a key the hand holds over the loop point keeps its time: 200 ms over it is a tap (the cut
+	 * stays), 400 ms a hold (the cut ends with it). The take was ended by the Function + Play tap:
+	 * its Function is let go at the take's end, so from there to the bar line the Track key is the
+	 * home layer's, a cut
+	 */
+	jl_gest = NULL;
+	jl_record(1500, false);
+	jl_take(0, true);
+	jl_to(0, 1520);
+	CHECK(E.keys == 0 && E.ctx == 0 && E.jam.lp == 1 && !E.snb.st && !E.snb.at);
+	jl_to(0, 1940);
+	key(ENG_T1, true);
+	jl_to(1, 40);
+	CHECK(jl_len == 2000);
+	key(ENG_T1, false);
+	jl_to(1, 45);
+	CHECK(E.slot[0].cut);
+	jl_to(1, 1900);
+	key(ENG_T1, true);
+	jl_to(2, 100);
+	CHECK(!E.slot[0].cut);
+	key(ENG_T1, false);
+	jl_to(2, 105);
+	CHECK(E.slot[0].cut && E.underruns == 0);
+	printf("  jam loop, the hand: a fader, a Track key, a key the log holds, Function, each the hand's over the loop point; a held key's tap and hold over it\n");
+}
+
+static void jl_g_spd(uint32_t b)
+{
+	if (b == 300 || b == 313) {
+		key(ENG_FN, b == 300); /* Function + rwd tapped: the song a step slower, to the end */
+	}
+	if (b == 301 || b == 307) {
+		key(ENG_RWD, b == 301);
+	}
+}
+
+/* A pass that ends at another song speed than it began: the step goes back at the end event by
+ * its own rule (on a beat, its tracks read ahead) and the loop comes on the first bar line after
+ * it, on the song's own tracks again; a song with baked speeds the same. A rocker the hand has:
+ * the speed is the hand's, the log's taps are dropped and the loop is on the hand's bars.
+ */
+static void test_jam_loop_speed(void)
+{
+	for (int baked = 0; baked < 2; baked++) {
+		uint32_t len[2];
+
+		jam_bk = true; /* a granular set: the rocker under Function is the song speed */
+		if (baked) {
+			lofi_half = true;
+			spd_bake_song(0x04, 3);
+		}
+		jl_gest = jl_g_spd;
+		jl_record(1500, false);
+		CHECK(E.spd_i == -1 && E.tl[0].bstep == -baked);
+		jl_take(0, true);
+		for (int pass = 0; pass < 2; pass++) {
+			jl_to(pass, 1400);
+			CHECK(E.spd_i == -1 && E.bpm == 90u << 16 && E.tl[0].bstep == -baked);
+			jl_to(pass + 1, 50);
+			CHECK(E.spd_i == 0 && !E.bpm_steps && E.bpm == 120u << 16 && E.tl[0].bstep == 0 && jl_ph < ENG_BLOCK);
+			len[pass] = jl_len;
+		}
+		CHECK(len[0] == len[1] && E.underruns == 0 && E.spd_forced == 0 && E.jam.ck_bad == 0 && E.jam.snap_bad == 0);
+		printf("  jam loop over a speed turn%s: the step back at the end, the loop on the bar after it (%u blocks a pass), on the song's own tracks, 0 underruns\n",
+		       baked ? ", baked speeds" : "", len[0]);
+		/* the hand's rocker (under its own Function): a step further down, kept */
+		jl_take(0, true);
+		jl_to(0, 600);
+		key(ENG_FN, true);
+		jl_step();
+		key(ENG_RWD, true);
+		jl_to(0, 608);
+		key(ENG_RWD, false);
+		jl_to(0, 614);
+		key(ENG_FN, false);
+		jl_to(0, 1400);
+		CHECK(E.spd_i == -2 && !E.bpm_steps && (E.jam.taken & (1u << ENG_RWD | 1u << ENG_FWD)) == (1u << ENG_RWD | 1u << ENG_FWD));
+		uint32_t bpm = E.bpm;
+
+		jl_to(1, 50);
+		CHECK(E.spd_i == -2 && E.bpm == bpm && bpm < 90u << 16 && jl_ph < ENG_BLOCK);
+		jl_to(1, 1400);
+		CHECK(E.spd_i == -2 && E.bpm == bpm); /* (the log's tap at 300: dropped) */
+		jl_to(2, 50);
+		/* (the hand's bars: a take that ends in the late window after one loops there) */
+		CHECK(E.spd_i == -2 && jl_ph < 30 * 48 + 26 * ENG_BLOCK && E.underruns == 0);
+	}
+	printf("  jam loop, the hand's rocker: the speed is the hand's over the loop point, the loop on its bars\n");
+	jam_bk = false;
+	lofi_half = false;
+	make_songs();
+}
+
+static void jl_g_wash(uint32_t b)
+{
+	if (b == 300) {
+		key(ENG_FN, true); /* Function held to the end: fader 2 to the top, the wash up */
+	}
+	if (b == 302 || b == 320) {
+		fader(1, b == 320 ? 1020 : 0); /* (taken at its bottom, then up) */
+	}
+}
+
+/* The wash a pass leaves up is down again after the loop point (the start state holds none), by
+ * its own move; the wash's fader moved by the hand under the log's Function: the level is the
+ * hand's; Function taken by the hand: the layer and the wash are.
+ */
+static void test_jam_loop_wash(void)
+{
+	lofi_half = true;
+	jam_bk = true;
+	bake_songs(3);
+	jl_gest = jl_g_wash;
+	jl_record(1500, true);
+	for (int who = 0; who < 3; who++) {
+		jl_take(0, true);
+		jl_to(0, 800);
+		CHECK(E.bk.cur > 0 && (E.keys >> ENG_FN & 1u));
+		if (who == 1) {
+			fader(1, 1000);
+		} else if (who == 2) {
+			key(ENG_FN, true);
+		}
+		jl_to(0, 1900);
+		CHECK(E.bk.cur > 0 && E.jam.taken == (who == 1 ? 1u << 11 : who == 2 ? 1u << ENG_FN : 0u));
+		jl_to(1, 290);
+		CHECK(jl_len == 2000 && (who ? E.bk.cur > 0 && E.bk.want > 0 : E.bk.cur == 0 && E.bk.want == 0 && !E.bk.st));
+		CHECK(!(E.keys >> ENG_FN & 1u) == (who != 2) && E.gr.layer == 0);
+		jl_to(1, 1900);
+		CHECK(E.bk.cur > 0 && E.underruns == 0 && E.playing);
+		jl_to(2, 100);
+		CHECK(E.underruns == 0 && E.nacks == 0);
+	}
+	printf("  jam loop, the wash: down again after the loop point; the hand's fader 2 under the log's Function, or its Function: left up\n");
+	jam_bk = false;
+	lofi_half = false;
+	make_songs();
+}
+
+struct jl_end {
+	uint8_t mode, playing, ctx, od, ar, lp, wait;
+	uint32_t keys;
+};
+
+static struct jl_end jl_stop(void)
+{
+	key(ENG_FN, true);
+	jl_step();
+	key(ENG_PLAY, true);
+	jl_step();
+	jl_step();
+	CHECK(!(E.keys >> ENG_PLAY & 1u) && E.playing);
+	key(ENG_PLAY, false);
+	jl_step();
+	key(ENG_FN, false);
+	for (int i = 0; i < 50; i++) {
+		jl_step();
+	}
+	return (struct jl_end){.mode = E.jam.mode, .playing = E.playing, .ctx = E.ctx, .od = E.jam.od, .ar = E.jam.ar,
+			       .lp = E.jam.lp, .keys = E.keys,
+			       .wait = (uint8_t)(E.slot[0].wait | E.slot[1].wait << 1 | E.slot[2].wait << 2 | E.slot[3].wait << 3)};
+}
+
+/* Function + Play: held by the hand it is nothing (the engine's own Function + Play hold, the
+ * transport stop, never sees the Play); tapped in the second pass it stops, and leaves the unit
+ * as a replay stopped with no loop leaves it. The power-off hold: never the log's Function (the
+ * unit stopped under it, 3.8 s: not armed), the hand's own counts.
+ */
+static void test_jam_loop_stop(void)
+{
+	struct jl_end a, b;
+
+	jl_gest = jl_g1;
+	jl_record(1500, false);
+	jl_take(0, false);
+	jl_to(0, 300);
+	a = jl_stop();
+	jl_take(0, true);
+	jl_to(1, 100);
+	key(ENG_FN, true);
+	jl_step();
+	key(ENG_PLAY, true);
+	jl_to(1, 1150);
+	CHECK(E.playing && !(E.keys >> ENG_PLAY & 1u) && (E.keys >> ENG_FN & 1u) && E.jam.taken == 1u << ENG_FN);
+	key(ENG_PLAY, false);
+	jl_step();
+	key(ENG_FN, false);
+	jl_to(1, 1160);
+	CHECK(E.playing && E.keys == 0);
+	jl_to(2, 300);
+	b = jl_stop();
+	CHECK(a.mode == ENG_JAM_IDLE && !a.playing && a.keys == 0 && a.wait == 15 && !memcmp(&a, &b, sizeof(a)));
+	CHECK(E.jam.lp == 0 && jl_pass == 2 && P.offs == 0);
+	jl_step();
+	CHECK(E.jam.mode == ENG_JAM_IDLE && !E.playing);
+	/* the log holds Function from 300 on; the hand's Play held under it for 1 s is the engine's stop */
+	jl_gest = jl_g_wash;
+	jl_record(3500, true);
+	jl_take(0, true);
+	jl_to(0, 400);
+	key(ENG_PLAY, true);
+	jl_to(0, 1000);
+	key(ENG_PLAY, false);
+	jl_to(0, 1010);
+	CHECK(!E.playing && E.keys == 1u << ENG_FN && E.ctx == 1 && E.jam.taken == 1u << ENG_PLAY);
+	E.fn_touched = false; /* (as a hold nothing was pressed in: only whose Function it is keeps it from arming) */
+	E.fn_at = E.blk;
+	int armed = 0;
+
+	for (int i = 0; i < 1900; i++) {
+		jl_step();
+		armed += E.off_armed;
+	}
+	CHECK(!armed && P.offs == 0 && E.jam.mode == ENG_JAM_PLAY && E.keys == 1u << ENG_FN);
+	key(ENG_FN, true); /* the hand takes it (held): its own hold arms */
+	jl_step();
+	jl_step();
+	CHECK(E.off_armed && E.jam.taken == (1u << ENG_PLAY | 1u << ENG_FN));
+	key(ENG_FN, false);
+	jl_step();
+	jl_step();
+	CHECK(!E.off_armed && P.offs == 0 && E.keys == 0);
+	printf("  jam loop: Function + Play held is nothing, tapped in pass 2 it stops as a replay stops; the log's Function never arms the power-off\n");
+}
+
+/* A song the hand mixes in while the replay loops: at the next loop point the take cannot loop
+ * any more, and the replay is over there with no stop: the music plays on, nothing flashes, the
+ * log's keys are let go and every control is the hand's.
+ */
+static void test_jam_loop_mix(void)
+{
+	jl_gest = jl_g1;
+	jl_record(1500, false);
+	jl_take(0, true);
+	jl_to(1, 100);
+	key(ENG_FWD, true); /* fwd tapped: the next song cued */
+	jl_step();
+	jl_step();
+	jl_step();
+	key(ENG_FWD, false);
+	for (int k = 0; k < 500 && (k < 2 || E.cue < 0); k++) {
+		jl_step();
+	}
+	CHECK(E.cue >= 0 && E.tl[E.cue].song.lba == LBA(1) && E.jam.mode == ENG_JAM_PLAY);
+	key(ENG_FWD, true); /* fwd + Play: take all, a slot a bar */
+	jl_step();
+	key(ENG_PLAY, true);
+	jl_step();
+	key(ENG_PLAY, false);
+	jl_step();
+	key(ENG_FWD, false);
+	uint32_t nacks = E.nacks, flashes = E.refusals;
+	int i = 0;
+
+	for (; i < 4000 && E.jam.mode == ENG_JAM_PLAY; i++) {
+		jl_step();
+	}
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.playing && jl_pass == 1 && E.jam.lp == 0 && E.keys == 0 && E.ctx == 0);
+	CHECK(slot_song(3) == 1 && E.nacks == nacks && E.refusals == flashes);
+	bool cut = E.slot[0].cut;
+
+	for (i = 0; i < 3000; i++) { /* on past the loop point: the rest of the slots go, a Track key cuts */
+		if (i == 100 || i == 110) {
+			key(ENG_T1, i == 100);
+		}
+		step();
+	}
+	CHECK(E.playing && E.underruns == 0 && E.slot[0].cut == !cut && slot_song(0) == 1 && E.jam.mode == ENG_JAM_IDLE);
+	printf("  jam loop: a song mixed in by the hand: the replay is over at the loop point, the music plays on, the controls live\n");
+}
+
+/* The takes that play once with the loop on: one with a song change in it (the same samples as
+ * with the loop off, to 100 blocks after its end), one across a tapped tempo.
+ */
+static void test_jam_loop_once(void)
+{
+	uint32_t a, b;
+
+	setup(0, 65536);
+	E.jam.blk = jst;
+	E.jam.room = true;
+	jlen = 0;
+	play_from_start();
+	run(700);
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode == ENG_JAM_ARMED; i++) {
+		jstep();
+	}
+	CHECK(E.jam.mode == ENG_JAM_REC);
+	for (int i = 0; i < 300; i++) {
+		jstep();
+	}
+	cue_next(1); /* the next song cued and taken: a slot a bar, the first of them by the end */
+	take_all(ENG_FWD);
+	for (int i = 0; i < 1500; i++) {
+		jstep();
+	}
+	CHECK(slot_song(0) == 0 && slot_song(3) == 1);
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode != ENG_JAM_IDLE; i++) {
+		jstep();
+	}
+	CHECK(E.jam.mode == ENG_JAM_IDLE && E.jam.lost == 0 && jlog[jlen - 1] == ENG_JE_END);
+	jam_items();
+	a = jam_replay(0);
+	jam_lp_on = true;
+	b = jam_replay(0);
+	jam_lp_on = false;
+	CHECK(a == b && E.jam.mode == ENG_JAM_IDLE && !E.playing && E.jam.ck_bad == 0);
+	setup(0, 65536);
+	E.jam.blk = jst;
+	E.jam.room = true;
+	jlen = 0;
+	faders(500, 500, 500, 500);
+	play_from_start();
+	run(700);
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode == ENG_JAM_ARMED; i++) {
+		jstep();
+	}
+	CHECK(E.jam.mode == ENG_JAM_REC);
+	for (int i = 0; i < 1200; i++) { /* draw: 4 taps of vol+ 400 ms apart, 150 BPM */
+		if (i == 100 || i == 120 || i == 170) {
+			key(ENG_FN, i != 120);
+		}
+		if (i >= 200 && i < 1000 && i % 200 < 4) {
+			key(ENG_VUP, i % 200 == 0);
+			i += 2;
+			jstep();
+			jstep();
+		}
+		if (i == 1100) {
+			key(ENG_FN, false);
+		}
+		jstep();
+	}
+	CHECK(E.tap_bpm == 150u << 16);
+	fn_play_tap();
+	for (int i = 0; i < 2000 && E.jam.mode != ENG_JAM_IDLE; i++) {
+		jstep();
+	}
+	CHECK(E.jam.mode == ENG_JAM_IDLE && jlog[jlen - 1] == ENG_JE_END);
+	jam_items();
+	jl_take(0, true);
+	for (int i = 0; i < 6000 && E.jam.mode == ENG_JAM_PLAY; i++) {
+		jl_step();
+	}
+	CHECK(E.jam.mode == ENG_JAM_IDLE && !E.playing && jl_pass == 0 && E.tap_bpm == 150u << 16 && E.jam.ck_bad == 0);
+	printf("  jam loop: a take with a song change (replay %08x %s with the loop off) and one across a tapped tempo play once\n",
+	       a, a == b ? "=" : "!=");
+}
+
 /* A jam recorded under a clock (a tempo change, Stop, Song Position, Continue) replays from its
  * logged outcomes: every checkpoint matches, with no clock (or another one) at the replay.
  */
@@ -16640,6 +17316,13 @@ int main(int argc, char **argv)
 	test_midi_clock();
 	test_midi_transport();
 	test_midi_jam();
+	test_jam_loop();
+	test_jam_loop_hand();
+	test_jam_loop_speed();
+	test_jam_loop_wash();
+	test_jam_loop_stop();
+	test_jam_loop_mix();
+	test_jam_loop_once();
 	test_ratio_bits();
 	bench();
 	CHECK(forced_all + E.spd_forced == forced_meant);

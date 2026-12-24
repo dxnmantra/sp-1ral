@@ -257,6 +257,8 @@ static bool jam_rec(const struct eng *e);
 static void jam_end(struct eng *e);
 static void jam_log(struct eng *e, const struct eng_ev *ev);
 static void jam_leds(const struct eng *e, uint16_t *L, int beat, float phase);
+static bool jam_lp_voice(const struct eng *e, int n, int64_t *f, int *dir);
+static int jam_lp_path(const struct eng *e, int n, int32_t *pb);
 
 /* ---- queues (one producer each) ---- */
 
@@ -674,6 +676,30 @@ static void grid_moved(struct eng *e, int64_t pivot, uint32_t was)
 	if (e->bk.lift) {
 		e->bk.lift_at = (uint32_t)retime(e, e->M + (int32_t)(e->bk.lift_at - (uint32_t)e->M), pivot, was);
 	}
+}
+
+/* The master clock is set back by d frames (a replayed jam's loop point): what waits for a grid
+ * point waits as long as it did.
+ */
+static void grid_back(struct eng *e, int64_t d)
+{
+	for (int i = 0; i < e->npend; i++) {
+		e->pend[i].at -= d;
+		e->pend[i].anchor -= d;
+	}
+	for (int i = 0; i < ENG_VOICES; i++) {
+		if (e->voice[i].tl >= 0 && e->voice[i].hold) {
+			e->voice[i].start -= d;
+		}
+	}
+	if (e->ch.arp && e->ch.amaster) {
+		e->ch.anext -= d;
+	}
+	e->rejoin = e->rejoin ? e->rejoin - d : 0;
+	if (e->pad.key && e->pad.fired) {
+		e->pad.m -= d;
+	}
+	e->bk.lift_at -= (uint32_t)d;
 }
 
 #define BK_FROZEN 0x80u /* voice.bk: in the freeze's loop */
@@ -1485,8 +1511,12 @@ static int path(const struct eng *e, int n, int32_t *pb, int max)
 	if (v->bk & BK_FROZEN) {
 		return frz_path(e, v, pb, max);
 	}
-	if (max > v->npath - (SPD_AHEAD - 4) && (spd_ahead(e, n, &to, &toff) || pending_on(e, A_LROLL, -1))) {
-		max = v->npath - (SPD_AHEAD - 4); /* a speed's step, a Play loop's move on its way: room for the blocks it goes to */
+	int jd;
+
+	if (max > v->npath - (SPD_AHEAD - 4) &&
+	    (spd_ahead(e, n, &to, &toff) || pending_on(e, A_LROLL, -1) || jam_lp_voice(e, n, &to, &jd))) {
+		/* a speed's step, a Play loop's move, a replayed jam's loop point on its way: room for the blocks it goes to */
+		max = v->npath - (SPD_AHEAD - 4);
 	}
 	if (f < 0 && v->dir > 0) {
 		f = 0; /* the song's first frames: h[0] is silence before the start */
@@ -1620,7 +1650,8 @@ static bool lroll_ready(const struct eng *e, int dir)
 /* Jump prefetch: where a voice goes next. A hot cue jump due on its grid point; a Track setup held (the timeline when it rejoins,
  * else the same place in its new direction); a brake about to land (the
  * timeline at the landing); a slot the snap-back hold will put back at full speed
- * forward (the timeline); a loop that is on, which may be let go at any block (the song past its end).
+ * forward (the timeline); a replayed jam past its end, which loops on a bar line to come (the
+ * start state's place); a loop that is on, which may be let go at any block (the song past its end).
  */
 static int hint(const struct eng *e, int n, int32_t *pb)
 {
@@ -1669,6 +1700,10 @@ static int hint(const struct eng *e, int n, int32_t *pb)
 		int64_t at = e->M + (int64_t)(e->tape_T - e->tape_t);
 
 		base = tl_pos(e, v->tl, at);
+	} else if (e->jam.mode == ENG_JAM_PLAY &&
+		   (e->jam.lp & 1u || (!s->setup && !(e->loop_on && e->tl[v->tl].lp))) &&
+		   (cnt = jam_lp_path(e, n, pb)) > 0) {
+		return cnt; /* (before the end event: only where the log's last moves ask for no blocks) */
 	} else if (e->loop_on && e->tl[v->tl].lp && aligned(e, n) && !s->setup && !v->under && !e->bk.dip) {
 		/* a loop let go plays on past its end: the blocks from there on (rings that fill first) */
 		base = e->tl[v->tl].lz;
@@ -5017,7 +5052,9 @@ static void tick(struct eng *e)
 		draw_enter(e);
 	}
 	e->off_armed = false;
-	if (e->ctx == C_FN && e->keys == (1u << ENG_FN) && !e->playing && !e->fn_touched) {
+	/* (a replay's log holds no power-off: the Function must be the hand's) */
+	if (e->ctx == C_FN && e->keys == (1u << ENG_FN) && !e->playing && !e->fn_touched &&
+	    (e->jam.mode != ENG_JAM_PLAY || (e->jam.taken >> ENG_FN & 1u))) {
 		uint32_t held = e->blk - e->fn_at;
 
 		e->off_armed = held >= OFF_ARM_BLOCKS;
@@ -13157,7 +13194,16 @@ static void jam_recall(struct eng *e)
 	J->ck = J->ck_bad = J->first_bad = J->late = J->snap_bad = 0;
 	memset(J->fv, 0xFF, sizeof(J->fv));
 	J->lkeys = 0;
-	J->eof = false;
+	J->eof = J->again = false;
+	J->taken = 0;
+	J->lp = J->aim = 0;
+	J->hvol = 0;
+	memcpy(J->st0, b, sizeof(J->st0)); /* (the read buffer goes to the songs: the loop point's copy) */
+	for (int n = 0; n < ENG_SLOTS; n++) { /* ... with the songs where this card has them (jam_loops) */
+		if (e->slot[n].va >= 0) {
+			wr32(J->st0 + 8 + 16 * n + 4, e->tl[e->voice[e->slot[n].va].tl].song.lba);
+		}
+	}
 	atomic_store_explicit(&J->head, 0, memory_order_relaxed);
 	atomic_store_explicit(&J->tail, 0, memory_order_relaxed);
 	J->lplay = e->blk; /* the fill's start */
@@ -13197,6 +13243,7 @@ static void jam_end(struct eng *e)
 			on_key(e, k, false);
 		}
 	}
+	J->lp = 0;
 	if (!J->od) {
 		J->mode = ENG_JAM_IDLE;
 		J->ar = 0; /* the recording's reserve ends with its replay */
@@ -13246,12 +13293,438 @@ static uint32_t jam_snapz(const struct eng *e)
 	return (uint32_t)o << 1 ^ (uint32_t)(o >> 31);
 }
 
+/* ---- the replay's loop (engine.h: Jams; cfg.jam_loop) ---- */
+
+/* The start state's song speed step. */
+static int jam_spd0(const struct eng *e)
+{
+	uint8_t s = e->jam.st0[500];
+
+	return s && s <= 2 * SPD_N + 1 ? s - SPD_N - 1 : 0;
+}
+
+/* Slot n's song place in the start state, in frames of its timeline's track now (Q32.32: on a
+ * baked speed's tracks as the recall's turn puts it there).
+ */
+static int64_t jam_s0(const struct eng *e, const struct eng_tl *t, int n)
+{
+	const uint8_t *q = e->jam.st0 + JST_SLOT + 28 * n;
+	int64_t p = (int64_t)(rd64(q) << 32) + rd32(q + 8);
+
+	return t->bstep ? q_scale(p, spd_tab[SPD_N], spd_tab[t->bstep + SPD_N]) : p;
+}
+
+/* A loop the hand holds over the loop point (its Play's, or the layer's bar loop under its
+ * Function) stays, and its songs stay in it.
+ */
+static bool jam_lp_keep(const struct eng *e)
+{
+	return e->loop_on && (e->jam.taken >> (e->gr.lp ? ENG_FN : ENG_PLAY) & 1u);
+}
+
+/* The loop point is near: the replay is past its end event, or the app has the whole log in the
+ * ring (its end is in hand, before it is played: the start places are read from here, so a take
+ * ended just before a bar line still loops on it) and the take can loop as it stands, on the song
+ * speed's step it began on.
+ */
+static bool jam_loops(const struct eng *e);
+static int jam_spd0(const struct eng *e);
+
+static bool jam_lp_near(const struct eng *e)
+{
+	const struct eng_jam *J = &e->jam;
+
+	if (J->mode != ENG_JAM_PLAY || !e->cfg.jam_loop) {
+		return false;
+	}
+	return J->lp & 1u ||
+	       (J->eof && !J->again && jam_loops(e) && (J->taken & ROCKER || e->spd_i == jam_spd0(e)));
+}
+
+/* ... voice n goes to the start state's place at the loop point
+ * (*f: the frame on its track, *dir: its way from there). Not a slot the hand turned or slowed
+ * with its Track key (off its timeline: it stays where it is), a voice in the wash's freeze (it
+ * fades back into the song by itself), in the hand's loop or under the hand's brake; and not
+ * while a song speed's step is on its way (the place is on the tracks it lands on).
+ */
+static bool jam_lp_voice(const struct eng *e, int n, int64_t *f, int *dir)
+{
+	const struct eng_jam *J = &e->jam;
+	const struct eng_voice *v = &e->voice[n];
+
+	if (!jam_lp_near(e) || e->bpm_steps || v->tl < 0 || !v->frames || v->hold || v->bk & BK_FROZEN ||
+	    v->stem >= ENG_SLOTS || e->slot[v->slot].va != n ||
+	    (v->det && J->taken & (ROCKER | 1u << ENG_FN))) {
+		return false;
+	}
+	const struct eng_slot *s = &e->slot[v->slot];
+	const uint8_t *p = J->st0 + 8 + 16 * v->slot;
+	bool hand = J->taken >> v->slot & 1u;
+	bool rev = hand ? s->rev : p[13] & JF_REV, half = hand ? s->half : p[13] & JF_HALF;
+
+	if ((hand && (rev || half)) || (jam_lp_keep(e) && e->tl[v->tl].lp)) {
+		return false;
+	}
+	int64_t at = jam_s0(e, &e->tl[v->tl], v->slot);
+
+	/* (a take ended in the late window: the place as far into the take as the loop comes past the line) */
+	at += (int64_t)(e->tl[v->tl].inc_q * (uint64_t)(J->aim * ENG_BLOCK));
+	*f = at >> 32;
+	*dir = rev ? -1 : 1;
+	return true;
+}
+
+/* ... the blocks it plays from there, read ahead of the loop point beside its path (hint), as a
+ * song speed's step reads its new track.
+ */
+static int jam_lp_path(const struct eng *e, int n, int32_t *pb)
+{
+	const struct eng_voice *v = &e->voice[n];
+	int64_t f, fpb = (int64_t)ENG_FPB << v->sh;
+	int dir, cnt = 0;
+
+	if (!jam_lp_voice(e, n, &f, &dir)) {
+		return 0;
+	}
+	f -= dir * SPD_LEAD; /* (the frames before it that its interpolator reads) */
+	int64_t blk = (f > 0 ? f : 0) / fpb;
+
+	for (int k = 0; k < SPD_AHEAD; k++, blk += dir) {
+		if (blk >= 0 && blk * fpb < (int64_t)v->frames) {
+			pb[cnt++] = (int32_t)blk;
+		}
+	}
+	return cnt;
+}
+
+static bool jam_lp_ready(const struct eng *e)
+{
+	int32_t pb[SPD_AHEAD];
+
+	for (int n = 0; n < ENG_VOICES; n++) {
+		const struct eng_voice *v = &e->voice[n];
+
+		for (int k = jam_lp_path(e, n, pb); k--;) {
+			int c = cache_slot(v, pb[k]);
+
+			if (c < 0 || v->st[c] != ST_READY) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/* The take can loop: recorded playing on a grid with no MIDI clock, and playing now, every slot
+ * on the song and stem it began with and nothing switching, no tempo tapped, and the tempo the
+ * one it began at (once the song speed is back on its step). A song changed, a tapped tempo, a
+ * clock, stopped: it plays once. A rocker the hand has: the tempo is the hand's.
+ */
+static bool jam_loops(const struct eng *e)
+{
+	const struct eng_jam *J = &e->jam;
+	const uint8_t *b = J->st0;
+	int s0 = jam_spd0(e);
+	uint32_t tgt = e->bpm_steps ? e->bpm_tgt : e->bpm;
+	uint32_t back = e->spd_i == s0 ? tgt
+			: s0 ? (uint32_t)((uint64_t)e->spd_base * spd_tab[s0 + SPD_N] >> 16) : e->spd_base;
+
+	if (!e->cfg.jam_loop || J->od || !J->run || !e->playing || !e->beat_q || e->ck.on ||
+	    e->tap_bpm != rd32(b + JST_EXT + 28) || (!(J->taken & ROCKER) && back != rd32(b + 72))) {
+		return false;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+		const uint8_t *p = b + 8 + 16 * n;
+		const struct eng_voice *v = s->va >= 0 ? &e->voice[s->va] : NULL;
+
+		if (s->vb >= 0 || !v != !rd32(p + 8)) {
+			return false;
+		}
+		if (v && (v->hold || v->tl < 0 || e->tl[v->tl].song.lba != rd32(p + 4) || v->stem != (p[12] & 3u))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* The wash and the granular layer as a start state holds them: every amount at its bottom, the
+ * first scenes, the layer not latched, no action on. What the hand has stays: a fader's amount
+ * (fader 2: the wash's level), a Track key's scene or action.
+ */
+static void jam_lp_layer(struct eng *e)
+{
+	static const uint8_t def[4] = {255, 0, 128, 0}; /* (gr_reset's) */
+	unsigned tk = e->jam.taken;
+
+	if (e->gr.layer) {
+		gr_latch(e, false);
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (tk >> (10 + n) & 1u) {
+			continue;
+		}
+		e->gr.v[n] = def[n];
+		e->bk.v[n] = e->bk.gt[n] = 0;
+		e->slot[n].mwait = true; /* the layer's fader waits for a move again */
+		e->slot[n].mref = e->fpos[n];
+	}
+	e->gr.act &= (uint8_t)tk;
+	e->gr.lat &= (uint8_t)tk;
+	e->gr.wait = true;
+	if (!bk_n(e)) {
+		if (e->gr.in && !(tk >> 11 & 1u)) {
+			gr_out(e, false);
+		}
+		gr_apply(e);
+		return;
+	}
+	bk_unfreeze(e);
+	e->bk.swc |= e->bk.sc & (uint8_t)~tk; /* (a scene swapped back: its device's declick) */
+	e->bk.sc &= (uint8_t)tk;
+	e->bk.lift = 0;
+	e->bk.pick = e->bk.ref = e->bk.t2 = false;
+	if (tk >> 11 & 1u) {
+		bk_apply(e);
+		return;
+	}
+	e->bk.want = 1; /* (bk_apply: a change, as the lift's) */
+	bk_apply(e);
+	e->bk.at = e->blk - BK_GLIDE;
+	e->bk.len = 0;
+}
+
+/* The loop point: the start state put back in place, with no fresh engine. The log's keys let
+ * go (the hand's stay down), what they leave in flight ends as a stop ends it, then the clock,
+ * the songs' places, the slots, the lanes, the layer and the RNG as the take began with them.
+ * The block count runs on (the timers of the keys the hand holds count on it), and so do the
+ * effects, the grains and the rings. What the hand took is left alone (engine.h: Jams).
+ */
+static void jam_loop(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+	const uint8_t *b = J->st0;
+	unsigned tk = J->taken;
+	bool fn = tk >> ENG_FN & 1u, rk = tk & ROCKER;
+	/* (late: blocks after the bar line, a take ended in the late window: the start, as far on) */
+	int late = J->aim;
+	int64_t m0 = (int64_t)rd64(b + JST_EXT) + (int64_t)late * ENG_BLOCK;
+
+	e->snb.at = 0;
+	if (!fn && e->snb.st && !jam_lp_keep(e)) {
+		/* the log's snap-back hold: over, as when stopped; what the hand has goes back to where it is */
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			const struct eng_slot *s = &e->slot[n];
+			uint8_t bit = (uint8_t)(1u << n);
+
+			if (tk & bit) {
+				e->snb.cut = (uint8_t)((e->snb.cut & ~bit) | s->cut << n);
+				e->snb.rev = (uint8_t)((e->snb.rev & ~bit) | s->rev << n);
+				e->snb.half = (uint8_t)((e->snb.half & ~bit) | s->half << n);
+			}
+			if (tk >> (10 + n) & 1u) {
+				e->snb.vol[n] = (uint16_t)(clampf(s->vol.tgt, 0.0f, 1.0f) * 65535.0f + 0.5f);
+			}
+		}
+		sb_restore(e);
+	}
+	for (int k = 0; k < ENG_KEYS; k++) {
+		if ((e->keys & ~tk) >> k & 1u) {
+			on_key(e, k, false);
+		}
+	}
+	e->thawn = 0; /* (no rail freeze in a start state: the log's fader reads are moves) */
+	memset(e->thaw_left, 0, sizeof(e->thaw_left));
+	if (!fn && !rk && e->tape != TAPE_OFF) {
+		tape_land(e);
+	}
+	if (e->brp.slot >= 0) {
+		br_rejoin(e);
+	}
+	if (!rk) {
+		e->roll = ROLL_OFF;
+	}
+	if (!fn && e->gl.st) {
+		gl_drop(e);
+	}
+	bool keep = jam_lp_keep(e);
+
+	if (!keep) {
+		unqueue(e, A_LOOP, -1);
+		loop_off(e);
+		if (e->gr.lp) {
+			e->loop_e = e->pad.e0;
+			e->gr.lp = e->gr.rel = false;
+		}
+	}
+	/* the clock: the take's first frame; the grid with it (the hand's tempo: its bars, where they are) */
+	grid_back(e, e->M - m0);
+	if (rk) {
+		e->g0_q -= (int64_t)((uint64_t)(e->M - m0) << 32);
+	} else {
+		e->g0_q = (int64_t)rd64(b + JST_EXT + 8);
+		e->g0_k = b[JST_EXT + 45];
+		e->bpb = b[JST_EXT + 46] ? b[JST_EXT + 46] : 4;
+	}
+	e->M = m0;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		struct eng_slot *s = &e->slot[n];
+		const uint8_t *p = b + 8 + 16 * n, *q = b + JST_SLOT + 28 * n;
+		struct eng_voice *v = s->va >= 0 ? &e->voice[s->va] : NULL;
+		struct eng_tl *t = v ? &e->tl[v->tl] : NULL;
+		int64_t f;
+		int dir;
+
+		if (!(tk >> (10 + n) & 1u)) { /* its fader: the volume, the macro, where the fader was */
+			ramp_to(&s->vol, u2f(rd32(q + 12)), ENG_BLOCK);
+			ramp_to(&s->mac, u2f(rd32(q + 16)), ENG_BLOCK);
+			e->fpos[n] = rd16(q + 20);
+			s->fref = rd16(q + 22);
+			s->ftouch = rd16(q + 24);
+			s->scale = s->glide = false;
+			s->wait = p[13] & JF_WAIT;
+		}
+		/* the voice first (jam_lp_voice: with the slot as the pass left it), then its timeline */
+		bool go = v && jam_lp_voice(e, s->va, &f, &dir);
+
+		if (!(tk >> n & 1u)) { /* its Track key: the cut, the direction and speed, the punch depth */
+			s->cut = !v || p[13] & JF_CUT;
+			s->setup = s->prev = s->phalf = false;
+			s->rev = p[13] & JF_REV;
+			s->half = p[13] & JF_HALF;
+			e->pad.dep[n] = q[26];
+		}
+		if (t && !(keep && t->lp)) {
+			int64_t at = jam_s0(e, t, n) + (int64_t)(t->inc_q * (uint64_t)(late * ENG_BLOCK));
+
+			t->S = at >> 32;
+			t->sfrac = (uint32_t)at;
+			t->run_at = m0;
+		}
+		if (go) {
+			v->dir = (int8_t)dir;
+			v->fill = !reprime(e, v, t->S, tl_frac(t)); /* (not read after all: silent until its ring is full) */
+		}
+	}
+	if (!fn && e->cfg.pads == ENG_PAD_GRAIN) {
+		jam_lp_layer(e);
+	}
+	for (int i = 0; i < ENG_LANES; i++) { /* the lanes from their first step; a draw of the pass undone */
+		const uint8_t *r = b + 272 + ENG_LANE_REC * i;
+
+		if (!e->draw.on && memcmp(e->lane[i].rec, r, ENG_LANE_REC)) {
+			lane_load(e, i, r);
+		}
+		e->lane[i].k = INT64_MIN;
+	}
+	int mv = b[JST_EXT + 44] <= MVOL_STEPS ? b[JST_EXT + 44] + J->hvol : e->mvol;
+
+	mv = mv < 0 ? 0 : mv > MVOL_STEPS ? MVOL_STEPS : mv;
+	if (mv != e->mvol) { /* the master volume the log moved: back, with the hand's steps */
+		e->mvol = (uint8_t)mv;
+		ramp_to(&e->master, (float)mv / MVOL_STEPS, ENG_BLOCK);
+	}
+	uint16_t cue = rd16(b + JST_EXT + 42);
+
+	if (cue < e->nitems && cue != e->cue_idx) { /* the cue the log moved: as the recall cues it */
+		e->cue_idx = cue;
+		if (e->items[cue].kind == ENG_IT_SONG) {
+			int j = tl_find(e, e->items[cue].lba);
+
+			e->cue = (int8_t)j;
+			e->hdr_want = j >= 0 ? -1 : cue;
+		} else if (e->items[cue].kind != ENG_IT_NONE) {
+			e->scn = (struct eng_scene){.item = (int16_t)cue, .st = 1};
+		}
+	}
+	update_mutes(e);
+	jam_reseed(e, rd32(b + JST_EXT + 32));
+	J->at = (uint32_t)late; /* (its first events: at once) */
+	J->last = 0;
+	memset(J->fv, 0xFF, sizeof(J->fv));
+	J->lp = 2;
+}
+
+/* The replay ends where the take can no longer loop (a song the hand mixed in): nothing stops,
+ * nothing flashes. The log's keys let go, the faders it moved wait for a move, and every control
+ * is the hand's.
+ */
+static void jam_let_go(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+
+	e->snb.at = 0;
+	for (int k = 0; k < ENG_KEYS; k++) {
+		if ((e->keys & ~J->taken) >> k & 1u) {
+			on_key(e, k, false);
+		}
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (!(J->taken >> (10 + n) & 1u)) {
+			e->slot[n].wait = true;
+			e->slot[n].glide = false;
+			e->slot[n].fref = e->fpos[n];
+		}
+	}
+	J->lp = 0;
+	J->mode = ENG_JAM_IDLE;
+	J->ar = 0;
+}
+
+/* Past the end event, at a block start: the loop point is the first block on or after a bar
+ * line where the song speed's step has landed, the app has the log in again and every voice's
+ * start place is read; else the next bar line. A take ended inside the late window after a line
+ * ends on that line: the loop as soon as it can, as far into the take as the line is past (not
+ * within 50 ms more: the next line). Stopped meanwhile: no bar comes, the replay ends as a replay
+ * does. No longer a take that loops (a song the hand mixed in): it ends, and the music plays on.
+ */
+static void jam_lp_wait(struct eng *e)
+{
+	struct eng_jam *J = &e->jam;
+	bool rk = J->taken & ROCKER;
+	int64_t d = e->M - bar_at(e, e->M);
+
+	if (!e->playing) {
+		jam_end(e);
+		return;
+	}
+	if (J->lp & 4u && d / ENG_BLOCK > J->aim) {
+		/* the place it aims at is read first (a read for each voice): 40 ms on from here, and the
+		 * next pass aims there from its start, so every pass is as long. Too far past the line for
+		 * that: the next line
+		 */
+		int64_t aim = d / ENG_BLOCK + ENG_MS(40);
+
+		J->aim = 0;
+		if (aim * ENG_BLOCK > (int64_t)e->cfg.late_ms * 48 + ENG_MS(50) * ENG_BLOCK) {
+			J->lp = 1;
+		} else {
+			J->aim = (uint8_t)aim;
+		}
+	}
+	if (e->bpm_steps || d / ENG_BLOCK != J->aim) {
+		return;
+	}
+	if (!jam_loops(e) || (!rk && (e->spd_i != jam_spd0(e) || e->bpm != rd32(J->st0 + 72)))) {
+		if (J->taken) {
+			jam_let_go(e);
+		} else {
+			jam_end(e);
+		}
+		return;
+	}
+	if (J->again || (!J->eof && jam_avail(e) < ENG_JAM_RING / 2) || !jam_lp_ready(e)) {
+		return; /* a bar later */
+	}
+	jam_loop(e);
+}
+
 /* The replay at a block start: every logged event due now, in order. */
 static void jam_play(struct eng *e)
 {
 	struct eng_jam *J = &e->jam;
 
-	for (;;) {
+	for (; !(J->lp & 1u);) { /* (past its end event: nothing until the loop point) */
 		unsigned av = jam_avail(e);
 		uint32_t d, x = 0;
 		int a = jam_uleb(e, 0, av, &d), np = 0;
@@ -13281,7 +13754,7 @@ static void jam_play(struct eng *e)
 		if (J->last + d > J->at) {
 			return; /* not due yet */
 		}
-		J->late += J->last + d < J->at;
+		J->late += J->last + d < J->at && !J->lp; /* (the checks: the first pass's) */
 		uint8_t pay[5] = {0};
 
 		for (int i = 0; code >= ENG_JE_FDELTA && i < np; i++) {
@@ -13302,7 +13775,7 @@ static void jam_play(struct eng *e)
 			ev = (struct eng_ev){.type = ENG_EV_KEY, .a = code >> 1, .v = code & 1u};
 			J->snap = INT64_MIN;
 			apply(e, &ev);
-			J->snap_bad += (code & 1u ? jam_snapz(e) : 0) != x; /* (a release's snap is not logged) */
+			J->snap_bad += (code & 1u ? jam_snapz(e) : 0) != x && !J->lp; /* (a release's snap is not logged) */
 			jam_log(e, &ev); /* an overdub's new log */
 			continue;
 		}
@@ -13321,13 +13794,49 @@ static void jam_play(struct eng *e)
 		} else if (code == ENG_JE_CPU) {
 			ev = (struct eng_ev){.type = ENG_EV_CPU};
 		} else if (code == ENG_JE_CK) {
+			if (J->lp) {
+				continue; /* a later pass: the hand may have a part in it */
+			}
 			J->ck++;
 			if (jam_ck(e) != (uint16_t)(pay[0] | pay[1] << 8)) {
 				J->first_bad = J->ck_bad++ ? J->first_bad : J->at;
 			}
 			continue;
 		} else if (code == ENG_JE_END) {
-			jam_end(e);
+			if (!jam_loops(e)) {
+				if (e->cfg.jam_loop && !J->od && (J->lp || J->taken)) {
+					jam_let_go(e); /* the hand is in it (a song mixed in): no stop */
+				} else {
+					jam_end(e);
+				}
+				return;
+			}
+			/* it loops: the mix plays on to the bar line; a song speed the pass leaves on another
+			 * step goes back by the step's own rule (never refused: the take began there), and the
+			 * app feeds the log again
+			 */
+			int64_t late = e->M - bar_at(e, e->M);
+
+			/* (ended on a bar line, or inside the late window after it: the loop ends on that line) */
+			J->lp = late >= ENG_BLOCK && late <= (int64_t)e->cfg.late_ms * 48 ? 5 : 1;
+			if (J->lp == 1 || late / ENG_BLOCK > J->aim) {
+				J->aim = 0; /* (not where the last pass ended: aimed again at the loop point) */
+			}
+			/* the tap that ended the take is no part of it: its Function and Play let go here (a
+			 * Function the log holds for another reason too), so the bars' rest plays on the home layer
+			 */
+			e->snb.at = 0;
+			for (int k = ENG_PLAY; k <= ENG_FN; k += ENG_FN - ENG_PLAY) {
+				if (!(J->taken >> k & 1u) && (e->keys >> k & 1u || (k == ENG_FN && e->snb.st == 1))) {
+					on_key(e, k, false);
+				}
+			}
+			if (!(J->taken & ROCKER) && e->spd_i != jam_spd0(e)) {
+				(void)speed_go(e, jam_spd0(e), true);
+			}
+			J->again = true;
+			atomic_thread_fence(memory_order_release);
+			jam_wake(e);
 			return;
 		} else if (code == ENG_JE_TEMPO) { /* the clock's outcomes: applied, never re-decided */
 			ck_tempo(e, rd32(pay));
@@ -13446,7 +13955,12 @@ static void jam_pre(struct eng *e)
 		return;
 	}
 	case ENG_JAM_PLAY:
-		jam_play(e);
+		if (J->lp & 1u) {
+			jam_lp_wait(e); /* the loop point, when this block is on it: then the log from its start */
+		}
+		if (J->mode == ENG_JAM_PLAY) {
+			jam_play(e);
+		}
 		return;
 	default:
 		jam_want(e);
@@ -13480,8 +13994,53 @@ static void jam_live(struct eng *e, const struct eng_ev *ev)
 		   e->blk - J->lplay < TAP_BLOCKS && J->mode == ENG_JAM_PLAY) {
 		jam_end(e);
 	} else if ((ev->a == ENG_VUP || ev->a == ENG_VDN) && ev->v && J->mode == ENG_JAM_PLAY) {
+		int mv = e->mvol;
+
 		master_step(e, ev->a == ENG_VUP ? 1 : -1);
+		J->hvol = (int8_t)(J->hvol + e->mvol - mv); /* (the hand's: kept over a loop point) */
 	}
+}
+
+/* Live input in a looping replay (cfg.jam_loop), after jam_live's part (the stop, the master
+ * volume): a key or fader is the hand's from its first event on, as in an overdub, for the rest
+ * of the replay; the rocker's two sides go together (the song speed is theirs). A Play pressed
+ * under the hand's Function is the stop's own and goes no further; the vol keys take nothing.
+ */
+static void jam_hand(struct eng *e, const struct eng_ev *ev)
+{
+	struct eng_jam *J = &e->jam;
+
+	if (ev->type == ENG_EV_KEY && ev->a < ENG_KEYS) {
+		unsigned bit = 1u << ev->a, take = bit & ROCKER ? ROCKER : bit;
+
+		if (bit & VOLS) {
+			return;
+		}
+		if (ev->a == ENG_PLAY && (ev->v ? J->lkeys & 1u : J->lkeys & 16u)) {
+			J->lkeys = ev->v ? J->lkeys | 16u : J->lkeys & (uint8_t)~16u;
+			return;
+		}
+		bool held = (e->keys & bit) || (ev->a == ENG_FN && e->snb.st == 1);
+
+		if (!ev->v && !held) {
+			return; /* an up on a key nobody holds */
+		}
+		if ((take & ~bit) & e->keys & ~J->taken) { /* the rocker's other side, held by the log: let go */
+			on_key(e, ev->a == ENG_FWD ? ENG_RWD : ENG_FWD, false);
+		}
+		J->taken |= (uint16_t)take;
+		if (ev->v) {
+			if (held) {
+				return; /* the log holds it: held by the hand now, nothing applied */
+			}
+		}
+	} else if (ev->type == ENG_EV_FADER) {
+		J->taken |= (uint16_t)(1u << (10 + (ev->a & 3)));
+	} else {
+		return;
+	}
+	J->snap = INT64_MIN;
+	apply(e, ev);
 }
 
 /* Live input in an overdub's pass: a key or fader is the hand's from its first event on (a
@@ -13529,6 +14088,9 @@ static void jam_in(struct eng *e, const struct eng_ev *ev)
 	if (J->mode >= ENG_JAM_LOAD) {
 		if (ev->type != ENG_EV_RATE) { /* the log's read rate rules the replay */
 			jam_live(e, ev);
+			if (e->cfg.jam_loop && J->mode == ENG_JAM_PLAY) {
+				jam_hand(e, ev);
+			}
 		}
 		return;
 	}
@@ -13606,7 +14168,7 @@ static void jam_tail(struct eng *e)
 			   : jam_avail(e);
 
 	if ((jam_rec(e) && (w >= ENG_JAM_RING / 4 || eng_mrec_avail(e) >= ENG_MREC_RING / 2)) ||
-	    ((J->mode == ENG_JAM_FILL || J->mode == ENG_JAM_PLAY) && !J->eof &&
+	    ((J->mode == ENG_JAM_FILL || J->mode == ENG_JAM_PLAY) && (!J->eof || J->again) &&
 	     jam_avail(e) < ENG_JAM_RING / 2 && e->blk % 4 == 0)) {
 		jam_wake(e);
 	}

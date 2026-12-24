@@ -1257,7 +1257,8 @@ loop point. A key the jam is holding when you press it is held by you from there
 holds Function a fader you move lands in that layer. There is no way to give a control back but
 to take the jam again. The vol keys stay the master volume and take nothing (the jam's own
 volume steps start again each round, yours stay). Function + Play tapped stops, as before; held
-under your own Function it does nothing. A song you mix in: the jam cannot come round on it, so at the next loop point
+under your own Function it does nothing. On a unit whose vol pair is the stop, the pair held 1 s
+stops the replay too. A song you mix in: the jam cannot come round on it, so at the next loop point
 the replay is over and the music plays on, every control yours, nothing stopped or flashed. The
 power-off hold counts only your own Function, never one the jam holds.
 

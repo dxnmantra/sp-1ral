@@ -852,6 +852,7 @@ struct eng_jam {
 	volatile uint8_t od;    /* overdub: 0 none, 1 the log, 2 the log + the master record */
 	uint16_t taken;         /* overdub, a looping replay: controls the hand took over (keys 0-9, faders 10-13) */
 	uint32_t lplay, flash_saved;
+	uint32_t lpair;         /* replay: the block the hand's vol pair went down (0: not both held) */
 	/* master record: 0 off, 1 voices 7-8 reserved (armed, a replay of a jam that had it),
 	 * 2 recording (reserved + encoding into the write ring)
 	 */

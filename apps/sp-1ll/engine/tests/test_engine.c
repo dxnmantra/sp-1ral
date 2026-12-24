@@ -17511,6 +17511,27 @@ static void test_jam_loop_stop(void)
 	CHECK(E.jam.lp == 0 && jl_pass == 2 && P.offs == 0);
 	jl_step();
 	CHECK(E.jam.mode == ENG_JAM_IDLE && !E.playing);
+	/* where the vol pair is the stop (it decodes): held 1 s it stops the replay too; let go before, nothing */
+	jl_take(0, true);
+	E.cfg.pair = true;
+	jl_to(1, 100);
+	key(ENG_VUP, true);
+	key(ENG_VDN, true);
+	jl_to(1, 500);
+	key(ENG_VDN, false);
+	jl_to(1, 700);
+	CHECK(E.playing && E.jam.mode == ENG_JAM_PLAY);
+	key(ENG_VDN, true);
+	jl_to(1, 1190);
+	CHECK(E.playing && E.jam.mode == ENG_JAM_PLAY);
+	for (int i = 0; i < 20; i++) {
+		jl_step();
+	}
+	CHECK(!E.playing && E.jam.mode == ENG_JAM_IDLE && E.keys == 0);
+	key(ENG_VUP, false);
+	key(ENG_VDN, false);
+	jl_step();
+	CHECK(!E.playing && E.keys == 0);
 	/* the log holds Function from 300 on; the hand's Play held under it for 1 s is the engine's stop */
 	jl_gest = jl_g_wash;
 	jl_record(3500, true);

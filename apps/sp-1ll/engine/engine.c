@@ -14326,6 +14326,11 @@ static void jam_pre(struct eng *e)
 		return;
 	}
 	case ENG_JAM_PLAY:
+		if (e->cfg.jam_loop && !J->od && pair_stop(e) && (J->lkeys & 12u) == 12u &&
+		    e->blk - J->lpair >= STOP_BLOCKS) {
+			jam_end(e); /* the vol pair held 1 s: the stop */
+			return;
+		}
 		if (J->lp & 1u) {
 			jam_lp_wait(e); /* the loop point, when this block is on it: then the log from its start */
 		}
@@ -14370,6 +14375,8 @@ static void jam_live(struct eng *e, const struct eng_ev *ev)
 		master_step(e, ev->a == ENG_VUP ? 1 : -1);
 		J->hvol = (int8_t)(J->hvol + e->mvol - mv); /* (the hand's: kept over a loop point) */
 	}
+	/* the vol pair held 1 s, where it is the stop: a replay that loops stops by it too (jam_pre) */
+	J->lpair = (J->lkeys & 12u) == 12u ? (was & 12u) == 12u ? J->lpair : e->blk : 0;
 }
 
 /* Live input in a looping replay (cfg.jam_loop), after jam_live's part (the stop, the master

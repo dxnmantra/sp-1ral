@@ -1393,6 +1393,51 @@ static void test_track_rocker(void)
 	CHECK(!E.slot[1].half && E.slot[1].rev && E.nacks == 0);
 }
 
+/* A slot reversed at half speed runs back past the song's start and is silent there; turned
+ * forward again there (Track held + fwd, still at half speed: off the timeline, so it stays where
+ * it is) it is silent until it is back at the start. Its history is primed with silence and the
+ * decoded block is still the song's first: the fast run took that block as the voice's place and
+ * read as far before it as the voice was before the start (other memory as sound; far enough
+ * back, outside the engine).
+ */
+static void test_rev_past_start(void)
+{
+	const struct eng_voice *v;
+	int loud = 0, n = 0;
+
+	setup(1, 65536);
+	play_from_start();
+	run(100);
+	faders(0, 1023, 0, 0);
+	key(ENG_T2, true);
+	run(5);
+	tap(ENG_FWD);
+	tap(ENG_RWD);
+	key(ENG_T2, false);
+	run(500);
+	v = &E.voice[E.slot[1].va];
+	CHECK(E.slot[1].rev && E.slot[1].half && v->dir < 0 && v->ipos < -8000);
+	key(ENG_T2, true);
+	run(5);
+	tap(ENG_FWD);
+	key(ENG_T2, false);
+	run(5);
+	CHECK(!E.slot[1].rev && E.slot[1].half && v->dir > 0 && v->ipos < -8000 && !v->under);
+	for (; v->ipos < -ENG_BLOCK && n < 1000; n++) { /* (a block before the start: the interpolator reaches the first frames) */
+		step();
+		for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+			loud += out[i] != 0;
+		}
+	}
+	CHECK(n > 100 && n < 1000 && loud == 0);
+	run(50);
+	CHECK(v->ipos > 0 && !v->under && E.underruns == 0 && E.nacks == 0);
+	for (int i = 0; i < 2 * ENG_BLOCK; i++) {
+		loud += out[i] != 0;
+	}
+	CHECK(loud > 0); /* past the start: it sounds */
+}
+
 /* Function + rwd: brake to a stop over 2 beats, release = tape start, the voices rejoin the
  * clock.
  */
@@ -16379,6 +16424,7 @@ int main(int argc, char **argv)
 	test_speed_baked_play();
 	test_speed_baked_cue();
 	test_track_rocker();
+	test_rev_past_start();
 	test_brake();
 	test_fwd_nothing();
 	test_vroute();

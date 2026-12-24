@@ -11293,7 +11293,10 @@ static bool fast_bounds(const struct eng *e, int n, int64_t *lo, int64_t *hi)
 		if (wrap && *hi > t->lz - 1) {
 			*hi = t->lz - 1;
 		}
-		return *hi >= v->ipos;
+		/* (before the block: a slot that ran reversed past the song's start and was turned
+		 * forward there plays silence the general way, the decoded block is not its place)
+		 */
+		return *hi >= v->ipos && v->ipos + 3 >= f0;
 	}
 	if (wrap || v->ipos - 3 > top) { /* fetches ipos - 2 */
 		return false;

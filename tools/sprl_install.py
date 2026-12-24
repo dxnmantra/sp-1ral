@@ -15,6 +15,8 @@
   sprl_install.py mod ls                      # the 15 mod slots (installer 0.4.0+)
   sprl_install.py mod push blink.sprlmod --slot 0
   sprl_install.py mod rm --slot 0
+  sprl_install.py song push a.sp1l            # an sp-1ll song (installer 0.5.0+)
+  sprl_install.py song push --set a.sp1lset   # sp-1ll's set record: replaces the one there
 
 Protocol: docs/CONTRACTS.md §6 (to-installer: the console boot line, §2d). Slot 0 holds the installer by convention (§4). Mods (§9) go
 into the mod slots below the library; the engine (apps/engine) runs them.
@@ -604,10 +606,23 @@ def jam_commit(link, copy: int, header: bytes, blocks: int = READ_MAX):
               timeout=timeout_for(JAM_COMMIT, blocks))
 
 
-def song_push(link, song: bytes, progress=None) -> dict:
+def song_check(blob: bytes, is_set=False):
+    """Refuse a file that is not what `song push` was told it is: a song, or with --set a set
+    record (sprl_song.py set)."""
+    if not is_set:
+        sprl_song.check(blob)
+        return
+    if len(blob) < BLOCK or len(blob) % BLOCK:
+        raise sprl_song.SongError("a set record is a whole number of 512-byte blocks")
+    sprl_song.parse_set_record(blob)
+
+
+def song_push(link, song: bytes, progress=None, is_set=False) -> dict:
     """Write a checked song into free space (SONG_WRITE, 16 KiB requests), compare SONG_CRC
-    with the local crc32, then add it to the catalog. Returns its catalog entry."""
-    sprl_song.check(song)
+    with the local crc32, then add it to the catalog. Returns its catalog entry. is_set: the
+    file is a set record; its entry carries the set flag and the catalog's old set entry goes
+    (one set at a time), its blocks kept until the commit."""
+    song_check(song, is_set)
     end = song_info(link)["data_end"]
     active, seq, entries = song_catalog(link)
     start = sprl_song.allocate(entries, len(song) // BLOCK, end)
@@ -624,7 +639,12 @@ def song_push(link, song: bytes, progress=None) -> dict:
                                              timeout=timeout_for(SONG_CRC, k)))
         if crc != zlib.crc32(song[o * BLOCK:(o + k) * BLOCK]):
             raise InstallError(f"song read back differs at block {start + o}; catalog unchanged")
-    e = sprl_song.entry_for(song, start)
+    if is_set:
+        entries = [x for x in entries if not x["flags"] & sprl_song.F_SET]
+        e = dict(start=start, len=len(song) // BLOCK, uid=sprl_song.uid_of(song),
+                 flags=sprl_song.F_SET, title="set")
+    else:
+        e = sprl_song.entry_for(song, start)
     cat_commit(link, entries + [e], active, seq, end)
     return e
 
@@ -707,6 +727,9 @@ def main(argv=None) -> int:
     ssub.add_parser("ls", help="list the catalog")
     sp = ssub.add_parser("push", help="write a song file (sprl_song.py pack) and catalog it")
     sp.add_argument("song")
+    sp.add_argument("--set", action="store_true", dest="is_set",
+                    help="the file is a set record (sprl_song.py set): it replaces the "
+                         "catalog's set entry")
     sp.add_argument("--yes-overwrite-album", action="store_true",
                     help="first upload: overwrite the stock album area for good")
     sr = ssub.add_parser("rm", help="remove a catalog entry")
@@ -729,7 +752,7 @@ def main(argv=None) -> int:
         if a.cmd == "song" and a.song_cmd == "push":
             with open(a.song, "rb") as f:
                 blob = f.read()
-            sprl_song.check(blob)   # refuse a bad file before touching the device
+            song_check(blob, a.is_set)   # refuse a bad file before touching the device
         if a.cmd == "push":
             with open(a.sprl, "rb") as f:
                 blob = f.read()
@@ -789,8 +812,9 @@ def main(argv=None) -> int:
                 def sbar(done, total):
                     print(f"\rsong: {100 * done // total:3d}% ({done}/{total} B)",
                           end="" if done < total else "\n", file=sys.stderr, flush=True)
-                e = song_push(link, blob, sbar)
-                print(f"song at block {e['start']} ({e['len']} blocks) committed")
+                e = song_push(link, blob, sbar, a.is_set)
+                print(f"{'set' if a.is_set else 'song'} at block {e['start']} "
+                      f"({e['len']} blocks) committed")
             else:
                 song_rm(link, a.index)
                 print(f"song {a.index}: removed")

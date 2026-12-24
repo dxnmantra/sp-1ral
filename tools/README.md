@@ -122,6 +122,7 @@ tools/sprl_install.py mod rm --slot 0
 tools/sprl_install.py song info                  # song region + catalog copy (installer 0.5.0+)
 tools/sprl_install.py song ls                    # the sp-1ll catalog
 tools/sprl_install.py song push a.sp1l           # SONG_WRITE (16 KB), SONG_CRC, then the catalog
+tools/sprl_install.py song push --set a.sp1lset # a set record (sprl_song.py set): replaces the catalog's set
 tools/sprl_install.py song rm --index 0
 tools/sprl_song.py pack drums.wav bass.wav other.wav vocals.wav -o a.sp1l --bpm 120 --key Am
 tools/sprl_song.py sim-put a.sp1l --sim-dir DIR  # into DIR/emmc.img + its catalog (sim)

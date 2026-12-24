@@ -590,6 +590,41 @@ class Upload(unittest.TestCase):
         self.assertEqual(self.cli("song", "ls"), 0)
         self.assertEqual(self.cli("song", "info"), 0)
 
+    def catalog(self):
+        link, close = si.open_sim(self.state)
+        try:
+            return si.song_catalog(link)[2]
+        finally:
+            close()
+
+    def test_push_set(self):
+        files = {"a.sp1l": song(title="one"), "b.sp1l": song(title="two"),
+                 "first.sp1lset": ss.set_record(), "second.sp1lset": ss.set_from_json(SET_JSON)}
+        for name, data in files.items():
+            with open(os.path.join(self.d, name), "wb") as f:
+                f.write(data)
+        path = lambda name: os.path.join(self.d, name)  # noqa: E731
+        self.assertEqual(self.cli("song", "push", path("a.sp1l"), "--yes-overwrite-album"), 0)
+        self.assertEqual(self.cli("song", "push", path("b.sp1l")), 0)
+        songs = self.catalog()
+        # each kind of file is refused as the other, before the device
+        self.assertEqual(self.cli("song", "push", "--set", path("a.sp1l")), 1)
+        self.assertEqual(self.cli("song", "push", path("first.sp1lset")), 1)
+        self.assertEqual(self.catalog(), songs)
+        self.assertEqual(self.cli("song", "push", "--set", path("first.sp1lset")), 0)
+        self.assertEqual(self.cli("song", "push", "--set", path("second.sp1lset")), 0)
+        es = self.catalog()
+        sets = [e for e in es if e["flags"] & ss.F_SET]
+        self.assertEqual([e for e in es if not e["flags"] & ss.F_SET], songs)
+        self.assertEqual([(e["len"], e["uid"], e["title"]) for e in sets],
+                         [(25, ss.uid_of(files["second.sp1lset"]), "set")])
+        link, close = si.open_sim(self.state)
+        try:
+            self.assertEqual(si.region_read(link, sets[0]["start"], 25), files["second.sp1lset"])
+        finally:
+            close()
+        self.assertEqual(self.cli("song", "ls"), 0)
+
     def test_timeouts(self):
         self.assertAlmostEqual(si.timeout_for(si.SONG_WRITE, 16384), 2 * 32 * 1.5 + 5)
         self.assertAlmostEqual(si.timeout_for(si.SONG_CRC, 2048), 2048 * 0.8 + 5)

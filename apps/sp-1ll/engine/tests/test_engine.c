@@ -9598,7 +9598,9 @@ static void test_guard_speed(void)
 /* The way down to dry is never refused and never sticks (the owner's song, the three ways the
  * wash was found stuck on its top level): no room for a crossfade after the ring's whole ladder,
  * and the washed stems come down in place. The largest step between two samples of the output
- * over the way down, against the largest in the second before it.
+ * over the way down, against the largest in the same passage with no move: the wash left up, and
+ * the song dry all along (the 2 s before the move are other music: by where in the song the move
+ * falls they were 0.7 to 1.5 times it, with no click in it).
  */
 static int16_t dn_last[2];
 
@@ -9619,43 +9621,52 @@ static int dn_step(int blocks)
 	return worst;
 }
 
+/* The song to 2 s before the move, Function down: the wash at the top (or never raised), the layer's devices and the speed of `way`. */
+static void dn_setup(int way, bool wash)
+{
+	bk_owner();
+	if (way == 0) {
+		speed_taps(ENG_RWD, 1);
+	} else if (way == 2) {
+		bk_half(0);
+	}
+	fn_to(true);
+	if (wash) {
+		bk_fader(1, 255);
+	} else {
+		run(16);
+	}
+	run(1500);
+	if (way != 3) {
+		bk_fader(3, 255);
+		run(100);
+	}
+	if (way != 1) {
+		bk_fader(0, 255);
+		bk_fader(2, 255);
+	}
+	fn_to(false);
+	if (way == 1 || way == 3) {
+		speed_taps(ENG_FWD, 2);
+	}
+	run(700);
+	CHECK(E.bk.cur == (wash ? 4 : 0) && !E.bk.st && E.spd_i == (way == 0 ? -1 : way == 2 ? 0 : 2));
+	(void)dn_step(1000);
+	fn_to(true);
+}
+
 static void test_bake_down(void)
 {
 	for (int way = 0; way < 4; way++) {
 		uint32_t n0;
-		int before, over, gone = 0, model;
+		int same, up, over, gone = 0, model, len = 8;
 
-		bk_owner();
-		if (way == 0) {
-			speed_taps(ENG_RWD, 1);
-		} else if (way == 2) {
-			bk_half(0);
-		}
-		fn_to(true);
-		bk_fader(1, 255);
-		run(1500);
-		if (way != 3) {
-			bk_fader(3, 255);
-			run(100);
-		}
-		if (way != 1) {
-			bk_fader(0, 255);
-			bk_fader(2, 255);
-		}
-		fn_to(false);
-		if (way == 1 || way == 3) {
-			speed_taps(ENG_FWD, 2);
-		}
-		run(700);
-		CHECK(E.bk.cur == 4 && !E.bk.st && E.spd_i == (way == 0 ? -1 : way == 2 ? 0 : 2));
+		dn_setup(way, true);
 		model = bk_model();
 		n0 = E.nacks;
-		(void)dn_step(1);
-		before = dn_step(1000 - 7); /* (the fader at its bottom is taken 7 blocks on) */
-		fn_to(true);
 		fader(1, 0);
-		over = dn_step(8);
-		for (int b = 0; b < 1500 && (E.bk.cur || E.bk.st); b++) {
+		over = dn_step(8); /* (the fader at its bottom is taken 7 blocks on) */
+		for (int b = 0; b < 1500 && (E.bk.cur || E.bk.st); b++, len++) {
 			int d = dn_step(1);
 
 			over = d > over ? d : over;
@@ -9665,12 +9676,21 @@ static void test_bake_down(void)
 		for (int n = 0; n < ENG_SLOTS; n++) {
 			CHECK(E.slot[n].va >= 0 && !E.slot[n].cut && E.slot[n].mute.tgt == 1.0f && bk_at(n) == 0);
 		}
+		fn_to(false);
+		bk_done();
+		dn_setup(way, false); /* the same blocks of the song dry, and with the wash left up */
+		same = dn_step(len);
+		fn_to(false);
+		bk_done();
+		dn_setup(way, true);
+		up = dn_step(len);
+		same = up > same ? up : same;
 		/* with the ring up its last step makes the crossfade's room; with none: in place */
-		CHECK((way == 3 ? gone > 0 : way == 0 || gone == 0) && gone < 40 && over <= before + before / 4);
-		printf("  the wash down with no room (%s; the model %d of %d before): dry, %s (%d ms), the largest sample step %d (%d in the 2 s before), no refusal\n",
+		CHECK((way == 3 ? gone > 0 : way == 0 || gone == 0) && gone < 40 && len < 1500 && over <= same + same / 4);
+		printf("  the wash down with no room (%s; the model %d of %d before): dry, %s (%d ms), the largest sample step %d (%d in the same blocks with no move), no refusal\n",
 		       way == 0 ? "x 0.75, space + color + ring" : way == 1 ? "the ring, then x 1.5" :
 		       way == 2 ? "slot 1 at half speed, space + color + ring" : "space + color, then x 1.5",
-		       model, ENG_CPU_FRAME * 85 / 100, gone ? "in place, the washed stems cut" : "by crossfades, the ring off for them", 2 * gone, over, before);
+		       model, ENG_CPU_FRAME * 85 / 100, gone ? "in place, the washed stems cut" : "by crossfades, the ring off for them", 2 * gone, over, same);
 		fn_to(false);
 		bk_done();
 	}

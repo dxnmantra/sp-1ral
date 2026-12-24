@@ -123,6 +123,8 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + fwd held | | nothing; a granular set on a song with a baked wash: the wash off, it comes in over the set's ramp, at the fader's level; the wash on, the freeze for as long as it is held (each washed stem's bake loops where it is, the other stems play on) |
 | rwd / fwd tap | | the Play loop on: its length /2 / x2 (1/32 beat .. 4 bars; shorter: the loop is the part the song is in, no jump). No loop: the cue (the row above) |
 | fwd held (rwd held) | mix-in toward the cued song (back to each slot's previous song) | same |
+| a jam replaying: any key or fader but the vol keys | | that control is yours for the rest of the replay (jams: playing over a replay); the jam goes on with the others and loops |
+| a jam replaying: function + play tap | | stop the replay |
 | fwd held, then function | | gesture loop (below): a take begins on the bar line; again: it closes on the bar line and loops |
 | rwd held, then function | | the gesture loop goes, on the snap grid (a take: at once) |
 | function + track n | strike a chord of the song's key: Tracks 1-4 = chords 1, 4, 5, 6, pairs 1+2 / 3+4 / 2+3 = 2 / 3 / 7 (set setting `chord layout` steps, and a set from before it: chord n, pairs 5 / 6 / 7) | same, snapped to 1/16 |
@@ -1173,8 +1175,8 @@ run on the eMMC thread between the song reads through a 256 B ring the audio thr
 (full: dropped and counted, never waited on). Jams are listed after the set list, newest first
 (every engine version), and the set record can place them; taking a cued jam (fwd + Play)
 lands on the next bar (the mix plays on until then; stopped: at once), cuts to its start state
-and re-performs it, checking every checkpoint (triple flash on bar 1); live
-input is ignored but the volume and the Function + Play tap. A recording cut by a power loss
+and re-performs it, checking every checkpoint (triple flash on bar 1). The Function + Play tap
+stops it, the vol keys are the master volume. A recording cut by a power loss
 is kept at the next boot up to its last written block. Exit, restart and power-off save a
 recording first. The studio's jams panel makes the pool (512 MiB), lists, downloads and
 renders jams. A jam carries the engine's playback version, raised whenever a change makes a log
@@ -1228,6 +1230,36 @@ window to tighten it); **off**: every press acts where the hand put it. **Swing*
 54, 58, 62, 66 %) moves the 1/16 grid's off points later, 66 % being a triplet feel; the
 windows move with them. It applies to the 1/16 snap grid only: other grids, the fader glide's
 landing, roll and beat-repeat slices stay straight.
+
+**The replay loops.** A replayed jam comes round: at the first bar line after its end it starts
+again from its first gesture, with no stop and no gap (the songs' places at its start are read
+ahead; not read by the bar line: the loop comes a bar later, never an underrun), and goes round
+until it is stopped. Its length is the take rounded up to whole bars. A take ended up to 30 ms
+after a bar line (the set's late window) ends on that line: the loop comes 40 ms past it, each
+round begun as far into the take, the rounds as long as its bars (a card too slow to read the
+place in that time: the next line). The tap that ended the recording is not played: its Function
+is let go at the take's end, so up to the bar line the unit is on the home layer. Other keys the
+take holds at its end are let go at the loop point, and everything the take changed goes back to
+where it began (volumes, macros, cuts, reverse and half speed, the song speed by its own step on
+a beat, a loop, the layer, a wash: down by its own move). What rings on rings on: effect tails,
+the grains and the ring are not cut. The checkpoints are checked in the first round only. A
+round is whole 2 ms blocks, so it may come up to 2 ms off a bar, the same every round.
+Only a take on one set of songs at one tempo loops: one with a song change in it, one across a
+tapped tempo or recorded under a MIDI clock, and an overdub's pass, play once and stop.
+
+**Playing over a replay.** A key or fader is yours from the first time you press or move it,
+for the rest of the replay: the jam's own moves of it are dropped, and the loop point leaves it
+as you have it. A fader: its volume, and under Function its macro (fader 2 in a granular set:
+the wash's level). A Track key: its slot's cut, reverse and half speed. Function: the layer, and
+what you do in it. The rocker (either side takes both): the cue and, under Function, the song
+speed; the loop then comes on the bars of your tempo. Play: the loop it makes stays over the
+loop point. A key the jam is holding when you press it is held by you from there. While the jam
+holds Function a fader you move lands in that layer. There is no way to give a control back but
+to take the jam again. The vol keys stay the master volume and take nothing (the jam's own
+volume steps start again each round, yours stay). Function + Play tapped stops, as before; held
+under your own Function it does nothing. A song you mix in: the jam cannot come round on it, so at the next loop point
+the replay is over and the music plays on, every control yours, nothing stopped or flashed. The
+power-off hold counts only your own Function, never one the jam holds.
 
 **Master record** (the set's `master record` setting, off by default). A jam then also records
 what is heard: the output after the limiter, IMA-ADPCM (the song format's 512 B blocks, a

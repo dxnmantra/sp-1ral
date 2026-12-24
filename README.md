@@ -57,6 +57,10 @@ keep the device recoverable ([recovery and its limits](docs/GETTING-STARTED.md#7
 
 ## Quick start: from a stock SP-1 to playing your own song
 
+> **A fast follow is coming.** These steps are new. The next update removes the typed `UNTESTED`
+> word for the release's own files and brings the older status notes in the other docs in line
+> with what has run on hardware. The release has `installer.sprl`; use it in step B4.
+
 No terminal and no build: a browser, a USB-C data cable and three downloads. Read the warning
 above first. **Part A replaces the stock Teenage Engineering firmware for good, and the first
 song upload in part C overwrites the stock album for good. There is no way back from either.**

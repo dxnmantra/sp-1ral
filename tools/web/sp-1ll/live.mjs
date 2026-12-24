@@ -47,10 +47,12 @@ export class Live {
     this.held = this.stat().refused; // the preroll out of the cycle mean; the load's refusals kept for the next stat
     x.sp1ll_live_ev(1, K.play, 1);
     this.up = true; // play's key-up after the first block
+    this.early = [];
     return 0;
   }
 
-  key(k, down) { this.x.sp1ll_live_ev(1, k, down ? 1 : 0); }
+  // (a key that comes while the begin's own Play is still down waits for its release: under a held Play, Function is no layer)
+  key(k, down) { if (this.up) this.early.push([k, down]); else this.x.sp1ll_live_ev(1, k, down ? 1 : 0); }
   fader(n, v) { this.faders[n] = v = Math.max(0, Math.min(1023, Math.round(v))); this.x.sp1ll_live_ev(2, n, v); }
 
   /** A new header (512 B) for the same audio: the chains and macros that changed reload, playback runs on. */
@@ -79,7 +81,7 @@ export class Live {
   step() {
     const x = this.x;
     x.sp1ll_live_next();
-    if (this.up) { this.up = false; x.sp1ll_live_ev(1, K.play, 0); }
+    if (this.up) { this.up = false; x.sp1ll_live_ev(1, K.play, 0); for (const [k, down] of this.early) this.key(k, down); }
     return new Int16Array(x.memory.buffer, x.sp1ll_render_out(), 192);
   }
 

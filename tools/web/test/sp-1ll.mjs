@@ -2111,6 +2111,12 @@ test("p: a song begun again takes its speed step and its cuts with it: begin(at,
     const s = L.stat(); assert.deepEqual([s.speed, s.cut], [-1, 1], "the report of a song stepped and cut by its keys");
     assert.equal(L.begin(s.pos, s), 0); for (let b = 0; b < 100; b++) L.step();
     const again = L.stat(); assert.deepEqual([again.speed, again.cut], [-1, 1], "begun again where it was: as it was"); }
+  // a key pressed before the song's first block (the begin's own Play still down) counts all the same: function, then the rocker's tap
+  { const L = new LV.Live(WASM(), img); L.set = SETM.setRecord({ settings: { pads: "hot cues" } }).slice(0, 512); L.begin(0);
+    L.key(LV.K.fn, 1); for (let b = 0; b < 50; b++) L.step();
+    L.key(LV.K.rwd, 1); L.key(LV.K.rwd, 0); for (let b = 0; b < 50; b++) L.step();
+    L.key(LV.K.fn, 0); for (let b = 0; b < 50; b++) L.step();
+    assert.equal(L.stat().speed, -1, "function down before the first block, then rwd tapped: the step down"); }
   // a chord set: the rocker is the chords', no key steps the speed there (the engine could not have been at one); the cuts are kept
   assert.deepEqual((({ speed, cut }) => [speed, cut])(begun({ speed: -1, cut: 1 }, "chords")), [0, 1], "a chord set");
 });

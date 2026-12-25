@@ -118,7 +118,7 @@ When it did not work:
 ### B. Install sp-1ll
 
 Installing to a slot from this page has run on a real SP-1, and so have these two files
-(installer 0.10.0 and sp-1ll 0.26.1, pushed with the command-line tool). The installer must be
+(installer 0.10.0 and sp-1ll 0.26.2, pushed with the command-line tool). The installer must be
 running (Play 1 lit) and the cable plugged in.
 
 1. On the same page, in the panel **launcher slots**, click **connect installer…**.
@@ -134,7 +134,7 @@ running (Play 1 lit) and the cable plugged in.
    repeat part A.
 5. Click slot 1.
 6. Click **install…** and choose `sp-1ll.sprl`.
-7. The dialog says "sp-1ll 0.26.1: run on hardware." Click **install into slot 1**.
+7. The dialog says "sp-1ll 0.26.2: run on hardware." Click **install into slot 1**.
 8. Wait for the progress bar. It worked when the line says "Slot 1: sp-1ll … installed." and
    slot 1 shows sp-1ll in the list.
 9. Do not click **start** yet. Songs are uploaded through the installer, so do part C first.

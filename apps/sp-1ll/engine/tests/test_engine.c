@@ -14016,6 +14016,78 @@ static void test_bake_layer(void)
 	bk_done();
 }
 
+/* A set whose devices have a second sound (byte 173 = 2): each scene is its own settings over the
+ * fader's whole travel; a swap changes them at the press with the device's wet dipped for a block,
+ * the amount as it is; a hold swaps back; the lift goes to the first. With 173 = 1 the second
+ * scene's bytes are not read.
+ */
+static void test_bake_two_sounds(void)
+{
+	static const uint8_t row[2][17] = {
+		{128, 150, 128, 180, 80, 0, 128, 120, 60, 0, 200, 150, 128, 128, 128, 160, 0},
+		{128, 230, 160, 255, 200, 60, 100, 200, 0, 140, 128, 230, 90, 200, 180, 200, 90},
+	};
+	uint8_t set[512] = {0};
+	const uint8_t *gp;
+
+	for (int i = 0; i < 2; i++) {
+		memcpy(set + 178 + 7 * i, row[i], 7);
+		memcpy(set + 479 + 9 * i, row[i] + 7, 9);
+		set[497 + 2 * i] = row[i][16];
+	}
+	bk_setup(3, true);
+	gp = E.gr.p;
+	set[173] = 1;
+	eng_wash_cfg(&E.cfg, set);
+	CHECK(E.cfg.wsc_on && !E.cfg.wsc_two);
+	set[173] = 2;
+	eng_wash_cfg(&E.cfg, set);
+	CHECK(E.cfg.wsc_on && E.cfg.wsc_two && !memcmp(E.cfg.wsc, row, sizeof(row)));
+	E.cfg.snap_on = ENG_SNAP_OFF;
+	key(ENG_FN, true);
+	step();
+	bk_fader(0, 255);
+	bk_fader(2, 255);
+	bk_fader(3, 255);
+	bk_fader(1, 255);
+	run(500);
+	/* the first scene: the whole device at the fader's top */
+	CHECK(!E.bk.sc && E.bk.v[0] == 255 && E.bk.v[2] == 255 && E.bk.v[3] == 255 && E.bk.cur == 3);
+	CHECK(gp[ENG_GP_VERB] == 160 && gp[ENG_GP_COLOR] == 120 && gp[ENG_GP_BANK + ENG_BK_WET] == 180 && gp[ENG_GP_BANK + ENG_BK_DECAY] == 150);
+	/* a tap on each: the second's settings, the amounts as they are */
+	static const int tk[3] = {ENG_T1, ENG_T3, ENG_T4};
+	for (int i = 0; i < 3; i++) {
+		key(tk[i], true);
+		step();
+		CHECK(i != 0 || E.fx[ENG_FX_VERB].egn < 10);
+		run(5);
+		key(tk[i], false);
+		run(50);
+	}
+	CHECK(E.bk.sc == 13 && !E.bk.swc && E.bk.v[0] == 255 && E.bk.v[2] == 255 && E.bk.v[3] == 255);
+	CHECK(gp[ENG_GP_VERB] == 200 && gp[ENG_GP_COLOR] == 200 && gp[ENG_GP_COLOR + 2] == 140 && E.bk.cn == 90);
+	CHECK(gp[ENG_GP_BANK + ENG_BK_WET] == 255 && gp[ENG_GP_BANK + ENG_BK_DECAY] == 230 && E.fx[ENG_FX_VERB].egn == 10);
+	/* the second's travel is whole too: a low fader is a low amount */
+	bk_fader(0, 40);
+	run(200);
+	CHECK(E.bk.v[0] == 40 && E.gr.von);
+	/* held: back when let go */
+	key(ENG_T4, true);
+	run(200);
+	CHECK(E.bk.sc == 5 && gp[ENG_GP_BANK + ENG_BK_DECAY] == 150);
+	key(ENG_T4, false);
+	run(50);
+	CHECK(E.bk.sc == 13 && gp[ENG_GP_BANK + ENG_BK_DECAY] == 230);
+	/* the lift: all first scenes */
+	key(ENG_T2, true);
+	run(1010);
+	key(ENG_T2, false);
+	key(ENG_FN, false);
+	run(500);
+	CHECK(!E.bk.sc && !E.bk.swc && !E.gr.von && !E.gr.con && !E.gr.bon && !E.bk.cur && E.underruns == 0);
+	bk_done();
+}
+
 /* A song change under a bake: each slot the roll takes to the next song plays that song's bake of
  * its stem at the level the wash is at, from its first sample there (no stem of either song's
  * washed ones is read); the fader's bottom lands in the new song.
@@ -18237,6 +18309,7 @@ int main(int argc, char **argv)
 	test_bake_guard_hand();
 	test_bake_model();
 	test_bake_layer();
+	test_bake_two_sounds();
 	test_bake_scene_seam();
 	test_bake_fwd();
 	test_bake_route();

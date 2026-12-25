@@ -1562,6 +1562,12 @@ test("k: set record == sprl_song.set_from_json (16 scenes, 8 shapes, settings, i
   // a set json from when a device had two scenes of its own: its first is the device, in both packers
   { const old = { settings: { pads: "granular", wash: { entry: 3, ramp: 8, on: "group", scenes: { ring: [[1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11, 12, 13, 14]], color: [[21, 22, 23, 24, 51], [25, 26, 27, 28, 52]], space: [[31, 32, 33, 34, 35], [36, 37, 38, 39, 40]] } } } };
     eqBytes(setRecord(old), wr, "two scenes: the first"); eqBytes(pySet(old), wr, "two scenes: the first (sprl_song)"); }
+  // wash.second: each device's second scene is a sound of its own, in both packers; not without wash.devices
+  { const two = { settings: { wash: { ...ws.settings.wash, second: { ring: [8, 9, 10, 11, 12, 13, 14], color: [25, 26, 27, 28, 52], space: [36, 37, 38, 39, 40] } } } }, r = setRecord(two);
+    eqBytes(r, pySet(two), "a second sound");
+    assert.deepEqual([r[173], [...r.subarray(178, 192)], [...r.subarray(479, 497)], r[497], r[498], r[499]],
+      [2, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], [21, 22, 23, 24, 31, 32, 33, 34, 35, 25, 26, 27, 28, 36, 37, 38, 39, 40], 51, 0, 52]);
+    assert.throws(() => setRecord({ settings: { wash: { second: two.settings.wash.second } } }), /wash\.second/); }
   assert.deepEqual([...setRecord({ settings: { wash: { entry: 0 } } }).subarray(173, 176)], [0, 0, 0]);
   // the wash's movers (bytes 501-506): none given = none, as []; shape | amount << 3, target | period << 3
   assert.deepEqual([...wr.subarray(501, 507)], [0, 0, 0, 0, 0, 0]);

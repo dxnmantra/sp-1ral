@@ -622,7 +622,10 @@ just over half (128 of 255) to all. So a scene never changes what the device sou
 half has the whole travel. The Track key under the fader swaps
 the scene at the press (a tap stays, a hold is only while held; a second scene's LED blinks on the
 beat): the amount goes to the same fader place's in the other half, 2 of 255 a block (the largest
-jump in an eighth of a second), nothing dipped and no tail cut. In the layer, held or latched, the Track keys are these scene keys: a washed stem is cut at
+jump in an eighth of a second), nothing dipped and no tail cut. A set can give each device a second
+sound instead (`wash.second` beside `wash.devices` in the set json, not in the studio's plate): then
+each scene is its own sound over the fader's whole travel, and a swap dips the device for a block
+and cuts its tail. In the layer, held or latched, the Track keys are these scene keys: a washed stem is cut at
 home. Track 2 tapped holds a bar loop (the bakes loop with the song); held 2 s it arms the lift
 (its LED flickers), fired by the Function release, by the next Function tap in a latched layer, or
 by itself 2 bars on: every device at its bottom and in its first scene, the stems dry again (one

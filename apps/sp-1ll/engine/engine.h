@@ -385,13 +385,15 @@ struct eng_cfg {
 	uint8_t scene_take;   /* set setting: a scene's take all, 0 roll (default), 1 all on the bar, 2 cut */
 	uint8_t vroute;       /* set setting: ENG_VR_* key routing for a dead vol key (default stock) */
 	uint8_t pads;         /* set setting: ENG_PAD_* what Function + Track plays (default chords) */
-	uint8_t wsc[17];      /* set: the wash layer's devices (bytes 173 = 1, 178-184, 479-487, 497):
+	uint8_t wsc[2][17];   /* set: the wash layer's devices (bytes 173 = 1, 178-184, 479-487, 497):
 			       * ring (pitch, decay, tone, wet, waves, noise, rate), color (drive,
 			       * wow, crush, tone), space (decay, tone, smear, time, wet), then the
 			       * color's noise, each of 255: the device at its fader's top in its
-			       * second scene
+			       * second scene. [1]: the second scene's own (185-191, 488-496, 499),
+			       * read with wsc_two only
 			       */
-	bool wsc_on;          /* set byte 173 = 1: the set's devices, else the defaults */
+	bool wsc_on;          /* set byte 173 = 1 or 2: the set's devices, else the defaults */
+	bool wsc_two;         /* set byte 173 = 2: a device's two scenes are two sounds, each the fader's whole travel */
 	uint8_t w_entry;      /* set byte 175: the level Function + fwd held enters at, 0 = the deepest */
 	uint8_t w_ramp;       /* set byte 174: that entry's ramp in quarter beats, 0 = 4 (a beat) */
 	bool w_grp;           /* set byte 500 = 2: the wash layer's color and space are on the wash only (default: the whole mix) */
@@ -1207,6 +1209,7 @@ struct eng {
 		bool frz;        /* the freeze: the bakes loop where they were */
 		uint8_t v[4];    /* the devices' amounts (their faders by their scenes) and, 1, the wash's fader, of 255 */
 		uint8_t sc;      /* devices in their second scene (bit n: fader n's) */
+		uint8_t swc;     /* wsc_two: a scene swapped, the device's tail is cut after this block (bits) */
 		uint8_t cn;      /* the color's noise, of 255 (by the amount) */
 		uint8_t lift;    /* the lift: 1 armed */
 		uint8_t fwd;     /* Function + fwd: 1 down, 2 held past a tap (the entry or the freeze fired) */

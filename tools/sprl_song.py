@@ -555,20 +555,27 @@ def set_record(lanes=(), threshold=12, floor=0, settings=None, shapes=(), items=
     b[192:479] = grain_map_bytes(st.get("grain_map"))
     w = st.get("wash") or {}
     # the devices' sound: wash.devices, a row a device; a json from when a device had two scenes of
-    # its own (wash.scenes, two rows a device) is taken by its first. The bytes a second scene had
-    # (185-191, 488-496, 499) stay 0.
+    # its own (wash.scenes, two rows a device) is taken by its first. wash.second,
+    # rows as wash.devices': each device's second scene is that other sound (173 = 2, the bytes
+    # 185-191, 488-496, 499), else those stay 0.
     dev = w.get("devices") or {d: (r or [None])[0] for d, r in (w.get("scenes") or {}).items()}
-    b[173:176] = bytes([1 if dev else 0, _u8(w.get("ramp", 0), "wash.ramp", 64),
+    second = w.get("second")
+    if second and not w.get("devices"):
+        raise ValueError("wash.second: wash.devices too")
+    b[173:176] = bytes([2 if second else 1 if dev else 0, _u8(w.get("ramp", 0), "wash.ramp", 64),
                         _u8(w.get("entry", 0), "wash.entry", 8)])
-    if dev:
+    for i, rows in enumerate((dev, second)):
+        if not rows:
+            continue
+
         def row(d):
-            r = dev.get(d)
+            r = rows.get(d)
             if not isinstance(r, list) or len(r) != len(WASH_KEYS[d]):
                 raise ValueError(f"wash.devices.{d}: {len(WASH_KEYS[d])} values")
             return [_u8(v, f"wash.devices.{d}") for v in r]
-        b[178:185] = bytes(row("ring"))
-        b[479:488] = bytes(row("color")[:4] + row("space"))
-        b[497] = row("color")[4]  # the color's noise
+        b[178 + 7 * i:185 + 7 * i] = bytes(row("ring"))
+        b[479 + 9 * i:488 + 9 * i] = bytes(row("color")[:4] + row("space"))
+        b[497 + 2 * i] = row("color")[4]  # the color's noise
     b[500] = _opt(WASH_ON, w.get("on"), "wash.on")
     b[501:507] = wash_movers(w.get("movers"))
     for i, s in enumerate(shapes):

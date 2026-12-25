@@ -128,7 +128,7 @@
           <tr><td><kbd>function</kbd> + <kbd>play</kbd> tap, <kbd>function</kbd> kept down</td><td></td><td>the <a href="#snap-back">snap-back hold</a>: change the mix, let go, it all returns</td></tr>
           <tr><td><kbd>fwd</kbd> held, then <kbd>function</kbd></td><td></td><td>a <a href="#gesture-loops">gesture loop</a>: the take begins on the bar line; again: it closes on the bar line and loops</td></tr>
           <tr><td><kbd>rwd</kbd> held, then <kbd>function</kbd></td><td></td><td>the <a href="#gesture-loops">gesture loop</a> goes, on the snap grid</td></tr>
-          <tr><td><kbd>fwd</kbd> / <kbd>rwd</kbd> tap, no loop on</td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
+          <tr><td><kbd>fwd</kbd> / <kbd>rwd</kbd> tap (under 500 ms), no loop on</td><td colspan="2">cue the next / previous song, around past either end (1.5 s: the <a href="#leds">leds</a> show which)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> held 500 ms</td><td></td><td>where the set has it (<a href="#rocker-settings">rocker settings</a>; a granular set always): <a href="#brake">brake</a> to a stop over 2 beats; let go: it comes back and rejoins the clock. the <kbd>play</kbd> row fades and rises with it, all four alike</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>rwd</kbd> / <kbd>fwd</kbd> tap (under 500 ms)</td><td></td><td>the song speed one step down / up on the next beat (an octave, a fifth, a fourth below .. above; the pitch moves with it, unless the song carries the step baked with the pitch kept). the <kbd>play</kbd> row shows the step while <kbd>function</kbd> is held and for 1 s when it lands: x 1 all four dim; slower: dark from <kbd>play</kbd> 1, one LED a step; faster: half bright from <kbd>play</kbd> 4, one LED a step; the beat's dot on top. a chord set: the chords' rocker instead (below)</td></tr>
           <tr><td><kbd>function</kbd> + <kbd>fwd</kbd> held</td><td></td><td>nothing</td></tr>
@@ -209,7 +209,7 @@
         the vol keys only ever change the volume; the rocker is the time control.</p>
       <h3 class="sub">why</h3>
       <p>a cut is immediate, with a 2 ms ramp so it does not click. there is no fade-out cut on purpose: fade with the fader, then cut.
-        a cut slot keeps its place and comes back exactly in time. the song's end stops and rewinds to its start.</p>
+        a cut slot keeps its place and comes back exactly in time. at the song's end the next song on the card plays (one you cued comes first); after the last one it stops and rewinds.</p>
     </section>
 
     <section class="plate" id="loops">
@@ -274,7 +274,7 @@
       <p>hold <kbd>rwd</kbd> instead to go back to each slot's previous song.</p>
       <h3 class="sub">why</h3>
       <p>songs change stem by stem, on the bar, at one shared tempo. when one song holds 3 of the 4 slots it leads, and the tempo glides to it over 2 bars.
-        if the card or the cpu cannot carry another stem the move is refused with a nack and nothing changes; take all and the roll try that slot again on the next bar.</p>
+        if the card or the cpu cannot carry another stem the move is refused with a nack and nothing changes; take all and the roll try that slot again on the next bar. two songs at different tempos: take all changes all four stems at once on the next bar, at the new song's tempo.</p>
     </section>
 
     <section class="plate" id="set-list">

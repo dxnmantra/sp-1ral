@@ -603,7 +603,7 @@ static void test_cut(void)
 	key(ENG_T4, true);
 	run(2);
 	CHECK(E.slot[1].mute.v == 1.0f && E.slot[0].mute.v == 0.0f && E.slot[3].mute.v == 0.0f);
-	run(200); /* held: momentary cuts */
+	run(260); /* held past a tap: momentary cuts */
 	key(ENG_T1, false);
 	key(ENG_T3, false);
 	key(ENG_T4, false);
@@ -1062,6 +1062,92 @@ static void test_cue_wrap(void)
 	printf("  cue wraps: vol- from the first cues the last, vol+ from the last the first\n");
 }
 
+static int slot_song(int n);
+
+/* Function + Play held: stopped. */
+static void transport_off(void)
+{
+	key(ENG_FN, true);
+	run(5);
+	key(ENG_PLAY, true);
+	run(520);
+	key(ENG_PLAY, false);
+	run(5);
+	key(ENG_FN, false);
+	run(300);
+	CHECK(!E.playing);
+}
+
+/* Skip to the next song: a hand's rocker tap (up to 500 ms) cues it, fwd + Play takes it, under
+ * the measured CPU cap: stopped every slot at once, playing a slot a bar.
+ */
+static void test_skip_song(void)
+{
+	static const int ms[] = {60, 248, 300, 498, 500};
+
+	for (int i = 0; i < 10; i++) {
+		bool play = i >= 5, tapped = ms[i % 5] < 500;
+
+		setup_cap(1);
+		run(100);
+		if (play) {
+			play_from_start();
+		}
+		uint32_t nk = E.nacks;
+
+		key(ENG_FWD, true);
+		run(ms[i % 5] / 2);
+		key(ENG_FWD, false);
+		run(300);
+		CHECK(E.cue_idx == (tapped ? 1 : 0));
+		key(ENG_FWD, true);
+		run(50);
+		key(ENG_PLAY, true);
+		run(50);
+		key(ENG_PLAY, false);
+		run(10);
+		key(ENG_FWD, false);
+		run(play ? 6000 : 10);
+		CHECK(E.nacks == nk && E.playing == play);
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			CHECK(E.slot[n].vb < 0 && E.slot[n].va >= 0 &&
+			      (E.tl[E.voice[E.slot[n].va].tl].song.lba == items[1].lba) == tapped);
+		}
+	}
+	/* a song at another tempo: four stretched voices and a crossfade are over the cap, so all four
+	 * change together from its cue, at its tempo, on a bar line; back again the same way
+	 */
+	for (int play = 0; play < 2; play++) {
+		setup_cap(1);
+		play_from_start();
+		run(700);
+		if (!play) {
+			transport_off();
+		}
+		for (int i = 0; i < 2; i++) {
+			int to = i ? 0 : 2, moved = 0;
+
+			cue_next(-1 + 2 * i); /* around to the last, then to the first */
+			CHECK(E.cue_idx == to);
+			take_all(ENG_FWD);
+			for (int b = 0; b < 4000 && slot_song(0) != to; b++) {
+				step();
+				moved += slot_song(1) == to || slot_song(2) == to || slot_song(3) == to;
+			}
+			for (int n = 0; n < ENG_SLOTS; n++) {
+				CHECK(slot_song(n) == to && E.slot[n].vb < 0);
+			}
+			CHECK(moved <= 1 && E.bpm == (to ? 100u : 120u) << 16 && E.bpm_steps == 0 && E.playing == play);
+			CHECK(E.tl[E.voice[E.slot[0].va].tl].inc_q == (uint64_t)1 << 32);
+			CHECK(E.tl[E.voice[E.slot[0].va].tl].S <= ENG_BLOCK && E.g0_k == 0);
+			run(500);
+			CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+		}
+		CHECK(E.nacks == 0 && E.refusals == 0 && E.underruns == 0 && P.bad == 0);
+	}
+	printf("  skip: a rocker tap under 500 ms cues, fwd + Play takes all four, stopped or playing, another tempo too\n");
+}
+
 static void test_swap(void)
 {
 	setup(1, 65536);
@@ -1285,7 +1371,7 @@ static void test_rocker_len(void)
 	}
 	CHECK(E.loop_e == -5 && E.loop_on);
 	key(ENG_FWD, true);
-	run(150); /* a hold: the mix-in layer, the length stays */
+	run(260); /* a hold: the mix-in layer, the length stays */
 	key(ENG_FWD, false);
 	run(20);
 	CHECK(E.loop_e == -5);
@@ -3573,7 +3659,7 @@ static void test_cpu_cap(void)
 	CHECK(!st0 && st && a == b);
 
 	/* take all over the cap (its crossfade does not fit): refused whole, once, nothing waits
-	 * for a bar; asked again with room it goes, one slot per bar
+	 * for a bar; asked again with room it goes, one slot per bar (a tapped tempo: no skip)
 	 */
 	setup_cap(1);
 	E.capacity = 1300; /* the queued slot's reads fit: only the CPU cap refuses */
@@ -3585,6 +3671,7 @@ static void test_cpu_cap(void)
 
 	E.cfg.cost[ENG_CY_OVERHEAD] += left - (2 * cy[ENG_CY_XFADE] - cy[ENG_CY_VOICE]) -
 				       (read_cy(5) - read_cy(4)) + 1;
+	E.tap_bpm = E.bpm;
 	nk = E.nacks;
 	take_all(ENG_FWD);
 	run(2100); /* two bars */
@@ -3593,6 +3680,7 @@ static void test_cpu_cap(void)
 		CHECK(E.voice[E.slot[n].va].tl == 0);
 	}
 	E.cfg.cost[ENG_CY_OVERHEAD] = over;
+	E.tap_bpm = 0;
 	nk = E.nacks;
 	take_all(ENG_FWD);
 	int64_t t0 = E.M;
@@ -8180,6 +8268,35 @@ static void test_triple_taps(void)
  * gone in 4 s); the transport stops, the songs rewind to frame 0 (not a block on: the stop's fade
  * block no longer plays their first frames), and play again from there, frame exact.
  */
+/* A song's end: the list's next one plays by itself, at its own tempo; one cued by hand comes
+ * first; the last one stops (test_song_end).
+ */
+static void test_song_next(void)
+{
+	for (int hand = 0; hand < 2; hand++) {
+		int gap = 0, songs = 1;
+
+		setup_cap(1);
+		play_from_start();
+		if (hand) {
+			cue_next(1);
+			cue_next(1);
+		}
+		for (int b = 0; b < (hand ? 2 : 3) * (FRAMES / ENG_BLOCK + 500); b++) {
+			int was = slot_song(0);
+
+			step();
+			songs += slot_song(0) != was;
+			gap += !E.playing && slot_song(0) != 2;
+			CHECK(eng_fx_cycles(&E) <= eng_fx_budget(&E));
+		}
+		CHECK(songs == (hand ? 2 : 3) && slot_song(0) == 2 && slot_song(3) == 2);
+		CHECK(!E.playing && !E.next_up && E.bpm == 100u << 16 && gap < 200);
+		CHECK(E.nacks == 0 && E.underruns == 0 && P.bad == 0);
+	}
+	printf("  song end: the next song plays by itself (a cued one first), the last one stops\n");
+}
+
 static void test_song_end(void)
 {
 	for (int k = 0; k < 5; k++) {
@@ -8189,6 +8306,7 @@ static void test_song_end(void)
 		lofi_half = k >= 3;
 		make_songs();
 		setup(0, 65536);
+		eng_set_list(&E, items, 1, 0); /* nothing after it */
 		play_from_start();
 		if (k == 4) {
 			CHECK(eng_fx_latch(&E, ENG_FX_GRAIN, 0)); /* (from outside: it left the chains) */
@@ -15426,10 +15544,12 @@ static void test_gloop(void)
 	setup(0, 65536);
 	gl_take_begin();
 	n0 = E.nacks;
-	for (int i = 0; i < 62; i++) { /* momentary cuts: 2 events each */
-		key(ENG_T1 + i % 2, true);
-		run(127);
-		key(ENG_T1 + i % 2, false);
+	for (int i = 0; i < 31; i++) { /* momentary cuts, 2 events each, two tracks at a time */
+		key(ENG_T1, true);
+		key(ENG_T2, true);
+		run(256);
+		key(ENG_T1, false);
+		key(ENG_T2, false);
 		run(2);
 	}
 	run(40);
@@ -17511,7 +17631,7 @@ static void test_jam_loop_hand(void)
 	jl_to(1, 1300);
 	CHECK(!(E.keys >> ENG_FN & 1u) && E.ctx == 0 && E.underruns == 0);
 	/* a key the hand holds over the loop point keeps its time: 200 ms over it is a tap (the cut
-	 * stays), 400 ms a hold (the cut ends with it). The take was ended by the Function + Play tap:
+	 * stays), 600 ms a hold (the cut ends with it). The take was ended by the Function + Play tap:
 	 * its Function is let go at the take's end, so from there to the bar line the Track key is the
 	 * home layer's, a cut
 	 */
@@ -17527,7 +17647,7 @@ static void test_jam_loop_hand(void)
 	key(ENG_T1, false);
 	jl_to(1, 45);
 	CHECK(E.slot[0].cut);
-	jl_to(1, 1900);
+	jl_to(1, 1800);
 	key(ENG_T1, true);
 	jl_to(2, 100);
 	CHECK(!E.slot[0].cut);
@@ -17965,6 +18085,7 @@ int main(int argc, char **argv)
 	test_take_all();
 	test_pickup();
 	test_cue_wrap();
+	test_skip_song();
 	test_guard_voices();
 	test_guard_back();
 	test_late_step();
@@ -18017,6 +18138,7 @@ int main(int argc, char **argv)
 	test_cpu_model();
 	test_triple_taps();
 	test_song_end();
+	test_song_next();
 	test_lofi();
 	test_lofi_stems();
 	test_half();

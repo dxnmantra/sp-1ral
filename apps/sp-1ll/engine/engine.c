@@ -32,7 +32,8 @@ enum { X_NONE, X_AUTO, X_FADER, X_PARK, X_BAKE }; /* who moves a slot's crossfad
 /* roll while the rocker is held / take all; a scene's take all by the set's transition (one
  * slot a bar, as ROLL_TAKE; every slot on the bar; every slot cut on the bar)
  */
-enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE, ROLL_ALL, ROLL_CUT };
+enum { ROLL_OFF, ROLL_HOLD, ROLL_TAKE, ROLL_ALL, ROLL_CUT,
+       ROLL_SKIP /* take all as a skip: every slot at once, the tempo with them (skip_take) */ };
 enum { TAPE_OFF, TAPE_BRAKE, TAPE_START };
 
 #ifdef SP1LL_TAPS
@@ -57,6 +58,8 @@ float eng_tap[ENG_TAPS][2][ENG_BLOCK];
 #define SPD_TAP_BLOCKS FN_TAP_BLOCKS /* Function + rwd / fwd: a press under this is the song speed's
 				       * tap (as long as Function's own); held to it: the brake, the wash's freeze
 				       */
+#define RK_TAP_BLOCKS  FN_TAP_BLOCKS /* rwd / fwd alone: the cue, the Play loop's length (held on: the mix-in) */
+#define TRK_TAP_BLOCKS FN_TAP_BLOCKS /* a Track key: the cut latches (held on: momentary) */
 #define SPD_SHOW       ENG_MS(1000)  /* the Play row shows the song speed for this long from a step's landing */
 #define JAM_TAP_BLOCKS ENG_MS(500)   /* Function + Play: a Play press under this is the tap (a hand's
 				      * are 300 ms and more; from here to the 1 s stop hold: nothing) */
@@ -230,6 +233,7 @@ static void scene_done(struct eng *e, int32_t i, bool ok);
 static void scene_hdr(struct eng *e, int n, bool ok);
 static int scene_take(struct eng *e);
 static int scene_fits(struct eng *e, int mask);
+static void complete(struct eng *e, int n);
 static void nk_over(struct eng *e, int over);
 static void scene_apply(struct eng *e, int64_t anchor, int off);
 static void scene_slot(struct eng *e, int n);
@@ -2524,7 +2528,8 @@ static bool sched_switch(struct eng *e, int n, int j, int k, int64_t at, uint32_
 		return false;
 	}
 	/* the new voice's blocks a second: a lo-fi stem's are 2^sh fewer, as read_rate counts them */
-	if (!admit(e, -1, false, vrate(e->tl[j].inc_q, s->half) >> e->tl[j].song.stem[k].sh)) {
+	if (e->roll != ROLL_SKIP && /* (a skip's four take the old ones' place: counted whole in skip_take) */
+	    !admit(e, -1, false, vrate(e->tl[j].inc_q, s->half) >> e->tl[j].song.stem[k].sh)) {
 		nack(e, ENG_NK_READ);
 		return false;
 	}
@@ -2737,6 +2742,9 @@ static void roll_begin(struct eng *e, uint8_t mode)
 					  true)) {
 				break;
 			}
+			if (!e->playing && !(e->rolldir > 0 && scene_cued(e))) { /* (a scene's end with it: scene_apply) */
+				complete(e, n); /* no crossfade: the old voice makes room for the next slot */
+			}
 		}
 		e->roll = ROLL_OFF;
 		lead_check(e);
@@ -2747,13 +2755,129 @@ static void roll_begin(struct eng *e, uint8_t mode)
 	roll_step(e, snap_to(e, e->M, bar_org(e), bar_q(e), 0, &anchor), false);
 }
 
+/* The slots that change song in a skip land on it: the old voices go, the grid starts a bar at m
+ * and the master takes the song's own tempo with them, so no voice is resampled and none crossfades.
+ */
+static void skip_land(struct eng *e, int64_t m)
+{
+	int j = -1;
+
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+
+		j = s->vb >= 0 && s->xroll && e->voice[s->vb].hold ? e->voice[s->vb].tl : j;
+	}
+	e->roll = ROLL_OFF;
+	for (int n = 0; j >= 0 && n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+
+		if (s->vb < 0 && s->va >= 0 && e->voice[s->va].tl != j) { /* a hand took one off it: none goes */
+			for (int i = 0; i < ENG_SLOTS; i++) {
+				cancel_switch(e, i);
+			}
+			nack(e, ENG_NK_STATE);
+			return;
+		}
+	}
+	if (j < 0) {
+		return;
+	}
+	loop_off(e);
+	e->g0_q = (int64_t)((uint64_t)m << 32);
+	e->g0_k = 0;
+	set_lead(e, j, false);
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (e->slot[n].vb >= 0) {
+			unqueue(e, A_SWITCH, n);
+			voice_go(e, n);
+			complete(e, n);
+		}
+	}
+}
+
+/* Take all where the slot-a-bar way does not fit (two songs at different tempos: the stretched
+ * voices and a crossfade are over the cap): the whole song at once from its cue, at its own tempo,
+ * on the next bar at least a beat away (its blocks are read by then); stopped: now. false: not here
+ * (a tempo that holds over the song's, a wash, a brake, a slot mid-switch), or it does not fit.
+ */
+static bool skip_take(struct eng *e)
+{
+	const uint16_t *cy = e->cfg.cost;
+	uint64_t rate = 0, rq = (uint64_t)(ENG_RATE / ENG_BLOCK) << 16;
+	int j = e->cue, cyc = 0, t, k[ENG_SLOTS];
+
+	if (e->mixdir < 0 || j < 0 || scene_cued(e) || e->proj || e->tap_bpm || e->ck.on || e->spd_i ||
+	    e->spd_turn || e->tape != TAPE_OFF || e->cfg.speed_q16 != 65536u ||
+	    (bk_n(e) && (e->bk.st || e->bk.cur || e->bk.want)) || e->npend + ENG_SLOTS > ENG_PEND) {
+		return false;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		const struct eng_slot *s = &e->slot[n];
+
+		if (s->noroll || s->vb >= 0 || !target(e, n, 1, &t, &k[n])) {
+			return false;
+		}
+		rate += vrate((uint64_t)1 << (s->half ? 31 : 32), false);
+		cyc += cy[s->half ? ENG_CY_RESAMPLE : ENG_CY_VOICE];
+	}
+	rq = rate < rq ? rate : rq;
+	cyc += (int)((rq * e->cfg.rd_req_us + rate * e->cfg.rd_blk_us) * ENG_CPU_FRAME / 1000000u >> 16);
+	if (rate * 10 > (uint64_t)e->capacity * 6 * 65536u ||
+	    eng_fx_cycles(e) + cyc + cy[ENG_CY_OVERHEAD] > ENG_CPU_FRAME * e->cfg.budget_pct / 100) {
+		return false;
+	}
+	int64_t at = e->M;
+	bool on = e->playing;
+
+	if (on) {
+		at += e->beat_q ? beat_frames(e) : ENG_RATE / 4;
+		at = e->beat_q ? next_point(e, at, true) : at;
+	} else { /* the voices go first: their room is the new ones' */
+		loop_off(e);
+		e->g0_q = (int64_t)((uint64_t)at << 32);
+		e->g0_k = 0;
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			struct eng_slot *s = &e->slot[n];
+
+			if (s->va >= 0) {
+				s->ptl = e->voice[s->va].tl;
+				s->pstem = e->voice[s->va].stem;
+				voice_free(e, s->va);
+				s->va = -1;
+			}
+		}
+		set_lead(e, j, false);
+	}
+	e->tl[j].run = false; /* from its cue, wherever it was left */
+	e->roll = ROLL_SKIP;
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (!sched_switch(e, n, j, k[n], at, 0, X_AUTO, true)) {
+			for (int i = 0; on && i < ENG_SLOTS; i++) {
+				cancel_switch(e, i);
+			}
+			e->roll = ROLL_OFF;
+			return true; /* (said: its nack) */
+		}
+		if (!on) {
+			complete(e, n);
+		}
+	}
+	e->roll = on ? e->roll : ROLL_OFF;
+	e->rolldir = 1;
+	return true;
+}
+
 /* Take all: every slot rolls to where the rocker points, a slot a bar. Admitted whole first, as
  * a scene is: where all of them there, or the dearest crossfade on the way, do not fit the read
- * rate or the cap, none goes.
+ * rate or the cap, the whole song comes at once (skip_take), or none goes.
  */
 static void take_all(struct eng *e)
 {
 	int mask = 0, j, k;
+
+	if (e->roll == ROLL_SKIP) {
+		return; /* on its way to its bar */
+	}
 
 	for (int n = 0; n < ENG_SLOTS; n++) {
 		mask |= !e->slot[n].noroll && e->slot[n].vb < 0 && target(e, n, e->mixdir, &j, &k) ? 1 << n : 0;
@@ -2761,6 +2885,9 @@ static void take_all(struct eng *e)
 	e->rolldir = e->mixdir;
 	int why = scene_fits(e, mask);
 
+	if (why && skip_take(e)) {
+		return;
+	}
 	if (why) {
 		e->refusals++;
 		nack(e, why);
@@ -3748,6 +3875,10 @@ static void act(struct eng *e, uint8_t a, int8_t arg, int64_t anchor, int off)
 	if (a == A_SWITCH) {
 		struct eng_slot *s = &e->slot[arg];
 
+		if (e->roll == ROLL_SKIP && s->xroll) {
+			skip_land(e, m);
+			return;
+		}
 		if (s->vb >= 0 && e->voice[s->vb].hold) {
 			bool ok, roll = s->xroll;
 
@@ -4055,7 +4186,7 @@ static void track_key(struct eng *e, int n, bool dn)
 		s->cut = s->pre; /* a setup key never changes the cut: a cut slot stays cut */
 		s->setup = false;
 		drop(e, n);
-	} else if (e->blk - s->tdown >= TAP_BLOCKS) {
+	} else if (e->blk - s->tdown >= TRK_TAP_BLOCKS) {
 		s->cut = s->pre; /* hold = momentary */
 	}
 	if (s->cut != was) {
@@ -4360,7 +4491,7 @@ static void mix_leave(struct eng *e)
 {
 	int k = e->kdown[ENG_FWD] > e->kdown[ENG_RWD] ? ENG_FWD : ENG_RWD;
 
-	if (!e->mix_touched && e->blk - e->kdown[k] < TAP_BLOCKS) {
+	if (!e->mix_touched && e->blk - e->kdown[k] < RK_TAP_BLOCKS) {
 		if (e->loop_on || pending_on(e, A_LOOP, -1)) {
 			/* a clean rocker tap with the Play loop on: its length, rwd half, fwd double */
 			trigger(e, A_LENH, k == ENG_FWD ? 1 : -1, e->M);
@@ -12310,12 +12441,73 @@ static void recover(struct eng *e)
 	}
 }
 
+/* A song ended: cue what plays next: the song cued by hand, else the list's next song (scenes and
+ * jams stepped over). The last one, a jam, a MIDI clock, a held key: nothing, it stays stopped.
+ */
+static void song_after(struct eng *e)
+{
+	int at = -1, to = -1;
+
+	if (e->lead < 0 || e->jam.mode != ENG_JAM_IDLE || e->ck.on || e->keys) {
+		return;
+	}
+	for (int i = 0; i < e->nitems; i++) {
+		at = at < 0 && e->items[i].kind == ENG_IT_SONG && e->items[i].lba == e->tl[e->lead].song.lba ? i : at;
+	}
+	if (at < 0) {
+		return;
+	}
+	if (e->items[e->cue_idx].kind == ENG_IT_SONG && e->items[e->cue_idx].lba != e->items[at].lba) {
+		to = e->cue_idx;
+	}
+	for (int i = at + 1; to < 0 && i < e->nitems; i++) {
+		to = e->items[i].kind == ENG_IT_SONG ? i : to;
+	}
+	if (to < 0) {
+		return;
+	}
+	e->cue_idx = (uint16_t)to;
+	e->show_cue = e->blk + CUE_SHOW;
+	e->cue = (int8_t)tl_find(e, e->items[to].lba);
+	e->hdr_want = e->cue >= 0 ? -1 : (int16_t)to;
+	e->next_up = true;
+	gc(e);
+}
+
+/* ... and play it: its header read, every slot on it, then its first blocks. A key lets it go. */
+static void song_next(struct eng *e)
+{
+	if (e->playing || e->keys) {
+		e->next_up = false;
+		return;
+	}
+	if (e->cue < 0) {
+		e->next_up = e->hdr_want >= 0 || e->rd.busy; /* (a broken one: its nack, stopped) */
+		return;
+	}
+	if (e->lead != e->cue) {
+		e->mixdir = 1;
+		for (int n = 0; n < ENG_SLOTS; n++) {
+			e->slot[n].noroll = false;
+		}
+		e->next_up = skip_take(e) && e->lead == e->cue;
+		return;
+	}
+	for (int n = 0; n < ENG_SLOTS; n++) {
+		if (e->slot[n].va >= 0 && !ring_ready(e, e->slot[n].va)) {
+			return;
+		}
+	}
+	e->next_up = false;
+	transport(e, true);
+}
+
 /* The end of every song that sounds: stop, and rewind once the stop's fade is done (rewound
  * at once, the fade block would play the songs' first frames and move them on a block).
  */
 static void song_end(struct eng *e)
 {
-	bool any = false, all = true;
+	bool any = false, all = true, rew = e->rew;
 
 	if (e->rew && (e->playing || (!e->tg.left && e->tg.v <= 0.0f))) {
 		for (int j = 0; !e->playing && j < ENG_SONGS; j++) {
@@ -12326,6 +12518,11 @@ static void song_end(struct eng *e)
 			}
 		}
 		e->rew = false; /* played on in the fade: from the end (it ends again) */
+	}
+	if (rew && !e->rew && !e->playing) {
+		song_after(e);
+	} else if (e->next_up) {
+		song_next(e);
 	}
 
 	for (int n = 0; n < ENG_VOICES; n++) {

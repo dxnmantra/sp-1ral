@@ -106,7 +106,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | | stopped | playing |
 |---|---|---|
 | faders | slot volume (absolute) | slot volume |
-| track tap | cut on / off | cut on / off (latched) |
+| track tap (a press under 500 ms) | cut on / off | cut on / off (latched) |
 | track hold | momentary cut | momentary cut; 3 tracks held: solo the 4th |
 | track held + rwd / fwd | half speed / reverse (each a toggle), applied when the track is let go; the cut is left as it was (a cut slot stays cut). Reversed, a slot is a 4-bar loop: it plays backward from the place it was at through the 4 bars before it, then from that place again, in time with the stems that play forward, for as long as it is reversed. Nearer the song's start than 4 bars: the whole bars there are; under a bar in, reverse is refused (the flash). With half speed: the same bars at half the rate. Reverse off (here, by the reset, a scene or a snap-back): the slot is back where the song is, in phase, with half speed kept too; it turns when the song's blocks there are read, a few blocks late at most (under 30 ms), never with a gap | same |
 | track held + vol+ / vol- | master volume, as anywhere (the vol keys only change the volume) | same |
@@ -117,7 +117,7 @@ Not hardware-tuned, so not in the record: the master volume law (16 steps, gain 
 | function + fader | the slot's flavor macro (absolute) | same |
 | function + play 1 s | back to the start of the bar the song stopped in; again, from a bar's start: back to the song's start (the Play row fills as for the stop). The songs keep their places to each other, a reversed or half-speed slot stays where it is, a latched loop is let go. Not under a MIDI clock | stop (a unit whose vol pair decodes, no key routing: vol+ & vol- 1 s instead; way out) |
 | function + play tap, function kept down | | the snap-back hold (below): the home layer's controls until function comes up, then everything they changed returns |
-| fwd / rwd tap, no Play loop on | cue the next / previous song, around past either end (a set can turn the cue off; the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
+| fwd / rwd tap (a press under 500 ms), no Play loop on | cue the next / previous song, around past either end (a set can turn the cue off; the entries go in groups of 4: Track row = the group number in binary, Track 1 = 1, Track 2 = 2, Tracks 1 + 2 = 3, ...; Play row = its place in the group; 1.5 s) | same |
 | function + rwd / fwd tap (a press under 500 ms) | | the song speed one step down / up, on the next beat: an octave, a fifth, a fourth below, x 1, a fourth, a fifth, an octave above (the pitch moves with it, as a tape's, unless the song carries that step baked with the pitch kept: then only the tempo moves; the Play row shows the step: the song speed's row, below; past either end, under a MIDI clock, or where the step would not fit the cost model: the double flash; a song that carries the step baked plays it from its own tracks at x 1's cost: baked speeds, below; a tap tempo is x 1 again; what is asked while the step waits for its beat is counted at the dearer of the two speeds, so it still fits when the step lands; the CPU guard takes it a step back toward x 1 before it cuts a stem, and then holds the steps away from x 1 for 5 s). A chord set: the chords' rocker instead (the two rows below) |
 | function + rwd held 500 ms | | never in a chord set (the rocker is the chords'). In the other pad modes where the set has it (the brake option, off by default), and in a granular set always: brake to a stop over 2 beats (the whole mix, in the tuning record's `brake_style`: tape / crush / wash, below); let go: it comes back and rejoins the clock; while it runs the four Play LEDs fade and rise together with the tape's speed, no beat on them (a press let go before 500 ms is the speed's tap above: no press does nothing). In a granular set this is the brake lift: the grains and what the layer turned on end with the brake, a held loop lets go, and the release comes back to the dry mix |
 | function + vol+ / vol- | master volume, as anywhere (draw: tap tempo / morph; after a chord strike: the quality picks) | same |
@@ -257,7 +257,10 @@ read rate, 8 voices at most, the CPU cap below) is refused with a double flash o
 and nothing changes: mix-in and swap crossfade as many slots as fit (with the default table,
 one at a time from four 1.0x stems). Take all is all or nothing: it is counted whole before
 the first slot moves (every slot on the new song as it would play there, and the dearest
-crossfade on the way, as a cued scene is); where that does not fit, no slot goes. The roll held
+crossfade on the way, as a cued scene is); where that does not fit (two songs at different tempos: four stretched voices and a crossfade),
+all four slots change together from the new song's cue, at its own tempo with no crossfade, on the
+next bar at least a beat away (stopped: at once); not with a tapped or project tempo, a song
+speed other than x 1, a MIDI clock, a brake or the baked wash up: then no slot goes. The roll held
 by hand is admitted step by step and tries a refused step again on the next bar, as a slot of
 a take all on its way does. When the
 slots of one song make up 3 of 4, it leads: the master tempo glides to it over 2 bars. A
@@ -1043,7 +1046,9 @@ agrees within 8 of 1023; at the latest 60 ms after the release) the value glides
 in 20 ms, no pickup. So a cut rhythm on the Tracks and a fader ride overlap: the ride catches
 up in every gap. A value that was already waiting, or a layer that ended with the key (a Track
 pressed inside Function and let go after it), still holds until its fader moves.
-The song's end stops and rewinds. A read the card can't keep up with fades the slot out and
+At the song's end the list's next song plays by itself (one cued by hand comes first); after the
+last one it stops and rewinds. Under a MIDI clock, in a jam, with a key held, or where the change
+above does not go, it stops and rewinds. A read the card can't keep up with fades the slot out and
 back in, in time.
 
 **Chords.** Function + a Track strikes a chord of the lead song's key, in the sound the song

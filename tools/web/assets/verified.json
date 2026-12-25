@@ -19,5 +19,12 @@
     "version": "0.26.2",
     "date": "2026-12-25",
     "note": "release v2026.12.25: installed to a slot and started on one SP-1"
+  },
+  {
+    "sha256": "252834e4371df03f5874f6f44e43562024ce326b2ecc04c3191fc4884b4cd32b",
+    "name": "sp-1ll",
+    "version": "0.99.0",
+    "date": "2026-12-25",
+    "note": "release v2026.12.25.1: installed to a slot and started on one SP-1"
   }
 ]

@@ -13,8 +13,8 @@ Inspired by Mounir Sakho's [STEM TAPE](https://stemtape.com) and chattock's
 [sp1-tape-looper](https://github.com/chattock/sp1-tape-looper): thank you both.
 
 **Status: run on one SP-1** (0.26.1: installed to a library slot, started from the library,
-songs and sets uploaded with `sprl_install.py`, chord and granular sets played; 0.26.2: installed
-and started, its new song skip not yet played on a device). Also checked in
+songs and sets uploaded with `sprl_install.py`, chord and granular sets played; 0.99.0: installed
+and started, its song skip and second sounds not yet played on a device). Also checked in
 host tests, on `native_sim` and in the Renode gate. Every song read is checked to lie inside the song data region. sp-1ll writes two
 places only, its write windows, set once at boot: its own app store record (the tuning record
 below, only the installer writes it, and after it the device draws, written by sp-1ll only
